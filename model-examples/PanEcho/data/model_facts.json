@@ -8,15 +8,15 @@
       "Licensed_to": "",
       "License_date": "",
       "Approval_date": "",
-      "Last_update": "2026-11-28",
-      "Version": "1.1.5"
+      "Last_update": "2026-12-01",
+      "Version": "1.3.0"
     },
     "Mechanism": {
       "Outcome": "39 reporting tasks from echocardiogram videos",
       "Output": "39 reporting tasks from echocardiogram videos",
       "Target_population": "Adult patients aged ≥18 years who received a transthoracic echocardiogram (TTE)",
       "Time_of_prediction": "N/A",
-      "Input_data_source": "Transthoracic echocardiogram videos",
+      "Input_data_source": "Transthoracic echocardiogram videos. Since 1.2.0 PanEcho classifies every multi-frame clip with the EchoPrime 20-view classifier (MViT-v2-S, checkpoint sha256 5bf6010b17c9...) and predicts only from clips classified as A2C, A4C, A5C, PLAX or PSAX (zoomed and LV-focused variants of those views included, e.g. A4C_ZOOM, PSAX_AV, PLAX_DEEP). Subcostal, suprasternal, A3C, RV inflow and OTHER clips, single-frame images and Doppler stills are not used.",
       "Input_data_type": "Video data",
       "Training_data_location_and_time-period": "N/A",
       "Model_type": "Multi-task model",
@@ -36,15 +36,15 @@
       "Target_population_and_use_case": "Adult patients aged ≥18 years who received a transthoracic echocardiogram (TTE)",
       "General_use": "PanEcho is a view-agnostic, multi-task model that performs 39 reporting tasks from echocardiogram videos. It can be used to provide real-time, dynamic assessment of cardiac function during echocardiography without additional equipment or procedures.",
       "Appropriate_decision_and_support": "N/A",
-      "Before_using_this_model": "Make sure you have at least one view available to input into the model",
+      "Before_using_this_model": "The study must contain transthoracic clips in at least one standard view (A2C, A4C, A5C, PLAX, PSAX). Each result lists in viewSelection how many clips the study had (totalClips), how many were used (clipsUsed), the predicted view of every clip (viewCounts, clips[].view, clips[].used, by series and instance number) and the view-classifier checkpoint (classifier.sha256). When no clip is in a standard view, or the study is a transesophageal echo, PanEcho returns no predictions and gives the reason in viewSelection.skipReason (NO_STANDARD_TTE_VIEWS, TEE_NOT_SUPPORTED, NO_VIDEO_CLIPS) and in the recommendation text.",
       "Safety_and_efficacy_evaluation": "N/A"
     },
     "Warnings_and_limitations": {
       "Risks": "Aortic stenosis is a screening output only, not a diagnosis. PanEcho reads the 2D clips without the continuous-wave Doppler spectra. Since 1.1.3 the aortic stenosis outputs use the ultrasound-sector input (4 clips per video, probabilities averaged) and thresholds calibrated on MHI echos: 'Significant AS likely' when P(any AS) >= 0.29 (locked MHI test: sensitivity 0.81, specificity 0.91 against echos without AS), and the AV peak velocity is corrected (corrected = 2.60 x raw - 2.73; the raw value is kept). It does not separate severe from moderate AS well and a negative result does not rule out aortic stenosis. Grade aortic stenosis from the measured Doppler values (Vmax, mean gradient, valve area). The other 38 outputs are unchanged from 1.1.1.",
-      "Inappropriate_settings": "N/A",
+      "Inappropriate_settings": "Transesophageal echo (TEE/ETO): skipped (TEE_NOT_SUPPORTED), detected from the study or series description (TEE, ETO, trans-oesophageal) or a TEE probe in TransducerData. Non-cardiac ultrasound (vascular, abdominal, thyroid): its clips are not standard TTE views, so the study is skipped (NO_STANDARD_TTE_VIEWS). Congenital and pediatric echo: outside the adult training population.",
       "Clinical_rationale": "N/A",
       "Inappropriate_decision_support": "Do not grade or exclude aortic stenosis, or select patients for valve intervention, from PanEcho outputs.",
-      "Generalizability": "The aortic stenosis calibration was fitted and tested on MHI GE Vivid TTE only (392 studies).",
+      "Generalizability": "The aortic stenosis calibration was fitted and tested on MHI GE Vivid TTE only (392 studies). Results come from the clips the view classifier accepted; a misclassified clip can be included or left out. Before 1.3.0 PanEcho used every multi-frame clip of the study, so 1.3.0 values can differ from earlier runs of the same study.",
       "Discontinue_use_if": "N/A"
     },
     "Other_results": [],
@@ -64,7 +64,8 @@
       "1.1.2": "2026-11-27: Aortic stenosis shown as screening scores (P(severe AS), P(any AS)) instead of the argmax class; aortic valve peak velocity labelled as an AI estimate that under-estimates severe AS. Weights and other outputs unchanged.",
       "1.1.5": "2026-11-30: report only, model outputs identical to 1.1.4. The structured report flags a bicuspid aortic valve when P(bicuspid) >= 0.022 (MHI cut-off chosen for positive predictive value on DeepECHO report labels; locked test sensitivity 0.07, specificity 0.995, PPV 0.25 at 2.3 % prevalence) instead of the 0.5 label, which never fired on MHI echos. Thresholds 2026-11-30.1.",
       "1.1.4": "2026-11-28: presentation only, outputs identical to 1.1.3. The HTML report is a complete structured echo report in standard echo order (left ventricle, right ventricle, atria, valves: aortic, mitral, tricuspid, pulmonic; aorta; pericardium), measured SR values first when the study SR is sent with the request, then AI estimates with error bands; the aortic valve is one subsection; it ends with a conclusion of positive, actionable findings by structure (guideline cut-offs in data/echo_report_thresholds.json). New JSON fields: binaryProbabilities and structuredReport.",
-      "1.1.3": "2026-11-28: MHI aortic stenosis calibration. AS heads from the ultrasound-sector input (4 clips per video, probability averaging); label 'Significant AS likely' / 'No significant AS suspected' by an MHI threshold on P(any AS); corrected AV peak velocity with the raw value kept. Locked MHI test (157 studies): sensitivity 0.81, specificity 0.91 vs no AS. Other 38 outputs unchanged."
+      "1.1.3": "2026-11-28: MHI aortic stenosis calibration. AS heads from the ultrasound-sector input (4 clips per video, probability averaging); label 'Significant AS likely' / 'No significant AS suspected' by an MHI threshold on P(any AS); corrected AV peak velocity with the raw value kept. Locked MHI test (157 studies): sensitivity 0.81, specificity 0.91 vs no AS. Other 38 outputs unchanged.",
+      "1.3.0": "2026-12-01: 1.1.5 plus the 1.2.0 view filter. The image ships the EchoPrime 20-view classifier (pinned, sha256 verified at build); PanEcho keeps only A2C/A4C/A5C/PLAX/PSAX clips, skips TEE and studies without a standard TTE view with an explicit reason (viewSelection.skipReason), and reports the clips and views it used (viewSelection). Predictions change for most studies (MHI side-by-side, 10 TTE: LVEF mean |delta| 1.5, max 5.2 points). The AS calibration, structured report and bicuspid cut-off are unchanged from 1.1.5."
     }
   },
   "fr": {
@@ -76,8 +77,8 @@
       "Licensed_to": "",
       "License_date": "",
       "Approval_date": "",
-      "Last_update": "2026-11-28",
-      "Version": "1.1.5"
+      "Last_update": "2026-12-01",
+      "Version": "1.3.0"
     },
     "Mechanism": {
       "Outcome": "39 tâches de compte rendu à partir des vidéos d'échocardiographie",
@@ -109,10 +110,10 @@
     },
     "Warnings_and_limitations": {
       "Risks": "La sténose aortique est un résultat de dépistage seulement, pas un diagnostic. PanEcho lit les clips 2D sans les spectres Doppler continu. Depuis 1.1.3, les sorties de sténose aortique utilisent l'image recadrée sur le secteur échographique (4 clips par vidéo, probabilités moyennées) et des seuils calibrés sur des échos de l'ICM : « SA significative probable » si P(toute SA) >= 0,29 (test verrouillé ICM : sensibilité 0,81, spécificité 0,91 face aux échos sans SA), et la vitesse maximale aortique est corrigée (corrigée = 2,60 x brute - 2,73 ; la valeur brute est conservée). Elle distingue mal la SA sévère de la SA modérée et un résultat négatif n'exclut pas une sténose aortique. Grader la sténose aortique à partir des valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire). Les 38 autres sorties sont inchangées par rapport à 1.1.1.",
-      "Inappropriate_settings": "N/A",
+      "Inappropriate_settings": "Échocardiographie transœsophagienne (ETO/TEE) : ignorée (TEE_NOT_SUPPORTED), détectée par la description de l'examen ou de la série (TEE, ETO, transœsophagienne) ou par une sonde ETO dans TransducerData. Échographie non cardiaque : ses clips ne sont pas des vues ETT standard, l'examen est ignoré (NO_STANDARD_TTE_VIEWS). Écho congénitale et pédiatrique : hors de la population d'entraînement adulte.",
       "Clinical_rationale": "N/A",
       "Inappropriate_decision_support": "Ne pas grader ni exclure une sténose aortique, ni sélectionner des patients pour une intervention valvulaire, à partir de PanEcho.",
-      "Generalizability": "La calibration de la sténose aortique a été ajustée et testée sur des ETT GE Vivid de l'ICM seulement (392 études).",
+      "Generalizability": "La calibration de la sténose aortique a été ajustée et testée sur des ETT GE Vivid de l'ICM seulement (392 études). Depuis 1.3.0, les résultats viennent des clips acceptés par le classificateur de vues ; un clip mal classé peut être inclus ou exclu. Avant 1.3.0, PanEcho utilisait tous les clips multi-images de l'examen, donc les valeurs de 1.3.0 peuvent différer des analyses précédentes du même examen.",
       "Discontinue_use_if": "N/A"
     },
     "Other_results": [],
@@ -132,7 +133,8 @@
       "1.1.2": "2026-11-27 : sténose aortique affichée comme scores de dépistage (P(SA sévère), P(toute SA)) au lieu de la classe la plus probable ; vitesse maximale aortique présentée comme estimation IA qui sous-estime la SA sévère. Poids et autres sorties inchangés.",
       "1.1.5": "2026-11-30 : rapport seulement, sorties du modèle identiques à 1.1.4. Le rapport structuré signale une valve aortique bicuspide quand P(bicuspide) >= 0,022 (seuil ICM choisi pour la valeur prédictive positive sur les étiquettes des rapports DeepECHO; test verrouillé : sensibilité 0,07, spécificité 0,995, VPP 0,25 à une prévalence de 2,3 %) au lieu de l'étiquette à 0,5, qui ne se déclenchait jamais sur les échos de l'ICM. Seuils 2026-11-30.1.",
       "1.1.4": "2026-11-28 : présentation seulement, sorties identiques à 1.1.3. Le rapport HTML est un compte rendu d'écho structuré complet dans l'ordre habituel (ventricule gauche, ventricule droit, oreillettes, valves : aortique, mitrale, tricuspide, pulmonaire ; aorte ; péricarde), les valeurs mesurées du SR d'abord lorsque le SR de l'examen est envoyé avec la requête, puis les estimations de l'IA avec leurs marges d'erreur ; la valve aortique est une sous-section ; il se termine par une conclusion des résultats positifs et pertinents par structure (seuils des lignes directrices dans data/echo_report_thresholds.json). Nouveaux champs JSON : binaryProbabilities et structuredReport.",
-      "1.1.3": "2026-11-28 : calibration de la sténose aortique sur l'ICM. Sorties SA à partir de l'image recadrée sur le secteur (4 clips par vidéo, moyenne des probabilités) ; étiquette « SA significative probable » / « Pas de SA significative suspectée » selon un seuil ICM sur P(toute SA) ; vitesse maximale aortique corrigée, valeur brute conservée. Test verrouillé ICM (157 études) : sensibilité 0,81, spécificité 0,91 face aux échos sans SA. Les 38 autres sorties sont inchangées."
+      "1.1.3": "2026-11-28 : calibration de la sténose aortique sur l'ICM. Sorties SA à partir de l'image recadrée sur le secteur (4 clips par vidéo, moyenne des probabilités) ; étiquette « SA significative probable » / « Pas de SA significative suspectée » selon un seuil ICM sur P(toute SA) ; vitesse maximale aortique corrigée, valeur brute conservée. Test verrouillé ICM (157 études) : sensibilité 0,81, spécificité 0,91 face aux échos sans SA. Les 38 autres sorties sont inchangées.",
+      "1.3.0": "2026-12-01 : 1.1.5 avec le filtre de vues de 1.2.0. L'image contient le classificateur de vues EchoPrime (20 vues, sha256 vérifié) ; PanEcho n'utilise que les clips A2C/A4C/A5C/PLAX/PSAX, ignore les ETO et les examens sans vue ETT standard avec une raison explicite (viewSelection.skipReason) et indique les clips et vues utilisés (viewSelection). Les prédictions changent pour la plupart des examens. Calibration SA, rapport structuré et seuil bicuspide inchangés depuis 1.1.5."
     }
   }
 }
