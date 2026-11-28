@@ -17,80 +17,52 @@ Official images are published only after merge through the protected `Publish in
 image` workflow. The immutable semantic-version tag and registry digest identify the deployed
 artifact; `latest` is optional and non-authoritative.
 
-The image does not package the optional EchoPrime view-classifier checkpoint. When that checkpoint
-is absent, the existing runtime falls back to request metadata or unfiltered PanEcho inference, which
-matches the behavior of the measured 1.0.0 deployment.
+## View selection (1.2.0)
 
-## Structured echo report (1.1.4)
+The image packages the EchoPrime 20-view classifier (MViT-v2-S). Its original Hugging Face
+repository (`VoyagerWSH/20EchoViewClassifier`) is private and no longer reachable, so the Dockerfile
+copies the checkpoint from the published image that packaged it, pinned by digest
+(`heartwisehub/echo-prime_view-classifier@sha256:b2f785a4…`), and `download_model.py
+--verify-view-classifier` fails the build unless its SHA-256 is
+`5bf6010b17c945b44a8d8890baf02995bfb00ed932c5adbda031c2b4f5174af2` (same bytes as the team copy on
+the NAS, `models/PanEcho/view_classifier/`). No token is needed. `config.json` sets
+`view_classifier_required`, so the model refuses to load without it rather than predicting on every
+clip.
 
-The HTML report (and `structuredReport` in the JSON output) is a complete structured echo report built by
-`utils/echo_report.py` from `data/echo_report_thresholds.json`:
+For each request PanEcho:
 
-- Sections in standard echo order: left ventricle (size, wall thickness, LVEF and systolic function, wall motion,
-  diastolic function, LVOT), right ventricle, atria, valves (aortic, mitral, tricuspid, pulmonic), aorta,
-  pericardium and other. Empty sections are omitted.
-- In each section the measured SR values come first, then the AI estimates (labelled, with ± the mean absolute error
-  against the MHI SR where known). Measured values are available when the study's echo SR (TID 5200) is sent with the
-  request: `utils/echo_sr.py` is the study-service `echo-sr-measurements` parser (identical results on 8 MHI SR
-  studies). SR measurements go to a section by their Finding Site (`srRouting`).
-- The aortic valve is one subsection: the measured AS grade first, then the AI screening scores (the 1.1.3
-  MHI-calibrated label, P(severe AS), P(any AS), AV Vmax AI estimate with the uncorrected value).
-- The report ends with "Conclusion / Résultats pertinents": positive, actionable findings only, grouped by structure;
-  measured abnormalities first, then AI findings above their released or calibrated threshold with the probability.
-  When the SR has a value for a finding, the measured grading wins; a disagreement with the AI is noted. Without any
-  positive finding: "No significant abnormality detected (measured + AI)".
-- The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
-  `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
+1. keeps multi-frame clips (single frames and Doppler stills are dropped, as before);
+2. skips the study with `TEE_NOT_SUPPORTED` when a clip's study/series description or protocol says
+   TEE/ETO/trans-oesophageal, or its `TransducerData` names a TEE probe (e.g. Philips `X8-2t`);
+3. classifies every clip on its own (per SOPInstanceUID, since 1.1.0) and keeps those classified as
+   A2C, A4C, A5C, PLAX or PSAX, including their zoomed/LV/deep/AV variants (substring match);
+4. skips the study with `NO_STANDARD_TTE_VIEWS` when no clip is kept (e.g. non-cardiac ultrasound),
+   or `NO_VIDEO_CLIPS` when there is no multi-frame clip.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-11-28.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+A skip is a normal answer: `predictions` is empty, `modelRecommendations` explains it in English and
+French, and `viewSelection.status` is `skipped` with the `skipReason`. Request
+`additionalMetadata` keyed by SOPInstanceUID or SeriesInstanceUID still overrides the classifier.
 
-| Finding (structure) | Measured value | Cut-offs (levels) | Reference |
-|---|---|---|---|
-| Mild LV dilation / Moderate LV dilation / Severe LV dilation (lv) | LVIDd (cm) | male: > 5.8, > 6.3, > 6.8; female: > 5.2, > 5.6, > 6.1 | ase2015 |
-| LV dilation (end-diastolic volume index) (lv) | LVEDV index (mL/m²) | male: > 74; female: > 61 | ase2015 |
-| Mild LV hypertrophy (wall thickness) / Moderate LV hypertrophy (wall thickness) / Severe LV hypertrophy (wall thickness) (lv) | max wall thickness (cm) | male: > 1.0, > 1.3, > 1.6; female: > 0.9, > 1.2, > 1.5 | ase2015 |
-| Mildly reduced LVEF / Moderately reduced LVEF / Severely reduced LVEF (lv) | LVEF (%) | < 50, < 40, < 30 | ase2015 |
-| Reduced global longitudinal strain (lv) | GLS (%) | < 16 | ase2015strain |
-| Regional wall motion abnormality (lv) | WMSI () | > 1.0 | ase2015 |
-| Elevated E/e' (> 14): raised LV filling pressure likely (lv) | E/e' () | > 14 | ase2016 |
-| LVOT gradient ≥ 30 mmHg (obstruction) / LVOT gradient ≥ 50 mmHg (significant obstruction) (lv) | LVOT peak gradient (mmHg) | ≥ 30, ≥ 50 | acc2020hcm |
-| RV systolic dysfunction (TAPSE < 1.7 cm) (rv) | TAPSE (cm) | < 1.7 | ase2015 |
-| RV systolic dysfunction (S' < 9.5 cm/s) (rv) | RV S' (cm/s) | < 9.5 | ase2015 |
-| RV dilation (basal diameter > 4.1 cm) (rv) | RV basal diameter (cm) | > 4.1 | ase2015 |
-| Mild LA enlargement / Moderate LA enlargement / Severe LA enlargement (la) | LAVI (mL/m²) | > 34, > 41, > 48 | ase2015 |
-| RA enlargement (area > 18 cm²) (ra) | RA area (cm²) | > 18 | rudski2010 |
-| Dilated IVC (> 2.1 cm): raised RA pressure possible (ra) | IVC (cm) | > 2.1 | rudski2010 |
-| Aortic stenosis (aortic valve) | AV Vmax, mean gradient, AVA (echo-sr asGrading) | mild Vmax 2.6–2.9 m/s; moderate Vmax 3.0–3.9 or MG 20–39 mmHg; severe Vmax ≥ 4.0 or MG ≥ 40; AVA < 1.0 cm² with non-severe gradients = discordant | ase2017as |
-| Short AR pressure half-time (< 200 ms): severe aortic regurgitation possible (av) | AR pressure half-time (ms) | < 200 | ase2017regurg |
-| Elevated mitral mean gradient (≥ 5 mmHg): mitral stenosis possible / High mitral mean gradient (≥ 10 mmHg): severe mitral stenosis possible (mv) | MV mean gradient (mmHg) | ≥ 5, ≥ 10 | ase2009stenosis |
-| Elevated TR gradient (> 35 mmHg): pulmonary hypertension possible / High TR gradient (> 50 mmHg): pulmonary hypertension likely (tv) | TR peak gradient (mmHg) | > 35, > 50 | rudski2010 |
-| Pulmonic valve gradient ≥ 36 mmHg (moderate stenosis range) / Pulmonic valve gradient ≥ 64 mmHg (severe stenosis range) (pv) | PV peak gradient (mmHg) | ≥ 36, ≥ 64 | ase2009stenosis |
-| Dilated aortic root (≥ 4.0 cm) / Dilated aortic root (≥ 4.5 cm) / Aortic root aneurysm (≥ 5.0 cm) (aorta) | Aortic root (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
-| Dilated ascending aorta (≥ 4.0 cm) / Dilated ascending aorta (≥ 4.5 cm) / Ascending aortic aneurysm (≥ 5.0 cm) (aorta) | Ascending aorta (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
+Every JSON result carries `viewSelection`:
 
-Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
+```json
+{"status": "used", "skipReason": null, "totalClips": 16, "clipsUsed": 9,
+ "standardViews": ["A2C", "A4C", "A5C", "PLAX", "PSAX"],
+ "viewCounts": {"A4C": 3, "PLAX": 2, "SUBCOSTAL": 2, "...": 0}, "usedViewCounts": {"A4C": 3, "...": 0},
+ "method": "PanEcho view classifier",
+ "classifier": {"name": "EchoPrime 20-view classifier (MViT-v2-S)", "sha256": "5bf6010b…"},
+ "clips": [{"seriesNumber": 1, "instanceNumber": 3, "view": "A4C", "confidence": 0.97, "used": true}]}
+```
 
-References:
-
-- `ase2015`: Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.
-- `ase2016`: Nagueh SF et al. Recommendations for the evaluation of left ventricular diastolic function by echocardiography: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2016;29:277-314.
-- `ase2017as`: Baumgartner H et al. Recommendations on the echocardiographic assessment of aortic valve stenosis: a focused update from the EACVI and the ASE. J Am Soc Echocardiogr 2017;30:372-392.
-- `ase2017regurg`: Zoghbi WA et al. Recommendations for noninvasive evaluation of native valvular regurgitation: a report from the ASE. J Am Soc Echocardiogr 2017;30:303-371.
-- `ase2009stenosis`: Baumgartner H et al. Echocardiographic assessment of valve stenosis: EAE/ASE recommendations for clinical practice. J Am Soc Echocardiogr 2009;22:1-23.
-- `rudski2010`: Rudski LG et al. Guidelines for the echocardiographic assessment of the right heart in adults: a report from the ASE. J Am Soc Echocardiogr 2010;23:685-713.
-- `acc2020valve`: Otto CM et al. 2020 ACC/AHA guideline for the management of patients with valvular heart disease. Circulation 2021;143:e72-e227.
-- `acc2020hcm`: Ommen SR et al. 2020 AHA/ACC guideline for the diagnosis and treatment of patients with hypertrophic cardiomyopathy. Circulation 2020;142:e558-e631.
-- `esc2022ph`: Humbert M et al. 2022 ESC/ERS guidelines for the diagnosis and treatment of pulmonary hypertension. Eur Heart J 2022;43:3618-3731.
-- `esc2024aorta`: Mazzolai L et al. 2024 ESC guidelines for the management of peripheral arterial and aortic diseases. Eur Heart J 2024;45:3538-3700.
-- `ase2015strain`: Voigt JU et al. Definitions for a common standard for 2D speckle tracking echocardiography: consensus document of the EACVI/ASE/Industry Task Force. J Am Soc Echocardiogr 2015;28:183-193.
-
+Clips are named by series and instance number only, never by UID.
 
 ## Changelog
 
-- 1.1.4: presentation only, outputs identical to 1.1.3. Structured echo report (see above): sections in echo order, measured SR values first, the aortic valve as one subsection, conclusion of positive findings by structure; new JSON fields `binaryProbabilities` and `structuredReport`.
-- 1.1.3: MHI aortic stenosis calibration (panecho-calib). The AVStenosis and AVPkVel heads use the upstream-aligned input (`utils/upstream_preprocess.py`): crop to the 2D ultrasound regions from SequenceOfUltrasoundRegions, square pad, 224 with the correct aspect, 4 evenly spaced 16-frame clips per video with the logits averaged, then probabilities averaged per study, as the PanEcho authors evaluated. The label (`models/as_calibration.json`, `utils/as_calibration.py`) is `Significant AS likely` when P(Mild|Moderate)+P(Severe) >= 0.2935, else `No significant AS suspected`, labelled as MHI-calibrated screening, not a diagnosis. The AV peak velocity is corrected (2.6045 x raw - 2.7346) and the raw value is kept as `Aortic valve peak velocity (uncorrected)`. `asScreening.calibrated` carries the label and thresholds. Fitted on 235 MHI development studies; locked test of 157: sensitivity 0.81 for moderate or severe AS, specificity 0.91 against echos without AS, velocity MAE 1.04 -> 0.68 m/s. The other 38 heads keep the 1.1.x input and are unchanged: the upstream-aligned input made LVEF, IVSd, LVPWd, LVEDV and LA diameter slightly worse against the MHI SR. Built on 1.1.2 (#609), with no view classifier.
-- 1.1.2: aortic stenosis is presented as a screening score, not a diagnosis. PanEcho reads the 2D clips only (no continuous-wave Doppler) and on MHI read severe AS (measured Vmax 3.9-4.8 m/s, TAVI patients) as none or mild at argmax, with the AV peak velocity shrunk towards the training mean (severe AS predicted at about 2.5 m/s). The `diagnosis` value of "Aortic valve stenosis" is now `Screening score, not a diagnosis: P(severe AS) x.xx, P(any AS) x.xx` (P(any AS) = P(Mild|Moderate) + P(Severe); head order Mild|Moderate, None, Severe), "Aortic valve peak velocity" is labelled `AI estimate, under-estimates severe AS` instead of a Normal/stenosis category, the JSON output carries `asScreening` (`pSevere`, `pAny`, `pMildModerate`, `pNone`, `avVmaxEstimate`, `note` en/fr), the HTML report shows them in an "Aortic stenosis screening (AI)" section outside the normal/abnormal counts, and AS no longer drives the recommendation text. `predictions` (raw head outputs), the weights and the other 38 outputs are unchanged.
-- 1.1.1: security patch of 1.1.0 only. torch 2.8.0 -> 2.13.0 and torchvision 0.23.0 -> 0.28.0 (cu126 wheels); the other direct dependencies are pinned to the versions the 1.1.0 image already had. Same weights as 1.1.0. torchvision 0.28 resizes uint8 frames with a native kernel that differs by one grey level from 0.23 on about 12% of pixels (LV volumes moved by up to 0.15 mL), so the transform now does the resize the way 0.23 did (float, antialias, rounded): preprocessing is bit-identical to 1.1.0 and predictions are unchanged (side-by-side numbers in the PR). Does not include the 1.2.0 view-classifier changes.
+- 1.2.2: 1.2.1 with the 1.1.2 aortic stenosis presentation (below). The view filter and every other output are unchanged.
+- 1.1.2 (released from the 1.1.1 code, merged into this history): aortic stenosis is presented as a screening score, not a diagnosis. PanEcho reads the 2D clips only (no continuous-wave Doppler) and on MHI read severe AS (measured Vmax 3.9-4.8 m/s, TAVI patients) as none or mild at argmax, with the AV peak velocity shrunk towards the training mean (severe AS predicted at about 2.5 m/s). The `diagnosis` value of "Aortic valve stenosis" is now `Screening score, not a diagnosis: P(severe AS) x.xx, P(any AS) x.xx` (P(any AS) = P(Mild|Moderate) + P(Severe); head order Mild|Moderate, None, Severe), "Aortic valve peak velocity" is labelled `AI estimate, under-estimates severe AS` instead of a Normal/stenosis category, the JSON output carries `asScreening` (`pSevere`, `pAny`, `pMildModerate`, `pNone`, `avVmaxEstimate`, `note` en/fr), the HTML report shows them in an "Aortic stenosis screening (AI)" section outside the normal/abnormal counts, and AS no longer drives the recommendation text. `predictions` (raw head outputs), the weights and the other 38 outputs are unchanged.
+- 1.2.1: 1.2.0 with the same security update as 1.1.1: torch 2.13.0 and torchvision 0.28.0 (cu126), the other direct dependencies pinned, and the torchvision 0.23 resize kept for the PanEcho clips so predictions do not move.
+- 1.2.0: ships the pinned view-classifier checkpoint, so the per-clip view filter runs: PanEcho predicts only from A2C/A4C/A5C/PLAX/PSAX clips, skips TEE and studies without a standard TTE view with an explicit reason, and returns `viewSelection`. Predictions change for most studies.
+- 1.1.1 (released from the 1.1.0 code, merged into this history): security patch of 1.1.0 only. torch 2.8.0 -> 2.13.0 and torchvision 0.23.0 -> 0.28.0 (cu126 wheels); the other direct dependencies are pinned to the versions the 1.1.0 image already had. Same weights as 1.1.0. torchvision 0.28 resizes uint8 frames with a native kernel that differs by one grey level from 0.23 on about 12% of pixels (LV volumes moved by up to 0.15 mL), so the transform now does the resize the way 0.23 did (float, antialias, rounded): preprocessing is bit-identical to 1.1.0 and predictions are unchanged (side-by-side numbers in the PR). Does not include the 1.2.0 view-classifier changes.
 - 1.1.0: the view classifier's results are kept per clip (SOPInstanceUID) instead of per series. Echo studies that store every clip in one series used to take the last clip's view for all clips, so the view filter kept or dropped the whole study by that one view. Predictions change for those studies. Includes the unreleased 1.0.4 changes below.
 - 1.0.4: `read_body` reserves at most 64 MiB from `Content-Length` and grows as bytes arrive (PR #520); model-info reports the runtime `PACS_AI_MODEL_VERSION` (PR #526). Predictions unchanged.
 
