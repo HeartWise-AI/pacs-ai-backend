@@ -146,7 +146,7 @@ def route_sr_measurement(entry: Mapping[str, Any], cfg: Optional[Mapping[str, An
 
 def _measurement_label(entry: Mapping[str, Any]) -> str:
     label = str(entry.get("measurement") or "")
-    qualifiers = [str(entry[k]) for k in ("method", "flowDirection", "mode", "view") if entry.get(k)]
+    qualifiers = [str(entry[k]) for k in ("method", "flowDirection", "cardiacPhase", "mode", "view") if entry.get(k)]
     site = str(entry.get("site") or "")
     generic = {"peak velocity", "peak gradient", "mean gradient", "velocity time integral", "diameter",
                "cardiovascular orifice area", "cardiovascular orifice diameter", "pressure half-time",
