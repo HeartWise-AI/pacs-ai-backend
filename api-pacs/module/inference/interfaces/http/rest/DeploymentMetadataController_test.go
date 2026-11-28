@@ -18,7 +18,7 @@ func TestDeploymentMetadataAuthenticationAndUpgradeSafety(t *testing.T) {
 		{"active", "", 200}, {"upgrade-during-read", "upgrade", 409},
 		{"removal-during-read", "removal", 404}, {"metadata-version-mismatch", "wrong-version", 409},
 		{"unreachable", "unreachable", 500},
-		{"invalid-resources", "invalid-resources", 500}, {"invalid-provenance", "invalid-provenance", 409},
+		{"invalid-resources", "invalid-resources", 500}, {"invalid-provenance", "invalid-provenance", 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("STUDY_SERVICE_CALLBACK_TOKEN", "fixture-token")

@@ -50,7 +50,11 @@ func (service *InferenceCommandService) DeploymentMetadata(ctx context.Context, 
 			return nil, errors.New(apiError.DockerInferenceError)
 		}
 		var info dockerAPI.GetModelInfoResponse
-		if json.Unmarshal(body, &info) != nil || info.Data.ModelName != expected.ModelName || info.Data.Version != expected.ModelVersion {
+		if err := json.Unmarshal(body, &info); err != nil {
+			log.Printf("[deployment-metadata] event=invalid_model_info container=%.12s err=%v", id, err)
+			return nil, errors.New(apiError.DockerInferenceError)
+		}
+		if info.Data.ModelName != expected.ModelName || info.Data.Version != expected.ModelVersion {
 			return nil, errors.New(apiError.InferenceUpgradeConflict)
 		}
 		if info.Data.Resources.Validate() != nil || (info.Data.Provenance != nil && info.Data.Provenance.Validate() != nil) {
