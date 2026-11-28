@@ -43,8 +43,19 @@ func TestReadModelMetadataRejectsRedirectsTargetsAndCancellation(t *testing.T) {
 	name := strings.TrimPrefix(server.URL, "http://")
 	_, err = api.ReadModelMetadata(context.Background(), name, "model-info")
 	require.ErrorContains(t, err, "302")
+	_, err = api.GetModelInfo(context.Background(), name)
+	require.Error(t, err, "legacy pin validation must reject redirects too")
+	success := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":{}}`) }))
+	defer success.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = api.ReadModelMetadata(ctx, name, "model-info")
-	require.Error(t, err)
+	_, err = api.ReadModelMetadata(ctx, strings.TrimPrefix(success.URL, "http://"), "model-info")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestMetadataTransportDoesNotUseEnvironmentProxies(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://untrusted-proxy:8080")
+	client := newMetadataClient()
+	require.Nil(t, client.Transport.(*http.Transport).Proxy)
+	require.ErrorIs(t, client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
 }

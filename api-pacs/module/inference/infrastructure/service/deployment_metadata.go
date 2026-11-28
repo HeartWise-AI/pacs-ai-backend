@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
+	"log"
 	"time"
 
+	dockerAPI "api-pacs/infrastructures/providers/api/dockerinference/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
@@ -34,20 +35,26 @@ func (service *InferenceCommandService) DeploymentMetadata(ctx context.Context, 
 	if err != nil || container.ID != id || container.ImageID != expected.LocalImageID || !validPreparedContainer(container) {
 		return result, errors.New(apiError.InferenceUpgradeConflict)
 	}
-	name := strings.TrimPrefix(container.Name, "/")
+	// Docker's generated short-ID hostname survives renames and cannot be
+	// handed to a replacement by the upgrade name-handover path. Full 64-byte
+	// IDs exceed DNS's 63-byte label limit. Inspect the prefix to reject ambiguity.
+	name := id[:12]
+	routing, err := service.DockerSDKInterface.GetContainerInfo(ctx, name)
+	if err != nil || routing.ID != id || routing.ImageID != expected.LocalImageID {
+		return result, errors.New(apiError.InferenceUpgradeConflict)
+	}
 	readInfo := func() (json.RawMessage, error) {
 		body, err := reader.ReadModelMetadata(ctx, name, "model-info")
 		if err != nil {
+			log.Printf("[deployment-metadata] event=read_failed container=%.12s endpoint=model-info err=%v", id, err)
 			return nil, errors.New(apiError.DockerInferenceError)
 		}
-		var info struct {
-			Data struct {
-				ModelName string `json:"modelName"`
-				Version   string `json:"version"`
-			} `json:"data"`
-		}
+		var info dockerAPI.GetModelInfoResponse
 		if json.Unmarshal(body, &info) != nil || info.Data.ModelName != expected.ModelName || info.Data.Version != expected.ModelVersion {
 			return nil, errors.New(apiError.InferenceUpgradeConflict)
+		}
+		if info.Data.Resources.Validate() != nil || (info.Data.Provenance != nil && info.Data.Provenance.Validate() != nil) {
+			return nil, errors.New(apiError.DockerInferenceError)
 		}
 		return body, nil
 	}
@@ -55,6 +62,7 @@ func (service *InferenceCommandService) DeploymentMetadata(ctx context.Context, 
 		return result, err
 	}
 	if result.ModelFacts, err = reader.ReadModelMetadata(ctx, name, "model-facts"); err != nil {
+		log.Printf("[deployment-metadata] event=read_failed container=%.12s endpoint=model-facts err=%v", id, err)
 		return result, errors.New(apiError.DockerInferenceError)
 	}
 	if _, err = readInfo(); err != nil {
@@ -63,9 +71,9 @@ func (service *InferenceCommandService) DeploymentMetadata(ctx context.Context, 
 	if _, err = service.PinPreparedDeployment(ctx, tenantID, expected); err != nil {
 		return result, err
 	}
-	// A Docker name can be handed over independently of the image identity.
+	// Renames do not retarget ID-addressed reads; still reject image/ID drift.
 	after, err := service.DockerSDKInterface.GetContainerInfo(ctx, id)
-	if err != nil || after.ID != id || after.ImageID != expected.LocalImageID || after.Name != container.Name {
+	if err != nil || after.ID != id || after.ImageID != expected.LocalImageID {
 		return result, errors.New(apiError.InferenceUpgradeConflict)
 	}
 	return result, nil

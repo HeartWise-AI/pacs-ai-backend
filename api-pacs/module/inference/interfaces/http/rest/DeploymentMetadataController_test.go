@@ -18,6 +18,7 @@ func TestDeploymentMetadataAuthenticationAndUpgradeSafety(t *testing.T) {
 		{"active", "", 200}, {"upgrade-during-read", "upgrade", 409},
 		{"removal-during-read", "removal", 404}, {"metadata-version-mismatch", "wrong-version", 409},
 		{"unreachable", "unreachable", 500},
+		{"invalid-resources", "invalid-resources", 500}, {"invalid-provenance", "invalid-provenance", 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("STUDY_SERVICE_CALLBACK_TOKEN", "fixture-token")
@@ -59,9 +60,10 @@ func TestDeploymentMetadataAuthenticationAndUpgradeSafety(t *testing.T) {
 				var result entity.DeploymentMetadata
 				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
 				require.Equal(t, pin, result.Deployment)
-				require.Contains(t, string(result.ModelFacts), `"fr"`)
+				require.JSONEq(t, `{"success":true,"data":{"modelName":"DeepCORO-CTO","version":"9.0.0","resources":{"gpuRequired":false,"residentMemoryMiB":0,"peakMemoryMiB":0,"maxConcurrentInferences":1,"idleTimeoutSeconds":600}}}`, string(result.ModelInfo))
+				require.JSONEq(t, `{"success":true,"data":{"en":{"requiredInferenceViewLabels":["synthetic"]},"fr":{"description":"exemple"}}}`, string(result.ModelFacts))
 				require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
-				require.Equal(t, []string{"fixture-model/model-info", "fixture-model/model-facts", "fixture-model/model-info"}, f.metadataCalls)
+				require.Equal(t, []string{"aaaaaaaaaaaa/model-info", "aaaaaaaaaaaa/model-facts", "aaaaaaaaaaaa/model-info"}, f.metadataCalls)
 			} else {
 				require.NotContains(t, response.Body.String(), "requiredInferenceViewLabels")
 			}

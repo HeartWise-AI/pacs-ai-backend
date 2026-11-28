@@ -74,6 +74,9 @@ func (f *deploymentFixture) SelectInferenceModelByContainer(ctx context.Context,
 }
 func (f *deploymentFixture) GetContainerInfo(_ context.Context, id string) (dockerTypes.GetContainerInfoResult, error) {
 	// Both versions remain inspectable to simulate retained rollback containers.
+	if len(id) == 12 {
+		id = strings.Repeat(id[:1], 64)
+	}
 	return dockerTypes.GetContainerInfoResult{ID: id, Name: "/fixture-model", ImageID: "sha256:" + id}, nil
 }
 func (f *deploymentFixture) Predict(_ context.Context, id string, request dockerAPI.PredictRequest) (dockerAPI.PredictResponse, error) {
@@ -101,7 +104,13 @@ func (f *deploymentFixture) ReadModelMetadata(_ context.Context, name, endpoint 
 		if f.metadataMutation == "wrong-version" {
 			version = "8.0.0"
 		}
-		return json.RawMessage(fmt.Sprintf(`{"success":true,"data":{"modelName":"DeepCORO-CTO","version":%q}}`, version)), nil
+		if f.metadataMutation == "invalid-resources" {
+			return json.RawMessage(fmt.Sprintf(`{"success":true,"data":{"modelName":"DeepCORO-CTO","version":%q,"resources":{}}}`, version)), nil
+		}
+		if f.metadataMutation == "invalid-provenance" {
+			return json.RawMessage(fmt.Sprintf(`{"success":true,"data":{"modelName":"DeepCORO-CTO","version":%q,"provenance":{}}}`, version)), nil
+		}
+		return json.RawMessage(fmt.Sprintf(`{"success":true,"data":{"modelName":"DeepCORO-CTO","version":%q,"resources":{"gpuRequired":false,"residentMemoryMiB":0,"peakMemoryMiB":0,"maxConcurrentInferences":1,"idleTimeoutSeconds":600}}}`, version)), nil
 	}
 	switch f.metadataMutation {
 	case "upgrade":

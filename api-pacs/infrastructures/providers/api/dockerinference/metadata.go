@@ -6,7 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
+
+func newMetadataClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // Container traffic must not leave through environment proxies.
+	return &http.Client{Transport: transport, Timeout: 2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
 
 // ReadModelMetadata preserves all metadata fields and languages. The caller
 // supplies a Docker-inspected hostname, never a URL from the HTTP request.

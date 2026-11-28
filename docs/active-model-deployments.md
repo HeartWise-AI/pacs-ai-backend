@@ -48,13 +48,16 @@ original JSON envelopes, selector fields and languages. No client-supplied URL
 or mutable container alias is accepted.
 
 The service validates the tenant/registration and immutable image/container
-identity, resolves the current hostname through Docker inspection, reads
+identity, verifies Docker's generated 12-character container-ID hostname, reads
 model-info, model-facts and model-info again, then revalidates the deployment
-and inspected name. A stale pin or mid-read upgrade fails closed (409); a removed
+and image identity. Container renames cannot retarget the metadata requests.
+A stale pin or mid-read upgrade fails closed (409); a removed
 or foreign registration is rejected (404). Missing/invalid identity is 400.
 Unreachable or invalid runtime metadata is an error, not empty usable metadata.
 The transport permits only the two metadata endpoints, rejects redirects and
-bounds each envelope to 4 MiB. Reads do not load weights or run inference.
+environment proxies, and bounds each envelope to 4 MiB. Legacy model-info
+validation uses the same bounded transport. Resource/provenance contracts are
+validated before metadata is returned. Reads do not load weights or run inference.
 
 Study-service uses this endpoint both for pinned execution facts and managed
 model details. Static DNS URLs remain for standalone execution only. Roll out
