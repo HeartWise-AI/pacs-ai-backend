@@ -39,6 +39,29 @@ gateway behavior for rollout compatibility. Existing ingestion jobs deliberately
 pinned to an old version still require an explicit update/new execution; this
 does not rewrite ingestion configuration or historical results.
 
+## Pinned metadata
+
+`GET /internal/v1/inference/metadata` requires the same trusted gateway token,
+`X-Tenant-ID` and a complete `X-PACS-Deployment` JSON identity. It returns
+`deployment`, `modelInfo` and `modelFacts`; the latter two retain the model's
+original JSON envelopes, selector fields and languages. No client-supplied URL
+or mutable container alias is accepted.
+
+The service validates the tenant/registration and immutable image/container
+identity, resolves the current hostname through Docker inspection, reads
+model-info, model-facts and model-info again, then revalidates the deployment
+and inspected name. A stale pin or mid-read upgrade fails closed (409); a removed
+or foreign registration is rejected (404). Missing/invalid identity is 400.
+Unreachable or invalid runtime metadata is an error, not empty usable metadata.
+The transport permits only the two metadata endpoints, rejects redirects and
+bounds each envelope to 4 MiB. Reads do not load weights or run inference.
+
+Study-service uses this endpoint both for pinned execution facts and managed
+model details. Static DNS URLs remain for standalone execution only. Roll out
+this endpoint before the companion study-service API/all-worker image; no new
+migration or inference image is needed. Roll back study-service before removing
+the endpoint. Metadata failures do not authorize retries or historical replay.
+
 Deploy this backend before enabling the companion study-service change. API and
 workers must share the new study-service image and its additive deployment-column
 migration; drain or explicitly redispatch legacy unpinned queued jobs. Adapters,

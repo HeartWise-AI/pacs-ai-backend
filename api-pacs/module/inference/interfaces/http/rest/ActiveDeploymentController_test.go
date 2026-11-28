@@ -30,10 +30,13 @@ import (
 type deploymentFixture struct {
 	repository.InferenceQueryRepositoryInterface
 	dockerTypes.DockerSDKInterface
-	mu      sync.Mutex
-	version string
-	removed bool
-	calls   int
+	dockerAPI.DockerInferenceAPIInterface
+	mu               sync.Mutex
+	version          string
+	removed          bool
+	calls            int
+	metadataCalls    []string
+	metadataMutation string
 }
 
 func (f *deploymentFixture) model() entity.InferenceModel {
@@ -89,13 +92,36 @@ func (f *deploymentFixture) Predict(_ context.Context, id string, request docker
 	return dockerAPI.PredictResponse{Success: true, Data: map[string]interface{}{"version": version, "containerId": id}}, nil
 }
 
+func (f *deploymentFixture) ReadModelMetadata(_ context.Context, name, endpoint string) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.metadataCalls = append(f.metadataCalls, name+"/"+endpoint)
+	if endpoint == "model-info" {
+		version := f.version
+		if f.metadataMutation == "wrong-version" {
+			version = "8.0.0"
+		}
+		return json.RawMessage(fmt.Sprintf(`{"success":true,"data":{"modelName":"DeepCORO-CTO","version":%q}}`, version)), nil
+	}
+	switch f.metadataMutation {
+	case "upgrade":
+		f.version = "9.1.0"
+	case "removal":
+		f.removed = true
+	case "unreachable":
+		return nil, errors.New("unreachable")
+	}
+	return json.RawMessage(`{"success":true,"data":{"en":{"requiredInferenceViewLabels":["synthetic"]},"fr":{"description":"exemple"}}}`), nil
+}
+
 func newDeploymentFixture() (*deploymentFixture, *http.ServeMux) {
 	f := &deploymentFixture{version: "9.0.0"}
-	svc := &service.InferenceCommandService{InferenceQueryRepositoryInterface: f, DockerSDKInterface: f, ModelManager: f}
+	svc := &service.InferenceCommandService{InferenceQueryRepositoryInterface: f, DockerSDKInterface: f, ModelManager: f, DockerInferenceAPIInterface: f}
 	controller := &InferenceCommandController{InferenceCommandServiceInterface: svc}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/internal/v1/inference/deployments", controller.GetActiveDeployments)
 	mux.HandleFunc("/internal/v1/inference/predict", controller.PredictPreparedInferenceModel)
+	mux.HandleFunc("/internal/v1/inference/metadata", controller.GetDeploymentMetadata)
 	mux.HandleFunc("/fixture/version", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(405)

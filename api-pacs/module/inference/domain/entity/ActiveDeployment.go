@@ -1,6 +1,9 @@
 package entity
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 type deploymentContextKey struct{}
 
@@ -31,4 +34,11 @@ type ActiveDeploymentRegistry struct {
 	SchemaVersion int                `json:"schemaVersion"`
 	Revision      string             `json:"revision"`
 	Models        []ActiveDeployment `json:"models"`
+}
+
+// Metadata envelopes remain unmodified, including selector fields and locales.
+type DeploymentMetadata struct {
+	Deployment ActiveDeployment `json:"deployment"`
+	ModelInfo  json.RawMessage  `json:"modelInfo"`
+	ModelFacts json.RawMessage  `json:"modelFacts"`
 }
