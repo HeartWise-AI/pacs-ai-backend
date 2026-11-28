@@ -124,12 +124,14 @@ def test_html_has_research_banner():
     page = CustomPredictionService.render_html(result)
     assert "Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions" in page
     assert "arXiv:2611.27517" in page
-    # PanEcho 1.1.2 layout: same title, AS screening section, PanEcho finding keys, no AS grade row
-    assert "Echocardiographic Analysis Report" in page and "Aortic stenosis screening (AI)" in page
-    assert "P(severe AS)" in page and "0.11" in page
-    assert "Left ventricular (LV) ejection fraction" in page and "66.8 %" in page
-    assert "Mitral valve regurgitation" in page and "Trace (P 0.56)" in page
-    assert "aortic_stenosis_grade" not in page
+    # 0.1.6: structured echo report, banner first, AS screening inside the aortic valve subsection, conclusion last.
+    assert page.index("research-banner") < page.index('id="section-lv"') < page.index('id="section-av"') < page.index('id="conclusion"')
+    av = page[page.index('id="section-av"'):page.index('id="conclusion"')]
+    assert "AI aortic stenosis screening (not a diagnosis)" in av and "P(severe AS)" in av and "11 %" in av
+    assert "LV ejection fraction" in page and "66.8 %" in page
+    assert "Mitral valve regurgitation" in page and "trace" in page
+    assert "Aortic stenosis screening (AI)" not in page and "aortic_stenosis_grade" not in page
+    assert "Conclusion / Résultats pertinents" in page
 
 
 def test_render_report_contract_and_banner():
@@ -144,8 +146,16 @@ def test_render_report_contract_and_banner():
                                                              "meanGradient": 31.0}, "ejectionFraction": 67.0}},
               "diagnosis": "x", "modelRecommendations": {}}
     page = main._render_stored_result({"result": stored})
-    assert page.index("Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions") < page.index("Echocardiographic Analysis Report</h1>")
-    for bad in ({}, {"result": {}}, {"result": stored, "extra": 1}, {"result": {"predictions": {"summary": {}}}}):
+    assert page.index("Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions") < page.index("<h1>Echocardiography report")
+    measured = {"schema": "echo-sr-measurements/1", "measurements": [],
+                "summary": {"avVmax": {"value": 4.8, "unit": "m/s"}, "avMeanGradient": {"value": 57, "unit": "mmHg"}},
+                "asGrading": {"grade": "severe", "label": "Severe AS (measured)", "labelFr": "Sténose aortique sévère (mesurée)"}}
+    page = main._render_stored_result({"result": stored, "measured": measured, "sex": "F"})
+    av = page[page.index('id="section-av"'):]
+    assert av.index("Severe AS (measured)") < av.index("AI aortic stenosis screening")
+    assert "Aortic valve — Severe aortic stenosis (measured: Vmax 4.80 m/s, MG 57 mmHg)" in page
+    for bad in ({}, {"result": {}}, {"result": stored, "extra": 1}, {"result": {"predictions": {"summary": {}}}},
+                {"result": stored, "measured": {"schema": "other"}}):
         with pytest.raises(main.ResultError):
             main._render_stored_result(bad)
 
@@ -166,9 +176,13 @@ def test_guards_and_binary_wording():
 
     heads = {"rv_systolic_dysfunction": {"type": "classification", "probability": 0.9, "threshold": 0.1, "called": True},
              "rv_enlargement": {"type": "classification", "probability": 0.01, "threshold": 0.1, "called": False}}
-    diagnosis = CustomPredictionService.report_inputs({"allHeads": heads})["diagnosis"]
-    assert diagnosis["RV systolic function"] == "Reduced (P 0.90)"
-    assert diagnosis["RV size"] == "Normal (P 0.01)"
+    report = CustomPredictionService.structured_report({"allHeads": heads})
+    rv = next(s for s in report["sections"] if s["id"] == "rv")
+    rows = {row["key"]: row for row in rv["ai"]}
+    assert rows["rv_systolic_dysfunction"]["display"] == "called" and rows["rv_systolic_dysfunction"]["flagged"]
+    assert rows["rv_enlargement"]["display"] == "not called" and not rows["rv_enlargement"]["flagged"]
+    assert [i["line"]["en"] for i in report["conclusion"]] == [
+        "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)"]
 
 
 def test_skips_are_successful_results_with_a_reason(monkeypatch):
