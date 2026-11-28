@@ -96,22 +96,25 @@ def test_html_report_shows_screening_section_outside_the_findings():
         "recommendations": {"en": "x", "fr": "y"},
     })
 
-    assert "Aortic stenosis screening (AI)" in html
-    assert "P(severe AS)" in html and "0.20" in html
-    assert "P(any AS)" in html and "0.57" in html
-    assert "AI estimate, under-estimates severe AS" in html
+    # 1.1.4: the screening scores sit in the aortic valve subsection of the structured report.
+    av = html[html.index('id="section-av"'):]
+    assert "AI aortic stenosis screening (not a diagnosis)" in av
+    assert "P(severe AS)" in av and "20 %" in av
+    assert "P(any AS)" in av and "57 %" in av
+    assert "AV peak velocity (AI estimate)" in av
     # Not counted as an urgent/abnormal finding and not shown as a diagnosis card.
     assert "Urgent Abnormalities Detected" not in html
     assert ">Aortic valve stenosis<" not in html
 
 
-def test_model_facts_and_manifest_are_1_1_3_with_the_1_1_2_changelog():
+def test_model_facts_and_manifest_are_1_1_4_with_the_1_1_2_and_1_1_3_changelogs():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
 
-    assert info["version"] == "1.1.3"
+    assert info["version"] == "1.1.4"
     for language in ("en", "fr"):
-        assert facts[language]["Summary"]["Version"] == "1.1.3"
+        assert facts[language]["Summary"]["Version"] == "1.1.4"
+        assert "1.1.4" in facts[language]["Changelogs"]
         assert "1.1.2" in facts[language]["Changelogs"]
         assert "1.1.3" in facts[language]["Changelogs"]
     assert "screening" in facts["en"]["Warnings_and_limitations"]["Risks"]

@@ -34,6 +34,8 @@ from utils.as_calibration import (
     load_calibration,
 )
 from utils.html_parser import HTMLParser
+from utils import echo_report
+from utils.echo_sr import build_result_from_datasets, is_sr_dataset
 from utils.http_utils import Config, PredictRequest
 from utils.genericLogic import BasePredictionService
 
@@ -456,6 +458,55 @@ class CustomPredictionService(BasePredictionService):
                 f"{corrected:.1f} {units} ({AS_VMAX_CALIBRATED_LABEL}; uncorrected {raw:.1f} {units})"
             )
 
+    def binary_probabilities(self, predictions: Dict[str, Union[float, torch.Tensor]]) -> Dict[str, float]:
+        """Sigmoid output of every binary head, by description: P(class with index 1 in
+        output_class_mapping.json). Presentation only (1.1.4): the labels still use the 0.5 rule."""
+        class_mapping = getattr(self.__class__, "_output_class_mapping", None)
+        if class_mapping is None:
+            with open(os.path.join("models", "output_class_mapping.json"), "r") as fp:
+                class_mapping = self.__class__._output_class_mapping = json.load(fp)
+        reserved = {'description', 'units', 'unit', 'normal_range', 'thresholds', 'note', 'indexed_normal'}
+        out: Dict[str, float] = {}
+        for head, value in predictions.items():
+            head_cfg = class_mapping.get(head) or {}
+            if not head_cfg or "regression" in head_cfg:
+                continue
+            labels = {k: v for k, v in head_cfg.items() if k not in reserved}
+            if len(labels) != 2:
+                continue
+            scalar = value.squeeze().item() if isinstance(value, torch.Tensor) else float(value)
+            out[head_cfg.get('description', head)] = round(float(scalar), 6)
+        return out
+
+    def _request_measured(self) -> Optional[Dict[str, Any]]:
+        """echo-sr-measurements/1 result of the SR instances sent with the request, if any."""
+        datasets = getattr(self, "_request_sr_datasets", None) or []
+        if not datasets:
+            return None
+        try:
+            return build_result_from_datasets(datasets)
+        except Exception as e:  # the report must never fail the prediction
+            print(f"echo SR parsing failed: {type(e).__name__}: {e}")
+            return None
+
+    def structured_report(self, diagnosis_dict: Dict[str, str], predictions_serializable: Dict[str, Any],
+                          binary: Dict[str, float]) -> Optional[Dict[str, Any]]:
+        try:
+            return echo_report.build_report(
+                echo_report.MODEL_PANECHO,
+                {
+                    "diagnosis": diagnosis_dict,
+                    "predictions": predictions_serializable,
+                    "binaryProbabilities": binary,
+                    "asScreening": aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+                },
+                self._request_measured(),
+                getattr(self, "_request_sex", None),
+            )
+        except Exception as e:  # presentation only: never fail the prediction
+            print(f"structured report failed: {type(e).__name__}: {e}")
+            return None
+
     def _get_recommendations(self, diagnosis_dict: Dict[str, str], language: str) -> str:
         """Generate clinical recommendations based on echocardiographic findings.
         
@@ -753,6 +804,10 @@ class CustomPredictionService(BasePredictionService):
         """Extract and filter multi-frame DICOMs from the request payload."""
         dicoms = []
         total = 0
+        # Report-only inputs (1.1.4): echo SR instances sent with the study and the patient sex.
+        # They never reach the model.
+        self._request_sr_datasets = []
+        self._request_sex = None
         # Requests built by utils.fast_request keep large strings as views of the body.
         resolve_payload = getattr(request, "payload", lambda value: value)
         for series_number in request.seriesInstanceImages:
@@ -783,6 +838,12 @@ class CustomPredictionService(BasePredictionService):
                 dicom = pydicom.dcmread(BytesIO(dicom_data))
                 del dicom_data
                 self._time("dicom_parse", started)
+
+                if self._request_sex is None and getattr(dicom, "PatientSex", None):
+                    self._request_sex = echo_report.normalize_sex(dicom.PatientSex)
+                if is_sr_dataset(dicom):
+                    self._request_sr_datasets.append(dicom)
+                    continue
 
                 # Skip single-frame DICOMs — PanEcho expects video clips
                 num_frames = getattr(dicom, 'NumberOfFrames', None)
@@ -876,9 +937,13 @@ class CustomPredictionService(BasePredictionService):
             }
         
         # Prepare comprehensive data for HTML parser
+        binary = self.binary_probabilities(probability)
         html_data = {
+            'report': self.structured_report(diagnosis_dict, predictions_serializable, binary),
+            'modelLabel': 'PanEcho',
             'diagnosis': diagnosis,
             'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+            'binaryProbabilities': binary,
             'probability': predictions_serializable,
             'recommendations': {
                 'en': recommendations_en,
@@ -958,10 +1023,14 @@ class CustomPredictionService(BasePredictionService):
             recommendations_en = "Error in _get_recommendations"
             recommendations_fr = "Error in _get_recommendations"
 
+        binary = self.binary_probabilities(probability)
         return {
             'diagnosis': json.dumps(diagnosis_dict),
             'predictions': predictions_serializable,
             'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+            # 1.1.4, presentation only: binary-head probabilities and the structured report.
+            'binaryProbabilities': binary,
+            'structuredReport': self.structured_report(diagnosis_dict, predictions_serializable, binary),
             'modelRecommendations': {
                 'en': recommendations_en,
                 'fr': recommendations_fr,

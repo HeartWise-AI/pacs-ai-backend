@@ -137,5 +137,6 @@ def test_html_report_shows_the_calibrated_label(monkeypatch):
     html = HTMLParser.generate_detection_results(
         {"diagnosis": json.dumps(d), "asScreening": s, "probability": p, "recommendations": {"en": "x", "fr": "y"}})
     assert "MHI-calibrated screening label" in html and ">Significant AS likely<" in html
+    assert html.index('id="section-av"') < html.index("MHI-calibrated screening label") < html.index('id="conclusion"')
     assert "uncorrected model output" in html and "2.2 m/s" in html
     assert ">Aortic valve stenosis<" not in html  # never a diagnosis card
