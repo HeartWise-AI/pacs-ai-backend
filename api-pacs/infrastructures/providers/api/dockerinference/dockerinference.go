@@ -17,42 +17,19 @@ import (
 
 type DockerInferenceAPI struct{}
 
-var metadataClient = &http.Client{Timeout: 2 * time.Second}
+var metadataClient = newMetadataClient()
 var predictionClient = &http.Client{Timeout: 5 * time.Minute}
 
 // GetModelInfo gets the model info from the docker inference API
 func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName string) (types.GetModelInfoResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/api/inference/model-info", containerName), nil)
+	body, err := d.ReadModelMetadata(ctx, containerName, "model-info")
 	if err != nil {
 		log.Printf("Error: %v", err)
-		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-	}
-
-	// set headers
-	req.Header.Set("Content-Type", "application/json")
-
-	// request with context
-	resp, err := metadataClient.Do(req.WithContext(ctx))
-	if err != nil {
-		log.Printf("Error: %v", err)
-		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		response, err := io.ReadAll(resp.Body)
-		if err != nil {
-			log.Printf("Error: %v", err)
-			return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-		}
-		errorMessage := string(response)
-		log.Printf("Response: %v", errorMessage)
-
 		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
 	}
 
 	var response types.GetModelInfoResponse
-	err = json.NewDecoder(resp.Body).Decode(&response)
+	err = json.Unmarshal(body, &response)
 	if err != nil {
 		log.Printf("Error: %v", err)
 		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)

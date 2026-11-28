@@ -353,6 +353,7 @@ func (router *router) InitRouter() *chi.Mux {
 			), "internal_inference"))
 			r.Post("/predict", inferenceCommandController.PredictPreparedInferenceModel)
 			r.Get("/deployments", inferenceCommandController.GetActiveDeployments)
+			r.Get("/metadata", inferenceCommandController.GetDeploymentMetadata)
 		})
 
 		r.Route("/v1", func(r chi.Router) {
