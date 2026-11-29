@@ -130,6 +130,10 @@ const (
 	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
 	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
 	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
+	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
+	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.
+	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"

@@ -149,6 +149,10 @@ func modelUpgradeHTTPError(err error) (int, string, string) {
 // InferenceCommandController request controller for inference command
 type InferenceCommandController struct {
 	GPUAdministration GPUAdministration
+	// ModelWake starts sleeping models from the viewer; nil disables waking.
+	ModelWake ModelWaker
+	// SleepingModels lists models for the wake access check.
+	SleepingModels SleepingModelLister
 	// ModelArtifacts maps model references to model-info modelIds for
 	// custom-role model access. Nil denies users restricted to some models.
 	ModelArtifacts ModelArtifactResolver
@@ -263,6 +267,7 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 	userID := r.Context().Value(iamTypes.UserIDCtx).(string)
 
 	containerID := chi.URLParam(r, "containerID")
+	defer controller.beginModelUse(containerID)()
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,

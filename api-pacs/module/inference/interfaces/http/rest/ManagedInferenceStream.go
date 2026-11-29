@@ -161,6 +161,7 @@ func (controller *InferenceCommandController) predictPreparedStream(
 	headParsed := time.Now()
 
 	stream := &managedPredictStream{source: source, remaining: valueLength}
+	defer controller.beginModelUse(envelope.ContainerRef)()
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), envelope.TenantID, envelope.ContainerRef,
 		dockerInferenceTypes.PredictRequest{Stream: stream, StreamLength: valueLength},

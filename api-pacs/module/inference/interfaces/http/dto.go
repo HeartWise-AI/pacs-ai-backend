@@ -300,6 +300,8 @@ type GetInferenceAvailableModelResponse struct {
 	RejectFeedbackQuestionnaires  []interface{}                         `json:"rejectFeedbackQuestionnaires"`
 	OnboardingModelQuestionnaires []interface{}                         `json:"onboardingModelQuestionnaires"`
 	OutputMode                    entity.OutputMode                     `json:"outputMode"`
+	// State: "running", "sleeping" or "waking"; only with includeSleeping=true.
+	State string `json:"state,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {
