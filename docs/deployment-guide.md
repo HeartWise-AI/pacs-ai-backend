@@ -206,7 +206,7 @@ The same value must appear in both api-pacs `.env` and study-service `.env` for 
 ### 5.4 Third-party integrations (optional)
 - **DocuSign:** `DOCUSIGN_ACCOUNT_BASE_URI`, `DOCUSIGN_ACCOUNT_ID`, `DOCUSIGN_AUTH_SERVER`, `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_PRIVATE_KEY`, `DOCUSIGN_USER_ID`.
 - **Cloudflare Turnstile:** `CLOUDFLARE_SECRET_KEY`, `CLOUDFLARE_TURNSTILE_BASE_URL`.
-- **OpenAPI docs gate:** `OPENAPI_DOCS_PASSWORD` (basic-auth on the `/docs` route).
+- **OpenAPI docs gate:** `OPENAPI_DOCS_PASSWORD` (basic-auth user `sudo` on `/docs` and `/debug/vars`; unset or blank leaves both routes disabled).
 
 ### 5.5 Database credentials
 - Two Postgres instances — control plane (`5433`) and cardio-agent (`5434`).
@@ -696,7 +696,7 @@ Prometheus instrumentation is **wired up but not actively scraped** by default �
 | Service | Endpoint | Auth | Notes |
 |---|---|---|---|
 | study-service | `GET /metrics` | Bearer `STUDY_SERVICE_OPERATOR_TOKEN` | FastAPI + Celery exposition; uses `PROMETHEUS_MULTIPROC_DIR` shared between the API process and the worker so worker counters are aggregated |
-| api-pacs | `GET /debug/vars` | superuser-guarded (`X-FB-SUDO-KEY`) | Go [expvar](https://pkg.go.dev/expvar) — not Prometheus format; readable as JSON for ad-hoc inspection |
+| api-pacs | `GET /debug/vars` | Basic auth `sudo` / `OPENAPI_DOCS_PASSWORD`; disabled when the password is unset | Go [expvar](https://pkg.go.dev/expvar) — not Prometheus format; readable as JSON for ad-hoc inspection |
 
 To collect metrics, deploy Prometheus alongside the stack and add a scrape job for `study-service:8600/metrics` with the operator-token header. There's no built-in alerting — see §10.4 for recommended rules to author.
 
@@ -1095,7 +1095,7 @@ docker compose images > pacs-ai-versions.txt
 | `HTTP_SERVER_IDLE_TIMEOUT_SECONDS` | optional | `120` | Keep-alive idle timeout |
 | **Optional integrations** | | | |
 | `DOCUSIGN_*` (6 vars) | optional | — | DocuSign integration |
-| `OPENAPI_DOCS_PASSWORD` | optional | — | Basic-auth on `/docs` |
+| `OPENAPI_DOCS_PASSWORD` | optional | — | Basic-auth on `/docs` and `/debug/vars`; unset or blank disables both routes |
 | `ORCHESTRATOR_API_URL` | optional | — | URL of the optional orchestrator service |
 
 The bundled production Nginx terminates HTTPS and always redirects port 80 to
