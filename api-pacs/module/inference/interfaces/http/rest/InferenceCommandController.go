@@ -267,7 +267,18 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 	userID := r.Context().Value(iamTypes.UserIDCtx).(string)
 
 	containerID := chi.URLParam(r, "containerID")
-	defer controller.beginModelUse(containerID)()
+	endModelUse, admitted := controller.beginModelUse(containerID)
+	defer endModelUse()
+	if !admitted {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   modelGoingToSleepMessage,
+			ErrorCode: apiError.ModelGoingToSleep,
+		}
+		response.JSON(w)
+		return
+	}
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,

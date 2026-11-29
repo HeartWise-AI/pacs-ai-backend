@@ -61,6 +61,9 @@ type wakeSession struct {
 	tenantID    string
 	lastUsed    time.Time
 	active      int
+	// stopping: auto-sleep chose this idle container and is stopping it; new
+	// predictions are refused until the stop is done or abandoned.
+	stopping bool
 }
 
 // WakeRequest identifies the model to wake. ModelGPUMiB is the memory the
@@ -248,12 +251,12 @@ func (service *ModelWakeService) availableMiB(ctx context.Context, tenantID, pin
 			continue
 		}
 		matched++
-		if device.FreeMemoryMiB == nil {
+		free, measured := deviceFreeMiB(device)
+		if !measured {
 			// Unmeasured GPU: refuse rather than risk an out-of-memory error
 			// in the models already on it.
 			return 0, &WakeCapacityError{}
 		}
-		free := *device.FreeMemoryMiB
 		if device.ManagerCapacityMiB > 0 && device.ManagerAvailableMiB < free {
 			free = device.ManagerAvailableMiB
 		}
@@ -267,15 +270,37 @@ func (service *ModelWakeService) availableMiB(ctx context.Context, tenantID, pin
 	return smallest, nil
 }
 
+// deviceFreeMiB is a GPU's free memory: the device telemetry (sampled through a
+// running container pinned to it), else, when every container on it sleeps,
+// the manager's fresh per-process usage sample against the GPU's capacity.
+func deviceFreeMiB(device GPUDeviceView) (int, bool) {
+	if device.FreeMemoryMiB != nil {
+		return *device.FreeMemoryMiB, true
+	}
+	if device.ManagerCapacityMiB > 0 && device.ForeignMiB != nil && device.ManagedMiB != nil {
+		free := device.ManagerCapacityMiB - *device.ForeignMiB - *device.ManagedMiB
+		if free < 0 {
+			free = 0
+		}
+		return free, true
+	}
+	return 0, false
+}
+
 // Begin marks a prediction on a woken container as running; the returned
 // function ends it. Auto-sleep never stops a container with a running
-// prediction, and the end of one restarts its idle clock.
-func (service *ModelWakeService) Begin(ref string) func() {
+// prediction, and the end of one restarts its idle clock. ok is false while
+// auto-sleep is stopping the container: the prediction must not be sent.
+func (service *ModelWakeService) Begin(ref string) (end func(), ok bool) {
 	session := service.session(ref)
 	if session == nil {
-		return func() {}
+		return func() {}, true
 	}
 	service.mu.Lock()
+	if session.stopping {
+		service.mu.Unlock()
+		return func() {}, false
+	}
 	session.active++
 	session.lastUsed = service.now()
 	service.mu.Unlock()
@@ -286,7 +311,7 @@ func (service *ModelWakeService) Begin(ref string) func() {
 		}
 		session.lastUsed = service.now()
 		service.mu.Unlock()
-	}
+	}, true
 }
 
 func (service *ModelWakeService) session(ref string) *wakeSession {
@@ -330,32 +355,52 @@ func (service *ModelWakeService) RunIdleSleep(ctx context.Context) {
 }
 
 func (service *ModelWakeService) sleepIdle(ctx context.Context) {
+	// The choice and the "stopping" mark are one step under the lock, so a
+	// prediction admitted by Begin either comes first (the container is not
+	// chosen) or is refused (it never runs on a container being stopped).
 	service.mu.Lock()
-	due := make([]wakeSession, 0)
+	due := make([]*wakeSession, 0)
 	for _, session := range service.sessions {
-		if session.active == 0 && service.now().Sub(session.lastUsed) >= service.IdleTimeout {
-			due = append(due, *session)
+		if !session.stopping && session.active == 0 && service.now().Sub(session.lastUsed) >= service.IdleTimeout {
+			session.stopping = true
+			due = append(due, session)
 		}
 	}
 	service.mu.Unlock()
 	for _, session := range due {
-		info, err := service.Docker.GetContainerInfo(ctx, session.containerID)
-		if err == nil && info.Lifecycle == dockerTypes.LifecycleRunning {
-			if service.RefuseLifecycle != nil && service.RefuseLifecycle(ctx) != nil {
-				continue // retried on the next tick
-			}
-			if err := service.Docker.StopContainer(ctx, session.containerID); err != nil {
-				log.Printf("[model-wake] auto-sleep of %s failed: %v", session.name, err)
-				continue
-			}
-			log.Printf("[model-wake] auto-sleep tenant=%s model=%s container=%.12s idle=%s", session.tenantID, session.name, session.containerID, service.IdleTimeout)
-		}
+		forget := service.stopIdle(ctx, session)
 		service.mu.Lock()
-		if current, ok := service.sessions[session.containerID]; ok && current.active == 0 && service.now().Sub(current.lastUsed) >= service.IdleTimeout {
-			delete(service.sessions, session.containerID)
+		session.stopping = false
+		if forget {
+			if current, ok := service.sessions[session.containerID]; ok && current == session {
+				delete(service.sessions, session.containerID)
+			}
 		}
 		service.mu.Unlock()
 	}
+}
+
+// stopIdle stops one idle woken container. It reports whether the session can
+// be forgotten: the container is stopped (by this sweep or otherwise). Any
+// failure keeps the session, so a later tick retries.
+func (service *ModelWakeService) stopIdle(ctx context.Context, session *wakeSession) bool {
+	info, err := service.Docker.GetContainerInfo(ctx, session.containerID)
+	if err != nil {
+		log.Printf("[model-wake] auto-sleep of %s: inspection failed, retried later: %v", session.name, err)
+		return false
+	}
+	if info.Lifecycle != dockerTypes.LifecycleRunning {
+		return true
+	}
+	if service.RefuseLifecycle != nil && service.RefuseLifecycle(ctx) != nil {
+		return false // a model deployment runs; retried on the next tick
+	}
+	if err := service.Docker.StopContainer(ctx, session.containerID); err != nil {
+		log.Printf("[model-wake] auto-sleep of %s failed, retried later: %v", session.name, err)
+		return false
+	}
+	log.Printf("[model-wake] auto-sleep tenant=%s model=%s container=%.12s idle=%s", session.tenantID, session.name, session.containerID, service.IdleTimeout)
+	return true
 }
 
 // String describes the settings for the start-up log.

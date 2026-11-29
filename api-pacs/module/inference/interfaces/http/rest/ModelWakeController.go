@@ -17,7 +17,7 @@ import (
 // ModelWaker starts sleeping models and tracks predictions for auto-sleep.
 type ModelWaker interface {
 	Wake(ctx context.Context, request service.WakeRequest) (service.WakeResult, error)
-	Begin(ref string) func()
+	Begin(ref string) (end func(), ok bool)
 }
 
 // SleepingModelLister lists registered models whose container is stopped.
@@ -27,12 +27,15 @@ type SleepingModelLister interface {
 }
 
 // beginModelUse marks a prediction on a container for the auto-sleep clock.
-func (controller *InferenceCommandController) beginModelUse(ref string) func() {
+// ok is false while auto-sleep is stopping that container.
+func (controller *InferenceCommandController) beginModelUse(ref string) (end func(), ok bool) {
 	if controller.ModelWake == nil {
-		return func() {}
+		return func() {}, true
 	}
 	return controller.ModelWake.Begin(ref)
 }
+
+const modelGoingToSleepMessage = "The model is going to sleep. Start it again from the AI menu."
 
 // WakeInferenceModel starts a sleeping model the user may run (POST
 // /v1/inference/model/proxy/{ID}/wake, ID = registration id). The answer is
@@ -90,6 +93,7 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 
 	result, err := controller.ModelWake.Wake(r.Context(), service.WakeRequest{
 		TenantID: tenantID, UserID: userID, RegistrationID: registrationID, ModelID: target.ModelID,
+		ModelGPUMiB: target.GPUMemoryMiB,
 	})
 	if err != nil {
 		var capacity *service.WakeCapacityError

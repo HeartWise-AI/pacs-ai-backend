@@ -358,6 +358,9 @@ type GetInferenceAvailableModelResult struct {
 	ModelFacts     ModelFacts
 	Version        string
 	Provenance     *dockerInferenceTypes.ModelProvenance
+	// GPUMemoryMiB is the peak GPU memory the model declares (model-info
+	// resources); waking a sleeping model needs this much free.
+	GPUMemoryMiB int
 	// Capabilities is the optional-endpoint list of the last good model-info,
 	// so a busy or restarting container keeps its report capability.
 	Capabilities                  *dockerInferenceTypes.ModelCapabilities

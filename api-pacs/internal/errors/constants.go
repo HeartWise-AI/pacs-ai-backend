@@ -134,6 +134,8 @@ const (
 	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
 	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.
 	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
+	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
+	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"

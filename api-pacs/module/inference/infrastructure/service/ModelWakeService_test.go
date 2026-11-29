@@ -11,7 +11,9 @@ import (
 	"api-pacs/module/inference/domain/entity"
 )
 
-type wakeModelsFake struct{ models map[string]entity.InferenceModel }
+type wakeModelsFake struct {
+	models map[string]entity.InferenceModel
+}
 
 func (fake wakeModelsFake) SelectInferenceModelByID(_ context.Context, id string) (entity.InferenceModel, error) {
 	model, ok := fake.models[id]
@@ -166,7 +168,10 @@ func TestIdleSleepStopsOnlyIdleWokenModels(t *testing.T) {
 	docker.info["c1"] = info
 
 	*now = now.Add(30 * time.Minute)
-	end := service.Begin("med-gemma") // a prediction by container name
+	end, admitted := service.Begin("med-gemma") // a prediction by container name
+	if !admitted {
+		t.Fatal("a prediction on a running woken model must be admitted")
+	}
 	*now = now.Add(2 * time.Hour)
 	service.sleepIdle(context.Background())
 	if len(docker.stopped) != 0 {
@@ -184,9 +189,99 @@ func TestIdleSleepStopsOnlyIdleWokenModels(t *testing.T) {
 		t.Fatalf("expected auto-sleep, got %v", docker.stopped)
 	}
 	// Models this process did not wake are never stopped.
-	service.Begin("other")()
+	endOther, _ := service.Begin("other")
+	endOther()
 	service.sleepIdle(context.Background())
 	if len(docker.stopped) != 1 {
 		t.Fatal("unexpected stop")
+	}
+}
+
+// stopDockerFake blocks StopContainer until released, to admit a prediction
+// in the middle of an auto-sleep stop.
+type blockingStopDocker struct {
+	*wakeDockerFake
+	during     func()
+	inspectErr error
+}
+
+func (fake *blockingStopDocker) GetContainerInfo(ctx context.Context, id string) (dockerTypes.GetContainerInfoResult, error) {
+	if fake.inspectErr != nil {
+		return dockerTypes.GetContainerInfoResult{}, fake.inspectErr
+	}
+	return fake.wakeDockerFake.GetContainerInfo(ctx, id)
+}
+
+func (fake *blockingStopDocker) StopContainer(ctx context.Context, id string) error {
+	if fake.during != nil {
+		fake.during()
+	}
+	return fake.wakeDockerFake.StopContainer(ctx, id)
+}
+
+func wokenRunning(t *testing.T) (*ModelWakeService, *wakeDockerFake, *time.Time) {
+	t.Helper()
+	service, docker, now := newWakeFixture(dockerTypes.LifecycleStopped, "", gpu("g0", 20000))
+	if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	info := docker.info["c1"]
+	info.Lifecycle = dockerTypes.LifecycleRunning
+	docker.info["c1"] = info
+	*now = now.Add(2 * time.Hour)
+	return service, docker, now
+}
+
+func TestPredictionIsRefusedWhileAutoSleepStopsTheContainer(t *testing.T) {
+	service, docker, _ := wokenRunning(t)
+	admittedDuringStop := true
+	service.Docker = &blockingStopDocker{wakeDockerFake: docker, during: func() {
+		_, admittedDuringStop = service.Begin("med-gemma")
+	}}
+	service.sleepIdle(context.Background())
+	if admittedDuringStop {
+		t.Fatal("a prediction must not be admitted on a container auto-sleep is stopping")
+	}
+	if len(docker.stopped) != 1 {
+		t.Fatalf("expected the stop, got %v", docker.stopped)
+	}
+	if _, ok := service.Begin("med-gemma"); !ok {
+		t.Fatal("after the stop the session is gone: Begin no longer refuses")
+	}
+}
+
+func TestInspectionFailureKeepsTheSessionForALaterTick(t *testing.T) {
+	service, docker, _ := wokenRunning(t)
+	failing := &blockingStopDocker{wakeDockerFake: docker, inspectErr: errors.New("docker busy")}
+	service.Docker = failing
+	service.sleepIdle(context.Background())
+	if len(docker.stopped) != 0 {
+		t.Fatal("nothing can be stopped while inspection fails")
+	}
+	failing.inspectErr = nil
+	service.sleepIdle(context.Background())
+	if len(docker.stopped) != 1 {
+		t.Fatalf("the session must survive a failed inspection and stop later, got %v", docker.stopped)
+	}
+}
+
+func TestDeclaredModelMemoryIsRequired(t *testing.T) {
+	service, _, _ := newWakeFixture(dockerTypes.LifecycleStopped, "", gpu("g0", 5000))
+	// 3,320 MiB declared + 1,000 margin fits in 5,000 MiB (the 10,000 default would not).
+	if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1", ModelGPUMiB: 3320}); err != nil {
+		t.Fatalf("declared memory must be used, got %v", err)
+	}
+}
+
+func TestSleepingGPUUsesProcessSamplesWhenNoContainerProbesIt(t *testing.T) {
+	device := GPUDeviceView{UUID: "g0", ManagerCapacityMiB: 24000, ManagerAvailableMiB: 24000, ForeignMiB: intPtr(4000), ManagedMiB: intPtr(0)}
+	service, _, _ := newWakeFixture(dockerTypes.LifecycleStopped, "g0", device)
+	if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); err != nil {
+		t.Fatalf("a GPU whose containers all sleep must still be measurable, got %v", err)
+	}
+	unmeasured, _, _ := newWakeFixture(dockerTypes.LifecycleStopped, "g0", GPUDeviceView{UUID: "g0", ManagerCapacityMiB: 24000})
+	var capacity *WakeCapacityError
+	if _, err := unmeasured.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); !errors.As(err, &capacity) {
+		t.Fatalf("an unmeasured GPU must still be refused, got %v", err)
 	}
 }
