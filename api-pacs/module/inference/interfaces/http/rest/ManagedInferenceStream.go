@@ -161,7 +161,14 @@ func (controller *InferenceCommandController) predictPreparedStream(
 	headParsed := time.Now()
 
 	stream := &managedPredictStream{source: source, remaining: valueLength}
-	defer controller.beginModelUse(envelope.ContainerRef)()
+	endModelUse, admitted := controller.beginModelUse(envelope.ContainerRef)
+	defer endModelUse()
+	if !admitted {
+		// Read the upload so the client receives this answer, not a reset.
+		_, _ = io.Copy(io.Discard, source)
+		writeManagedInferenceResponse(w, http.StatusServiceUnavailable, modelGoingToSleepMessage, apiError.ModelGoingToSleep)
+		return true
+	}
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), envelope.TenantID, envelope.ContainerRef,
 		dockerInferenceTypes.PredictRequest{Stream: stream, StreamLength: valueLength},

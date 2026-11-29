@@ -114,6 +114,7 @@ func (service *InferenceQueryService) modelInfoFromImage(ctx context.Context, co
 		ModelName:                     info.ModelName,
 		Version:                       info.Version,
 		Provenance:                    info.Provenance,
+		GPUMemoryMiB:                  info.Resources.PeakMemoryMiB,
 		Capabilities:                  info.Capabilities,
 		DicomTargetLevel:              info.DicomTargetLevel,
 		DicomUploadMin:                info.DicomUploadMin,

@@ -43,7 +43,7 @@ func (fake *fakeWaker) Wake(_ context.Context, request service.WakeRequest) (ser
 	return service.WakeResult{State: service.ModelStateWaking, ContainerID: "c-mg"}, nil
 }
 
-func (fake *fakeWaker) Begin(string) func() { return func() {} }
+func (fake *fakeWaker) Begin(string) (func(), bool) { return func() {}, true }
 
 func wakeRequest(t *testing.T, id string, access accessEntity.Access) *http.Request {
 	t.Helper()
