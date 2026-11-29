@@ -488,6 +488,7 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 					ModelFacts:                    types.ModelFacts(modelFacts.Data),
 					Version:                       modelInfo.Data.Version,
 					Provenance:                    modelInfo.Data.Provenance,
+					GPUMemoryMiB:                  modelInfo.Data.Resources.PeakMemoryMiB,
 					Capabilities:                  modelInfo.Data.Capabilities,
 					DicomTargetLevel:              modelInfo.Data.DicomTargetLevel,
 					DicomUploadMin:                modelInfo.Data.DicomUploadMin,
