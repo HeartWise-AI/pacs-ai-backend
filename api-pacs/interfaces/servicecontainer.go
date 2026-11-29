@@ -562,6 +562,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
+		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		MedLog:                                  medLogRecorder(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{

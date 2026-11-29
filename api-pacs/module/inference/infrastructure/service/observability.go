@@ -35,6 +35,7 @@ var inferenceQuotaEvents = map[string]struct{}{
 
 var inferenceInputRejectionReasons = map[string]struct{}{
 	"invalid_input": {}, "model_bounds": {}, "invalid_model_configuration": {},
+	"download_limit": {}, "download_capacity": {},
 }
 
 // ObserveInferenceQuotaEvent records bounded operational outcomes without
