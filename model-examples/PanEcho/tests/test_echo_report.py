@@ -302,3 +302,27 @@ def test_thresholds_file_is_versioned_with_references():
     text = json.dumps(CFG).casefold()
     for drug in ("mg/kg", "dose", "furosemide", "beta-blocker", "anticoag"):
         assert drug not in text
+
+
+def test_rv_s_prime_uses_the_systolic_tissue_velocity_not_the_first_sr_entry():
+    # RV tissue Doppler can carry e' and a' entries before S'; the cardiac phase decides which is S'.
+    measured = {"measurements": [
+        {"site": "Right Ventricle", "measurement": "Peak Tissue Velocity", "value": 8.0, "unit": "cm/s",
+         "cardiacPhase": "Early Diastole"},
+        {"site": "Right Ventricle", "measurement": "Peak Tissue Velocity", "value": 12.0, "unit": "cm/s",
+         "cardiacPhase": "Systole"},
+    ]}
+    assert er.measured_metrics(measured)["rvSPrime"]["value"] == 12.0
+    only_diastolic = {"measurements": measured["measurements"][:1]}
+    assert "rvSPrime" not in er.measured_metrics(only_diastolic)
+    no_phase = {"measurements": [{"site": "Right Ventricle", "measurement": "Peak Tissue Velocity",
+                                  "value": 11.0, "unit": "cm/s"}]}
+    assert er.measured_metrics(no_phase)["rvSPrime"]["value"] == 11.0
+
+
+def test_json_response_keeps_the_structured_report_and_binary_probabilities():
+    from utils.http_utils import JsonPredictionResponse
+    body = JsonPredictionResponse(predictions={}, diagnosis="{}", structuredReport={"schema": "s"},
+                                  binaryProbabilities={"a": 0.5}, modelRecommendations=None).model_dump()
+    assert body["structuredReport"] == {"schema": "s"}
+    assert body["binaryProbabilities"] == {"a": 0.5}
