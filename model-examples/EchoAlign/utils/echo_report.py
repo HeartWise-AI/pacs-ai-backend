@@ -1,0 +1,763 @@
+"""Structured echo report: sections in standard echo order, measured SR values first, then AI
+estimates, and a conclusion that lists only positive, actionable findings by structure.
+
+Pure functions, no model and no I/O except reading the thresholds file. The same module is used
+by PanEcho, EchoAlign (model HTML report) and CardioAgent (chat summary); the PACS-AI viewer has
+a TypeScript port. Cut-offs, routing and wording live in ``echo_report_thresholds.json``
+(versioned, with literature references); change them there, not here.
+
+Inputs:
+- ``measured``: the ``echo-sr-measurements/1`` result (study-service pseudo-model) or ``None``.
+- ``model`` + ``result``: the stored JSON result of PanEcho (1.1.x/1.2.x) or EchoAlign (0.1.x).
+- ``sex``: 'male', 'female' or None (sex-specific cut-offs use the male values when unknown).
+
+Rules:
+- Each SR measurement goes to a section by its Finding Site (``srRouting``).
+- Measured abnormalities use guideline cut-offs (``measuredRules``). AI findings are positive at
+  the model's released or calibrated threshold (``aiRules``).
+- Precedence per finding (concept): when the SR has a value for it, the measured grading wins.
+  Measured positive and AI negative: the measured line notes the discordance. Measured normal and
+  AI positive: no conclusion line; the section carries a discordance note.
+- Conclusion order: structures in echo order; within a structure measured lines, then AI lines.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+SCHEMA = "echo-structured-report/1"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_DEFAULT_PATHS = (
+    os.path.join(_HERE, "..", "data", "echo_report_thresholds.json"),
+    os.path.join(_HERE, "echo_report_thresholds.json"),
+)
+_CONFIG_CACHE: Dict[str, Dict[str, Any]] = {}
+
+MODEL_PANECHO = "PanEcho"
+MODEL_ECHOALIGN = "EchoAlign"
+
+
+def load_config(path: Optional[str] = None) -> Dict[str, Any]:
+    candidates = [path] if path else list(_DEFAULT_PATHS)
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            real = os.path.realpath(candidate)
+            if real not in _CONFIG_CACHE:
+                with open(real, "r", encoding="utf-8") as fp:
+                    _CONFIG_CACHE[real] = json.load(fp)
+            return _CONFIG_CACHE[real]
+    raise FileNotFoundError("echo_report_thresholds.json not found")
+
+
+def model_family(model_name: Optional[str]) -> Optional[str]:
+    name = (model_name or "").casefold()
+    if name.startswith("echoalign"):
+        return MODEL_ECHOALIGN
+    if name.startswith("panecho"):
+        return MODEL_PANECHO
+    return None
+
+
+def normalize_sex(sex: Any) -> Optional[str]:
+    text = str(sex or "").strip().casefold()
+    if text in {"m", "male", "man", "homme", "h"}:
+        return "male"
+    if text in {"f", "female", "woman", "femme"}:
+        return "female"
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Formatting
+# ---------------------------------------------------------------------------------------------
+
+
+def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def format_number(value: float, digits: int, lang: str = "en") -> str:
+    text = f"{value:.{digits}f}"
+    return text.replace(".", ",") if lang == "fr" else text
+
+
+def format_value(value: float, unit: Optional[str], digits: int, lang: str = "en") -> str:
+    unit = (unit or "").strip()
+    text = format_number(value, digits, lang)
+    if not unit:
+        return text
+    return f"{text} {unit}"
+
+
+def format_percent(probability: Optional[float]) -> Optional[str]:
+    if probability is None:
+        return None
+    pct = probability * 100.0
+    if 0 < pct < 1:
+        return "<1 %"
+    return f"{round(pct):d} %"
+
+
+def _digits_for(unit: str) -> int:
+    if unit in {"m/s", "cm", "cm2", "cm²", "m²"}:
+        return 2
+    if unit in {"%", "mmHg", "ml", "mL", "ms", "1/min", "l/min"}:
+        return 0
+    return 1
+
+
+def _unit_display(unit: Any) -> str:
+    unit = str(unit or "")
+    return {"cm2": "cm²", "ml": "mL", "ml/m2": "mL/m²", "m2": "m²", "(l/min)/m2": "L/min/m²", "l/min": "L/min"}.get(unit, unit)
+
+
+# ---------------------------------------------------------------------------------------------
+# SR routing by Finding Site
+# ---------------------------------------------------------------------------------------------
+
+
+def route_sr_measurement(entry: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """Section id of one echo-sr measurement, or None when it is not shown (patient data)."""
+    cfg = cfg or load_config()
+    routing = cfg["srRouting"]
+    site = str(entry.get("site") or "").strip().casefold()
+    name = str(entry.get("measurement") or "").strip().casefold()
+    for override in routing.get("measurementOverrides", []):
+        if override["contains"] in name and (not override.get("site") or override["site"] == site):
+            return override["section"]
+    if site in routing["sites"]:
+        return routing["sites"][site]
+    for pattern in routing.get("sitePatterns", []):
+        if pattern["contains"] in site:
+            return pattern["section"]
+    if site in routing.get("ignoredSites", []) or not site:
+        return None
+    return "other"
+
+
+def _measurement_label(entry: Mapping[str, Any]) -> str:
+    label = str(entry.get("measurement") or "")
+    qualifiers = [str(entry[k]) for k in ("method", "flowDirection", "cardiacPhase", "mode", "view") if entry.get(k)]
+    site = str(entry.get("site") or "")
+    generic = {"peak velocity", "peak gradient", "mean gradient", "velocity time integral", "diameter",
+               "cardiovascular orifice area", "cardiovascular orifice diameter", "pressure half-time",
+               "deceleration time", "volume flow", "flow radius", "alias velocity", "stroke volume",
+               "cardiac output", "cardiac index", "peak tissue velocity", "mean velocity",
+               "peak instantaneous flow rate", "acceleration time", "deceleration slope",
+               "acceleration slope", "ejection time", "stroke index", "area", "distance"}
+    if label.casefold() in generic and site:
+        label = f"{site} {label[0].lower()}{label[1:]}"
+    if qualifiers:
+        label = f"{label} ({', '.join(qualifiers)})"
+    return label
+
+
+# ---------------------------------------------------------------------------------------------
+# Measured metrics and rules
+# ---------------------------------------------------------------------------------------------
+
+
+def _is_regurgitant(entry: Mapping[str, Any]) -> bool:
+    return "regurg" in str(entry.get("flowDirection") or "").casefold()
+
+
+def _metric_from_measurements(spec: Mapping[str, Any], measurements: List[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    sites = [s.casefold() for s in spec.get("site", [])]
+    names = [n.casefold() for n in spec.get("measurement", [])]
+    prefix = str(spec.get("measurementPrefix") or "").casefold()
+    found = []
+    for entry in measurements:
+        site = str(entry.get("site") or "").casefold()
+        name = str(entry.get("measurement") or "").casefold()
+        if sites and site not in sites:
+            continue
+        if names and name not in names:
+            continue
+        if prefix and not name.startswith(prefix):
+            continue
+        if not names and not prefix:
+            continue
+        if spec.get("antegrade") and _is_regurgitant(entry):
+            continue
+        if _finite(entry.get("value")) is None:
+            continue
+        found.append(entry)
+    phases = [p.casefold() for p in spec.get("cardiacPhase", [])]
+    if phases:
+        # The phase decides what an entry measures (RV S' is the systolic tissue velocity); SR order must not.
+        phased = [e for e in found if str(e.get("cardiacPhase") or "").casefold() in phases]
+        found = phased or [e for e in found if not e.get("cardiacPhase")]
+    if not found:
+        return None
+    chosen = None
+    for word in spec.get("prefer", []):
+        matching = [e for e in found if word in str(e.get("method") or "").casefold()]
+        if matching:
+            chosen = matching[0]
+            break
+    if chosen is None:
+        chosen = max(found, key=lambda e: float(e["value"])) if spec.get("max") else found[0]
+    return {"value": float(chosen["value"]), "method": chosen.get("method")}
+
+
+def measured_metrics(measured: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """Graded values read from an echo-sr-measurements result: {metric: {value, unit, label, digits, method}}."""
+    cfg = cfg or load_config()
+    if not isinstance(measured, Mapping):
+        return {}
+    summary = measured.get("summary") if isinstance(measured.get("summary"), Mapping) else {}
+    measurements = [m for m in measured.get("measurements") or [] if isinstance(m, Mapping)]
+    out: Dict[str, Dict[str, Any]] = {}
+    for metric, spec in cfg["metrics"].items():
+        if metric == "comment":
+            continue
+        found = None
+        if spec.get("summary"):
+            item = summary.get(spec["summary"])
+            if isinstance(item, Mapping) and _finite(item.get("value")) is not None:
+                found = {"value": float(item["value"]), "method": item.get("method")}
+        else:
+            found = _metric_from_measurements(spec, measurements)
+        if found is None:
+            continue
+        value = found["value"] * float(spec.get("scale", 1.0))
+        if spec.get("abs"):
+            value = abs(value)
+        out[metric] = {"value": value, "unit": spec.get("unit", ""), "label": spec["label"],
+                       "digits": spec.get("digits", 1), "method": found.get("method")}
+    for metric, spec in cfg.get("derivedMetrics", {}).items():
+        if metric == "comment":
+            continue
+        if spec.get("prefer") and spec["prefer"] in out:
+            base = out[spec["prefer"]]
+            out[metric] = {**base, "label": spec["label"], "unit": spec["unit"], "digits": spec["digits"]}
+            continue
+        if spec.get("maxOf"):
+            parts = [(m, out[m]) for m in spec["maxOf"] if m in out]
+            if parts:
+                name, best = max(parts, key=lambda p: p[1]["value"])
+                out[metric] = {"value": best["value"], "unit": spec["unit"], "label": best["label"],
+                               "digits": spec["digits"], "method": None, "from": name}
+            continue
+        num, den = out.get(spec.get("numerator", "")), out.get(spec.get("denominator", ""))
+        if num and den and den["value"] > 0:
+            out[metric] = {"value": num["value"] / den["value"], "unit": spec["unit"], "label": spec["label"],
+                           "digits": spec["digits"], "method": None, "derived": True}
+    return out
+
+
+def _cuts(rule: Mapping[str, Any], sex: Optional[str]) -> List[float]:
+    cuts = rule.get("cuts") or {}
+    if "any" in cuts:
+        return list(cuts["any"])
+    return list(cuts.get(sex or "male") or cuts.get("male") or [])
+
+
+def grade_value(rule: Mapping[str, Any], value: float, sex: Optional[str], digits: Optional[int] = None) -> int:
+    """0 when normal, else the 1-based level of the most severe cut crossed.
+
+    The value is compared as displayed (rounded to ``digits``), the way it is read clinically.
+    """
+    if digits is not None:
+        value = round(value, digits)
+    level = 0
+    for index, cut in enumerate(_cuts(rule, sex)):
+        compare = rule.get("compare")
+        crossed = (
+            (compare == "gt" and value > cut) or (compare == "ge" and value >= cut)
+            or (compare == "lt" and value < cut) or (compare == "le" and value <= cut)
+        )
+        if crossed:
+            level = index + 1
+    return level
+
+
+def _metric_text(metric: Mapping[str, Any], lang: str) -> str:
+    text = f"{metric['label'][lang]} {format_value(metric['value'], metric.get('unit'), metric.get('digits', 1), lang)}"
+    if metric.get("method"):
+        text += f" ({metric['method']})"
+    return text
+
+
+def _as_values_text(measured: Mapping[str, Any], lang: str) -> str:
+    summary = measured.get("summary") or {}
+    parts = []
+    for key, label, digits, unit in (("avVmax", "Vmax", 2, "m/s"), ("avMeanGradient", "MG" if lang == "en" else "GM", 0, "mmHg"),
+                                     ("ava", "AVA" if lang == "en" else "SVA", 2, "cm²")):
+        item = summary.get(key)
+        value = _finite(item.get("value")) if isinstance(item, Mapping) else None
+        if value is not None:
+            parts.append(f"{label} {format_value(value, unit, digits, lang)}")
+    return ", ".join(parts)
+
+
+def measured_findings(measured: Optional[Mapping[str, Any]], sex: Optional[str] = None,
+                      cfg: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """One entry per measured rule whose value is available: positive or not, with its wording."""
+    cfg = cfg or load_config()
+    if not isinstance(measured, Mapping):
+        return []
+    metrics = measured_metrics(measured, cfg)
+    findings: List[Dict[str, Any]] = []
+    for rule in cfg["measuredRules"]:
+        base = {"ruleId": rule["id"], "concept": rule["concept"], "structure": rule["structure"], "ref": rule.get("ref")}
+        if rule["metric"] == "asGrading":
+            grading = measured.get("asGrading")
+            if not isinstance(grading, Mapping) or not grading.get("grade"):
+                continue
+            grade = str(grading["grade"])
+            level = {"mild": 1, "moderate": 2, "severe": 3}.get(grade, 0)
+            discordant = bool(grading.get("discordant"))
+            texts = {}
+            for lang in ("en", "fr"):
+                parts = []
+                if level:
+                    parts.append(rule["labels"][level - 1][lang])
+                if discordant:
+                    parts.append(rule["discordantLabel"][lang])
+                texts[lang] = "; ".join(parts)
+            findings.append({**base, "positive": bool(level or discordant), "level": level, "discordantGrading": discordant,
+                             "label": texts,
+                             "values": {lang: _as_values_text(measured, lang) for lang in ("en", "fr")},
+                             "gradeLabel": {"en": grading.get("label"), "fr": grading.get("labelFr") or grading.get("label")}})
+            continue
+        metric = metrics.get(rule["metric"])
+        if metric is None:
+            continue
+        level = grade_value(rule, metric["value"], sex, metric.get("digits"))
+        findings.append({**base, "positive": level > 0, "level": level,
+                         "label": rule["labels"][level - 1] if level else None,
+                         "values": {lang: _metric_text(metric, lang) for lang in ("en", "fr")},
+                         "value": metric["value"], "unit": metric.get("unit")})
+    return findings
+
+
+# ---------------------------------------------------------------------------------------------
+# AI findings and rows
+# ---------------------------------------------------------------------------------------------
+
+
+def _parse_diagnoses(value: Any) -> Dict[str, str]:
+    if isinstance(value, Mapping):
+        return {str(k): str(v) for k, v in value.items() if isinstance(v, (str, int, float))}
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        if isinstance(parsed, Mapping):
+            return {str(k): str(v) for k, v in parsed.items() if isinstance(v, (str, int, float))}
+    return {}
+
+
+def _panecho_parts(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, float], Optional[Mapping[str, Any]]]:
+    predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
+    diagnoses = _parse_diagnoses(result.get("diagnosis"))
+    binary = result.get("binaryProbabilities") if isinstance(result.get("binaryProbabilities"), Mapping) else {}
+    binary = {str(k): float(v) for k, v in binary.items() if _finite(v) is not None}
+    screening = result.get("asScreening") if isinstance(result.get("asScreening"), Mapping) else None
+    return dict(predictions), diagnoses, binary, screening
+
+
+def _echoalign_heads(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
+    predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
+    heads = predictions.get("allHeads") if isinstance(predictions.get("allHeads"), Mapping) else predictions.get("keyHeads")
+    return dict(heads) if isinstance(heads, Mapping) else {}
+
+
+def _rule_by_id(cfg: Mapping[str, Any], rule_id: str) -> Mapping[str, Any]:
+    for rule in cfg["measuredRules"]:
+        if rule["id"] == rule_id:
+            return rule
+    raise KeyError(rule_id)
+
+
+def _calibrated_as_label(diagnoses: Mapping[str, str], screening: Optional[Mapping[str, Any]], labels: Iterable[str]) -> Optional[str]:
+    calibrated = (screening or {}).get("calibrated") if screening else None
+    if isinstance(calibrated, Mapping) and calibrated.get("label"):
+        return str(calibrated["label"])
+    text = diagnoses.get("Aortic valve stenosis", "")
+    for label in sorted(list(labels) + ["No significant AS suspected"], key=len, reverse=True):
+        if text.startswith(label + " (MHI-calibrated"):
+            return label
+    return None
+
+
+def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None,
+                cfg: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Evaluated AI rules (positive or not) for one model result."""
+    cfg = cfg or load_config()
+    family = model_family(model) or model
+    rules = cfg["aiRules"].get(family) or []
+    out: List[Dict[str, Any]] = []
+    if family == MODEL_PANECHO:
+        predictions, diagnoses, binary, screening = _panecho_parts(result)
+        for rule in rules:
+            key, kind = rule["key"], rule["kind"]
+            base = {"key": key, "kind": kind, "concept": rule["concept"], "structure": rule["structure"]}
+            if kind == "multiclass":
+                called = diagnoses.get(key)
+                probs = predictions.get(key)
+                if called is None:
+                    continue
+                probability = None
+                if isinstance(probs, list) and len(probs) == len(rule["classes"]):
+                    probability = sum(float(probs[rule["classes"].index(c)]) for c in rule["positive"])
+                positive = called in rule["positive"]
+                text = rule["positive"].get(called) if positive else None
+                out.append({**base, "positive": positive, "text": text, "probability": probability, "called": called})
+            elif kind == "binary":
+                called = diagnoses.get(key)
+                if called is None:
+                    continue
+                probability = None
+                if key in binary:
+                    probability = binary[key] if rule["positiveIndex"] == 1 else 1.0 - binary[key]
+                positive = called == rule["positiveLabel"]
+                out.append({**base, "positive": positive, "text": rule["text"] if positive else None,
+                            "probability": probability, "called": called})
+            elif kind == "regression":
+                value = _finite(predictions.get(key))
+                if value is None:
+                    continue
+                measured_rule = _rule_by_id(cfg, rule["rule"])
+                level = grade_value(measured_rule, value, sex, rule.get("digits", 1))
+                out.append({**base, "positive": level > 0, "text": measured_rule["labels"][level - 1] if level else None,
+                            "value": value, "unit": rule.get("unit", ""), "digits": rule.get("digits", 1),
+                            "band": rule.get("band")})
+            elif kind == "asCalibrated":
+                label = _calibrated_as_label(diagnoses, screening, rule["positiveLabels"])
+                if label is None:
+                    continue
+                probability = _finite((screening or {}).get("pAny"))
+                probs = predictions.get(key)
+                if probability is None and isinstance(probs, list) and len(probs) == 3:
+                    probability = float(probs[0]) + float(probs[2])
+                positive = label in rule["positiveLabels"]
+                out.append({**base, "positive": positive, "text": rule["text"].get(label) if positive else None,
+                            "probability": probability, "called": label, "calibrated": True})
+    elif family == MODEL_ECHOALIGN:
+        heads = _echoalign_heads(result)
+        for rule in rules:
+            head = heads.get(rule["key"])
+            if not isinstance(head, Mapping):
+                continue
+            kind = rule["kind"]
+            base = {"key": rule["key"], "kind": kind, "concept": rule["concept"], "structure": rule["structure"]}
+            if kind == "classification" and head.get("type") == "classification":
+                positive = head.get("called") is True
+                out.append({**base, "positive": positive, "text": rule["text"] if positive else None,
+                            "probability": _finite(head.get("probability")), "threshold": _finite(head.get("threshold"))})
+            elif kind == "ordinal" and head.get("type") == "ordinal":
+                grade = str(head.get("grade") or "")
+                probs = head.get("probabilities") if isinstance(head.get("probabilities"), Mapping) else {}
+                probability = sum(float(probs.get(g) or 0.0) for g in rule["positive"]) if probs else None
+                positive = grade in rule["positive"]
+                out.append({**base, "positive": positive, "text": rule["positive"].get(grade) if positive else None,
+                            "probability": probability, "called": grade})
+            elif kind == "regression" and head.get("type") == "regression":
+                value = _finite(head.get("value"))
+                if value is None:
+                    continue
+                measured_rule = _rule_by_id(cfg, rule["rule"])
+                level = grade_value(measured_rule, value, sex, rule.get("digits", 1))
+                out.append({**base, "positive": level > 0, "text": measured_rule["labels"][level - 1] if level else None,
+                            "value": value, "unit": rule.get("unit", ""), "digits": rule.get("digits", 1),
+                            "band": rule.get("band")})
+    return out
+
+
+def _pretty_class(value: str) -> str:
+    return value.replace("|", " / ").replace("_", " ")
+
+
+def ai_rows(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Display rows of every AI output, with their section (AS screening rows excluded)."""
+    cfg = cfg or load_config()
+    family = model_family(model) or model
+    rows: List[Dict[str, Any]] = []
+    if family == MODEL_PANECHO:
+        predictions, diagnoses, binary, _screening = _panecho_parts(result)
+        for spec in cfg["aiDisplay"]["PanEcho"]:
+            key = spec["key"]
+            if key not in predictions and key not in diagnoses:
+                continue
+            value = predictions.get(key)
+            row = {"key": key, "section": spec["section"], "label": {"en": spec["en"], "fr": spec["fr"]}}
+            number = _finite(value)
+            if number is not None and spec.get("unit") is not None:
+                row.update({"value": number, "unit": spec.get("unit", ""), "band": spec.get("band"),
+                            "display": format_value(number, spec.get("unit"), 1)})
+            else:
+                row["display"] = _pretty_class(diagnoses.get(key, "")) or "—"
+            rows.append(row)
+    elif family == MODEL_ECHOALIGN:
+        heads = _echoalign_heads(result)
+        for spec in cfg["aiDisplay"]["EchoAlign"]:
+            head = heads.get(spec["key"])
+            if not isinstance(head, Mapping):
+                continue
+            row = {"key": spec["key"], "section": spec["section"], "label": {"en": spec["en"], "fr": spec["fr"]}}
+            if head.get("type") == "regression" and _finite(head.get("value")) is not None:
+                number = float(head["value"])
+                row.update({"value": number, "unit": spec.get("unit", head.get("unit", "")), "band": spec.get("band"),
+                            "display": format_value(number, spec.get("unit", head.get("unit", "")), 1)})
+            elif head.get("type") == "ordinal":
+                row["display"] = _pretty_class(str(head.get("grade") or "—"))
+            elif head.get("type") == "classification":
+                row["display"] = "called" if head.get("called") else "not called"
+                row["probability"] = _finite(head.get("probability"))
+                row["threshold"] = _finite(head.get("threshold"))
+            else:
+                continue
+            rows.append(row)
+    return rows
+
+
+def as_screening(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """AI aortic stenosis screening for the aortic valve subsection."""
+    cfg = cfg or load_config()
+    family = model_family(model) or model
+    band = (cfg.get("asScreening") or {}).get("vmaxBand", {}).get(family)
+    if family == MODEL_PANECHO:
+        predictions, diagnoses, _binary, screening = _panecho_parts(result)
+        probs = predictions.get("Aortic valve stenosis")
+        p_severe = p_any = None
+        if isinstance(probs, list) and len(probs) == 3:
+            p_severe = float(probs[2])
+            p_any = min(1.0, float(probs[0]) + float(probs[2]))
+        vmax = _finite(predictions.get("Aortic valve peak velocity"))
+        uncorrected = _finite(predictions.get("Aortic valve peak velocity (uncorrected)"))
+        calibrated = _calibrated_as_label(diagnoses, screening, ["Significant AS likely, severe possible", "Significant AS likely"])
+        if p_severe is None and vmax is None and calibrated is None:
+            return None
+        note = (screening or {}).get("note") if isinstance((screening or {}).get("note"), Mapping) else None
+        return {"pSevere": p_severe, "pAny": p_any, "vmax": vmax, "vmaxUncorrected": uncorrected, "vmaxBand": band,
+                "calibratedLabel": calibrated, "note": note}
+    if family == MODEL_ECHOALIGN:
+        heads = _echoalign_heads(result)
+        grade = heads.get("aortic_stenosis_grade")
+        classifier = heads.get("aortic_stenosis_classification")
+        vmax = heads.get("transaortic_peak_velocity")
+        p_severe = p_any = None
+        if isinstance(grade, Mapping) and isinstance(grade.get("probabilities"), Mapping):
+            p_severe = _finite(grade["probabilities"].get("severe"))
+            normal = _finite(grade["probabilities"].get("normal"))
+            p_any = None if normal is None else max(0.0, min(1.0, 1.0 - normal))
+        out = {"pSevere": p_severe, "pAny": p_any, "grade": grade.get("grade") if isinstance(grade, Mapping) else None,
+               "vmax": _finite(vmax.get("value")) if isinstance(vmax, Mapping) else None, "vmaxUncorrected": None,
+               "vmaxBand": band, "calibratedLabel": None}
+        if isinstance(classifier, Mapping):
+            out["pModerateOrSevere"] = _finite(classifier.get("probability"))
+            out["moderateOrSevereCalled"] = classifier.get("called") is True
+            out["threshold"] = _finite(classifier.get("threshold"))
+        if all(out.get(k) is None for k in ("pSevere", "pAny", "vmax")):
+            return None
+        return out
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------------------------
+
+
+def _ai_text(finding: Mapping[str, Any], cfg: Mapping[str, Any], lang: str) -> str:
+    strings = cfg["strings"]
+    label = finding["text"][lang]
+    ai = strings["aiEstimate"][lang]
+    if finding["kind"] == "regression":
+        value = format_value(finding["value"], finding.get("unit"), finding.get("digits", 1), lang)
+        band = finding.get("band")
+        if band is not None:
+            value += f" ± {format_number(band, 1 if band < 10 else 0, lang)}"
+        return f"{label} ({ai}: {value})"
+    pct = format_percent(finding.get("probability"))
+    if finding.get("calibrated"):
+        parts = [ai]
+        if pct:
+            parts.append(("P(any AS) " if lang == "en" else "P(toute SA) ") + pct)
+        parts.append("MHI-calibrated" if lang == "en" else "calibré ICM")
+        return f"{label} ({', '.join(parts)})"
+    parts = [ai]
+    if pct:
+        parts.append(pct)
+    if finding.get("threshold") is not None:
+        parts.append(f"{strings['threshold'][lang]} {format_percent(finding['threshold'])}")
+    return f"{label} ({', '.join(parts)})"
+
+
+def _ai_short(finding: Mapping[str, Any], lang: str, cfg: Mapping[str, Any]) -> str:
+    return _ai_text(finding, cfg, lang)
+
+
+def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], cfg: Optional[Mapping[str, Any]] = None
+                     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(conclusion items, section discordance notes)."""
+    cfg = cfg or load_config()
+    structures = {s["id"]: s for s in cfg["structures"]}
+    order = {s["id"]: i for i, s in enumerate(cfg["structures"])}
+    concepts_measured: Dict[str, List[Dict[str, Any]]] = {}
+    for finding in measured:
+        concepts_measured.setdefault(finding["concept"], []).append(finding)
+    ai_by_concept: Dict[str, List[Dict[str, Any]]] = {}
+    for finding in ai:
+        ai_by_concept.setdefault(finding["concept"], []).append(finding)
+
+    items: List[Dict[str, Any]] = []
+    notes: List[Dict[str, Any]] = []
+    strings = cfg["strings"]
+    seen: List[str] = []
+    for finding in measured + ai:
+        if finding["concept"] not in seen:
+            seen.append(finding["concept"])
+    for concept in seen:
+        m = concepts_measured.get(concept, [])
+        a = ai_by_concept.get(concept, [])
+        ai_positive = next((f for f in a if f["positive"]), None)
+        m_positive = [f for f in m if f["positive"]]
+        if m_positive:
+            top = max(m_positive, key=lambda f: f["level"])
+            values = {lang: "; ".join(f["values"][lang] for f in m_positive if f["values"][lang]) for lang in ("en", "fr")}
+            text = {}
+            for lang in ("en", "fr"):
+                body = top["label"][lang]
+                if values[lang]:
+                    body += f" ({strings['measured'][lang]}: {values[lang]})"
+                if a and ai_positive is None:
+                    body += f" ({strings['discordantAiNegative'][lang]})"
+                text[lang] = body
+            items.append({"structure": top["structure"], "concept": concept, "source": "measured", "text": text,
+                          "level": top["level"], "discordant": bool(a and ai_positive is None), "ref": top.get("ref")})
+        elif m and ai_positive is not None:
+            measured_values = {lang: "; ".join(f["values"][lang] for f in m if f["values"][lang]) for lang in ("en", "fr")}
+            note = {lang: strings["discordantMeasuredNormal"][lang].replace("{ai}", _ai_short(ai_positive, lang, cfg))
+                    .replace("{measured}", measured_values[lang]) for lang in ("en", "fr")}
+            notes.append({"structure": ai_positive["structure"], "section": structures[ai_positive["structure"]]["section"],
+                          "concept": concept, "text": note})
+        elif not m and ai_positive is not None:
+            items.append({"structure": ai_positive["structure"], "concept": concept, "source": "ai",
+                          "text": {lang: _ai_text(ai_positive, cfg, lang) for lang in ("en", "fr")},
+                          "probability": ai_positive.get("probability")})
+    items.sort(key=lambda item: (order.get(item["structure"], 99), 0 if item["source"] == "measured" else 1))
+    for item in items:
+        s = structures.get(item["structure"], {"en": item["structure"], "fr": item["structure"]})
+        item["structureLabel"] = {"en": s["en"], "fr": s["fr"]}
+        item["line"] = {lang: f"{s[lang]} — {item['text'][lang]}" for lang in ("en", "fr")}
+    return items, notes
+
+
+def _measured_rows(measured: Optional[Mapping[str, Any]], cfg: Mapping[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    rows: Dict[str, List[Dict[str, Any]]] = {}
+    if not isinstance(measured, Mapping):
+        return rows
+    for entry in measured.get("measurements") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        section = route_sr_measurement(entry, cfg)
+        value = _finite(entry.get("value"))
+        if section is None or value is None:
+            continue
+        unit = _unit_display(entry.get("unit"))
+        rows.setdefault(section, []).append({
+            "label": _measurement_label(entry), "site": entry.get("site"), "measurement": entry.get("measurement"),
+            "value": value, "unit": unit, "display": format_value(value, unit, _digits_for(unit)),
+        })
+    metrics = measured_metrics(measured, cfg)
+    for metric, structure_section in (("lavi", "atria"), ("lvedvi", "lv")):
+        item = metrics.get(metric)
+        if item and item.get("derived"):
+            rows.setdefault(structure_section, []).append({
+                "label": f"{item['label']['en']} (computed from the SR volume and BSA)",
+                "labelFr": f"{item['label']['fr']} (calculé à partir du volume et de la SC du SR)",
+                "value": item["value"], "unit": item["unit"], "derived": True,
+                "display": format_value(item["value"], item["unit"], item["digits"]),
+            })
+    return rows
+
+
+def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], measured: Optional[Mapping[str, Any]] = None,
+                 sex: Any = None, cfg: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The structured report (JSON) for one echo AI result and the study's measured SR values."""
+    cfg = cfg or load_config()
+    sex_norm = normalize_sex(sex)
+    family = model_family(model) or (model or "")
+    result = result if isinstance(result, Mapping) else {}
+    skip = ai_skip(result, cfg)
+    m_findings = measured_findings(measured, sex_norm, cfg)
+    a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
+    conclusion, notes = build_conclusion(m_findings, a_findings, cfg)
+    m_rows = _measured_rows(measured, cfg)
+    a_rows = ai_rows(family, result, cfg) if family else []
+    positive_ai = {f["key"] for f in a_findings if f["positive"]}
+    screening = as_screening(family, result, cfg) if family else None
+    grading = measured.get("asGrading") if isinstance(measured, Mapping) else None
+
+    sections = []
+    for section in cfg["sections"]:
+        sid = section["id"]
+        ai_section_rows = [dict(row, flagged=row["key"] in positive_ai) for row in a_rows if row["section"] == sid]
+        entry: Dict[str, Any] = {
+            "id": sid, "title": {"en": section["en"], "fr": section["fr"]}, "group": section.get("group"),
+            "measured": m_rows.get(sid, []), "ai": ai_section_rows,
+            "notes": [n["text"] for n in notes if n["section"] == sid],
+        }
+        if sid == "av":
+            if isinstance(grading, Mapping) and grading.get("label"):
+                entry["measuredGrade"] = {"en": grading.get("label"), "fr": grading.get("labelFr") or grading.get("label"),
+                                          "grade": grading.get("grade"), "discordant": bool(grading.get("discordant")),
+                                          "basis": grading.get("basis"), "avaNote": grading.get("avaNote")}
+            if screening:
+                entry["asScreening"] = screening
+        if entry["measured"] or entry["ai"] or entry["notes"] or entry.get("measuredGrade") or entry.get("asScreening"):
+            sections.append(entry)
+    return {
+        "schema": SCHEMA,
+        "thresholdsVersion": cfg["version"],
+        "model": family or None,
+        "sex": sex_norm,
+        "sexUnknown": sex_norm is None,
+        "hasMeasured": isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary")),
+        "sections": sections,
+        "conclusion": conclusion,
+        # A model that skipped the study assessed nothing: its silence is not a normal finding.
+        "noAbnormality": not conclusion and skip is None,
+        "noAbnormalityText": _no_abnormality_text(skip, measured, cfg),
+        "aiSkipped": skip,
+    }
+
+
+def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """{code, reason{en, fr}} when the AI model did not run on the study (EchoAlign skip results), else None."""
+    cfg = cfg or load_config()
+    if not isinstance(result, Mapping):
+        return None
+    preds = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
+    code = preds.get("skipReason") or result.get("skipReason")
+    if not code:
+        return None
+    reasons = cfg["strings"].get("skipReasons", {})
+    reason = reasons.get(str(code)) or {"en": str(code), "fr": str(code)}
+    return {"code": str(code), "reason": {"en": reason["en"], "fr": reason["fr"]}}
+
+
+def _no_abnormality_text(skip: Optional[Mapping[str, Any]], measured: Any, cfg: Mapping[str, Any]) -> Dict[str, str]:
+    if skip is None:
+        return cfg["strings"]["noAbnormality"]
+    has_measured = isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary"))
+    text = cfg["strings"]["aiNotRunMeasured" if has_measured else "aiNotRun"]
+    return {lang: text[lang].replace("{reason}", skip["reason"][lang]) for lang in ("en", "fr")}
+
+
+def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:
+    lines = [item["line"][lang] for item in report.get("conclusion", [])]
+    return lines or [report["noAbnormalityText"][lang]]

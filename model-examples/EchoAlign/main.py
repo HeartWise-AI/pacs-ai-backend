@@ -206,14 +206,18 @@ async def _bounded_body(request: Request, limit: int):
 
 
 def _render_stored_result(payload) -> str:
-    if not isinstance(payload, dict) or set(payload) != {"result"}:
-        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
+    if not isinstance(payload, dict) or "result" not in payload or not set(payload) <= {"result", "measured", "sex"}:
+        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>, '
+                          '"measured": <optional echo-sr-measurements result>, "sex": <optional>}')
+    measured = payload.get("measured")
+    if measured is not None and not (isinstance(measured, dict) and measured.get("schema") == "echo-sr-measurements/1"):
+        raise ResultError("measured must be an echo-sr-measurements/1 result")
     result = payload["result"]
     predictions = result.get("predictions") if isinstance(result, dict) else None
     if not isinstance(predictions, dict) or not isinstance(predictions.get("keyHeads"), dict) \
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
-    return CustomPredictionService.render_html(predictions)
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex"))
 
 
 @app.post("/inference/render-report")

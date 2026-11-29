@@ -38,6 +38,68 @@ pinned revision and checks every file's sha256 during the Docker build.
   Skips (TEE_NOT_SUPPORTED, NO_VIDEO_CLIPS, STUDY_TOO_LARGE) are successful results with `predictions.skipReason`.
 - The viewer shows EchoAlign with the PanEcho template (PACS-AI #591); the HTML report uses PanEcho's layout.
 
+## Structured echo report (0.1.6)
+
+The HTML report (and `structuredReport` in the JSON output) is the same structured echo report as PanEcho 1.1.4,
+built by `utils/echo_report.py` from `data/echo_report_thresholds.json` (shared with PanEcho, the viewer and
+CardioAgent), with the research banner at the very top:
+
+- Sections in standard echo order: left ventricle, right ventricle, atria, valves (aortic, mitral, tricuspid,
+  pulmonic), aorta, pericardium and other. Measured SR values first (SR instances sent with the study, or
+  `measured` in the `/inference/render-report` body), then EchoAlign's estimates with ± the mean absolute error
+  against the MHI SR where known.
+- The aortic valve is one subsection: the measured AS grade first, then P(severe AS), P(any AS), the released
+  ≥ moderate classifier and the AV Vmax estimate.
+- Conclusion / Résultats pertinents at the end: positive findings only, by structure; measured first, then
+  EchoAlign findings at the authors' released thresholds with the probability; measured values win when present.
+- `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
+  (`measured` and `sex` optional).
+- Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
+  too-large studies are successful results with `skipReason`.
+
+Thresholds file: `echo_report_thresholds.json`, version **2026-11-28.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+
+| Finding (structure) | Measured value | Cut-offs (levels) | Reference |
+|---|---|---|---|
+| Mild LV dilation / Moderate LV dilation / Severe LV dilation (lv) | LVIDd (cm) | male: > 5.8, > 6.3, > 6.8; female: > 5.2, > 5.6, > 6.1 | ase2015 |
+| LV dilation (end-diastolic volume index) (lv) | LVEDV index (mL/m²) | male: > 74; female: > 61 | ase2015 |
+| Mild LV hypertrophy (wall thickness) / Moderate LV hypertrophy (wall thickness) / Severe LV hypertrophy (wall thickness) (lv) | max wall thickness (cm) | male: > 1.0, > 1.3, > 1.6; female: > 0.9, > 1.2, > 1.5 | ase2015 |
+| Mildly reduced LVEF / Moderately reduced LVEF / Severely reduced LVEF (lv) | LVEF (%) | < 50, < 40, < 30 | ase2015 |
+| Reduced global longitudinal strain (lv) | GLS (%) | < 16 | ase2015strain |
+| Regional wall motion abnormality (lv) | WMSI () | > 1.0 | ase2015 |
+| Elevated E/e' (> 14): raised LV filling pressure likely (lv) | E/e' () | > 14 | ase2016 |
+| LVOT gradient ≥ 30 mmHg (obstruction) / LVOT gradient ≥ 50 mmHg (significant obstruction) (lv) | LVOT peak gradient (mmHg) | ≥ 30, ≥ 50 | acc2020hcm |
+| RV systolic dysfunction (TAPSE < 1.7 cm) (rv) | TAPSE (cm) | < 1.7 | ase2015 |
+| RV systolic dysfunction (S' < 9.5 cm/s) (rv) | RV S' (cm/s) | < 9.5 | ase2015 |
+| RV dilation (basal diameter > 4.1 cm) (rv) | RV basal diameter (cm) | > 4.1 | ase2015 |
+| Mild LA enlargement / Moderate LA enlargement / Severe LA enlargement (la) | LAVI (mL/m²) | > 34, > 41, > 48 | ase2015 |
+| RA enlargement (area > 18 cm²) (ra) | RA area (cm²) | > 18 | rudski2010 |
+| Dilated IVC (> 2.1 cm): raised RA pressure possible (ra) | IVC (cm) | > 2.1 | rudski2010 |
+| Aortic stenosis (aortic valve) | AV Vmax, mean gradient, AVA (echo-sr asGrading) | mild Vmax 2.6–2.9 m/s; moderate Vmax 3.0–3.9 or MG 20–39 mmHg; severe Vmax ≥ 4.0 or MG ≥ 40; AVA < 1.0 cm² with non-severe gradients = discordant | ase2017as |
+| Short AR pressure half-time (< 200 ms): severe aortic regurgitation possible (av) | AR pressure half-time (ms) | < 200 | ase2017regurg |
+| Elevated mitral mean gradient (≥ 5 mmHg): mitral stenosis possible / High mitral mean gradient (≥ 10 mmHg): severe mitral stenosis possible (mv) | MV mean gradient (mmHg) | ≥ 5, ≥ 10 | ase2009stenosis |
+| Elevated TR gradient (> 35 mmHg): pulmonary hypertension possible / High TR gradient (> 50 mmHg): pulmonary hypertension likely (tv) | TR peak gradient (mmHg) | > 35, > 50 | rudski2010 |
+| Pulmonic valve gradient ≥ 36 mmHg (moderate stenosis range) / Pulmonic valve gradient ≥ 64 mmHg (severe stenosis range) (pv) | PV peak gradient (mmHg) | ≥ 36, ≥ 64 | ase2009stenosis |
+| Dilated aortic root (≥ 4.0 cm) / Dilated aortic root (≥ 4.5 cm) / Aortic root aneurysm (≥ 5.0 cm) (aorta) | Aortic root (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
+| Dilated ascending aorta (≥ 4.0 cm) / Dilated ascending aorta (≥ 4.5 cm) / Ascending aortic aneurysm (≥ 5.0 cm) (aorta) | Ascending aorta (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
+
+Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
+
+References:
+
+- `ase2015`: Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.
+- `ase2016`: Nagueh SF et al. Recommendations for the evaluation of left ventricular diastolic function by echocardiography: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2016;29:277-314.
+- `ase2017as`: Baumgartner H et al. Recommendations on the echocardiographic assessment of aortic valve stenosis: a focused update from the EACVI and the ASE. J Am Soc Echocardiogr 2017;30:372-392.
+- `ase2017regurg`: Zoghbi WA et al. Recommendations for noninvasive evaluation of native valvular regurgitation: a report from the ASE. J Am Soc Echocardiogr 2017;30:303-371.
+- `ase2009stenosis`: Baumgartner H et al. Echocardiographic assessment of valve stenosis: EAE/ASE recommendations for clinical practice. J Am Soc Echocardiogr 2009;22:1-23.
+- `rudski2010`: Rudski LG et al. Guidelines for the echocardiographic assessment of the right heart in adults: a report from the ASE. J Am Soc Echocardiogr 2010;23:685-713.
+- `acc2020valve`: Otto CM et al. 2020 ACC/AHA guideline for the management of patients with valvular heart disease. Circulation 2021;143:e72-e227.
+- `acc2020hcm`: Ommen SR et al. 2020 AHA/ACC guideline for the diagnosis and treatment of patients with hypertrophic cardiomyopathy. Circulation 2020;142:e558-e631.
+- `esc2022ph`: Humbert M et al. 2022 ESC/ERS guidelines for the diagnosis and treatment of pulmonary hypertension. Eur Heart J 2022;43:3618-3731.
+- `esc2024aorta`: Mazzolai L et al. 2024 ESC guidelines for the management of peripheral arterial and aortic diseases. Eur Heart J 2024;45:3538-3700.
+- `ase2015strain`: Voigt JU et al. Definitions for a common standard for 2D speckle tracking echocardiography: consensus document of the EACVI/ASE/Industry Task Force. J Am Soc Echocardiogr 2015;28:183-193.
+
+
 ## MHI evaluation (2026-11-27, nothing fitted on MHI data)
 
 The study set was 54 transthoracic studies with structured-report truth: 5 severe AS, 12 any AS, and 6 with LVEF < 40. Four of them are TAVI patients.
