@@ -85,6 +85,7 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 		return
 	}
 
+	defer controller.beginModelUse(request.ContainerRef)()
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), request.TenantID, request.ContainerRef, dockerInferenceTypes.PredictRequest{Raw: request.Request},
 	)

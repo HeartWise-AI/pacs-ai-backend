@@ -371,6 +371,9 @@ type GetInferenceAvailableModelResult struct {
 	RejectFeedbackQuestionnaires  []interface{}
 	OnboardingModelQuestionnaires []interface{}
 	OutputMode                    entity.OutputMode
+	// State is set only when sleeping models are listed: running, sleeping
+	// (registered, container stopped) or waking (container starting).
+	State string
 }
 
 type GetInferenceIngestionCandidates struct {
