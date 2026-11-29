@@ -475,6 +475,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
+		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),

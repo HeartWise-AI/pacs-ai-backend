@@ -10,6 +10,7 @@ import (
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
@@ -48,14 +49,14 @@ type retrievedSeriesOrthancAPI struct {
 	emptySeriesUID string
 }
 
-func (api *retrievedSeriesOrthancAPI) GetDICOMWebSeriesInstances(_ context.Context, _ string, seriesInstanceUID string) ([]map[string]interface{}, error) {
+func (api *retrievedSeriesOrthancAPI) GetDICOMWebSeriesInstances(_ context.Context, _ string, seriesInstanceUID string, _ int) ([]map[string]interface{}, error) {
 	if seriesInstanceUID == api.emptySeriesUID {
 		return []map[string]interface{}{}, nil
 	}
 	return []map[string]interface{}{dicomInstanceForRetrievedSeriesTest(seriesInstanceUID)}, nil
 }
 
-func (api *retrievedSeriesOrthancAPI) RetrieveDICOMWebInstanceFile(context.Context, string, string, string) ([]byte, error) {
+func (api *retrievedSeriesOrthancAPI) RetrieveDICOMWebInstanceFile(context.Context, string, string, string, inputlimits.ReadBudget) ([]byte, error) {
 	return []byte("dicom"), nil
 }
 

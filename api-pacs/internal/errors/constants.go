@@ -92,6 +92,10 @@ const (
 	InferenceModelInputOutOfRange string = "INFERENCE_MODEL_INPUT_OUT_OF_RANGE"
 	// InferenceInputInvalid is returned when inference UIDs or metadata violate bounded input rules.
 	InferenceInputInvalid string = "INFERENCE_INPUT_INVALID"
+	// InferenceInputTooLarge is returned when the selected series exceed the instance or byte limits of a prediction.
+	InferenceInputTooLarge string = "INFERENCE_INPUT_TOO_LARGE"
+	// InferenceInputCapacityExceeded is returned when the payloads of running predictions fill the process byte budget.
+	InferenceInputCapacityExceeded string = "INFERENCE_INPUT_CAPACITY_EXCEEDED"
 	// InferenceModelConfigurationInvalid is returned when a model publishes unsafe upload bounds.
 	InferenceModelConfigurationInvalid string = "INFERENCE_MODEL_CONFIGURATION_INVALID"
 	// InferenceExecutionResultNotAvailable is returned when an execution is not completed and result-ready.
