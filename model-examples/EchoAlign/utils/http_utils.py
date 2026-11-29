@@ -77,6 +77,8 @@ class JsonPredictionResponse(BaseModel):
 
     predictions: Any
     diagnosis: Optional[str] = None
+    # 0.1.6: declared so pydantic keeps it in /inference/predict JSON responses.
+    structuredReport: Optional[Dict[str, Any]] = None
     modelRecommendations: Optional[ModelRecommendations]
 
 class OHIFPredictionResponse(BaseModel):

@@ -58,3 +58,34 @@ def test_no_abnormality_and_versioned_thresholds():
     assert echo_report.conclusion_lines(report, "fr") == ["Aucune anomalie significative détectée (mesures + IA)"]
     cfg = json.load(open("data/echo_report_thresholds.json", encoding="utf-8"))
     assert cfg["version"] == report["thresholdsVersion"] and "ase2015" in cfg["references"]
+
+
+def _rv_s_prime(measurements):
+    return echo_report.measured_metrics({"measurements": measurements}).get("rvSPrime")
+
+
+def test_rv_s_prime_uses_the_systolic_tissue_velocity_not_the_first_sr_entry():
+    early = {"site": "Right Ventricle", "measurement": "Peak Tissue Velocity", "value": 8.0, "unit": "cm/s",
+             "cardiacPhase": "Early Diastole"}
+    systolic = dict(early, value=12.0, cardiacPhase="Systole")
+    assert _rv_s_prime([early, systolic])["value"] == 12.0
+    assert _rv_s_prime([early]) is None
+
+
+def test_a_skipped_study_is_not_reported_as_normal():
+    from logic import skip_result
+    skipped = skip_result("TEE_NOT_SUPPORTED", "transesophageal echo (TEE) is not supported")
+    report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": skipped}, None, None)
+    assert report["noAbnormality"] is False
+    assert report["aiSkipped"]["code"] == "TEE_NOT_SUPPORTED"
+    lines = echo_report.conclusion_lines(report, "en")
+    assert lines == ["Not assessed: the AI model did not run (transesophageal echo is not supported) "
+                     "and the study has no measured values"]
+    assert "Aucune anomalie" not in echo_report.conclusion_lines(report, "fr")[0]
+
+
+def test_json_response_keeps_the_structured_report():
+    from utils.http_utils import JsonPredictionResponse
+    body = JsonPredictionResponse(predictions={}, diagnosis="x", structuredReport={"schema": "s"},
+                                  modelRecommendations=None).model_dump()
+    assert body["structuredReport"] == {"schema": "s"}

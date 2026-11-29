@@ -191,6 +191,11 @@ def _metric_from_measurements(spec: Mapping[str, Any], measurements: List[Mappin
         if _finite(entry.get("value")) is None:
             continue
         found.append(entry)
+    phases = [p.casefold() for p in spec.get("cardiacPhase", [])]
+    if phases:
+        # The phase decides what an entry measures (RV S' is the systolic tissue velocity); SR order must not.
+        phased = [e for e in found if str(e.get("cardiacPhase") or "").casefold() in phases]
+        found = phased or [e for e in found if not e.get("cardiacPhase")]
     if not found:
         return None
     chosen = None
@@ -687,6 +692,7 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
     sex_norm = normalize_sex(sex)
     family = model_family(model) or (model or "")
     result = result if isinstance(result, Mapping) else {}
+    skip = ai_skip(result, cfg)
     m_findings = measured_findings(measured, sex_norm, cfg)
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     conclusion, notes = build_conclusion(m_findings, a_findings, cfg)
@@ -723,9 +729,33 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
         "hasMeasured": isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary")),
         "sections": sections,
         "conclusion": conclusion,
-        "noAbnormality": not conclusion,
-        "noAbnormalityText": cfg["strings"]["noAbnormality"],
+        # A model that skipped the study assessed nothing: its silence is not a normal finding.
+        "noAbnormality": not conclusion and skip is None,
+        "noAbnormalityText": _no_abnormality_text(skip, measured, cfg),
+        "aiSkipped": skip,
     }
+
+
+def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """{code, reason{en, fr}} when the AI model did not run on the study (EchoAlign skip results), else None."""
+    cfg = cfg or load_config()
+    if not isinstance(result, Mapping):
+        return None
+    preds = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
+    code = preds.get("skipReason") or result.get("skipReason")
+    if not code:
+        return None
+    reasons = cfg["strings"].get("skipReasons", {})
+    reason = reasons.get(str(code)) or {"en": str(code), "fr": str(code)}
+    return {"code": str(code), "reason": {"en": reason["en"], "fr": reason["fr"]}}
+
+
+def _no_abnormality_text(skip: Optional[Mapping[str, Any]], measured: Any, cfg: Mapping[str, Any]) -> Dict[str, str]:
+    if skip is None:
+        return cfg["strings"]["noAbnormality"]
+    has_measured = isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary"))
+    text = cfg["strings"]["aiNotRunMeasured" if has_measured else "aiNotRun"]
+    return {lang: text[lang].replace("{reason}", skip["reason"][lang]) for lang in ("en", "fr")}
 
 
 def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:
