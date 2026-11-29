@@ -200,9 +200,15 @@ func (service *IAMCommandService) LoginTenantUser(ctx context.Context, data type
 	if decision.RetryAfter > 0 {
 		return "", newLoginRateLimitError(decision.RetryAfter)
 	}
-	if decision.ChallengeRequired {
-		if service.loginCooldownMode() || data.TurnstileToken == "" {
-			// In cooldown mode a token is never accepted in place of waiting.
+	if decision.ChallengeRequired && service.loginCooldownMode() {
+		// In cooldown mode a token is never accepted in place of waiting; once
+		// the current wait is over, one more password attempt is allowed.
+		if decision.ChallengeRetryAfter > 0 {
+			log.Printf("[security] event=login_challenge_required tenant_id=%s mode=%s", data.TenantID, service.loginChallengeMode())
+			return "", service.handleDeniedLogin(ctx, signals, apiError.LoginChallengeRequired)
+		}
+	} else if decision.ChallengeRequired {
+		if data.TurnstileToken == "" {
 			log.Printf("[security] event=login_challenge_required tenant_id=%s mode=%s", data.TenantID, service.loginChallengeMode())
 			return "", service.handleDeniedLogin(ctx, signals, apiError.LoginChallengeRequired)
 		}
