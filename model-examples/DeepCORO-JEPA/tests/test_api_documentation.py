@@ -32,7 +32,7 @@ def test_openapi_describes_registered_model():
         "supportedOutputModes"
     ]
     assert "200" in document["paths"]["/inference/predict"]["post"]["responses"]
-    assert document["info"]["version"] == info["version"] == "2.2.0"
+    assert document["info"]["version"] == info["version"] == "2.2.2"
     rendered = document["paths"]["/inference/render-report"]["post"]["responses"]["200"]["content"]["application/json"]["example"]
     assert rendered["data"]["modelVersion"] == info["version"]
 
@@ -132,12 +132,16 @@ def test_predict_example_is_a_v19_result_with_the_v19_2_thresholds_and_display_r
         assert segment["occluded"] == (key in predictions["occluded_threshold"]["segments"]
                                        and segment["occluded_prob"] > predictions["occluded_threshold"]["threshold"])
         assert segment["possible_stent"] == (segment["stent_prob"] > 0.0891)
-        assert segment["display_pct"] == display_calibration.display_pct(segment, "v19")
-        assert segment["display_category"] == display_calibration.display_category(segment, "v19")
+        assert segment["display_pct"] == display_calibration.display_pct(segment, "v19", key, anchor=True)
+        assert segment["display_category"] == display_calibration.display_category(segment, "v19", key, anchor=True)
+    # 2.2.2: >= 70% only above the segment's severe display threshold
+    assert (predictions["display_calibration"], predictions["severe_display_thresholds"]) == ("cal2", "ppv50-1")
     stored = predictions_of(response["data"])
     report = (MODEL_ROOT / "docs/examples/predict_report.html").read_text(encoding="utf-8")
     assert CustomPredictionService.report_html(stored) == report.rstrip("\n")
-    assert "DeepCORO-JEPA v19-cal1</h1>" in report and "100% (occluded)" in report
+    assert "DeepCORO-JEPA v19-cal2</h1>" in report and "100% (occluded)" in report
+    service = CustomPredictionService.__new__(CustomPredictionService)
+    assert response["data"]["diagnosis"] == service.diagnosis_text(predictions)
     service = CustomPredictionService.__new__(CustomPredictionService)
     assert response["data"]["diagnosis"] == service.diagnosis_text(predictions)
     assert response["data"]["modelRecommendations"] == CustomPredictionService.recommendations(predictions)

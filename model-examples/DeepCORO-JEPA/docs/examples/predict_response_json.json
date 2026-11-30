@@ -84,7 +84,7 @@
           "occlusion_tag": "",
           "stent_prob": 0.041791,
           "possible_stent": false,
-          "display_pct": 76,
+          "display_pct": 81,
           "display_category": "severe"
         },
         "posterolateral": {
@@ -104,8 +104,8 @@
           "occlusion_tag": "",
           "stent_prob": 0.014341,
           "possible_stent": false,
-          "display_pct": 68,
-          "display_category": "intermediate"
+          "display_pct": 72,
+          "display_category": "severe"
         },
         "left_main": {
           "stenosis_pct": 2.8,
@@ -441,9 +441,11 @@
       "side_check": {
         "available": false,
         "reason": "view labels not provided"
-      }
+      },
+      "display_calibration": "cal2",
+      "severe_display_thresholds": "ppv50-1"
     },
-    "diagnosis": "Flagged for possible significant stenosis or occlusion (probability above its validation threshold): PDA (P 0.770, shown 76%, model estimate 54%), Posterolateral (P 0.453, shown 68%, model estimate 42%), Distal LAD (P 0.077, shown 20%, model estimate 11%), First diagonal (P 0.153, shown 37%, model estimate 27%), Second diagonal (P 0.226, shown 29%, model estimate 23%), Proximal LCx (P 0.342, shown 100% (occluded) - CTO, P(occluded) 0.54), Mid LCx (P 0.945, shown 100% (occluded) - CTO, P(occluded) 0.51), First obtuse marginal (P 0.067, shown 20%, model estimate 8%), Second obtuse marginal (P 0.229, shown 31%, model estimate 24%). Possible stent, grade may be unreliable after PCI: Mid LAD (0%). 6 of 17 segments shown as normal (model estimate below 10.5%). LAD physiology (proximal-mid LAD): FFR predicted normal (P(FFR ≤ 0.80) 0.16, threshold 0.4805); iFR predicted normal (P(iFR ≤ 0.89) 0.22, threshold 0.5999). No segment flagged for calcification. No segment flagged for thrombus. Flagged for chronic total occlusion (P above 0.1343): Proximal LCx (P 0.44), Mid LCx (P 0.80). Study-level probability, any segment (no yes/no call): calcification 0.04, thrombus 0.01, chronic total occlusion 0.87. Model estimate of the dominance: right (P(left) 0.001, threshold 0.0204; trained on model-derived labels, not used to draw the schema).",
+    "diagnosis": "Flagged for possible significant stenosis or occlusion (probability above its validation threshold): PDA (P 0.770, shown 81%, model estimate 54%), Posterolateral (P 0.453, shown 72%, model estimate 42%), Distal LAD (P 0.077, shown 20%, model estimate 11%), First diagonal (P 0.153, shown 37%, model estimate 27%), Second diagonal (P 0.226, shown 29%, model estimate 23%), Proximal LCx (P 0.342, shown 100% (occluded) - CTO, P(occluded) 0.54), Mid LCx (P 0.945, shown 100% (occluded) - CTO, P(occluded) 0.51), First obtuse marginal (P 0.067, shown 20%, model estimate 8%), Second obtuse marginal (P 0.229, shown 31%, model estimate 24%). Possible stent, grade may be unreliable after PCI: Mid LAD (0%). 6 of 17 segments shown as normal (model estimate below 10.5%). LAD physiology (proximal-mid LAD): FFR predicted normal (P(FFR ≤ 0.80) 0.16, threshold 0.4805); iFR predicted normal (P(iFR ≤ 0.89) 0.22, threshold 0.5999). No segment flagged for calcification. No segment flagged for thrombus. Flagged for chronic total occlusion (P above 0.1343): Proximal LCx (P 0.44), Mid LCx (P 0.80). Study-level probability, any segment (no yes/no call): calcification 0.04, thrombus 0.01, chronic total occlusion 0.87. Model estimate of the dominance: right (P(left) 0.001, threshold 0.0204; trained on model-derived labels, not used to draw the schema).",
     "modelRecommendations": {
       "en": "Research model, not for clinical decisions. Flags use thresholds chosen on the internal validation set, not a validated clinical operating point. Confirm every reading on the angiogram; LAD physiology outputs (test AUROC about 0.71) do not replace invasive FFR/iFR. Calcification, thrombus and chronic total occlusion flags are set for few false alarms and miss many of these findings. The predicted FFR/iFR refers to the proximal and mid LAD, where pressure was measured in the training data; it does not localise the culprit lesion. \"100% (occluded)\" is shown above a probability threshold chosen on validation (about a third of occlusions are shown so; the others show their %); the CTO / acute tag is weak. Post-PCI runs (stented segments) are read less reliably; do not upload them with diagnostic runs.",
       "fr": "Modèle de recherche, ne pas utiliser pour la décision clinique. Les signalements utilisent des seuils choisis sur l'ensemble de validation interne, et non un seuil clinique validé. Confirmer chaque lecture sur l'angiographie; les sorties de physiologie IVA (AUROC test environ 0,71) ne remplacent pas la FFR/iFR invasive. Les signalements de calcification, de thrombus et d'occlusion totale chronique sont réglés pour peu de fausses alertes et manquent une bonne partie de ces lésions. La FFR/iFR prédite se rapporte à l'IVA proximale et moyenne, où la pression a été mesurée dans les données d'entraînement; elle ne localise pas la lésion coupable. « 100% (occlusion) » est affiché au-dessus d'un seuil choisi sur la validation (environ un tiers des occlusions; les autres affichent leur %); l'étiquette OTC / aiguë est peu fiable. Les injections post-ICP (segments stentés) sont lues de façon moins fiable; ne pas les téléverser avec les injections diagnostiques.",

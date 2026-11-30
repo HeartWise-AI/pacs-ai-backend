@@ -66,6 +66,22 @@ def side_allowed(group: str, side: Tensor) -> Tensor:
     return (side < 0) | (side == (1 if group in RIGHT_SIDE_GROUPS else 0))
 
 
+# Inference-time side masking (PACS-AI deployment option, not a training option; the v19 weights were trained without
+# it). Run side as in v18: 0 Left Coronary, 1 Right Coronary, -1 unknown. Right groups read right runs, the PDA,
+# posterolateral and posterior LV branch read the runs of the dominant side (either side when the dominance is unknown),
+# every other group reads left runs; a run of unknown side is read by every group.
+DOMINANCE_SIDE_GROUPS = ("pda", "posterolateral", "lvp")
+
+
+def inference_side_allowed(group: str, side: Tensor, dominance_side: int | None = None) -> Tensor:
+    """Bool mask: may an instance from a run of this side feed this group's attention (inference side masking)?"""
+    if group in DOMINANCE_SIDE_GROUPS:
+        if dominance_side not in (0, 1):
+            return torch.ones_like(side, dtype=torch.bool)
+        return (side < 0) | (side == dominance_side)
+    return (side < 0) | (side == (1 if group in RIGHT_SIDE_GROUPS else 0))
+
+
 def load_encoder(checkpoint: str | Path | None, device: str | torch.device = "cpu"):
     """Load exactly the released EJ-FT encoder, without segmentation imports."""
     sys.path.insert(0, str(Path(__file__).resolve().parent / "echojepa_src"))  # vendored EchoJEPA ViT code (MIT, see echojepa_src/LICENSE)
@@ -472,10 +488,16 @@ class IntegratedStudyModel(nn.Module):
 
     def _pool_study(self, tokens: Tensor, fractions: Tensor,
                     crop_tokens: Tensor | None, crop_fractions: Tensor | None,
-                    specs: list[CropSpec]) -> tuple[Tensor, Tensor, list[Tensor]]:
-        """Pool one study's videos and optional crops for every report segment."""
+                    specs: list[CropSpec], allowed_runs: list[Tensor] | None = None) -> tuple[Tensor, Tensor, list[Tensor]]:
+        """Pool one study's videos and optional crops for every report segment.
+
+        allowed_runs (inference side masking, default None = unchanged): per group, a bool per video. Instances (crops
+        and full views) of a video that is not allowed get attention exactly 0, as the v18 side gating does. A group
+        with no allowed instance keeps the ungated attention (its side is not imaged; the caller marks it). The
+        ungated attention of every group is kept in ``self.last_ungated_attention`` when masking is applied."""
         vg = tokens.mean(1)
         predictions, study_features, bag_attention = [], [], []
+        ungated = []
         for gi, group in enumerate(self.groups):
             fr = fractions[:, :, SEGMENT_CLASSES[group]].sum(-1)
             mass = fr.sum(1)
@@ -492,11 +514,20 @@ class IntegratedStudyModel(nn.Module):
                 instances = torch.cat((crop.to(view.dtype), view), dim=0)
             else:
                 instances = view
-            a = self.att_w(torch.tanh(self.att_v(instances)) * torch.sigmoid(self.att_u(instances)))[:, 0].float().softmax(0)
+            score = self.att_w(torch.tanh(self.att_v(instances)) * torch.sigmoid(self.att_u(instances)))[:, 0].float()
+            a = score.softmax(0)
+            if allowed_runs is not None:
+                ungated.append(a)
+                runs = torch.as_tensor([specs[i].video for i in chosen] + list(range(tokens.shape[0])),
+                                       device=allowed_runs[gi].device)
+                allowed = allowed_runs[gi][runs]
+                if bool(allowed.any()) and not bool(allowed.all()):
+                    a = score.masked_fill(~allowed.to(score.device), float("-inf")).softmax(0)
             feat = (a[:, None].to(instances.dtype) * instances).sum(0)
             predictions.append(self.head[gi](feat))
             study_features.append(feat)
             bag_attention.append(a)
+        self.last_ungated_attention = ungated if allowed_runs is not None else None
         return torch.stack(predictions), torch.stack(study_features), bag_attention
 
     def _pool_study_v18(self, tokens: Tensor, fractions: Tensor,
@@ -612,10 +643,14 @@ class IntegratedStudyModel(nn.Module):
                       crop_res: int = 224, crops_per_group: int = 1,
                       max_full_views: int = 12, min_pixels: int = 200,
                       measurements: Tensor | None = None,
-                      modality: Tensor | None = None, sides: Tensor | Sequence[int] | None = None) -> dict:
+                      modality: Tensor | None = None, sides: Tensor | Sequence[int] | None = None,
+                      inference_sides: Sequence[int] | None = None, inference_dominance_side: int | None = None) -> dict:
         """Raw native clips (each 16,H,W in [0,1]) -> all study predictions.
 
         sides (v18, per clip: 0 left, 1 right, -1 unknown) is read only when a v18 option is enabled; None = all unknown.
+        inference_sides (same coding, per clip; default None = no masking) turns on inference side masking on a model
+        without v18 options: pass-2 crops are cut only on runs of the segment's side and wrong-side instances get
+        attention 0 (see inference_side_allowed; inference_dominance_side 0 / 1 / None for the PDA, PL and LV branch).
 
         Study batching is intentionally explicit: one call holds one study, all
         its full views in one encoder call and all its selected crops in a second
@@ -646,12 +681,24 @@ class IntegratedStudyModel(nn.Module):
         prob = mask_logits.float().softmax(2)
         fractions = token_fractions(prob, (N_FRAMES // 2, full_res // PATCH, full_res // PATCH))
         labels = prob.argmax(2).detach().cpu().numpy()
+        allowed_runs = None
+        if inference_sides is not None and not v18:
+            run_sides = torch.as_tensor(list(inference_sides)[:max_full_views], dtype=torch.long)
+            if run_sides.shape != (len(clips),):
+                raise ValueError("inference_sides must give one side per clip")
+            allowed_runs = [inference_side_allowed(g, run_sides, inference_dominance_side) for g in self.groups]
+            if all(bool(m.all()) for m in allowed_runs):
+                allowed_runs = None  # nothing to mask: the computation stays exactly the unmasked one
         specs = []
         for gi, group in enumerate(self.groups):
             candidates = []
+            # A group with no allowed run (its side not imaged) keeps its crops: the caller marks it not assessed.
+            mask_crops = allowed_runs is not None and bool(allowed_runs[gi].any())
             for vi, raw in enumerate(clips):
                 if v18 and self.side_gating and not bool(side_allowed(group, sides[vi:vi+1])[0]):
                     continue  # v18 A: pass-2 crops only on runs of the segment's side
+                if mask_crops and not bool(allowed_runs[gi][vi]):
+                    continue  # inference side masking: crops only on runs of the segment's side
                 m = np.isin(labels[vi], SEGMENT_CLASSES[group])
                 boxes = _tracked_boxes(m, tuple(raw.shape[-2:]), min_pixels)
                 if boxes is not None:
@@ -674,13 +721,15 @@ class IntegratedStudyModel(nn.Module):
         if v18:
             pred, features, attention, extras = self._pool_study_v18(tokens, fractions, crop_tokens, crop_fr, specs, sides)
         else:
-            pred, features, attention = self._pool_study(tokens, fractions, crop_tokens, crop_fr, specs)
+            pred, features, attention = self._pool_study(tokens, fractions, crop_tokens, crop_fr, specs,
+                                                         **({"allowed_runs": allowed_runs} if allowed_runs is not None else {}))
         result = {
             "groups": self.groups, "severity": pred[:, 0] * 100,
             "binary_logits": pred[:, 1], "binary_probability": pred[:, 1].sigmoid(),
             "study_features": features, "mask_logits": mask_logits,
             "mask_fractions": fractions, "crop_specs": specs, "bag_attention": attention,
             "encoder_passes": 2 if specs else 1,
+            "side_masking_applied": allowed_runs is not None,
         }
         if self.procedure_head is not None:
             for name, logits in zip(PROCEDURE_OUTPUTS, self.procedure_head(features)):

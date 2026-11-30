@@ -1,6 +1,10 @@
 {
   "ModelStateDict": {"model_path": "model.safetensors", "structure_path": "model_config.json"},
   "Forward": {"full_res": 224, "crop_res": 320, "max_views": 12, "crops_per_group": 4, "frame_sampling": "peak_s2"},
+  "Display": {"severe_anchor": true,
+              "note": "Display calibration cal2 (container 2.2.2, approved by the principal investigator 2026-11-29): a segment is shown at or above 70% (left main 50%) only when prob_significant is above its severe display threshold (data/severe_display_thresholds.json, option 'PPV >= 50% where reachable'; never for D2, distal LCx, OM1 and ramus); otherwise its regression-mapped % and category, at most 69% (left main 49%). Display only: stenosis_pct, the probabilities, the thresholds and the flags are unchanged. false: cal1 as in 2.2.1."},
+  "SideMasking": {"enabled": false,
+                  "note": "Inference-time side masking (container 2.2.2): with the caller's view labels (coronaryViews), each segment's crops are cut only on runs of its coronary side and runs of the other side get attention 0 (PDA, posterolateral and posterior LV branch: the dominant side; runs of unknown side always read). The v19 weights were trained without it; see the README for the validation on MHI studies."},
   "Thresholds": {"path": "thresholds.json", "pressure_operating_point": "balanced", "lesion_operating_point": "specificity_99",
                  "lesion_threshold_overrides": {"thrombus": 0.4},
                  "occluded_operating_point": "display_pi_050_epicardial",

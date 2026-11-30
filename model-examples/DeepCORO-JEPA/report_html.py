@@ -22,8 +22,8 @@ import sys
 from html import escape
 from typing import Optional
 
-from display_calibration import (CATEGORY_LABELS, LEGACY_MODEL_VERSION, calibration, category, display_pct,
-                                 result_model_version, with_display)
+from display_calibration import (CATEGORY_LABELS, LEGACY_MODEL_VERSION, anchored, calibration, category, display_pct,
+                                 result_display_version, result_model_version, with_display)
 
 SEGMENT_NAMES = {
     "prox_rca": "Proximal RCA", "mid_rca": "Mid RCA", "dist_rca": "Distal RCA", "pda": "PDA",
@@ -90,6 +90,17 @@ PARENT = {"mid_rca": "prox_rca", "dist_rca": "mid_rca", "pda": "dist_rca", "post
           "mid_lad": "prox_lad", "dist_lad": "mid_lad", "D1": "prox_lad", "D2": "mid_lad",
           "mid_lcx": "prox_lcx", "dist_lcx": "mid_lcx", "om1": "prox_lcx", "om2": "mid_lcx"}
 PARENT_LEFT = {**PARENT, "pda": "dist_lcx", "posterolateral": "dist_lcx", "lvp": "dist_lcx"}
+# Not imaged (side check): no run of the segment's coronary side among the runs read. EN · FR on purpose (the
+# viewer is used in both languages and the report has one language).
+SIDE_LABEL = {"left": ("left coronary", "coronaire gauche"), "right": ("right coronary", "coronaire droite")}
+NOT_IMAGED = "Not imaged · Non imagé"
+# Warning when a segment's reading leans on runs of the other coronary side (the vessel is not on screen there):
+# at or above this share of its attention. See OPPOSITE_SIDE_NOTE.
+OPPOSITE_SIDE_WARN = 0.5
+OPPOSITE_SIDE_NOTE = ("Share of the segment's attention on runs of the other coronary side, where the segment is not "
+                      "on screen; flagged at 50% or more (most of the reading then comes from views that cannot show "
+                      "the vessel).")
+NOT_IMAGED_TAG_AT = {"left": (640, 330), "right": (190, 330)}  # schema text of a side that is not imaged
 CTO_AT = 0.5  # the block mark sits at the middle of the occluded segment (the lesion is not localised inside it)
 VIEW_W, VIEW_H = 1040, 720
 
@@ -252,7 +263,10 @@ def legend_cartoon(kind: str) -> str:
     return f'<svg class="sw-cartoon" viewBox="0 0 42 18" width="42" height="18" aria-hidden="true">{body}</svg>'
 
 
-def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False) -> str:
+def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None) -> str:
+    """`not_imaged`: {segment: side} of the side check (no run of that coronary side read); drawn greyed out with
+    no value."""
+    not_imaged = not_imaged or {}
     bands, vessels, plates, plaques, clots, pins, labels = [], [], [], [], [], [], []
     boxes, flagged_thrombus = [], []  # label boxes; segments whose clot is placed once every label is known
     geometry, decor = (GEOMETRY_LEFT, DECOR_LEFT) if left_dominant else (GEOMETRY, DECOR)
@@ -260,6 +274,9 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False) -> str:
     why = lambda up: "occlusion" if (segs.get(up) or {}).get("occluded") else "CTO flag"
     no_flow = lambda up: f"<title>No antegrade flow shown: distal to the {why(up)} of {escape(SEGMENT_NAMES[up])}</title>"
     for c, w, parent in decor:
+        if parent in not_imaged:
+            vessels.append(f'<path class="vessel notimaged" d="{path_d(c)}" stroke-width="{w}"/>')
+            continue
         up = block(parent, c[0])
         vessels.append(f'<path class="vessel noflow" d="{path_d(c)}" stroke-width="{w}">{no_flow(up)}</path>' if up
                        else f'<path class="vessel" d="{path_d(c)}" stroke-width="{w}"/>')
@@ -269,6 +286,11 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False) -> str:
         L = bez_len(c)
         up = source(g)
         grey = " noflow" if up else ""
+        if g in not_imaged:
+            en, fr = SIDE_LABEL.get(not_imaged[g], ("", ""))
+            vessels.append(f'<path class="vessel notimaged" d="{d}" stroke-width="{w}"><title>{escape(SEGMENT_NAMES[g])}: '
+                           f'not imaged (no {en} run read) · non imagé (aucune injection {fr})</title></path>')
+            continue
         if v is not None and v.get("calcif"):
             # Calcification: a grey band behind the vessel, wider than it, over the whole segment, with pale
             # calcium plates along the vessel wall.
@@ -346,6 +368,12 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False) -> str:
         if abs(angle) > 90:  # same clot, not upside down
             angle -= 180
         clots.append(clot(px, py, angle, r, f"{SEGMENT_NAMES[g]}: thrombus flag"))
+    for side in sorted(set(not_imaged.values()) & set(NOT_IMAGED_TAG_AT)):
+        x, y = NOT_IMAGED_TAG_AT[side]
+        en, fr = SIDE_LABEL[side]
+        labels.append(f'<text x="{x}" y="{y}" class="notimaged-tag" text-anchor="middle">{escape(en.capitalize())}: '
+                      f'not imaged</text><text x="{x}" y="{y + 18}" class="notimaged-tag" text-anchor="middle">'
+                      f'{escape(fr.capitalize())} : non imagée</text>')
     return (f'<svg class="schema" viewBox="0 0 {VIEW_W} {VIEW_H}" role="img" '
             f'aria-label="{"Left" if left_dominant else "Right"}-dominant coronary schema with the estimated '
             'stenosis of each segment; calcified segments on a grey band with calcium plates, vessels distal to a '
@@ -373,8 +401,11 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
         rows = []
         for g in keys:
             if g in not_assessed:
+                if g in HIDDEN_SEGMENTS:
+                    continue
                 rows.append(f'<li class="seg not-assessed"><span class="sname">{SEGMENT_NAMES[g]}</span>'
-                            f'<span class="lesions muted">Not assessed: {escape(not_assessed[g])}</span></li>')
+                            f'<span class="pct notimaged">{NOT_IMAGED}</span>'
+                            f'<span class="lesions muted">{escape(not_assessed[g])}</span></li>')
                 continue
             v = segs.get(g)
             if v is None or g in HIDDEN_SEGMENTS:
@@ -577,6 +608,13 @@ CSS_V19 = """
 .chip.region{background:var(--region-ink);color:#fff}
 .seg.is-region{background:var(--region);box-shadow:inset 3px 0 0 var(--region-ink)}
 .seg.not-assessed .sname{color:var(--muted);font-weight:500}
+.pct.notimaged{color:var(--muted);font-weight:600;font-size:12px;grid-column:2 / span 2;grid-row:1;text-align:right}
+.vessel.notimaged{stroke:var(--line);filter:none}
+.notimaged-tag{fill:var(--muted);font-size:13px;font-weight:600;letter-spacing:.04em}
+.sw.notimaged{background:var(--line)}
+.side-share{font-variant-numeric:tabular-nums}
+.side-share.warn{color:var(--warn);font-weight:600}
+.xcard.none .ximgs{display:none}
 .stent-note{color:var(--warn)}
 .region-call{font-weight:600}
 """
@@ -724,12 +762,32 @@ def addendum(model_version: str, cuts: Optional[dict] = None) -> str:
 
 
 
-def calibration_note(model_version: str = LEGACY_MODEL_VERSION) -> str:
+ANCHOR_LEGEND = ("≥70% is shown only when the model's probability is above a per-segment threshold set so that at "
+                 "least half of such displays were ≥70% on validation; D2, OM1, distal LCx and ramus are never shown "
+                 "≥70%. · ≥70 % n'est affiché que si la probabilité du modèle dépasse un seuil propre au segment, choisi "
+                 "pour qu'au moins la moitié de ces affichages aient été ≥70 % en validation; D2, OM1, Cx distale et "
+                 "ramus ne sont jamais affichés ≥70 %.")
+
+
+def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version: str | None = None) -> str:
     t = calibration(model_version)
     xs, ys = t["knots"]["estimate_pct"], t["knots"]["display_pct"]
     knots = ", ".join(f"{x:g}→{y:g}" for x, y in zip(xs, ys))
+    if anchored(model_version, display_version):
+        return escape(f"Shown % ({t['version']}): the model estimate is pulled toward the mean, so it is rescaled for "
+                      f"display. Estimates below {t['zero_below_pct']:g}% are shown as 0% (normal); above, the estimate "
+                      f"is mapped through {knots} (mild <30, moderate 30-49, intermediate 50-69%). ≥70% (left main "
+                      "≥50%) is shown only when P(significant) is above the segment's severe display threshold (chosen "
+                      "on validation so that at least half of such displays had a report stenosis ≥70%, left main "
+                      "≥50%; none for D2, OM1, distal LCx and ramus), from 70% (50%) at that threshold to 99% at P 0.99, "
+                      "never below the rescaled estimate; otherwise the shown % stays at most 69% (left main 49%). A "
+                      "segment flagged for significant stenosis is never shown as normal; the flag itself uses its own "
+                      "threshold and can be set on a segment shown below 70%. A segment whose P(occluded) is above its "
+                      "display threshold (main vessels only) is shown as 100% (occluded), tagged CTO when the CTO flag "
+                      "is set, else acute/other. The model estimate, the probabilities and the flags are unchanged. "
+                      f"Mapping fitted on {t['provenance']['dataset_short']}.")
     return escape(f"Shown %: the model estimate is pulled toward the mean, so it is rescaled for display "
-                  f"({t['version']}). Estimates below {t['zero_below_pct']:g}% are shown as 0% (normal); above, the "
+                  f"({display_version or t['version']}). Estimates below {t['zero_below_pct']:g}% are shown as 0% (normal); above, the "
                   f"estimate is mapped through {knots} so the shown values follow the angiographic categories "
                   f"<30, 30-49, 50-69 and ≥70%. A segment flagged for significant stenosis is never shown as normal; "
                   + ("a CTO flag is shown as 100%. " if t.get("cto_flag_shown_occluded", True) else
@@ -740,8 +798,33 @@ def calibration_note(model_version: str = LEGACY_MODEL_VERSION) -> str:
                   f"Fitted on {t['provenance']['dataset_short']}.")
 
 
+def run_name(it: dict) -> str:
+    """"Series 12 · Right Coronary" when the result names the run (2.2.2 on), else the position of the video read."""
+    if it.get("series_number"):
+        return " · ".join(x for x in (f"Series {it['series_number']}", it.get("view_label")) if x)
+    return f"Video {it['video'] + 1}"
+
+
+def side_share_text(it: dict) -> str:
+    """The share of the segment's attention on runs of the other coronary side, flagged at OPPOSITE_SIDE_WARN; with
+    side masking, the unmasked model's share is given too. "" when the result has no side figures (no view labels or
+    before 2.2.2)."""
+    share = it.get("opposite_side_attention")
+    if share is None:
+        return ""
+    unmasked = it.get("opposite_side_attention_unmasked")
+    warn = share >= OPPOSITE_SIDE_WARN
+    text = (f"Attention on the other coronary side: {share * 100:.0f}%"
+            + (f" (side masking on; {unmasked * 100:.0f}% without it)" if unmasked is not None else "")
+            + (" · lecture surtout hors du côté du segment" if warn else "") + ".")
+    return (f' <span class="side-share{" warn" if warn else ""}" title="{escape(OPPOSITE_SIDE_NOTE)}">'
+            f'{"⚠ " if warn else ""}{escape(text)}</span>')
+
+
 def explain_section(items: list[dict], segs: dict) -> str:
-    """Where the model read each flagged segment: the crop with the highest attention, at pixel level."""
+    """Where the model read each flagged segment: the crop with the highest attention, at pixel level, on a run of the
+    segment's own coronary side (results from 2.2.2 on: left segments on Left Coronary runs, right segments on Right
+    Coronary runs, the PDA and posterolateral branch on the dominant side)."""
     if not items:
         return ""
     cards = []
@@ -751,8 +834,17 @@ def explain_section(items: list[dict], segs: dict) -> str:
         head = (f'<h3>{escape(SEGMENT_NAMES.get(g, g))} <span class="pct {severity(displayed_pct(v)) if v else ""}">'
                 f'{pct_text(v)}</span></h3>' if v else f"<h3>{escape(g)}</h3>")
         if not it.get("has_crop"):
+            if it.get("no_side_view") in SIDE_LABEL:
+                en, fr = SIDE_LABEL[it["no_side_view"]]
+                cards.append(f'<figure class="xcard none">{head}<p class="muted small">No {en} view: none of this '
+                             f'segment\'s tracked crops is on a {en.title()} run, so no picture is shown (a picture from '
+                             f'the other coronary side would not show this vessel). · Aucune vue {fr} : aucun des crops '
+                             f'suivis de ce segment ne provient d\'une injection {fr}, aucune image n\'est affichée.'
+                             f'{side_share_text(it)}</p></figure>')
+                continue
             cards.append(f'<figure class="xcard none">{head}<p class="muted small">No tracked crop for this segment '
-                         f'(its mask was too small in every video); the reading comes from the full views only.</p></figure>')
+                         f'(its mask was too small in every video); the reading comes from the full views only.'
+                         f'{side_share_text(it)}</p></figure>')
             continue
         img = it.get("images")
         view = it.get("max_full_view_attention")
@@ -765,9 +857,9 @@ def explain_section(items: list[dict], segs: dict) -> str:
                     if img else '<p class="muted small">The images were not stored with this result '
                                 '(results before version 1.3.0 kept only the metadata).</p>')
         cards.append(
-            f'<figure class="xcard">{head}{pictures}<figcaption class="muted small">Video {it["video"] + 1}, frame {it["frame"] + 1} of 16. {share} '
+            f'<figure class="xcard">{head}{pictures}<figcaption class="muted small">{escape(run_name(it))}, frame {it["frame"] + 1} of 16. {share} '
             f'The top 10% of crop pixels hold {it["top10pct_token_share"] * 100:.0f}% of the attention; + marks the peak.'
-            f'</figcaption></figure>')
+            f'{side_share_text(it)}</figcaption></figure>')
     return (f'<section class="card explain"><h2>Where the model looked</h2>'
             f'<p class="muted small">For each flagged segment: the tracked crop that weighed most in its reading, with '
             f'the attention the model applied inside it (bright = more weight), and the full frame with the crop box. '
@@ -818,11 +910,13 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
                    for g in flagged) or "None", ""),
         ("", "Coronary dominance", dom_value, dom_detail),
     ]
+    side = (preds.get("side_check") or {}).get("not_assessed_side")
     if off:
-        side = (preds.get("side_check") or {}).get("not_assessed_side")
-        verdict.append(("warnc", "Not assessed", ", ".join(SEGMENT_NAMES[g] for g in off if g not in HIDDEN_SEGMENTS),
-                        f"No {side} coronary run among the runs read; the model's values for these segments come from "
-                        "a vessel that is not on screen and are not reported." if side else ""))
+        en_fr = SIDE_LABEL.get(side)
+        verdict.append(("warnc", NOT_IMAGED, ", ".join(SEGMENT_NAMES[g] for g in off if g not in HIDDEN_SEGMENTS),
+                        f"No {en_fr[0]} run among the runs read; the model's values for these segments come from "
+                        f"a vessel that is not on screen and are not reported. · Aucune injection {en_fr[1]} parmi "
+                        "les injections lues : ces segments ne sont pas rapportés." if en_fr else ""))
     stent = [g for g, v in segs.items() if v.get("possible_stent")]
     if stent:
         verdict.append(("warnc", "Possible stent", ", ".join(SEGMENT_NAMES[g] for g in stent),
@@ -863,6 +957,10 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
                   "CTO or acute/other; no antegrade flow shown distal to it (grey vessel)" if v19_rule else
                   "Occluded (CTO flag): reported as 100%; no antegrade flow shown distal to it (grey vessel)")
     left = bool(dom and dom["call"] == "left")
+    anchor_legend = (f'<span>{escape(ANCHOR_LEGEND)}</span>' if anchored(version, result_display_version(preds, version))
+                     else "")
+    not_imaged_legend = (f'<span><i class="sw notimaged"></i>{NOT_IMAGED}: no {SIDE_LABEL[side][0]} run read · aucune '
+                         f'injection {SIDE_LABEL[side][1]}</span>' if off and side in SIDE_LABEL else "")
     drawn = ("Left dominant" if left else "Right dominant") + ("" if dom else " (dominance not provided)")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -879,19 +977,19 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
 <div class="main">
   <section class="card schema-card">
     <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">{drawn}. Estimated % diameter stenosis per segment, calibrated for display (see the note under the segment detail); hover a label for the model estimate and the probabilities.</span></div>
-    <div class="scroll">{schema_svg(segs, cuts, left_dominant=left)}</div>
+    <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None)}</div>
     <div class="legend"><span><i class="sw flag"></i>Flagged: P(significant) above its segment threshold, or {occ_short}</span>
-      <span><i class="sw lbl"></i>Not flagged</span><span><i class="sw plq"></i>Plaque, lumen narrowed to the shown % (≥15%)</span>
+      <span><i class="sw lbl"></i>Not flagged</span>{anchor_legend}<span><i class="sw plq"></i>Plaque, lumen narrowed to the shown % (≥15%)</span>
       <span>{legend_cartoon("cto")}{occ_legend}</span>
       <span>{legend_cartoon("calcif")}Calcification flag: grey band with calcium plates along the segment</span>
-      <span>{legend_cartoon("thrombus")}Thrombus flag: clot in the lumen</span></div>
+      <span>{legend_cartoon("thrombus")}Thrombus flag: clot in the lumen</span>{not_imaged_legend}</div>
   </section>
   <aside class="side">{physiology_card(phys, version, segs) if phys else ''}{thr}</aside>
 </div>
 {explain_section(preds.get("explainability") or [], segs)}
 <section class="card"><h2>Segment detail</h2>
   <p class="muted small" style="margin-bottom:10px">Bar: P(significant stenosis) on a square-root scale; the black tick is the segment's validation threshold. Significant means ≥70% (≥50% for left main).</p>
-  <p class="muted small" style="margin-bottom:10px">{calibration_note(version)}</p>
+  <p class="muted small" style="margin-bottom:10px">{calibration_note(version, result_display_version(preds, version))}</p>
   <div class="details">{detail_rows(segs, cuts, region, off)}</div></section>
 <p class="disclaimer">{escape(recommendation)}</p>
 {addendum(version, cuts)}
@@ -903,6 +1001,7 @@ if __name__ == "__main__":
     # Same report as HTML-mode predict and /inference/render-report for that response (header "v15-cal1").
     from display_calibration import label
     data = json.load(open(sys.argv[1]))["data"]
-    out = render_report(data["predictions"], sys.argv[3] if len(sys.argv) > 3 else label(result_model_version(data["predictions"])),
+    mv = result_model_version(data["predictions"])
+    out = render_report(data["predictions"], sys.argv[3] if len(sys.argv) > 3 else label(mv, result_display_version(data["predictions"], mv)),
                         data["modelRecommendations"]["en"])
     open(sys.argv[2], "w").write(out + "\n")
