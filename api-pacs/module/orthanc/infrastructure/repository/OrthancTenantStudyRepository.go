@@ -15,8 +15,8 @@ import (
 // DefaultTenantEnv names the tenant that owns the studies arriving in the
 // shared Orthanc with no tenant evidence (C-STORE pushes, direct uploads).
 // Set it on a single-tenant install. Left empty, such studies stay unassigned
-// and no tenant reads them until a retrieve, an ingestion record or an upload
-// through the gateway assigns them (fail closed).
+// and no tenant reads them until a retrieve or an ingestion record assigns
+// them (fail closed).
 const DefaultTenantEnv = "ORTHANC_DEFAULT_TENANT_ID"
 
 // DefaultTenantID returns the configured default tenant, or "".

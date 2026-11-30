@@ -2,7 +2,6 @@ package orthanc
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,9 +29,9 @@ import (
 const stowHeaderMaxBytes = 16 * 1024 * 1024
 
 // OrthancProxy serves the DICOMweb API of the Orthanc that all tenants share.
-// A tenant only reaches its studies (TenantStudies): the ones it retrieved,
-// uploaded, or that its ingestion records, an upload label or the install's
-// default tenant assign to it. Without TenantStudies no study is reachable.
+// A tenant only reaches its studies (TenantStudies): the ones it retrieved, or
+// that its ingestion records, an upload label or the install's default tenant
+// assign to it. Without TenantStudies no study is reachable.
 type OrthancProxy struct {
 	TenantStudies repository.OrthancTenantStudyRepositoryInterface
 }
@@ -396,6 +395,10 @@ func resultStudyInstanceUID(result json.RawMessage) string {
 // sent to /studies/{StudyInstanceUID}, where Orthanc refuses, without storing
 // them, the instances of any other study. A request without a study is sent to
 // the study of its first instance.
+//
+// An upload never makes a study the tenant's: ownership is keyed by Study
+// Instance UID, so a tenant that owned a UID it uploaded first would read every
+// instance another tenant later retrieves or receives under that UID.
 func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID string, path dicomWebPath) {
 	study := path.studyInstanceUID
 	if study == "" {
@@ -414,123 +417,10 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 		}
 	}
 
-	retrieved, err := proxy.retrievedStudies(r, tenantID, []string{study})
-	if err != nil {
-		writeServerError(w)
+	if !proxy.tenantRetrievedStudy(w, r, tenantID, study) {
 		return
 	}
-	if _, ok := retrieved[study]; !ok {
-		// A new study, which no tenant owns and Orthanc does not hold yet,
-		// becomes the uploader's. Anything else stays refused.
-		isNew, err := proxy.newStudy(r, targetURL, study)
-		if err != nil {
-			writeServerError(w)
-			return
-		}
-		if !isNew {
-			writeNotFound(w)
-			return
-		}
-	}
-
-	// The upload is the tenant's study from now on: ownership is written
-	// before Orthanc's answer goes out, so a client never sees a success for
-	// a study it then cannot read.
-	recorder := &statusRecorder{ResponseWriter: w, onSuccess: func() error {
-		if proxy.TenantStudies == nil {
-			return nil
-		}
-		var err error
-		for attempt := 0; attempt < 3; attempt++ {
-			if err = proxy.TenantStudies.InsertTenantStudy(context.WithoutCancel(r.Context()), tenantID, study); err == nil {
-				return nil
-			}
-		}
-		log.Printf("[dicom-web] cannot record the uploaded study for tenant %s: %v", tenantID, err)
-		return err
-	}}
-	forward(recorder, r, targetURL, dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study})
-}
-
-// newStudy reports whether no tenant owns the study and Orthanc holds none of it.
-func (proxy *OrthancProxy) newStudy(r *http.Request, targetURL *url.URL, study string) (bool, error) {
-	ownership := proxy.ownership()
-	if ownership == nil {
-		return false, nil
-	}
-	owned, err := ownership.SelectOwnedStudies(r.Context(), []string{study})
-	if err != nil {
-		log.Printf("[dicom-web] cannot check the owners of an uploaded study: %v", err)
-		return false, err
-	}
-	if len(owned) > 0 {
-		return false, nil
-	}
-	results, status, err := qidoPage(r, targetURL, dicomWebPath{segments: []string{"studies"}}, url.Values{
-		"StudyInstanceUID": {study},
-		"limit":            {"1"},
-	})
-	if err != nil {
-		log.Printf("[dicom-web] cannot check whether Orthanc holds an uploaded study: %v", err)
-		return false, err
-	}
-	if status != http.StatusOK && status != http.StatusNoContent {
-		return false, fmt.Errorf("orthanc answered %d", status)
-	}
-	return len(results) == 0, nil
-}
-
-// statusRecorder runs onSuccess before a 2xx answer is written. When it
-// fails, the client gets 503 instead of Orthanc's answer.
-type statusRecorder struct {
-	http.ResponseWriter
-	onSuccess func() error
-	status    int
-	discard   bool
-}
-
-func (recorder *statusRecorder) WriteHeader(status int) {
-	if recorder.status != 0 {
-		return
-	}
-	recorder.status = status
-	if status >= 200 && status < 300 && recorder.onSuccess != nil {
-		if err := recorder.onSuccess(); err != nil {
-			recorder.discard = true
-			writeUnavailable(recorder.ResponseWriter)
-			return
-		}
-	}
-	recorder.ResponseWriter.WriteHeader(status)
-}
-
-func (recorder *statusRecorder) Write(body []byte) (int, error) {
-	if recorder.status == 0 {
-		recorder.WriteHeader(http.StatusOK)
-	}
-	if recorder.discard {
-		return len(body), nil
-	}
-	return recorder.ResponseWriter.Write(body)
-}
-
-func (recorder *statusRecorder) Flush() {
-	if recorder.discard {
-		return
-	}
-	if flusher, ok := recorder.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
-}
-
-func writeUnavailable(w http.ResponseWriter) {
-	response := viewmodels.HTTPResponseVM{
-		Status:    http.StatusServiceUnavailable,
-		Success:   false,
-		Message:   "The upload was stored but could not be recorded for your workspace. Retry it.",
-		ErrorCode: apiError.DatabaseError,
-	}
-	response.JSON(w)
+	forward(w, r, targetURL, dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study})
 }
 
 // firstSTOWInstanceStudy reads the Study Instance UID of the first instance of
