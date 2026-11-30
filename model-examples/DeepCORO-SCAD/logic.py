@@ -9,6 +9,7 @@ import cv2 as cv
 import numpy as np
 import pydicom
 import torch
+import attribution as scad_attribution
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from report_input import (
@@ -44,7 +45,11 @@ class VideoMILWrapper(torch.nn.Module):
         self,
         x: torch.Tensor,
         video_mask: torch.Tensor | None = None,
-    ) -> dict[str, torch.Tensor]:
+        return_embeddings: bool = False,
+    ):
+        """Head outputs; with ``return_embeddings`` also the per-video token embeddings ([B, N, L, D] or
+        [B, N, D]) and the instance mask the MIL model used, for the contribution map. The head outputs are
+        the same either way."""
         embeddings: torch.Tensor = self.video_encoder(x)
 
         if embeddings.ndim == 2:
@@ -72,7 +77,10 @@ class VideoMILWrapper(torch.nn.Module):
         attention_mask = None
         if video_mask is not None and video_mask.shape[-1] == N:
             attention_mask = video_mask.to(device=embeddings.device, dtype=torch.bool)
-        return self.mil_model(embeddings, mask=attention_mask)
+        outputs = self.mil_model(embeddings, mask=attention_mask)
+        if return_embeddings:
+            return outputs, embeddings, attention_mask
+        return outputs
 
 
 class CustomPredictionService(BasePredictionService):
@@ -169,10 +177,10 @@ class CustomPredictionService(BasePredictionService):
     def _is_suspected(self, preds: dict[str, float]) -> bool:
         return bool(preds[self.PRIMARY_HEAD] >= self._threshold())
 
-    def _format_predictions(self, preds: dict[str, float]) -> dict[str, object]:
+    def _format_predictions(self, preds: dict[str, float], attribution: Optional[dict] = None) -> dict[str, object]:
         spec = CustomPredictionService._class_mapping[self.PRIMARY_HEAD]
         probability = preds[self.PRIMARY_HEAD]
-        return {
+        formatted = {
             "scad": {
                 "name": spec["name"],
                 "probability": round(float(probability), 4),
@@ -184,6 +192,9 @@ class CustomPredictionService(BasePredictionService):
                 "The probability is a model output, not a calibrated clinical risk."
             ),
         }
+        if attribution:
+            formatted["attribution"] = attribution
+        return formatted
 
     def _diagnosis_text(self, preds: dict[str, float]) -> str:
         probability = preds[self.PRIMARY_HEAD]
@@ -273,7 +284,7 @@ class CustomPredictionService(BasePredictionService):
 
     # -- HTML report -----------------------------------------------------
 
-    def _render_html(self, preds: dict[str, float], recs: dict[str, object]) -> str:
+    def _render_html(self, preds: dict[str, float], recs: dict[str, object], attribution: Optional[dict] = None) -> str:
         probability = preds[self.PRIMARY_HEAD]
         threshold = self._threshold()
         suspected = self._is_suspected(preds)
@@ -296,6 +307,7 @@ class CustomPredictionService(BasePredictionService):
  .rec p{{margin:8px 0}} .translation{{display:block;color:#526171;font-size:.94em;margin-top:2px}}
  .warn{{background:#fff4e5;border-left:4px solid #e67e22;padding:14px 18px;border-radius:6px;margin-top:16px}}
  .warn p{{margin:8px 0}}
+{scad_attribution.SECTION_CSS if attribution else ""}
 </style></head><body><div class=\"card\">
  <h1>DeepCORO-SCAD</h1>
  <div class=\"subtitle\"><span lang=\"en\">Spontaneous coronary artery dissection (SCAD) research score from coronary angiography</span>
@@ -309,18 +321,19 @@ class CustomPredictionService(BasePredictionService):
  <td><span lang=\"en\">{'Yes' if suspected else 'No'}</span> / <span lang=\"fr\">{'Oui' if suspected else 'Non'}</span></td></tr></table>
  <div class=\"rec\"><h2>Research recommendation / Recommandation de recherche</h2>
  <p lang=\"en\">{en}</p><p lang=\"fr\">{fr}</p></div>
+{scad_attribution.render_section(attribution)}
  <div class=\"warn\"><p lang=\"en\"><strong>Research use only — not for clinical decision-making.</strong>
  The probability is a model output, not a calibrated clinical risk. The threshold ({threshold:.4f}) was fixed
  on the validation set to favour sensitivity. On the held-out Montreal Heart Institute test set the model
  reached an AUROC of 0.87 with a sensitivity of 0.69 at this threshold, so a negative result does not exclude
- SCAD. External sites contributed SCAD cases only, which can inflate multi-site performance. The model does
- not localise the lesion. No regulatory clearance.</p>
+ SCAD. External sites contributed SCAD cases only, which can inflate multi-site performance. The model was not
+ trained to localise the lesion{"; the map above is not validated for localisation" if attribution else ""}. No regulatory clearance.</p>
  <p lang=\"fr\"><strong>Usage en recherche seulement — non destiné à la prise de décision clinique.</strong>
  La probabilité est une sortie du modèle et non un risque clinique étalonné. Le seuil ({threshold:.4f}) a été
  fixé sur l'ensemble de validation afin de privilégier la sensibilité. Sur l'ensemble de test de l'Institut de
  Cardiologie de Montréal, le modèle a obtenu une ASC de 0,87 et une sensibilité de 0,69 à ce seuil ; un résultat
  négatif n'exclut donc pas une DCS. Les sites externes n'ont fourni que des cas de DCS, ce qui peut surestimer la
- performance multisite. Le modèle ne localise pas la lésion. Aucune autorisation réglementaire.</p></div>
+ performance multisite. Le modèle n'a pas été entraîné à localiser la lésion{" ; la carte ci-dessus n'est pas validée pour la localisation" if attribution else ""}. Aucune autorisation réglementaire.</p></div>
 </div></body></html>"""
 
     # -- report of a stored result ---------------------------------------
@@ -344,16 +357,19 @@ class CustomPredictionService(BasePredictionService):
                 CustomPredictionService._class_mapping = json.load(fp)
 
         service = cls()
+        attribution = None
+        if "attribution" in result["predictions"]:
+            attribution = scad_attribution.stored_attribution(result["predictions"]["attribution"])
         first, beyond_predictions = None, None
         for preds in service._stored_candidates(result["predictions"]):
             regenerated = JsonPredictionResponse(
                 diagnosis=service._diagnosis_text(preds),
-                predictions=service._format_predictions(preds),
+                predictions=service._format_predictions(preds, attribution),
                 modelRecommendations=service._recommendations(preds),
             ).model_dump()
             where = difference(regenerated, result)
             if where is None:
-                return service._render_html(preds, service._recommendations(preds))
+                return service._render_html(preds, service._recommendations(preds), attribution)
             first = first or where
             if not where.startswith("predictions"):
                 beyond_predictions = beyond_predictions or where
@@ -374,7 +390,8 @@ class CustomPredictionService(BasePredictionService):
         if metadata:
             dicoms = self._filter_dicoms_with_metadata(dicoms, metadata)
 
-        outputs = self._run_inference(dicoms, metadata)
+        sink: list = []
+        outputs = self._run_inference(dicoms, metadata, attribution_sink=sink)
         if outputs is None:
             return {
                 "htmlBase64": base64.b64encode(
@@ -384,7 +401,7 @@ class CustomPredictionService(BasePredictionService):
 
         preds = self._postprocess(outputs)
         recs = self._recommendations(preds)
-        html = self._render_html(preds, recs)
+        html = self._render_html(preds, recs, sink[0] if sink else None)
         return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
     async def _handle_json_output(self, request: PredictRequest):
@@ -393,7 +410,8 @@ class CustomPredictionService(BasePredictionService):
         if metadata:
             dicoms = self._filter_dicoms_with_metadata(dicoms, metadata)
 
-        outputs = self._run_inference(dicoms, metadata)
+        sink: list = []
+        outputs = self._run_inference(dicoms, metadata, attribution_sink=sink)
         if outputs is None:
             return {
                 "diagnosis": "No video could be extracted from the current DICOM series",
@@ -408,7 +426,7 @@ class CustomPredictionService(BasePredictionService):
         preds = self._postprocess(outputs)
         return {
             "diagnosis": self._diagnosis_text(preds),
-            "predictions": self._format_predictions(preds),
+            "predictions": self._format_predictions(preds, sink[0] if sink else None),
             "modelRecommendations": self._recommendations(preds),
         }
 
@@ -489,11 +507,48 @@ class CustomPredictionService(BasePredictionService):
             print(f"process_dicom_to_video error: {e}")
             return None
 
+    @staticmethod
+    def _series_info(dicom: pydicom.Dataset, metadata: Optional[dict]) -> dict:
+        try:
+            series_number = int(getattr(dicom, "SeriesNumber", None))
+        except (TypeError, ValueError):
+            series_number = None
+        meta = (metadata or {}).get(str(getattr(dicom, "SeriesInstanceUID", ""))) or {}
+        return {"seriesNumber": series_number, "structure": meta.get("main_structure")}
+
+    def _attribution(self, model, outputs, embeddings, n_valid, frames, series) -> Optional[dict]:
+        """Per-series contributions and heat maps (see attribution.py), or None when they cannot be built exactly.
+        A failure here never fails the prediction."""
+        try:
+            if embeddings.ndim != 4 or getattr(model.mil_model, "pooling_mode", None) != "mean":
+                return None
+            head = model.mil_model.heads[self.PRIMARY_HEAD]
+            weight = head.weight.detach().float().reshape(-1).cpu().numpy()
+            bias = float(head.bias.detach().float().reshape(-1)[0])
+            tokens = embeddings[0, :n_valid].detach().float().cpu().numpy()
+            contributions = scad_attribution.token_contributions(tokens, weight, n_valid)
+            logit = float(outputs[self.PRIMARY_HEAD].detach().float().reshape(-1)[0])
+            if abs(bias + float(contributions.sum()) - logit) > 1e-3 * max(1.0, abs(logit)):
+                print(f"attribution skipped: decomposition {bias + float(contributions.sum()):.5f} != logit {logit:.5f}")
+                return None
+            return scad_attribution.build(tokens, weight, frames, series)
+        except Exception as e:
+            print(f"attribution skipped: {e!r}")
+            return None
+
     def _run_inference(
-        self, dicoms: list[pydicom.Dataset], metadata: Optional[dict] = None
+        self,
+        dicoms: list[pydicom.Dataset],
+        metadata: Optional[dict] = None,
+        attribution_sink: Optional[list] = None,
     ) -> Optional[dict[str, torch.Tensor]]:
+        """Head outputs of the first ``num_videos`` processable videos. When ``attribution_sink`` is a list, the
+        stored attribution (per-series contributions and heat maps) is appended to it when it can be built; the
+        head outputs are the same either way."""
         try:
             videos: list[np.ndarray] = []
+            display_frames: list[np.ndarray] = []
+            series_info: list[dict] = []
             max_videos = CustomPredictionService.model_config["VideoMILWrapper"]["num_videos"]
             _, resize = self._get_video_loading_config()
 
@@ -512,19 +567,23 @@ class CustomPredictionService(BasePredictionService):
                 if video is None or video.size == 0:
                     continue
 
+                expected_frames = CustomPredictionService.model_config["VideoEncoder"]["num_frames"]
+                t = video.shape[0]
+                if t < expected_frames:
+                    frame_indices = np.concatenate([np.arange(t), np.full(expected_frames - t, t - 1)])
+                elif t > expected_frames:
+                    frame_indices = torch.linspace(0, t - 1, expected_frames).long().numpy()
+                else:
+                    frame_indices = np.arange(t)
+                if attribution_sink is not None:
+                    display_frames.append(video[frame_indices].astype(np.uint8))
+                    series_info.append(self._series_info(dicom, metadata))
+
                 video = video.astype(np.float32)
                 video_t = torch.from_numpy(video)
                 if video_t.shape[-1] in [1, 3]:
                     video_t = video_t.permute(0, 3, 1, 2)
-
-                expected_frames = CustomPredictionService.model_config["VideoEncoder"]["num_frames"]
-                t = video_t.shape[0]
-                if t < expected_frames:
-                    last = video_t[-1:].repeat(expected_frames - t, 1, 1, 1)
-                    video_t = torch.cat([video_t, last], dim=0)
-                elif t > expected_frames:
-                    indices = torch.linspace(0, t - 1, expected_frames).long()
-                    video_t = video_t[indices]
+                video_t = video_t[torch.from_numpy(np.asarray(frame_indices)).long()]
 
                 video_t = v2.Resize((resize, resize), antialias=True)(video_t)
                 mean, std = self._get_dataset_normalization_stats()
@@ -554,7 +613,12 @@ class CustomPredictionService(BasePredictionService):
             model = CustomPredictionService.models["video_mil_wrapper"]
             model.eval()
             with torch.no_grad():
-                outputs = model(video_batch, video_mask=video_mask)
+                if attribution_sink is None:
+                    return model(video_batch, video_mask=video_mask)
+                outputs, embeddings, _ = model(video_batch, video_mask=video_mask, return_embeddings=True)
+            built = self._attribution(model, outputs, embeddings, num_real_videos, display_frames, series_info)
+            if built is not None:
+                attribution_sink.append(built)
             return outputs
 
         except Exception as e:
