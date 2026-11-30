@@ -28,7 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.3** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.2.4** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| 2.2.3 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.2 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.1 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.0 | v19 (point release v19.2) | `heartwise/DeepCORO_JEPA@6e192eb` (branch `v19`, tag `v19.2`) | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
@@ -45,6 +46,29 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.2.4 changes against 2.2.3:** display and wording only (asked for by the principal investigator, 2026-11-30:
+"way too much text and data"). Same weights, thresholds, probabilities, flags, shown percentages and states.
+
+- **Final reading · Lecture finale** at the top of the report and in `predictions.final_reading` (`rules` fr1,
+  `lines`, `en`, `fr`), so the chat can quote it. One line per vessel, written like a cath report line by fixed rules
+  in `final_reading.py` (no language model): left main; LAD with D1, D2; LCx with OM1, OM2, ramus; RCA with PDA and PL
+  (on the LCx line when the study is left dominant); then the dominance. The shown % is rounded to the nearest 10:
+  occluded (CTO), critical ≥90%, severe 70-89% (left main 50-69%: significant), possible significant lesion as
+  "moderate to severe" (≥30%) or "mild to moderate" (<30%), unflagged 30-49% moderate, 50-69% intermediate;
+  unflagged segments below 30% become "mild disease elsewhere"; a quiet vessel reads "no significant disease".
+  Calcification and thrombus flags are added in brackets. No probability and no chance ≥70% in this box.
+  D2 exam style: "LCx: prox LCx moderate to severe ~40%, then mid LCx occluded (CTO, calcified), then dist LCx mild to
+  moderate ~20%; OM2 mild to moderate ~20%."
+- **Severity colours** on the schema labels and in the new table (segment, %, category): green = shown 0%, not
+  flagged; yellow = 1-69%, the possible significant lesion with a dashed outline; red = ≥70% (left main ≥50%) or
+  occluded; grey = side not imaged. Schema labels show the segment, its % and lesion tags only.
+- **Less text.** Probabilities, thresholds, display rules, the per-segment P table, LAD FFR/iFR detail, performance
+  and method sit in one collapsed "Method details · Détails de la méthode" section; hover text keeps P, threshold and
+  chance. Attention crops are kept. Shorter diagnosis and recommendations.
+- `models/config.json` `Display.final_reading` (on; needs the 2.2.3 states). `/inference/render-report` checks that a
+  stored `final_reading` equals the reading rebuilt from the stored fields. Results stored before 2.2.4 render byte for
+  byte as before (`tests/fixtures/stored_v19_2.2.3_*`).
 
 **What 2.2.3 changes against 2.2.2:** display only (approved by the principal investigator, 2026-11-30). Same weights,
 thresholds, probabilities, flags and shown percentages (cal2). In 2.2.2 a segment flagged significant
@@ -859,6 +883,9 @@ The tests cover:
   caption, the greyed-out schema and "Not imaged · Non imagé" rows of a side without a run, stored 2.2.2 results,
   and the inference side masking on a stub model (no crop and attention 0 on the other side, unchanged when every
   run is allowed or when the segment's side has no run, the config flag);
+- the final reading of 2.2.4 (`tests/test_final_reading.py`): each phrase, the rounding, the colour bands, proximal
+  to distal order and merged branches in EN and FR, quiet and not-imaged vessels, left dominance, no probability in
+  the reading, the switch, the compact report, the stored-reading check and a 2.2.3 result drawn byte for byte;
 - the three states of 2.2.3 (`tests/test_possible_state.py`): the calibration table (validation provenance, every
   displayed segment, monotone in [0, 1], the validation anchors), severe / possible / not flagged against the shown %
   and the flag (left main at 50%, occluded, D2 / OM1 / distal LCx / ramus always possible when flagged), nothing else

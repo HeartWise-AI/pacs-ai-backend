@@ -18,6 +18,10 @@ Results from container 2.2.3 (`severe_chance_calibration`) are drawn in three st
 left main >= 50%, or occluded), "Possible significant lesion · Lésion significative possible" (amber outline: flagged
 significant but shown below that, with its calibrated "chance ≥70%") and not flagged (grey). Earlier results keep the
 two-state drawing (flagged / not flagged).
+
+Results from container 2.2.4 (`final_reading`) are drawn by report_compact.render_compact: final reading first,
+severity colours (green / yellow / red), a short table, technical detail collapsed. Earlier results are drawn here,
+byte for byte as their containers drew them.
 """
 from __future__ import annotations
 
@@ -290,10 +294,12 @@ def legend_cartoon(kind: str) -> str:
 
 
 def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None,
-               states: dict | None = None) -> str:
+               states: dict | None = None, band_of: dict | None = None) -> str:
     """`not_imaged`: {segment: side} of the side check (no run of that coronary side read); drawn greyed out with
     no value. `states` (2.2.3 results, see states_of): severe labels blue, possible labels amber with their chance
-    ≥70%, label boxes kept inside the drawing."""
+    ≥70%, label boxes kept inside the drawing. `band_of` (2.2.4 results, with `states`): {segment: green / yellow /
+    red}; the label shows the segment, its % and its lesion tags only (P and chance in the hover text), possible
+    labels get a dashed outline."""
     not_imaged = not_imaged or {}
     bands, vessels, plates, plaques, clots, pins, labels = [], [], [], [], [], [], []
     boxes, flagged_thrombus = [], []  # label boxes; segments whose clot is placed once every label is known
@@ -363,13 +369,15 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             line3 = " · ".join(tags)
         else:
             line3 = " · ".join(f"CTO · est. {v['stenosis_pct']:.0f}%" if t == "CTO" and is_occluded(v) else t for t in tags)
-        lines = [s for s in (line1, line2, *chance, line3) if s]
+        lines = [s for s in ((line1, line3) if band_of is not None else (line1, line2, *chance, line3)) if s]
         bw = max(len(s) * (7.6 if i == 0 else 7.0) for i, s in enumerate(lines)) + 18
         bh = 12 + 17 * len(lines)
         if states is not None:
             flagged = state == "severe"
             cls = ("lbl flag" if flagged else "lbl possible" if state == "possible" else
                    "lbl tagged" if tags else "lbl")
+            if band_of is not None:
+                cls = f"lbl band-{band_of[g]}" + (" possible" if state == "possible" else "")
             lx = max(min(lx, VIEW_W - 4 - bw), 4)  # longer and taller possible labels stay inside the drawing
             ly = max(min(ly, VIEW_H - 4 - bh), 4)
         else:
@@ -972,6 +980,9 @@ def dominance_text(dom: dict | None, model_dom: dict | None = None) -> tuple[str
 
 
 def render_report(preds: dict, model_version: str, recommendation: str) -> str:
+    if preds.get("final_reading"):  # 2.2.4: compact report (report_compact.py); earlier results are drawn below
+        from report_compact import render_compact
+        return render_compact(preds, model_version, recommendation)
     version = result_model_version(preds)  # the model that produced this result, not necessarily the served one
     off = {g: v.get("not_assessed_reason", "not assessed") for g, v in preds["segments"].items() if v.get("assessed") is False}
     hidden = HIDDEN_SEGMENTS | set(preds.get("unsupported_segments") or ()) | set(off)
