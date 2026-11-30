@@ -19,7 +19,13 @@ as not assessed.
 From container 2.2.2: with those view labels, each explained segment is drawn on a run of its own coronary side and
 reports the share of its attention on runs of the other side (`side_attention`); models/config.json
 `SideMasking.enabled` also restricts the reading itself to runs of the segment's side (inference-time masking of the
-v19 attention pooling, see the README). Research use only.
+v19 attention pooling, see the README).
+
+From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): each displayed segment gets
+`display_state` ("severe": shown >= 70%, left main >= 50%, or occluded; "possible": flagged significant but shown below
+that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
+stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
+Display only. Research use only.
 """
 import base64
 import json
@@ -309,6 +315,12 @@ class CustomPredictionService(BasePredictionService):
         return bool((CustomPredictionService.model_config.get("Display") or {}).get("severe_anchor", False))
 
     @staticmethod
+    def possible_state_enabled() -> bool:
+        """models/config.json "Display.possible_state": severe / possible / not flagged states with the calibrated
+        chance >= 70% (2.2.3; needs cal2). Display only."""
+        return bool((CustomPredictionService.model_config.get("Display") or {}).get("possible_state", False))
+
+    @staticmethod
     def side_masking_enabled() -> bool:
         """models/config.json "SideMasking.enabled": the score reads each segment only from runs of its coronary side."""
         return bool((CustomPredictionService.model_config.get("SideMasking") or {}).get("enabled", False))
@@ -408,7 +420,7 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def postprocess(groups, res: dict, n_videos: int, thresholds: dict, model_version: Optional[str] = None,
-                    unsupported=(), severe_anchor: Optional[bool] = None) -> dict:
+                    unsupported=(), severe_anchor: Optional[bool] = None, possible_state: Optional[bool] = None) -> dict:
         """`thresholds` comes from load_thresholds. A call is positive when the returned probability (rounded to
         PROBABILITY_DECIMALS) is strictly greater than its threshold, so every flag can be recomputed from the
         response. The exception is a segment in `unsupported` (model_config.json `unsupported_outputs`): the model
@@ -495,6 +507,11 @@ class CustomPredictionService(BasePredictionService):
         if anchor:  # cal2: says which rules drew display_pct, and with which severe display thresholds
             out["display_calibration"] = display_calibration.version(model_version)
             out["severe_display_thresholds"] = display_calibration.severe_table_version(model_version)
+            possible = CustomPredictionService.possible_state_enabled() if possible_state is None else possible_state
+            chance = display_calibration.chance_version(model_version)
+            if possible and chance:  # 2.2.3: severe / possible / not flagged, with the calibrated chance >= 70%
+                display_calibration.add_possible(out["segments"], model_version, skip=unsupported)
+                out["severe_chance_calibration"] = chance
         return out
 
     @staticmethod
@@ -561,8 +578,8 @@ class CustomPredictionService(BasePredictionService):
                 v.update({k: False for k in ("significant", *LESION_NAMES, "occluded", "possible_stent") if k in v})
                 if "occlusion_tag" in v:
                     v["occlusion_tag"] = ""
-                v.pop("display_pct", None)
-                v.pop("display_category", None)
+                for k in ("display_pct", "display_category", "display_state", "p_severe_calibrated"):
+                    v.pop(k, None)
                 v["assessed"] = False
                 v["not_assessed_reason"] = NOT_ASSESSED_REASON[missing]
             check["not_assessed_segments"] = off
@@ -600,11 +617,33 @@ class CustomPredictionService(BasePredictionService):
             if occluded(v):
                 return f"shown 100%, CTO flag; model estimate {v['stenosis_pct']:.0f}%"
             return f"shown {shown_pct(v)}%, model estimate {v['stenosis_pct']:.0f}%"
-        text = (f"Flagged for possible significant stenosis{' or occlusion' if 'occluded_threshold' in preds else ''} "
-                "(probability above its validation threshold): "
-                + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
-                            f"{pct(segs[g])}){stent(segs[g])}" for g in sig) + "."
-                if sig else "No segment flagged for significant stenosis.")
+        if preds.get("severe_chance_calibration"):  # 2.2.3: severe / possible significant lesion
+            state = lambda g: segs[g].get("display_state") or display_calibration.display_state(segs[g], g, version)
+            severe = [g for g in segs if state(g) == "severe"]
+            possible = [g for g in segs if state(g) == "possible"]
+            sig = severe + possible
+
+            def chance(g):
+                c = segs[g].get("p_severe_calibrated")
+                a = display_calibration.anchor_pct(g, version)
+                return f", chance ≥{a}% {c * 100:.0f}%" if c is not None else ""
+            p_text = lambda g: (f"P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}"
+                                f"{'' if segs[g]['significant'] else ', not flagged'}")
+            text = ("Severe (shown ≥70%, left main ≥50%, or occluded): "
+                    + ", ".join(f"{SEGMENT_NAMES[g]} ({p_text(g)}, {pct(segs[g])}){stent(segs[g])}" for g in severe) + "."
+                    if severe else "No segment shown severe (≥70%, left main ≥50%) or occluded.")
+            if possible:
+                text += (" Possible significant lesion (flagged, probability above its validation threshold, but shown "
+                         "below 70%, left main 50%; chance ≥70% is the calibrated probability that the reported "
+                         "stenosis is ≥70%, left main ≥50%): "
+                         + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
+                                     f"{pct(segs[g])}{chance(g)}){stent(segs[g])}" for g in possible) + ".")
+        else:
+            text = (f"Flagged for possible significant stenosis{' or occlusion' if 'occluded_threshold' in preds else ''} "
+                    "(probability above its validation threshold): "
+                    + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
+                                f"{pct(segs[g])}){stent(segs[g])}" for g in sig) + "."
+                    if sig else "No segment flagged for significant stenosis.")
         others = [g for g in segs if g not in sig]
         marked = [g for g in others if shown_pct(segs[g]) >= 30]
         if marked:
