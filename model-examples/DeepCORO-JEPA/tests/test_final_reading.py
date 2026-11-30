@@ -176,3 +176,9 @@ def test_a_2_2_3_result_renders_byte_for_byte_as_2_2_3_drew_it():
     assert SERVICE.report_html(preds) == report
     assert SERVICE.diagnosis_text(preds) == stored["diagnosis"]
     assert SERVICE.recommendations(preds) == stored["modelRecommendations"]
+
+
+def test_the_image_copies_every_python_module_the_service_imports():
+    copied = set(re.findall(r"^COPY (\S+\.py) \.$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
+    modules = {p.name for p in ROOT.glob("*.py")}
+    assert modules <= copied, sorted(modules - copied)
