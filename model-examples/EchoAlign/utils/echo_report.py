@@ -422,9 +422,15 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
                 probability = None
                 if key in binary:
                     probability = binary[key] if rule["positiveIndex"] == 1 else 1.0 - binary[key]
-                positive = called == rule["positiveLabel"]
-                out.append({**base, "positive": positive, "text": rule["text"] if positive else None,
-                            "probability": probability, "called": called})
+                finding = {**base, "probability": probability, "called": called}
+                if rule.get("minProbability") is not None and probability is not None:
+                    # MHI site cut-off on P(positive class) (positiveIndex already applied); the model's own
+                    # label uses 0.5. Rounded to the 6 decimals of the stored binaryProbabilities.
+                    finding["threshold"] = float(rule["minProbability"])
+                    positive = round(probability, 6) >= finding["threshold"]
+                else:
+                    positive = called == rule["positiveLabel"]
+                out.append({**finding, "positive": positive, "text": rule["text"] if positive else None})
             elif kind == "regression":
                 value = _finite(predictions.get(key))
                 if value is None:
