@@ -478,12 +478,59 @@
       },
       "display_calibration": "cal2",
       "severe_display_thresholds": "ppv50-1",
-      "severe_chance_calibration": "cir1"
+      "severe_chance_calibration": "cir1",
+      "final_reading": {
+        "rules": "fr1",
+        "lines": [
+          {
+            "vessel": "left_main",
+            "label_en": "Left main",
+            "label_fr": "Tronc commun",
+            "en": "no significant disease",
+            "fr": "pas de maladie significative",
+            "band": "green"
+          },
+          {
+            "vessel": "lad",
+            "label_en": "LAD",
+            "label_fr": "IVA",
+            "en": "dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%",
+            "fr": "IVA distale légère à modérée ~20 % ; D1 modérée à sévère ~40 %, D2 légère à modérée ~30 %",
+            "band": "yellow"
+          },
+          {
+            "vessel": "lcx",
+            "label_en": "LCx",
+            "label_fr": "Cx",
+            "en": "prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%",
+            "fr": "Cx proximale occluse (CTO), puis Cx moyenne occluse (CTO) ; OM1 légère à modérée ~20 %, OM2 modérée à sévère ~30 %",
+            "band": "red"
+          },
+          {
+            "vessel": "rca",
+            "label_en": "RCA",
+            "label_fr": "CD",
+            "en": "PDA severe ~80%, PL severe ~70%; mild disease elsewhere",
+            "fr": "IVP sévère ~80 %, RVG sévère ~70 % ; atteinte légère ailleurs",
+            "band": "red"
+          },
+          {
+            "vessel": "dominance",
+            "label_en": "Dominance",
+            "label_fr": "Dominance",
+            "en": "not provided (schema drawn right dominant)",
+            "fr": "non fournie (schéma en dominance droite)",
+            "band": ""
+          }
+        ],
+        "en": "Left main: no significant disease.\nLAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%.\nLCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%.\nRCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere.\nDominance: not provided (schema drawn right dominant).",
+        "fr": "Tronc commun : pas de maladie significative.\nIVA : IVA distale légère à modérée ~20 % ; D1 modérée à sévère ~40 %, D2 légère à modérée ~30 %.\nCx : Cx proximale occluse (CTO), puis Cx moyenne occluse (CTO) ; OM1 légère à modérée ~20 %, OM2 modérée à sévère ~30 %.\nCD : IVP sévère ~80 %, RVG sévère ~70 % ; atteinte légère ailleurs.\nDominance : non fournie (schéma en dominance droite)."
+      }
     },
-    "diagnosis": "Severe (shown ≥70%, left main ≥50%, or occluded): PDA (P 0.770, shown 81%, model estimate 54%), Posterolateral (P 0.453, shown 72%, model estimate 42%), Proximal LCx (P 0.342, shown 100% (occluded) - CTO, P(occluded) 0.54), Mid LCx (P 0.945, shown 100% (occluded) - CTO, P(occluded) 0.51). Possible significant lesion (flagged, probability above its validation threshold, but shown below 70%, left main 50%; chance ≥70% is the calibrated probability that the reported stenosis is ≥70%, left main ≥50%): Distal LAD (P 0.077, shown 20%, model estimate 11%, chance ≥70% 9%), First diagonal (P 0.153, shown 37%, model estimate 27%, chance ≥70% 17%), Second diagonal (P 0.226, shown 29%, model estimate 23%, chance ≥70% 18%), First obtuse marginal (P 0.067, shown 20%, model estimate 8%, chance ≥70% 7%), Second obtuse marginal (P 0.229, shown 31%, model estimate 24%, chance ≥70% 18%). Possible stent, grade may be unreliable after PCI: Mid LAD (0%). 6 of 17 segments shown as normal (model estimate below 10.5%). LAD physiology (proximal-mid LAD): FFR predicted normal (P(FFR ≤ 0.80) 0.16, threshold 0.4805); iFR predicted normal (P(iFR ≤ 0.89) 0.22, threshold 0.5999). No segment flagged for calcification. No segment flagged for thrombus. Flagged for chronic total occlusion (P above 0.1343): Proximal LCx (P 0.44), Mid LCx (P 0.80). Study-level probability, any segment (no yes/no call): calcification 0.04, thrombus 0.01, chronic total occlusion 0.87. Model estimate of the dominance: right (P(left) 0.001, threshold 0.0204; trained on model-derived labels, not used to draw the schema).",
+    "diagnosis": "Final reading: Left main: no significant disease. LAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%. LCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%. RCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere. Dominance: not provided (schema drawn right dominant). Severe (≥70%, left main ≥50%, or occluded): PDA 81%, Posterolateral 72%, Proximal LCx 100% (occluded, CTO), Mid LCx 100% (occluded, CTO). Possible significant lesion (flagged, shown below 70%, left main 50%): Distal LAD (20%, chance ≥70% 9%), First diagonal (37%, chance ≥70% 17%), Second diagonal (29%, chance ≥70% 18%), First obtuse marginal (20%, chance ≥70% 7%), Second obtuse marginal (31%, chance ≥70% 18%). Possible stent (grade may be unreliable): Mid LAD. LAD FFR predicted normal, iFR predicted normal. Calcification flag: none. Thrombus flag: none. Chronic total occlusion flag: Proximal LCx, Mid LCx.",
     "modelRecommendations": {
-      "en": "Research model, not for clinical decisions. Flags use thresholds chosen on the internal validation set, not a validated clinical operating point. Confirm every reading on the angiogram; LAD physiology outputs (test AUROC about 0.71) do not replace invasive FFR/iFR. Calcification, thrombus and chronic total occlusion flags are set for few false alarms and miss many of these findings. The predicted FFR/iFR refers to the proximal and mid LAD, where pressure was measured in the training data; it does not localise the culprit lesion. \"100% (occluded)\" is shown above a probability threshold chosen on validation (about a third of occlusions are shown so; the others show their %); the CTO / acute tag is weak. Post-PCI runs (stented segments) are read less reliably; do not upload them with diagnostic runs.",
-      "fr": "Modèle de recherche, ne pas utiliser pour la décision clinique. Les signalements utilisent des seuils choisis sur l'ensemble de validation interne, et non un seuil clinique validé. Confirmer chaque lecture sur l'angiographie; les sorties de physiologie IVA (AUROC test environ 0,71) ne remplacent pas la FFR/iFR invasive. Les signalements de calcification, de thrombus et d'occlusion totale chronique sont réglés pour peu de fausses alertes et manquent une bonne partie de ces lésions. La FFR/iFR prédite se rapporte à l'IVA proximale et moyenne, où la pression a été mesurée dans les données d'entraînement; elle ne localise pas la lésion coupable. « 100% (occlusion) » est affiché au-dessus d'un seuil choisi sur la validation (environ un tiers des occlusions; les autres affichent leur %); l'étiquette OTC / aiguë est peu fiable. Les injections post-ICP (segments stentés) sont lues de façon moins fiable; ne pas les téléverser avec les injections diagnostiques.",
+      "en": "Research model, not for clinical decisions. Check every reading on the angiogram. Predicted FFR/iFR does not replace invasive measurement. Calcification, thrombus and CTO flags miss many of these findings. Post-PCI runs are read less reliably.",
+      "fr": "Modèle de recherche, ne pas utiliser pour la décision clinique. Vérifier chaque lecture sur l'angiographie. La FFR/iFR prédite ne remplace pas la mesure invasive. Les signalements de calcification, de thrombus et d'OTC manquent beaucoup de ces lésions. Les injections post-ICP sont lues de façon moins fiable.",
       "presentable": true
     }
   }

@@ -18,6 +18,8 @@ a model version this container has no display mapping for is refused instead of 
 2.2.3 adds, optional: `severe_chance_calibration` (the version of data/severe_chance_calibration.json, only with cal2)
 and per displayed segment `display_state` (severe / possible / not_flagged, checked against display_pct, the occluded
 display and the significant flag) and `p_severe_calibrated` (a probability).
+2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
+final_reading.py builds from the checked segments, side check and dominance.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ import re
 
 from display_calibration import (CATEGORY_LABELS, DISPLAY_STATES, anchor_pct, anchored, calibrations, category,
                                  chance_version, display_state, severe_table_version, shown_occluded, shown_severe)
+from final_reading import RULES, final_reading
 from report_html import LESION_NAMES, SEGMENT_NAMES
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
@@ -351,4 +354,12 @@ def predictions_of(result) -> dict:
         _side_check(preds["side_check"], preds["segments"])
     if preds.get("explainability") is not None:
         _explainability(preds["explainability"], preds["segments"])
+    if preds.get("final_reading") is not None:  # 2.2.4
+        if not states:
+            _fail("predictions.final_reading", "needs predictions.severe_chance_calibration")
+        reading = _dict(preds["final_reading"], "predictions.final_reading")
+        if reading.get("rules") != RULES:
+            _fail("predictions.final_reading.rules", f"must be {RULES}")
+        if reading != final_reading(preds):
+            _fail("predictions.final_reading", "does not match the segments, the side check and the dominance")
     return preds
