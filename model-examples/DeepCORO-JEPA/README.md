@@ -28,7 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.1** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.2.2** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| 2.2.1 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.0 | v19 (point release v19.2) | `heartwise/DeepCORO_JEPA@6e192eb` (branch `v19`, tag `v19.2`) | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.1.0 | v15 | `heartwise/DeepCORO_JEPA@ab6d12f` (branch `v15`, tag `v15.1`) | [`2563ce01`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/2563ce01) |
 | 2.0.0 | v15 | same revision | same run |
@@ -43,6 +44,60 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.2.2 changes against 2.2.1:** same weights, thresholds and, with `SideMasking.enabled` false (the shipped
+setting), the same probabilities. It fixes where the report draws a segment's attention and adds side figures.
+A clinician saw "Second diagonal 23%" drawn on a right coronary injection: the map was the crop with the most
+attention whatever its run, and v19 reads every segment from every run. Model v19 has no side-gated checkpoint (no
+v18 revision or `not_imaged` key on Hugging Face), so nothing is retrained here.
+
+- **The map uses the segment's own side.** With `additionalMetadata.coronaryViews`, the crop drawn for a left segment
+  (left main, LAD, diagonals, circumflex, marginals, ramus) is chosen among the crops of Left Coronary runs, for a
+  right segment among Right Coronary runs; the PDA and posterolateral branch follow the dominance (either side
+  without one); a run of unknown side may be drawn for any segment. When no crop of the segment is on a run of its
+  side, the card says "No left coronary view · Aucune vue coronaire gauche" instead of showing the other side
+  (`explainability[].no_side_view`). Without view labels the map is chosen as before.
+- **Captions name the run.** "Series 12 · Left Coronary, frame 9 of 16" (`series_number`, `view_label`) instead of
+  "Video 9". Results stored before 2.2.2 keep "Video k".
+- **Share of attention on the other side.** `side_attention.<segment>.opposite_side_attention` for every segment and
+  `explainability[].opposite_side_attention` on each card: the share of the segment's attention on runs of the other
+  coronary side, where the vessel is not on screen. The card flags it from **50%** (most of the reading then comes
+  from views that cannot show the vessel). On 373 held-out test studies with both sides imaged (v19 unmasked, view
+  labels from the cohort classifier), the share has median 0.11 and 90th percentile 0.34 over the
+  segment readings, and 3.3% of readings reach 50%. The reported second diagonal had 51%.
+- **Not imaged.** A coronary side with no run among those read (side check of 2.2.0) is drawn in light grey on the
+  schema with "Left coronary: not imaged · Coronaire gauche : non imagée", and its segments are listed
+  "Not imaged · Non imagé" with no value, in the verdict, the segment detail and the diagnosis text.
+- **Display calibration cal2: ≥70% only above a severe display threshold** (`models/config.json`
+  `Display.severe_anchor`, **on**; approved by the principal investigator, 2026-11-29). Display only: `stenosis_pct`,
+  the probabilities, `prob_threshold` and every flag are unchanged. A segment is shown **70-99%** (left main 50-99%,
+  the label definitions) only when `prob_significant` is above its **severe display threshold**
+  (`data/severe_display_thresholds.json`, version `ppv50-1`): 70% (50%) at the threshold, rising in logit space to
+  99% at P 0.99, never below the rescaled estimate. Otherwise it keeps the rescaled estimate and its category
+  (normal 0%, mild 1-29, moderate 30-49, intermediate 50-69), capped at 69% (left main 49%); a flagged segment is
+  still never shown as normal. The thresholds are the option "PPV ≥ 50% where reachable" fitted on the v19
+  validation export (`v19e2_val_segment_predictions_with_probs.parquet`; patient-split cross-fitted PPV 0.40-0.51,
+  sensitivity 0.19-0.88 by segment, in the JSON); D2, distal LCx, OM1 and ramus have none and are never shown ≥70%.
+  Why not the significant flag: on validation it flags 21,624 segments with PPV 0.26, 70% of them with a report
+  stenosis below 50%, so anchoring the % on it would show "≥70%" wrongly about 3 times in 4 (D2: PPV 0.12, 0.21
+  even at 98% specificity). The flag itself is unchanged and can be set on a segment shown below 70%. New results
+  carry `display_calibration: "cal2"` and `severe_display_thresholds: "ppv50-1"` (checked by
+  `/inference/render-report`); results stored before keep the values they were returned with and render as
+  `v19-cal1`. On the stored MHI results (42 stored 2.2.1 results, 631 segment readings: 20 change category, 3.2%: 14 intermediate→severe, 4 moderate→severe, 2 severe→intermediate (OM1, no severe threshold); ≥70% shown 35 → 51; newest result per study, 30 studies: 14 of 446 change category, ≥70% shown 22 → 34. The diagonals do not change: D2 is flagged in 14 of the 30 studies and stays shown at its rescaled value, mild).
+- **Optional side masking of the score** (`models/config.json` `SideMasking.enabled`, **off by default**).
+  With view labels, pass-2 crops are cut only on runs of the segment's side and instances of runs of the other side
+  get attention 0 before the softmax (same rule as above; a side with no run keeps the unmasked reading and is
+  reported not imaged). This is an inference-time change of the v19 attention pooling, which was trained without it
+  (`models/deepcoro_model/integrated_model.py` `inference_side_allowed`, `_pool_study(allowed_runs=...)`,
+  `forward_study(inference_sides=...)`; the only change to the vendored v19.2 code, off unless called). With it,
+  `side_attention` also gives the unmasked share and `side_masking` says whether it ran.
+  Validation, masking on against off, same container code, same GPU:
+  - **Held-out test split** (training AVI files and cohort view labels, `main_structure_name`; report labels; up to
+    12 diagnostic left/right coronary runs per study in training order; dominance unknown, so the PDA and
+    posterolateral branch read either side): 501 studies (373 with both sides, 86 left only, 42 right only; median 5 runs). Masked minus unmasked: macro AUROC (17 segments, report ≥70%, left main ≥50%) 0.8871 against 0.8892, −0.0021 (study bootstrap 95% CI −0.0047 to +0.0006); significant flags sensitivity 0.829 against 0.834, specificity 0.800 against 0.805 (103 flags gained, 72 lost); P(significant) mean |difference| 0.007 (95th percentile 0.031, largest 0.82); estimate mean |difference| 0.67 points (largest 68); shown category changed for 4.5% of segment readings; LAD P(FFR abnormal) mean |difference| 0.017 (largest 0.30).
+  - **MHI production path** (DICOMs from Orthanc, the study-service view labels and dominance of the stored 2.2.1
+    run; the 7 studies of the 30 with a stored 2.2.1 result whose DICOMs are still in Orthanc): the container code reproduced the stored probabilities exactly in 5 studies (2 differed by up to 0.12, inputs or GPU numerics, not investigated); masked minus unmasked over 104 segment readings: P(significant) mean |difference| 0.014 (largest 0.48), 5 shown categories and 6 significant flags changed. In the reported exam the second diagonal reads P 0.161 → 0.143 (still flagged, shown 23% → 22%), the first diagonal loses its flag (0.150 → 0.094) and the second obtuse marginal is explained instead.
+  - **Decision.** **off by default.** The rule fixed before the full numbers (macro AUROC not lower with CI lower bound ≥ −0.01, flag sensitivity not lower, specificity not lower by more than 0.5 point, no segment losing more than 0.02 AUROC with ≥ 20 positives) is not met: sensitivity and specificity both drop by 0.5 point and single readings move by up to 68 points, the change v19 was never trained for. Side masking of the score needs a model trained with it (the v18 gating path); until then the score reads every run, and the report shows how much of each segment's reading came from the other side.
 
 **What 2.2.0 changes against 2.1.0:** it serves **model v19.2** (weights SHA-256 `8af2e27a…7eed`, epoch 2 of run
 `78768630`, release dossier `DeepCoro_Integrated/v19/` on the model NAS) instead of v15. Model v16 was never deployed.
@@ -725,6 +780,13 @@ The tests cover:
   caller's dominance keeping the schema, and the posterior LV branch never flagged, displayed or explained;
 - that the vendored loader builds the v15 heads from the state dict, loads strictly and still loads a v13 state
   dict;
+- the coronary side rules of 2.2.2 (`tests/test_side_territory.py`): the reported case (a second diagonal whose
+  heaviest crop is on a Right Coronary run is drawn on its Left Coronary crop), a left segment with crops only on
+  right runs ("No left coronary view · Aucune vue coronaire gauche"), right segments, the PDA with and without a
+  dominance, runs of unknown side, the opposite-side share and its 50% warning, the "Series N · view label"
+  caption, the greyed-out schema and "Not imaged · Non imagé" rows of a side without a run, stored 2.2.2 results,
+  and the inference side masking on a stub model (no crop and attention 0 on the other side, unchanged when every
+  run is allowed or when the segment's side has no run, the config flag);
 - output postprocessing, the yes/no calls and the strict "above the threshold" rule, for stenosis, pressure and the
   three lesion findings;
 - that every call follows the returned 6-decimal probability, and that the diagnosis and the report never print a

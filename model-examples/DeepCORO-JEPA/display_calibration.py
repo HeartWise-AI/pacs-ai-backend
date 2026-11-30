@@ -18,7 +18,15 @@ For one mapping:
   as 100% (occluded); up to v15 (`cto_flag_shown_occluded`, default true) a CTO-flagged segment is shown so too. In
   v19 the CTO flag alone is a lesion flag and the occlusion tag, not a 100% display;
 - a segment flagged for significant stenosis is never shown as normal: it is shown at least at the lowest
-  non-zero displayed value (the bottom of the mild category).
+  non-zero displayed value (the bottom of the mild category);
+- cal2 (v19, container 2.2.2, `anchor` in the mapping, used when models/config.json `Display.severe_anchor` is on):
+  with A = 70 (left main 50, the label definition), a segment is shown A to 99 only when prob_significant is above
+  its *severe display threshold* (data/severe_display_thresholds.json; null: never), A + round((99 - A) * s) with s
+  the logit distance above that threshold (0 there, 1 at 0.99), never below the regression-mapped value. Otherwise
+  it keeps the mapped value and category, at most A - 1, and a flagged segment is still never shown as normal. The
+  severe thresholds are separate from prob_threshold and the significant flag. The occluded display keeps
+  precedence. A result says which rules drew it (`display_calibration`); a v19 result without it was drawn with cal1
+  (`anchor.replaces`).
 
 A stored result keeps the `display_pct` and `display_category` it was returned with (1.4.0 on): `with_display` uses
 them and computes the values only for results stored without them (1.2.0, 1.3.0), with the mapping of the model
@@ -90,10 +98,62 @@ def result_model_version(preds: dict) -> str:
     return str(preds.get("model_version") or LEGACY_MODEL_VERSION)
 
 
-def label(model_version: str | None = None) -> str:
-    """What the report header prints: the model version and its display calibration ("v15-cal1")."""
+def result_display_version(preds: dict | None, model_version: str | None = None) -> str:
+    """The display calibration a result was drawn with: its `display_calibration` (2.2.2 on), else the version this
+    mapping replaced (a v19 result stored by 2.2.0 / 2.2.1: cal1), else the mapping's version."""
     table = calibration(model_version)
-    return f"{table['model_version']}-{table['version']}"
+    stored = (preds or {}).get("display_calibration")
+    if stored:
+        return str(stored)
+    return str((table.get("anchor") or {}).get("replaces") or table["version"])
+
+
+def anchored(model_version: str | None = None, display_version: str | None = None) -> bool:
+    """True when a result of this model drawn with `display_version` used the cal2 anchor rule."""
+    table = calibration(model_version)
+    return "anchor" in table and display_version == table["version"]
+
+
+def label(model_version: str | None = None, display_version: str | None = None) -> str:
+    """What the report header prints: the model version and its display calibration ("v15-cal1", "v19-cal2"). A
+    result names the display calibration it was drawn with; without one, the mapping's own version (cal1 for v19,
+    whose anchor rule is optional)."""
+    table = calibration(model_version)
+    return f"{table['model_version']}-{display_version or (table.get('anchor') or {}).get('replaces') or table['version']}"
+
+
+@lru_cache(maxsize=4)
+def _severe_table(model_version: str) -> dict:
+    a = calibration(model_version)["anchor"]
+    table = json.loads((DATA_DIR / a["severe_thresholds"]).read_text(encoding="utf-8"))
+    if table.get("model_version") != model_version:
+        raise ValueError(f"{a['severe_thresholds']}: model_version must be {model_version}")
+    for g, v in table["segments"].items():
+        t = v["severe_threshold"]
+        if t is not None and (isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t < a["p_max"]):
+            raise ValueError(f"{a['severe_thresholds']}: {g} severe_threshold must be null or within (0, {a['p_max']})")
+    return table
+
+
+def severe_threshold(segment: str | None, model_version: str | None = None) -> float | None:
+    """The severe display threshold of a segment (cal2), None when the segment is never shown at or above A."""
+    v = _severe_table(calibration(model_version)["model_version"])["segments"].get(segment or "")
+    return None if v is None else v["severe_threshold"]
+
+
+def severe_table_version(model_version: str | None = None) -> str:
+    return _severe_table(calibration(model_version)["model_version"])["version"]
+
+
+def anchor_pct(segment: str | None, model_version: str | None = None) -> int:
+    """A: the label threshold the shown % is anchored to (70, left main 50)."""
+    a = calibration(model_version)["anchor"]
+    return int(a["left_main_anchor_pct"] if segment == "left_main" else a["anchor_pct"])
+
+
+def _logit(p: float) -> float:
+    p = min(max(float(p), 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
 
 
 def _interp(x: float, xs: list, ys: list) -> float:
@@ -111,18 +171,44 @@ def shown_occluded(v: dict, model_version: str | None = None) -> bool:
     return bool(v.get("cto")) and calibration(model_version).get("cto_flag_shown_occluded", True)
 
 
-def display_pct(v: dict, model_version: str | None = None) -> int:
-    """The % shown in the report for one segment of `predictions.segments` (an integer, 0 to 100), computed from
-    `stenosis_pct` and the flags with the mapping of `model_version`."""
-    if shown_occluded(v, model_version):
-        return 100
+def mapped_pct(v: dict, model_version: str | None = None) -> int:
+    """The regression-mapped % of `stenosis_pct` (knots and rounding of the mapping), without any flag rule."""
     table = calibration(model_version)
     xs, ys = table["knots"]["estimate_pct"], table["knots"]["display_pct"]
     pct = min(max(float(v["stenosis_pct"]), 0.0), 100.0)
     if pct < table["zero_below_pct"]:
-        return int(ys[0]) if v.get("significant") else 0
+        return 0
     value = _interp(pct, xs, ys)
     return int(math.floor(value + 1e-9)) if table.get("rounding", "nearest") == "down" else int(round(value))
+
+
+def shown_severe(v: dict, model_version: str | None = None, segment: str | None = None) -> bool:
+    """cal2: is the segment shown at or above its anchor (P above its severe display threshold)?"""
+    t = severe_threshold(segment, model_version)
+    return t is not None and float(v["prob_significant"]) > t
+
+
+def display_pct(v: dict, model_version: str | None = None, segment: str | None = None, anchor: bool = False) -> int:
+    """The % shown in the report for one segment of `predictions.segments` (an integer, 0 to 100), computed from
+    `stenosis_pct` and the flags with the mapping of `model_version`. `anchor` applies the cal2 rule (the mapping must
+    have one); `segment` names the segment (its severe threshold, and the left main anchor 50)."""
+    if shown_occluded(v, model_version):
+        return 100
+    table = calibration(model_version)
+    mapped = mapped_pct(v, model_version)
+    if mapped == 0 and v.get("significant"):  # a flagged segment is never shown as normal
+        mapped = int(table["knots"]["display_pct"][0])
+    if not anchor:
+        return mapped
+    if "anchor" not in table:
+        raise ValueError(f"The display mapping of model {table['model_version']} has no anchor rule")
+    a, top = anchor_pct(segment, model_version), int(table["anchor"]["max_pct"])
+    if not shown_severe(v, model_version, segment):
+        return min(mapped, a - 1)
+    t = _logit(severe_threshold(segment, model_version))
+    span = _logit(table["anchor"]["p_max"]) - t
+    s = min(max((_logit(v["prob_significant"]) - t) / span, 0.0), 1.0) if span > 0 else 1.0
+    return min(max(a + int(round((top - a) * s)), mapped), top)
 
 
 def category(pct: float, occluded: bool = False) -> str:
@@ -134,18 +220,18 @@ def category(pct: float, occluded: bool = False) -> str:
             else "intermediate" if pct < 70 else "severe")
 
 
-def display_category(v: dict, model_version: str | None = None) -> str:
-    return category(display_pct(v, model_version), shown_occluded(v, model_version))
+def display_category(v: dict, model_version: str | None = None, segment: str | None = None, anchor: bool = False) -> str:
+    return category(display_pct(v, model_version, segment, anchor), shown_occluded(v, model_version))
 
 
-def add_display(segments: dict, model_version: str | None = None, skip=()) -> dict:
+def add_display(segments: dict, model_version: str | None = None, skip=(), anchor: bool = False) -> dict:
     """Adds `display_pct` and `display_category` to each segment of `predictions.segments` (in place), except the
     segments in `skip` (unsupported outputs: nothing to display)."""
     for g, v in segments.items():
         if g in skip:
             continue
-        v["display_pct"] = display_pct(v, model_version)
-        v["display_category"] = display_category(v, model_version)
+        v["display_pct"] = display_pct(v, model_version, g, anchor)
+        v["display_category"] = display_category(v, model_version, g, anchor)
     return segments
 
 
