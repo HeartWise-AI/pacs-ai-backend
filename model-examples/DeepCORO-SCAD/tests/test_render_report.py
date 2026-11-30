@@ -304,7 +304,7 @@ def test_malformed_bodies_are_rejected(client, monkeypatch):
 def test_oversize_body_is_413(client, monkeypatch):
     _no_model(monkeypatch)
     import main
-    assert main.RENDER_REPORT_MAX_BYTES == 64 * 1024
+    assert main.RENDER_REPORT_MAX_BYTES == 1024 * 1024
     big = b'{"result": "' + b"a" * main.RENDER_REPORT_MAX_BYTES + b'"}'
     response = client.post("/inference/render-report", content=big, headers=JSON_HEADERS)
     assert response.status_code == 413 and response.json()["errorCode"] == "PAYLOAD_TOO_LARGE"

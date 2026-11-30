@@ -90,6 +90,7 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 1.1.0: report shows where the score comes from. The SCAD logit is an exact sum of per-token contributions (mean pooling + one linear head), so the JSON result gains `predictions.attribution` (method `token-contribution/1`: per series its number, coronary territory, contribution in log-odds, peak frame, and a JPEG of that frame with the 7 × 7 positive-contribution heat map, same scale for all series) and the report shows the per-series bars and maps. Probability, threshold, recommendations and weights are unchanged; a result without attribution (older runs) renders as before. Render-report accepts bodies up to 1 MiB. The map is not validated for lesion localisation.
 - 1.0.3: release-only patch bump so the existing 1.0.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python
