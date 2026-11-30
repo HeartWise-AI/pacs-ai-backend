@@ -326,3 +326,26 @@ def test_json_response_keeps_the_structured_report_and_binary_probabilities():
                                   binaryProbabilities={"a": 0.5}, modelRecommendations=None).model_dump()
     assert body["structuredReport"] == {"schema": "s"}
     assert body["binaryProbabilities"] == {"a": 0.5}
+
+
+def _bicuspid_lines(binary_value, called="Normal"):
+    result = panecho_result(**{"Bicuspid aortic valve": called})
+    result["binaryProbabilities"]["Bicuspid aortic valve"] = binary_value  # P(class index 1 = not bicuspid)
+    report = er.build_report("PanEcho", result, None, "female", CFG)
+    return [c for c in report["conclusion"] if c["concept"] == "bicuspid"]
+
+
+def test_bicuspid_uses_the_mhi_cut_off_on_p_bicuspid_not_the_stored_probability():
+    rule = next(r for r in CFG["aiRules"]["PanEcho"] if r["key"] == "Bicuspid aortic valve")
+    assert rule["minProbability"] == 0.022 and rule["positiveIndex"] == 0
+    assert _bicuspid_lines(0.979) == []                      # P(bicuspid) 0.021
+    lines = _bicuspid_lines(0.978)                           # P(bicuspid) 0.022
+    assert len(lines) == 1 and "threshold 2 %" in lines[0]["line"]["en"]
+    assert _bicuspid_lines(0.995) == []                      # typical normal echo, P(bicuspid) 0.005
+
+
+def test_bicuspid_without_binary_probabilities_keeps_the_model_label():
+    result = panecho_result(**{"Bicuspid aortic valve": "Bicuspid"})
+    result["binaryProbabilities"].pop("Bicuspid aortic valve", None)
+    report = er.build_report("PanEcho", result, None, None, CFG)
+    assert [c["concept"] for c in report["conclusion"]].count("bicuspid") == 1

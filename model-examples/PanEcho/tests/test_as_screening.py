@@ -111,10 +111,10 @@ def test_model_facts_and_manifest_are_1_1_4_with_the_1_1_2_and_1_1_3_changelogs(
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
 
-    assert info["version"] == "1.1.4"
+    assert info["version"] == "1.1.5"
     for language in ("en", "fr"):
-        assert facts[language]["Summary"]["Version"] == "1.1.4"
-        assert "1.1.4" in facts[language]["Changelogs"]
+        assert facts[language]["Summary"]["Version"] == "1.1.5"
+        assert "1.1.5" in facts[language]["Changelogs"]
         assert "1.1.2" in facts[language]["Changelogs"]
         assert "1.1.3" in facts[language]["Changelogs"]
     assert "screening" in facts["en"]["Warnings_and_limitations"]["Risks"]
