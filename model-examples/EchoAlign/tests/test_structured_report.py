@@ -89,3 +89,14 @@ def test_json_response_keeps_the_structured_report():
     body = JsonPredictionResponse(predictions={}, diagnosis="x", structuredReport={"schema": "s"},
                                   modelRecommendations=None).model_dump()
     assert body["structuredReport"] == {"schema": "s"}
+
+
+def test_echoalign_bicuspid_still_uses_the_released_call():
+    rule = next(r for r in echo_report.load_config()["aiRules"]["EchoAlign"] if r["key"] == "bicuspid_av")
+    assert "minProbability" not in rule
+    def bav(p, called):
+        heads = {"bicuspid_av": {"type": "classification", "probability": p, "threshold": 0.0349, "called": called}}
+        report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": {"allHeads": heads}}, None, None)
+        return [c for c in report["conclusion"] if c["concept"] == "bicuspid"]
+    assert len(bav(0.04, True)) == 1 and "threshold 3 %" in bav(0.04, True)[0]["line"]["en"]
+    assert bav(0.03, False) == []
