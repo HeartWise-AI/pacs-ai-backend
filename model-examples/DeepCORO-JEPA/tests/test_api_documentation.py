@@ -32,7 +32,7 @@ def test_openapi_describes_registered_model():
         "supportedOutputModes"
     ]
     assert "200" in document["paths"]["/inference/predict"]["post"]["responses"]
-    assert document["info"]["version"] == info["version"] == "2.2.2"
+    assert document["info"]["version"] == info["version"] == "2.2.3"
     rendered = document["paths"]["/inference/render-report"]["post"]["responses"]["200"]["content"]["application/json"]["example"]
     assert rendered["data"]["modelVersion"] == info["version"]
 
@@ -136,6 +136,15 @@ def test_predict_example_is_a_v19_result_with_the_v19_2_thresholds_and_display_r
         assert segment["display_category"] == display_calibration.display_category(segment, "v19", key, anchor=True)
     # 2.2.2: >= 70% only above the segment's severe display threshold
     assert (predictions["display_calibration"], predictions["severe_display_thresholds"]) == ("cal2", "ppv50-1")
+    # 2.2.3: severe / possible significant lesion / not flagged, with the calibrated chance >= 70%
+    assert predictions["severe_chance_calibration"] == "cir1"
+    for key, segment in predictions["segments"].items():
+        if key == "lvp":
+            assert "display_state" not in segment and "p_severe_calibrated" not in segment
+            continue
+        assert segment["display_state"] == display_calibration.display_state(segment, key, "v19")
+        assert segment["p_severe_calibrated"] == display_calibration.p_severe_calibrated(segment, key, "v19")
+    assert {v["display_state"] for k, v in predictions["segments"].items() if k != "lvp"} == {"severe", "possible", "not_flagged"}
     stored = predictions_of(response["data"])
     report = (MODEL_ROOT / "docs/examples/predict_report.html").read_text(encoding="utf-8")
     assert CustomPredictionService.report_html(stored) == report.rstrip("\n")

@@ -13,6 +13,11 @@ v19 results (container 2.2.0) add the occluded display ("100% (occluded) - CTO /
 alone is a lesion tag, not a 100% display), the "possible stent" annotation, the FFR/iFR measurement region (the
 proximal and mid LAD rows are marked when FFR or iFR is predicted abnormal) and segments not assessed by the side
 check (no run of their coronary side), which are listed but get no %, flag or drawing.
+
+Results from container 2.2.3 (`severe_chance_calibration`) are drawn in three states: "Severe" (blue, shown >= 70%,
+left main >= 50%, or occluded), "Possible significant lesion · Lésion significative possible" (amber outline: flagged
+significant but shown below that, with its calibrated "chance ≥70%") and not flagged (grey). Earlier results keep the
+two-state drawing (flagged / not flagged).
 """
 from __future__ import annotations
 
@@ -22,8 +27,8 @@ import sys
 from html import escape
 from typing import Optional
 
-from display_calibration import (CATEGORY_LABELS, LEGACY_MODEL_VERSION, anchored, calibration, category, display_pct,
-                                 result_display_version, result_model_version, with_display)
+from display_calibration import (CATEGORY_LABELS, LEGACY_MODEL_VERSION, anchor_pct, anchored, calibration, category,
+                                 display_pct, display_state, result_display_version, result_model_version, with_display)
 
 SEGMENT_NAMES = {
     "prox_rca": "Proximal RCA", "mid_rca": "Mid RCA", "dist_rca": "Distal RCA", "pda": "PDA",
@@ -170,6 +175,27 @@ def is_flagged(v: dict) -> bool:
     return v["significant"] or is_occluded(v)
 
 
+POSSIBLE = "Possible significant lesion · Lésion significative possible"
+
+
+def chance_text(v: dict, a: int) -> tuple[str, str]:
+    """("chance ≥70%: 12%", "probabilité ≥70 % : 12 %") for a segment with `p_severe_calibrated`; a = 70 (left main 50)."""
+    c = v.get("p_severe_calibrated")
+    if c is None:
+        return "", ""
+    n = round(c * 100)
+    en, fr = ("<1%", "<1 %") if n == 0 and c > 0 else (f"{n}%", f"{n} %")
+    return f"chance ≥{a}%: {en}", f"probabilité ≥{a} % : {fr}"
+
+
+def states_of(preds: dict, segs: dict, model_version: str) -> dict | None:
+    """{segment: "severe" | "possible" | "not_flagged"} for a 2.2.3 result (`severe_chance_calibration`), else None
+    (two-state drawing of earlier results). The stored `display_state` when present."""
+    if not preds.get("severe_chance_calibration"):
+        return None
+    return {g: v.get("display_state") or display_state(v, g, model_version) for g, v in segs.items()}
+
+
 def occluded_text(v: dict) -> str:
     """'100% (occluded) - CTO' for a v19 occluded segment, '100%' for a v13/v15 CTO flag."""
     return f"100% (occluded) - {v.get('occlusion_tag') or 'acute/other'}" if v.get("occluded") else "100%"
@@ -263,9 +289,11 @@ def legend_cartoon(kind: str) -> str:
     return f'<svg class="sw-cartoon" viewBox="0 0 42 18" width="42" height="18" aria-hidden="true">{body}</svg>'
 
 
-def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None) -> str:
+def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None,
+               states: dict | None = None) -> str:
     """`not_imaged`: {segment: side} of the side check (no run of that coronary side read); drawn greyed out with
-    no value."""
+    no value. `states` (2.2.3 results, see states_of): severe labels blue, possible labels amber with their chance
+    ≥70%, label boxes kept inside the drawing."""
     not_imaged = not_imaged or {}
     bands, vessels, plates, plaques, clots, pins, labels = [], [], [], [], [], [], []
     boxes, flagged_thrombus = [], []  # label boxes; segments whose clot is placed once every label is known
@@ -326,17 +354,26 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         mx, my = bez(c, 0.5)
         tags = lesion_tags(v)
         line1 = (f"{SHORT[g]} 100% (occluded)" if v.get("occluded") else f"{SHORT[g]} {pct}%" if pct else f"{SHORT[g]} normal")
+        state = (states or {}).get(g)
         line2 = (f"P {shown(v['prob_significant'], v['prob_threshold'], 3)} > {v['prob_threshold']:.3f}"
-                 if v["significant"] else "")
+                 if v["significant"] and state != "possible" else "")
+        chance = chance_text(v, anchor_pct(g)) if state == "possible" else ("", "")
         if v.get("occluded"):
             tags = [v.get("occlusion_tag") or "acute/other"] + [t for t in tags if t != "CTO"]
             line3 = " · ".join(tags)
         else:
             line3 = " · ".join(f"CTO · est. {v['stenosis_pct']:.0f}%" if t == "CTO" and is_occluded(v) else t for t in tags)
-        lines = [s for s in (line1, line2, line3) if s]
+        lines = [s for s in (line1, line2, *chance, line3) if s]
         bw = max(len(s) * (7.6 if i == 0 else 7.0) for i, s in enumerate(lines)) + 18
         bh = 12 + 17 * len(lines)
-        cls = "lbl flag" if flagged else ("lbl tagged" if tags else "lbl")
+        if states is not None:
+            flagged = state == "severe"
+            cls = ("lbl flag" if flagged else "lbl possible" if state == "possible" else
+                   "lbl tagged" if tags else "lbl")
+            lx = max(min(lx, VIEW_W - 4 - bw), 4)  # longer and taller possible labels stay inside the drawing
+            ly = max(min(ly, VIEW_H - 4 - bh), 4)
+        else:
+            cls = "lbl flag" if flagged else ("lbl tagged" if tags else "lbl")
         cx, cy = min(max(mx, lx), lx + bw), min(max(my, ly), ly + bh)
         boxes.append((lx, ly, lx + bw, ly + bh))
         pins.append(f'<line class="leader" x1="{cx:.0f}" y1="{cy:.0f}" x2="{mx:.0f}" y2="{my:.0f}"/>'
@@ -346,7 +383,9 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
                f"{'possible stent (grade may be unreliable after PCI), ' if v.get('possible_stent') else ''}model estimate "
                f"{v['stenosis_pct']:.1f}%, P(significant) "
                f"{shown(v['prob_significant'], v['prob_threshold'], 3)} vs threshold {v['prob_threshold']:.4f}"
-               f" ({'flagged' if flagged else 'not flagged'})"
+               + (f" ({'flagged' if flagged else 'not flagged'})" if states is None else
+                  f" (flagged but shown below {anchor_pct(g)}%: possible significant lesion; {chance[0]})" if state == "possible"
+                  else f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
                + "".join(f"; P({LESION_NAMES[k]}) {shown(v[k + '_prob'], cuts[k], 2)}" for k in LESION_NAMES
                          if k + "_prob" in v and k in cuts)
                + (f"; no antegrade flow shown (distal to the {why(up)} of {SEGMENT_NAMES[up]})" if up else ""))
@@ -385,16 +424,18 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             f'<g>{"".join(pins)}</g><g>{"".join(labels)}</g></svg>')
 
 
-def prob_bar(p: float, cut: float, hit: bool) -> str:
+def prob_bar(p: float, cut: float, hit: bool, possible: bool = False) -> str:
     # Square-root scale so small thresholds (0.02-0.2) stay readable next to probabilities near 1.
     sx = lambda x: f"{(max(x, 0) ** 0.5) * 100:.1f}%"
-    return (f'<span class="bar{" hit" if hit else ""}"><span class="fill" style="width:{sx(p)}"></span>'
+    return (f'<span class="bar{" hit" if hit else ""}{" possible" if possible else ""}"><span class="fill" style="width:{sx(p)}"></span>'
             f'<span class="cut" style="left:{sx(cut)}"></span></span>')
 
 
-def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict | None = None) -> str:
+def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict | None = None,
+                states: dict | None = None) -> str:
     """Per-vessel rows. `region`: segments marked as the FFR/iFR region (only when FFR or iFR is predicted abnormal).
-    `not_assessed`: {segment: reason} of the side check, listed without values."""
+    `not_assessed`: {segment: reason} of the side check, listed without values. `states` (2.2.3 results): severe rows
+    marked blue, possible rows amber with the state and its chance ≥70%."""
     out = []
     not_assessed = not_assessed or {}
     for vessel, keys in VESSELS:
@@ -425,11 +466,20 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                           if v.get("possible_stent") else "")
             sub = " · ".join(f"{'CTO' if k == 'cto' else LESION_NAMES[k].capitalize()} {shown(v[k + '_prob'], cuts[k], 2)}"
                              for k in LESION_NAMES if k + "_prob" in v and k in cuts)
+            state = (states or {}).get(g)
+            if states is None:
+                mark = " is-flag" if is_flagged(v) else ""
+            else:
+                mark = " is-flag" if state == "severe" else " is-possible" if state == "possible" else ""
+            if state == "possible":
+                en, fr = chance_text(v, anchor_pct(g))
+                sub = (f'<span class="possible-note">{escape(POSSIBLE)}'
+                       + (f" · {escape(en)} · {escape(fr)}" if en else "") + "</span>" + (" · " + sub if sub else ""))
             rows.append(
-                f'<li class="seg{" is-flag" if is_flagged(v) else ""}{" is-region" if g in region else ""}">'
+                f'<li class="seg{mark}{" is-region" if g in region else ""}">'
                 f'<span class="sname">{SEGMENT_NAMES[g]}{tags}</span>'
                 f'<span class="pct {severity(pct)}" title="{title}">{shown_pct}{model}</span>'
-                f'<span class="pcol">{prob_bar(v["prob_significant"], v["prob_threshold"], v["significant"])}'
+                f'<span class="pcol">{prob_bar(v["prob_significant"], v["prob_threshold"], v["significant"], state == "possible")}'
                 f'<span class="pnum">P {shown(v["prob_significant"], v["prob_threshold"], 3)}'
                 f'<span class="muted"> / {v["prob_threshold"]:.4f}</span></span></span>'
                 f'<span class="lesions muted">{sub}{stent_note}</span></li>')
@@ -620,6 +670,22 @@ CSS_V19 = """
 """
 
 
+# 2.2.3 results only (possible significant lesion state): appended so earlier reports stay byte for byte the same.
+CSS_POSSIBLE = """
+:root{--possible:#b86e00;--possible-bg:#fff4df}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--possible:#f0a14a;--possible-bg:#3a2a12}}
+:root[data-theme="dark"]{--possible:#f0a14a;--possible-bg:#3a2a12}
+.lbl.possible rect{fill:var(--possible-bg);stroke:var(--possible);stroke-width:2.4}
+.lbl.possible text{fill:var(--label-ink)}
+.lbl.possible .t1{fill:var(--possible)}
+.sw.possible{flex:none;background:var(--possible-bg);box-shadow:inset 0 0 0 2px var(--possible)}
+.seg.is-possible{background:color-mix(in srgb,var(--possible) 10%,transparent);box-shadow:inset 3px 0 0 var(--possible)}
+.bar.possible .fill{background:var(--possible)}
+.possible-note{color:var(--possible);font-weight:600}
+.vcell.possiblec{border-left:4px solid var(--possible)}
+"""
+
+
 ADDENDUM_TEMPLATE = """<section class="card addendum" id="method"><h2>Addendum: how this reading is made</h2>
 <ol class="steps">
 <li><b>Input.</b> 1 to 12 diagnostic left and right coronary contrast runs of the study (no PCI, stent or
@@ -769,7 +835,17 @@ ANCHOR_LEGEND = ("≥70% is shown only when the model's probability is above a p
                  "ramus ne sont jamais affichés ≥70 %.")
 
 
-def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version: str | None = None) -> str:
+POSSIBLE_NOTE = (" Possible significant lesion: the significant flag (P(significant) above its segment threshold, PPV "
+                 "about 0.26 on validation) on a segment shown below 70% (left main 50%); its % is not raised. Chance "
+                 "≥70% is the probability that the reported stenosis is ≥70% (left main ≥50%) at this P(significant), "
+                 "calibrated per segment on the v19 validation set (centred isotonic regression, @@VERSION@@; "
+                 "patient-split cross-fitted calibration error 0.002 to 0.015 by segment, 0.006 to 0.060 among the "
+                 "segments shown possible). D2, OM1, distal LCx and "
+                 "ramus are never shown ≥70%: a flag there is always a possible lesion with its chance.")
+
+
+def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version: str | None = None,
+                     chance_version: str | None = None) -> str:
     t = calibration(model_version)
     xs, ys = t["knots"]["estimate_pct"], t["knots"]["display_pct"]
     knots = ", ".join(f"{x:g}→{y:g}" for x, y in zip(xs, ys))
@@ -785,7 +861,8 @@ def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version:
                       "threshold and can be set on a segment shown below 70%. A segment whose P(occluded) is above its "
                       "display threshold (main vessels only) is shown as 100% (occluded), tagged CTO when the CTO flag "
                       "is set, else acute/other. The model estimate, the probabilities and the flags are unchanged. "
-                      f"Mapping fitted on {t['provenance']['dataset_short']}.")
+                      f"Mapping fitted on {t['provenance']['dataset_short']}."
+                      + (POSSIBLE_NOTE.replace("@@VERSION@@", chance_version) if chance_version else ""))
     return escape(f"Shown %: the model estimate is pulled toward the mean, so it is rescaled for display "
                   f"({display_version or t['version']}). Estimates below {t['zero_below_pct']:g}% are shown as 0% (normal); above, the "
                   f"estimate is mapped through {knots} so the shown values follow the angiographic categories "
@@ -903,13 +980,24 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
     dom = preds.get("coronary_dominance")  # caller-supplied; the model's own estimate never draws the schema
     flagged = [g for g, v in segs.items() if is_flagged(v)]
     dom_value, dom_detail = dominance_text(dom, preds.get("model_dominance"))
-    verdict = [
-        ("alert" if flagged else "", "Significant stenosis flagged",
-         ", ".join(f"{SEGMENT_NAMES[g]} ({occluded_text(segs[g]) if segs[g].get('occluded') else pct_text(segs[g])}"
-                   f"{', occluded' if is_occluded(segs[g]) and not segs[g].get('occluded') else ''})"
-                   for g in flagged) or "None", ""),
-        ("", "Coronary dominance", dom_value, dom_detail),
-    ]
+    states = states_of(preds, segs, version)
+    seg_text = lambda g: (f"{SEGMENT_NAMES[g]} ({occluded_text(segs[g]) if segs[g].get('occluded') else pct_text(segs[g])}"
+                          f"{', occluded' if is_occluded(segs[g]) and not segs[g].get('occluded') else ''})")
+    if states is None:
+        verdict = [("alert" if flagged else "", "Significant stenosis flagged", ", ".join(map(seg_text, flagged)) or "None", "")]
+    else:
+        severe = [g for g in segs if states[g] == "severe"]
+        possible = [g for g in segs if states[g] == "possible"]
+        chance = lambda g: chance_text(segs[g], anchor_pct(g))[0]
+        verdict = [("alert" if severe else "", "Severe · Sévère", ", ".join(map(seg_text, severe)) or "None · Aucune",
+                    "Shown ≥70% (left main ≥50%) or occluded. · Affiché ≥70 % (tronc commun ≥50 %) ou occlus."),
+                   ("possiblec" if possible else "", POSSIBLE,
+                    ", ".join(f"{SEGMENT_NAMES[g]} ({pct_text(segs[g])}" + (f", {chance(g)}" if chance(g) else "") + ")"
+                              for g in possible) or "None · Aucune",
+                    "Flagged but shown below 70% (left main 50%); chance ≥70% = calibrated probability of a reported "
+                    "stenosis ≥70%. · Signalée mais affichée sous 70 % (tronc commun 50 %) ; probabilité calibrée "
+                    "d'une sténose rapportée ≥70 %." if possible else "")]
+    verdict.append(("", "Coronary dominance", dom_value, dom_detail))
     side = (preds.get("side_check") or {}).get("not_assessed_side")
     if off:
         en_fr = SIDE_LABEL.get(side)
@@ -962,10 +1050,21 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
     not_imaged_legend = (f'<span><i class="sw notimaged"></i>{NOT_IMAGED}: no {SIDE_LABEL[side][0]} run read · aucune '
                          f'injection {SIDE_LABEL[side][1]}</span>' if off and side in SIDE_LABEL else "")
     drawn = ("Left dominant" if left else "Right dominant") + ("" if dom else " (dominance not provided)")
+    if states is None:
+        state_legend = (f'<span><i class="sw flag"></i>Flagged: P(significant) above its segment threshold, or {occ_short}</span>\n'
+                        '      <span><i class="sw lbl"></i>Not flagged</span>')
+    else:
+        state_legend = (f'<span><i class="sw flag"></i>Severe: shown ≥70% (left main ≥50%) or {occ_short} · Sévère : '
+                        f'affiché ≥70 % (tronc commun ≥50 %) ou {"occlus" if v19_rule else "OTC"}</span>\n'
+                        f'      <span><i class="sw possible"></i>{escape(POSSIBLE)}: P(significant) above its segment '
+                        'threshold but shown below 70% (left main 50%), with the calibrated chance that the reported '
+                        'stenosis is ≥70% · signalée (probabilité au-dessus du seuil du segment) mais affichée sous 70 % '
+                        '(tronc commun 50 %), avec la probabilité calibrée d\'une sténose rapportée ≥70 %</span>\n'
+                        '      <span><i class="sw lbl"></i>Not flagged · Non signalé</span>')
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeepCORO-JEPA Coronary Report</title>
-<style>{CSS}{CSS_V19 if v19_rule else ""}</style></head><body>
+<style>{CSS}{CSS_V19 if v19_rule else ""}{CSS_POSSIBLE if states is not None else ""}</style></head><body>
 <div class="wrap">
 <header>
   <div><div class="eyebrow">AI coronary angiography reading</div>
@@ -977,9 +1076,8 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
 <div class="main">
   <section class="card schema-card">
     <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">{drawn}. Estimated % diameter stenosis per segment, calibrated for display (see the note under the segment detail); hover a label for the model estimate and the probabilities.</span></div>
-    <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None)}</div>
-    <div class="legend"><span><i class="sw flag"></i>Flagged: P(significant) above its segment threshold, or {occ_short}</span>
-      <span><i class="sw lbl"></i>Not flagged</span>{anchor_legend}<span><i class="sw plq"></i>Plaque, lumen narrowed to the shown % (≥15%)</span>
+    <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states)}</div>
+    <div class="legend">{state_legend}{anchor_legend}<span><i class="sw plq"></i>Plaque, lumen narrowed to the shown % (≥15%)</span>
       <span>{legend_cartoon("cto")}{occ_legend}</span>
       <span>{legend_cartoon("calcif")}Calcification flag: grey band with calcium plates along the segment</span>
       <span>{legend_cartoon("thrombus")}Thrombus flag: clot in the lumen</span>{not_imaged_legend}</div>
@@ -989,8 +1087,8 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
 {explain_section(preds.get("explainability") or [], segs)}
 <section class="card"><h2>Segment detail</h2>
   <p class="muted small" style="margin-bottom:10px">Bar: P(significant stenosis) on a square-root scale; the black tick is the segment's validation threshold. Significant means ≥70% (≥50% for left main).</p>
-  <p class="muted small" style="margin-bottom:10px">{calibration_note(version, result_display_version(preds, version))}</p>
-  <div class="details">{detail_rows(segs, cuts, region, off)}</div></section>
+  <p class="muted small" style="margin-bottom:10px">{calibration_note(version, result_display_version(preds, version), preds.get("severe_chance_calibration") if states is not None else None)}</p>
+  <div class="details">{detail_rows(segs, cuts, region, off, states)}</div></section>
 <p class="disclaimer">{escape(recommendation)}</p>
 {addendum(version, cuts)}
 </div></body></html>"""

@@ -25,7 +25,9 @@
           "stent_prob": 0.03057,
           "possible_stent": false,
           "display_pct": 25,
-          "display_category": "mild"
+          "display_category": "mild",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0192
         },
         "mid_rca": {
           "stenosis_pct": 10.8,
@@ -45,7 +47,9 @@
           "stent_prob": 0.037431,
           "possible_stent": false,
           "display_pct": 20,
-          "display_category": "mild"
+          "display_category": "mild",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0102
         },
         "dist_rca": {
           "stenosis_pct": 7.4,
@@ -65,7 +69,9 @@
           "stent_prob": 0.019819,
           "possible_stent": false,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0055
         },
         "pda": {
           "stenosis_pct": 54.2,
@@ -85,7 +91,9 @@
           "stent_prob": 0.041791,
           "possible_stent": false,
           "display_pct": 81,
-          "display_category": "severe"
+          "display_category": "severe",
+          "display_state": "severe",
+          "p_severe_calibrated": 0.4947
         },
         "posterolateral": {
           "stenosis_pct": 42.0,
@@ -105,7 +113,9 @@
           "stent_prob": 0.014341,
           "possible_stent": false,
           "display_pct": 72,
-          "display_category": "severe"
+          "display_category": "severe",
+          "display_state": "severe",
+          "p_severe_calibrated": 0.4064
         },
         "left_main": {
           "stenosis_pct": 2.8,
@@ -125,7 +135,9 @@
           "stent_prob": 0.004731,
           "possible_stent": false,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0022
         },
         "prox_lad": {
           "stenosis_pct": 4.0,
@@ -145,7 +157,9 @@
           "stent_prob": 0.057373,
           "possible_stent": false,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.001
         },
         "mid_lad": {
           "stenosis_pct": 7.8,
@@ -165,7 +179,9 @@
           "stent_prob": 0.232909,
           "possible_stent": true,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0164
         },
         "dist_lad": {
           "stenosis_pct": 11.1,
@@ -185,7 +201,9 @@
           "stent_prob": 0.007007,
           "possible_stent": false,
           "display_pct": 20,
-          "display_category": "mild"
+          "display_category": "mild",
+          "display_state": "possible",
+          "p_severe_calibrated": 0.0907
         },
         "D1": {
           "stenosis_pct": 27.4,
@@ -205,7 +223,9 @@
           "stent_prob": 0.038015,
           "possible_stent": false,
           "display_pct": 37,
-          "display_category": "moderate"
+          "display_category": "moderate",
+          "display_state": "possible",
+          "p_severe_calibrated": 0.1724
         },
         "D2": {
           "stenosis_pct": 23.0,
@@ -225,7 +245,9 @@
           "stent_prob": 0.013372,
           "possible_stent": false,
           "display_pct": 29,
-          "display_category": "mild"
+          "display_category": "mild",
+          "display_state": "possible",
+          "p_severe_calibrated": 0.1775
         },
         "prox_lcx": {
           "stenosis_pct": 39.2,
@@ -245,7 +267,9 @@
           "stent_prob": 0.03563,
           "possible_stent": false,
           "display_pct": 100,
-          "display_category": "occluded"
+          "display_category": "occluded",
+          "display_state": "severe",
+          "p_severe_calibrated": 0.3361
         },
         "mid_lcx": {
           "stenosis_pct": 55.8,
@@ -265,7 +289,9 @@
           "stent_prob": 0.026415,
           "possible_stent": false,
           "display_pct": 100,
-          "display_category": "occluded"
+          "display_category": "occluded",
+          "display_state": "severe",
+          "p_severe_calibrated": 0.6392
         },
         "dist_lcx": {
           "stenosis_pct": 5.6,
@@ -285,7 +311,9 @@
           "stent_prob": 0.001414,
           "possible_stent": false,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0172
         },
         "om1": {
           "stenosis_pct": 7.7,
@@ -305,7 +333,9 @@
           "stent_prob": 0.013642,
           "possible_stent": false,
           "display_pct": 20,
-          "display_category": "mild"
+          "display_category": "mild",
+          "display_state": "possible",
+          "p_severe_calibrated": 0.0707
         },
         "om2": {
           "stenosis_pct": 24.1,
@@ -325,7 +355,9 @@
           "stent_prob": 0.019172,
           "possible_stent": false,
           "display_pct": 31,
-          "display_category": "moderate"
+          "display_category": "moderate",
+          "display_state": "possible",
+          "p_severe_calibrated": 0.1825
         },
         "bx": {
           "stenosis_pct": 3.1,
@@ -345,7 +377,9 @@
           "stent_prob": 0.003939,
           "possible_stent": false,
           "display_pct": 0,
-          "display_category": "normal"
+          "display_category": "normal",
+          "display_state": "not_flagged",
+          "p_severe_calibrated": 0.0101
         },
         "lvp": {
           "stenosis_pct": 0.4,
@@ -443,9 +477,10 @@
         "reason": "view labels not provided"
       },
       "display_calibration": "cal2",
-      "severe_display_thresholds": "ppv50-1"
+      "severe_display_thresholds": "ppv50-1",
+      "severe_chance_calibration": "cir1"
     },
-    "diagnosis": "Flagged for possible significant stenosis or occlusion (probability above its validation threshold): PDA (P 0.770, shown 81%, model estimate 54%), Posterolateral (P 0.453, shown 72%, model estimate 42%), Distal LAD (P 0.077, shown 20%, model estimate 11%), First diagonal (P 0.153, shown 37%, model estimate 27%), Second diagonal (P 0.226, shown 29%, model estimate 23%), Proximal LCx (P 0.342, shown 100% (occluded) - CTO, P(occluded) 0.54), Mid LCx (P 0.945, shown 100% (occluded) - CTO, P(occluded) 0.51), First obtuse marginal (P 0.067, shown 20%, model estimate 8%), Second obtuse marginal (P 0.229, shown 31%, model estimate 24%). Possible stent, grade may be unreliable after PCI: Mid LAD (0%). 6 of 17 segments shown as normal (model estimate below 10.5%). LAD physiology (proximal-mid LAD): FFR predicted normal (P(FFR ≤ 0.80) 0.16, threshold 0.4805); iFR predicted normal (P(iFR ≤ 0.89) 0.22, threshold 0.5999). No segment flagged for calcification. No segment flagged for thrombus. Flagged for chronic total occlusion (P above 0.1343): Proximal LCx (P 0.44), Mid LCx (P 0.80). Study-level probability, any segment (no yes/no call): calcification 0.04, thrombus 0.01, chronic total occlusion 0.87. Model estimate of the dominance: right (P(left) 0.001, threshold 0.0204; trained on model-derived labels, not used to draw the schema).",
+    "diagnosis": "Severe (shown ≥70%, left main ≥50%, or occluded): PDA (P 0.770, shown 81%, model estimate 54%), Posterolateral (P 0.453, shown 72%, model estimate 42%), Proximal LCx (P 0.342, shown 100% (occluded) - CTO, P(occluded) 0.54), Mid LCx (P 0.945, shown 100% (occluded) - CTO, P(occluded) 0.51). Possible significant lesion (flagged, probability above its validation threshold, but shown below 70%, left main 50%; chance ≥70% is the calibrated probability that the reported stenosis is ≥70%, left main ≥50%): Distal LAD (P 0.077, shown 20%, model estimate 11%, chance ≥70% 9%), First diagonal (P 0.153, shown 37%, model estimate 27%, chance ≥70% 17%), Second diagonal (P 0.226, shown 29%, model estimate 23%, chance ≥70% 18%), First obtuse marginal (P 0.067, shown 20%, model estimate 8%, chance ≥70% 7%), Second obtuse marginal (P 0.229, shown 31%, model estimate 24%, chance ≥70% 18%). Possible stent, grade may be unreliable after PCI: Mid LAD (0%). 6 of 17 segments shown as normal (model estimate below 10.5%). LAD physiology (proximal-mid LAD): FFR predicted normal (P(FFR ≤ 0.80) 0.16, threshold 0.4805); iFR predicted normal (P(iFR ≤ 0.89) 0.22, threshold 0.5999). No segment flagged for calcification. No segment flagged for thrombus. Flagged for chronic total occlusion (P above 0.1343): Proximal LCx (P 0.44), Mid LCx (P 0.80). Study-level probability, any segment (no yes/no call): calcification 0.04, thrombus 0.01, chronic total occlusion 0.87. Model estimate of the dominance: right (P(left) 0.001, threshold 0.0204; trained on model-derived labels, not used to draw the schema).",
     "modelRecommendations": {
       "en": "Research model, not for clinical decisions. Flags use thresholds chosen on the internal validation set, not a validated clinical operating point. Confirm every reading on the angiogram; LAD physiology outputs (test AUROC about 0.71) do not replace invasive FFR/iFR. Calcification, thrombus and chronic total occlusion flags are set for few false alarms and miss many of these findings. The predicted FFR/iFR refers to the proximal and mid LAD, where pressure was measured in the training data; it does not localise the culprit lesion. \"100% (occluded)\" is shown above a probability threshold chosen on validation (about a third of occlusions are shown so; the others show their %); the CTO / acute tag is weak. Post-PCI runs (stented segments) are read less reliably; do not upload them with diagnostic runs.",
       "fr": "Modèle de recherche, ne pas utiliser pour la décision clinique. Les signalements utilisent des seuils choisis sur l'ensemble de validation interne, et non un seuil clinique validé. Confirmer chaque lecture sur l'angiographie; les sorties de physiologie IVA (AUROC test environ 0,71) ne remplacent pas la FFR/iFR invasive. Les signalements de calcification, de thrombus et d'occlusion totale chronique sont réglés pour peu de fausses alertes et manquent une bonne partie de ces lésions. La FFR/iFR prédite se rapporte à l'IVA proximale et moyenne, où la pression a été mesurée dans les données d'entraînement; elle ne localise pas la lésion coupable. « 100% (occlusion) » est affiché au-dessus d'un seuil choisi sur la validation (environ un tiers des occlusions; les autres affichent leur %); l'étiquette OTC / aiguë est peu fiable. Les injections post-ICP (segments stentés) sont lues de façon moins fiable; ne pas les téléverser avec les injections diagnostiques.",

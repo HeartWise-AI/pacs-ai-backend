@@ -28,7 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.2** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.2.3** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| 2.2.2 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.1 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.0 | v19 (point release v19.2) | `heartwise/DeepCORO_JEPA@6e192eb` (branch `v19`, tag `v19.2`) | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.1.0 | v15 | `heartwise/DeepCORO_JEPA@ab6d12f` (branch `v15`, tag `v15.1`) | [`2563ce01`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/2563ce01) |
@@ -44,6 +45,77 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.2.3 changes against 2.2.2:** display only (approved by the principal investigator, 2026-11-30). Same weights,
+thresholds, probabilities, flags and shown percentages (cal2). In 2.2.2 a segment flagged significant
+(`prob_significant` above its balanced threshold) was drawn as a blue "flagged" box while showing, say, 40%, which
+reads as "severe but 40%". The flag has PPV 0.26 on validation (21,624 flags, 70% with a report stenosis below 50%), so
+the % is **not** raised; the drawing says what the flag means instead.
+
+- **Three states** on the schema, in the segment table and in the summary (`models/config.json`
+  `Display.possible_state`, **on**; needs cal2):
+  - **Severe · Sévère** (blue, the former flagged style): shown ≥70% (left main ≥50%), i.e. above the segment's severe
+    display threshold, or shown 100% (occluded). On validation the severe display threshold is below the significant
+    threshold for the proximal RCA and the mid LAD, so 55 of 7,391 segments shown ≥70% there were not flagged; they
+    are drawn severe too (their % says ≥70%).
+  - **Possible significant lesion · Lésion significative possible** (amber outline): flagged but shown below 70%
+    (left main 50%). The segment keeps its % and shows **"chance ≥70%: NN% · probabilité ≥70 % : NN %"** ("≥50%" for
+    the left main). D2, OM1, distal LCx and ramus have no severe display threshold and are never shown ≥70%: when
+    flagged they are always "possible" with their chance; that is their answer, nothing is rescaled.
+  - **Not flagged · Non signalé** (grey), as before.
+- **Summary**: "Significant stenosis flagged" becomes two cards, "Severe · Sévère" and "Possible significant lesion ·
+  Lésion significative possible" (with each segment's chance). The diagnosis text is split the same way. Legend in
+  English and French.
+- **The chance** (`p_severe_calibrated`) is the probability that the report stenosis is ≥70% (left main ≥50%) at the
+  segment's `prob_significant`, calibrated per segment on the v19 validation export
+  (`/mnt/data1/models/DeepCORO_JEPA/v19/exports/v19e2_val_segment_predictions_with_probs.parquet`, 4,647 segments with
+  a reference per segment, posterior LV branch excluded; no test data) and shipped as
+  `data/severe_chance_calibration.json` (version `cir1`, knots with provenance; scripts in `docs/calibration/`).
+  - **Method: centred isotonic regression** (Oron and Flournoy 2017): pool-adjacent-violators isotonic regression,
+    blocks of fewer than 50 segments merged into the neighbour of closest rate, then linear interpolation between the
+    block centres (11 to 25 knots per segment), constant outside. Compared, with the error cross-fitted on a patient
+    split (two folds by SHA-256 of the anonymised patient id, the split of the severe display thresholds): plain
+    isotonic regression is as well calibrated on average (mean error 0.0074) but steppy (the proximal LCx jumps from
+    26% to 33% across one block edge near P 0.25); Platt scaling on logit(P) is smooth but its two parameters miss
+    the shape (proximal LAD at P 0.137: 17% against an observed ~23%; error on flagged proximal LAD and LCx 0.040 and
+    0.041 against 0.017 and 0.010); 10 quantile bins are coarser (error on flagged segments 0.033 against 0.021). The
+    50-segment minimum removed an over-confident tail of the unmerged fit (37 'possible' segments with a
+    cross-fitted chance ≥50%: mean 68%, observed 35%) and gave the lowest mean error (all segments 0.0060,
+    'possible' segments 0.0268).
+  - **Anchors** (full fit): proximal LAD P 0.137 → 20%, proximal LCx P 0.248 → 27%, mid LAD P 0.758 → 78%.
+  - **Cross-fitted calibration** (expected calibration error, 10 equal-count bins over all segments, 5 bins over the
+    segments that would be shown "possible"; mean cross-fitted chance and observed rate in that group):
+
+| Segment | Positives / 4,647 | Shown possible | Error, all (2 folds / 5 folds) | Error, possible | Mean chance / observed, possible |
+    |---|---|---|---|---|---|
+    | Proximal RCA | 750 | 0 | 0.0038 / 0.0046 | – | – |
+    | Mid RCA | 669 | 206 | 0.0051 / 0.0059 | 0.050 | 18% / 20% |
+    | Distal RCA | 285 | 651 | 0.0068 / 0.0064 | 0.029 | 11% / 12% |
+    | PDA | 268 | 1013 | 0.0057 / 0.0036 | 0.015 | 12% / 12% |
+    | Posterolateral | 153 | 914 | 0.0040 / 0.0028 | 0.022 | 9% / 9% |
+    | Left main | 325 | 464 | 0.0033 / 0.0032 | 0.046 | 13% / 13% |
+    | Proximal LAD | 733 | 278 | 0.0078 / 0.0065 | 0.060 | 24% / 26% |
+    | Mid LAD | 966 | 0 | 0.0147 / 0.0060 | – | – |
+    | Distal LAD | 169 | 635 | 0.0022 / 0.0042 | 0.035 | 12% / 12% |
+    | D1 | 537 | 1363 | 0.0104 / 0.0059 | 0.022 | 22% / 23% |
+    | D2 | 291 | 1671 | 0.0055 / 0.0059 | 0.009 | 12% / 12% |
+    | Proximal LCx | 547 | 524 | 0.0048 / 0.0043 | 0.016 | 22% / 23% |
+    | Mid LCx | 340 | 982 | 0.0063 / 0.0039 | 0.037 | 15% / 16% |
+    | Distal LCx | 93 | 1255 | 0.0031 / 0.0041 | 0.006 | 5% / 6% |
+    | OM1 | 263 | 1415 | 0.0065 / 0.0045 | 0.020 | 15% / 15% |
+    | OM2 | 329 | 1340 | 0.0060 / 0.0079 | 0.024 | 15% / 14% |
+    | Ramus | 178 | 1577 | 0.0053 / 0.0036 | 0.011 | 8% / 9% |
+
+    Pooled over the "possible" segments (14,288 on validation): chance 0-10% observed 8% (mean chance 6%), 10-20%
+    observed 15% (14%), 20-30% observed 23% (24%), 30-40% observed 32% (33%), 40-50% observed 32% (44%, 103
+    segments): the few highest chances are somewhat optimistic. A "possible" segment's chance is at most 43% (D1 at
+    its severe display threshold); the proximal RCA and mid LAD have no "possible" segments (every flag there is
+    shown ≥70%).
+- **JSON** (new results): `severe_chance_calibration: "cir1"`, and per displayed segment `display_state` (`severe`,
+  `possible`, `not_flagged`) and `p_severe_calibrated` (4 decimals); not assessed and unsupported segments get
+  neither. `/inference/render-report` checks them (`display_state` must match `display_pct`, the occluded display and
+  the flag). Results stored before 2.2.3 have neither and render exactly as before (two states, "Significant
+  stenosis flagged").
 
 **What 2.2.2 changes against 2.2.1:** same weights, thresholds and, with `SideMasking.enabled` false (the shipped
 setting), the same probabilities. It fixes where the report draws a segment's attention and adds side figures.
@@ -787,6 +859,12 @@ The tests cover:
   caption, the greyed-out schema and "Not imaged · Non imagé" rows of a side without a run, stored 2.2.2 results,
   and the inference side masking on a stub model (no crop and attention 0 on the other side, unchanged when every
   run is allowed or when the segment's side has no run, the config flag);
+- the three states of 2.2.3 (`tests/test_possible_state.py`): the calibration table (validation provenance, every
+  displayed segment, monotone in [0, 1], the validation anchors), severe / possible / not flagged against the shown %
+  and the flag (left main at 50%, occluded, D2 / OM1 / distal LCx / ramus always possible when flagged), nothing else
+  in the output changing, the switch, not assessed segments, the report (classes, chance in English and French,
+  summary cards, label boxes inside the drawing), the diagnosis text, stored 2.2.2 results drawn byte for byte as
+  before and the render-report checks;
 - output postprocessing, the yes/no calls and the strict "above the threshold" rule, for stenosis, pressure and the
   three lesion findings;
 - that every call follows the returned 6-decimal probability, and that the diagnosis and the report never print a

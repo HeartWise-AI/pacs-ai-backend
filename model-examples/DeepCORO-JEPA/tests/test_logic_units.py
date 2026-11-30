@@ -244,7 +244,7 @@ def test_model_facts_name_the_training_run_of_the_served_weights():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))["en"]
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
     assert "https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630" in facts["Summary"]["Training_run"]
-    assert facts["Summary"]["Model_version"] == "v19" and info["version"] == "2.2.2"
+    assert facts["Summary"]["Model_version"] == "v19" and info["version"] == "2.2.3"
     assert facts["Summary"]["Version"] == info["version"]
 
 

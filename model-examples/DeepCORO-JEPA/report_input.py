@@ -15,6 +15,9 @@ a model version this container has no display mapping for is refused instead of 
 `opposite_side_attention_unmasked` and `no_side_view` (left / right); `side_attention` and `side_masking` (not drawn);
 `display_calibration` and `severe_display_thresholds` ("cal2" with "ppv50-1": a segment shows 70-99%, left main
 50-99%, exactly when prob_significant is above its severe display threshold, unless shown occluded; checked).
+2.2.3 adds, optional: `severe_chance_calibration` (the version of data/severe_chance_calibration.json, only with cal2)
+and per displayed segment `display_state` (severe / possible / not_flagged, checked against display_pct, the occluded
+display and the significant flag) and `p_severe_calibrated` (a probability).
 """
 from __future__ import annotations
 
@@ -23,8 +26,8 @@ import binascii
 import math
 import re
 
-from display_calibration import (CATEGORY_LABELS, anchor_pct, anchored, calibrations, category, severe_table_version,
-                                 shown_occluded, shown_severe)
+from display_calibration import (CATEGORY_LABELS, DISPLAY_STATES, anchor_pct, anchored, calibrations, category,
+                                 chance_version, display_state, severe_table_version, shown_occluded, shown_severe)
 from report_html import LESION_NAMES, SEGMENT_NAMES
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
@@ -92,7 +95,7 @@ def _jpeg(x, path: str) -> str:
     return x
 
 
-def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool = False) -> None:
+def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool = False, states: bool = False) -> None:
     """`anchor`: the result was drawn with the cal2 rule, so a flagged segment shows A to 99 (A = 70, left main 50) and
     a segment that is not flagged shows below A, unless it is shown occluded."""
     _dict(segs, "predictions.segments")
@@ -124,6 +127,17 @@ def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool =
                 _fail(f"{p}.display_pct", f"must be {a} to 99 above the severe display threshold (cal2)")
             if not shown_severe(v, model_version, g) and v["display_pct"] >= a:
                 _fail(f"{p}.display_pct", f"must be below {a} at or below the severe display threshold (cal2)")
+        if "display_state" in v or "p_severe_calibrated" in v:  # 2.2.3
+            if not states:
+                _fail(p, "display_state and p_severe_calibrated need predictions.severe_chance_calibration")
+            if "display_pct" not in v or v.get("unsupported"):
+                _fail(p, "display_state and p_severe_calibrated only on a displayed segment")
+            if v.get("display_state") not in DISPLAY_STATES:
+                _fail(f"{p}.display_state", f"must be one of {DISPLAY_STATES}")
+            if v["display_state"] != display_state(v, g, model_version):
+                _fail(f"{p}.display_state", "does not match display_pct and the significant flag")
+            if "p_severe_calibrated" in v:
+                _prob(v["p_severe_calibrated"], f"{p}.p_severe_calibrated")
         if "significant_threshold_pct" in v:
             _num(v["significant_threshold_pct"], f"{p}.significant_threshold_pct", 0.0, 100.0)
         for k in LESION_NAMES:
@@ -314,7 +328,10 @@ def predictions_of(result) -> dict:
         anchor = anchored(version, drawn)
         if anchor and preds.get("severe_display_thresholds") != severe_table_version(version):
             _fail("predictions.severe_display_thresholds", f"must be {severe_table_version(version)} for display calibration {drawn}")
-    _segments(preds.get("segments"), cuts or {}, version, anchor)
+    states = preds.get("severe_chance_calibration") is not None  # 2.2.3
+    if states and (not anchor or preds["severe_chance_calibration"] != chance_version(version)):
+        _fail("predictions.severe_chance_calibration", f"must be {chance_version(version)} with display calibration cal2")
+    _segments(preds.get("segments"), cuts or {}, version, anchor, states)
     if preds.get("lad_physiology") is not None:
         _physiology(preds["lad_physiology"])
     if preds.get("unsupported_segments") is not None:
