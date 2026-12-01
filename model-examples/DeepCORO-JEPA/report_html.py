@@ -294,12 +294,13 @@ def legend_cartoon(kind: str) -> str:
 
 
 def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None,
-               states: dict | None = None, band_of: dict | None = None) -> str:
+               states: dict | None = None, band_of: dict | None = None, physiology: dict | None = None) -> str:
     """`not_imaged`: {segment: side} of the side check (no run of that coronary side read); drawn greyed out with
     no value. `states` (2.2.3 results, see states_of): severe labels blue, possible labels amber with their chance
     ≥70%, label boxes kept inside the drawing. `band_of` (2.2.4 results, with `states`): {segment: green / yellow /
     red}; the label shows the segment, its % and its lesion tags only (P and chance in the hover text), possible
-    labels get a dashed outline."""
+    labels get a dashed outline. `physiology` (2.2.5, final reading fr2): {"region": [segments], "en": tag text,
+    "title": hover text} when the predicted LAD FFR or iFR is abnormal; the region gets a red dashed halo and a tag."""
     not_imaged = not_imaged or {}
     bands, vessels, plates, plaques, clots, pins, labels = [], [], [], [], [], [], []
     boxes, flagged_thrombus = [], []  # label boxes; segments whose clot is placed once every label is known
@@ -415,6 +416,33 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         if abs(angle) > 90:  # same clot, not upside down
             angle -= 180
         clots.append(clot(px, py, angle, r, f"{SEGMENT_NAMES[g]}: thrombus flag"))
+    halo = ""
+    region = [g for g in (physiology or {}).get("region", ()) if g in geometry and g not in not_imaged]
+    if region:
+        title = f'<title>{escape(physiology["title"])}</title>'
+        halo = "".join(f'<path class="phys-halo" d="{path_d(geometry[g][0])}" stroke-width="{geometry[g][1] + 26}">{title}</path>'
+                       for g in region)
+        # Tag beside the region, at the first place clear of the label boxes.
+        tag, tw, th = physiology["en"], len(physiology["en"]) * 7.4 + 18, 26
+        spots = []  # beside the region, on the side away from the middle of the drawing first
+        for g in reversed(region):
+            c = geometry[g][0]
+            for t in (0.6, 0.3, 0.9):
+                px, py = bez(c, t)
+                tx, ty = tangent(c, t)
+                nx, ny = -ty, tx
+                if nx * (px - VIEW_W / 2) + ny * (py - VIEW_H / 2) < 0:
+                    nx, ny = -nx, -ny
+                for gap in (30, 55):
+                    spots.append((px + nx * gap - (tw if nx < 0 else 0) - tw / 2 * (abs(nx) < .3),
+                                  py + ny * gap - (th if ny < 0 else 0)))
+        inside = lambda x, y: 4 <= x <= VIEW_W - 4 - tw and 4 <= y <= VIEW_H - 4 - th
+        clear = lambda x, y: not any(x < x1 + 4 and x + tw > x0 - 4 and y < y1 + 4 and y + th > y0 - 4
+                                     for x0, y0, x1, y1 in boxes)
+        x, y = next(((x, y) for x, y in spots if inside(x, y) and clear(x, y)),
+                    next(((x, y) for x, y in spots if inside(x, y)), (4, 4)))
+        labels.append(f'<g class="phys-tag">{title}<rect x="{x:.0f}" y="{y:.0f}" width="{tw:.0f}" height="{th}" rx="3"/>'
+                      f'<text x="{x + 9:.0f}" y="{y + 18:.0f}">{escape(tag)}</text></g>')
     for side in sorted(set(not_imaged.values()) & set(NOT_IMAGED_TAG_AT)):
         x, y = NOT_IMAGED_TAG_AT[side]
         en, fr = SIDE_LABEL[side]
@@ -427,7 +455,7 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             'chronic total occlusion in grey, a clot symbol on segments flagged for thrombus">'
             '<text x="300" y="80" class="ostium" text-anchor="middle">RCA ostium</text>'
             '<text x="420" y="80" class="ostium" text-anchor="middle">LM ostium</text>'
-            f'<g class="calc-bands">{"".join(bands)}</g>'
+            f'<g class="calc-bands">{halo}{"".join(bands)}</g>'
             f'<g class="vessels">{"".join(vessels)}</g><g>{"".join(plates)}{"".join(plaques)}{"".join(clots)}</g>'
             f'<g>{"".join(pins)}</g><g>{"".join(labels)}</g></svg>')
 
