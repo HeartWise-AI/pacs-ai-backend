@@ -107,13 +107,14 @@ def test_html_report_shows_screening_section_outside_the_findings():
     assert ">Aortic valve stenosis<" not in html
 
 
-def test_model_facts_and_manifest_are_1_1_4_with_the_1_1_2_and_1_1_3_changelogs():
+def test_model_facts_and_manifest_are_1_3_0_with_the_1_1_x_changelogs():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
 
-    assert info["version"] == "1.1.5"
+    assert info["version"] == "1.3.0"
     for language in ("en", "fr"):
-        assert facts[language]["Summary"]["Version"] == "1.1.5"
+        assert facts[language]["Summary"]["Version"] == "1.3.0"
+        assert "1.3.0" in facts[language]["Changelogs"]
         assert "1.1.5" in facts[language]["Changelogs"]
         assert "1.1.2" in facts[language]["Changelogs"]
         assert "1.1.3" in facts[language]["Changelogs"]
