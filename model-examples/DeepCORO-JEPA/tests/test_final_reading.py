@@ -229,3 +229,19 @@ def test_the_image_copies_every_python_module_the_service_imports():
     copied = set(re.findall(r"^COPY (\S+\.py) \.$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
     modules = {p.name for p in ROOT.glob("*.py")}
     assert modules <= copied, sorted(modules - copied)
+
+
+def test_an_abnormal_ffr_is_drawn_on_the_schema_and_a_normal_one_is_not():
+    preds = _result(prob={"mid_lad": 0.9}, severity={"mid_lad": 45.0})
+    preds["lad_physiology"].update({"ffr_abnormal": True, "ifr_abnormal": True, "region": ["prox_lad", "mid_lad"],
+                                    "region_label": "proximal and mid LAD"})
+    preds.pop("final_reading")
+    CustomPredictionService.add_final_reading(preds, enabled=True)
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    assert html.count('class="phys-halo"') == 2 and "FFR and iFR abnormal (predicted)</text>" in html
+    assert "Predicted FFR/iFR abnormal · FFR/iFR prédite anormale" in html
+    preds["lad_physiology"].update({"ffr_abnormal": False, "ifr_abnormal": False})
+    preds.pop("final_reading")
+    CustomPredictionService.add_final_reading(preds, enabled=True)
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    assert 'class="phys-halo"' not in html and "phys-tag" not in html.split("</style>")[1]
