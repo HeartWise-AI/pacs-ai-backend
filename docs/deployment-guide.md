@@ -1007,6 +1007,7 @@ docker compose images > pacs-ai-versions.txt
 | `API_URL_REST_PORT` | yes | `8000` | api-pacs REST port |
 | `DOCKER_NETWORK` | yes | `pacs-net` | Shared external Docker network |
 | `DOCKER_USERNAME` / `DOCKER_PASSWORD` | optional | — | Registry login if pulling private images |
+| `MODEL_CONTAINER_MEMORY_LIMIT_BYTES` | optional | `34359738368` (32 GiB) | Memory limit (swap included) of model containers created at registration or managed upgrade |
 | `CARDIO_DB_PASSWORD` | yes | — | Password for the bundled cardio-agent Postgres (must match cardio-agent `DATABASE_URL`) |
 | **PostgreSQL (control plane)** | | | |
 | `POSTGRES_DB_HOST` | yes | — | Postgres host |

@@ -51,6 +51,8 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
+	// MemoryLimitBytes overrides the default memory limit of model containers.
+	MemoryLimitBytes string
 }
 
 type CreateContainer struct {

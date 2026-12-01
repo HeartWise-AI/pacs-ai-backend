@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,11 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
+
+	// defaultModelContainerMemory bounds a model container that does not set
+	// its own limit, so an oversized allocation is OOM-killed inside it
+	// instead of exhausting the host the PACS API shares.
+	defaultModelContainerMemory int64 = 32 << 30
 )
 
 // DockerSDK docker sdk
@@ -35,6 +41,9 @@ type DockerSDK struct {
 	Network        string
 	GPUDefaultUUID string
 	GPUAssignments map[string]string
+	// MemoryLimit is the memory limit in bytes of model containers;
+	// zero uses defaultModelContainerMemory.
+	MemoryLimit int64
 }
 
 // NewClient creates a new docker client instance
@@ -47,6 +56,13 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	assignments, err := parseGPUAssignments(config.GPUDefaultUUID, config.GPUAssignmentsJSON)
 	if err != nil {
 		return nil, err
+	}
+	var memoryLimit int64
+	if config.MemoryLimitBytes != "" {
+		memoryLimit, err = strconv.ParseInt(config.MemoryLimitBytes, 10, 64)
+		if err != nil || memoryLimit <= 0 {
+			return nil, fmt.Errorf("MODEL_CONTAINER_MEMORY_LIMIT_BYTES must be a positive number of bytes")
+		}
 	}
 	// docker registry credentials
 	authConfig := registry.AuthConfig{
@@ -67,7 +83,22 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 		Network:        config.Network,
 		GPUDefaultUUID: config.GPUDefaultUUID,
 		GPUAssignments: assignments,
+		MemoryLimit:    memoryLimit,
 	}, nil
+}
+
+// applyMemoryLimit gives a container without a memory limit the configured
+// one. Swap is capped at the same value so the limit cannot spill into swap.
+func (d *DockerSDK) applyMemoryLimit(hostConfig *container.HostConfig) {
+	if hostConfig.Memory > 0 {
+		return
+	}
+	limit := d.MemoryLimit
+	if limit <= 0 {
+		limit = defaultModelContainerMemory
+	}
+	hostConfig.Memory = limit
+	hostConfig.MemorySwap = limit
 }
 
 // CreateContainer creates a new container
@@ -87,6 +118,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	hostConfig := &container.HostConfig{
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
+	d.applyMemoryLimit(hostConfig)
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -230,6 +262,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		hostConfig = &copied
 	}
+	d.applyMemoryLimit(hostConfig)
 
 	// Apply the registration's stable placement policy across repeated upgrades.
 	// With no configured policy, preserve its existing devices.
