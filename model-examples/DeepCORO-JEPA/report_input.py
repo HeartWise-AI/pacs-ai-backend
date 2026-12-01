@@ -30,7 +30,7 @@ import re
 
 from display_calibration import (CATEGORY_LABELS, DISPLAY_STATES, anchor_pct, anchored, calibrations, category,
                                  chance_version, display_state, severe_table_version, shown_occluded, shown_severe)
-from final_reading import RULES, final_reading
+from final_reading import KNOWN_RULES, final_reading
 from report_html import LESION_NAMES, SEGMENT_NAMES
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
@@ -358,8 +358,8 @@ def predictions_of(result) -> dict:
         if not states:
             _fail("predictions.final_reading", "needs predictions.severe_chance_calibration")
         reading = _dict(preds["final_reading"], "predictions.final_reading")
-        if reading.get("rules") != RULES:
-            _fail("predictions.final_reading.rules", f"must be {RULES}")
-        if reading != final_reading(preds):
+        if reading.get("rules") not in KNOWN_RULES:
+            _fail("predictions.final_reading.rules", f"must be one of {', '.join(KNOWN_RULES)}")
+        if reading != final_reading(preds, rules=reading["rules"]):
             _fail("predictions.final_reading", "does not match the segments, the side check and the dominance")
     return preds
