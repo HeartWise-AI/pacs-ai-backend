@@ -1006,6 +1006,7 @@ docker compose images > pacs-ai-versions.txt
 | `API_BASE_URL` | yes | — | Internal base URL for the API |
 | `API_URL_REST_PORT` | yes | `8000` | api-pacs REST port |
 | `DOCKER_NETWORK` | yes | `pacs-net` | Shared external Docker network |
+| `PACS_AI_MODEL_INTERNAL_TOKEN` | yes with model manager | — | Long random secret; api-pacs injects it into model containers it creates and sends it as a bearer token on model load/unload, which containers refuse without it |
 | `DOCKER_USERNAME` / `DOCKER_PASSWORD` | optional | — | Registry login if pulling private images |
 | `CARDIO_DB_PASSWORD` | yes | — | Password for the bundled cardio-agent Postgres (must match cardio-agent `DATABASE_URL`) |
 | **PostgreSQL (control plane)** | | | |
