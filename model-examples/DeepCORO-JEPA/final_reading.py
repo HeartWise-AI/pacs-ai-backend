@@ -1,0 +1,200 @@
+"""Final reading (container 2.2.4): a short per-vessel summary written like a line of a cath report, built from the
+stored display fields only (no model call, no language model). Pure Python, so a stored result gives the same text.
+
+One line per vessel (left main; LAD with D1, D2; LCx with OM1, OM2, ramus; RCA with PDA and posterolateral, which
+move to the LCx line in a left-dominant study), then one dominance line. Each segment gets one phrase from its shown %
+(`display_pct`, rounded to the nearest 10) and its `display_state`:
+
+    occluded                          occluded (CTO)            occluse (CTO)
+    severe, shown >= 90%              critical ~90%             critique ~90 %
+    severe, left main 50-69%          significant ~60%          significatif ~60 %
+    severe, shown 70-89%              severe ~80%               sévère ~80 %
+    possible, shown >= 30%            moderate to severe ~40%   modérée à sévère ~40 %
+    possible, shown < 30%             mild to moderate ~20%     légère à modérée ~20 %
+    not flagged, shown 30-49%         moderate ~40%             modérée ~40 %
+    not flagged, shown 50-69%         intermediate ~60%         intermédiaire ~60 %
+    not flagged, shown 1-29%          (mild: "mild disease elsewhere", or "mild disease only")
+    shown 0%                          (nothing)
+
+Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
+distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
+and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), yellow
+(1-69%, possible included), red (severe or occluded).
+"""
+from __future__ import annotations
+
+import math
+
+RULES = "fr1"  # version of these rules, stored with the text
+BANDS = ("green", "yellow", "red")
+
+# (key, EN line label, FR line label, main segments proximal to distal, branches)
+VESSELS = (
+    ("left_main", "Left main", "Tronc commun", ("left_main",), ()),
+    ("lad", "LAD", "IVA", ("prox_lad", "mid_lad", "dist_lad"), ("D1", "D2")),
+    ("lcx", "LCx", "Cx", ("prox_lcx", "mid_lcx", "dist_lcx"), ("om1", "om2", "bx")),
+    ("rca", "RCA", "CD", ("prox_rca", "mid_rca", "dist_rca"), ("pda", "posterolateral")),
+)
+DOMINANT_BRANCHES = ("pda", "posterolateral")  # on the LCx line in a left-dominant study
+NAME_EN = {"left_main": "left main", "prox_lad": "prox LAD", "mid_lad": "mid LAD", "dist_lad": "dist LAD", "D1": "D1",
+           "D2": "D2", "prox_lcx": "prox LCx", "mid_lcx": "mid LCx", "dist_lcx": "dist LCx", "om1": "OM1", "om2": "OM2",
+           "bx": "ramus", "prox_rca": "prox RCA", "mid_rca": "mid RCA", "dist_rca": "dist RCA", "pda": "PDA",
+           "posterolateral": "PL"}
+NAME_FR = {"left_main": "tronc commun", "prox_lad": "IVA proximale", "mid_lad": "IVA moyenne", "dist_lad": "IVA distale",
+           "D1": "D1", "D2": "D2", "prox_lcx": "Cx proximale", "mid_lcx": "Cx moyenne", "dist_lcx": "Cx distale",
+           "om1": "OM1", "om2": "OM2", "bx": "ramus", "prox_rca": "CD proximale", "mid_rca": "CD moyenne",
+           "dist_rca": "CD distale", "pda": "IVP", "posterolateral": "RVG"}
+MASCULINE = {"left_main", "bx"}  # French agreement: le tronc commun, le ramus; the arteries are feminine
+# phrase key -> EN, FR (feminine singular, feminine plural, masculine singular)
+WORDS = {
+    "occluded": ("occluded", ("occluse", "occluses", "occlus")),
+    "critical": ("critical", ("critique", "critiques", "critique")),
+    "significant": ("significant", ("significative", "significatives", "significatif")),
+    "severe": ("severe", ("sévère", "sévères", "sévère")),
+    "moderate_severe": ("moderate to severe", ("modérée à sévère", "modérées à sévères", "modéré à sévère")),
+    "mild_moderate": ("mild to moderate", ("légère à modérée", "légères à modérées", "léger à modéré")),
+    "moderate": ("moderate", ("modérée", "modérées", "modéré")),
+    "intermediate": ("intermediate", ("intermédiaire", "intermédiaires", "intermédiaire")),
+}
+TAGS = {"calcif": ("calcified", ("calcifiée", "calcifiées", "calcifié")), "thrombus": ("thrombus", ("thrombus",) * 3)}
+# table category of each phrase key (EN · FR), also for the mild and normal segments the final reading leaves out
+CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critique"),
+            "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
+            "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
+            "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
+            "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "normal": ("Normal", "Normal")}
+
+
+def rounded(pct: float) -> int:
+    """Nearest 10 (half up), at least 10 for a non-zero %, at most 90 unless occluded."""
+    return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
+
+
+def is_occluded(v: dict) -> bool:
+    return v.get("display_category") == "occluded"
+
+
+def phrase_key(v: dict, segment: str) -> str:
+    """The phrase of a displayed segment (see the module table); "mild" and "normal" are not listed."""
+    pct, state = int(v["display_pct"]), v.get("display_state")
+    if is_occluded(v):
+        return "occluded"
+    if state == "severe":
+        return "critical" if pct >= 90 else "significant" if segment == "left_main" and pct < 70 else "severe"
+    if state == "possible":
+        return "moderate_severe" if pct >= 30 else "mild_moderate"
+    return "normal" if pct == 0 else "mild" if pct < 30 else "moderate" if pct < 50 else "intermediate"
+
+
+def band(v: dict, segment: str) -> str:
+    """green: shown 0% and not flagged; red: severe (>= 70%, left main >= 50%) or occluded; yellow: the rest."""
+    if v.get("display_state") == "severe" or is_occluded(v):
+        return "red"
+    return "green" if int(v["display_pct"]) == 0 and v.get("display_state") != "possible" else "yellow"
+
+
+def category(v: dict, segment: str) -> tuple[str, str]:
+    return CATEGORY[phrase_key(v, segment)]
+
+
+def _value(v: dict, key: str) -> tuple[str, str]:
+    """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
+    if key == "occluded":
+        return "", ""
+    n = rounded(int(v["display_pct"]))
+    return f" ~{n}%", f" ~{n} %"
+
+
+def _tags(v: dict, key: str, fr_form: int) -> tuple[list, list]:
+    en, fr = [], []
+    if key == "occluded" and v.get("occlusion_tag") == "CTO":
+        en.append("CTO"), fr.append("CTO")
+    for k, (t_en, t_fr) in TAGS.items():
+        if v.get(k):
+            en.append(t_en), fr.append(t_fr[fr_form])
+    return en, fr
+
+
+def _item(names: list, v: dict, key: str) -> tuple[str, str]:
+    """One listed item: "D1, D2 mild to moderate ~20%" / "D1, D2 légères à modérées ~20 %"."""
+    fr_form = 1 if len(names) > 1 else 2 if names[0] in MASCULINE else 0
+    w_en, w_fr = WORDS[key][0], WORDS[key][1][fr_form]
+    n_en, n_fr = _value(v, key)
+    t_en, t_fr = _tags(v, key, fr_form)
+    return (f"{', '.join(NAME_EN[g] for g in names)} {w_en}{n_en}" + (f" ({', '.join(t_en)})" if t_en else ""),
+            f"{', '.join(NAME_FR[g] for g in names)} {w_fr}{n_fr}" + (f" ({', '.join(t_fr)})" if t_fr else ""))
+
+
+def _signature(v: dict, key: str) -> tuple:
+    return key, _value(v, key), _tags(v, key, 1)
+
+
+def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False) -> tuple[str, str, str]:
+    """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read."""
+    present = [g for g in (*main, *branches) if g in segs]
+    if not present:
+        if any(g in not_imaged for g in (*main, *branches)):
+            return "not imaged", "non imagé" if masculine else "non imagée", "grey"
+        return "not shown", "non affiché" if masculine else "non affichée", "grey"
+    keys = {g: phrase_key(segs[g], g) for g in present}
+    listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal")]
+    mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
+    groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
+    for g in listed(branches):
+        same = next((grp for grp in groups if _signature(segs[grp[0]], keys[grp[0]]) == _signature(segs[g], keys[g])), None)
+        same.append(g) if same else groups.append([g])
+    side = [_item(grp, segs[grp[0]], keys[grp[0]]) for grp in groups]
+    mild = any(keys[g] == "mild" for g in present)
+    worst = max((BANDS.index(band(segs[g], g)) for g in present), default=0)
+    if not mains and not side:
+        if mild:
+            return ("mild disease, no significant stenosis", "atteinte légère, sans sténose significative", BANDS[worst])
+        return ("no significant disease", "pas de maladie significative", BANDS[worst])
+    parts_en, parts_fr = [], []
+    if mains:
+        parts_en.append(", then ".join(e for e, _ in mains))
+        parts_fr.append(", puis ".join(f for _, f in mains))
+    if side:
+        parts_en.append(", ".join(e for e, _ in side))
+        parts_fr.append(", ".join(f for _, f in side))
+    if mild:
+        parts_en.append("mild disease elsewhere")
+        parts_fr.append("atteinte légère ailleurs")
+    return "; ".join(parts_en), " ; ".join(parts_fr), BANDS[worst]
+
+
+def dominance_line(dom: dict | None) -> tuple[str, str]:
+    if not dom:
+        return "not provided (schema drawn right dominant)", "non fournie (schéma en dominance droite)"
+    en, fr = ("right", "droite") if dom["call"] == "right" else ("left", "gauche")
+    if dom.get("method") == "majority":
+        votes = dom["right_votes"] if dom["call"] == "right" else dom["left_votes"]
+        return (f"{en} (angiogram classifier, {votes} of {dom['video_count']} runs)",
+                f"{fr} (classificateur d'angiographie, {votes} injections sur {dom['video_count']})")
+    return (f"{en} (angiogram classifier, tie broken by mean probability)",
+            f"{fr} (classificateur d'angiographie, égalité départagée par la probabilité moyenne)")
+
+
+def final_reading(preds: dict) -> dict:
+    """{"rules", "lines": [{"vessel", "label_en", "label_fr", "en", "fr", "band"}], "en", "fr"} for a result with
+    display states (2.2.3 fields). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
+    hidden = {"lvp"} | set(preds.get("unsupported_segments") or ())
+    raw = preds["segments"]
+    not_imaged = {g for g, v in raw.items() if v.get("assessed") is False}
+    segs = {g: v for g, v in raw.items() if g not in hidden and g not in not_imaged and "display_pct" in v}
+    dom = preds.get("coronary_dominance")
+    left = bool(dom and dom.get("call") == "left")
+    lines = []
+    for key, label_en, label_fr, main, branches in VESSELS:
+        if left and key == "lcx":
+            branches = (*branches, *DOMINANT_BRANCHES)
+        elif left and key == "rca":
+            branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
+        en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main")
+        lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})
+    d_en, d_fr = dominance_line(dom)
+    lines.append({"vessel": "dominance", "label_en": "Dominance", "label_fr": "Dominance", "en": d_en, "fr": d_fr,
+                  "band": ""})
+    return {"rules": RULES, "lines": lines,
+            "en": "\n".join(f"{x['label_en']}: {x['en']}." for x in lines),
+            "fr": "\n".join(f"{x['label_fr']} : {x['fr']}." for x in lines)}

@@ -122,12 +122,20 @@ const (
 	InferenceUpgradeConflict string = "INFERENCE_UPGRADE_CONFLICT"
 	// InferenceUpgradeUnavailable indicates that managed deployment is disabled or not configured.
 	InferenceUpgradeUnavailable string = "INFERENCE_UPGRADE_UNAVAILABLE"
+	// InferenceIngestionJobUpgradeConflict rejects stale or unsafe ingestion-job retargeting.
+	InferenceIngestionJobUpgradeConflict string = "INFERENCE_INGESTION_JOB_UPGRADE_CONFLICT"
 	// InferenceCandidateDeploymentDisabled prevents development artifacts from running in protected environments.
 	InferenceCandidateDeploymentDisabled string = "INFERENCE_CANDIDATE_DEPLOYMENT_DISABLED"
 	// InferenceDeploymentFailed is the safe public code for an asynchronous deployment failure.
 	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
 	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
 	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
+	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
+	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.
+	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
+	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
+	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"

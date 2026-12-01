@@ -14,7 +14,18 @@ From v19 (container 2.2.0): a per-segment P(occluded) shown as "100% (occluded)"
 epicardial segments, a "possible stent" annotation from the procedure head (annotation only), the LAD FFR/iFR
 measurement region (proximal and mid LAD), and an optional side check: when the caller sends the view label of each
 run (`additionalMetadata.coronaryViews`), the segments of a coronary side with no run among those read are returned
-as not assessed. Research use only.
+as not assessed.
+
+From container 2.2.2: with those view labels, each explained segment is drawn on a run of its own coronary side and
+reports the share of its attention on runs of the other side (`side_attention`); models/config.json
+`SideMasking.enabled` also restricts the reading itself to runs of the segment's side (inference-time masking of the
+v19 attention pooling, see the README).
+
+From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): each displayed segment gets
+`display_state` ("severe": shown >= 70%, left main >= 50%, or occluded; "possible": flagged significant but shown below
+that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
+stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
+Display only. Research use only.
 """
 import base64
 import json
@@ -31,7 +42,8 @@ import numpy as np
 import pydicom
 import torch
 import display_calibration
-from explain import capture_pooling, explain_segments
+from final_reading import final_reading
+from explain import capture_pooling, explain_segments, side_attention
 from report_html import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, render_report, shown  # noqa: F401
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
@@ -58,6 +70,7 @@ RIGHT_SEGMENTS = ("prox_rca", "mid_rca", "dist_rca")
 LEFT_SEGMENTS = ("left_main", "prox_lad", "mid_lad", "dist_lad", "D1", "D2", "prox_lcx", "mid_lcx", "dist_lcx", "om1", "om2", "bx")
 DOMINANCE_SEGMENTS = ("pda", "posterolateral", "lvp")  # on the side of the dominant artery
 SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
+SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
 MAX_EXPLAINED_SEGMENTS = 6
@@ -287,7 +300,54 @@ class CustomPredictionService(BasePredictionService):
 
     # -- inference ----------------------------------------------------------
 
-    def _run_inference(self, dicoms: list[pydicom.Dataset]) -> Optional[dict]:
+    @staticmethod
+    def run_sides(clip_dicoms: list, views: Optional[dict]) -> Optional[list[int]]:
+        """Side of every clip read (0 Left Coronary, 1 Right Coronary, -1 other or unlabelled) from the caller's
+        view labels (`coronaryViews`); None without them."""
+        if views is None:
+            return None
+        return [SIDE_CODES.get(SIDE_VIEW_LABELS.get(views.get(str(getattr(d, "SOPInstanceUID", "")))), -1)
+                for d in clip_dicoms]
+
+    @staticmethod
+    def severe_anchor_enabled() -> bool:
+        """models/config.json "Display.severe_anchor": display calibration cal2 (the shown % reaches 70%, left main 50%,
+        only above the segment's severe display threshold). Display only."""
+        return bool((CustomPredictionService.model_config.get("Display") or {}).get("severe_anchor", False))
+
+    @staticmethod
+    def possible_state_enabled() -> bool:
+        """models/config.json "Display.possible_state": severe / possible / not flagged states with the calibrated
+        chance >= 70% (2.2.3; needs cal2). Display only."""
+        return bool((CustomPredictionService.model_config.get("Display") or {}).get("possible_state", False))
+
+    @staticmethod
+    def final_reading_enabled() -> bool:
+        """models/config.json "Display.final_reading": the per-vessel final reading and the compact report (2.2.4;
+        needs the 2.2.3 states). Display only."""
+        return bool((CustomPredictionService.model_config.get("Display") or {}).get("final_reading", False))
+
+    @staticmethod
+    def add_final_reading(preds: dict, enabled: Optional[bool] = None) -> None:
+        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance."""
+        enabled = CustomPredictionService.final_reading_enabled() if enabled is None else enabled
+        if preds.get("severe_chance_calibration") and enabled:
+            preds["final_reading"] = final_reading(preds)
+
+    @staticmethod
+    def side_masking_enabled() -> bool:
+        """models/config.json "SideMasking.enabled": the score reads each segment only from runs of its coronary side."""
+        return bool((CustomPredictionService.model_config.get("SideMasking") or {}).get("enabled", False))
+
+    @classmethod
+    def forward_options(cls, sides: Optional[list[int]], dominance_side: Optional[int]) -> dict:
+        """Model options of the side masking: none when it is off or without view labels (the unmasked v19 reading)."""
+        if sides is None or not cls.side_masking_enabled():
+            return {}
+        return {"inference_sides": list(sides), "inference_dominance_side": dominance_side}
+
+    def _run_inference(self, dicoms: list[pydicom.Dataset], views: Optional[dict] = None,
+                       dominance: Optional[dict] = None) -> Optional[dict]:
         from integrated_data import load_video_clip
         from integrated_study import measured_forward
         model = CustomPredictionService.models["deepcoro_jepa"]
@@ -308,10 +368,13 @@ class CustomPredictionService(BasePredictionService):
                     print(f"load_video_clip failed: {e}")
         if not clips:
             return None
+        sides = self.run_sides(clip_dicoms, views)
+        dominance_side = SIDE_CODES.get((dominance or {}).get("call"))
+        options = self.forward_options(sides, dominance_side)
         store = {}
         try:
             with torch.inference_mode(), capture_pooling(model) as store:
-                res = measured_forward(model, clips, args)
+                res = measured_forward(model, clips, args, **options)
         except Exception:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -319,21 +382,35 @@ class CustomPredictionService(BasePredictionService):
         preds = self.postprocess(model.groups, res, len(clips), CustomPredictionService.thresholds,
                                  model_version=CustomPredictionService.model_version(),
                                  unsupported=CustomPredictionService.unsupported)
-        preds["explainability"] = self.explanations(model, store, clips, clip_dicoms, preds, cfg["crop_res"])
+        if sides is not None:
+            preds["side_masking"] = {"enabled": self.side_masking_enabled(),
+                                     "applied": bool(res.get("side_masking_applied", False)),
+                                     "dominance_side": {0: "left", 1: "right"}.get(dominance_side)}
+            try:
+                preds["side_attention"] = side_attention(model, store, sides, dominance_side)
+            except Exception as e:  # an audit figure: never fails the prediction
+                print(f"side attention failed: {e!r}")
+        preds["explainability"] = self.explanations(model, store, clips, clip_dicoms, preds, cfg["crop_res"],
+                                                    sides=sides, dominance_side=dominance_side, views=views)
         preds["_used_sops"] = [str(getattr(d, "SOPInstanceUID", "")) for d in clip_dicoms]  # dropped by _predict
         return preds
 
     @staticmethod
-    def explanations(model, store: dict, clips: list, clip_dicoms: list, preds: dict, crop_res: int) -> list[dict]:
-        """Within-crop attention for the flagged stenosis segments (significant or CTO), most probable first.
-        Never fails the prediction: an error is logged and the report goes out without the crops."""
+    def explanations(model, store: dict, clips: list, clip_dicoms: list, preds: dict, crop_res: int,
+                     sides: Optional[list] = None, dominance_side: Optional[int] = None,
+                     views: Optional[dict] = None) -> list[dict]:
+        """Within-crop attention for the flagged stenosis segments (significant or CTO), most probable first, drawn
+        on a run of the segment's own coronary side when the caller sent the view labels. Each picture names its
+        series number and view label. Never fails the prediction: an error is logged and the report goes out
+        without the crops."""
         segs = preds["segments"]
         targets = sorted((g for g, v in segs.items() if g not in HIDDEN_SEGMENTS
                           and (v["significant"] or v.get("cto") or v.get("occluded"))),
                          key=lambda g: -segs[g]["prob_significant"])[:MAX_EXPLAINED_SEGMENTS]
         try:
             with torch.inference_mode():
-                items = explain_segments(model, store, clips, targets, crop_res)
+                items = explain_segments(model, store, clips, targets, crop_res, sides=sides,
+                                         dominance_side=dominance_side)
         except Exception as e:
             print(f"explainability failed: {e!r}")
             return []
@@ -342,6 +419,9 @@ class CustomPredictionService(BasePredictionService):
                 dicom = clip_dicoms[item["video"]]
                 item["series_instance_uid"] = str(getattr(dicom, "SeriesInstanceUID", ""))
                 item["sop_instance_uid"] = str(getattr(dicom, "SOPInstanceUID", ""))
+                number = getattr(dicom, "SeriesNumber", None)
+                item["series_number"] = str(number) if number not in (None, "") else None
+                item["view_label"] = (views or {}).get(item["sop_instance_uid"])
         return items
 
     @staticmethod
@@ -354,7 +434,7 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def postprocess(groups, res: dict, n_videos: int, thresholds: dict, model_version: Optional[str] = None,
-                    unsupported=()) -> dict:
+                    unsupported=(), severe_anchor: Optional[bool] = None, possible_state: Optional[bool] = None) -> dict:
         """`thresholds` comes from load_thresholds. A call is positive when the returned probability (rounded to
         PROBABILITY_DECIMALS) is strictly greater than its threshold, so every flag can be recomputed from the
         response. The exception is a segment in `unsupported` (model_config.json `unsupported_outputs`): the model
@@ -435,7 +515,17 @@ class CustomPredictionService(BasePredictionService):
                     v["occlusion_tag"] = ""
                 v["unsupported"] = True
         # display only: stenosis_pct and the flags are unchanged
-        display_calibration.add_display(out["segments"], model_version, skip=unsupported)
+        anchor = CustomPredictionService.severe_anchor_enabled() if severe_anchor is None else severe_anchor
+        anchor = anchor and "anchor" in display_calibration.calibration(model_version)
+        display_calibration.add_display(out["segments"], model_version, skip=unsupported, anchor=anchor)
+        if anchor:  # cal2: says which rules drew display_pct, and with which severe display thresholds
+            out["display_calibration"] = display_calibration.version(model_version)
+            out["severe_display_thresholds"] = display_calibration.severe_table_version(model_version)
+            possible = CustomPredictionService.possible_state_enabled() if possible_state is None else possible_state
+            chance = display_calibration.chance_version(model_version)
+            if possible and chance:  # 2.2.3: severe / possible / not flagged, with the calibrated chance >= 70%
+                display_calibration.add_possible(out["segments"], model_version, skip=unsupported)
+                out["severe_chance_calibration"] = chance
         return out
 
     @staticmethod
@@ -502,8 +592,8 @@ class CustomPredictionService(BasePredictionService):
                 v.update({k: False for k in ("significant", *LESION_NAMES, "occluded", "possible_stent") if k in v})
                 if "occlusion_tag" in v:
                     v["occlusion_tag"] = ""
-                v.pop("display_pct", None)
-                v.pop("display_category", None)
+                for k in ("display_pct", "display_category", "display_state", "p_severe_calibrated"):
+                    v.pop(k, None)
                 v["assessed"] = False
                 v["not_assessed_reason"] = NOT_ASSESSED_REASON[missing]
             check["not_assessed_segments"] = off
@@ -524,6 +614,8 @@ class CustomPredictionService(BasePredictionService):
         return [g for g, v in preds["segments"].items() if v["significant"]]
 
     def diagnosis_text(self, preds: dict) -> str:
+        if preds.get("final_reading"):
+            return self.compact_diagnosis(preds)
         # The report leaves out HIDDEN_SEGMENTS (posterior LV branch) and segments not assessed (side check). A segment
         # shown occluded (v19: occluded flag; v13/v15: CTO flag) is reported as 100%.
         version = display_calibration.result_model_version(preds)
@@ -541,11 +633,33 @@ class CustomPredictionService(BasePredictionService):
             if occluded(v):
                 return f"shown 100%, CTO flag; model estimate {v['stenosis_pct']:.0f}%"
             return f"shown {shown_pct(v)}%, model estimate {v['stenosis_pct']:.0f}%"
-        text = (f"Flagged for possible significant stenosis{' or occlusion' if 'occluded_threshold' in preds else ''} "
-                "(probability above its validation threshold): "
-                + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
-                            f"{pct(segs[g])}){stent(segs[g])}" for g in sig) + "."
-                if sig else "No segment flagged for significant stenosis.")
+        if preds.get("severe_chance_calibration"):  # 2.2.3: severe / possible significant lesion
+            state = lambda g: segs[g].get("display_state") or display_calibration.display_state(segs[g], g, version)
+            severe = [g for g in segs if state(g) == "severe"]
+            possible = [g for g in segs if state(g) == "possible"]
+            sig = severe + possible
+
+            def chance(g):
+                c = segs[g].get("p_severe_calibrated")
+                a = display_calibration.anchor_pct(g, version)
+                return f", chance ≥{a}% {c * 100:.0f}%" if c is not None else ""
+            p_text = lambda g: (f"P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}"
+                                f"{'' if segs[g]['significant'] else ', not flagged'}")
+            text = ("Severe (shown ≥70%, left main ≥50%, or occluded): "
+                    + ", ".join(f"{SEGMENT_NAMES[g]} ({p_text(g)}, {pct(segs[g])}){stent(segs[g])}" for g in severe) + "."
+                    if severe else "No segment shown severe (≥70%, left main ≥50%) or occluded.")
+            if possible:
+                text += (" Possible significant lesion (flagged, probability above its validation threshold, but shown "
+                         "below 70%, left main 50%; chance ≥70% is the calibrated probability that the reported "
+                         "stenosis is ≥70%, left main ≥50%): "
+                         + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
+                                     f"{pct(segs[g])}{chance(g)}){stent(segs[g])}" for g in possible) + ".")
+        else:
+            text = (f"Flagged for possible significant stenosis{' or occlusion' if 'occluded_threshold' in preds else ''} "
+                    "(probability above its validation threshold): "
+                    + ", ".join(f"{SEGMENT_NAMES[g]} (P {shown(segs[g]['prob_significant'], segs[g]['prob_threshold'], 3)}, "
+                                f"{pct(segs[g])}){stent(segs[g])}" for g in sig) + "."
+                    if sig else "No segment flagged for significant stenosis.")
         others = [g for g in segs if g not in sig]
         marked = [g for g in others if shown_pct(segs[g]) >= 30]
         if marked:
@@ -561,7 +675,7 @@ class CustomPredictionService(BasePredictionService):
         check = preds.get("side_check") or {}
         if check.get("not_assessed_side"):
             side = check["not_assessed_side"]
-            text += (f" Not assessed ({NOT_ASSESSED_REASON[side]} among the {check['left_runs'] + check['right_runs']} "
+            text += (f" Not imaged ({NOT_ASSESSED_REASON[side]} among the {check['left_runs'] + check['right_runs']} "
                      f"runs read): " + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS)
                      + "; their values are not reported.")
         if "lad_physiology" in preds:
@@ -599,7 +713,52 @@ class CustomPredictionService(BasePredictionService):
         return text
 
     @staticmethod
+    def compact_diagnosis(preds: dict) -> str:
+        """2.2.4: the final reading, then the severe and possible segments (with the chance ≥70%), LAD FFR/iFR and
+        the lesion flags. Probabilities and thresholds stay in the JSON."""
+        version = display_calibration.result_model_version(preds)
+        hidden = HIDDEN_SEGMENTS | set(preds.get("unsupported_segments") or ()) | not_assessed(preds)
+        segs = {g: v for g, v in preds["segments"].items() if g not in hidden}
+        reading = preds["final_reading"]
+        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in reading["lines"])
+        pct = lambda g: ("100% (occluded" + (", CTO)" if segs[g].get("occlusion_tag") == "CTO" else ")")
+                         if segs[g].get("display_category") == "occluded" else f"{segs[g]['display_pct']}%")
+        severe = [g for g, v in segs.items() if v.get("display_state") == "severe"]
+        possible = [g for g, v in segs.items() if v.get("display_state") == "possible"]
+        text += (" Severe (≥70%, left main ≥50%, or occluded): "
+                 + ", ".join(f"{SEGMENT_NAMES[g]} {pct(g)}" for g in severe) + "." if severe else " No severe segment.")
+        if possible:
+            chance = lambda g: (f", chance ≥{display_calibration.anchor_pct(g, version)}% "
+                                f"{segs[g]['p_severe_calibrated'] * 100:.0f}%" if segs[g].get("p_severe_calibrated") is not None else "")
+            text += (" Possible significant lesion (flagged, shown below 70%, left main 50%): "
+                     + ", ".join(f"{SEGMENT_NAMES[g]} ({pct(g)}{chance(g)})" for g in possible) + ".")
+        stent = [g for g, v in segs.items() if v.get("possible_stent")]
+        if stent:
+            text += " Possible stent (grade may be unreliable): " + ", ".join(SEGMENT_NAMES[g] for g in stent) + "."
+        check = preds.get("side_check") or {}
+        if check.get("not_assessed_side"):
+            text += (f" Not imaged ({NOT_ASSESSED_REASON[check['not_assessed_side']]}): "
+                     + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS) + ".")
+        p = preds.get("lad_physiology")
+        if p and p.get("assessed") is not False:
+            call = lambda k: "abnormal" if p[f"{k}_abnormal"] else "normal"
+            text += f" LAD FFR predicted {call('ffr')}, iFR predicted {call('ifr')}."
+        for name, label in LESION_NAMES.items() if "lesion_thresholds" in preds else ():
+            hit = [SEGMENT_NAMES[g] for g, v in segs.items() if v.get(name)]
+            text += f" {label.capitalize()} flag: {', '.join(hit) if hit else 'none'}."
+        return text
+
+    @staticmethod
     def recommendations(preds: dict) -> dict:
+        if preds.get("final_reading"):  # 2.2.4: short wording
+            return {"en": ("Research model, not for clinical decisions. Check every reading on the angiogram. Predicted "
+                           "FFR/iFR does not replace invasive measurement. Calcification, thrombus and CTO flags miss "
+                           "many of these findings. Post-PCI runs are read less reliably."),
+                    "fr": ("Modèle de recherche, ne pas utiliser pour la décision clinique. Vérifier chaque lecture sur "
+                           "l'angiographie. La FFR/iFR prédite ne remplace pas la mesure invasive. Les signalements de "
+                           "calcification, de thrombus et d'OTC manquent beaucoup de ces lésions. Les injections post-ICP "
+                           "sont lues de façon moins fiable."),
+                    "presentable": True}
         version = display_calibration.result_model_version(preds)
         auroc_en, auroc_fr = PRESSURE_TEST_AUROC.get(version, ("", ""))
         auroc_en, auroc_fr = (f" (test AUROC about {auroc_en})" if auroc_en else "",
@@ -636,7 +795,7 @@ class CustomPredictionService(BasePredictionService):
         `predictions` object it is the version of that result ("v13-cal1" for a result stored by 1.1.0 to 1.4.1),
         without one the version of the served model."""
         version = display_calibration.result_model_version(preds) if preds else CustomPredictionService.model_version()
-        return display_calibration.label(version)
+        return display_calibration.label(version, display_calibration.result_display_version(preds, version) if preds else None)
 
     @staticmethod
     def model_version() -> str:
@@ -692,7 +851,7 @@ class CustomPredictionService(BasePredictionService):
     def _predict(self, request: PredictRequest) -> Optional[dict]:
         dominance = self.coronary_dominance(request)  # validated before the GPU runs
         views = self.coronary_views(request)
-        preds = self._run_inference(self._decode_dicoms(request))
+        preds = self._run_inference(self._decode_dicoms(request), views=views, dominance=dominance)
         if preds is None:
             return None
         used_sops = preds.pop("_used_sops", [])
@@ -700,6 +859,7 @@ class CustomPredictionService(BasePredictionService):
             preds["coronary_dominance"] = dominance
         if "occluded_threshold" in preds:  # v19 on: results of this container carry a side check
             self.apply_side_check(preds, views, used_sops, dominance)
+        self.add_final_reading(preds)
         return preds
 
     async def _handle_json_output(self, request: PredictRequest):

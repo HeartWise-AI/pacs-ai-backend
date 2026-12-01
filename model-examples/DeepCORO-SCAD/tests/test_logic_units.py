@@ -150,7 +150,7 @@ def test_metadata_excluding_every_video_does_not_restore_excluded_inputs(service
     request = SimpleNamespace(additionalMetadata={"1": {"status": "non-diagnostic"}})
     monkeypatch.setattr(service, "_decode_dicoms", lambda request: dicoms)
     seen = []
-    monkeypatch.setattr(service, "_run_inference", lambda inputs, metadata=None: seen.append(inputs))
+    monkeypatch.setattr(service, "_run_inference", lambda inputs, metadata=None, **kwargs: seen.append(inputs))
     result = asyncio.run(getattr(service, handler)(request))
     assert seen == [[]]
     if handler == "_handle_json_output":

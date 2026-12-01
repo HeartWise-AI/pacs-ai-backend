@@ -8,7 +8,7 @@
       "name": "HeartWise AI",
       "email": "hello@heartwise.ai"
     },
-    "version": "1.0.1"
+    "version": "1.1.0"
   },
   "servers": [
     {
@@ -221,7 +221,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "Angiogram",
-                    "version": "1.0.1",
+                    "version": "1.1.0",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -406,7 +406,7 @@
                         "Name": "DeepCORO-SCAD",
                         "Description": "DeepCORO-CLIP based research model that estimates the study-level probability of spontaneous coronary artery dissection (SCAD) from up to four coronary angiography videos.",
                         "Developed_by": "HeartWise.AI / Montreal Heart Institute",
-                        "Version": "1.0.0"
+                        "Version": "1.1.0"
                       },
                       "Mechanism": {
                         "Outcome": "Spontaneous coronary artery dissection (SCAD) on the diagnostic coronary angiogram",
@@ -430,7 +430,7 @@
                       "Warnings_and_limitations": {
                         "Research_only": "No regulatory clearance. The model and its threshold are not validated for clinical decision-making.",
                         "Site_confounding": "External sites contributed SCAD-positive studies only, so the all-sites estimate can be inflated by site differences. The single-site Montreal Heart Institute estimate is lower (AUROC 0.87, sensitivity 0.69).",
-                        "Localisation": "The model gives one study-level output and does not localise the dissected segment.",
+                        "Localisation": "The model gives one study-level output and was not trained to localise the dissected segment. From 1.1.0 the report shows each series' contribution and a coarse 7 x 7 heat map of where the score comes from; the map is not validated for localisation.",
                         "Calibration": "The displayed probability is a sigmoid output and is not a calibrated absolute risk. A result below the threshold does not exclude SCAD.",
                         "Input_selection": "The service uses at most the first four processable videos after ordering by DICOM SeriesTime; additional videos are ignored and missing slots are masked out of the mean pooling."
                       },
@@ -445,7 +445,7 @@
                       "Résumé": {
                         "Nom": "DeepCORO-SCAD",
                         "Description": "Modèle de recherche fondé sur DeepCORO-CLIP qui estime, à l'échelle de l'examen, la probabilité de dissection coronarienne spontanée (DCS) à partir d'au plus quatre vidéos de coronarographie.",
-                        "Version": "1.0.0"
+                        "Version": "1.1.0"
                       },
                       "Performance": {
                         "Test_tous_sites": "n=270 examens (56 DCS) : ASC 0,95 (IC 95 % 0,91-0,97), sensibilité 0,91, spécificité 0,84, VPN 0,97",
@@ -454,7 +454,7 @@
                       "Avertissements": {
                         "Recherche_uniquement": "Aucune autorisation réglementaire. Le modèle et son seuil ne sont pas validés pour la prise de décision clinique.",
                         "Confusion_par_site": "Les sites externes n'ont fourni que des examens avec DCS ; l'estimation tous sites peut donc être surestimée par les différences entre sites.",
-                        "Localisation": "Le modèle produit un seul résultat par examen et ne localise pas le segment disséqué.",
+                        "Localisation": "Le modèle produit un seul résultat par examen et n'a pas été entraîné à localiser le segment disséqué. Depuis 1.1.0, le rapport montre la contribution de chaque série et une carte de chaleur grossière 7 x 7 de l'origine du score ; la carte n'est pas validée pour la localisation.",
                         "Interprétation": "La probabilité affichée n'est pas un risque absolu étalonné. Un résultat sous le seuil n'exclut pas une DCS."
                       }
                     },
@@ -684,7 +684,7 @@
           "version": {
             "type": "string",
             "description": "Model version",
-            "example": "1.0.1"
+            "example": "1.1.0"
           },
           "dicomTargetLevel": {
             "type": "string",
@@ -898,7 +898,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "1.0.1"
+            "example": "1.1.0"
           }
         }
       }

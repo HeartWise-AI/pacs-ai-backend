@@ -366,47 +366,45 @@ func contains(values []string, value string) bool {
 	return index < len(sorted) && sorted[index] == value
 }
 
-func TestUploadedStudyBelongsToTheUploader(t *testing.T) {
-	pushed := tenantInstance("60", "PATIENT-PUSHED")
-	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc(pushed)}
+func TestUploadOnlyStoresIntoTheTenantsStudies(t *testing.T) {
+	retrieved := tenantInstance("60", "PATIENT-RETRIEVED")
+	pushed := tenantInstance("62", "PATIENT-PUSHED")
+	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc(retrieved, pushed)}
 	upstream := httptest.NewServer(store)
 	defer upstream.Close()
 	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
 
 	ownership := newMemoryOwnership("") // multi-tenant
+	ownership.own("tenant-a", retrieved.studyUID)
 	uploader := ownedRouter("tenant-a", ownership)
 	other := ownedRouter("tenant-made-up-7f3", ownership)
 
-	uploaded := tenantInstance("61", "PATIENT-UPLOADED")
-	contentType, body := part10STOWBody(uploaded)
-	got := call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType)
-	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
-	require.True(t, store.containsSOP(uploaded.sopUID))
-
-	metadata := "/proxy/orthanc/dicom-web/studies/" + uploaded.studyUID + "/series/" + uploaded.seriesUID + "/metadata"
-	require.Equal(t, http.StatusOK, call(t, uploader, "tenant-a", http.MethodGet, metadata, nil, "").Code)
-	require.Equal(t, http.StatusNotFound, call(t, other, "tenant-made-up-7f3", http.MethodGet, metadata, nil, "").Code)
-
-	// a second instance into the uploader's study is accepted
-	second := uploaded
-	second.sopUID = uploaded.studyUID + ".1.2"
-	contentType, body = part10STOWBody(second)
-	require.Equal(t, http.StatusOK, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies/"+uploaded.studyUID, body, contentType).Code)
+	// an instance into the tenant's study is accepted
+	second := retrieved
+	second.sopUID = retrieved.studyUID + ".1.2"
+	contentType, body := part10STOWBody(second)
+	require.Equal(t, http.StatusOK, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
+	require.True(t, store.containsSOP(second.sopUID))
 
 	// another tenant cannot add to it
-	third := uploaded
-	third.sopUID = uploaded.studyUID + ".1.3"
+	third := retrieved
+	third.sopUID = retrieved.studyUID + ".1.3"
 	contentType, body = part10STOWBody(third)
-	require.Equal(t, http.StatusNotFound, call(t, other, "tenant-made-up-7f3", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
+	require.Equal(t, http.StatusNotFound, call(t, other, "tenant-made-up-7f3", http.MethodPost, "/proxy/orthanc/dicom-web/studies/"+retrieved.studyUID, body, contentType).Code)
 	require.False(t, store.containsSOP(third.sopUID))
 
-	// a study already in Orthanc with no owner is not claimed by an upload
+	// a study no tenant owns, new or already in Orthanc, is not claimed by an upload
+	uploaded := tenantInstance("61", "PATIENT-UPLOADED")
 	intruder := pushed
 	intruder.sopUID = pushed.studyUID + ".1.7"
-	contentType, body = part10STOWBody(intruder)
-	require.Equal(t, http.StatusNotFound, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
-	require.False(t, store.containsSOP(intruder.sopUID))
-	require.Equal(t, http.StatusNotFound, call(t, uploader, "tenant-a", http.MethodGet, "/proxy/orthanc/dicom-web/studies/"+pushed.studyUID+"/metadata", nil, "").Code)
+	for _, instance := range []cachedInstance{uploaded, intruder} {
+		contentType, body = part10STOWBody(instance)
+		require.Equal(t, http.StatusNotFound, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
+		require.False(t, store.containsSOP(instance.sopUID))
+		owned, err := ownership.SelectOwnedStudies(context.Background(), []string{instance.studyUID})
+		require.NoError(t, err)
+		require.Empty(t, owned)
+	}
 }
 
 // part10STOWBody is a STOW-RS body with one Part 10 instance that has a file
@@ -433,23 +431,4 @@ func part10STOWBody(instance cachedInstance) (string, []byte) {
 		panic(err)
 	}
 	return fmt.Sprintf(`multipart/related; type="application/dicom"; boundary=%s`, writer.Boundary()), body.Bytes()
-}
-
-type failingInsert struct{ *memoryOwnership }
-
-func (failingInsert) InsertTenantStudy(context.Context, string, string) error {
-	return fmt.Errorf("database down")
-}
-
-func TestUploadIsNotReportedAsDoneWhenItsOwnerCannotBeRecorded(t *testing.T) {
-	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc()}
-	upstream := httptest.NewServer(store)
-	defer upstream.Close()
-	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
-
-	uploaded := tenantInstance("71", "PATIENT-UPLOADED")
-	contentType, body := part10STOWBody(uploaded)
-	got := call(t, ownedRouter("tenant-a", failingInsert{newMemoryOwnership("")}), "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType)
-	require.Equal(t, http.StatusServiceUnavailable, got.Code, got.Body.String())
-	require.NotContains(t, got.Body.String(), uploaded.sopUID)
 }

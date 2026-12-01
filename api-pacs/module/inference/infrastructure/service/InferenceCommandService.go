@@ -3587,6 +3587,13 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	if tenantID == "" || containerRef == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.InvalidPayload)
 	}
+	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
+		pinned, err := service.PinPreparedDeployment(ctx, tenantID, deployment)
+		if err != nil {
+			return dockerInferenceTypes.PredictResponse{}, err
+		}
+		containerRef = pinned
+	}
 
 	containerInfo, err := service.resolvePreparedInferenceContainer(ctx, tenantID, containerRef)
 	if err != nil {
@@ -3746,6 +3753,12 @@ type activeDeploymentChecker interface {
 // the old container meanwhile could finalize an upgrade onto a stopped
 // container or leave GPU residency the model manager does not know about.
 // Fails closed when the deployment state cannot be read.
+// RefuseLifecycleDuringDeployment refuses container lifecycle changes while a
+// model deployment runs (used by the wake service).
+func (service *InferenceCommandService) RefuseLifecycleDuringDeployment(ctx context.Context) error {
+	return service.refuseLifecycleDuringDeployment(ctx)
+}
+
 func (service *InferenceCommandService) refuseLifecycleDuringDeployment(ctx context.Context) error {
 	checker, ok := service.ModelDeploymentOperations.(activeDeploymentChecker)
 	if !ok || checker == nil {

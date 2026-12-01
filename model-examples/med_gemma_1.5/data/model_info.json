@@ -4,7 +4,7 @@
   "domainName": "Chest X-Ray",
   "stage": "ai_inference",
   "modality": "Chest X-Ray",
-  "version": "1.5.1",
+  "version": "1.5.3",
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 9712,
@@ -72,5 +72,13 @@
       "answerOptionsEn": null,
       "answerOptionsFr": null
     }
-  ]
+  ],
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "google/medgemma-1.5-4b-it",
+    "modelRevision": "91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b",
+    "weightsPath": "model-00001-of-00002.safetensors",
+    "weightsSha256": "5e4c75b0ef1fb009caee567ab244f9e354e915fda748d1b76179cc453a39b4b5"
+  }
 }

@@ -127,19 +127,20 @@ type BuildStudyServiceDispatchRequestInput struct {
 }
 
 type DispatchStudyRequest struct {
-	XRequestID            string              `json:"-"`
-	TenantID              *string             `json:"tenant_id"`
-	IngestionJobID        *string             `json:"ingestion_job_id"`
-	CandidateID           *string             `json:"candidate_id"`
-	RetrievalAttemptID    *string             `json:"retrieval_attempt_id"`
-	ProcessingRunID       *string             `json:"processing_run_id,omitempty"`
-	ProcessingExecutionID *string             `json:"processing_execution_id,omitempty"`
-	DispatchIntent        DispatchStudyIntent `json:"dispatch_intent,omitempty"`
-	StudyInstanceUID      string              `json:"study_instance_uid"`
-	OrthancStudyID        string              `json:"orthanc_study_id"`
-	Modality              string              `json:"modality"`
-	ModelName             string              `json:"model_name"`
-	ModelVersion          string              `json:"model_version"`
+	Deployment            *entity.ActiveDeployment `json:"deployment,omitempty"`
+	XRequestID            string                   `json:"-"`
+	TenantID              *string                  `json:"tenant_id"`
+	IngestionJobID        *string                  `json:"ingestion_job_id"`
+	CandidateID           *string                  `json:"candidate_id"`
+	RetrievalAttemptID    *string                  `json:"retrieval_attempt_id"`
+	ProcessingRunID       *string                  `json:"processing_run_id,omitempty"`
+	ProcessingExecutionID *string                  `json:"processing_execution_id,omitempty"`
+	DispatchIntent        DispatchStudyIntent      `json:"dispatch_intent,omitempty"`
+	StudyInstanceUID      string                   `json:"study_instance_uid"`
+	OrthancStudyID        string                   `json:"orthanc_study_id"`
+	Modality              string                   `json:"modality"`
+	ModelName             string                   `json:"model_name"`
+	ModelVersion          string                   `json:"model_version"`
 	// SeriesInstanceUIDs restricts the job to these series. It is omitted for
 	// automatic and study-wide manual dispatches.
 	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
@@ -350,13 +351,20 @@ type GetInferenceModelResult struct {
 }
 
 type GetInferenceAvailableModelResult struct {
-	ContainerID                   string
-	ContainerName                 string
-	ModelID                       string
-	ModelName                     string
-	ModelFacts                    ModelFacts
-	Version                       string
-	Provenance                    *dockerInferenceTypes.ModelProvenance
+	ContainerID    string
+	ContainerName  string
+	RegistrationID string
+	ModelID        string
+	ModelName      string
+	ModelFacts     ModelFacts
+	Version        string
+	Provenance     *dockerInferenceTypes.ModelProvenance
+	// GPUMemoryMiB is the peak GPU memory the model declares (model-info
+	// resources); waking a sleeping model needs this much free.
+	GPUMemoryMiB int
+	// Capabilities is the optional-endpoint list of the last good model-info,
+	// so a busy or restarting container keeps its report capability.
+	Capabilities                  *dockerInferenceTypes.ModelCapabilities
 	DicomTargetLevel              string
 	DicomUploadMin                int
 	DicomUploadMax                int
@@ -367,6 +375,9 @@ type GetInferenceAvailableModelResult struct {
 	RejectFeedbackQuestionnaires  []interface{}
 	OnboardingModelQuestionnaires []interface{}
 	OutputMode                    entity.OutputMode
+	// State is set only when sleeping models are listed: running, sleeping
+	// (registered, container stopped) or waking (container starting).
+	State string
 }
 
 type GetInferenceIngestionCandidates struct {
@@ -436,6 +447,12 @@ type UpdateInferenceIngestionJob struct {
 	ScheduleEndTimestamp   uint64
 	// NotificationsEnabled nil leaves the stored value unchanged.
 	NotificationsEnabled *bool
+}
+
+type UpgradeInferenceIngestionJob struct {
+	ID                   string
+	TenantID             string
+	ExpectedModelVersion string
 }
 
 type UpdateModelFeedback struct {
