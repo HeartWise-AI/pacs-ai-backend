@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,10 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
+
+	// Without a limit one model process can exhaust host memory and take down
+	// every other container on the machine, the PACS API included.
+	defaultContainerMemoryLimit int64 = 16 * 1024 * 1024 * 1024
 )
 
 // DockerSDK docker sdk
@@ -35,6 +41,8 @@ type DockerSDK struct {
 	Network        string
 	GPUDefaultUUID string
 	GPUAssignments map[string]string
+	// MemoryLimit is the memory, in bytes, of each model container; 0 uses the default.
+	MemoryLimit int64
 }
 
 // NewClient creates a new docker client instance
@@ -45,6 +53,10 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	}
 
 	assignments, err := parseGPUAssignments(config.GPUDefaultUUID, config.GPUAssignmentsJSON)
+	if err != nil {
+		return nil, err
+	}
+	memoryLimit, err := parseMemoryLimitMiB(config.MemoryLimitMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +79,27 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 		Network:        config.Network,
 		GPUDefaultUUID: config.GPUDefaultUUID,
 		GPUAssignments: assignments,
+		MemoryLimit:    memoryLimit,
 	}, nil
+}
+
+func parseMemoryLimitMiB(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	mib, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || mib <= 0 || mib > math.MaxInt64>>20 {
+		return 0, fmt.Errorf("MODEL_CONTAINER_MEMORY_LIMIT_MIB must be a positive number of MiB")
+	}
+	return mib << 20, nil
+}
+
+func (d *DockerSDK) containerMemoryLimit() int64 {
+	if d.MemoryLimit > 0 {
+		return d.MemoryLimit
+	}
+	return defaultContainerMemoryLimit
 }
 
 // CreateContainer creates a new container
@@ -84,8 +116,10 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	}
 
 	// define host config
+	memoryLimit := d.containerMemoryLimit()
 	hostConfig := &container.HostConfig{
-		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
+		ShmSize:   2 * 1024 * 1024 * 1024, // 2GB in bytes
+		Resources: container.Resources{Memory: memoryLimit, MemorySwap: memoryLimit},
 	}
 
 	// try to use NVIDIA runtime if available
@@ -229,6 +263,10 @@ func (d *DockerSDK) candidateContainerConfigs(
 			copied.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
 		}
 		hostConfig = &copied
+	}
+	if hostConfig.Memory <= 0 {
+		hostConfig.Memory = d.containerMemoryLimit()
+		hostConfig.MemorySwap = hostConfig.Memory
 	}
 
 	// Apply the registration's stable placement policy across repeated upgrades.

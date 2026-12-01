@@ -51,6 +51,8 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
+	// MemoryLimitMiB caps each model container's memory; empty uses the default.
+	MemoryLimitMiB string
 }
 
 type CreateContainer struct {

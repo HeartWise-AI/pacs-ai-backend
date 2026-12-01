@@ -81,7 +81,7 @@ func run(directory, names string, apply bool, actor string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
-	sdk, err := docker.NewClient(dockerTypes.Config{Username: os.Getenv("DOCKER_USERNAME"), Password: os.Getenv("DOCKER_PASSWORD"), Network: os.Getenv("DOCKER_NETWORK"), GPUDefaultUUID: os.Getenv("MODEL_GPU_DEFAULT_UUID"), GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS")})
+	sdk, err := docker.NewClient(dockerTypes.Config{Username: os.Getenv("DOCKER_USERNAME"), Password: os.Getenv("DOCKER_PASSWORD"), Network: os.Getenv("DOCKER_NETWORK"), GPUDefaultUUID: os.Getenv("MODEL_GPU_DEFAULT_UUID"), GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"), MemoryLimitMiB: os.Getenv("MODEL_CONTAINER_MEMORY_LIMIT_MIB")})
 	if err != nil {
 		return err
 	}
