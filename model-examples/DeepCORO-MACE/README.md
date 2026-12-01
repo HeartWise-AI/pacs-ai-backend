@@ -82,6 +82,11 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 1.0.6: security patch: a request is refused (HTTP 500, `PROCESSING_ERROR`) before any pixel decode when an
+  instance declares more than 4096 rows or columns, more than 2048 frames or more than 256 MiB of decoded pixel
+  data, or when its Deflated datasets inflate past 272 MiB. pydicom allocated the declared frame first, so a
+  small RLE instance could claim gigabytes. Decoded pixels are no longer cached on the datasets. Same weights,
+  preprocessing, thresholds and report for instances within those limits.
 - 1.0.5: release-only patch bump so the existing 1.0.4 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.0.4: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python
