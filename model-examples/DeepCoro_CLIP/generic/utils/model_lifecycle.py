@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import signal
 from collections.abc import Callable
@@ -9,8 +10,10 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from utils.http_utils import HTTPResponse
+
+MODEL_INTERNAL_TOKEN_ENV = "PACS_AI_MODEL_INTERNAL_TOKEN"
 
 MODEL_ACTIVITY_PATHS = frozenset(
     {
@@ -219,7 +222,35 @@ class ModelLifecycle:
         self._process_terminator(self._pid_getter(), signal.SIGTERM)
 
 
+def internal_token_guard(expected_token: str) -> Callable[..., None]:
+    """Require Authorization: Bearer <PACS_AI_MODEL_INTERNAL_TOKEN>.
+
+    An empty expected token refuses every request, so a container started
+    without the credential cannot be driven by anyone on its network.
+    """
+    expected = expected_token.encode()
+
+    def require_internal_token(authorization: str | None = Header(default=None)) -> None:
+        scheme, _, presented = (authorization or "").partition(" ")
+        if (
+            not expected
+            or scheme.lower() != "bearer"
+            or not hmac.compare_digest(presented.encode(), expected)
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Model lifecycle requests require the internal credential",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    return require_internal_token
+
+
 def install_model_lifecycle_routes(app: FastAPI, lifecycle: ModelLifecycle) -> None:
+    internal_only = [
+        Depends(internal_token_guard(os.environ.get(MODEL_INTERNAL_TOKEN_ENV, "")))
+    ]
+
     async def get_runtime():
         return HTTPResponse(
             status=200,
@@ -275,10 +306,12 @@ def install_model_lifecycle_routes(app: FastAPI, lifecycle: ModelLifecycle) -> N
         load_model,
         methods=["POST"],
         name="load_model",
+        dependencies=internal_only,
     )
     app.add_api_route(
         "/inference/model/unload",
         unload_model,
         methods=["POST"],
         name="unload_model",
+        dependencies=internal_only,
     )
