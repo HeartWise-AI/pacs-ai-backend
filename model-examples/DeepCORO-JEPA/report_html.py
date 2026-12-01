@@ -423,17 +423,18 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         halo = "".join(f'<path class="phys-halo" d="{path_d(geometry[g][0])}" stroke-width="{geometry[g][1] + 26}">{title}</path>'
                        for g in region)
         # Tag beside the region, at the first place clear of the label boxes.
-        tag, tw, th = physiology["en"], len(physiology["en"]) * 7.4 + 18, 26
+        tag = physiology["en"].split("\n")
+        tw, th = max(len(x) for x in tag) * 7.4 + 18, 10 + 17 * len(tag)
         spots = []  # beside the region, on the side away from the middle of the drawing first
         for g in reversed(region):
             c = geometry[g][0]
-            for t in (0.6, 0.3, 0.9):
+            for t in (0.6, 0.3, 0.9, 0.45, 0.75, 0.15):
                 px, py = bez(c, t)
                 tx, ty = tangent(c, t)
                 nx, ny = -ty, tx
                 if nx * (px - VIEW_W / 2) + ny * (py - VIEW_H / 2) < 0:
                     nx, ny = -nx, -ny
-                for gap in (30, 55):
+                for gap in (30, 55, 85):
                     spots.append((px + nx * gap - (tw if nx < 0 else 0) - tw / 2 * (abs(nx) < .3),
                                   py + ny * gap - (th if ny < 0 else 0)))
         inside = lambda x, y: 4 <= x <= VIEW_W - 4 - tw and 4 <= y <= VIEW_H - 4 - th
@@ -442,7 +443,8 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         x, y = next(((x, y) for x, y in spots if inside(x, y) and clear(x, y)),
                     next(((x, y) for x, y in spots if inside(x, y)), (4, 4)))
         labels.append(f'<g class="phys-tag">{title}<rect x="{x:.0f}" y="{y:.0f}" width="{tw:.0f}" height="{th}" rx="3"/>'
-                      f'<text x="{x + 9:.0f}" y="{y + 18:.0f}">{escape(tag)}</text></g>')
+                      + "".join(f'<text x="{x + 9:.0f}" y="{y + 18 + 17 * i:.0f}">{escape(line)}</text>'
+                                for i, line in enumerate(tag)) + '</g>')
     for side in sorted(set(not_imaged.values()) & set(NOT_IMAGED_TAG_AT)):
         x, y = NOT_IMAGED_TAG_AT[side]
         en, fr = SIDE_LABEL[side]
