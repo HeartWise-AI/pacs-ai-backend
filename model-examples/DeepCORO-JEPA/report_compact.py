@@ -304,11 +304,12 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
               and (phys["ffr_abnormal"] or phys["ifr_abnormal"]) else ())
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
-    phys_call = fr.physiology_phrase(phys) if rules != "fr1" else None
+    phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
     physiology = None
     if phys_call and phys.get("region"):
-        hit = " and ".join(n for k, n in (("ffr", "FFR"), ("ifr", "iFR")) if phys[f"{k}_abnormal"])
-        physiology = {"region": list(phys["region"]), "en": f"{hit} abnormal (predicted)",
+        hit = " · ".join(n + (f" {phys[k]:.2f}" if rules not in ("fr1", "fr2") and isinstance(phys.get(k), (int, float))
+                                else "") for k, n in (("ffr", "FFR"), ("ifr", "iFR")) if phys[f"{k}_abnormal"])
+        physiology = {"region": list(phys["region"]), "en": f"{hit} abnormal (predicted)" if rules in ("fr1", "fr2") else f"{hit}\nabnormal (predicted)",
                       "title": f"{phys_call[0][0].upper()}{phys_call[0][1:]} · {phys_call[1]}. Predicted, does not "
                                "replace invasive measurement."}
     legend = (LEGEND + (f'<span><i class="sw notimaged"></i>{NOT_IMAGED}</span>' if off and side in SIDE_LABEL else "")
