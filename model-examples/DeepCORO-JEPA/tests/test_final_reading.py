@@ -158,12 +158,12 @@ def test_a_normal_or_unassessed_physiology_leaves_the_lad_line_alone():
 def test_fr3_gives_the_values_and_the_probability_abnormal():
     phys = {**PHYS, "ffr_abnormal_prob": 0.721743, "ifr_abnormal_prob": 0.935347}
     line = _reading({"mid_lad": seg(93, "severe")}, phys, rules="fr3")
-    assert line["en"] == ("severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD; probability abnormal 72% and 94%); "
+    assert line["en"] == ("severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD; probability abnormal ~70% and ~90%); "
                           "mid LAD critical ~90%")
     assert line["fr"] == ("sévère selon la FFR prédite 0,76 et l'iFR prédite 0,82 (IVA proximale et moyenne ; "
-                          "probabilité anormale 72 % et 94 %) ; IVA moyenne critique ~90 %")
+                          "probabilité anormale ~70 % et ~90 %) ; IVA moyenne critique ~90 %")
     only = _reading({"mid_lad": seg(27)}, {**phys, "ffr_abnormal": False}, rules="fr3")
-    assert only["en"].startswith("severe by predicted iFR 0.82 (prox and mid LAD; probability abnormal 94%); ")
+    assert only["en"].startswith("severe by predicted iFR 0.82 (prox and mid LAD; probability abnormal ~90%); ")
     assert _reading({"mid_lad": seg(27)}, phys, rules="fr2")["en"].startswith("severe by predicted FFR and iFR (prox")
     other = fr.final_reading({"segments": {"prox_rca": seg(78, "severe")}, "lad_physiology": PHYS})["lines"]
     assert [x["en"] for x in other if x["vessel"] == "rca"] == ["prox RCA severe ~80%"]
@@ -257,3 +257,17 @@ def test_an_abnormal_ffr_is_drawn_on_the_schema_and_a_normal_one_is_not():
     CustomPredictionService.add_final_reading(preds, enabled=True)
     html = SERVICE.report_html(predictions_of({"predictions": preds}))
     assert 'class="phys-halo"' not in html and "phys-tag" not in html.split("</style>")[1]
+
+
+def test_fr3_rounds_every_shown_stenosis_to_the_nearest_10():
+    assert [fr.rounded_text(seg(p)) for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
+    assert fr.rounded_text(seg(100, "severe", occluded=True)) == "100%"
+    preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    schema = html.split('<svg class="schema"')[1].split("</svg>")[0]
+    table = html.split('<table class="ctable">')[1].split("</table>")[0]
+    import re as _re
+    for part in (schema, table):
+        shown = _re.findall(r">(?:[^<>]* )?(~?\d+)%<", part)
+        assert shown and all(x.startswith("~") or x in ("0", "100") for x in shown), shown
+        assert all(int(x.lstrip("~")) % 10 == 0 for x in shown)
