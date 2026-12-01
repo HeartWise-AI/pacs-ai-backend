@@ -48,6 +48,9 @@ func (d *DockerInferenceAPI) lifecycle(ctx context.Context, name, operation, met
 	if err != nil {
 		return types.ModelRuntime{}, err
 	}
+	if d.InternalToken != "" {
+		req.Header.Set("Authorization", "Bearer "+d.InternalToken)
+	}
 	// Do not allow a model to redirect lifecycle requests to another destination.
 	bounded := *client
 	bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

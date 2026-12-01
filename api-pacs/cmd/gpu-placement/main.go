@@ -81,13 +81,16 @@ func run(directory, names string, apply bool, actor string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
-	sdk, err := docker.NewClient(dockerTypes.Config{Username: os.Getenv("DOCKER_USERNAME"), Password: os.Getenv("DOCKER_PASSWORD"), Network: os.Getenv("DOCKER_NETWORK"), GPUDefaultUUID: os.Getenv("MODEL_GPU_DEFAULT_UUID"), GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS")})
+	sdk, err := docker.NewClient(dockerTypes.Config{Username: os.Getenv("DOCKER_USERNAME"), Password: os.Getenv("DOCKER_PASSWORD"), Network: os.Getenv("DOCKER_NETWORK"), GPUDefaultUUID: os.Getenv("MODEL_GPU_DEFAULT_UUID"), GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"), ModelInternalToken: os.Getenv(docker.ModelInternalTokenEnv)})
 	if err != nil {
 		return err
 	}
 	defer sdk.Client.Close()
 	if sdk.GPUDefaultUUID == "" {
 		return errors.New("explicit MODEL_GPU_DEFAULT_UUID placement is required")
+	}
+	if sdk.ModelInternalToken == "" {
+		return fmt.Errorf("%s is required: moved model containers refuse lifecycle requests without it", docker.ModelInternalTokenEnv)
 	}
 	if apply {
 		if err := requireMaintenance(ctx, sdk); err != nil {
@@ -98,7 +101,7 @@ func run(directory, names string, apply bool, actor string) error {
 	if err != nil {
 		return err
 	}
-	api := &dockerinference.DockerInferenceAPI{}
+	api := &dockerinference.DockerInferenceAPI{InternalToken: sdk.ModelInternalToken}
 	namespace := os.Getenv("MODEL_UPGRADE_ALLOWED_IMAGE_NAMESPACE")
 	if namespace == "" {
 		namespace = "heartwisehub"

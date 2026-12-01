@@ -51,6 +51,9 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
+	// ModelInternalToken is given to every model container as
+	// PACS_AI_MODEL_INTERNAL_TOKEN; its lifecycle routes require it.
+	ModelInternalToken string
 }
 
 type CreateContainer struct {
@@ -70,8 +73,9 @@ type CreateCandidateContainer struct {
 	ActiveContainerID string
 	// KeepActiveConfiguration recreates the active container as it runs now:
 	// its environment, labels, command, entrypoint, restart policy and extra
-	// network aliases are kept and Envs is ignored. Only the GPU device request
-	// and the container's own identity (name, ID aliases, host ports) change.
+	// network aliases are kept and Envs is ignored. Only the GPU device request,
+	// the container's own identity (name, ID aliases, host ports) and its
+	// PACS_AI_MODEL_INTERNAL_TOKEN, which follows the API's value, change.
 	KeepActiveConfiguration bool
 	// ExpectedImageID, when set with KeepActiveConfiguration, must be the local
 	// image the active container runs; otherwise nothing is created.

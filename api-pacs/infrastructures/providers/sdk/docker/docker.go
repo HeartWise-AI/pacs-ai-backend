@@ -26,15 +26,17 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
+	ModelInternalTokenEnv  = "PACS_AI_MODEL_INTERNAL_TOKEN"
 )
 
 // DockerSDK docker sdk
 type DockerSDK struct {
-	Client         *client.Client
-	AuthStr        string
-	Network        string
-	GPUDefaultUUID string
-	GPUAssignments map[string]string
+	Client             *client.Client
+	AuthStr            string
+	Network            string
+	GPUDefaultUUID     string
+	GPUAssignments     map[string]string
+	ModelInternalToken string
 }
 
 // NewClient creates a new docker client instance
@@ -62,12 +64,29 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	authStr := base64.URLEncoding.EncodeToString(encodedJSON)
 
 	return &DockerSDK{
-		Client:         client,
-		AuthStr:        authStr,
-		Network:        config.Network,
-		GPUDefaultUUID: config.GPUDefaultUUID,
-		GPUAssignments: assignments,
+		Client:             client,
+		AuthStr:            authStr,
+		Network:            config.Network,
+		GPUDefaultUUID:     config.GPUDefaultUUID,
+		GPUAssignments:     assignments,
+		ModelInternalToken: config.ModelInternalToken,
 	}, nil
+}
+
+// withModelInternalToken replaces any lifecycle credential in envs with the
+// one this API holds, so a registration or a copied container cannot pin a
+// value the API does not send.
+func (d *DockerSDK) withModelInternalToken(envs []string) []string {
+	kept := make([]string, 0, len(envs)+1)
+	for _, env := range envs {
+		if !strings.HasPrefix(env, ModelInternalTokenEnv+"=") {
+			kept = append(kept, env)
+		}
+	}
+	if d.ModelInternalToken != "" {
+		kept = append(kept, ModelInternalTokenEnv+"="+d.ModelInternalToken)
+	}
+	return kept
 }
 
 // CreateContainer creates a new container
@@ -76,7 +95,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	// define container config
 	containerConfig := &container.Config{
 		Image:  config.Image,
-		Env:    config.Envs,
+		Env:    d.withModelInternalToken(config.Envs),
 		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
@@ -204,6 +223,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		containerConfig = &copied
 	}
+	containerConfig.Env = d.withModelInternalToken(containerConfig.Env)
 	if active.Config != nil {
 		containerConfig.ExposedPorts = clonePortSet(active.Config.ExposedPorts)
 	}

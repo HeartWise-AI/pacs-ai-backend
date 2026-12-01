@@ -941,18 +941,22 @@ func registerHandlers() {
 		Network:            os.Getenv("DOCKER_NETWORK"),
 		GPUDefaultUUID:     os.Getenv("MODEL_GPU_DEFAULT_UUID"),
 		GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"),
+		ModelInternalToken: os.Getenv(docker.ModelInternalTokenEnv),
 	})
 	if err != nil {
 		log.Fatalf("[SERVER] cannot initialize docker: %v", err)
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{InternalToken: dockerSDK.ModelInternalToken}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)
 	}
 	if managerConfig.Enabled {
+		if dockerSDK.ModelInternalToken == "" {
+			log.Fatalf("[SERVER] model manager requires %s: model containers refuse load and unload without it", docker.ModelInternalTokenEnv)
+		}
 		modelManager, managerErr = modelmanager.New(managerConfig, &modelmanager.ContainerBackend{Docker: dockerSDK, API: dockerInferenceAPI})
 		if managerErr != nil {
 			log.Fatalf("[SERVER] cannot initialize model manager: %v", managerErr)

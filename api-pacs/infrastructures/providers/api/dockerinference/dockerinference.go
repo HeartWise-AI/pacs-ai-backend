@@ -15,7 +15,12 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-type DockerInferenceAPI struct{}
+type DockerInferenceAPI struct {
+	// InternalToken is sent as a bearer credential on model lifecycle
+	// requests. Model containers receive the same value as
+	// PACS_AI_MODEL_INTERNAL_TOKEN and refuse load/unload without it.
+	InternalToken string
+}
 
 var metadataClient = newMetadataClient()
 var predictionClient = &http.Client{Timeout: 5 * time.Minute}
