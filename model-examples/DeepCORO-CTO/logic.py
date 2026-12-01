@@ -4,7 +4,6 @@ import math
 import os
 import uuid
 from io import BytesIO
-from typing import Optional
 
 import cv2 as cv
 import numpy as np
@@ -12,6 +11,9 @@ import pydicom
 import torch
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.pixels import pixel_array
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 from report_input import (
     NO_VIDEO_HTML,
     NO_VIDEO_RESULT,
@@ -24,19 +26,57 @@ from report_input import (
     unwrap,
 )
 from torchvision.transforms import v2
-from utils.genericLogic import BasePredictionService
 from utils.dicom_pixels import to_display_uint8
-from utils.http_utils import Config, PredictRequest
-from utils.http_utils import JsonPredictionResponse
-
+from utils.genericLogic import BasePredictionService
+from utils.http_utils import Config, JsonPredictionResponse, PredictRequest
 
 SERIES_TIME_TAG = (0x0008, 0x0031)
 MODEL_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
 POSITIONER_PRIMARY_ANGLE_TAG = (0x0018, 0x1510)
 POSITIONER_SECONDARY_ANGLE_TAG = (0x0018, 0x1511)
 
+MAX_PIXEL_ROWS = 2048
+MAX_PIXEL_COLUMNS = 2048
+MAX_PIXEL_FRAMES = 256
+MAX_DECODED_PIXEL_BYTES = 512 * 1024 * 1024
 
-def classify_view(primary, secondary) -> Optional[str]:
+
+class PixelDataRefused(ValueError):
+    pass
+
+
+def check_pixel_geometry(dicom: pydicom.Dataset) -> None:
+    """Raise PixelDataRefused unless the declared pixel geometry is within the caps above.
+
+    pydicom allocates every frame from these elements before it checks that the encoded
+    data fills them, so a few hundred bytes of RLE can claim gigabytes. Must run on the
+    dataset that is decoded, before ``pixel_array``."""
+    try:
+        rows = int(dicom.Rows)
+        columns = int(dicom.Columns)
+        frames = int(dicom.get("NumberOfFrames") or 1)
+        samples = int(dicom.SamplesPerPixel)
+        bits = int(dicom.BitsAllocated)
+    except (AttributeError, TypeError, ValueError) as e:
+        raise PixelDataRefused(f"pixel geometry is missing or invalid: {e}") from e
+    if not (
+        0 < rows <= MAX_PIXEL_ROWS
+        and 0 < columns <= MAX_PIXEL_COLUMNS
+        and 0 < frames <= MAX_PIXEL_FRAMES
+    ):
+        raise PixelDataRefused(
+            f"{rows}x{columns} pixels, {frames} frames is outside "
+            f"{MAX_PIXEL_ROWS}x{MAX_PIXEL_COLUMNS}, {MAX_PIXEL_FRAMES} frames"
+        )
+    if samples not in (1, 3) or bits not in (8, 16):
+        raise PixelDataRefused(
+            f"{samples} samples per pixel, {bits} bits allocated is not supported"
+        )
+    if rows * columns * samples * (bits // 8) * frames > MAX_DECODED_PIXEL_BYTES:
+        raise PixelDataRefused(f"decoded pixel data would exceed {MAX_DECODED_PIXEL_BYTES} bytes")
+
+
+def classify_view(primary, secondary) -> str | None:
     """Classify angiographic view from positioner angles.
 
     Primary angle: RAO negative, LAO positive.
@@ -237,7 +277,7 @@ class CustomPredictionService(BasePredictionService):
         return self._view_map().get(view, pad_id)
 
     @staticmethod
-    def _read_angle(dicom: pydicom.Dataset, tag) -> Optional[float]:
+    def _read_angle(dicom: pydicom.Dataset, tag) -> float | None:
         try:
             if tag in dicom:
                 raw = dicom[tag].value
@@ -290,7 +330,7 @@ class CustomPredictionService(BasePredictionService):
 
     # -- clinical formatting --------------------------------------------
 
-    def _mapping_key(self, head: str, preds: Optional[dict] = None) -> str:
+    def _mapping_key(self, head: str, preds: dict | None = None) -> str:
         """Resolve a generic head name to its class_mapping entry (per-artery aware)."""
         cm = CustomPredictionService._class_mapping
         if head in cm:
@@ -300,7 +340,7 @@ class CustomPredictionService(BasePredictionService):
             return f"{head}_{artery}"
         return head
 
-    def _component_label(self, head: str, preds: Optional[dict] = None) -> str:
+    def _component_label(self, head: str, preds: dict | None = None) -> str:
         cm = CustomPredictionService._class_mapping
         key = self._mapping_key(head, preds)
         if key in cm and cm[key].get("name"):
@@ -309,7 +349,7 @@ class CustomPredictionService(BasePredictionService):
             return name.split(" — ", 1)[-1] if key != head else name
         return self._GENERIC_NAMES.get(head, head)
 
-    def _threshold(self, head: str, preds: Optional[dict] = None) -> float:
+    def _threshold(self, head: str, preds: dict | None = None) -> float:
         cm = CustomPredictionService._class_mapping
         return float(cm.get(self._mapping_key(head, preds), {}).get("threshold", 0.5))
 
@@ -318,7 +358,7 @@ class CustomPredictionService(BasePredictionService):
         """J-CTO score rounded to the nearest integer (half rounds up), clamped to 0-4."""
         return int(min(4, max(0, math.floor(float(score) + 0.5))))
 
-    def _cto_artery(self, preds: dict) -> Optional[str]:
+    def _cto_artery(self, preds: dict) -> str | None:
         key = preds.get(self.ARTERY_KEY)
         return self.ARTERIES.get(key) if key else None
 
@@ -675,9 +715,22 @@ class CustomPredictionService(BasePredictionService):
                 if not self._is_valid_dicom(raw):
                     continue
                 try:
-                    dicoms.append(pydicom.dcmread(BytesIO(raw)))
+                    header = BytesIO(raw)
+                    read_preamble(header, False)
+                    transfer_syntax = _read_file_meta_info(header).get("TransferSyntaxUID")
+                except Exception as e:
+                    print(f"file meta read failed: {e}")
+                    continue
+                # dcmread inflates a deflated dataset in full before anything can be checked.
+                if transfer_syntax == DeflatedExplicitVRLittleEndian:
+                    raise PixelDataRefused("deflated DICOM datasets are not accepted")
+                try:
+                    dicom = pydicom.dcmread(BytesIO(raw))
                 except Exception as e:
                     print(f"dcmread failed: {e}")
+                    continue
+                check_pixel_geometry(dicom)
+                dicoms.append(dicom)
         return dicoms
 
     def _get_video_loading_config(self) -> tuple[int, int]:
@@ -704,7 +757,7 @@ class CustomPredictionService(BasePredictionService):
 
     def _process_dicom_to_video(
         self, dicom: pydicom.Dataset, dicom_name: str
-    ) -> Optional[np.ndarray]:
+    ) -> np.ndarray | None:
         try:
             input_path = f"{dicom_name}.avi"
             avi_path = _dicom_to_avi(dicom, input_path)
@@ -739,7 +792,7 @@ class CustomPredictionService(BasePredictionService):
 
     def _run_inference(
         self, dicoms: list[pydicom.Dataset]
-    ) -> Optional[dict[str, torch.Tensor]]:
+    ) -> dict[str, torch.Tensor] | None:
         try:
             videos: list[np.ndarray] = []
             view_id_list: list[int] = []
@@ -761,7 +814,6 @@ class CustomPredictionService(BasePredictionService):
                 if video is None:
                     continue
 
-                video = video.astype(np.float32)
                 video_t = torch.from_numpy(video)
                 if video_t.shape[-1] in [1, 3]:
                     video_t = video_t.permute(0, 3, 1, 2)
@@ -775,6 +827,8 @@ class CustomPredictionService(BasePredictionService):
                     indices = torch.linspace(0, t - 1, expected_frames).long()
                     video_t = video_t[indices]
 
+                # Cast after frame selection so only the sampled frames are held as float32.
+                video_t = video_t.to(torch.float32)
                 video_t = v2.Resize((resize, resize), antialias=True)(video_t)
                 mean, std = self._get_dataset_normalization_stats()
                 video_t = v2.Normalize(mean, std)(video_t)
@@ -820,9 +874,11 @@ class CustomPredictionService(BasePredictionService):
             return None
 
 
-def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
+def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> str | None:
     try:
-        video = dicom.pixel_array
+        check_pixel_geometry(dicom)
+        # Not dicom.pixel_array: that keeps every decoded instance alive on its dataset.
+        video = pixel_array(dicom)
         photometrics = dicom.PhotometricInterpretation
         if photometrics not in ("MONOCHROME1", "MONOCHROME2", "RGB"):
             return None
