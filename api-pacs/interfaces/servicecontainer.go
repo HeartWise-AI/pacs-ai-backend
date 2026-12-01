@@ -947,7 +947,7 @@ func registerHandlers() {
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{ControlTokens: dockerSDK}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)

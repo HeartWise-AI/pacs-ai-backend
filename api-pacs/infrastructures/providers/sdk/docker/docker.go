@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,39 @@ const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
 )
+
+// ModelControlTokenEnv holds the credential a model's lifecycle routes require.
+// Every container gets its own value, so a model on the shared network that
+// reads its own environment still cannot drive another model's lifecycle.
+const ModelControlTokenEnv = "PACS_AI_MODEL_CONTROL_TOKEN"
+
+func withModelControlToken(envs []string) []string {
+	kept := make([]string, 0, len(envs)+1)
+	for _, env := range envs {
+		if env != ModelControlTokenEnv && !strings.HasPrefix(env, ModelControlTokenEnv+"=") {
+			kept = append(kept, env)
+		}
+	}
+	return append(kept, ModelControlTokenEnv+"="+rand.Text())
+}
+
+// ModelControlToken returns the lifecycle credential of the named container. It
+// is empty for a container created before credentials were issued.
+func (d *DockerSDK) ModelControlToken(ctx context.Context, containerName string) (string, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", err
+	}
+	if inspected.Container.Config == nil {
+		return "", nil
+	}
+	for _, env := range inspected.Container.Config.Env {
+		if token, ok := strings.CutPrefix(env, ModelControlTokenEnv+"="); ok {
+			return token, nil
+		}
+	}
+	return "", nil
+}
 
 // DockerSDK docker sdk
 type DockerSDK struct {
@@ -76,7 +110,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	// define container config
 	containerConfig := &container.Config{
 		Image:  config.Image,
-		Env:    config.Envs,
+		Env:    withModelControlToken(config.Envs),
 		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
@@ -204,6 +238,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		containerConfig = &copied
 	}
+	containerConfig.Env = withModelControlToken(containerConfig.Env)
 	if active.Config != nil {
 		containerConfig.ExposedPorts = clonePortSet(active.Config.ExposedPorts)
 	}
