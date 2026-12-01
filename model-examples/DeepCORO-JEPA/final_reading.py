@@ -19,7 +19,8 @@ move to the LCx line in a left-dominant study), then one dominance line. Each se
 From rules fr2 (container 2.2.5), an abnormal predicted LAD FFR or iFR (`lad_physiology`) opens the LAD line and
 makes it red: "severe by predicted FFR and iFR (prox and mid LAD)" / "sévère selon la FFR et l'iFR prédites (IVA
 proximale et moyenne)". From fr3 (2.2.6) the phrase gives the predicted values and the model probability that each
-is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD; probability abnormal 72% and 94%)".
+is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD;
+probability abnormal ~70% and ~90%)", probabilities to the nearest 10%; the schema labels and the segment table also show each % rounded to the nearest 10 ("~70%").
 Results stored with fr1 or fr2 keep their text.
 
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
@@ -75,6 +76,15 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
 def rounded(pct: float) -> int:
     """Nearest 10 (half up), at least 10 for a non-zero %, at most 90 unless occluded."""
     return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
+
+
+def rounded_text(v: dict) -> str:
+    """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
+    "100%" when occluded, "0%" when shown 0%."""
+    if is_occluded(v):
+        return "100%"
+    pct = int(v["display_pct"])
+    return f"~{rounded(pct)}%" if pct else "0%"
 
 
 def is_occluded(v: dict) -> bool:
@@ -198,8 +208,9 @@ def physiology_phrase(phys: dict | None, rules: str = RULES) -> tuple[str, str] 
     probs = [phys.get(f"{k}_abnormal_prob") for k in hit]
     p_en = p_fr = ""
     if values and all(isinstance(p, (int, float)) for p in probs):
-        p_en = "probability abnormal " + " and ".join(f"{p * 100:.0f}%" for p in probs)
-        p_fr = "probabilité anormale " + " et ".join(f"{p * 100:.0f} %" for p in probs)
+        ten = lambda p: int(math.floor(p * 10 + 0.5)) * 10  # nearest 10%
+        p_en = "probability abnormal " + " and ".join(f"~{ten(p)}%" for p in probs)
+        p_fr = "probabilité anormale " + " et ".join(f"~{ten(p)} %" for p in probs)
     inner_en = "; ".join(x for x in (r_en, p_en) if x)
     inner_fr = " ; ".join(x for x in (r_fr, p_fr) if x)
     return (f"severe by predicted {en}" + (f" ({inner_en})" if inner_en else ""),

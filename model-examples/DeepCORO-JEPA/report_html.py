@@ -294,7 +294,8 @@ def legend_cartoon(kind: str) -> str:
 
 
 def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: dict | None = None,
-               states: dict | None = None, band_of: dict | None = None, physiology: dict | None = None) -> str:
+               states: dict | None = None, band_of: dict | None = None, physiology: dict | None = None,
+               pct_label=None) -> str:
     """`not_imaged`: {segment: side} of the side check (no run of that coronary side read); drawn greyed out with
     no value. `states` (2.2.3 results, see states_of): severe labels blue, possible labels amber with their chance
     ≥70%, label boxes kept inside the drawing. `band_of` (2.2.4 results, with `states`): {segment: green / yellow /
@@ -360,7 +361,8 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             flagged_thrombus.append((g, c, w, is_occluded(v)))
         mx, my = bez(c, 0.5)
         tags = lesion_tags(v)
-        line1 = (f"{SHORT[g]} 100% (occluded)" if v.get("occluded") else f"{SHORT[g]} {pct}%" if pct else f"{SHORT[g]} normal")
+        line1 = (f"{SHORT[g]} 100% (occluded)" if v.get("occluded") else
+                 f"{SHORT[g]} {pct_label(v) if pct_label else str(pct) + '%'}" if pct else f"{SHORT[g]} normal")
         state = (states or {}).get(g)
         line2 = (f"P {shown(v['prob_significant'], v['prob_threshold'], 3)} > {v['prob_threshold']:.3f}"
                  if v["significant"] and state != "possible" else "")

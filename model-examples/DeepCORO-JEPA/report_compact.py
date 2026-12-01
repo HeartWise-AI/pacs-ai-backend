@@ -214,7 +214,7 @@ def table_groups(preds: dict) -> list:
     return out
 
 
-def compact_table(preds: dict, segs: dict, off: dict, region: tuple) -> str:
+def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: bool = False) -> str:
     cuts = preds.get("lesion_thresholds") or {}
     tables = []
     for label, names in table_groups(preds):
@@ -241,7 +241,7 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple) -> str:
                     *(TAG_EN[k] for k in LESION_NAMES if v.get(k) and not (k == "cto" and is_occluded(v))),
                     "Possible stent" if v.get("possible_stent") else None, "FFR/iFR region" if g in region else None]
             chips = "".join(f'<span class="chip warn">{escape(t)}</span>' for t in tags if t)
-            value = "100%" if is_occluded(v) else f"{pct}%"
+            value = fr.rounded_text(v) if round_pct else "100%" if is_occluded(v) else f"{pct}%"
             rows.append(f'<tr title="{escape(tip)}"><td>{SEGMENT_NAMES[g]}{chips}</td><td class="num">{value}</td>'
                         f'<td class="cat"><span class="cat-chip {band}{" possible" if possible else ""}">'
                         f'{escape(en)} · {escape(fr_cat)}</span></td></tr>')
@@ -259,14 +259,14 @@ def final_box(reading: dict) -> str:
             f'<div class="fr-grid">{block("en", "English")}{block("fr", "Français")}</div></section>')
 
 
-def explain_compact(items: list[dict], segs: dict) -> str:
+def explain_compact(items: list[dict], segs: dict, round_pct: bool = False) -> str:
     if not items:
         return ""
     cards = []
     for it in items:
         g = it["segment"]
         v = segs.get(g)
-        head = f'<h3>{escape(SEGMENT_NAMES.get(g, g))}' + (f' <span>{"100%" if is_occluded(v) else str(displayed_pct(v)) + "%"}</span>' if v else "") + "</h3>"
+        head = f'<h3>{escape(SEGMENT_NAMES.get(g, g))}' + (f' <span>{fr.rounded_text(v) if round_pct else "100%" if is_occluded(v) else str(displayed_pct(v)) + "%"}</span>' if v else "") + "</h3>"
         share = it.get("opposite_side_attention")
         warn = (f' <span class="side-share warn">⚠ {share * 100:.0f}% of the attention is on runs of the other coronary '
                 f'side.</span>' if share is not None and share >= OPPOSITE_SIDE_WARN else "")
@@ -305,6 +305,7 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
     phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
+    round_pct = rules not in ("fr1", "fr2")  # 2.2.6: labels and table to the nearest 10
     physiology = None
     if phys_call and phys.get("region"):
         hit = " · ".join(n + (f" {phys[k]:.2f}" if rules not in ("fr1", "fr2") and isinstance(phys.get(k), (int, float))
@@ -340,12 +341,13 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
 {final_box(preds["final_reading"])}
 <section class="card schema-card">
   <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">{drawn}. Hover a label for details.</span></div>
-  <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands, physiology=physiology)}</div>
+  <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands, physiology=physiology,
+                              pct_label=fr.rounded_text if round_pct else None)}</div>
   <div class="legend">{legend}</div>
 </section>
-<section class="card"><h2>Segments</h2>{compact_table(preds, segs, off, region)}
+<section class="card"><h2>Segments</h2>{compact_table(preds, segs, off, region, round_pct)}
 {"".join(f'<p class="note-line">{escape(n)}</p>' for n in notes)}</section>
-{explain_compact(preds.get("explainability") or [], segs)}
+{explain_compact(preds.get("explainability") or [], segs, round_pct)}
 <p class="disclaimer">{escape(recommendation)}</p>
 <details class="method" id="method"><summary>Method details · Détails de la méthode</summary><div class="method-body">
 <div class="mgrid">{phys_block(phys)}{flags_block(preds, segs)}</div>
