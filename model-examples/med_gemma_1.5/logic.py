@@ -1,11 +1,11 @@
 import base64
 import pydicom
 
-from io import BytesIO
 from PIL import Image
 from typing import List
 
 from model.MedGemma import MedGemma
+from utils.dicom_limits import OversizedDicomError, read_dicom
 from utils.dicom_pixels import dicom_display_pixels
 from utils.html_parser import HTMLParser
 from utils.http_utils import Config, PredictRequest
@@ -84,8 +84,11 @@ class CustomPredictionService(BasePredictionService):
             for series_number in request.seriesInstanceImages:
                 for instance_number in request.seriesInstanceImages[series_number]:
                     dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                    dicom = pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64)))
-                    images.append(self._extract_frame_from_dicom(dicom))
+                    dicom = read_dicom(base64.b64decode(dicom_base64))
+                    image = self._extract_frame_from_dicom(dicom)
+                    # Inference reads only the first image; keeping the rest would hold every decoded array.
+                    if not images:
+                        images.append(image)
 
         except Exception as e:
             print(f"Error in _handle_html_output: {e}")
@@ -148,9 +151,13 @@ class CustomPredictionService(BasePredictionService):
                             print(f"Invalid DICOM for series {series_number} instance {instance_number}")
                             continue
                         
-                        dicom = pydicom.dcmread(BytesIO(dicom_data))
-                        images.append(self._extract_frame_from_dicom(dicom))
+                        dicom = read_dicom(dicom_data)
+                        image = self._extract_frame_from_dicom(dicom)
+                        if not images:
+                            images.append(image)
 
+                    except OversizedDicomError:
+                        raise
                     except Exception as e:
                         print(f"Error processing series {series_number} instance {instance_number}: {e}")
                         continue
