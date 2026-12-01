@@ -35,6 +35,7 @@ type DockerSDK struct {
 	Network        string
 	GPUDefaultUUID string
 	GPUAssignments map[string]string
+	MemoryLimits   map[string]int64
 }
 
 // NewClient creates a new docker client instance
@@ -45,6 +46,10 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	}
 
 	assignments, err := parseGPUAssignments(config.GPUDefaultUUID, config.GPUAssignmentsJSON)
+	if err != nil {
+		return nil, err
+	}
+	memoryLimits, err := parseMemoryLimits(config.MemoryLimitsJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +72,7 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 		Network:        config.Network,
 		GPUDefaultUUID: config.GPUDefaultUUID,
 		GPUAssignments: assignments,
+		MemoryLimits:   memoryLimits,
 	}, nil
 }
 
@@ -87,6 +93,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	hostConfig := &container.HostConfig{
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
+	setMemoryLimit(hostConfig, d.memoryForContainer(config.Name))
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -248,6 +255,13 @@ func (d *DockerSDK) candidateContainerConfigs(
 	if uuid != "" {
 		hostConfig.Runtime = "nvidia"
 		hostConfig.DeviceRequests = gpuDeviceRequests(uuid)
+	}
+	// A configured limit always applies; otherwise keep the active container's
+	// own limit, and give one to a container created before limits existed.
+	if limit := d.MemoryLimits[activeName]; limit > 0 {
+		setMemoryLimit(hostConfig, limit)
+	} else if hostConfig.Memory <= 0 {
+		setMemoryLimit(hostConfig, defaultModelMemoryLimit)
 	}
 
 	networkConfig := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{}}

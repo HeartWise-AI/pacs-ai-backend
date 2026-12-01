@@ -941,6 +941,7 @@ func registerHandlers() {
 		Network:            os.Getenv("DOCKER_NETWORK"),
 		GPUDefaultUUID:     os.Getenv("MODEL_GPU_DEFAULT_UUID"),
 		GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"),
+		MemoryLimitsJSON:   os.Getenv("MODEL_MEMORY_LIMITS_MIB"),
 	})
 	if err != nil {
 		log.Fatalf("[SERVER] cannot initialize docker: %v", err)

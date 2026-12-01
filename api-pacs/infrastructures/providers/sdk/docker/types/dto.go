@@ -51,6 +51,7 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
+	MemoryLimitsJSON   string
 }
 
 type CreateContainer struct {
