@@ -100,9 +100,9 @@ checkpoint:
   `syntax_right_category` 3).
 - `_postprocess` returns every head: continuous scores clamped at zero, severity heads softmaxed
   with an argmax class.
-- `_filter_dicoms_with_metadata` keeps **both** coronary territories. This is the substantive
-  difference from CathEF, which sees left coronary acquisitions only; dropping the right
-  acquisitions would remove the evidence for the right-territory head.
+- Every series sent is scored; `additionalMetadata` is ignored (`supportedAdditionalMetadata: []`).
+  SYNTAX is a whole-study score: dropping the right coronary acquisitions would remove the evidence
+  for the right-territory head.
 - Study assembly uses `num_videos` from `models/config.json` (**10**, not CathEF's 4).
 - HTML and JSON output report the continuous score, both territory scores, the severity band and
   the >=23 decision, with the rule-out framing and the modified-reference-standard caveat on the

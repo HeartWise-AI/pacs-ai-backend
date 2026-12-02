@@ -497,6 +497,9 @@ class EchoPrimeInference:
         Returns:
             Preprocessed and normalized tensor
         """
+        # Only the first FRAMES_TO_TAKE frames reach the output; the frame count
+        # comes from the study, so never scale more than that.
+        pixels = pixels[: self.FRAMES_TO_TAKE]
         x = np.zeros((len(pixels), self.VIDEO_SIZE, self.VIDEO_SIZE, 3))
         for i in range(len(x)):
             x[i] = video_utils.crop_and_scale(pixels[i])

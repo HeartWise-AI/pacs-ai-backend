@@ -9,6 +9,9 @@ from torchvision.transforms import InterpolationMode
 from torchvision.transforms import functional as TF
 
 N_FRAMES, STRIDE, SIZE, TARGET_FPS = 16, 1, 224, 24
+# Frame counts come from file headers and are checked before an index is built from them.
+# Echo clips are at most a few thousand frames; this also bounds the 24 fps resampled timeline.
+MAX_FRAMES = 10_000
 MEAN, STD = [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
@@ -58,10 +61,18 @@ def to_tensor(frames, size=SIZE, mean=MEAN, std=STD):
     return TF.normalize(torch.stack(out, 0), list(mean), list(std))
 
 
+def _check_frame_count(n, what="has"):
+    if not n <= MAX_FRAMES:
+        raise ValueError(f"clip {what} {n} frames, above the limit of {MAX_FRAMES}")
+
+
 def resample_indices(n, src_fps, target_fps):
+    _check_frame_count(n)
     if not src_fps or not target_fps or src_fps <= 0:
         return list(range(n))
-    t_out = max(1, int(round(n / src_fps * target_fps)))
+    length = n / src_fps * target_fps
+    _check_frame_count(length, "resamples to")
+    t_out = max(1, int(round(length)))
     return np.clip(np.round(np.arange(t_out) * (src_fps / target_fps)).astype(int), 0, n - 1).tolist()
 
 
@@ -70,6 +81,7 @@ def frame_indices(n, k=N_FRAMES, stride=STRIDE):
     if n <= 0:
         raise ValueError("clip has no frames")
     if k is None:
+        _check_frame_count(n)
         return list(range(n))
     k, stride = int(k), max(1, int(stride))
     return [min(i * stride, n - 1) for i in range(k)]
