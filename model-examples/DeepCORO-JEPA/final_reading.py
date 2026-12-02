@@ -16,6 +16,13 @@ move to the LCx line in a left-dominant study), then one dominance line. Each se
     not flagged, shown 1-29%          (mild: "mild disease elsewhere", or "mild disease only")
     shown 0%                          (nothing)
 
+From rules fr2 (container 2.2.5), an abnormal predicted LAD FFR or iFR (`lad_physiology`) opens the LAD line and
+makes it red: "severe by predicted FFR and iFR (prox and mid LAD)" / "sévère selon la FFR et l'iFR prédites (IVA
+proximale et moyenne)". From fr3 (2.2.6) the phrase gives the predicted values and the model probability that each
+is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD;
+probability abnormal ~70% and ~90%)", probabilities to the nearest 10%; the schema labels and the segment table also show each % rounded to the nearest 10 ("~70%").
+Results stored with fr1 or fr2 keep their text.
+
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
 distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
 and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), yellow
@@ -25,7 +32,8 @@ from __future__ import annotations
 
 import math
 
-RULES = "fr1"  # version of these rules, stored with the text
+RULES = "fr3"  # version of these rules, stored with the text
+KNOWN_RULES = ("fr1", "fr2", "fr3")  # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values
 BANDS = ("green", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
@@ -68,6 +76,15 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
 def rounded(pct: float) -> int:
     """Nearest 10 (half up), at least 10 for a non-zero %, at most 90 unless occluded."""
     return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
+
+
+def rounded_text(v: dict) -> str:
+    """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
+    "100%" when occluded, "0%" when shown 0%."""
+    if is_occluded(v):
+        return "100%"
+    pct = int(v["display_pct"])
+    return f"~{rounded(pct)}%" if pct else "0%"
 
 
 def is_occluded(v: dict) -> bool:
@@ -163,6 +180,43 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
     return "; ".join(parts_en), " ; ".join(parts_fr), BANDS[worst]
 
 
+ART = {"ffr": "la FFR", "ifr": "l'iFR"}  # French article + name
+REGION_EN = {("prox_lad", "mid_lad"): "prox and mid LAD"}
+REGION_FR = {("prox_lad", "mid_lad"): "IVA proximale et moyenne"}
+
+
+def physiology_phrase(phys: dict | None, rules: str = RULES) -> tuple[str, str] | None:
+    """(EN, FR) when the predicted LAD FFR or iFR is abnormal, else None. fr2: no value; fr3: the predicted values and
+    the probability that each is abnormal."""
+    if not phys or phys.get("assessed") is False:
+        return None
+    hit = [k for k in ("ffr", "ifr") if phys.get(f"{k}_abnormal")]
+    if not hit:
+        return None
+    name = {"ffr": "FFR", "ifr": "iFR"}
+    values = rules not in ("fr1", "fr2") and all(isinstance(phys.get(k), (int, float)) for k in hit)
+    val_en = lambda k: f" {phys[k]:.2f}" if values else ""
+    val_fr = lambda k: f" {phys[k]:.2f}".replace(".", ",") if values else ""
+    if values:
+        en = " and ".join(f"{name[k]}{val_en(k)}" for k in hit)
+        fr = " et ".join(f"{ART[k]} prédite{val_fr(k)}" for k in hit)
+    else:
+        en = " and ".join(name[k] for k in hit)
+        fr = " et ".join({"ffr": "la FFR", "ifr": "l'iFR"}[k] for k in hit) + (" prédites" if len(hit) > 1 else " prédite")
+    region = tuple(phys.get("region") or ())
+    r_en, r_fr = REGION_EN.get(region), REGION_FR.get(region)
+    probs = [phys.get(f"{k}_abnormal_prob") for k in hit]
+    p_en = p_fr = ""
+    if values and all(isinstance(p, (int, float)) for p in probs):
+        ten = lambda p: int(math.floor(p * 10 + 0.5)) * 10  # nearest 10%
+        p_en = "probability abnormal " + " and ".join(f"~{ten(p)}%" for p in probs)
+        p_fr = "probabilité anormale " + " et ".join(f"~{ten(p)} %" for p in probs)
+    inner_en = "; ".join(x for x in (r_en, p_en) if x)
+    inner_fr = " ; ".join(x for x in (r_fr, p_fr) if x)
+    return (f"severe by predicted {en}" + (f" ({inner_en})" if inner_en else ""),
+            f"sévère selon {fr}" + (f" ({inner_fr})" if inner_fr else ""))
+
+
 def dominance_line(dom: dict | None) -> tuple[str, str]:
     if not dom:
         return "not provided (schema drawn right dominant)", "non fournie (schéma en dominance droite)"
@@ -175,7 +229,7 @@ def dominance_line(dom: dict | None) -> tuple[str, str]:
             f"{fr} (classificateur d'angiographie, égalité départagée par la probabilité moyenne)")
 
 
-def final_reading(preds: dict) -> dict:
+def final_reading(preds: dict, rules: str = RULES) -> dict:
     """{"rules", "lines": [{"vessel", "label_en", "label_fr", "en", "fr", "band"}], "en", "fr"} for a result with
     display states (2.2.3 fields). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
     hidden = {"lvp"} | set(preds.get("unsupported_segments") or ())
@@ -191,10 +245,12 @@ def final_reading(preds: dict) -> dict:
         elif left and key == "rca":
             branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
         en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main")
+        if key == "lad" and rules != "fr1" and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
+            en, fr, colour = f"{phys[0]}; {en}", f"{phys[1]} ; {fr}", "red"
         lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})
     d_en, d_fr = dominance_line(dom)
     lines.append({"vessel": "dominance", "label_en": "Dominance", "label_fr": "Dominance", "en": d_en, "fr": d_fr,
                   "band": ""})
-    return {"rules": RULES, "lines": lines,
+    return {"rules": rules, "lines": lines,
             "en": "\n".join(f"{x['label_en']}: {x['en']}." for x in lines),
             "fr": "\n".join(f"{x['label_fr']} : {x['fr']}." for x in lines)}

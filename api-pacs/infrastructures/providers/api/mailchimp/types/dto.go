@@ -3,7 +3,8 @@ package types
 type MailchimpStatus string
 
 const (
-	SubscribedStatus MailchimpStatus = "subscribed"
+	SubscribedStatus    MailchimpStatus = "subscribed"
+	TransactionalStatus MailchimpStatus = "transactional"
 )
 
 type AddContactFormRequest struct {

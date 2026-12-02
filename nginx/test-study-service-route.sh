@@ -24,7 +24,7 @@ server { listen 8600; location / { default_type text/plain; return 200 "$request
 CONF
 chmod 644 "$tmp/stub.conf"
 docker run -d --name "ss-stub-$id" --network "$net" --network-alias study-service \
-  -v "$tmp/stub.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.26-alpine3.20-perl >/dev/null
+  -v "$tmp/stub.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.30.8-alpine3.24-perl >/dev/null
 mkdir "$tmp/tls"
 openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj /CN=localhost \
   -keyout "$tmp/tls/server.key" -out "$tmp/tls/server.crt" >/dev/null 2>&1
