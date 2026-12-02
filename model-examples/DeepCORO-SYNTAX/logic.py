@@ -243,29 +243,6 @@ class CustomPredictionService(BasePredictionService):
             ),
         }
 
-    # -- DICOM filtering -------------------------------------------------
-
-    def _filter_dicoms_with_metadata(
-        self, dicoms: list[pydicom.Dataset], metadata: dict
-    ) -> list[pydicom.Dataset]:
-        """SYNTAX is a whole-study score, so BOTH territories are kept.
-
-        This is the substantive difference from CathEF, which sees left coronary
-        acquisitions only. Dropping the right coronary acquisitions here would remove
-        the evidence for the right-territory head entirely.
-        """
-        filtered = []
-        for dicom in dicoms:
-            meta = metadata.get(str(dicom.SeriesInstanceUID))
-            if not meta:
-                continue
-            if meta.get("status") != "diagnostic":
-                continue
-            if meta.get("main_structure") not in ("Left Coronary", "Right Coronary"):
-                continue
-            filtered.append(dicom)
-        return filtered
-
     # -- HTML report -----------------------------------------------------
 
     def _render_html(self, preds: dict[str, object], recs: dict[str, object]) -> str:
@@ -390,9 +367,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
-
         outputs = self._run_inference(dicoms)
         if outputs is None:
             return {
@@ -408,9 +382,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_json_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
-
         outputs = self._run_inference(dicoms)
         if outputs is None:
             return {
