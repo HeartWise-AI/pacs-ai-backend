@@ -127,6 +127,8 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
 	hostConfig.Memory = modelContainerMemoryLimit
+	// Swap is capped at the same value so the limit cannot spill into swap.
+	hostConfig.MemorySwap = modelContainerMemoryLimit
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -276,6 +278,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 	if hostConfig.Memory <= 0 || hostConfig.Memory > modelContainerMemoryLimit {
 		hostConfig.Memory = modelContainerMemoryLimit
 	}
+	hostConfig.MemorySwap = hostConfig.Memory
 
 	// Apply the registration's stable placement policy across repeated upgrades.
 	// With no configured policy, preserve its existing devices.
