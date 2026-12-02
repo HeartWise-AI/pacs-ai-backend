@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import uuid
+import zlib
 from io import BytesIO
 from typing import Optional
 
@@ -9,6 +10,10 @@ import cv2 as cv
 import numpy as np
 import pydicom
 import torch
+from PIL import Image
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.pixels import as_pixel_options, pixel_array
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from report_input import (
@@ -24,13 +29,77 @@ from report_input import (
 )
 from torchvision.transforms import v2
 from utils.genericLogic import BasePredictionService
-from utils.dicom_pixels import decode_pixel_array, to_display_uint8
+from utils.dicom_pixels import check_pixel_data, to_display_uint8
 from utils.http_utils import Config, PredictRequest
 from utils.http_utils import JsonPredictionResponse
 
 
 SERIES_TIME_TAG = (0x0008, 0x0031)
 MODEL_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+
+# pydicom allocates from the declared Image Pixel values before it checks that the encoded data fills
+# them. The video pipeline holds about 15 bytes per decoded pixel, so one instance at the cap stays
+# inside the container's memory limit.
+MAX_FRAME_ROWS = 4096
+MAX_FRAME_COLUMNS = 4096
+MAX_FRAMES = 2048
+MAX_PIXEL_BYTES = 256 * 1024 * 1024
+# dcmread inflates a whole Deflated Explicit VR Little Endian body, unbounded, before pixel decode.
+MAX_INFLATED_BYTES = MAX_PIXEL_BYTES + 16 * 1024 * 1024
+# Pillow sizes JPEG frames from the codestream rather than from the dataset.
+Image.MAX_IMAGE_PIXELS = MAX_FRAME_ROWS * MAX_FRAME_COLUMNS
+
+
+class DicomTooLargeError(ValueError):
+    pass
+
+
+def _pixel_options(dicom: pydicom.Dataset) -> dict:
+    """The Image Pixel values pydicom sizes its decode buffers from, once they are within the caps."""
+    opts = as_pixel_options(dicom)
+    try:
+        rows = int(opts.get("rows", 0))
+        columns = int(opts.get("columns", 0))
+        frames = int(opts["number_of_frames"])
+        samples = int(opts.get("samples_per_pixel", 1))
+        bits = int(opts.get("bits_allocated", 8))
+    except (TypeError, ValueError):
+        raise DicomTooLargeError("a DICOM instance has unreadable Image Pixel values") from None
+    if min(rows, columns, frames, samples, bits) < 0 or (
+        rows > MAX_FRAME_ROWS or columns > MAX_FRAME_COLUMNS or frames > MAX_FRAMES
+    ):
+        raise DicomTooLargeError(
+            f"a DICOM instance declares {frames} frames of {rows}x{columns}; at most "
+            f"{MAX_FRAMES} frames of {MAX_FRAME_ROWS}x{MAX_FRAME_COLUMNS} are accepted"
+        )
+    if rows * columns * frames * samples * ((bits + 7) // 8) > MAX_PIXEL_BYTES:
+        raise DicomTooLargeError(f"a DICOM instance declares more than {MAX_PIXEL_BYTES} bytes of pixel data")
+    return opts
+
+
+def _inflated_length(raw: bytes, limit: int) -> int:
+    """The length dcmread inflates `raw` to: 0 unless it is Deflated Explicit VR Little Endian."""
+    fp = BytesIO(raw)
+    try:
+        read_preamble(fp, False)
+        meta = _read_file_meta_info(fp)
+    except Exception:
+        return 0
+    if meta.get("TransferSyntaxUID") != DeflatedExplicitVRLittleEndian:
+        return 0
+    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+    data, length = fp.read(), 0
+    try:
+        while data and length <= limit:
+            length += len(inflater.decompress(data, 1024 * 1024))
+            data = inflater.unconsumed_tail
+        if not data:
+            length += len(inflater.flush())
+    except zlib.error:
+        return 0
+    if length > limit:
+        raise DicomTooLargeError(f"the DICOM instances inflate to more than {MAX_INFLATED_BYTES} bytes")
+    return length
 
 
 class VideoMILWrapper(torch.nn.Module):
@@ -221,24 +290,6 @@ class CustomPredictionService(BasePredictionService):
             "presentable": True,
         }
 
-    # -- DICOM filtering -------------------------------------------------
-
-    def _filter_dicoms_with_metadata(
-        self, dicoms: list[pydicom.Dataset], metadata: dict
-    ) -> list[pydicom.Dataset]:
-        """Keep diagnostic acquisitions from both coronary territories."""
-        filtered = []
-        for dicom in dicoms:
-            meta = metadata.get(str(dicom.SeriesInstanceUID))
-            if not meta:
-                continue
-            if meta.get("status") != "diagnostic":
-                continue
-            if meta.get("main_structure") not in ("Left Coronary", "Right Coronary"):
-                continue
-            filtered.append(dicom)
-        return filtered
-
     # -- HTML report -----------------------------------------------------
 
     def _render_html(self, preds: dict[str, float], recs: dict[str, object]) -> str:
@@ -354,8 +405,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
 
         outputs = self._run_inference(dicoms)
         if outputs is None:
@@ -372,8 +421,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_json_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
 
         outputs = self._run_inference(dicoms)
         if outputs is None:
@@ -400,6 +447,7 @@ class CustomPredictionService(BasePredictionService):
         dicoms: list[pydicom.Dataset] = []
         if not request.seriesInstanceImages:
             return dicoms
+        inflated = 0
         for series_number in request.seriesInstanceImages:
             for instance_number in request.seriesInstanceImages[series_number]:
                 b64 = request.seriesInstanceImages[series_number][instance_number]
@@ -408,10 +456,14 @@ class CustomPredictionService(BasePredictionService):
                 raw = base64.b64decode(b64)
                 if not self._is_valid_dicom(raw):
                     continue
+                inflated += _inflated_length(raw, MAX_INFLATED_BYTES - inflated)
                 try:
-                    dicoms.append(pydicom.dcmread(BytesIO(raw)))
+                    dicom = pydicom.dcmread(BytesIO(raw))
                 except Exception as e:
                     print(f"dcmread failed: {e}")
+                    continue
+                _pixel_options(dicom)
+                dicoms.append(dicom)
         return dicoms
 
     def _get_video_loading_config(self) -> tuple[int, int]:
@@ -548,7 +600,12 @@ class CustomPredictionService(BasePredictionService):
 
 def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
     try:
-        video = decode_pixel_array(dicom)
+        # Decoding with the checked options, not the Dataset pixel_array property, also keeps the array off the
+        # dataset, which lives for the whole request.
+        options = _pixel_options(dicom)
+        # The shared helper also checks each encoded frame (RLE segments, JPEG/J2K geometry).
+        check_pixel_data(dicom)
+        video = pixel_array(dicom, **options)
         if video.ndim != 3:
             print(f"Unexpected pixel_array shape: {video.shape}")
             return None

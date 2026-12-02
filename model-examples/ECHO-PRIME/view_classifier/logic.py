@@ -112,6 +112,12 @@ class CustomPredictionService(BasePredictionService):
         if isinstance(cropped, str) and cropped == 'failed to detect motion':
             return None, None, "failed to detect motion"
         
+        # Sampling below keeps 16 frames with period=2 from the first 32; the frame
+        # count comes from the study, so never resize more than that.
+        length = 16
+        period = 2
+        cropped = cropped[: length * period]
+        
         # 6. Resize to 224x224
         cropped_tensor = torch.from_numpy(cropped).permute(0, 3, 1, 2)
         resized = torchvision.transforms.Resize((224, 224))(cropped_tensor)
@@ -125,8 +131,6 @@ class CustomPredictionService(BasePredictionService):
         # 8. Sample 16 frames with period=2
         video = video.permute(1, 0, 2, 3)  # [C, F, H, W]
         c, f, h, w = video.shape
-        length = 16
-        period = 2
         
         if f < length * period:
             video = torch.cat([video, torch.zeros(c, length * period - f, h, w)], dim=1)

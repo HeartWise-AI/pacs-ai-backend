@@ -37,6 +37,16 @@ CONVERTING_MODELS = [
     "med_gemma_1.5",
 ]
 
+# Files that decode without the helper because they bound the decode themselves.
+EXEMPT_PIXEL_DECODERS = {
+    # Angiogram decode bounds checked by utils/dicom_bounds.within_decode_bounds first.
+    "DeepCoro_CLIP/generic/utils/dicom_bounds.py",
+    # CT series: header bounds and a request-wide decoded-byte budget before decode,
+    # then pixel_array_options(allow_excess_frames=False).
+    "Hemorrhage/utils/genericLogic.py",
+    "TotalSegmentator/utils/genericLogic.py",
+}
+
 spec = importlib.util.spec_from_file_location("dicom_pixels", CANONICAL)
 dicom_pixels = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dicom_pixels)
@@ -109,6 +119,8 @@ class DicomPixelCopiesTest(unittest.TestCase):
         for path in sorted((REPOSITORY_ROOT / "model-examples").glob("**/*.py")):
             relative = str(path.relative_to(REPOSITORY_ROOT / "model-examples"))
             if "/tests/" in relative or relative.endswith("utils/dicom_pixels.py"):
+                continue
+            if relative in EXEMPT_PIXEL_DECODERS:
                 continue
             with self.subTest(file=relative):
                 self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))

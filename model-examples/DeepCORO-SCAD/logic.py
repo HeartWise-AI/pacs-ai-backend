@@ -235,52 +235,11 @@ class CustomPredictionService(BasePredictionService):
             )
         return {"en": en, "fr": fr, "presentable": True}
 
-    # -- DICOM filtering and selection ----------------------------------
+    # -- DICOM selection --------------------------------------------------
 
-    def _filter_dicoms_with_metadata(
-        self, dicoms: list[pydicom.Dataset], metadata: dict
-    ) -> list[pydicom.Dataset]:
-        """Keep diagnostic acquisitions from both coronary territories."""
-        filtered = []
-        for dicom in dicoms:
-            meta = metadata.get(str(dicom.SeriesInstanceUID))
-            if not meta:
-                continue
-            if meta.get("status") != "diagnostic":
-                continue
-            if meta.get("main_structure") not in ("Left Coronary", "Right Coronary"):
-                continue
-            filtered.append(dicom)
-        return filtered
-
-    def _order_dicoms(
-        self, dicoms: list[pydicom.Dataset], metadata: Optional[dict] = None
-    ) -> list[pydicom.Dataset]:
-        """Order candidate videos; the first ``num_videos`` processable ones are used.
-
-        Videos are ordered by SeriesTime. When per-series metadata is available, left and
-        right coronary views are interleaved (L, R, L, R, ...) so that a truncated study
-        keeps both territories, as in the training data where each study's first four
-        clips alternate left and right coronary views.
-        """
-        ordered = sorted(dicoms, key=self._extract_series_time)
-        if not metadata:
-            return ordered
-
-        def structure(dicom: pydicom.Dataset) -> Optional[str]:
-            meta = metadata.get(str(getattr(dicom, "SeriesInstanceUID", ""))) or {}
-            return meta.get("main_structure")
-
-        left = [d for d in ordered if structure(d) == "Left Coronary"]
-        right = [d for d in ordered if structure(d) == "Right Coronary"]
-        others = [d for d in ordered if structure(d) not in ("Left Coronary", "Right Coronary")]
-        interleaved: list[pydicom.Dataset] = []
-        for index in range(max(len(left), len(right))):
-            if index < len(left):
-                interleaved.append(left[index])
-            if index < len(right):
-                interleaved.append(right[index])
-        return interleaved + others
+    def _order_dicoms(self, dicoms: list[pydicom.Dataset]) -> list[pydicom.Dataset]:
+        """Order candidate videos by SeriesTime; the first ``num_videos`` processable ones are used."""
+        return sorted(dicoms, key=self._extract_series_time)
 
     # -- HTML report -----------------------------------------------------
 
@@ -386,12 +345,9 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        metadata = request.additionalMetadata or None
-        if metadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, metadata)
 
         sink: list = []
-        outputs = self._run_inference(dicoms, metadata, attribution_sink=sink)
+        outputs = self._run_inference(dicoms, attribution_sink=sink)
         if outputs is None:
             return {
                 "htmlBase64": base64.b64encode(
@@ -406,12 +362,9 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_json_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        metadata = request.additionalMetadata or None
-        if metadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, metadata)
 
         sink: list = []
-        outputs = self._run_inference(dicoms, metadata, attribution_sink=sink)
+        outputs = self._run_inference(dicoms, attribution_sink=sink)
         if outputs is None:
             return {
                 "diagnosis": "No video could be extracted from the current DICOM series",
@@ -508,13 +461,12 @@ class CustomPredictionService(BasePredictionService):
             return None
 
     @staticmethod
-    def _series_info(dicom: pydicom.Dataset, metadata: Optional[dict]) -> dict:
+    def _series_info(dicom: pydicom.Dataset) -> dict:
         try:
             series_number = int(getattr(dicom, "SeriesNumber", None))
         except (TypeError, ValueError):
             series_number = None
-        meta = (metadata or {}).get(str(getattr(dicom, "SeriesInstanceUID", ""))) or {}
-        return {"seriesNumber": series_number, "structure": meta.get("main_structure")}
+        return {"seriesNumber": series_number, "structure": None}
 
     def _attribution(self, model, outputs, embeddings, n_valid, frames, series) -> Optional[dict]:
         """Per-series contributions and heat maps (see attribution.py), or None when they cannot be built exactly.
@@ -539,7 +491,6 @@ class CustomPredictionService(BasePredictionService):
     def _run_inference(
         self,
         dicoms: list[pydicom.Dataset],
-        metadata: Optional[dict] = None,
         attribution_sink: Optional[list] = None,
     ) -> Optional[dict[str, torch.Tensor]]:
         """Head outputs of the first ``num_videos`` processable videos. When ``attribution_sink`` is a list, the
@@ -552,7 +503,7 @@ class CustomPredictionService(BasePredictionService):
             max_videos = CustomPredictionService.model_config["VideoMILWrapper"]["num_videos"]
             _, resize = self._get_video_loading_config()
 
-            dicoms = self._order_dicoms(dicoms, metadata)
+            dicoms = self._order_dicoms(dicoms)
             stop_pt = min(len(dicoms), max_videos)
 
             dicom_ok = 0
@@ -577,7 +528,7 @@ class CustomPredictionService(BasePredictionService):
                     frame_indices = np.arange(t)
                 if attribution_sink is not None:
                     display_frames.append(video[frame_indices].astype(np.uint8))
-                    series_info.append(self._series_info(dicom, metadata))
+                    series_info.append(self._series_info(dicom))
 
                 video = video.astype(np.float32)
                 video_t = torch.from_numpy(video)

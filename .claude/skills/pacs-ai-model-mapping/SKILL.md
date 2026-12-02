@@ -107,8 +107,9 @@ filters, and video selection live here. At minimum implement/adapt:
 - **SeriesTime ordering inside the container:** sort DICOMs by SeriesTime, then take the first
   `dicomUploadMax`. The Go backend sorts request UIDs by **numeric UID suffix**, not SeriesTime —
   relying on backend order alone will truncate the wrong videos.
-- Optional `_filter_dicoms_with_metadata` when Step-2 metadata is used (CathEF keeps Left-Coronary
-  diagnostic; DeepRV keeps L+R). Only runs when `additionalMetadata` is supplied.
+- Optional `_filter_dicoms_with_metadata` only when the model declares the Step-2 fields it reads in
+  `supportedAdditionalMetadata`. api-pacs forwards only declared metadata; a model declaring `[]` must
+  score every series it is sent and never filter on `additionalMetadata`.
 
 ### 5. `download_model.py` — required model-specific edit
 Hard-code this model’s gated HF `repo_id` (e.g. `heartwise/CathEF_CLIP`, `heartwise/DeepRV_CLIP`,

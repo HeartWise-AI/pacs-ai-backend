@@ -9,11 +9,14 @@ import numpy as np
 import numpy
 import nibabel as nib
 import pydicom
+import pydicom.filereader
 import pydicom.pixels
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 import dicom2nifti
+from dicom2nifti import common as dicom2nifti_common
 from dicom2nifti.image_volume import ImageVolume
+from PIL import Image
 
-from utils.dicom_pixels import check_series_pixel_data
 from utils.http_utils import HTTPResponse, PredictRequest
 
 import dicom2nifti.settings as settings
@@ -21,6 +24,19 @@ import dicom2nifti.settings as settings
 settings.disable_validate_slice_increment()
 settings.set_resample_spline_interpolation_order(1)
 settings.set_resample_padding(-1000)
+
+# Bounds checked against the DICOM headers before any pixel data is decoded.
+MAX_ROWS = 2048
+MAX_COLUMNS = 2048
+MAX_INSTANCES = 2048
+MAX_FRAMES = 2048
+MAX_DECODED_BYTES = 2 * 1024**3
+MAX_RESAMPLED_VOXELS = MAX_DECODED_BYTES // 2
+PIXEL_DATA_KEYWORDS = ("PixelData", "FloatPixelData", "DoubleFloatPixelData")
+
+# pydicom falls back to Pillow when GDCM rejects a frame; Pillow sizes its output
+# from the codestream header, not from the validated Rows and Columns.
+Image.MAX_IMAGE_PIXELS = MAX_ROWS * MAX_COLUMNS
 
 
 class BasePredictionService:
@@ -239,20 +255,92 @@ class BasePredictionService:
     def _extract_pydicom_series(self, seriesInstanceImages: Dict[str, Dict[str, str]]) -> List[List[pydicom.Dataset]]:
         """Extract and sort pydicom datasets from base64 encoded instances"""
         all_series_pydicom = []
+        decoded_bytes = 0
         
         for _, series in seriesInstanceImages.items():
+            if len(series) > MAX_INSTANCES:
+                raise ValueError(f"Series has {len(series)} instances (> {MAX_INSTANCES})")
+
             # Decode base64 instances
             dicoms = [base64.b64decode(instance) for _, instance in series.items()]
             
             # Create pydicom datasets
-            instances = [pydicom.dcmread(BytesIO(instance), force=True) for instance in dicoms]
-            check_series_pixel_data(instances)
+            instances = [self._read_instance(instance) for instance in dicoms]
+
+            # Every series is converted and kept in memory, so the budget spans the request
+            for instance in instances:
+                decoded_bytes += self._decoded_pixel_bytes(instance)
+                if decoded_bytes > MAX_DECODED_BYTES:
+                    raise ValueError(f"Decoded pixel data would exceed {MAX_DECODED_BYTES} bytes")
             
             # Sort instances by InstanceNumber
             instances.sort(key=lambda x: x.InstanceNumber)
             all_series_pydicom.append(instances)
         
         return all_series_pydicom
+
+    @staticmethod
+    def _read_instance(instance: bytes) -> pydicom.Dataset:
+        """Read a DICOM instance, refusing deflated datasets that dcmread would inflate unbounded"""
+        stream = BytesIO(instance)
+        pydicom.filereader.read_preamble(stream, True)
+        file_meta = pydicom.filereader._read_file_meta_info(stream)
+        if file_meta.get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+            raise ValueError("Deflated Explicit VR Little Endian instances are not supported")
+        stream.seek(0)
+        return pydicom.dcmread(stream, force=True)
+
+    @staticmethod
+    def _bounded_header_int(instance: pydicom.Dataset, keyword: str, maximum: int) -> int:
+        value = instance.get(keyword)
+        if not isinstance(value, int) or not 1 <= value <= maximum:
+            raise ValueError(f"{keyword} {value!r} is outside 1..{maximum}")
+        return value
+
+    def _decoded_pixel_bytes(self, instance: pydicom.Dataset) -> int:
+        """Return the bytes pydicom and dicom2nifti will allocate for the instance's pixel data.
+
+        Raises before any decode when a header value is out of bounds, and pins the
+        decode to the validated frame count.
+        """
+        if not any(keyword in instance for keyword in PIXEL_DATA_KEYWORDS):
+            return 0
+
+        rows = self._bounded_header_int(instance, "Rows", MAX_ROWS)
+        columns = self._bounded_header_int(instance, "Columns", MAX_COLUMNS)
+        samples_per_pixel = self._bounded_header_int(instance, "SamplesPerPixel", 3)
+        bits_allocated = self._bounded_header_int(instance, "BitsAllocated", 64)
+
+        # pydicom decodes an absent, empty or zero Number of Frames as one frame
+        if instance.get("NumberOfFrames") in (None, 0):
+            frames = 1
+        else:
+            frames = self._bounded_header_int(instance, "NumberOfFrames", MAX_FRAMES)
+
+        # dicom2nifti allocates an enhanced multiframe block from the per-frame groups
+        if "PerFrameFunctionalGroupsSequence" in instance:
+            stacks, stack_slices = dicom2nifti_common.multiframe_get_stack_count([instance])
+            block_frames = int(stacks) * int(stack_slices)
+            if block_frames > MAX_FRAMES:
+                raise ValueError(f"Multiframe block has {block_frames} frames (> {MAX_FRAMES})")
+            frames = max(frames, block_frames)
+
+        # JPEG decoding otherwise appends frames found beyond Number of Frames
+        instance.pixel_array_options(allow_excess_frames=False)
+
+        bytes_per_sample = (bits_allocated + 7) // 8
+        return rows * columns * samples_per_pixel * bytes_per_sample * frames
+
+    def check_resampled_voxels(self, shape, spacing, target_spacing) -> None:
+        """Refuse a volume whose resampling to the model spacing would exceed MAX_RESAMPLED_VOXELS"""
+        voxels = 1
+        for size, current, target in zip(shape, spacing, target_spacing):
+            length = abs(size * float(current) / float(target))
+            if not math.isfinite(length):
+                raise ValueError(f"Voxel spacing {tuple(spacing)} cannot be resampled")
+            voxels *= round(length)
+        if voxels > MAX_RESAMPLED_VOXELS:
+            raise ValueError(f"Resampled volume would hold {voxels} voxels (> {MAX_RESAMPLED_VOXELS})")
     
     def _convert_series_to_nifti(self, all_series_pydicom: List[List[pydicom.Dataset]]) -> List[nib.Nifti1Image]:
         """Convert pydicom series to nifti images"""

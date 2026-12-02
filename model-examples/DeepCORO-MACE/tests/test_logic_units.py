@@ -1,7 +1,6 @@
 """Inference contracts exercised with real tensors, without model weights or a GPU."""
 
 import asyncio
-import base64
 import json
 import sys
 from pathlib import Path
@@ -79,30 +78,15 @@ def test_all_nine_heads_are_postprocessed_and_grouped_in_report(service):
     assert "non des risques cliniques étalonnés" in html
 
 
-def test_metadata_keeps_both_diagnostic_coronary_territories(service):
-    dicoms = [SimpleNamespace(SeriesInstanceUID=str(i)) for i in range(4)]
-    metadata = {
-        "0": {"status": "diagnostic", "main_structure": "Left Coronary"},
-        "1": {"status": "diagnostic", "main_structure": "Right Coronary"},
-        "2": {"status": "diagnostic", "main_structure": "Aorta"},
-        "3": {"status": "non-diagnostic", "main_structure": "Right Coronary"},
-    }
-    assert service._filter_dicoms_with_metadata(dicoms, metadata) == dicoms[:2]
-
-
 @pytest.mark.parametrize("handler", ["_handle_json_output", "_handle_html_output"])
-def test_metadata_excluding_every_video_does_not_restore_excluded_inputs(service, monkeypatch, handler):
+def test_additional_metadata_does_not_exclude_inputs(service, monkeypatch, handler):
     dicoms = [SimpleNamespace(SeriesInstanceUID="1")]
     request = SimpleNamespace(additionalMetadata={"1": {"status": "non-diagnostic"}})
     monkeypatch.setattr(service, "_decode_dicoms", lambda request: dicoms)
     seen = []
     monkeypatch.setattr(service, "_run_inference", lambda inputs: seen.append(inputs))
-    result = asyncio.run(getattr(service, handler)(request))
-    assert seen == [[]]
-    if handler == "_handle_json_output":
-        assert result["predictions"] == {}
-    else:
-        assert b"No video" in base64.b64decode(result["htmlBase64"])
+    asyncio.run(getattr(service, handler)(request))
+    assert seen == [dicoms]
 
 
 def test_zero_frame_avi_returns_none_and_releases_capture(service, monkeypatch, tmp_path):
@@ -148,15 +132,18 @@ def test_empty_video_does_not_abort_later_valid_video_and_padding_mask(service, 
 
 
 def test_rectangular_dicom_uses_rows_as_height_and_columns_as_width(monkeypatch):
-    class FakeDicom(dict):
-        pixel_array = np.zeros((2, 12, 20), dtype=np.uint8)
-        PhotometricInterpretation = "MONOCHROME2"
-
-    dicom = FakeDicom({(0x28, 0x10): SimpleNamespace(value=12),
-                       (0x28, 0x11): SimpleNamespace(value=20)})
+    dicom = pydicom.Dataset()
+    dicom.file_meta = pydicom.dataset.FileMetaDataset()
+    dicom.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
+    dicom.NumberOfFrames, dicom.Rows, dicom.Columns = 2, 12, 20
+    dicom.SamplesPerPixel = 1
+    dicom.PhotometricInterpretation = "MONOCHROME2"
+    dicom.PixelRepresentation = 0
+    dicom.BitsAllocated = dicom.BitsStored = 8
+    dicom.HighBit = 7
+    dicom.PixelData = np.zeros((2, 12, 20), dtype=np.uint8).tobytes()
     sizes, frames = [], []
     writer = SimpleNamespace(write=lambda frame: frames.append(frame), release=lambda: None)
-    monkeypatch.setattr(logic, "decode_pixel_array", lambda dicom: dicom.pixel_array)
     monkeypatch.setattr(logic.cv, "VideoWriter", lambda path, codec, fps, size: sizes.append(size) or writer)
     assert logic._dicom_to_avi(dicom, "rectangular.avi") == "rectangular.avi"
     assert sizes == [(20, 12)]
