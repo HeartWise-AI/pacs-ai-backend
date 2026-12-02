@@ -3,7 +3,6 @@ import json
 import os
 import pprint
 import uuid
-from io import BytesIO
 
 import cv2 as cv
 import numpy as np
@@ -12,6 +11,7 @@ import torch
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from torchvision.transforms import v2
+from utils.dicom_bounds import read_dicom, release_decoded_pixels, within_decode_bounds
 from utils.dicom_pixels import to_display_uint8
 from utils.genericLogic import BasePredictionService
 from utils.html_parser import HTMLParser
@@ -588,7 +588,7 @@ class CustomPredictionService(BasePredictionService):
         for series_number in request.seriesInstanceImages:
             for instance_number in request.seriesInstanceImages[series_number]:
                 dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                dicoms.append(pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64))))
+                dicoms.append(read_dicom(base64.b64decode(dicom_base64)))
 
         dicoms = self._select_diagnostic_runs(dicoms, request.additionalMetadata)
         if not dicoms:
@@ -665,7 +665,7 @@ class CustomPredictionService(BasePredictionService):
                             continue
                                             
                         # Load DICOM
-                        dicom = pydicom.dcmread(BytesIO(dicom_data))
+                        dicom = read_dicom(dicom_data)
                         dicoms.append(dicom)
                         
                     except Exception as e:
@@ -978,8 +978,13 @@ def process_dicom_video(
         Optional[str]: The path to the converted AVI file, or None if conversion failed.
     """
         
+    if not within_decode_bounds(dicom):
+        print(f"Error: DICOM pixel data exceeds the angiogram decode limits - {getattr(dicom, 'SeriesInstanceUID', '?')}")
+        return None
+
     # get pixel array
     video: np.ndarray = dicom.pixel_array
+    release_decoded_pixels(dicom)
     
     # Insure extracted array is 3D
     if len(video.shape) != 3:
