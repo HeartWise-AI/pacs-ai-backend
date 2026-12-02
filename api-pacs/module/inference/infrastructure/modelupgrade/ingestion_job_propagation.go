@@ -48,6 +48,29 @@ type IngestionJobPropagator struct {
 	pollInterval time.Duration
 }
 
+const activateIngestionJobs = `UPDATE ingestion_jobs AS job
+		SET container_id = :container_id,
+			model_id = :registration_id,
+			model_version = :model_version,
+			status = CASE WHEN job.id = ANY(:running_ids)
+				THEN CAST(:running_status AS inference_ingestion_job_status)
+				ELSE CAST(:stopped_status AS inference_ingestion_job_status) END,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE job.tenant_id = :tenant_id
+			AND job.id = ANY(:job_ids)
+			AND job.status = :stopped_status
+			AND NOT EXISTS (
+				SELECT 1 FROM ingestion_candidates AS candidate
+				WHERE candidate.ingestion_job_id = job.id
+					AND candidate.processing_status IN (:candidate_queued_status, :candidate_running_status)
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM ingestion_processing_jobs AS processing
+				JOIN ingestion_candidates AS candidate ON candidate.id = processing.candidate_id
+				WHERE candidate.ingestion_job_id = job.id
+					AND processing.status IN (:processing_pending_status, :processing_queued_status, :processing_running_status)
+			)`
+
 func NewIngestionJobPropagator(
 	database postgresTypes.PostgresSQLDBHandlerInterface,
 	config IngestionJobPropagatorConfig,
@@ -172,26 +195,7 @@ func (propagator *IngestionJobPropagator) Activate(
 	}
 	jobIDs := propagationJobIDs(plan.Jobs)
 	runningIDs := propagationRunningJobIDs(plan.Jobs)
-	result, err := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs AS job
-		SET container_id = :container_id,
-			model_id = :registration_id,
-			model_version = :model_version,
-			status = CASE WHEN job.id = ANY(:running_ids) THEN :running_status ELSE :stopped_status END,
-			updated_at = CURRENT_TIMESTAMP
-		WHERE job.tenant_id = :tenant_id
-			AND job.id = ANY(:job_ids)
-			AND job.status = :stopped_status
-			AND NOT EXISTS (
-				SELECT 1 FROM ingestion_candidates AS candidate
-				WHERE candidate.ingestion_job_id = job.id
-					AND candidate.processing_status IN (:candidate_queued_status, :candidate_running_status)
-			)
-			AND NOT EXISTS (
-				SELECT 1 FROM ingestion_processing_jobs AS processing
-				JOIN ingestion_candidates AS candidate ON candidate.id = processing.candidate_id
-				WHERE candidate.ingestion_job_id = job.id
-					AND processing.status IN (:processing_pending_status, :processing_queued_status, :processing_running_status)
-			)`, map[string]interface{}{
+	result, err := tx.NamedExecContext(ctx, activateIngestionJobs, map[string]interface{}{
 		"tenant_id": plan.TenantID, "job_ids": pq.Array(jobIDs), "running_ids": pq.Array(runningIDs),
 		"container_id": plan.Target.ContainerID, "registration_id": plan.RegistrationID,
 		"model_version":             plan.Target.ModelVersion,

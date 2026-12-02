@@ -2,6 +2,7 @@ package modelupgrade
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,29 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
+
+func TestActivateIngestionJobsCastsEnumStatusAndCompilesAsNamedQuery(t *testing.T) {
+	if strings.Contains(activateIngestionJobs, "::") {
+		t.Fatal("named query must use CAST instead of PostgreSQL :: syntax")
+	}
+	compiled, _, err := sqlx.Named(activateIngestionJobs, map[string]interface{}{
+		"container_id": "container", "registration_id": "registration", "model_version": "2.2.6",
+		"running_ids": []string{"running"}, "running_status": entity.InferenceIngestionJobStatusRunning,
+		"stopped_status": entity.InferenceIngestionJobStatusStopped, "tenant_id": "tenant",
+		"job_ids":                   []string{"running", "stopped"},
+		"candidate_queued_status":   entity.InferenceIngestionCandidateProcessingStatusQueued,
+		"candidate_running_status":  entity.InferenceIngestionCandidateProcessingStatusRunning,
+		"processing_pending_status": entity.InferenceIngestionProcessingJobStatusPending,
+		"processing_queued_status":  entity.InferenceIngestionProcessingJobStatusQueued,
+		"processing_running_status": entity.InferenceIngestionProcessingJobStatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("compile activation named query: %v", err)
+	}
+	if got := strings.Count(compiled, "CAST(? AS inference_ingestion_job_status)"); got != 2 {
+		t.Fatalf("compiled activation query has %d enum casts, want 2: %s", got, compiled)
+	}
+}
 
 type propagationTestDatabase struct {
 	postgresTypes.PostgresSQLDBHandlerInterface
