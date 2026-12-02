@@ -200,7 +200,7 @@ func (backend *identityBackend) callsMatching(fragment string) []identityCall {
 type sentMessage struct {
 	Recipient string
 	Subject   string
-	HTML      string
+	Text      string
 }
 
 type mailBackend struct {
@@ -216,7 +216,7 @@ func (backend *mailBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	message := sentMessage{
 		Recipient: r.FormValue("to"),
 		Subject:   r.FormValue("subject"),
-		HTML:      r.FormValue("html"),
+		Text:      r.FormValue("text"),
 	}
 	backend.mu.Lock()
 	backend.messages = append(backend.messages, message)
@@ -342,7 +342,7 @@ func TestForgotPasswordUsesOneResponseForEveryAccountState(t *testing.T) {
 
 	verifiedMail := harness.mail.to(verifiedForgotPasswordEmail)
 	require.Len(t, verifiedMail, 1)
-	require.Contains(t, verifiedMail[0].HTML, "https://example.test/action?email="+verifiedForgotPasswordEmail+"&type=PASSWORD_RESET")
+	require.Contains(t, verifiedMail[0].Text, "https://example.test/action?email="+verifiedForgotPasswordEmail+"&type=PASSWORD_RESET")
 	require.Empty(t, harness.mail.to(unverifiedForgotPasswordEmail))
 	require.Empty(t, harness.mail.to(missingForgotPasswordEmail))
 
