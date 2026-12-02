@@ -18,7 +18,12 @@ import (
 type DockerInferenceAPI struct{}
 
 var metadataClient = newMetadataClient()
-var predictionClient = &http.Client{Timeout: 5 * time.Minute}
+var predictionClient = &http.Client{
+	Timeout: 5 * time.Minute,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // GetModelInfo gets the model info from the docker inference API
 func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName string) (types.GetModelInfoResponse, error) {
