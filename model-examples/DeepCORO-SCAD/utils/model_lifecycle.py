@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import signal
 from collections.abc import Callable
@@ -9,8 +10,12 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, FastAPI, Request
 from utils.http_utils import HTTPResponse
+
+# api-pacs sets a distinct random value in each model container it creates and
+# presents it as a bearer token. Without it the lifecycle routes refuse every call.
+MODEL_CONTROL_TOKEN_ENV = "PACS_AI_MODEL_CONTROL_TOKEN"
 
 MODEL_ACTIVITY_PATHS = frozenset(
     {
@@ -219,8 +224,37 @@ class ModelLifecycle:
         self._process_terminator(self._pid_getter(), signal.SIGTERM)
 
 
-def install_model_lifecycle_routes(app: FastAPI, lifecycle: ModelLifecycle) -> None:
-    async def get_runtime():
+def install_model_lifecycle_routes(
+    app: FastAPI,
+    lifecycle: ModelLifecycle,
+    *,
+    control_token: str | None = None,
+) -> None:
+    expected = (
+        control_token
+        if control_token is not None
+        else os.environ.get(MODEL_CONTROL_TOKEN_ENV, "")
+    ).encode()
+
+    def authorized(request: Request) -> bool:
+        scheme, _, presented = request.headers.get("authorization", "").partition(" ")
+        return (
+            bool(expected)
+            and scheme.lower() == "bearer"
+            and hmac.compare_digest(presented.strip().encode(), expected)
+        )
+
+    def unauthorized():
+        return HTTPResponse(
+            status=401,
+            success=False,
+            message="Model lifecycle credentials are missing or invalid",
+            error_code="UNAUTHORIZED",
+        ).to_response()
+
+    async def get_runtime(request: Request):
+        if not authorized(request):
+            return unauthorized()
         return HTTPResponse(
             status=200,
             success=True,
@@ -228,7 +262,9 @@ def install_model_lifecycle_routes(app: FastAPI, lifecycle: ModelLifecycle) -> N
             data=await lifecycle.runtime(),
         ).to_response()
 
-    async def load_model():
+    async def load_model(request: Request):
+        if not authorized(request):
+            return unauthorized()
         try:
             runtime = await lifecycle.load()
         except ModelLifecycleError as exc:
@@ -246,7 +282,9 @@ def install_model_lifecycle_routes(app: FastAPI, lifecycle: ModelLifecycle) -> N
             data=runtime,
         ).to_response()
 
-    async def unload_model(background_tasks: BackgroundTasks):
+    async def unload_model(request: Request, background_tasks: BackgroundTasks):
+        if not authorized(request):
+            return unauthorized()
         runtime, restart_required = await lifecycle.unload()
         if restart_required:
             background_tasks.add_task(lifecycle.restart_process)

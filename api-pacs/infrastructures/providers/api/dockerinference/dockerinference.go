@@ -15,7 +15,15 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-type DockerInferenceAPI struct{}
+// ModelControlTokens resolves the lifecycle credential of a model container by
+// the name it answers to on the model network.
+type ModelControlTokens interface {
+	ModelControlToken(ctx context.Context, containerName string) (string, error)
+}
+
+type DockerInferenceAPI struct {
+	ControlTokens ModelControlTokens
+}
 
 var metadataClient = newMetadataClient()
 var predictionClient = &http.Client{Timeout: 5 * time.Minute}
