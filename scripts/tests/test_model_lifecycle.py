@@ -27,6 +27,12 @@ def load_lifecycle_module():
 
 
 LIFECYCLE = load_lifecycle_module()
+CONTROL_TOKEN = "placeholder-control-token"
+
+
+def authorized_request(authorization: str | None):
+    headers = [] if authorization is None else [(b"authorization", authorization.encode())]
+    return LIFECYCLE.Request({"type": "http", "headers": headers})
 
 
 class ModelServiceDouble:
@@ -275,14 +281,18 @@ class ModelLifecycleTests(unittest.TestCase):
                 pid_getter=lambda: 1234,
             )
             app = LIFECYCLE.FastAPI()
-            LIFECYCLE.install_model_lifecycle_routes(app, lifecycle)
+            LIFECYCLE.install_model_lifecycle_routes(
+                app, lifecycle, control_token=CONTROL_TOKEN
+            )
             unload_endpoint = next(
                 route.endpoint
                 for route in app.routes
                 if route.path == "/inference/model/unload"
             )
             background_tasks = LIFECYCLE.BackgroundTasks()
-            response = await unload_endpoint(background_tasks)
+            response = await unload_endpoint(
+                authorized_request(f"Bearer {CONTROL_TOKEN}"), background_tasks
+            )
             calls_before_response_completion = list(calls)
             await response.background()
             return response, background_tasks, calls_before_response_completion, calls
@@ -293,6 +303,49 @@ class ModelLifecycleTests(unittest.TestCase):
         self.assertEqual(1, len(background_tasks.tasks))
         self.assertEqual([], before)
         self.assertEqual([(1234, signal.SIGTERM)], after)
+
+    def test_routes_accept_only_the_configured_control_token(self):
+        async def call(route_path, control_token, authorization, *args):
+            service = ModelServiceDouble(loaded=True)
+            signals = []
+            lifecycle = self.make_lifecycle(
+                service,
+                process_terminator=lambda pid, process_signal: signals.append(
+                    (pid, process_signal)
+                ),
+                pid_getter=lambda: 1234,
+            )
+            app = LIFECYCLE.FastAPI()
+            LIFECYCLE.install_model_lifecycle_routes(
+                app, lifecycle, control_token=control_token
+            )
+            endpoint = next(
+                route.endpoint for route in app.routes if route.path == route_path
+            )
+            response = await endpoint(authorized_request(authorization), *args)
+            return response.status_code, service.stop_calls
+
+        unload = "/inference/model/unload"
+        for control_token, authorization in [
+            ("", "Bearer "),
+            (CONTROL_TOKEN, None),
+            (CONTROL_TOKEN, f"Basic {CONTROL_TOKEN}"),
+            (CONTROL_TOKEN, f"Bearer {CONTROL_TOKEN}-other"),
+        ]:
+            with self.subTest(control_token=control_token, authorization=authorization):
+                status, stops = asyncio.run(
+                    call(unload, control_token, authorization, LIFECYCLE.BackgroundTasks())
+                )
+                self.assertEqual((401, 0), (status, stops))
+
+        status, stops = asyncio.run(
+            call(unload, CONTROL_TOKEN, f"bearer {CONTROL_TOKEN}", LIFECYCLE.BackgroundTasks())
+        )
+        self.assertEqual((200, 1), (status, stops))
+        status, _ = asyncio.run(
+            call("/inference/model/runtime", CONTROL_TOKEN, f"Bearer {CONTROL_TOKEN}")
+        )
+        self.assertEqual(200, status)
 
 
 if __name__ == "__main__":

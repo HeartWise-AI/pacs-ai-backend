@@ -51,7 +51,6 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
-	MemoryLimitsJSON   string
 }
 
 type CreateContainer struct {
@@ -72,7 +71,8 @@ type CreateCandidateContainer struct {
 	// KeepActiveConfiguration recreates the active container as it runs now:
 	// its environment, labels, command, entrypoint, restart policy and extra
 	// network aliases are kept and Envs is ignored. Only the GPU device request
-	// and the container's own identity (name, ID aliases, host ports) change.
+	// and the container's own identity (name, ID aliases, host ports, model
+	// control token) change.
 	KeepActiveConfiguration bool
 	// ExpectedImageID, when set with KeepActiveConfiguration, must be the local
 	// image the active container runs; otherwise nothing is created.

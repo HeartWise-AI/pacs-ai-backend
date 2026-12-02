@@ -51,10 +51,11 @@ class CustomPredictionService(BasePredictionService):
         # Get the first series
         serie = series_list_pydicom[0]
         nifti_image = series_list_nifti[0]
+        props = self._create_props_from_nifti_and_dicom(serie[0])
+        self.check_resampled_voxels(nifti_image.shape[:3][::-1], props['spacing'], self.predictor.configuration_manager.spacing)
         
         # Make predictions on the first series (nifti)
         img = np.clip(np.expand_dims(nifti_image.get_fdata().T, 0), -10, 140)
-        props = self._create_props_from_nifti_and_dicom(serie[0])
         pred = self.predictor.predict_from_list_of_npy_arrays([img], None, [props], None, 2, save_probabilities=False, num_processes_segmentation_export=2)
 
 

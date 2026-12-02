@@ -76,6 +76,10 @@ details.method[open]>summary{border-bottom:1px solid var(--line);margin-bottom:1
 .method-body .seg.is-possible{background:color-mix(in srgb,var(--y-bg) 30%,transparent);box-shadow:inset 3px 0 0 var(--y-edge)}
 .method-body .bar.hit .fill{background:var(--r-bg)} .method-body .bar.possible .fill{background:var(--y-edge)}
 .method-body .possible-note{color:var(--ink);font-weight:600}
+.phys-halo{fill:none;stroke:var(--r-bg);stroke-opacity:.22;stroke-linecap:round}
+.phys-tag rect{fill:var(--card);stroke:var(--r-bg);stroke-width:2;stroke-dasharray:6 3}
+.phys-tag text{fill:var(--r-bg);font:700 13px/1 var(--font)}
+.sw.phys{background:color-mix(in srgb,var(--r-bg) 22%,transparent);outline:2px dashed var(--r-bg);outline-offset:-2px}
 """
 
 TAG_EN = {"calcif": "Calcified", "thrombus": "Thrombus", "cto": "CTO flag"}
@@ -210,7 +214,7 @@ def table_groups(preds: dict) -> list:
     return out
 
 
-def compact_table(preds: dict, segs: dict, off: dict, region: tuple) -> str:
+def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: bool = False) -> str:
     cuts = preds.get("lesion_thresholds") or {}
     tables = []
     for label, names in table_groups(preds):
@@ -237,7 +241,7 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple) -> str:
                     *(TAG_EN[k] for k in LESION_NAMES if v.get(k) and not (k == "cto" and is_occluded(v))),
                     "Possible stent" if v.get("possible_stent") else None, "FFR/iFR region" if g in region else None]
             chips = "".join(f'<span class="chip warn">{escape(t)}</span>' for t in tags if t)
-            value = "100%" if is_occluded(v) else f"{pct}%"
+            value = fr.rounded_text(v) if round_pct else "100%" if is_occluded(v) else f"{pct}%"
             rows.append(f'<tr title="{escape(tip)}"><td>{SEGMENT_NAMES[g]}{chips}</td><td class="num">{value}</td>'
                         f'<td class="cat"><span class="cat-chip {band}{" possible" if possible else ""}">'
                         f'{escape(en)} · {escape(fr_cat)}</span></td></tr>')
@@ -255,14 +259,14 @@ def final_box(reading: dict) -> str:
             f'<div class="fr-grid">{block("en", "English")}{block("fr", "Français")}</div></section>')
 
 
-def explain_compact(items: list[dict], segs: dict) -> str:
+def explain_compact(items: list[dict], segs: dict, round_pct: bool = False) -> str:
     if not items:
         return ""
     cards = []
     for it in items:
         g = it["segment"]
         v = segs.get(g)
-        head = f'<h3>{escape(SEGMENT_NAMES.get(g, g))}' + (f' <span>{"100%" if is_occluded(v) else str(displayed_pct(v)) + "%"}</span>' if v else "") + "</h3>"
+        head = f'<h3>{escape(SEGMENT_NAMES.get(g, g))}' + (f' <span>{fr.rounded_text(v) if round_pct else "100%" if is_occluded(v) else str(displayed_pct(v)) + "%"}</span>' if v else "") + "</h3>"
         share = it.get("opposite_side_attention")
         warn = (f' <span class="side-share warn">⚠ {share * 100:.0f}% of the attention is on runs of the other coronary '
                 f'side.</span>' if share is not None and share >= OPPOSITE_SIDE_WARN else "")
@@ -299,9 +303,21 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
     region = (tuple(phys["region"]) if phys and "region" in phys and phys.get("assessed") is not False
               and (phys["ffr_abnormal"] or phys["ifr_abnormal"]) else ())
     cuts = preds.get("lesion_thresholds", {})
+    rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
+    phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
+    round_pct = rules not in ("fr1", "fr2")  # 2.2.6: labels and table to the nearest 10
+    physiology = None
+    if phys_call and phys.get("region"):
+        hit = " · ".join(n + (f" {phys[k]:.2f}" if rules not in ("fr1", "fr2") and isinstance(phys.get(k), (int, float))
+                                else "") for k, n in (("ffr", "FFR"), ("ifr", "iFR")) if phys[f"{k}_abnormal"])
+        physiology = {"region": list(phys["region"]), "en": f"{hit} abnormal (predicted)" if rules in ("fr1", "fr2") else f"{hit}\nabnormal (predicted)",
+                      "title": f"{phys_call[0][0].upper()}{phys_call[0][1:]} · {phys_call[1]}. Predicted, does not "
+                               "replace invasive measurement."}
     legend = (LEGEND + (f'<span><i class="sw notimaged"></i>{NOT_IMAGED}</span>' if off and side in SIDE_LABEL else "")
               + f'<span>{legend_cartoon("cto")}Occlusion: no flow beyond (grey) · Occlusion</span>'
-              f'<span>{legend_cartoon("calcif")}Calcification</span><span>{legend_cartoon("thrombus")}Thrombus</span>')
+              f'<span>{legend_cartoon("calcif")}Calcification</span><span>{legend_cartoon("thrombus")}Thrombus</span>'
+              + ('<span><i class="sw phys"></i>Predicted FFR/iFR abnormal · FFR/iFR prédite anormale</span>'
+                 if physiology else ""))
     notes = []
     if phys and phys.get("assessed") is not False:
         call = lambda k, en: (en if phys[f"{k}_abnormal"] else "normal")
@@ -312,7 +328,6 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
     if stent:
         notes.append(f"Possible stent: {', '.join(stent)}. The grade may be unreliable after PCI.")
     drawn = ("Left dominant" if left else "Right dominant") + ("" if dom else " (not provided)")
-    rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DeepCORO-JEPA Coronary Report</title>
@@ -326,12 +341,13 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
 {final_box(preds["final_reading"])}
 <section class="card schema-card">
   <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">{drawn}. Hover a label for details.</span></div>
-  <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands)}</div>
+  <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands, physiology=physiology,
+                              pct_label=fr.rounded_text if round_pct else None)}</div>
   <div class="legend">{legend}</div>
 </section>
-<section class="card"><h2>Segments</h2>{compact_table(preds, segs, off, region)}
+<section class="card"><h2>Segments</h2>{compact_table(preds, segs, off, region, round_pct)}
 {"".join(f'<p class="note-line">{escape(n)}</p>' for n in notes)}</section>
-{explain_compact(preds.get("explainability") or [], segs)}
+{explain_compact(preds.get("explainability") or [], segs, round_pct)}
 <p class="disclaimer">{escape(recommendation)}</p>
 <details class="method" id="method"><summary>Method details · Détails de la méthode</summary><div class="method-body">
 <div class="mgrid">{phys_block(phys)}{flags_block(preds, segs)}</div>

@@ -290,24 +290,6 @@ class CustomPredictionService(BasePredictionService):
             "presentable": True,
         }
 
-    # -- DICOM filtering -------------------------------------------------
-
-    def _filter_dicoms_with_metadata(
-        self, dicoms: list[pydicom.Dataset], metadata: dict
-    ) -> list[pydicom.Dataset]:
-        """Keep diagnostic acquisitions from both coronary territories."""
-        filtered = []
-        for dicom in dicoms:
-            meta = metadata.get(str(dicom.SeriesInstanceUID))
-            if not meta:
-                continue
-            if meta.get("status") != "diagnostic":
-                continue
-            if meta.get("main_structure") not in ("Left Coronary", "Right Coronary"):
-                continue
-            filtered.append(dicom)
-        return filtered
-
     # -- HTML report -----------------------------------------------------
 
     def _render_html(self, preds: dict[str, float], recs: dict[str, object]) -> str:
@@ -423,8 +405,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
 
         outputs = self._run_inference(dicoms)
         if outputs is None:
@@ -441,8 +421,6 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_json_output(self, request: PredictRequest):
         dicoms = self._decode_dicoms(request)
-        if request.additionalMetadata:
-            dicoms = self._filter_dicoms_with_metadata(dicoms, request.additionalMetadata)
 
         outputs = self._run_inference(dicoms)
         if outputs is None:

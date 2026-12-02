@@ -29,6 +29,7 @@ Copy `scripts/concurrent-inference.example.json` outside the repository's tracke
 - `serverConfiguration`: tested PACS-AI GPU, CPU, system RAM, manager budget, and safety margin.
 - `dicomPaths`: fixed, de-identified fixture files or directories.
 - `lifecycleUrl`: model lifecycle API reachable from the load generator.
+- `lifecycleTokenEnv`: name of the environment variable that holds the model container's `PACS_AI_MODEL_CONTROL_TOKEN`. The lifecycle routes refuse requests without it. Each container has its own token; read it with `docker inspect` on the PACS-AI host and never commit it.
 
 `requireColdStart=true` requires every model to define `lifecycleUrl`. The preflight is read-only: it verifies that every configured runtime is `UNLOADED` and that the manager reports zero loaded models and zero resident reservation. It never unloads behind the manager's back.
 

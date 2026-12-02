@@ -6,6 +6,9 @@ import json
 import os
 import torch
 
+# totalsegmentator(fast=True, task="total") resamples the input to this isotropic spacing
+FAST_SPACING_MM = 3.0
+
 
 class CustomPredictionService(BasePredictionService):
     def load_model(self, config: Config):
@@ -31,8 +34,11 @@ class CustomPredictionService(BasePredictionService):
         # Get the first series
         serie = series_list_pydicom[0]
 
+        nifti_image = series_list_nifti[0]
+        self.check_resampled_voxels(nifti_image.shape[:3], nifti_image.header.get_zooms()[:3], (FAST_SPACING_MM,) * 3)
+
         # Make predictions on the first series (nifti)
-        pred = CustomPredictionService.models['totalsegmentator'](series_list_nifti[0], device="gpu", fast=True, task="total") 
+        pred = CustomPredictionService.models['totalsegmentator'](nifti_image, device="gpu", fast=True, task="total") 
 
         # Reorient Predictions for OHIF display (only accepts 1 pydicom series).
         # reorient_labelmap takes the NIfTI image and reads its data itself;
