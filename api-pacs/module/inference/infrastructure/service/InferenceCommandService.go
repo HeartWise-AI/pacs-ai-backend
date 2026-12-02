@@ -3435,7 +3435,7 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 	predictRequest := dockerInferenceTypes.PredictRequest{
 		SeriesInstanceImages:   seriesInstanceImages,
 		SeriesInstanceMetadata: seriesInstanceMetadata,
-		AdditionalMetadata:     data.AdditionalMetadata,
+		AdditionalMetadata:     declaredAdditionalMetadata(modelInfo.Data.SupportedAdditionalMetadata, data.SeriesInstanceUIDs, data.AdditionalMetadata),
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
 	}
 
