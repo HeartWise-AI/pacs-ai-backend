@@ -1,0 +1,352 @@
+package modelupgrade
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
+
+	postgresTypes "api-pacs/infrastructures/database/postgresql/types"
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/domain/entity"
+)
+
+type IngestionJobPropagationRequest struct {
+	TenantID       string
+	RegistrationID string
+	Previous       *entity.InferenceModelDeployment
+	Target         entity.InferenceModelDeployment
+}
+
+type ingestionJobPropagationSnapshot struct {
+	ID           string                             `db:"id"`
+	TenantID     string                             `db:"tenant_id"`
+	ContainerID  string                             `db:"container_id"`
+	ModelID      string                             `db:"model_id"`
+	ModelVersion string                             `db:"model_version"`
+	Status       entity.InferenceIngestionJobStatus `db:"status"`
+}
+
+type IngestionJobPropagationPlan struct {
+	TenantID       string
+	RegistrationID string
+	Target         entity.InferenceModelDeployment
+	Jobs           []ingestionJobPropagationSnapshot
+}
+
+type IngestionJobPropagatorConfig struct {
+	PollInterval time.Duration
+}
+
+type IngestionJobPropagator struct {
+	database     postgresTypes.PostgresSQLDBHandlerInterface
+	pollInterval time.Duration
+}
+
+func NewIngestionJobPropagator(
+	database postgresTypes.PostgresSQLDBHandlerInterface,
+	config IngestionJobPropagatorConfig,
+) (*IngestionJobPropagator, error) {
+	if database == nil {
+		return nil, errors.New("ingestion job propagation database is required")
+	}
+	if config.PollInterval <= 0 {
+		config.PollInterval = 250 * time.Millisecond
+	}
+	return &IngestionJobPropagator{database: database, pollInterval: config.PollInterval}, nil
+}
+
+func (propagator *IngestionJobPropagator) PrepareAndDrain(
+	ctx context.Context,
+	request IngestionJobPropagationRequest,
+) (*IngestionJobPropagationPlan, error) {
+	request.TenantID = strings.TrimSpace(request.TenantID)
+	request.RegistrationID = strings.TrimSpace(request.RegistrationID)
+	request.Target.ContainerID = strings.TrimSpace(request.Target.ContainerID)
+	request.Target.ModelVersion = strings.TrimSpace(request.Target.ModelVersion)
+	if request.TenantID == "" || request.RegistrationID == "" ||
+		request.Target.ContainerID == "" || request.Target.ModelVersion == "" {
+		return nil, errors.New(apiError.InvalidPayload)
+	}
+
+	previousContainerID, previousArtifactID := "", ""
+	if request.Previous != nil {
+		previousContainerID = strings.TrimSpace(request.Previous.ContainerID)
+		previousArtifactID = strings.TrimSpace(request.Previous.ArtifactModelID)
+	}
+	tx, err := propagator.database.Begin()
+	if err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const selectLinked = `SELECT id, tenant_id, container_id, model_id, model_version, status
+		FROM ingestion_jobs
+		WHERE tenant_id = :tenant_id
+			AND (model_id = :registration_id
+				OR container_id = :previous_container_id
+				OR (:previous_artifact_id <> '' AND model_id = :previous_artifact_id))
+		ORDER BY id
+		FOR UPDATE`
+	rows, err := sqlx.NamedQueryContext(ctx, tx, selectLinked, map[string]interface{}{
+		"tenant_id": request.TenantID, "registration_id": request.RegistrationID,
+		"previous_container_id": previousContainerID, "previous_artifact_id": previousArtifactID,
+	})
+	if err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+	var jobs []ingestionJobPropagationSnapshot
+	for rows.Next() {
+		var job ingestionJobPropagationSnapshot
+		if err = rows.StructScan(&job); err != nil {
+			_ = rows.Close()
+			return nil, errors.New(apiError.DatabaseError)
+		}
+		jobs = append(jobs, job)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+	plan := &IngestionJobPropagationPlan{
+		TenantID: request.TenantID, RegistrationID: request.RegistrationID,
+		Target: request.Target, Jobs: jobs,
+	}
+	if len(jobs) == 0 {
+		if err = tx.Commit(); err != nil {
+			return nil, errors.New(apiError.DatabaseError)
+		}
+		return plan, nil
+	}
+	jobIDs := propagationJobIDs(jobs)
+	result, err := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
+		SET status = :stopped_status, updated_at = CURRENT_TIMESTAMP
+		WHERE tenant_id = :tenant_id AND id = ANY(:job_ids)
+			AND status IN (:running_status, :stopped_status)`, map[string]interface{}{
+		"tenant_id": request.TenantID, "job_ids": pq.Array(jobIDs),
+		"running_status": entity.InferenceIngestionJobStatusRunning,
+		"stopped_status": entity.InferenceIngestionJobStatusStopped,
+	})
+	if err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated != int64(len(jobs)) {
+		return nil, errors.New(apiError.InferenceIngestionJobUpgradeConflict)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+
+	if err = propagator.waitUntilDrained(ctx, jobIDs); err != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		restoreErr := propagator.Restore(rollbackCtx, plan)
+		cancel()
+		return nil, errors.Join(err, restoreErr)
+	}
+	log.Printf(
+		"[model-deployment] event=ingestion_jobs_drained tenant_id=%s model_id=%s jobs=%d",
+		request.TenantID, request.RegistrationID, len(jobs),
+	)
+	return plan, nil
+}
+
+func (propagator *IngestionJobPropagator) Activate(
+	ctx context.Context,
+	plan *IngestionJobPropagationPlan,
+) (int, error) {
+	if plan == nil || len(plan.Jobs) == 0 {
+		return 0, nil
+	}
+	tx, err := propagator.database.Begin()
+	if err != nil {
+		return 0, errors.New(apiError.DatabaseError)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
+		return 0, err
+	}
+	jobIDs := propagationJobIDs(plan.Jobs)
+	runningIDs := propagationRunningJobIDs(plan.Jobs)
+	result, err := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs AS job
+		SET container_id = :container_id,
+			model_id = :registration_id,
+			model_version = :model_version,
+			status = CASE WHEN job.id = ANY(:running_ids) THEN :running_status ELSE :stopped_status END,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE job.tenant_id = :tenant_id
+			AND job.id = ANY(:job_ids)
+			AND job.status = :stopped_status
+			AND NOT EXISTS (
+				SELECT 1 FROM ingestion_candidates AS candidate
+				WHERE candidate.ingestion_job_id = job.id
+					AND candidate.processing_status IN (:candidate_queued_status, :candidate_running_status)
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM ingestion_processing_jobs AS processing
+				JOIN ingestion_candidates AS candidate ON candidate.id = processing.candidate_id
+				WHERE candidate.ingestion_job_id = job.id
+					AND processing.status IN (:processing_pending_status, :processing_queued_status, :processing_running_status)
+			)`, map[string]interface{}{
+		"tenant_id": plan.TenantID, "job_ids": pq.Array(jobIDs), "running_ids": pq.Array(runningIDs),
+		"container_id": plan.Target.ContainerID, "registration_id": plan.RegistrationID,
+		"model_version":             plan.Target.ModelVersion,
+		"running_status":            entity.InferenceIngestionJobStatusRunning,
+		"stopped_status":            entity.InferenceIngestionJobStatusStopped,
+		"candidate_queued_status":   entity.InferenceIngestionCandidateProcessingStatusQueued,
+		"candidate_running_status":  entity.InferenceIngestionCandidateProcessingStatusRunning,
+		"processing_pending_status": entity.InferenceIngestionProcessingJobStatusPending,
+		"processing_queued_status":  entity.InferenceIngestionProcessingJobStatusQueued,
+		"processing_running_status": entity.InferenceIngestionProcessingJobStatusRunning,
+	})
+	if err != nil {
+		return 0, errors.New(apiError.DatabaseError)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated != int64(len(plan.Jobs)) {
+		return 0, errors.New(apiError.InferenceIngestionJobUpgradeConflict)
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, errors.New(apiError.DatabaseError)
+	}
+	log.Printf(
+		"[model-deployment] event=ingestion_jobs_propagated tenant_id=%s model_id=%s version=%s jobs=%d resumed=%d",
+		plan.TenantID, plan.RegistrationID, plan.Target.ModelVersion, len(plan.Jobs), len(runningIDs),
+	)
+	return len(plan.Jobs), nil
+}
+
+func (propagator *IngestionJobPropagator) Restore(
+	ctx context.Context,
+	plan *IngestionJobPropagationPlan,
+) error {
+	if plan == nil || len(plan.Jobs) == 0 {
+		return nil
+	}
+	tx, err := propagator.database.Begin()
+	if err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, job := range plan.Jobs {
+		result, updateErr := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
+			SET container_id = :container_id, model_id = :model_id, model_version = :model_version,
+				status = :original_status, updated_at = CURRENT_TIMESTAMP
+			WHERE id = :id AND tenant_id = :tenant_id AND status = :stopped_status`, map[string]interface{}{
+			"id": job.ID, "tenant_id": job.TenantID, "container_id": job.ContainerID,
+			"model_id": job.ModelID, "model_version": job.ModelVersion,
+			"original_status": job.Status, "stopped_status": entity.InferenceIngestionJobStatusStopped,
+		})
+		if updateErr != nil {
+			return errors.New(apiError.DatabaseError)
+		}
+		updated, rowsErr := result.RowsAffected()
+		if rowsErr != nil || updated != 1 {
+			return errors.New(apiError.InferenceIngestionJobUpgradeConflict)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	return nil
+}
+
+func (propagator *IngestionJobPropagator) waitUntilDrained(ctx context.Context, jobIDs []string) error {
+	ticker := time.NewTicker(propagator.pollInterval)
+	defer ticker.Stop()
+	for {
+		active, err := propagator.hasActiveWork(jobIDs)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("drain linked ingestion jobs: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (propagator *IngestionJobPropagator) hasActiveWork(jobIDs []string) (bool, error) {
+	var result struct {
+		Active bool `db:"active"`
+	}
+	err := propagator.database.QueryRow(`SELECT EXISTS (
+		SELECT 1 FROM ingestion_candidates AS candidate
+		WHERE candidate.ingestion_job_id = ANY(:job_ids)
+			AND candidate.processing_status IN (:candidate_queued_status, :candidate_running_status)
+		UNION ALL
+		SELECT 1 FROM ingestion_processing_jobs AS processing
+		JOIN ingestion_candidates AS candidate ON candidate.id = processing.candidate_id
+		WHERE candidate.ingestion_job_id = ANY(:job_ids)
+			AND processing.status IN (:processing_pending_status, :processing_queued_status, :processing_running_status)
+	) AS active`, map[string]interface{}{
+		"job_ids":                   pq.Array(jobIDs),
+		"candidate_queued_status":   entity.InferenceIngestionCandidateProcessingStatusQueued,
+		"candidate_running_status":  entity.InferenceIngestionCandidateProcessingStatusRunning,
+		"processing_pending_status": entity.InferenceIngestionProcessingJobStatusPending,
+		"processing_queued_status":  entity.InferenceIngestionProcessingJobStatusQueued,
+		"processing_running_status": entity.InferenceIngestionProcessingJobStatusRunning,
+	}, &result)
+	if err != nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	return result.Active, nil
+}
+
+func lockAndVerifyPropagationJobs(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPlan) error {
+	rows, err := sqlx.NamedQueryContext(ctx, tx, `SELECT id, tenant_id, container_id, model_id, model_version, status
+		FROM ingestion_jobs WHERE tenant_id = :tenant_id AND id = ANY(:job_ids)
+		ORDER BY id FOR UPDATE`, map[string]interface{}{
+		"tenant_id": plan.TenantID, "job_ids": pq.Array(propagationJobIDs(plan.Jobs)),
+	})
+	if err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	defer rows.Close()
+	current := make(map[string]ingestionJobPropagationSnapshot, len(plan.Jobs))
+	for rows.Next() {
+		var job ingestionJobPropagationSnapshot
+		if err = rows.StructScan(&job); err != nil {
+			return errors.New(apiError.DatabaseError)
+		}
+		current[job.ID] = job
+	}
+	if len(current) != len(plan.Jobs) {
+		return errors.New(apiError.InferenceIngestionJobUpgradeConflict)
+	}
+	for _, expected := range plan.Jobs {
+		actual := current[expected.ID]
+		if actual.TenantID != expected.TenantID || actual.ContainerID != expected.ContainerID ||
+			actual.ModelID != expected.ModelID || actual.ModelVersion != expected.ModelVersion ||
+			actual.Status != entity.InferenceIngestionJobStatusStopped {
+			return errors.New(apiError.InferenceIngestionJobUpgradeConflict)
+		}
+	}
+	return nil
+}
+
+func propagationJobIDs(jobs []ingestionJobPropagationSnapshot) []string {
+	ids := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		ids = append(ids, job.ID)
+	}
+	return ids
+}
+
+func propagationRunningJobIDs(jobs []ingestionJobPropagationSnapshot) []string {
+	ids := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		if job.Status == entity.InferenceIngestionJobStatusRunning {
+			ids = append(ids, job.ID)
+		}
+	}
+	return ids
+}

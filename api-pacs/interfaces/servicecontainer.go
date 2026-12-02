@@ -1001,6 +1001,15 @@ func registerHandlers() {
 		modelQueryRepository := &inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		modelVersionRepository := &inferenceRepository.InferenceModelVersionRepository{FirebaseAdminSDK: firebaseAdminSDK}
+		ingestionJobPropagator, propagationErr := modelupgrade.NewIngestionJobPropagator(
+			postgresqlDBHanddler,
+			modelupgrade.IngestionJobPropagatorConfig{
+				PollInterval: modelUpgradeDuration("MODEL_INGESTION_PROPAGATION_POLL_INTERVAL_SECONDS", 250*time.Millisecond),
+			},
+		)
+		if propagationErr != nil {
+			log.Fatalf("[SERVER] cannot initialize ingestion job upgrade propagation: %v", propagationErr)
+		}
 		modelUpgradeCoordinator, validationErr = modelupgrade.NewUpgradeCoordinator(
 			dockerSDK,
 			dockerInferenceAPI,
@@ -1014,6 +1023,7 @@ func registerHandlers() {
 				RollbackTimeout:           modelUpgradeDuration("MODEL_UPGRADE_ROLLBACK_TIMEOUT_SECONDS", 5*time.Minute),
 				AllowCandidateDeployments: modelUpgradeBool("INFERENCE_ALLOW_CANDIDATE_DEPLOYMENTS", false),
 			},
+			ingestionJobPropagator,
 		)
 		if validationErr != nil {
 			log.Fatalf("[SERVER] cannot initialize model upgrade coordinator: %v", validationErr)
