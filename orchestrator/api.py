@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agent_init import initialize_agent
-from fastapi import FastAPI, Header
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.memory import MemorySaver
@@ -25,7 +26,6 @@ class MessageRequest(BaseModel):
     image_data: str | None = None
     image_type: str | None = None
     bearer_token: str | None = None
-    api_base_url: str | None = None
 
 
 class StudyData(BaseModel):
@@ -40,18 +40,15 @@ class DicomPayloadRequest(BaseModel):
     payload: list[StudyData]
     thread_id: str | None = None
     bearer_token: str | None = None
-    api_base_url: str | None = None
 
 
 class ThreadCreateRequest(BaseModel):
     metadata: dict[str, Any] | None = None
     bearer_token: str | None = None
-    api_base_url: str | None = None
 
 
 class ThreadGetRequest(BaseModel):
     bearer_token: str | None = None
-    api_base_url: str | None = None
 
 
 class ToolResultResponse(BaseModel):
@@ -72,10 +69,20 @@ class ChatResponse(BaseModel):
     error: str | None = None
 
 
+def require_service_credential(
+    credential: str | None = Header(None, alias="X-Orchestrator-Service-Credential"),
+):
+    """Refuse requests that do not carry ORCHESTRATOR_SERVICE_CREDENTIAL; refuse all when it is unset."""
+    expected = os.getenv("ORCHESTRATOR_SERVICE_CREDENTIAL", "")
+    if not expected or not credential or not hmac.compare_digest(credential.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Invalid service credential")
+
+
 # Initialize FastAPI app
 app = FastAPI(
     title="Orchestrator API",
     description="Medical Reasoning Agent for X-ray Angiography DICOM Analysis",
+    dependencies=[Depends(require_service_credential)],
 )
 
 # Add CORS middleware
@@ -185,7 +192,6 @@ class APIHandler:
                 "last_activity": datetime.now(timezone.utc),
                 "context_messages": [],
                 "bearer_token": None,
-                "api_base_url": None,
             }
         else:
             # Update the last activity timestamp
@@ -193,23 +199,22 @@ class APIHandler:
             
         return self.thread_data[thread_id]
 
-    def set_thread_auth(self, thread_id: str, bearer_token: str = None, api_base_url: str = None):
+    def set_thread_auth(self, thread_id: str, bearer_token: str = None):
         """Set authentication details for a thread."""
         thread_data = self.get_thread_data(thread_id)
         if bearer_token:
             thread_data["bearer_token"] = bearer_token
-        if api_base_url:
-            thread_data["api_base_url"] = api_base_url
         thread_data["last_activity"] = datetime.now(timezone.utc)
 
-    def get_thread_auth(self, thread_id: str) -> tuple[str, str]:
-        """Get authentication details for a thread."""
+    def get_thread_auth(self, thread_id: str) -> str | None:
+        """Get the bearer token for a thread."""
         thread_data = self.get_thread_data(thread_id)
-        return thread_data.get("bearer_token"), thread_data.get("api_base_url")
+        return thread_data.get("bearer_token")
 
     def make_authenticated_request(self, thread_id: str, method: str, endpoint: str, data: dict = None) -> dict:
         """Make an authenticated request to the Go API server."""
-        bearer_token, api_base_url = self.get_thread_auth(thread_id)
+        bearer_token = self.get_thread_auth(thread_id)
+        api_base_url = os.getenv("API_BASE_URL")
         
         if not bearer_token or not api_base_url:
             logger.warning(f"Missing authentication details for thread {thread_id}")
@@ -390,8 +395,7 @@ class APIHandler:
         studies = thread_data.get("studies", [])
         context_messages = thread_data.get("context_messages", [])
         
-        # Get API base URL from thread data
-        bearer_token, api_base_url = self.get_thread_auth(thread_id)
+        bearer_token = self.get_thread_auth(thread_id)
 
         logger.info(f"Processing message for thread {thread_id}")
 
@@ -433,8 +437,6 @@ class APIHandler:
         initial_state = {"messages": messages}
         if studies:
             initial_state["studies"] = studies  # Include studies separately for easy access
-        if api_base_url:
-            initial_state["api_base_url"] = api_base_url  # Include API base URL for tools
         if bearer_token:
             initial_state["bearer_token"] = bearer_token  # Include bearer token for authentication
 
@@ -603,7 +605,7 @@ async def new_thread(request: ThreadCreateRequest = None):
     
     # Set authentication details if provided
     if request and request.bearer_token:
-        api_handler.set_thread_auth(thread_id, request.bearer_token, request.api_base_url)
+        api_handler.set_thread_auth(thread_id, request.bearer_token)
     
     # Set metadata if provided
     if request and request.metadata:
@@ -626,7 +628,7 @@ async def chat_with_thread(thread_id: str, request: MessageRequest):
     """
     # Set authentication details if provided
     if request.bearer_token:
-        api_handler.set_thread_auth(thread_id, request.bearer_token, request.api_base_url)
+        api_handler.set_thread_auth(thread_id, request.bearer_token)
     
     # Update thread activity
     thread_data = api_handler.get_thread_data(thread_id)
@@ -701,7 +703,7 @@ async def upload_dicom_payload(thread_id: str, request: DicomPayloadRequest):
     """
     # Set authentication details if provided
     if request.bearer_token:
-        api_handler.set_thread_auth(thread_id, request.bearer_token, request.api_base_url)
+        api_handler.set_thread_auth(thread_id, request.bearer_token)
     
     # Update thread activity
     thread_data = api_handler.get_thread_data(thread_id)
@@ -751,7 +753,6 @@ def bearer_token_from_header(authorization: str | None) -> str | None:
 @app.get("/threads/{thread_id}/chat_history")
 async def get_chat_history(
     thread_id: str,
-    api_base_url: str = None,
     authorization: str | None = Header(default=None),
 ):
     """
@@ -759,7 +760,6 @@ async def get_chat_history(
 
     Args:
         thread_id (str): The thread ID to get chat history for
-        api_base_url (str, optional): API base URL for callbacks
         authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
@@ -768,7 +768,7 @@ async def get_chat_history(
     # Set authentication details if provided
     bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
-        api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
+        api_handler.set_thread_auth(thread_id, bearer_token)
     
     # Update thread activity
     thread_data = api_handler.get_thread_data(thread_id)
@@ -797,7 +797,6 @@ async def get_chat_history(
 @app.delete("/threads/{thread_id}/chat_history")
 async def clear_chat_history(
     thread_id: str,
-    api_base_url: str = None,
     authorization: str | None = Header(default=None),
 ):
     """
@@ -805,7 +804,6 @@ async def clear_chat_history(
 
     Args:
         thread_id (str): The thread ID to clear chat history for
-        api_base_url (str, optional): API base URL for callbacks
         authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
@@ -814,7 +812,7 @@ async def clear_chat_history(
     # Set authentication details if provided
     bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
-        api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
+        api_handler.set_thread_auth(thread_id, bearer_token)
     
     # Update thread activity
     thread_data = api_handler.get_thread_data(thread_id)
@@ -842,7 +840,6 @@ async def clear_chat_history(
 @app.get("/threads/{thread_id}")
 async def get_thread_info(
     thread_id: str,
-    api_base_url: str = None,
     authorization: str | None = Header(default=None),
 ):
     """
@@ -850,7 +847,6 @@ async def get_thread_info(
 
     Args:
         thread_id (str): The thread ID to get information about
-        api_base_url (str, optional): API base URL for callbacks
         authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
@@ -859,7 +855,7 @@ async def get_thread_info(
     # Set authentication details if provided
     bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
-        api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
+        api_handler.set_thread_auth(thread_id, bearer_token)
     
     # Get thread data
     thread_data = api_handler.get_thread_data(thread_id)
