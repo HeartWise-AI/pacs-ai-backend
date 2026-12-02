@@ -1,7 +1,6 @@
 """Inference contracts exercised with real tensors, without model weights or a GPU."""
 
 import asyncio
-import base64
 import json
 import sys
 from pathlib import Path
@@ -77,30 +76,15 @@ def test_negative_recommendation_uses_v6_rule_out_performance(service):
     assert "0,99 et 0,97" in recommendations["fr"]
 
 
-def test_metadata_keeps_both_diagnostic_coronary_territories(service):
-    dicoms = [SimpleNamespace(SeriesInstanceUID=str(i)) for i in range(4)]
-    metadata = {
-        "0": {"status": "diagnostic", "main_structure": "Left Coronary"},
-        "1": {"status": "diagnostic", "main_structure": "Right Coronary"},
-        "2": {"status": "diagnostic", "main_structure": "Aorta"},
-        "3": {"status": "non-diagnostic", "main_structure": "Right Coronary"},
-    }
-    assert service._filter_dicoms_with_metadata(dicoms, metadata) == dicoms[:2]
-
-
 @pytest.mark.parametrize("handler", ["_handle_json_output", "_handle_html_output"])
-def test_metadata_excluding_every_video_does_not_restore_excluded_inputs(service, monkeypatch, handler):
+def test_additional_metadata_does_not_exclude_inputs(service, monkeypatch, handler):
     dicoms = [SimpleNamespace(SeriesInstanceUID="1")]
     request = SimpleNamespace(additionalMetadata={"1": {"status": "non-diagnostic"}})
     monkeypatch.setattr(service, "_decode_dicoms", lambda request: dicoms)
     seen = []
     monkeypatch.setattr(service, "_run_inference", lambda inputs: seen.append(inputs))
-    result = asyncio.run(getattr(service, handler)(request))
-    assert seen == [[]]
-    if handler == "_handle_json_output":
-        assert result["predictions"] == {}
-    else:
-        assert b"No video" in base64.b64decode(result["htmlBase64"])
+    asyncio.run(getattr(service, handler)(request))
+    assert seen == [dicoms]
 
 
 def test_zero_frame_avi_returns_none_and_releases_capture(service, monkeypatch, tmp_path):

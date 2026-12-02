@@ -94,6 +94,12 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 		return
 	}
 
+	endModelUse, admitted := controller.beginModelUse(request.ContainerRef)
+	defer endModelUse()
+	if !admitted {
+		writeManagedInferenceResponse(w, http.StatusServiceUnavailable, modelGoingToSleepMessage, apiError.ModelGoingToSleep)
+		return
+	}
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), request.TenantID, request.ContainerRef, dockerInferenceTypes.PredictRequest{Raw: request.Request},
 	)

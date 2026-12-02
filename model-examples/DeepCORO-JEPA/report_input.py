@@ -11,6 +11,15 @@ a model version this container has no display mapping for is refused instead of 
 2.2.0 (model v19) adds, all optional: per segment `occluded_prob`, `occluded`, `occlusion_tag`, `stent_prob`,
 `possible_stent`, `assessed` and `not_assessed_reason`; `occluded_threshold`, `stent_annotation`, `side_check`;
 `lad_physiology.region`, `.region_label`, `.region_segments`, `.assessed`, `.not_assessed_reason`.
+2.2.2 adds, all optional: per explanation `series_number`, `view_label`, `opposite_side_attention`,
+`opposite_side_attention_unmasked` and `no_side_view` (left / right); `side_attention` and `side_masking` (not drawn);
+`display_calibration` and `severe_display_thresholds` ("cal2" with "ppv50-1": a segment shows 70-99%, left main
+50-99%, exactly when prob_significant is above its severe display threshold, unless shown occluded; checked).
+2.2.3 adds, optional: `severe_chance_calibration` (the version of data/severe_chance_calibration.json, only with cal2)
+and per displayed segment `display_state` (severe / possible / not_flagged, checked against display_pct, the occluded
+display and the significant flag) and `p_severe_calibrated` (a probability).
+2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
+final_reading.py builds from the checked segments, side check and dominance.
 """
 from __future__ import annotations
 
@@ -19,7 +28,9 @@ import binascii
 import math
 import re
 
-from display_calibration import CATEGORY_LABELS, calibrations, category, shown_occluded
+from display_calibration import (CATEGORY_LABELS, DISPLAY_STATES, anchor_pct, anchored, calibrations, category,
+                                 chance_version, display_state, severe_table_version, shown_occluded, shown_severe)
+from final_reading import KNOWN_RULES, final_reading
 from report_html import LESION_NAMES, SEGMENT_NAMES
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
@@ -87,7 +98,9 @@ def _jpeg(x, path: str) -> str:
     return x
 
 
-def _segments(segs, cuts: dict, model_version: str | None = None) -> None:
+def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool = False, states: bool = False) -> None:
+    """`anchor`: the result was drawn with the cal2 rule, so a flagged segment shows A to 99 (A = 70, left main 50) and
+    a segment that is not flagged shows below A, unless it is shown occluded."""
     _dict(segs, "predictions.segments")
     if not segs:
         _fail("predictions.segments", "must not be empty")
@@ -111,6 +124,23 @@ def _segments(segs, cuts: dict, model_version: str | None = None) -> None:
                 _fail(f"{p}.display_category", f"must be one of {tuple(CATEGORY_LABELS)}")
             if "display_pct" in v and v["display_category"] != category(v["display_pct"], shown_occluded(v, model_version)):
                 _fail(f"{p}.display_category", "does not match display_pct")
+        if anchor and "display_pct" in v and not v.get("unsupported") and not shown_occluded(v, model_version):
+            a = anchor_pct(g, model_version)
+            if shown_severe(v, model_version, g) and not a <= v["display_pct"] <= 99:
+                _fail(f"{p}.display_pct", f"must be {a} to 99 above the severe display threshold (cal2)")
+            if not shown_severe(v, model_version, g) and v["display_pct"] >= a:
+                _fail(f"{p}.display_pct", f"must be below {a} at or below the severe display threshold (cal2)")
+        if "display_state" in v or "p_severe_calibrated" in v:  # 2.2.3
+            if not states:
+                _fail(p, "display_state and p_severe_calibrated need predictions.severe_chance_calibration")
+            if "display_pct" not in v or v.get("unsupported"):
+                _fail(p, "display_state and p_severe_calibrated only on a displayed segment")
+            if v.get("display_state") not in DISPLAY_STATES:
+                _fail(f"{p}.display_state", f"must be one of {DISPLAY_STATES}")
+            if v["display_state"] != display_state(v, g, model_version):
+                _fail(f"{p}.display_state", "does not match display_pct and the significant flag")
+            if "p_severe_calibrated" in v:
+                _prob(v["p_severe_calibrated"], f"{p}.p_severe_calibrated")
         if "significant_threshold_pct" in v:
             _num(v["significant_threshold_pct"], f"{p}.significant_threshold_pct", 0.0, 100.0)
         for k in LESION_NAMES:
@@ -253,6 +283,14 @@ def _explainability(items, segs: dict) -> None:
             _fail(f"{q}.segment", "unknown segment")
         if it.get("max_full_view_attention") is not None:
             _prob(it["max_full_view_attention"], f"{q}.max_full_view_attention")
+        for k in ("opposite_side_attention", "opposite_side_attention_unmasked"):  # 2.2.2
+            if it.get(k) is not None:
+                _prob(it[k], f"{q}.{k}")
+        if it.get("no_side_view") is not None and it["no_side_view"] not in SIDES:
+            _fail(f"{q}.no_side_view", "must be left or right")
+        for k, limit in (("series_number", 16), ("view_label", 64)):  # 2.2.2
+            if it.get(k) is not None:
+                _text(it[k], f"{q}.{k}", limit)
         if not _bool(it.get("has_crop"), f"{q}.has_crop"):
             continue
         _int(it.get("video"), f"{q}.video")
@@ -283,7 +321,20 @@ def predictions_of(result) -> dict:
     cuts = preds.get("lesion_thresholds")
     if cuts is not None:
         _lesion_thresholds(cuts)
-    _segments(preds.get("segments"), cuts or {}, str(preds.get("model_version") or "v13"))
+    version = str(preds.get("model_version") or "v13")
+    anchor = False
+    if preds.get("display_calibration") is not None:  # 2.2.2
+        drawn = _text(preds["display_calibration"], "predictions.display_calibration", 16)
+        known = calibrations()[version]
+        if drawn not in (known["version"], (known.get("anchor") or {}).get("replaces")):
+            _fail("predictions.display_calibration", f"unknown display calibration for model {version}")
+        anchor = anchored(version, drawn)
+        if anchor and preds.get("severe_display_thresholds") != severe_table_version(version):
+            _fail("predictions.severe_display_thresholds", f"must be {severe_table_version(version)} for display calibration {drawn}")
+    states = preds.get("severe_chance_calibration") is not None  # 2.2.3
+    if states and (not anchor or preds["severe_chance_calibration"] != chance_version(version)):
+        _fail("predictions.severe_chance_calibration", f"must be {chance_version(version)} with display calibration cal2")
+    _segments(preds.get("segments"), cuts or {}, version, anchor, states)
     if preds.get("lad_physiology") is not None:
         _physiology(preds["lad_physiology"])
     if preds.get("unsupported_segments") is not None:
@@ -303,4 +354,12 @@ def predictions_of(result) -> dict:
         _side_check(preds["side_check"], preds["segments"])
     if preds.get("explainability") is not None:
         _explainability(preds["explainability"], preds["segments"])
+    if preds.get("final_reading") is not None:  # 2.2.4
+        if not states:
+            _fail("predictions.final_reading", "needs predictions.severe_chance_calibration")
+        reading = _dict(preds["final_reading"], "predictions.final_reading")
+        if reading.get("rules") not in KNOWN_RULES:
+            _fail("predictions.final_reading.rules", f"must be one of {', '.join(KNOWN_RULES)}")
+        if reading != final_reading(preds, rules=reading["rules"]):
+            _fail("predictions.final_reading", "does not match the segments, the side check and the dominance")
     return preds

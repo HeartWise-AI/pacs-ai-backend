@@ -153,7 +153,7 @@ async def predict(request: PredictRequest):
         ).to_response()
 
 
-RENDER_REPORT_MAX_BYTES = 64 * 1024  # a stored result of this model is under 4 KB
+RENDER_REPORT_MAX_BYTES = 1024 * 1024  # a stored result is under 4 KB, or about 0.5 MB with the attribution images
 RENDER_REPORT_DRAIN_BYTES = 64 * 1024 * 1024
 
 

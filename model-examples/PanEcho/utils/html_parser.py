@@ -1,614 +1,225 @@
-import json
+"""Echocardiographic HTML report: a complete structured echo report.
 
+Sections in standard echo order (left ventricle, right ventricle, atria, valves: aortic, mitral,
+tricuspid, pulmonic; aorta; pericardium and other). In each section the values measured by the
+sonographer (DICOM SR) come first, then the AI estimates with their error bands. The aortic valve is
+one subsection: the measured AS grade is its first line, then the AI screening scores. The report
+ends with the conclusion: positive, actionable findings only, grouped by structure.
+
+The content comes from ``utils.echo_report.build_report`` (shared with EchoAlign, the viewer and
+CardioAgent); this module only renders it. Section titles and the conclusion are given in English
+and French.
+"""
 import html as _html
+from typing import Any, Dict, List, Mapping, Optional
 
-AS_SCREENING_KEYS = ("Aortic valve stenosis", "Aortic valve peak velocity")
+try:  # package import inside the model container (utils/), plain import in tests
+    from utils import echo_report
+except ImportError:  # pragma: no cover
+    import echo_report  # type: ignore
+
+
+def _e(value: Any) -> str:
+    return _html.escape("" if value is None else str(value))
+
+
+def _pct(p: Optional[float]) -> str:
+    return echo_report.format_percent(p) or "—"
+
+
+def _band(row: Mapping[str, Any]) -> str:
+    band = row.get("band")
+    if band is None:
+        return ""
+    unit = row.get("unit") or ""
+    digits = 2 if band < 1 else 1 if band < 10 else 0
+    return f" ± {band:.{digits}f}{(' ' + unit) if unit else ''}"
+
+
+def _measured_table(rows: List[Mapping[str, Any]]) -> str:
+    if not rows:
+        return ""
+    body = "".join(
+        f"<tr><td>{_e(row['label'])}</td><td class=\"num\">{_e(row['display'])}</td></tr>" for row in rows
+    )
+    return (
+        '<div class="block measured"><div class="block-title">Measured (SR) · <span lang="fr">Mesuré (SR)</span></div>'
+        f'<table>{body}</table></div>'
+    )
+
+
+def _ai_table(rows: List[Mapping[str, Any]]) -> str:
+    if not rows:
+        return ""
+    out = []
+    for row in rows:
+        detail = row["display"]
+        if row.get("value") is not None:
+            detail += _band(row)
+        if row.get("probability") is not None:
+            detail += f" (P {_pct(row['probability'])}"
+            if row.get("threshold") is not None:
+                detail += f", threshold {_pct(row['threshold'])}"
+            detail += ")"
+        flag = ' class="flag"' if row.get("flagged") else ""
+        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"num\">{_e(detail)}</td></tr>")
+    return (
+        '<div class="block ai"><div class="block-title">AI estimate · <span lang="fr">Estimation IA</span></div>'
+        f'<table>{"".join(out)}</table></div>'
+    )
+
+
+def _as_block(section: Mapping[str, Any]) -> str:
+    parts = []
+    grade = section.get("measuredGrade")
+    if grade:
+        cls = "grade severe" if grade.get("grade") == "severe" else "grade"
+        basis = " · ".join(grade.get("basis") or [])
+        parts.append(
+            f'<div class="{cls}"><strong>{_e(grade["en"])}</strong> · <span lang="fr">{_e(grade["fr"])}</span>'
+            f'<div class="small">Measured, guideline thresholds (ASE/EACVI 2017, ACC/AHA 2020){": " + _e(basis) if basis else ""}'
+            f'{"<br>" + _e(grade["avaNote"]) if grade.get("avaNote") else ""}</div></div>'
+        )
+    screening = section.get("asScreening")
+    if screening:
+        rows = []
+        if screening.get("calibratedLabel"):
+            rows.append(("Aortic stenosis, MHI-calibrated screening label", screening["calibratedLabel"]))
+        if screening.get("grade"):
+            rows.append(("AS grade (released grade cuts)", str(screening["grade"]).replace("_", " ")))
+        rows.append(("P(severe AS)", _pct(screening.get("pSevere"))))
+        rows.append(("P(any AS)", _pct(screening.get("pAny"))))
+        if screening.get("pModerateOrSevere") is not None:
+            called = "called" if screening.get("moderateOrSevereCalled") else "not called"
+            rows.append(("P(moderate or severe AS), released classifier",
+                         f"{_pct(screening['pModerateOrSevere'])} ({called}, threshold {_pct(screening.get('threshold'))})"))
+        if screening.get("vmax") is not None:
+            band = screening.get("vmaxBand")
+            text = f"{screening['vmax']:.1f} m/s" + (f" ± {band:.2f}" if band is not None else "")
+            rows.append(("AV peak velocity (AI estimate)", text))
+        if screening.get("vmaxUncorrected") is not None:
+            rows.append(("AV peak velocity (uncorrected model output)", f"{screening['vmaxUncorrected']:.1f} m/s"))
+        body = "".join(f"<tr><td>{_e(k)}</td><td class=\"num\">{_e(v)}</td></tr>" for k, v in rows)
+        note = screening.get("note") or {}
+        note_html = ""
+        if note.get("en"):
+            note_html = f'<div class="note">{_e(note["en"])}<br><span lang="fr">{_e(note.get("fr", ""))}</span></div>'
+        parts.append(
+            '<div class="block ai"><div class="block-title">AI aortic stenosis screening (not a diagnosis) · '
+            '<span lang="fr">Dépistage IA de la sténose aortique (pas un diagnostic)</span></div>'
+            f'<table>{body}</table>{note_html}</div>'
+        )
+    return "".join(parts)
+
+
+def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model_label: str = "",
+                  extra_note: Optional[str] = None) -> str:
+    sections_html = []
+    current_group = None
+    for section in report.get("sections", []):
+        group = section.get("group")
+        if group == "valves" and current_group != "valves":
+            sections_html.append('<h2 class="group">Valves · <span lang="fr">Valves</span></h2>')
+        current_group = group
+        level = "h3" if group == "valves" else "h2"
+        inner = ""
+        if section["id"] == "av":
+            grade_block = _as_block({"measuredGrade": section.get("measuredGrade")})
+            inner += grade_block + _measured_table(section.get("measured", []))
+            inner += _as_block({"asScreening": section.get("asScreening")})
+        else:
+            inner += _measured_table(section.get("measured", []))
+        inner += _ai_table(section.get("ai", []))
+        for note in section.get("notes", []):
+            inner += f'<div class="note discordant">{_e(note["en"])}<br><span lang="fr">{_e(note["fr"])}</span></div>'
+        sections_html.append(
+            f'<section class="section" id="section-{_e(section["id"])}"><{level}>{_e(section["title"]["en"])} · '
+            f'<span lang="fr">{_e(section["title"]["fr"])}</span></{level}>{inner}</section>'
+        )
+    if report.get("conclusion"):
+        en = "".join(f"<li>{_e(item['line']['en'])}</li>" for item in report["conclusion"])
+        fr = "".join(f"<li>{_e(item['line']['fr'])}</li>" for item in report["conclusion"])
+    else:
+        en = f"<li>{_e(report['noAbnormalityText']['en'])}</li>"
+        fr = f"<li>{_e(report['noAbnormalityText']['fr'])}</li>"
+    sex_note = ""
+    if report.get("sexUnknown"):
+        sex_note = '<p class="small">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p>'
+    measured_note = (
+        "Measured values come from the sonographer's DICOM SR, graded by guideline cut-offs (not a physician "
+        "interpretation). AI estimates come from the 2D clips; ± is the mean absolute error against measured values at MHI."
+        if report.get("hasMeasured") else
+        "No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against "
+        "measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates."
+    )
+    banner_html = f'<div class="research-banner" role="note">{_e(banner)}</div>' if banner else ""
+    extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Echocardiography report</title>
+<style>
+  body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }}
+  .report {{ max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }}
+  .research-banner {{ background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }}
+  h1 {{ color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }}
+  h2 {{ color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }}
+  h2.group {{ margin: 22px 0 0 0; }}
+  h3 {{ color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }}
+  .section {{ border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }}
+  .block {{ margin: 8px 0; }}
+  .block-title {{ font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }}
+  .block.measured .block-title {{ color: #1f7a4d; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+  td {{ padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }}
+  td.num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  tr.flag td {{ background: #fff4e5; font-weight: 600; }}
+  .grade {{ background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }}
+  .grade.severe {{ background: #fdecea; border-left-color: #c0392b; }}
+  .note {{ font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }}
+  .note.discordant {{ background: #f3e8ff; border-left-color: #7e57c2; }}
+  .small {{ font-size: 12px; color: #5a6b7b; }}
+  .conclusion {{ border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }}
+  .conclusion ul {{ margin: 6px 0 12px 18px; padding: 0; }}
+</style>
+</head>
+<body>
+<div class="report">
+{banner_html}
+<h1>Echocardiography report{(' — ' + _e(model_label)) if model_label else ''}</h1>
+<p class="small">{_e(measured_note)}</p>{sex_note}{extra}
+{''.join(sections_html)}
+<section class="conclusion" id="conclusion">
+<h2>Conclusion / Relevant findings · <span lang="fr">Conclusion / Résultats pertinents</span></h2>
+<ul>{en}</ul>
+<ul lang="fr">{fr}</ul>
+<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
+</section>
+</div>
+</body>
+</html>
+"""
 
 
 class HTMLParser:
     @staticmethod
-    def _aortic_stenosis_screening_section(screening, rows):
-        """P(severe AS), P(any AS) and the AI Vmax estimate, labelled as screening."""
-        if not screening and not rows:
-            return ""
-        items = []
-        if screening:
-            items.append(("P(severe AS)", f"{float(screening['pSevere']):.2f}"))
-            items.append(("P(any AS) = P(mild or moderate) + P(severe)", f"{float(screening['pAny']):.2f}"))
-            vmax = screening.get("avVmaxEstimate")
-            if vmax:
-                items.append((f"Aortic valve peak velocity ({vmax['label']})", f"{float(vmax['value']):.1f} m/s"))
-            note_en = screening.get("note", {}).get("en", "")
-            note_fr = screening.get("note", {}).get("fr", "")
-        else:
-            items = [(key, str(value)) for key, value in rows.items()]
-            note_en = note_fr = ""
-        cards = "".join(
-            f"""
-                    <div class="finding-card screening">
-                        <div class="finding-name">{_html.escape(name)}</div>
-                        <div class="finding-value">{_html.escape(value)}</div>
-                        <div class="finding-status">Screening score, not a diagnosis</div>
-                    </div>"""
-            for name, value in items
-        )
-        notes = ""
-        if note_en:
-            notes = f"""
-                <div class="highlight"><strong>Aortic stenosis:</strong> {_html.escape(note_en)}<br>
-                <span lang="fr">{_html.escape(note_fr)}</span></div>"""
-        return f"""
-                <div class="section">
-                    <h2>Aortic stenosis screening (AI)</h2>
-                    <div class="findings-grid">{cards}
-                    </div>{notes}
-                </div>
-        """
-
-    @staticmethod
-    def generate_detection_results(results):
-        """Generate HTML output with echocardiographic analysis results.
-        
-        Args:
-            results: Dictionary containing:
-                    'probability': dict with prediction values for each parameter
-                    'diagnosis': JSON string with diagnosis for each head
-                    'recommendations': dict with 'en' and 'fr' recommendations
-        
-        Returns:
-            str: HTML formatted string containing the analysis results
-        """
-        probability_dict = results['probability']
-        diagnosis_json = results.get('diagnosis', '{}')
-        recommendations = results.get('recommendations', {})
-        
-        # Parse diagnosis JSON string
-        try:
-            diagnosis_dict = json.loads(diagnosis_json) if isinstance(diagnosis_json, str) else diagnosis_json
-        except:
-            diagnosis_dict = {}
-        
-        # Categorize findings
-        abnormal_findings = []
-        normal_findings = []
-        urgent_findings = []
-        
-        # Define categories for better organization
-        categories = {
-            'LV_Function': {
-                'title': 'Left Ventricular Function',
-                'icon': '🫀',
-                'findings': {}
-            },
-            'RV_Function': {
-                'title': 'Right Ventricular Function', 
-                'icon': '💓',
-                'findings': {}
-            },
-            'Valves': {
-                'title': 'Valvular Assessment',
-                'icon': '🚪',
-                'findings': {}
-            },
-            'Measurements': {
-                'title': 'Cardiac Measurements',
-                'icon': '📏',
-                'findings': {}
-            },
-            'Other': {
-                'title': 'Additional Findings',
-                'icon': '🔍',
-                'findings': {}
-            }
-        }
-        
-        # Aortic stenosis is a screening score (1.1.2): shown in its own section, never
-        # counted as a normal/abnormal/urgent finding.
-        as_screening = results.get('asScreening') or None
-        screening_rows = {}
-        for key in AS_SCREENING_KEYS:
-            if key in diagnosis_dict:
-                screening_rows[key] = diagnosis_dict[key]
-        diagnosis_dict = {k: v for k, v in diagnosis_dict.items() if k not in AS_SCREENING_KEYS}
-
-        # Categorize each finding
-        for key, value in diagnosis_dict.items():
-            category = 'Other'  # Default category
-            
-            # Categorize based on key patterns
-            if any(lv_key in key.lower() for lv_key in ['lv', 'ef', 'gls', 'lvedv', 'lvesv', 'lvsv']):
-                category = 'LV_Function'
-            elif any(rv_key in key.lower() for rv_key in ['rv', 'tapse']):
-                category = 'RV_Function'
-            elif any(valve_key in key.lower() for valve_key in ['av', 'mv', 'tv', 'stenosis', 'regurg']):
-                category = 'Valves'
-            elif any(meas_key in key.lower() for meas_key in ['ivs', 'lvpw', 'lvid', 'lvot', 'la', 'ra', 'ao']):
-                category = 'Measurements'
-            elif key.lower() in ['pericardial-effusion']:
-                category = 'Other'
-            
-            # Determine if finding is abnormal
-            is_abnormal = False
-            is_urgent = False
-
-            if isinstance(value, str):
-                value_lower = value.lower()
-                
-                # First check if it's explicitly normal/absent
-                if any(normal_indicator in value_lower for normal_indicator in ['normal', 'absent', 'none']):
-                    is_abnormal = False
-                else:
-                    # Check for abnormal patterns
-                    abnormal_patterns = [
-                        'moderately', 'severely', 'mild', 'moderate', 'severe',
-                        'increased', 'decreased', 'dilated', 'dysfunction', 'present'
-                    ]
-                    
-                    # Special handling for measurement values with units
-                    if any(unit in value_lower for unit in ['percentage', 'cm^3', 'cm/s', 'mmhg', 'ratio', 'm/s']):
-                        # These are just measurements, not abnormal unless they contain abnormal descriptors
-                        if any(pattern in value_lower for pattern in ['moderately', 'severely', 'mild', 'moderate', 'severe']):
-                            is_abnormal = True
-                    else:
-                        # Check for abnormal descriptors
-                        if any(pattern in value_lower for pattern in abnormal_patterns):
-                            is_abnormal = True
-                    
-                    # Check for urgent findings
-                    urgent_patterns = ['severely', 'severe']
-                    if any(pattern in value_lower for pattern in urgent_patterns):
-                        is_urgent = True
-            else:
-                # For non-string values, consider them normal measurements
-                is_abnormal = False
-            
-            # Add to appropriate category
-            categories[category]['findings'][key] = {
-                'value': value,
-                'is_abnormal': is_abnormal,
-                'is_urgent': is_urgent,
-                'probability': probability_dict.get(key, 0)
-            }
-            
-            # Track for summary
-            if is_urgent:
-                urgent_findings.append(key)
-            elif is_abnormal:
-                abnormal_findings.append(key)
-            else:
-                normal_findings.append(key)
-        
-        # Determine overall status
-        total_abnormal = len(abnormal_findings) + len(urgent_findings)
-        has_abnormalities = total_abnormal > 0
-        has_urgent = len(urgent_findings) > 0
-        
-        if has_urgent:
-            status_color = "#e74c3c"
-            overall_status = "Urgent Abnormalities Detected"
-        elif has_abnormalities:
-            status_color = "#f39c12"
-            overall_status = "Abnormalities Detected"
-        else:
-            status_color = "#27ae60"
-            overall_status = "Normal Echocardiogram"
-        
-        html_content = f"""
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <title>Echocardiographic Analysis Report</title>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-                :root {{
-                    --primary-color: #3498db;
-                    --secondary-color: #2980b9;
-                    --background-color: #f8f9fa;
-                    --text-color: #2c3e50;
-                    --border-color: #e9ecef;
-                    --status-color: {status_color};
-                    --warning-color: #e74c3c;
-                    --normal-color: #27ae60;
-                    --caution-color: #f39c12;
-                    --card-bg: #ffffff;
-                }}
-
-                body {{
-                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                    margin: 0;
-                    padding: 20px;
-                    background-color: var(--background-color);
-                    color: var(--text-color);
-                    line-height: 1.6;
-                }}
-
-                .detection-results {{
-                    max-width: 1200px;
-                    margin: 0 auto;
-                    background-color: var(--card-bg);
-                    border-radius: 12px;
-                    box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-                    padding: 30px;
-                    border: 1px solid var(--border-color);
-                }}
-
-                .header {{
-                    text-align: center;
-                    margin-bottom: 40px;
-                    padding-bottom: 30px;
-                    border-bottom: 3px solid var(--primary-color);
-                }}
-
-                .header h1 {{
-                    color: var(--primary-color);
-                    margin: 0 0 10px 0;
-                    font-size: 32px;
-                    font-weight: 700;
-                }}
-
-                .header .subtitle {{
-                    color: var(--secondary-color);
-                    font-size: 16px;
-                    margin: 0;
-                }}
-
-                .section {{
-                    background-color: var(--card-bg);
-                    border-radius: 8px;
-                    padding: 25px;
-                    margin: 25px 0;
-                    border: 1px solid var(--border-color);
-                    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-                }}
-
-                .section h2 {{
-                    color: var(--primary-color);
-                    margin: 0 0 20px 0;
-                    font-size: 24px;
-                    font-weight: 600;
-                }}
-
-                .overall-status {{
-                    text-align: center;
-                    padding: 30px;
-                    background: linear-gradient(135deg, {status_color}15, {status_color}05);
-                    border-radius: 12px;
-                    border: 2px solid var(--status-color);
-                    margin-bottom: 30px;
-                }}
-
-                .status-text {{
-                    font-size: 28px;
-                    font-weight: bold;
-                    color: var(--status-color);
-                    margin: 0;
-                }}
-
-                .status-summary {{
-                    font-size: 16px;
-                    color: var(--text-color);
-                    margin-top: 10px;
-                }}
-
-                .findings-grid {{
-                    display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-                    gap: 20px;
-                    margin: 25px 0;
-                }}
-
-                .finding-card {{
-                    background: var(--card-bg);
-                    padding: 20px;
-                    border-radius: 8px;
-                    border-left: 4px solid;
-                    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-                }}
-
-                .finding-card.urgent {{
-                    border-left-color: var(--warning-color);
-                    background: linear-gradient(135deg, #e74c3c15, #e74c3c05);
-                }}
-
-                .finding-card.abnormal {{
-                    border-left-color: var(--caution-color);
-                    background: linear-gradient(135deg, #f39c1215, #f39c1205);
-                }}
-
-                .finding-card.screening {{
-                    border-left-color: var(--primary-color);
-                }}
-
-                .finding-card.normal {{
-                    border-left-color: var(--normal-color);
-                    background: linear-gradient(135deg, #27ae6015, #27ae6005);
-                }}
-
-                .finding-name {{
-                    font-weight: bold;
-                    color: var(--text-color);
-                    font-size: 16px;
-                    margin-bottom: 10px;
-                }}
-
-                .finding-value {{
-                    font-size: 18px;
-                    font-weight: 600;
-                    margin-bottom: 8px;
-                }}
-
-                .finding-status {{
-                    font-weight: bold;
-                    font-size: 14px;
-                }}
-
-                .finding-status.urgent {{
-                    color: var(--warning-color);
-                }}
-
-                .finding-status.abnormal {{
-                    color: var(--caution-color);
-                }}
-
-                .finding-status.normal {{
-                    color: var(--normal-color);
-                }}
-
-                .summary-stats {{
-                    display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-                    gap: 20px;
-                    margin: 25px 0;
-                }}
-
-                .stat-card {{
-                    background: var(--card-bg);
-                    padding: 20px;
-                    border-radius: 8px;
-                    text-align: center;
-                    border: 1px solid var(--border-color);
-                    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-                }}
-
-                .stat-number {{
-                    font-size: 32px;
-                    font-weight: bold;
-                    color: var(--primary-color);
-                    margin-bottom: 5px;
-                }}
-
-                .stat-label {{
-                    font-size: 14px;
-                    color: var(--secondary-color);
-                    text-transform: uppercase;
-                    font-weight: 500;
-                }}
-
-                .recommendations {{
-                    background: linear-gradient(135deg, var(--primary-color)15, var(--primary-color)05);
-                    border-left: 4px solid var(--primary-color);
-                    padding: 20px 25px;
-                    margin: 20px 0;
-                    border-radius: 8px;
-                }}
-
-                .recommendation-text {{
-                    margin: 15px 0;
-                    font-size: 16px;
-                    line-height: 1.6;
-                }}
-
-                .language-label {{
-                    font-weight: bold;
-                    color: var(--primary-color);
-                    text-transform: uppercase;
-                    font-size: 13px;
-                    margin-bottom: 8px;
-                    display: block;
-                }}
-
-                .timestamp {{
-                    text-align: center;
-                    color: var(--secondary-color);
-                    font-size: 12px;
-                    margin-top: 40px;
-                    padding-top: 20px;
-                    border-top: 1px solid var(--border-color);
-                }}
-
-                .highlight {{
-                    background-color: #fff3cd;
-                    padding: 15px;
-                    border-radius: 6px;
-                    border-left: 4px solid #ffc107;
-                    margin: 15px 0;
-                }}
-
-                .category-title {{
-                    color: var(--primary-color);
-                    font-size: 18px;
-                    font-weight: 600;
-                    margin: 20px 0 15px 0;
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                }}
-            </style>
-        </head>
-        <body>
-            <div class="detection-results">
-                <div class="header">
-                    <h1>Echocardiographic Analysis Report</h1>
-                    <p class="subtitle">AI-Powered Cardiac Assessment</p>
-                </div>
-
-                <div class="overall-status">
-                    <p class="status-text">{overall_status}</p>
-                    <p class="status-summary">
-                        {total_abnormal} abnormal finding(s) detected out of {len(diagnosis_dict)} analyzed parameters
-                    </p>
-                </div>
-
-                <div class="section">
-                    <h2>Summary Statistics</h2>
-                    <div class="summary-stats">
-                        <div class="stat-card">
-                            <div class="stat-number">{len(urgent_findings)}</div>
-                            <div class="stat-label">Urgent Findings</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">{len(abnormal_findings)}</div>
-                            <div class="stat-label">Abnormal Findings</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">{len(normal_findings)}</div>
-                            <div class="stat-label">Normal Parameters</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">{len(diagnosis_dict)}</div>
-                            <div class="stat-label">Total Analyzed</div>
-                        </div>
-                    </div>
-                </div>
-        """
-
-        html_content += HTMLParser._aortic_stenosis_screening_section(as_screening, screening_rows)
-
-        # Add detailed findings by category
-        for category_key, category_data in categories.items():
-            if category_data['findings']:
-                html_content += f"""
-                <div class="section">
-                        <h2>{category_data['icon']} {category_data['title']}</h2>
-                        <div class="findings-grid">
-                """
-                
-                # Sort findings: urgent first, then abnormal, then normal
-                sorted_findings = sorted(
-                    category_data['findings'].items(),
-                    key=lambda x: (
-                        0 if x[1]['is_urgent'] else 1 if x[1]['is_abnormal'] else 2,
-                        x[0]
-                    )
-                )
-                for finding_key, finding_data in sorted_findings:
-                    
-                    # Determine card class
-                    if finding_data['is_urgent']:
-                        card_class = "urgent"
-                        status_text = "URGENT"
-                        status_class = "urgent"
-                    elif finding_data['is_abnormal']:
-                        card_class = "abnormal"
-                        status_text = "ABNORMAL"
-                        status_class = "abnormal"
-                    else:
-                        card_class = "normal"
-                        status_text = "NORMAL"
-                        status_class = "normal"
-                        
-                    html_content += f"""
-                    <div class="finding-card {card_class}">
-                        <div class="finding-name">{finding_key}</div>
-                        <div class="finding-value">{finding_data['value']}</div>
-                        <div class="finding-status {status_class}">Status: {status_text}</div>
-                        </div>
-                    """
-                
-                html_content += """
-                                </div>
-                </div>
-            """
-
-        # Add recommendations section if available
-        if recommendations:
-            html_content += """
-                <div class="section">
-                    <h2>Clinical Recommendations</h2>
-            """
-            
-            if 'en' in recommendations:
-                html_content += f"""
-                    <div class="recommendations">
-                        <span class="language-label">English</span>
-                        <div class="recommendation-text">{recommendations['en']}</div>
-                    </div>
-                """
-            
-            if 'fr' in recommendations:
-                html_content += f"""
-                    <div class="recommendations">
-                        <span class="language-label">Français</span>
-                        <div class="recommendation-text">{recommendations['fr']}</div>
-                    </div>
-                """
-            
-            html_content += "</div>"
-
-        # Add important note
-        html_content += """
-            <div class="highlight">
-                <strong>Important:</strong> This AI analysis is for screening purposes only and should be interpreted by a qualified cardiologist. 
-                Clinical correlation with patient symptoms, history, and physical examination is essential for definitive diagnosis and treatment planning.
-            </div>
-        """
-
-        # Add timestamp and close
-        html_content += f"""
-                <div class="timestamp">
-                    Report generated on {__import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}
-                </div>
-            </div>
-        </body>
-        </html>
-        """
-        return html_content
-
-# Example usage with test data
-if __name__ == "__main__":
-    import webbrowser
-    import tempfile
-    import os
-
-    # Create test data for echocardiographic analysis
-    test_results = {
-        'probability': {
-            'leftmain_stenosis_binary': 0.85,
-            'lad_stenosis_binary': 0.65,
-            'lcx_stenosis_binary': 0.25,
-            'prox_rca_stenosis_binary': 0.15,
-            'lad_stenosis': 75.2,
-            'lcx_stenosis': 35.1,
-            'prox_rca_stenosis': 20.3,
-            'lv_ef': 65,
-            'rv_tapse': 25,
-            'av_stenosis': 'moderate',
-            'mv_stenosis': 'severe',
-            'ivs': 12,
-            'lvpw': 45,
-            'lvid': 5.5,
-            'lvot': 2.2,
-            'la': 3.0,
-            'ra': 2.5,
-            'ao': 1.0,
-            'pericardial-effusion': 'present'
-        },
-        'diagnosis': '{"leftmain_stenosis_binary": "blocked", "lad_stenosis_binary": "blocked", "lcx_stenosis_binary": "normal", "prox_rca_stenosis_binary": "normal", "lv_ef": "increased", "rv_tapse": "increased", "av_stenosis": "severe", "mv_stenosis": "severe", "ivs": "increased", "lvpw": "increased", "lvid": "increased", "lvot": "increased", "la": "increased", "ra": "increased", "ao": "increased", "pericardial-effusion": "present"}',
-        'recommendations': {
-            'en': 'Significant stenosis detected in left main and LAD arteries. Urgent cardiology consultation recommended for revascularization evaluation.',
-            'fr': 'Sténose significative détectée dans le tronc commun gauche et l\'artère IVA. Consultation cardiologique urgente recommandée pour évaluation de revascularisation.'
-        }
-    }
-
-    # Generate HTML
-    html_content = HTMLParser.generate_detection_results(test_results)
-
-    # Save and display in browser
-    temp_file = tempfile.NamedTemporaryFile(delete=False, suffix='.html')
-    try:
-        with open(temp_file.name, 'w', encoding='utf-8') as f:
-            f.write(html_content)
-        webbrowser.open('file://' + os.path.realpath(temp_file.name))
-    finally:
-        temp_file.close()
+    def generate_detection_results(results: Dict[str, Any]) -> str:
+        """HTML of a structured report. ``results['report']`` is an ``echo_report.build_report`` dict;
+        without it the report is built from a PanEcho-shaped result (diagnosis/probability/asScreening)."""
+        report = results.get("report")
+        if report is None:
+            report = echo_report.build_report(
+                results.get("model") or echo_report.MODEL_PANECHO,
+                {
+                    "diagnosis": results.get("diagnosis"),
+                    "predictions": results.get("probability") or {},
+                    "asScreening": results.get("asScreening"),
+                    "binaryProbabilities": results.get("binaryProbabilities"),
+                },
+                results.get("measured"),
+                results.get("sex"),
+            )
+        return render_report(report, banner=results.get("banner"), model_label=results.get("modelLabel", ""),
+                             extra_note=results.get("extraNote"))

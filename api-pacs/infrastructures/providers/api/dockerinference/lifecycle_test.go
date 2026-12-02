@@ -33,6 +33,40 @@ func TestLifecycleClientRejectsFailedAndInvalidResponses(t *testing.T) {
 	}
 }
 
+type controlTokensFake struct {
+	tokens map[string]string
+	err    error
+}
+
+func (f controlTokensFake) ModelControlToken(_ context.Context, name string) (string, error) {
+	return f.tokens[name], f.err
+}
+
+func TestLifecyclePresentsTheNamedContainerControlToken(t *testing.T) {
+	var authorization []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = append(authorization, r.Header.Get("Authorization"))
+		w.Write([]byte(`{"success":true,"data":{"state":"UNLOADED","loaded":false,"activeRequests":0,"lastUsedAt":null}}`))
+	}))
+	defer s.Close()
+	name := strings.TrimPrefix(s.URL, "http://")
+	client := &DockerInferenceAPI{ControlTokens: controlTokensFake{tokens: map[string]string{name: "placeholder-token"}}}
+	if _, err := client.UnloadModel(context.Background(), name); err != nil {
+		t.Fatal(err)
+	}
+	if len(authorization) != 1 || authorization[0] != "Bearer placeholder-token" {
+		t.Fatalf("authorization = %v", authorization)
+	}
+
+	failing := &DockerInferenceAPI{ControlTokens: controlTokensFake{err: errors.New("no such container")}}
+	if _, err := failing.UnloadModel(context.Background(), name); err == nil {
+		t.Fatal("unload sent without resolving the container credential")
+	}
+	if len(authorization) != 1 {
+		t.Fatalf("request sent after a credential lookup failure: %v", authorization)
+	}
+}
+
 func TestLifecycleContextAndRedirects(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer s.Close()

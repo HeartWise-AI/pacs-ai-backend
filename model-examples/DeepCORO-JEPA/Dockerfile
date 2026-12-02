@@ -41,6 +41,8 @@ COPY report_html.py .
 COPY display_calibration.py .
 COPY report_input.py .
 COPY explain.py .
+COPY final_reading.py .
+COPY report_compact.py .
 COPY config.json .
 COPY data/ ./data/
 COPY docs/ ./docs/

@@ -118,6 +118,8 @@ var (
 	dockerSDK                  *docker.DockerSDK
 	dockerInferenceAPI         *dockerinference.DockerInferenceAPI
 	autoGPUPlacementOnce       sync.Once
+	modelWakeOnce              sync.Once
+	modelWake                  *inferenceService.ModelWakeService
 	deploymentRegistryOnce     sync.Once
 	modelManager               *modelmanager.Manager
 	modelUpgradeCoordinator    *modelupgrade.UpgradeCoordinator
@@ -281,10 +283,21 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	}
 	// Returns at once unless MODEL_GPU_PLACEMENT=auto.
 	autoGPUPlacementOnce.Do(func() { go gpuAdministration.RunAutoPlacement(context.Background()) })
+	modelWakeOnce.Do(func() {
+		modelWake = inferenceService.NewModelWakeServiceFromEnv()
+		modelWake.Models = service.InferenceQueryRepositoryInterface
+		modelWake.Docker = dockerSDK
+		modelWake.GPUs = gpuAdministration
+		modelWake.RefuseLifecycle = service.RefuseLifecycleDuringDeployment
+		log.Printf("[model-wake] enabled: %s", modelWake)
+		go modelWake.RunIdleSleep(context.Background())
+	})
 	controller := inferenceREST.InferenceCommandController{
-		ModelArtifacts:                              k.inferenceQueryServiceContainer(),
-		GPUAdministration:                           gpuAdministration,
-		InferenceCommandServiceInterface:            service,
+		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
+		ModelWake:                        modelWake,
+		SleepingModels:                   k.inferenceQueryServiceContainer(),
+		GPUAdministration:                gpuAdministration,
+		InferenceCommandServiceInterface: service,
 		ModelDeploymentOperationSubscriberInterface: modelDeploymentEventBroker,
 		ModelDeploymentEventHeartbeatInterval:       20 * time.Second,
 	}
@@ -934,7 +947,7 @@ func registerHandlers() {
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{ControlTokens: dockerSDK}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)
@@ -1111,6 +1124,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunInferenceIngestionRetrievalWorkerHandler()
 			go RunInferenceIngestionReconciliationWorkerHandler()
 			go RunOrthancLocalStudiesCacheHandler()
+			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
 		})
 	}
