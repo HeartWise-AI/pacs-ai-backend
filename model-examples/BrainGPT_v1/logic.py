@@ -1,10 +1,8 @@
 import base64
 import asyncio
-from io import BytesIO
 from datetime import datetime
 
-import pydicom
-
+from utils.ct_pixel_limits import check_decoded_size, read_ct_instance
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
 from pipeline_script import BrainGPTInference
@@ -31,8 +29,9 @@ class CustomPredictionService(BasePredictionService):
         for series in request.seriesInstanceImages.values():
             for uid, b64 in series.items():
                 dicom_bytes = base64.b64decode(b64)
-                ds = pydicom.dcmread(BytesIO(dicom_bytes))
+                ds = read_ct_instance(dicom_bytes)
                 dicoms.append(ds)
+        check_decoded_size(dicoms)
         print(f"Received {len(dicoms)} slices in memory.")
         return dicoms
 
