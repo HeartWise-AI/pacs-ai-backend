@@ -1,7 +1,7 @@
 import numpy as np
 import pydicom
 
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, decode_pixel_frames, to_display_uint8
 
 
 def to_uint8(array: np.ndarray) -> np.ndarray:
@@ -64,11 +64,10 @@ def load_pixel_array(dcm: pydicom.Dataset) -> np.ndarray:
     plugin = decoding_plugin(dcm)
     if plugin:
         try:
-            dcm.pixel_array_options(decoding_plugin=plugin)
-            return dcm.pixel_array
+            return decode_pixel_array(dcm, decoding_plugin=plugin)
         except Exception:
-            dcm.pixel_array_options()
-    return dcm.pixel_array
+            pass
+    return decode_pixel_array(dcm)
 
 
 def clip_window(frame_count: int, clip_len: int) -> tuple[int, int]:
@@ -91,12 +90,8 @@ def load_frame_window(dcm: pydicom.Dataset, start: int, stop: int) -> np.ndarray
         frame_count = int(getattr(dcm, "NumberOfFrames", 1) or 1)
         if frame_count <= 1 or not 0 <= start < stop <= frame_count:
             return None
-        from pydicom.pixels import iter_pixels
-
         _retag_mislabeled_ybr(dcm)
-        frames = list(
-            iter_pixels(dcm, indices=range(start, stop), decoding_plugin=decoding_plugin(dcm))
-        )
+        frames = decode_pixel_frames(dcm, range(start, stop), decoding_plugin=decoding_plugin(dcm))
         if len(frames) != stop - start or any(frame.dtype != np.uint8 for frame in frames):
             return None
         return np.stack(frames)

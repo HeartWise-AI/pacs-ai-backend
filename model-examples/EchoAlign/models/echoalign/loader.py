@@ -118,9 +118,8 @@ def file_kind(path):
 
 def _read_dicom(path, pick, crop):
     import pydicom
-    from pydicom.pixels import iter_pixels
 
-    ds = pydicom.dcmread(str(path), stop_before_pixels=True)
+    ds = pydicom.dcmread(str(path))
     n = max(1, int(getattr(ds, "NumberOfFrames", 1) or 1))
     box = _ultrasound_region_box(ds) if crop else None
     idx = pick(n, _dicom_fps(ds))
@@ -128,9 +127,9 @@ def _read_dicom(path, pick, crop):
     decoded = {}
     # PACS-AI change: convert 10/12/16-bit and MONOCHROME1 pixels to 8-bit display values with the
     # shared clip-level helper instead of a wrapping uint8 cast; 8-bit input is returned unchanged.
-    from utils.dicom_pixels import to_display_uint8
-    # iter_pixels returns RGB for YBR_FULL_422 JPEG files; do not convert color again.
-    arrays = [np.asarray(arr) for arr in iter_pixels(str(path), indices=wanted)]
+    from utils.dicom_pixels import decode_pixel_frames, to_display_uint8
+    # Decoded frames are RGB for YBR_FULL_422 JPEG files; do not convert color again.
+    arrays = [np.asarray(arr) for arr in decode_pixel_frames(ds, wanted)]
     if arrays:
         stacked = to_display_uint8(np.stack(arrays), getattr(ds, "PhotometricInterpretation", None))
         arrays = list(stacked)

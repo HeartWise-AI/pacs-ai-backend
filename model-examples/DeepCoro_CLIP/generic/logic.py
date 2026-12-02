@@ -12,7 +12,7 @@ from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from torchvision.transforms import v2
 from utils.dicom_bounds import read_dicom, release_decoded_pixels, within_decode_bounds
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.genericLogic import BasePredictionService
 from utils.html_parser import HTMLParser
 from utils.http_utils import Config, PredictRequest
@@ -961,7 +961,8 @@ def process_dicom_video(
         return None
 
     # get pixel array
-    video: np.ndarray = dicom.pixel_array
+    # The shared helper also checks each encoded frame and does not cache the array on the dataset.
+    video: np.ndarray = decode_pixel_array(dicom)
     release_decoded_pixels(dicom)
     
     # Insure extracted array is 3D

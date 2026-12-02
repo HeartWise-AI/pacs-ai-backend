@@ -29,7 +29,7 @@ from report_input import (
 )
 from torchvision.transforms import v2
 from utils.genericLogic import BasePredictionService
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import check_pixel_data, to_display_uint8
 from utils.http_utils import Config, PredictRequest
 from utils.http_utils import JsonPredictionResponse
 
@@ -600,9 +600,12 @@ class CustomPredictionService(BasePredictionService):
 
 def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
     try:
-        # Decoding with the checked options, not Dataset.pixel_array, also keeps the array off the
+        # Decoding with the checked options, not the Dataset pixel_array property, also keeps the array off the
         # dataset, which lives for the whole request.
-        video = pixel_array(dicom, **_pixel_options(dicom))
+        options = _pixel_options(dicom)
+        # The shared helper also checks each encoded frame (RLE segments, JPEG/J2K geometry).
+        check_pixel_data(dicom)
+        video = pixel_array(dicom, **options)
         if video.ndim != 3:
             print(f"Unexpected pixel_array shape: {video.shape}")
             return None

@@ -877,7 +877,7 @@ class CustomPredictionService(BasePredictionService):
 def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> str | None:
     try:
         check_pixel_geometry(dicom)
-        # Not dicom.pixel_array: that keeps every decoded instance alive on its dataset.
+        # Not the Dataset pixel_array property: that keeps every decoded instance alive on its dataset.
         video = pixel_array(dicom)
         photometrics = dicom.PhotometricInterpretation
         if photometrics not in ("MONOCHROME1", "MONOCHROME2", "RGB"):

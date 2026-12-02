@@ -45,6 +45,7 @@ import display_calibration
 from final_reading import final_reading
 from explain import capture_pooling, explain_segments, side_attention
 from report_html import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, render_report, shown  # noqa: F401
+from utils.dicom_pixels import decode_pixel_array
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
 
@@ -278,7 +279,7 @@ class CustomPredictionService(BasePredictionService):
     def dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
         """Exactly the training conversion: 8-bit grayscale pixel array -> MJPG AVI at the DICOM frame rate."""
         try:
-            video = dicom.pixel_array
+            video = decode_pixel_array(dicom)
             photometric = dicom.PhotometricInterpretation
             if photometric == "RGB" and video.ndim == 4:  # training wrote RGB as BGR and read it back as gray
                 video = np.stack([cv.cvtColor(f, cv.COLOR_RGB2GRAY) for f in video])
