@@ -6,6 +6,8 @@ from PIL import Image
 from torchvision import transforms
 import pydicom
 
+from utils.dicom_pixels import check_series_pixel_data, decode_pixel_array
+
 # --- IMPORTS BRAINGPT ---
 otter_parent_path = "/app/otter"
 flamingo_parent_path = "/app/otter/flamingo"
@@ -60,7 +62,8 @@ class BrainGPTInference:
         dicom_list.sort(key=lambda x: float(x.InstanceNumber) if hasattr(x, 'InstanceNumber') else 0)
         
         try:
-            volume = np.stack([s.pixel_array.astype(float) for s in dicom_list])
+            check_series_pixel_data(dicom_list)
+            volume = np.stack([decode_pixel_array(s).astype(float) for s in dicom_list])
         except Exception as e:
             return f"Erreur empilement volume: {str(e)}"
        

@@ -13,6 +13,7 @@ import pydicom.pixels
 import dicom2nifti
 from dicom2nifti.image_volume import ImageVolume
 
+from utils.dicom_pixels import check_series_pixel_data
 from utils.http_utils import HTTPResponse, PredictRequest
 
 import dicom2nifti.settings as settings
@@ -245,6 +246,7 @@ class BasePredictionService:
             
             # Create pydicom datasets
             instances = [pydicom.dcmread(BytesIO(instance), force=True) for instance in dicoms]
+            check_series_pixel_data(instances)
             
             # Sort instances by InstanceNumber
             instances.sort(key=lambda x: x.InstanceNumber)

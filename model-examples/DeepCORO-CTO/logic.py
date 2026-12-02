@@ -25,7 +25,7 @@ from report_input import (
 )
 from torchvision.transforms import v2
 from utils.genericLogic import BasePredictionService
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.http_utils import Config, PredictRequest
 from utils.http_utils import JsonPredictionResponse
 
@@ -822,7 +822,7 @@ class CustomPredictionService(BasePredictionService):
 
 def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
     try:
-        video = dicom.pixel_array
+        video = decode_pixel_array(dicom)
         photometrics = dicom.PhotometricInterpretation
         if photometrics not in ("MONOCHROME1", "MONOCHROME2", "RGB"):
             return None

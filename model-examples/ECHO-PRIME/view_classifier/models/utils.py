@@ -1,6 +1,6 @@
 import pydicom
 
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 import numpy as np
 
 from skimage import morphology
@@ -20,7 +20,7 @@ def load_pixel_array(dcm: pydicom.Dataset) -> np.ndarray:
                 dcm.PhotometricInterpretation = "YBR_FULL"
         except TypeError:
             pass
-    return dcm.pixel_array
+    return decode_pixel_array(dcm)
 
 
 def to_uint8(array):

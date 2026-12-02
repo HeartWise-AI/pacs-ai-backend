@@ -37,19 +37,6 @@ CONVERTING_MODELS = [
     "med_gemma_1.5",
 ]
 
-# Files that read ``pixel_array`` without the helper, and why that is correct.
-EXEMPT_PIXEL_READERS = {
-    # JEPA preserves its own training conversion, including min-max for high-bit
-    # input and raw palette indices. Do not substitute percentile windowing.
-    "DeepCORO-JEPA/logic.py",
-    # CT volume: per-slice min-max of the float stored values; already high-bit safe.
-    "BrainGPT_v1/pipeline_script.py",
-    # Reads pixel_array only to return the raw buffer; the caller decodes it again.
-    "ECHO-PRIME/generic/utils/video_utils.py",
-    "ECHO-PRIME/view_classifier/models/utils.py",
-    "PanEcho/models/view_classifier_utils.py",
-}
-
 spec = importlib.util.spec_from_file_location("dicom_pixels", CANONICAL)
 dicom_pixels = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dicom_pixels)
@@ -117,17 +104,14 @@ class DicomPixelCopiesTest(unittest.TestCase):
         models = {str(path.parent.parent.relative_to(REPOSITORY_ROOT / "model-examples")) for path in copies}
         self.assertEqual(models, set(CONVERTING_MODELS))
 
-    def test_pixel_array_readers_use_the_helper_or_are_exempt(self):
-        pattern = re.compile(r"\.pixel_array\b")
+    def test_pixel_data_is_decoded_only_through_the_helper(self):
+        pattern = re.compile(r"\.pixel_array\b|\biter_pixels\b|\bpixel_array_options\b")
         for path in sorted((REPOSITORY_ROOT / "model-examples").glob("**/*.py")):
             relative = str(path.relative_to(REPOSITORY_ROOT / "model-examples"))
             if "/tests/" in relative or relative.endswith("utils/dicom_pixels.py"):
                 continue
-            source = path.read_text(encoding="utf-8")
-            if not pattern.search(source) or relative in EXEMPT_PIXEL_READERS:
-                continue
             with self.subTest(file=relative):
-                self.assertIn("utils.dicom_pixels", source)
+                self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

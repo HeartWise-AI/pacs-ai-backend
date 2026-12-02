@@ -4,13 +4,15 @@ import cv2
 import numpy as np
 import pydicom as dicom
 
+from utils.dicom_pixels import decode_pixel_array
+
 
 def load_pixel_array(dcm: dicom.Dataset) -> np.ndarray:
     """Decode DICOM pixels, correcting mislabeled YBR_FULL_422 when needed.
 
     Some echo vendors tag PhotometricInterpretation as YBR_FULL_422 while the
     native PixelData buffer is full YBR_FULL/RGB sized (1/3 larger). pydicom
-    then refuses to decode. Retag before .pixel_array for that case; leave
+    then refuses to decode. Retag before decoding for that case; leave
     encapsulated (compressed) payloads to pylibjpeg.
     """
     pi = getattr(dcm, "PhotometricInterpretation", None)
@@ -25,7 +27,7 @@ def load_pixel_array(dcm: dicom.Dataset) -> np.ndarray:
                 dcm.PhotometricInterpretation = "YBR_FULL"
         except TypeError:
             pass
-    return dcm.pixel_array
+    return decode_pixel_array(dcm)
 
 
 def save_array_to_video(frames_array, output_path, fps=30):

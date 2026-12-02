@@ -12,7 +12,7 @@ from io import BytesIO
 from typing import Optional
 from torchvision.transforms import v2
 
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.html_parser import HTMLParser
 from utils.syntax_constants import SYNTAX_CATEGORY_LABELS
 from models.video_encoder import VideoEncoder
@@ -652,7 +652,7 @@ def process_dicom_video(
     output_path: str,
 ) -> Optional[str]:
     """Convert DICOM video to AVI format."""
-    video: np.ndarray = dicom.pixel_array
+    video: np.ndarray = decode_pixel_array(dicom)
 
     if len(video.shape) != 3:
         print(f"Error: Extracted video shape is not 3D: {video.shape}")

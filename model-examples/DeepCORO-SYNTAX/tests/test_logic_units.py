@@ -154,6 +154,7 @@ def test_rectangular_dicom_uses_rows_as_height_and_columns_as_width(monkeypatch)
                        (0x28, 0x11): SimpleNamespace(value=20)})
     sizes, frames = [], []
     writer = SimpleNamespace(write=lambda frame: frames.append(frame), release=lambda: None)
+    monkeypatch.setattr(logic, "decode_pixel_array", lambda dicom: dicom.pixel_array)
     monkeypatch.setattr(logic.cv, "VideoWriter", lambda path, codec, fps, size: sizes.append(size) or writer)
     assert logic._dicom_to_avi(dicom, "rectangular.avi") == "rectangular.avi"
     assert sizes == [(20, 12)]

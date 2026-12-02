@@ -14,7 +14,7 @@ from models.video_encoder import VideoEncoder
 from report_input import ResultError, checked_result, representatives
 from torchvision.transforms import v2
 from utils.genericLogic import BasePredictionService
-from utils.dicom_pixels import to_display_uint8
+from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.http_utils import Config, PredictRequest
 
 
@@ -492,7 +492,7 @@ class CustomPredictionService(BasePredictionService):
 
 def _dicom_to_avi(dicom: pydicom.Dataset, output_path: str) -> Optional[str]:
     try:
-        video = dicom.pixel_array
+        video = decode_pixel_array(dicom)
         if video.ndim != 3:
             print(f"Unexpected pixel_array shape: {video.shape}")
             return None
