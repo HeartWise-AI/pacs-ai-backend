@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agent_init import initialize_agent
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langgraph.checkpoint.memory import MemorySaver
@@ -738,20 +738,35 @@ async def upload_dicom_payload(thread_id: str, request: DicomPayloadRequest):
         return JSONResponse(error_response, status_code=500)
 
 
+def bearer_token_from_header(authorization: str | None) -> str | None:
+    """Return the token from an `Authorization: Bearer <token>` header."""
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
 @app.get("/threads/{thread_id}/chat_history")
-async def get_chat_history(thread_id: str, bearer_token: str = None, api_base_url: str = None):
+async def get_chat_history(
+    thread_id: str,
+    api_base_url: str = None,
+    authorization: str | None = Header(default=None),
+):
     """
     Get the chat history for a specific thread
 
     Args:
         thread_id (str): The thread ID to get chat history for
-        bearer_token (str, optional): Bearer token for authentication
         api_base_url (str, optional): API base URL for callbacks
+        authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
         JSONResponse: Response with chat history
     """
     # Set authentication details if provided
+    bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
         api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
     
@@ -780,19 +795,24 @@ async def get_chat_history(thread_id: str, bearer_token: str = None, api_base_ur
 
 
 @app.delete("/threads/{thread_id}/chat_history")
-async def clear_chat_history(thread_id: str, bearer_token: str = None, api_base_url: str = None):
+async def clear_chat_history(
+    thread_id: str,
+    api_base_url: str = None,
+    authorization: str | None = Header(default=None),
+):
     """
     Clear the chat history for a specific thread
 
     Args:
         thread_id (str): The thread ID to clear chat history for
-        bearer_token (str, optional): Bearer token for authentication
         api_base_url (str, optional): API base URL for callbacks
+        authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
         JSONResponse: Response indicating success or failure
     """
     # Set authentication details if provided
+    bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
         api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
     
@@ -820,19 +840,24 @@ async def clear_chat_history(thread_id: str, bearer_token: str = None, api_base_
 
 
 @app.get("/threads/{thread_id}")
-async def get_thread_info(thread_id: str, bearer_token: str = None, api_base_url: str = None):
+async def get_thread_info(
+    thread_id: str,
+    api_base_url: str = None,
+    authorization: str | None = Header(default=None),
+):
     """
     Get information about a specific thread
 
     Args:
         thread_id (str): The thread ID to get information about
-        bearer_token (str, optional): Bearer token for authentication
         api_base_url (str, optional): API base URL for callbacks
+        authorization (str, optional): `Bearer <token>` header for authentication
 
     Returns:
         JSONResponse: Response with thread information
     """
     # Set authentication details if provided
+    bearer_token = bearer_token_from_header(authorization)
     if bearer_token:
         api_handler.set_thread_auth(thread_id, bearer_token, api_base_url)
     

@@ -450,15 +450,17 @@ func (service *OrchestratorService) GetThread(ctx context.Context, threadID stri
 	// Extract tenant ID from context
 	tenantID := service.extractTenantIDFromContext(ctx)
 	
-	// Create request with bearer token
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/threads/%s", service.OrchestratorAPIURL, threadID), nil)
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("%s/threads/%s", service.OrchestratorAPIURL, url.PathEscape(threadID)),
+		nil,
+	)
 	if err != nil {
 		return types.GetThreadResponse{}, err
 	}
 
-	// Add query parameters for authentication
 	q := req.URL.Query()
-	q.Add("bearer_token", bearerToken)
 	if apiBaseURL := os.Getenv("API_BASE_URL"); apiBaseURL != "" {
 		q.Add("api_base_url", apiBaseURL)
 	}
@@ -466,6 +468,8 @@ func (service *OrchestratorService) GetThread(ctx context.Context, threadID stri
 		q.Add("tenant_id", tenantID)
 	}
 	req.URL.RawQuery = q.Encode()
+	// The session token travels in a header, not in the URL, so it stays out of access logs.
+	req.Header.Set("Authorization", "Bearer "+bearerToken)
 
 	// Make HTTP request to external Python orchestrator API
 	resp, err := service.OrchestratorClient.Do(req)
