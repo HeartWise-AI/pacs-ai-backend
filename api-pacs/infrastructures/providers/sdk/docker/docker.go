@@ -26,6 +26,11 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
+
+	// modelContainerMemoryLimit caps a model container's host memory, so one
+	// request cannot exhaust the host and the other services on it. Docker
+	// applies no cgroup limit when Memory is 0.
+	modelContainerMemoryLimit int64 = 16 << 30
 )
 
 // DockerSDK docker sdk
@@ -87,6 +92,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	hostConfig := &container.HostConfig{
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
+	hostConfig.Memory = modelContainerMemoryLimit
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -229,6 +235,11 @@ func (d *DockerSDK) candidateContainerConfigs(
 			copied.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
 		}
 		hostConfig = &copied
+	}
+	// Containers created before the limit existed run without one; a candidate
+	// replacing them must not inherit that.
+	if hostConfig.Memory <= 0 || hostConfig.Memory > modelContainerMemoryLimit {
+		hostConfig.Memory = modelContainerMemoryLimit
 	}
 
 	// Apply the registration's stable placement policy across repeated upgrades.
