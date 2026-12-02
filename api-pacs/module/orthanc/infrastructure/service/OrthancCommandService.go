@@ -184,6 +184,9 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 	if err != nil {
 		return nil, err
 	}
+	if !dicomModality.CMoveEnabled {
+		return nil, errors.New(apiError.ForbiddenAccess)
+	}
 	data.ModalityID = dicomModality.ModalityID
 
 	res, err := service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.UserID != nil)
@@ -192,9 +195,9 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 		return nil, err
 	}
 
-	// The modality has the study. Retrieved through a modality the tenant
-	// moves from, the tenant may read it from the shared Orthanc.
-	if dicomModality.CMoveEnabled && service.OrthancTenantStudyRepositoryInterface != nil {
+	// The modality has the study and the tenant moves from it, so the tenant
+	// may read it from the shared Orthanc.
+	if service.OrthancTenantStudyRepositoryInterface != nil {
 		if recordErr := service.OrthancTenantStudyRepositoryInterface.InsertTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); recordErr != nil {
 			return nil, errors.New(apiError.DatabaseError)
 		}
