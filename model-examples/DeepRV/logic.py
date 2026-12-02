@@ -14,6 +14,7 @@ from torchvision.transforms import v2
 
 from utils.dicom_pixels import dicom_display_pixels
 from utils.html_parser import HTMLParser
+from utils.pixel_limits import check_declared_pixel_size
 from utils.http_utils import Config, PredictRequest
 from utils.genericLogic import BasePredictionService
 
@@ -302,6 +303,7 @@ class CustomPredictionService(BasePredictionService):
         try:
             mean_output: float = 0.0
             for dicom in dicoms:
+                check_declared_pixel_size(dicom)
                 pixel_array: np.ndarray = dicom_display_pixels(dicom)
                 if pixel_array.ndim == 1 or pixel_array.ndim == 2:
                     continue
