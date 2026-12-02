@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gocarina/gocsv"
@@ -17,6 +18,8 @@ import (
 	serviceTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	types "api-pacs/module/elasticsearch/interfaces/http"
 )
+
+const maxSearchQueryLength = 128
 
 // ElasticsearchQueryController request controller for record query
 type ElasticsearchQueryController struct {
@@ -41,8 +44,8 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		return
 	}
 
-	query := r.URL.Query().Get("query")
-	if len(index) == 0 {
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	if len(query) == 0 || len(query) > maxSearchQueryLength {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
 			Success:   false,

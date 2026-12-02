@@ -40,6 +40,11 @@ The API interface is defined in `docs/openapi.json`, an OpenAPI specification fi
 - `POST /inference/model/load`: Load model weights into memory
 - `POST /inference/model/unload`: Unload model weights and restart the supervised API process
 
+The three `/inference/model/*` routes answer 401 unless the request carries
+`Authorization: Bearer <PACS_AI_MODEL_CONTROL_TOKEN>`. api-pacs puts a distinct random token in each
+model container's environment when it creates it, and presents it on lifecycle calls. A container
+started without the variable refuses every lifecycle call.
+
 User should populate the `data` directory with model info and facts.
 
 New production images should add complete immutable provenance to `data/model_info.json` using the

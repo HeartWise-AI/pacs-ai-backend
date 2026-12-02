@@ -166,11 +166,11 @@ class ChatLogger:
         sanitized_input = sanitize_for_logging(input_data)
         sanitized_output = sanitize_for_logging(output_data)
         
+        # The raw tool response stays in the server log; callers see the model's interpretation.
         log_entry = {
             "thread_id": thread_id,
             "tool_name": tool_name,
             "input": sanitized_input,
-            "output": sanitized_output,
             "message_type": "tool_execution"
         }
         

@@ -10,6 +10,12 @@ from torchvision.transforms import InterpolationMode
 from torchvision.transforms import functional as TF
 
 N_FRAMES, STRIDE, SIZE, TARGET_FPS = 16, 1, 224, 24
+# Frame counts come from file headers and are checked before an index is built from them.
+# Echo clips are at most a few thousand frames; MAX_FRAMES bounds a read of every frame.
+MAX_FRAMES = 10_000
+# A header frame count, or the 24 fps timeline it resamples to, above this is refused outright.
+MAX_DECLARED_FRAMES = 1_000_000
+# Only the first MAX_TIMELINE resampled positions can be read (16 frames, stride 1).
 MAX_TIMELINE = 4 * N_FRAMES * STRIDE
 MEAN, STD = [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
@@ -63,12 +69,20 @@ def to_tensor(frames, size=SIZE, mean=MEAN, std=STD):
     return TF.normalize(torch.stack(out, 0), list(mean), list(std))
 
 
+def _check_frame_count(n, what="has", limit=MAX_FRAMES):
+    if not n <= limit:
+        raise ValueError(f"clip {what} {n} frames, above the limit of {limit}")
+
+
 def resample_indices(n, src_fps, target_fps):
-    # Only the first MAX_TIMELINE output positions can be read, so a tiny frame rate or a large declared
-    # frame count must not size the timeline.
+    # A tiny frame rate or a large declared frame count must not size the timeline: only the
+    # first MAX_TIMELINE output positions can be read. Absurd headers are refused first.
+    _check_frame_count(n, limit=MAX_DECLARED_FRAMES)
     if not _valid_fps(src_fps) or not _valid_fps(target_fps):
         return list(range(min(n, MAX_TIMELINE)))
-    t_out = max(1, int(round(min(float(MAX_TIMELINE), n / src_fps * target_fps))))
+    length = n / src_fps * target_fps
+    _check_frame_count(length, "resamples to", limit=MAX_DECLARED_FRAMES)
+    t_out = max(1, int(round(min(float(MAX_TIMELINE), length))))
     return np.clip(np.round(np.arange(t_out) * (src_fps / target_fps)), 0, n - 1).astype(int).tolist()
 
 
@@ -81,6 +95,7 @@ def frame_indices(n, k=N_FRAMES, stride=STRIDE):
     if n <= 0:
         raise ValueError("clip has no frames")
     if k is None:
+        _check_frame_count(n)
         return list(range(n))
     k, stride = int(k), max(1, int(stride))
     return [min(i * stride, n - 1) for i in range(k)]
