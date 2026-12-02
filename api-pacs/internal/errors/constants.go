@@ -37,6 +37,8 @@ const (
 	AccountAccessTransitionInProgress string = "ACCOUNT_ACCESS_TRANSITION_IN_PROGRESS"
 	// RegistrationRateLimited is returned when public registration exceeds an anti-abuse limit.
 	RegistrationRateLimited string = "REGISTRATION_RATE_LIMITED"
+	// LeadRateLimited is returned when public newsletter or contact-form writes exceed an anti-abuse limit.
+	LeadRateLimited string = "LEAD_RATE_LIMITED"
 	// LoginChallengeRequired tells the client to obtain a fresh login Turnstile token.
 	LoginChallengeRequired string = "LOGIN_CHALLENGE_REQUIRED"
 	// LoginRateLimited is returned when adaptive login protection reaches a hard limit.

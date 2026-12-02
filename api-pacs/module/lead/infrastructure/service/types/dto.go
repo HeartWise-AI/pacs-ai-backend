@@ -1,13 +1,15 @@
 package types
 
 type AddContactForm struct {
-	Token   string
-	Name    string
-	Email   string
-	Message string
+	Token    string
+	ClientIP string
+	Name     string
+	Email    string
+	Message  string
 }
 
 type Subscribe struct {
-	Token string
-	Email string
+	Token    string
+	ClientIP string
+	Email    string
 }
