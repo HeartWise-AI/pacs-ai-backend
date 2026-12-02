@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -37,7 +38,9 @@ type recordedMemberWrite struct {
 	Path   string
 	Email  string
 	Status string
-	Tags   []string
+	// StatusIfNew is the status Mailchimp applies only when the address is new.
+	StatusIfNew string
+	Tags        []string
 }
 
 type mailchimpRecorder struct {
@@ -54,21 +57,26 @@ func (recorder *mailchimpRecorder) handler(w http.ResponseWriter, r *http.Reques
 	var payload struct {
 		EmailAddress string   `json:"email_address"`
 		Status       string   `json:"status"`
+		StatusIfNew  string   `json:"status_if_new"`
 		Tags         []string `json:"tags"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		http.Error(w, "json", http.StatusBadRequest)
 		return
 	}
-	recorder.mu.Lock()
-	recorder.writes = append(recorder.writes, recordedMemberWrite{
-		Method: r.Method,
-		Path:   r.URL.Path,
-		Email:  payload.EmailAddress,
-		Status: payload.Status,
-		Tags:   append([]string(nil), payload.Tags...),
-	})
-	recorder.mu.Unlock()
+	// A member event (the contact form's message) is not a member write.
+	if !strings.HasSuffix(r.URL.Path, "/events") {
+		recorder.mu.Lock()
+		recorder.writes = append(recorder.writes, recordedMemberWrite{
+			Method:      r.Method,
+			Path:        r.URL.Path,
+			Email:       payload.EmailAddress,
+			Status:      payload.Status,
+			StatusIfNew: payload.StatusIfNew,
+			Tags:        append([]string(nil), payload.Tags...),
+		})
+		recorder.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{}`))
@@ -179,7 +187,22 @@ func TestPublicSubscribeWritesVictimAsPendingMember(t *testing.T) {
 	require.Empty(t, response.Header().Get("Set-Cookie"))
 }
 
-func TestPublicContactFormWritesVictimAsPendingMember(t *testing.T) {
+// requireUnsubscribedContactMember accepts a contact-form member write that
+// cannot put the address on the audience: either a pending (double opt-in)
+// member, or one that only becomes transactional when new and leaves an
+// existing member's status alone.
+func requireUnsubscribedContactMember(t *testing.T, write recordedMemberWrite, email string) {
+	t.Helper()
+	require.Equal(t, email, write.Email)
+	require.Contains(t, []string{http.MethodPost, http.MethodPut}, write.Method)
+	require.Contains(t, write.Path, "/lists/"+leadMailchimpListID+"/members")
+	if write.Status != "pending" {
+		require.Empty(t, write.Status)
+		require.Equal(t, "transactional", write.StatusIfNew)
+	}
+}
+
+func TestPublicContactFormDoesNotSubscribeVictim(t *testing.T) {
 	harness := newLeadHarness(t)
 	const victim = "contact-victim@example.com"
 
@@ -188,7 +211,7 @@ func TestPublicContactFormWritesVictimAsPendingMember(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	writes := harness.recorder.snapshot()
 	require.Len(t, writes, 1)
-	requirePendingMember(t, writes[0], victim, "contact-form")
+	requireUnsubscribedContactMember(t, writes[0], victim)
 }
 
 func TestSubscribeRateLimitsPerAddressAfterTurnstile(t *testing.T) {

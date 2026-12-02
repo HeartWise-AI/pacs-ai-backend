@@ -1060,14 +1060,14 @@ docker compose images > pacs-ai-versions.txt
 | `STUDY_SERVICE_DISPATCH_CONCURRENCY` | optional | — | Parallel dispatch fan-out |
 | **Mail** | | | |
 | `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` / `MAILGUN_SENDER_EMAIL` | yes | — | Transactional email |
-| `MAILCHIMP_API_KEY` / `MAILCHIMP_BASE_URL` / `MAILCHIMP_LIST_ID` | optional | — | Marketing list sync |
+| `MAILCHIMP_API_KEY` / `MAILCHIMP_BASE_URL` / `MAILCHIMP_LIST_ID` | optional | — | Marketing list sync. Public `/v1/lead` writes create members as `pending` (Mailchimp double opt-in) and are limited to 5 per address and 10 per client IP every 10 minutes, after Turnstile |
 | **Public registration protection** | | | |
 | `CLOUDFLARE_SECRET_KEY` / `CLOUDFLARE_TURNSTILE_BASE_URL` | required when public registration or adaptive login is enabled | — | Server-side Turnstile verification |
 | `REGISTRATION_RATE_LIMIT_WINDOW_SECONDS` | optional | `600` | Fixed registration throttle window in seconds |
 | `REGISTRATION_RATE_LIMIT_TENANT_ATTEMPTS` | optional | `100` | Maximum attempts per tenant and window |
 | `REGISTRATION_RATE_LIMIT_EMAIL_ATTEMPTS` | optional | `5` | Maximum attempts per normalized email within its tenant and window |
 | `REGISTRATION_RATE_LIMIT_IP_ATTEMPTS` | optional | `10` | Maximum attempts per trusted client IP within its tenant and window |
-| `REGISTRATION_TRUSTED_PROXY_CIDRS` | required behind a reverse proxy | empty | Comma-separated CIDRs of direct proxies allowed to supply `X-Real-IP`; use the exact `pacs-net` subnet for the bundled Nginx deployment |
+| `REGISTRATION_TRUSTED_PROXY_CIDRS` | required behind a reverse proxy | empty | Comma-separated CIDRs of direct proxies allowed to supply `X-Real-IP`; use the exact `pacs-net` subnet for the bundled Nginx deployment. Also used for the public `/v1/lead` newsletter and contact-form limits |
 | **Adaptive login protection** | | | |
 | `FIREBASE_WEB_API_KEY` | yes | — | Firebase Web API key used for tenant-aware backend password authentication; allow the Identity Toolkit API |
 | `LOGIN_ABUSE_PROTECTION_ENABLED` | optional | `true` | Emergency-only switch for Redis/Turnstile policy; disabling logs a security warning but keeps backend-owned Firebase authentication |

@@ -107,12 +107,14 @@ func (m *MailchimpAPI) send(ctx context.Context, method, url string, payload any
 	return nil
 }
 
-// Subscribe subscribes an email to the list
+// Subscribe adds an email to the list as pending: Mailchimp sends the double
+// opt-in confirmation and the address joins the audience only once its owner
+// confirms.
 func (m *MailchimpAPI) Subscribe(ctx context.Context, email string) error {
 	buf := new(bytes.Buffer)
 	err := json.NewEncoder(buf).Encode(map[string]interface{}{
 		"email_address": email,
-		"status":        types.SubscribedStatus,
+		"status":        types.PendingStatus,
 		"tags":          []string{"newsletter"},
 	})
 	if err != nil {
