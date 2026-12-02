@@ -5518,7 +5518,7 @@
           "additionalMetadata": {
             "type": "object",
             "nullable": true,
-            "description": "Bounded by encoded size, nesting depth, and entry count."
+            "description": "Bounded by encoded size, nesting depth, and entry count. Only the fields the selected model declares in supportedAdditionalMetadata are forwarded to it; a model that declares none receives none."
           }
         }
       },

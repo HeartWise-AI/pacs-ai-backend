@@ -545,43 +545,21 @@ class CustomPredictionService(BasePredictionService):
         
         return "\n\n".join(recommendations)
         
-    def _select_diagnostic_runs(self, dicoms: list[pydicom.Dataset], metadata: dict | None) -> list[pydicom.Dataset]:
+    def _select_diagnostic_runs(self, dicoms: list[pydicom.Dataset]) -> list[pydicom.Dataset]:
         """Keep only diagnostic left/right coronary contrast runs (the training inputs).
 
-        Step-2 tags (additionalMetadata) are used when the request carries them; otherwise every run is classified
-        by the pinned VasoVision run filter. Runs that match nothing are dropped: there is no fallback to all runs.
+        Every run is classified by the pinned VasoVision run filter. Runs that match nothing are dropped: there is no
+        fallback to all runs.
         """
-        if metadata:
-            kept = self._filter_dicoms_with_metadata(dicoms, metadata)
-            print(f"Step-2 metadata filter: kept {len(kept)} of {len(dicoms)} runs")
-            return kept
         from models.run_filter import keep_mask, series_time
 
-        predictions = CustomPredictionService.models["run_filter"].classify(dicoms)
+        predictions = self.models["run_filter"].classify(dicoms)
         keep = keep_mask(predictions, [series_time(d) for d in dicoms])
         for dicom, p, k in zip(dicoms, predictions, keep):
             print(f"run {getattr(dicom, 'SeriesInstanceUID', '?')}: {p} -> {'keep' if k else 'drop'}")
         kept = [d for d, k in zip(dicoms, keep) if k]
         print(f"VasoVision run filter: kept {len(kept)} of {len(dicoms)} runs")
         return kept
-
-    def _filter_dicoms_with_metadata(self, dicoms: list[pydicom.Dataset], metadata: dict) -> list[pydicom.Dataset]:
-        """
-        Filter DICOMs to keep only Left/Right Coronary with diagnostic status.
-        """
-        allowed_views = ['Left Coronary', 'Right Coronary']
-        filtered_dicoms = []
-        for dicom in dicoms:
-            dicom_name = str(dicom.SeriesInstanceUID)
-            if dicom_name not in metadata:
-                continue
-            dicom_meta = metadata[dicom_name]
-            if dicom_meta.get('main_structure') not in allowed_views:
-                continue
-            if dicom_meta.get('status') != 'diagnostic':
-                continue
-            filtered_dicoms.append(dicom)
-        return filtered_dicoms
 
     async def _handle_html_output(self, request: PredictRequest):        
         dicoms = []
@@ -590,7 +568,7 @@ class CustomPredictionService(BasePredictionService):
                 dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
                 dicoms.append(pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64))))
 
-        dicoms = self._select_diagnostic_runs(dicoms, request.additionalMetadata)
+        dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
             message = NO_DIAGNOSTIC_RUN_EN
             return {
@@ -686,7 +664,7 @@ class CustomPredictionService(BasePredictionService):
                 }
             }
                 
-        dicoms = self._select_diagnostic_runs(dicoms, request.additionalMetadata)
+        dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
             return {
                 "diagnosis": NO_DIAGNOSTIC_RUN_EN,

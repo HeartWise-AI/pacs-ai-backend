@@ -34,9 +34,8 @@ Training used four clips per study (`num_videos: 4`); the first four clips of ea
 and right coronary views. The service accepts 1 to 4 XA series (`dicomUploadMin: 1`,
 `dicomUploadMax: 4`), orders them by DICOM SeriesTime and uses the first four processable videos.
 Missing slots are zero-padded and masked out of the mean pooling, so a shorter study is scored on its
-real videos only. Upload two left and two right coronary views when possible. If per-series
-`additionalMetadata` is supplied, only diagnostic left/right coronary views are kept and the two
-territories are interleaved before truncation.
+real videos only. Upload two left and two right coronary views when possible. `additionalMetadata` is
+ignored (`supportedAdditionalMetadata: []`): every series sent is scored.
 
 ## Pinned artifact and architecture
 
