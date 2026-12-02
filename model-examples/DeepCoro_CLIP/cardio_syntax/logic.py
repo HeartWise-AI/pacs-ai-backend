@@ -314,36 +314,12 @@ class CustomPredictionService(BasePredictionService):
 
         return "\n\n".join(lines)
 
-    def _filter_dicoms_with_metadata(self, dicoms: list[pydicom.Dataset], metadata: dict) -> list[pydicom.Dataset]:
-        """Filter DICOMs to keep only Left/Right Coronary with diagnostic status."""
-        allowed_views = ["Left Coronary", "Right Coronary"]
-        filtered_dicoms = []
-        for dicom in dicoms:
-            dicom_name = str(dicom.SeriesInstanceUID)
-            if dicom_name not in metadata:
-                continue
-            dicom_meta = metadata[dicom_name]
-            if dicom_meta.get("main_structure") not in allowed_views:
-                continue
-            if dicom_meta.get("status") != "diagnostic":
-                continue
-            filtered_dicoms.append(dicom)
-        return filtered_dicoms
-
     async def _handle_html_output(self, request: PredictRequest):
         dicoms = []
         for series_number in request.seriesInstanceImages:
             for instance_number in request.seriesInstanceImages[series_number]:
                 dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
                 dicoms.append(pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64))))
-
-        if request.additionalMetadata:
-            filtered_dicoms = self._filter_dicoms_with_metadata(
-                dicoms, request.additionalMetadata
-            )
-            print(f"Filtering: {len(dicoms)} total DICOMs, {len(filtered_dicoms)} matched")
-            if filtered_dicoms:
-                dicoms = filtered_dicoms
 
         probability = self._run_inference(dicoms)
 
@@ -425,14 +401,6 @@ class CustomPredictionService(BasePredictionService):
                     "presentable": True,
                 },
             }
-
-        if request.seriesInstanceMetadata:
-            filtered_dicoms = self._filter_dicoms_with_metadata(
-                dicoms, request.seriesInstanceMetadata
-            )
-            print(f"Filtering: {len(dicoms)} total, {len(filtered_dicoms)} matched")
-            if filtered_dicoms:
-                dicoms = filtered_dicoms
 
         try:
             probability = self._run_inference(dicoms)

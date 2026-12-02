@@ -162,7 +162,7 @@ func assignCustomRole(t *testing.T, router http.Handler, ownerSession, userID, r
 
 func loginAuditQuery(export bool) string {
 	day := time.Now().UTC().Format("2006-01-02")
-	query := "index=" + (&esentity.Login{}).GetModelName() + "&startDate=" + day + "&endDate=" + day
+	query := "index=" + (&esentity.Login{}).GetModelName() + "&query=" + loginAuditTenantID + "&startDate=" + day + "&endDate=" + day
 	if export {
 		return query + "&export=true"
 	}

@@ -62,7 +62,8 @@ zero-padded. Only set min = `num_videos` if the model truly requires exactly N u
 
 ### 1. `supportedAdditionalMetadata` → the Step-2 "variables" page
 A non-empty list (e.g. `["main_structure","status"]`) makes PACS-AI show a **second page** asking the user
-to tag each DICOM before inference; **`[]` shows no page**. **After changing this field you must rebuild and
+to tag each DICOM before inference; **`[]` shows no page**. api-pacs forwards only the `additionalMetadata`
+fields a model declares here, so a model with `[]` receives none. **After changing this field you must rebuild and
 redeploy the model image** — a running container built before the change keeps the old UI. (DeepRV-CLIP kept
 asking for variables after PR #242 because its deployed image predated the change, while CathEF-CLIP had
 been redeployed.)
