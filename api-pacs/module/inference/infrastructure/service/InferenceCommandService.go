@@ -3431,11 +3431,18 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 		return dockerInferenceTypes.PredictRequest{}, "", err
 	}
 
+	// A model whose catalog declares no additional metadata must not receive
+	// caller-supplied labels; they would let the caller choose which runs it scores.
+	var additionalMetadata map[string]interface{}
+	if len(modelInfo.Data.SupportedAdditionalMetadata) > 0 {
+		additionalMetadata = data.AdditionalMetadata
+	}
+
 	// create predict request
 	predictRequest := dockerInferenceTypes.PredictRequest{
 		SeriesInstanceImages:   seriesInstanceImages,
 		SeriesInstanceMetadata: seriesInstanceMetadata,
-		AdditionalMetadata:     data.AdditionalMetadata,
+		AdditionalMetadata:     additionalMetadata,
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
 	}
 
