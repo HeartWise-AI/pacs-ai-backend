@@ -318,13 +318,13 @@ func (service *UserCommandService) CreateTenantUser(ctx context.Context, data ty
 		redirectLink := fmt.Sprintf("%s/login?t=%s", os.Getenv("APP_URL"), data.TenantID)
 
 		// send to email
-		emailMessage := fmt.Sprintf("Hi %s, <br /><br />"+
-			"Here is your new PACS AI account credentials:<br /><br />"+
-			"Email: %s <br />"+
-			"Password: %s <br /><br />"+
-			"You can use this and login to PACS AI via <a href=\"%s\">%s</a>. You will be then prompted to change password. <br /><br />"+
-			"Thanks, <br /><br />"+
-			"Your PACS AI team", data.Name, data.Email, generatedPassword, redirectLink, redirectLink)
+		emailMessage := fmt.Sprintf("Hi %s,\n\n"+
+			"Here is your new PACS AI account credentials:\n\n"+
+			"Email: %s\n"+
+			"Password: %s\n\n"+
+			"You can use this and login to PACS AI via %s. You will be then prompted to change password.\n\n"+
+			"Thanks,\n\n"+
+			"Your PACS AI team", data.Name, data.Email, generatedPassword, redirectLink)
 		err = service.MailgunSDKInterface.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 			Subject:       "[PACS AI]: New account credentials",
 			Recipient:     data.Email,
@@ -587,12 +587,12 @@ func (service *UserCommandService) SendTenantUserEmailVerification(ctx context.C
 		return err
 	}
 
-	emailMessage := fmt.Sprintf("Hello,<br /><br />"+
-		"Follow this link to verify your PACS AI email address for your %s account:<br /><br />"+
-		"<a href=\"%s\">%s</a><br /><br />"+
-		"If you did not create a PACS AI account, you can ignore this email.<br /><br />"+
-		"Thanks,<br />"+
-		"Your PACS AI team", email, verifyLink, verifyLink)
+	emailMessage := fmt.Sprintf("Hello,\n\n"+
+		"Follow this link to verify your PACS AI email address for your %s account:\n\n"+
+		"%s\n\n"+
+		"If you did not create a PACS AI account, you can ignore this email.\n\n"+
+		"Thanks,\n"+
+		"Your PACS AI team", email, verifyLink)
 
 	err = service.MailgunSDKInterface.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 		Subject:       "[PACS AI]: Verify your email",
@@ -669,10 +669,10 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 	// send to email
 	redirectURL := fmt.Sprintf(userInviteTemplate, os.Getenv("APP_URL"), data.TenantID, userInviteByID.Email, code)
 
-	emailMessage := fmt.Sprintf("Hi %s, <br /><br />"+
-		"You have been invited to join PACS AI. Please click the link below to accept the invitation: <br /><br />"+
-		"<a href=\"%s\">%s</a> <br /><br />"+
-		"Your PACS AI Team", userInviteByID.Email, redirectURL, redirectURL)
+	emailMessage := fmt.Sprintf("Hi %s,\n\n"+
+		"You have been invited to join PACS AI. Please click the link below to accept the invitation:\n\n"+
+		"%s\n\n"+
+		"Your PACS AI Team", userInviteByID.Email, redirectURL)
 
 	err = service.MailgunSDKInterface.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 		Subject:       "[PACS AI]: Invitation to join workspace",
@@ -743,10 +743,10 @@ func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context
 	go func() {
 		redirectURL := fmt.Sprintf(userInviteTemplate, os.Getenv("APP_URL"), data.TenantID, data.Email, code)
 
-		emailMessage := fmt.Sprintf("Hi %s, <br /><br />"+
-			"You have been invited to join PACS AI. Please click the link below to accept the invitation: <br /><br />"+
-			"<a href=\"%s\">%s</a> <br /><br />"+
-			"Your PACS AI Team", data.Email, redirectURL, redirectURL)
+		emailMessage := fmt.Sprintf("Hi %s,\n\n"+
+			"You have been invited to join PACS AI. Please click the link below to accept the invitation:\n\n"+
+			"%s\n\n"+
+			"Your PACS AI Team", data.Email, redirectURL)
 
 		err = service.MailgunSDKInterface.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 			Subject:       "[PACS AI]: Invitation to join workspace",

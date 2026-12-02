@@ -165,11 +165,11 @@ func (service *IAMCommandService) sendPasswordResetEmail(ctx context.Context, te
 	}
 
 	// send to email
-	textMessage := fmt.Sprintf("Hello,<br /><br />"+
-		"Follow this link to reset your PACS AI password for your %s account:<br /><br />"+
-		"%s<br /><br />"+
-		"If you didn’t ask to reset your password, you can ignore this email.<br /><br />"+
-		"Thanks,<br />"+
+	textMessage := fmt.Sprintf("Hello,\n\n"+
+		"Follow this link to reset your PACS AI password for your %s account:\n\n"+
+		"%s\n\n"+
+		"If you didn’t ask to reset your password, you can ignore this email.\n\n"+
+		"Thanks,\n"+
 		"Your PACS AI team", email, resetLink)
 	err = service.MailgunSDK.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 		Subject:       "[PACS AI]: Reset password",
@@ -550,12 +550,12 @@ func (service *IAMCommandService) sendVerificationEmail(ctx context.Context, ten
 		return
 	}
 
-	textMessage := fmt.Sprintf("Hello,<br /><br />"+
-		"Follow this link to verify your PACS AI email address for your %s account:<br /><br />"+
-		"<a href=\"%s\">%s</a><br /><br />"+
-		"If you did not create a PACS AI account, you can ignore this email.<br /><br />"+
-		"Thanks,<br />"+
-		"Your PACS AI team", email, verifyLink, verifyLink)
+	textMessage := fmt.Sprintf("Hello,\n\n"+
+		"Follow this link to verify your PACS AI email address for your %s account:\n\n"+
+		"%s\n\n"+
+		"If you did not create a PACS AI account, you can ignore this email.\n\n"+
+		"Thanks,\n"+
+		"Your PACS AI team", email, verifyLink)
 	err = service.MailgunSDK.SendEmail(ctx, mailgunTypes.MailgunSendEmailRequest{
 		Subject:       "[PACS AI]: Verify your email",
 		Recipient:     email,
