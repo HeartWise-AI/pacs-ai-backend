@@ -3,7 +3,6 @@ import json
 import math
 import base64
 from typing import Any, Dict, List, Tuple
-from io import BytesIO
 
 import numpy as np
 import numpy
@@ -13,6 +12,7 @@ import pydicom.pixels
 import dicom2nifti
 from dicom2nifti.image_volume import ImageVolume
 
+from utils.ct_pixel_limits import check_decoded_size, read_ct_instance
 from utils.http_utils import HTTPResponse, PredictRequest
 
 import dicom2nifti.settings as settings
@@ -244,12 +244,13 @@ class BasePredictionService:
             dicoms = [base64.b64decode(instance) for _, instance in series.items()]
             
             # Create pydicom datasets
-            instances = [pydicom.dcmread(BytesIO(instance), force=True) for instance in dicoms]
+            instances = [read_ct_instance(instance, force=True) for instance in dicoms]
             
             # Sort instances by InstanceNumber
             instances.sort(key=lambda x: x.InstanceNumber)
             all_series_pydicom.append(instances)
         
+        check_decoded_size(instance for series in all_series_pydicom for instance in series)
         return all_series_pydicom
     
     def _convert_series_to_nifti(self, all_series_pydicom: List[List[pydicom.Dataset]]) -> List[nib.Nifti1Image]:
