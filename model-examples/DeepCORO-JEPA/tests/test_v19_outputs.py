@@ -149,10 +149,10 @@ def test_side_check_hides_the_side_without_a_run_and_pda_follows_dominance():
     assert not v["significant"] and "display_pct" not in v and v["stenosis_pct"] == 65.0
     assert "assessed" not in segs["prox_lad"] and preds["lad_physiology"].get("assessed") is None
     text = SERVICE.diagnosis_text(preds)
-    assert "Mid RCA" not in text.split("Not assessed")[0]
-    assert "Not assessed (no right coronary run among the 3 runs read): Proximal RCA, Mid RCA, Distal RCA, PDA, Posterolateral" in text
+    assert "Mid RCA" not in text.split("Not imaged")[0]
+    assert "Not imaged (no right coronary run among the 3 runs read): Proximal RCA, Mid RCA, Distal RCA, PDA, Posterolateral" in text
     html = SERVICE.render_html(preds)
-    assert "Mid RCA 65" not in html and "Not assessed: no right coronary run" in html
+    assert "Mid RCA 65" not in html and "Not imaged · Non imagé" in html and "no right coronary run" in html
     assert predictions_of({"predictions": json.loads(json.dumps(SERVICE.public(preds)))})  # stored result renders
 
 

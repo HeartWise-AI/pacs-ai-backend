@@ -1,3 +1,8 @@
+> **Version 1.5.3: release packaging only, same code and output as 1.5.2.** Weights are pinned to
+> google/medgemma-1.5-4b-it@91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b and verified by sha256 at build time
+> (download_model.py, BuildKit `hf_token` secret); model_info.json carries the release provenance.
+> The 1.5.2 re-validation note below still applies (torch 2.13 changed outputs vs 1.0).
+
 > **Version 1.5.2 (torch 2.13.0+cu126): re-validate before re-enabling.**
 > 1.5.2 moves torch from 2.6.0 (CUDA 12.4) to 2.13.0 (CUDA 12.6) to close Dependabot security advisories (source-only release; the model is stopped on MHI and not deployed).
 > The generated text changed with this torch version. Parity versus 1.5.1 on 12 chest X-ray inputs (2 studies x 6 variants, greedy decoding):

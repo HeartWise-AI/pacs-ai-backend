@@ -98,7 +98,7 @@ func run(directory, names string, apply bool, actor string) error {
 	if err != nil {
 		return err
 	}
-	api := &dockerinference.DockerInferenceAPI{}
+	api := &dockerinference.DockerInferenceAPI{ControlTokens: sdk}
 	namespace := os.Getenv("MODEL_UPGRADE_ALLOWED_IMAGE_NAMESPACE")
 	if namespace == "" {
 		namespace = "heartwisehub"

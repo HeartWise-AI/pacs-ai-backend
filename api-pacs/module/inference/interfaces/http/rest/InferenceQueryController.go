@@ -1,6 +1,8 @@
 package rest
 
 import (
+	"context"
+	"log"
 	"net/http"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/infrastructure/service"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 	types "api-pacs/module/inference/interfaces/http"
 )
@@ -358,6 +361,24 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 		return
 	}
 
+	// includeSleeping=true (the viewer's AI menu) adds registered models whose
+	// container is stopped, so the user can wake them. Other callers keep the
+	// running-only list.
+	if r.URL.Query().Get("includeSleeping") == "true" {
+		for index := range inferenceAvailableModels {
+			inferenceAvailableModels[index].State = service.ModelStateRunning
+		}
+		if lister, ok := controller.InferenceQueryServiceInterface.(interface {
+			GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
+		}); ok {
+			sleeping, sleepingErr := lister.GetInferenceSleepingModels(r.Context(), tenantID)
+			if sleepingErr != nil {
+				log.Printf("list sleeping models: %v", sleepingErr)
+			}
+			inferenceAvailableModels = append(inferenceAvailableModels, sleeping...)
+		}
+	}
+
 	access, accessErr := modelAccessFilter(r)
 	if accessErr != "" {
 		writeModelAccessError(w, accessErr)
@@ -386,6 +407,7 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			RejectFeedbackQuestionnaires:  inferenceAvailableModel.RejectFeedbackQuestionnaires,
 			OnboardingModelQuestionnaires: inferenceAvailableModel.OnboardingModelQuestionnaires,
 			OutputMode:                    inferenceAvailableModel.OutputMode,
+			State:                         inferenceAvailableModel.State,
 		})
 	}
 

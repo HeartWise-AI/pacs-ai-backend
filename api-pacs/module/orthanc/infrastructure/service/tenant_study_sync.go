@@ -34,9 +34,9 @@ const TenantLabelPrefix = "pacs-ai-tenant-"
 //
 // Nothing is guessed and nothing Orthanc stores about the study (labels,
 // metadata) names a tenant: with several tenants and no evidence the study
-// waits for a retrieve, an ingestion record or an upload through the gateway.
-// Retrieves (/orthanc/modality/retrieve) and STOW-RS through the gateway
-// record their tenant themselves.
+// waits for a retrieve or an ingestion record. Retrieves
+// (/orthanc/modality/retrieve) record their tenant themselves; STOW-RS through
+// the gateway only stores into a study the tenant already has.
 type TenantStudySync struct {
 	Store           repository.OrthancTenantStudyOwnershipInterface
 	OrthancBaseURL  string

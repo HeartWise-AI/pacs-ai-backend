@@ -45,6 +45,21 @@ func (redis *loginProtectionRedis) IncrementWithExpiry(key string, expiry time.D
 	return redis.counts[key], redis.ttls[key], nil
 }
 
+func (redis *loginProtectionRedis) Set(key string, val interface{}, exp time.Duration) error {
+	if redis.err != nil {
+		return redis.err
+	}
+	if redis.counts == nil {
+		redis.counts = make(map[string]int64)
+	}
+	if redis.ttls == nil {
+		redis.ttls = make(map[string]time.Duration)
+	}
+	redis.counts[key] = val.(int64)
+	redis.ttls[key] = exp
+	return nil
+}
+
 func (redis *loginProtectionRedis) Delete(key string) error {
 	if redis.err != nil {
 		return redis.err
@@ -125,7 +140,11 @@ func TestLoginProtectionResetClearsOnlyTenantAccountKey(t *testing.T) {
 	err := protection.ResetAccountFailures(t.Context(), signals)
 
 	require.NoError(t, err)
-	require.Equal(t, []string{accountKey}, redis.deletedKeys)
+	require.Equal(t, []string{
+		accountKey,
+		loginCooldownKey("account", signals.TenantID, "user@example.com"),
+		loginCooldownLevelKey("account", signals.TenantID, "user@example.com"),
+	}, redis.deletedKeys)
 	require.NotContains(t, redis.counts, accountKey)
 	require.EqualValues(t, 3, redis.counts[tenantKey])
 	require.EqualValues(t, 3, redis.counts[ipKey])

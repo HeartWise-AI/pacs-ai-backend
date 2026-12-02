@@ -130,12 +130,12 @@ selects all its outputs, and an output with `applicableWhen` brings its parent. 
 
 ### Calling it
 
-Through api-pacs (permission `models.use`; the container must be registered):
+Through api-pacs (permission `models.use`; the container must be registered). api-pacs forwards only
+declared `additionalMetadata` and this model declares none, so this route returns every head:
 
 ```
 POST /v1/inference/model/proxy/container/{containerID}/predict
-{"studyInstanceUID": "...", "seriesInstanceUIDs": ["..."], "forceJSON": true,
- "additionalMetadata": {"heads": ["aco", "shd_clean"]}}
+{"studyInstanceUID": "...", "seriesInstanceUIDs": ["..."], "forceJSON": true}
 ```
 
 Directly against the container (port 80 behind nginx, or 8000):
