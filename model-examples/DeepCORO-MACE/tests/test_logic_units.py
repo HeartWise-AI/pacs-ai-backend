@@ -132,12 +132,16 @@ def test_empty_video_does_not_abort_later_valid_video_and_padding_mask(service, 
 
 
 def test_rectangular_dicom_uses_rows_as_height_and_columns_as_width(monkeypatch):
-    class FakeDicom(dict):
-        pixel_array = np.zeros((2, 12, 20), dtype=np.uint8)
-        PhotometricInterpretation = "MONOCHROME2"
-
-    dicom = FakeDicom({(0x28, 0x10): SimpleNamespace(value=12),
-                       (0x28, 0x11): SimpleNamespace(value=20)})
+    dicom = pydicom.Dataset()
+    dicom.file_meta = pydicom.dataset.FileMetaDataset()
+    dicom.file_meta.TransferSyntaxUID = pydicom.uid.ExplicitVRLittleEndian
+    dicom.NumberOfFrames, dicom.Rows, dicom.Columns = 2, 12, 20
+    dicom.SamplesPerPixel = 1
+    dicom.PhotometricInterpretation = "MONOCHROME2"
+    dicom.PixelRepresentation = 0
+    dicom.BitsAllocated = dicom.BitsStored = 8
+    dicom.HighBit = 7
+    dicom.PixelData = np.zeros((2, 12, 20), dtype=np.uint8).tobytes()
     sizes, frames = [], []
     writer = SimpleNamespace(write=lambda frame: frames.append(frame), release=lambda: None)
     monkeypatch.setattr(logic.cv, "VideoWriter", lambda path, codec, fps, size: sizes.append(size) or writer)
