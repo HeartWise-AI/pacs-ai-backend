@@ -1,7 +1,6 @@
 """Inference contracts exercised with real tensors, without model weights or a GPU."""
 
 import asyncio
-import base64
 import json
 import sys
 from pathlib import Path
@@ -114,49 +113,28 @@ def test_unknown_head_is_rejected(service):
         service._postprocess({"unknown_head": torch.tensor([[0.0]])})
 
 
-def test_metadata_ordering_interleaves_left_and_right_views(service):
+def test_videos_are_ordered_by_series_time(service):
     def dicom(uid, time):
         item = pydicom.Dataset()
         item.SeriesInstanceUID = uid
         item.SeriesTime = time
         return item
 
-    left = {"1.1": "090000", "1.2": "090100", "1.3": "090200"}
-    right = {"2.1": "091000", "2.2": "091100"}
-    dicoms = [dicom(uid, time) for uid, time in {**left, **right}.items()]
-    metadata = {uid: {"status": "diagnostic",
-                      "main_structure": "Left Coronary" if uid in left else "Right Coronary"}
-                for uid in {**left, **right}}
-    ordered = service._order_dicoms(list(reversed(dicoms)), metadata)
-    assert [d.SeriesInstanceUID for d in ordered] == ["1.1", "2.1", "1.2", "2.2", "1.3"]
+    times = {"1.1": "090000", "1.2": "090100", "1.3": "090200", "2.1": "091000", "2.2": "091100"}
+    dicoms = [dicom(uid, time) for uid, time in times.items()]
     assert [d.SeriesInstanceUID for d in service._order_dicoms(list(reversed(dicoms)))] == [
         "1.1", "1.2", "1.3", "2.1", "2.2"]
 
 
-def test_metadata_keeps_both_diagnostic_coronary_territories(service):
-    dicoms = [SimpleNamespace(SeriesInstanceUID=str(i)) for i in range(4)]
-    metadata = {
-        "0": {"status": "diagnostic", "main_structure": "Left Coronary"},
-        "1": {"status": "diagnostic", "main_structure": "Right Coronary"},
-        "2": {"status": "diagnostic", "main_structure": "Aorta"},
-        "3": {"status": "non-diagnostic", "main_structure": "Right Coronary"},
-    }
-    assert service._filter_dicoms_with_metadata(dicoms, metadata) == dicoms[:2]
-
-
 @pytest.mark.parametrize("handler", ["_handle_json_output", "_handle_html_output"])
-def test_metadata_excluding_every_video_does_not_restore_excluded_inputs(service, monkeypatch, handler):
+def test_additional_metadata_does_not_exclude_inputs(service, monkeypatch, handler):
     dicoms = [SimpleNamespace(SeriesInstanceUID="1")]
     request = SimpleNamespace(additionalMetadata={"1": {"status": "non-diagnostic"}})
     monkeypatch.setattr(service, "_decode_dicoms", lambda request: dicoms)
     seen = []
-    monkeypatch.setattr(service, "_run_inference", lambda inputs, metadata=None: seen.append(inputs))
-    result = asyncio.run(getattr(service, handler)(request))
-    assert seen == [[]]
-    if handler == "_handle_json_output":
-        assert result["predictions"] == {}
-    else:
-        assert b"No video" in base64.b64decode(result["htmlBase64"])
+    monkeypatch.setattr(service, "_run_inference", lambda inputs, **kwargs: seen.append(inputs))
+    asyncio.run(getattr(service, handler)(request))
+    assert seen == [dicoms]
 
 
 def test_zero_frame_avi_returns_none_and_releases_capture(service, monkeypatch, tmp_path):

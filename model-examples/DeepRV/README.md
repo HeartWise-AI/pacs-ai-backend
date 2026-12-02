@@ -24,4 +24,5 @@ docker run -it --network pacs-net --gpus all --entrypoint /bin/bash heartwisehub
 
 ## Changelog
 
+- 1.0.3: security patch: DICOM objects are refused before their pixel data is decoded when they declare frames larger than 1024 x 1024, more than 512 frames, more than 256 MiB of decoded pixels, RLE data that cannot expand to the declared size, or JPEG / JPEG 2000 frames above 2 megapixels. pydicom 3.0.2 (the latest release) otherwise allocates the declared size from a small compressed file. Same weights, preprocessing, thresholds and report for accepted studies.
 - 1.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python dependencies are now pinned to the versions of the previous image. Same weights, preprocessing, thresholds and report; predictions checked against the previous image on synthetic and real XA studies.

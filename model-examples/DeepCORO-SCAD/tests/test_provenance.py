@@ -19,7 +19,7 @@ def test_runtime_configuration_and_manifest_identify_the_same_checkpoint():
     manifest = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
     provenance = manifest["provenance"]
 
-    assert manifest["version"] == "1.0.2"
+    assert manifest["version"] == "1.1.0"
     assert config["ModelStateDict"]["model_path"] == provenance["weightsPath"]
     assert provenance == {
         "sourceRepository": "HeartWise-AI/pacs-ai-backend",
@@ -87,3 +87,12 @@ def test_cuda_torch_and_torchvision_pins_match_the_validated_runtime():
     assert "--extra-index-url https://download.pytorch.org/whl/cu126" in requirements
     assert "torch==2.13.0+cu126" in requirements
     assert "torchvision==0.28.0+cu126" in requirements
+
+
+def test_every_top_level_module_is_copied_into_the_images():
+    """A module the service imports but the Dockerfile does not copy only fails once the image starts."""
+    import re
+    modules = {p.name for p in ROOT.glob("*.py") if p.name not in {"download_model.py"}}
+    for dockerfile in ("Dockerfile", "Dockerfile.local"):
+        copied = set(re.findall(r"^COPY (\S+\.py) \.", (ROOT / dockerfile).read_text(), re.M))
+        assert modules <= copied | {"download_model.py"}, (dockerfile, sorted(modules - copied))

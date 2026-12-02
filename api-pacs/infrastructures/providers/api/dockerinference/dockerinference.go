@@ -15,44 +15,34 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-type DockerInferenceAPI struct{}
+// ModelControlTokens resolves the lifecycle credential of a model container by
+// the name it answers to on the model network.
+type ModelControlTokens interface {
+	ModelControlToken(ctx context.Context, containerName string) (string, error)
+}
 
-var metadataClient = &http.Client{Timeout: 2 * time.Second}
-var predictionClient = &http.Client{Timeout: 5 * time.Minute}
+type DockerInferenceAPI struct {
+	ControlTokens ModelControlTokens
+}
+
+var metadataClient = newMetadataClient()
+var predictionClient = &http.Client{
+	Timeout: 5 * time.Minute,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // GetModelInfo gets the model info from the docker inference API
 func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName string) (types.GetModelInfoResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/api/inference/model-info", containerName), nil)
+	body, err := d.ReadModelMetadata(ctx, containerName, "model-info")
 	if err != nil {
 		log.Printf("Error: %v", err)
-		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-	}
-
-	// set headers
-	req.Header.Set("Content-Type", "application/json")
-
-	// request with context
-	resp, err := metadataClient.Do(req.WithContext(ctx))
-	if err != nil {
-		log.Printf("Error: %v", err)
-		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		response, err := io.ReadAll(resp.Body)
-		if err != nil {
-			log.Printf("Error: %v", err)
-			return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
-		}
-		errorMessage := string(response)
-		log.Printf("Response: %v", errorMessage)
-
 		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
 	}
 
 	var response types.GetModelInfoResponse
-	err = json.NewDecoder(resp.Body).Decode(&response)
+	err = json.Unmarshal(body, &response)
 	if err != nil {
 		log.Printf("Error: %v", err)
 		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)

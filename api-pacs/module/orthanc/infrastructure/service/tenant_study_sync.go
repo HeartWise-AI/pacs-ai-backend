@@ -34,9 +34,9 @@ const TenantLabelPrefix = "pacs-ai-tenant-"
 //  4. none: the study stays unassigned, is logged, and no tenant reads it.
 //
 // Nothing is guessed: with several tenants and no evidence the study waits
-// for a retrieve, an ingestion record, a label or an upload through the
-// gateway. Retrieves (/orthanc/modality/retrieve) and STOW-RS through the
-// gateway record their tenant themselves.
+// for a retrieve, an ingestion record or a label. Retrieves
+// (/orthanc/modality/retrieve) record their tenant themselves; STOW-RS through
+// the gateway only stores into a study the tenant already has.
 type TenantStudySync struct {
 	Store           repository.OrthancTenantStudyOwnershipInterface
 	OrthancBaseURL  string

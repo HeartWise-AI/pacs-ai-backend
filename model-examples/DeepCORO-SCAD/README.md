@@ -34,9 +34,8 @@ Training used four clips per study (`num_videos: 4`); the first four clips of ea
 and right coronary views. The service accepts 1 to 4 XA series (`dicomUploadMin: 1`,
 `dicomUploadMax: 4`), orders them by DICOM SeriesTime and uses the first four processable videos.
 Missing slots are zero-padded and masked out of the mean pooling, so a shorter study is scored on its
-real videos only. Upload two left and two right coronary views when possible. If per-series
-`additionalMetadata` is supplied, only diagnostic left/right coronary views are kept and the two
-territories are interleaved before truncation.
+real videos only. Upload two left and two right coronary views when possible. `additionalMetadata` is
+ignored (`supportedAdditionalMetadata: []`): every series sent is scored.
 
 ## Pinned artifact and architecture
 
@@ -90,6 +89,8 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 1.1.0: report shows where the score comes from. The SCAD logit is an exact sum of per-token contributions (mean pooling + one linear head), so the JSON result gains `predictions.attribution` (method `token-contribution/1`: per series its number, coronary territory, contribution in log-odds, peak frame, and a JPEG of that frame with the 7 × 7 positive-contribution heat map, same scale for all series) and the report shows the per-series bars and maps. Probability, threshold, recommendations and weights are unchanged; a result without attribution (older runs) renders as before. Render-report accepts bodies up to 1 MiB. The map is not validated for lesion localisation.
+- 1.0.3: release-only patch bump so the existing 1.0.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python
   dependencies are now pinned to the versions of the previous image. Same weights, preprocessing, thresholds

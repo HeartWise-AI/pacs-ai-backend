@@ -27,7 +27,7 @@ def seg(pct, significant=False, cto=False):
 def test_v19_table_is_the_v19_dossier_fit_and_the_cto_flag_alone_is_not_100():
     t = cal.calibration()
     xs, ys = t["knots"]["estimate_pct"], t["knots"]["display_pct"]
-    assert t["model_version"] == "v19" and t["version"] == "cal1" and t["rounding"] == "down"
+    assert t["model_version"] == "v19" and t["version"] == "cal2" and t["anchor"]["replaces"] == "cal1" and t["rounding"] == "down"
     assert t["zero_below_pct"] == 10.5 and xs == [10.5, 23.5, 33.5, 42.5, 100] and ys == [20, 30, 50, 70, 100]
     assert t["cto_flag_shown_occluded"] is False
     fit = t["provenance"]["validation_metrics_full_fit"]

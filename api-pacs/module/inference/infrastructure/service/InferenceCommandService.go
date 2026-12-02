@@ -3207,7 +3207,8 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 
 		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
 			func(seriesInstanceUID string) {
-				eg.Go(func() error {
+				eg.Go(func() (err error) {
+					defer recoverPredictWorkerPanic(&err)
 					m.Lock()
 					defer m.Unlock()
 
@@ -3225,32 +3226,43 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 
 					for _, instance := range instances {
 						func(instance map[string]interface{}) {
-							egInstance.Go(func() error {
-								seriesNumber := int(instance["00200011"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-								sopInstanceUID := instance["00080018"].(map[string]interface{})["Value"].([]interface{})[0].(string)
+							egInstance.Go(func() (err error) {
+								defer recoverPredictWorkerPanic(&err)
+
+								tags, err := parsePredictInstanceTags(instance)
+								if err != nil {
+									return err
+								}
+								seriesNumber := tags.seriesNumber
 
 								// assign by series number if doesnt exist yet
+								mInstance.Lock()
 								if _, ok := seriesInstanceImages[seriesNumber]; !ok {
 									seriesInstanceImages[seriesNumber] = make(map[int]string)
 								}
+								mInstance.Unlock()
 
 								var sopInstanceNumber int
 
 								// check for RTSTRUCT
-								if instance["00080016"].(map[string]interface{})["Value"].([]interface{})[0].(string) == "1.2.840.10008.5.1.4.1.1.481.3" {
+								if tags.isRTStruct {
 									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
 								} else {
+									instanceNumber, ok, err := predictInstanceNumber(instance)
+									if err != nil {
+										return err
+									}
 									// if a study got series but no instance, skip it
-									if _, ok := instance["00200013"]; !ok {
+									if !ok {
 										log.Println("[dicom-web] skipping because 00200013 is missing")
 										return nil
 									}
 
-									sopInstanceNumber = int(instance["00200013"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
+									sopInstanceNumber = instanceNumber
 								}
 
 								// get instance file
-								instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, sopInstanceUID)
+								instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, tags.sopInstanceUID)
 								if err != nil {
 									return err
 								}
@@ -3307,7 +3319,8 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 
 		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
 			func(seriesInstanceUID string) {
-				eg.Go(func() error {
+				eg.Go(func() (err error) {
+					defer recoverPredictWorkerPanic(&err)
 					m.Lock()
 					defer m.Unlock()
 
@@ -3325,12 +3338,16 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 
 					for _, instance := range instances {
 						func(instance map[string]interface{}) {
-							egInstance.Go(func() error {
+							egInstance.Go(func() (err error) {
+								defer recoverPredictWorkerPanic(&err)
 								mInstance.Lock()
 								defer mInstance.Unlock()
 
-								seriesNumber := int(instance["00200011"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-								sopInstanceUID := instance["00080018"].(map[string]interface{})["Value"].([]interface{})[0].(string)
+								tags, err := parsePredictInstanceTags(instance)
+								if err != nil {
+									return err
+								}
+								seriesNumber := tags.seriesNumber
 
 								// assign by series number if doesnt exist yet
 								if _, ok := seriesInstanceMetadata[seriesNumber]; !ok {
@@ -3341,19 +3358,23 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 								var reservedTags []string
 
 								// check for RTSTRUCT
-								if instance["00080016"].(map[string]interface{})["Value"].([]interface{})[0].(string) == "1.2.840.10008.5.1.4.1.1.481.3" {
+								if tags.isRTStruct {
 									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
 
 									// assign reserved tags required for RTSTRUCT
 									reservedTags = []string{"30060020", "30060039", "30060080", "300E0002"}
 								} else {
+									instanceNumber, ok, err := predictInstanceNumber(instance)
+									if err != nil {
+										return err
+									}
 									// if a study got series but no instance, skip it
-									if _, ok := instance["00200013"]; !ok {
+									if !ok {
 										log.Println("[dicom-web] skipping because 00200013 is missing")
 										return nil
 									}
 
-									sopInstanceNumber = int(instance["00200013"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
+									sopInstanceNumber = instanceNumber
 
 									// assign reserved tags
 									reservedTags = []string{"7FE00010"}
@@ -3367,7 +3388,7 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 								}
 
 								// get instance metadata
-								instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, sopInstanceUID)
+								instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, tags.sopInstanceUID)
 								if err != nil {
 									return err
 								}
@@ -3435,7 +3456,7 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 	predictRequest := dockerInferenceTypes.PredictRequest{
 		SeriesInstanceImages:   seriesInstanceImages,
 		SeriesInstanceMetadata: seriesInstanceMetadata,
-		AdditionalMetadata:     data.AdditionalMetadata,
+		AdditionalMetadata:     declaredAdditionalMetadata(modelInfo.Data.SupportedAdditionalMetadata, data.SeriesInstanceUIDs, data.AdditionalMetadata),
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
 	}
 
@@ -3586,6 +3607,13 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	containerRef = strings.TrimSpace(containerRef)
 	if tenantID == "" || containerRef == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.InvalidPayload)
+	}
+	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
+		pinned, err := service.PinPreparedDeployment(ctx, tenantID, deployment)
+		if err != nil {
+			return dockerInferenceTypes.PredictResponse{}, err
+		}
+		containerRef = pinned
 	}
 
 	containerInfo, err := service.resolvePreparedInferenceContainer(ctx, tenantID, containerRef)
@@ -3746,6 +3774,12 @@ type activeDeploymentChecker interface {
 // the old container meanwhile could finalize an upgrade onto a stopped
 // container or leave GPU residency the model manager does not know about.
 // Fails closed when the deployment state cannot be read.
+// RefuseLifecycleDuringDeployment refuses container lifecycle changes while a
+// model deployment runs (used by the wake service).
+func (service *InferenceCommandService) RefuseLifecycleDuringDeployment(ctx context.Context) error {
+	return service.refuseLifecycleDuringDeployment(ctx)
+}
+
 func (service *InferenceCommandService) refuseLifecycleDuringDeployment(ctx context.Context) error {
 	checker, ok := service.ModelDeploymentOperations.(activeDeploymentChecker)
 	if !ok || checker == nil {

@@ -651,14 +651,37 @@ func newCandidateContainerName(activeName string) (string, error) {
 	if _, err := rand.Read(random); err != nil {
 		return "", fmt.Errorf("generate candidate container name: %w", err)
 	}
-	base := strings.Trim(strings.TrimSpace(activeName), "-_.")
+	// Activated candidates retain their names. Strip only our generated trailing
+	// suffixes so subsequent upgrades/moves do not keep growing the hostname.
+	base := strings.TrimSpace(activeName)
+	for {
+		index := strings.LastIndex(base, "-candidate-")
+		if index < 0 || len(base[index+len("-candidate-"):]) != 12 {
+			break
+		}
+		if _, err := hex.DecodeString(base[index+len("-candidate-"):]); err != nil {
+			break
+		}
+		base = base[:index]
+	}
+	// Docker permits names that are not DNS labels (including dots and
+	// underscores), but readiness checks address the candidate by hostname.
+	base = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(base))
+	suffix := "-candidate-" + hex.EncodeToString(random)
+	const maxDNSLabelLength = 63
+	if len(base) > maxDNSLabelLength-len(suffix) {
+		base = base[:maxDNSLabelLength-len(suffix)]
+	}
+	base = strings.Trim(base, "-")
 	if base == "" {
 		base = "model"
 	}
-	if len(base) > 80 {
-		base = base[:80]
-	}
-	return fmt.Sprintf("%s-candidate-%s", base, hex.EncodeToString(random)), nil
+	return base + suffix, nil
 }
 
 func upgradeFailure(stage UpgradeStage, err, rollbackErr error) error {

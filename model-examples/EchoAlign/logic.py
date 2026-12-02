@@ -34,6 +34,8 @@ from models.echoalign import EchoAlign, load_echo
 from models.echoalign.pooling import pool_studies
 from utils.fast_request import decode_base64
 from utils.genericLogic import BasePredictionService
+from utils import echo_report
+from utils.echo_sr import build_result_from_datasets, is_sr_dataset
 from utils.html_parser import HTMLParser
 from utils.http_utils import Config, PredictRequest
 
@@ -63,54 +65,6 @@ GRADE_KEY = {
     "lv_diastolic_dysfunction_grade": "lv_diastolic_dysfunction", "lv_enlargement_grade": "lv_enlargement",
     "lvh_grade": "lvh", "mitral_calcification_grade": "mitral_calcification",
     "pulmonary_hypertension_grade": "pulmonary_hypertension",
-}
-# Report findings in PanEcho's order. Shared findings use PanEcho's diagnosis keys (so the report
-# groups them like PanEcho's); EchoAlign-only outputs get descriptive keys.
-REPORT_FINDINGS = [
-    ("ejection_fraction", "Left ventricular (LV) ejection fraction"),
-    ("lv_enlargement_grade", "LV size"),
-    ("lvh_grade", "Any level of LV hypertrophy (increased wall thickness)"),
-    ("lv_systolic_dysfunction_grade", "LV systolic function"),
-    ("rwma", "LV wall motion abnormalities"),
-    ("septal_motion_abnormality", "LV septal motion abnormality"),
-    ("lv_diastolic_dysfunction_grade", "LV diastolic function"),
-    ("rvsp", "Right ventricular (RV) systolic pressure"),
-    ("rv_enlargement", "RV size"),
-    ("rv_systolic_dysfunction", "RV systolic function"),
-    ("pa_pressure", "Pulmonary artery pressure (RV afterload)"),
-    ("pulmonary_hypertension_grade", "Pulmonary hypertension (RV)"),
-    ("la_enlargement_grade", "Left atrial (LA) size"),
-    ("lavi", "LA volume index"),
-    ("ra_enlargement", "Right atrial (RA) size"),
-    ("elevated_ra_pressure", "Elevated RA pressure"),
-    ("ivc_dilation", "IVC dilation (RA pressure)"),
-    ("bicuspid_av", "Bicuspid aortic valve"),
-    ("transaortic_mean_gradient", "Aortic valve mean gradient (AI estimate)"),
-    ("transaortic_peak_gradient", "Aortic valve peak gradient (AI estimate)"),
-    ("aortic_sclerosis", "Aortic valve sclerosis"),
-    ("aortic_valve_replacement", "Aortic valve replacement"),
-    ("aortic_regurgitation_grade", "Aortic valve regurgitation"),
-    ("mitral_stenosis", "Mitral valve stenosis"),
-    ("mitral_regurgitation_grade", "Mitral valve regurgitation"),
-    ("mitral_calcification_grade", "Mitral annular calcification (MV)"),
-    ("mitral_valve_prolapse", "Mitral valve prolapse"),
-    ("tricuspid_regurgitation_grade", "Tricuspid valve regurgitation"),
-    ("pulmonic_regurgitation", "Pulmonic valve regurgitation"),
-    ("aortic_root_dimension", "Aortic root diameter (Ao)"),
-    ("ascending_aorta_dilation", "Ascending aorta dilation (Ao)"),
-    ("atrial_fibrillation", "Atrial fibrillation"),
-    ("pacemaker", "Pacemaker"),
-]
-# What a called / not-called binary head means for its finding (same wording as the viewer template).
-BINARY_WORDING = {
-    "rwma": ("Present", "Absent"), "septal_motion_abnormality": ("Present", "Absent"),
-    "rv_enlargement": ("Enlarged", "Normal"), "rv_systolic_dysfunction": ("Reduced", "Normal"),
-    "ra_enlargement": ("Enlarged", "Normal"), "elevated_ra_pressure": ("Elevated", "Not elevated"),
-    "ivc_dilation": ("Dilated", "Not dilated"), "bicuspid_av": ("Bicuspid", "Not detected"),
-    "aortic_sclerosis": ("Present", "Absent"), "aortic_valve_replacement": ("Prosthetic valve", "Native valve"),
-    "mitral_stenosis": ("Present", "Absent"), "mitral_valve_prolapse": ("Present", "Absent"),
-    "pulmonic_regurgitation": ("Present", "Absent"), "ascending_aorta_dilation": ("Dilated", "Not dilated"),
-    "atrial_fibrillation": ("Present", "Absent"), "pacemaker": ("Present", "Absent"),
 }
 AS_SCREENING_NOTE_EN = (
     "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses "
@@ -197,6 +151,18 @@ class StudyTooLarge(ValueError):
     """The study exceeds the size limits of this research model; it is skipped, not failed."""
 
 
+def skip_result(code: str, message: str, skipped: Optional[Dict[str, int]] = None,
+                selection: str = "multiframe") -> Dict[str, Any]:
+    """A study the model does not run on: a successful result that says why (as PanEcho 1.2.x),
+    so that ingestion records it instead of retrying and failing."""
+    return {
+        "researchUseOnly": True, "banner": RESEARCH_BANNER, "attribution": ATTRIBUTION, "license": "CC BY-NC 4.0",
+        "skipReason": code, "skipMessage": f"Not run: {message}", "instanceSelection": selection,
+        "clipsUsed": 0, "skipped": skipped or {}, "summary": {}, "keyHeads": {}, "allHeads": {},
+        "zeroShotScores": {}, "perClip": [], "seconds": 0.0,
+    }
+
+
 class CustomPredictionService(BasePredictionService):
     models: Dict[str, Any] = {}
     is_initialized: bool = False
@@ -265,6 +231,8 @@ class CustomPredictionService(BasePredictionService):
         selection = str(meta.get("instanceSelection", self.default_selection)).lower()
         model = self.models[MODEL_KEY]
         skipped = {"invalid": 0, "non_image": 0, "tee": 0, "single_frame": 0}
+        self._request_sr_datasets: List[Any] = []
+        self._request_sex: Optional[str] = None
         G: List[np.ndarray] = []
         C: List[np.ndarray] = []
         clips: List[Dict[str, Any]] = []
@@ -283,6 +251,13 @@ class CustomPredictionService(BasePredictionService):
                     ds = pydicom.dcmread(BytesIO(data), stop_before_pixels=True)
                 except Exception:
                     skipped["invalid"] += 1
+                    continue
+                if self._request_sex is None and getattr(ds, "PatientSex", None):
+                    self._request_sex = echo_report.normalize_sex(ds.PatientSex)
+                if is_sr_dataset(ds):
+                    # Report-only input (0.1.6): the sonographer's measurements, never sent to the model.
+                    self._request_sr_datasets.append(ds)
+                    skipped["non_image"] += 1
                     continue
                 reason = select_reason(ds, selection)
                 if reason:
@@ -308,7 +283,11 @@ class CustomPredictionService(BasePredictionService):
                     flush()
             flush()
         if not G:
-            raise ValueError("No usable transthoracic echo clips in the request")
+            only_tee = skipped["tee"] > 0 and not any(skipped[k] for k in ("non_image", "single_frame", "invalid"))
+            code = "TEE_NOT_SUPPORTED" if skipped["tee"] > 0 and only_tee else "NO_VIDEO_CLIPS"
+            message = ("transesophageal echo (TEE) is not supported" if code == "TEE_NOT_SUPPORTED"
+                       else "no usable transthoracic echo clips in the study")
+            return skip_result(code, message, skipped, selection)
         g, c = np.asarray(G, np.float32), np.asarray(C, np.float32)
         heads, zs = self._study_outputs(g, c)
         per_clip = []
@@ -345,6 +324,8 @@ class CustomPredictionService(BasePredictionService):
     # ---------- outputs ----------
     @staticmethod
     def diagnosis(result: Dict[str, Any]) -> str:
+        if result.get("skipReason"):
+            return f"[Research use only] {result.get('skipMessage') or 'Not run'}"
         a = result["summary"]["aorticStenosis"]
         return (f"[Research use only] AS grade {a['grade']} (P severe {a['severeProbability']:.2f}, "
                 f"P moderate or severe {a['moderateOrSevereProbability']:.2f}); AV Vmax estimate "
@@ -352,72 +333,53 @@ class CustomPredictionService(BasePredictionService):
                 f"LVEF {result['summary']['ejectionFraction']:.0f}%")
 
     @staticmethod
-    def report_inputs(result: Dict[str, Any]) -> Dict[str, Any]:
-        """PanEcho 1.1.2 report inputs: diagnosis per finding (PanEcho's keys for shared findings),
-        the AS screening block and the recommendation texts."""
-        heads = result.get("allHeads") or result.get("keyHeads") or {}
-        diagnosis: Dict[str, str] = {}
-        for head_name, key in REPORT_FINDINGS:
-            head = heads.get(head_name)
-            if not head:
-                continue
-            if head["type"] == "regression":
-                diagnosis[key] = f"{head['value']:.1f} {UNITS.get(head_name, head.get('unit', ''))}".strip()
-            elif head["type"] == "classification":
-                called, not_called = BINARY_WORDING.get(head_name, ("Present", "Absent"))
-                diagnosis[key] = f"{called if head['called'] else not_called} (P {head['probability']:.2f})"
-            else:
-                grade = str(head["grade"]).replace("_", " ")
-                p = head["probabilities"].get(head["grade"])
-                diagnosis[key] = f"{grade.capitalize()}" + (f" (P {p:.2f})" if p is not None else "")
-        asg = heads.get("aortic_stenosis_grade") or {}
-        probs = asg.get("probabilities") or {}
-        screening = None
-        if probs:
-            vmax = heads.get("transaortic_peak_velocity") or {}
-            screening = {
-                "pSevere": float(probs.get("severe", 0.0)),
-                "pAny": max(0.0, 1.0 - float(probs.get("normal", 1.0))),
-                "avVmaxEstimate": ({"label": "AI estimate, compressed towards the middle of the range",
-                                    "value": float(vmax["value"])} if vmax.get("type") == "regression" else None),
-                "note": {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR},
-            }
-        return {
-            "banner": RESEARCH_BANNER,
-            "diagnosis": diagnosis,
-            "asScreening": screening,
-            "probability": {},
-            "recommendations": {"en": RESEARCH_BANNER + ". " + ATTRIBUTION,
-                                "fr": "Recherche seulement \u2014 EchoAlign (CC BY-NC 4.0), pas pour des d\u00e9cisions cliniques. " + ATTRIBUTION},
-        }
+    def structured_report(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None,
+                          sex: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent)."""
+        try:
+            report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result}, measured, sex)
+            for section in report["sections"]:
+                if section.get("asScreening"):
+                    section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
+            return report
+        except Exception as e:  # presentation only: never fail the prediction
+            print(f"structured report failed: {type(e).__name__}: {e}")
+            return None
 
     @staticmethod
-    def render_html(result: Dict[str, Any]) -> str:
-        return HTMLParser.generate_detection_results(CustomPredictionService.report_inputs(result))
+    def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None) -> str:
+        report = CustomPredictionService.structured_report(result, measured, sex) or echo_report.build_report(
+            echo_report.MODEL_ECHOALIGN, {"predictions": {}}, None, None)
+        extra = ATTRIBUTION
+        if result.get("skipReason"):
+            extra = f"{result.get('skipMessage') or 'Not run'}. {ATTRIBUTION}"
+        return HTMLParser.generate_detection_results({
+            "report": report, "banner": RESEARCH_BANNER, "modelLabel": "EchoAlign (research use only)",
+            "extraNote": extra,
+        })
 
-    async def predict(self, request: PredictRequest):
-        # A study over the limits answers 413 STUDY_TOO_LARGE (a skip) instead of a 500 processing error.
-        self._skip_reason = None
-        success, result = await super().predict(request)
-        if self._skip_reason:
-            from utils.http_utils import HTTPResponse
-            return False, HTTPResponse(status=413, success=False, message=self._skip_reason,
-                                       error_code="STUDY_TOO_LARGE").to_response()
-        return success, result
+    def _request_measured(self) -> Optional[Dict[str, Any]]:
+        datasets = getattr(self, "_request_sr_datasets", None) or []
+        if not datasets:
+            return None
+        try:
+            return build_result_from_datasets(datasets)
+        except Exception as e:  # the report must never fail the prediction
+            print(f"echo SR parsing failed: {type(e).__name__}: {e}")
+            return None
 
-    def _guarded_inference(self, request: PredictRequest) -> Optional[Dict[str, Any]]:
+    def _guarded_inference(self, request: PredictRequest) -> Dict[str, Any]:
         try:
             return self._run_inference(request)
         except StudyTooLarge as exc:
-            self._skip_reason = str(exc)
-            return None
+            return skip_result("STUDY_TOO_LARGE", str(exc).replace("Study skipped: ", ""))
 
     async def _handle_json_output(self, request: PredictRequest):
         result = self._guarded_inference(request)
-        if result is None:
-            return {}
         return {
             "predictions": result,
+            "structuredReport": self.structured_report(result, self._request_measured(),
+                                                       getattr(self, "_request_sex", None)),
             "diagnosis": self.diagnosis(result),
             "modelRecommendations": {"en": RESEARCH_BANNER,
                                      "fr": "Recherche seulement — EchoAlign (CC BY-NC 4.0), pas pour des décisions cliniques",
@@ -426,6 +388,5 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         result = self._guarded_inference(request)
-        if result is None:
-            return {}
-        return {"htmlBase64": base64.b64encode(self.render_html(result).encode("utf-8")).decode("ascii")}
+        html_page = self.render_html(result, self._request_measured(), getattr(self, "_request_sex", None))
+        return {"htmlBase64": base64.b64encode(html_page.encode("utf-8")).decode("ascii")}

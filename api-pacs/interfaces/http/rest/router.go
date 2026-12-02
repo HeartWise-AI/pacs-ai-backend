@@ -325,20 +325,7 @@ func (router *router) InitRouter() *chi.Mux {
 	})
 
 	// docs routes
-	r.Group(func(r chi.Router) {
-		r.Use(middleware.BasicAuth(os.Getenv("API_NAME"), map[string]string{
-			"sudo": os.Getenv("OPENAPI_DOCS_PASSWORD"),
-		}))
-
-		workDir, _ := os.Getwd()
-		docsDir := http.Dir(filepath.Join(workDir, "docs"))
-		FileServer(r, "/docs", docsDir)
-		r.Handle("/debug/vars", expvar.Handler())
-
-		// orthanc openapi
-		orthancDocsDir := http.Dir(filepath.Join(workDir, "docs", "orthanc"))
-		FileServer(r, "/docs/orthanc", orthancDocsDir)
-	})
+	mountDocsRoutes(r, os.Getenv("OPENAPI_DOCS_PASSWORD"))
 
 	// API routes
 	r.Group(func(r chi.Router) {
@@ -352,6 +339,8 @@ func (router *router) InitRouter() *chi.Mux {
 				2*1024*1024*1024,
 			), "internal_inference"))
 			r.Post("/predict", inferenceCommandController.PredictPreparedInferenceModel)
+			r.Get("/deployments", inferenceCommandController.GetActiveDeployments)
+			r.Get("/metadata", inferenceCommandController.GetDeploymentMetadata)
 		})
 
 		r.Route("/v1", func(r chi.Router) {
@@ -453,6 +442,8 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Get("/container/{containerID}/info", inferenceQueryController.GetInferenceModelInfo)
 							r.Get("/container/{containerID}/facts", inferenceQueryController.GetInferenceModelFacts)
 							r.Get("/available", inferenceQueryController.GetInferenceAvailableModels)
+							// Starts a sleeping (stopped) registered model the user may run.
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/{ID}/wake", inferenceCommandController.WakeInferenceModel)
 						})
 					})
 
@@ -685,6 +676,31 @@ func (router *router) InitRouter() *chi.Mux {
 	})
 
 	return r
+}
+
+// mountDocsRoutes serves /docs and /debug/vars behind basic auth. chi's
+// BasicAuth accepts an empty password when the configured one is empty, so a
+// blank password leaves the routes unmounted instead of open.
+func mountDocsRoutes(r chi.Router, password string) {
+	if strings.TrimSpace(password) == "" {
+		log.Printf("[SERVER] OPENAPI_DOCS_PASSWORD is not set; /docs and /debug/vars are disabled")
+		return
+	}
+
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.BasicAuth(os.Getenv("API_NAME"), map[string]string{
+			"sudo": password,
+		}))
+
+		workDir, _ := os.Getwd()
+		docsDir := http.Dir(filepath.Join(workDir, "docs"))
+		FileServer(r, "/docs", docsDir)
+		r.Handle("/debug/vars", expvar.Handler())
+
+		// orthanc openapi
+		orthancDocsDir := http.Dir(filepath.Join(workDir, "docs", "orthanc"))
+		FileServer(r, "/docs/orthanc", orthancDocsDir)
+	})
 }
 
 // FileServer conveniently sets up a http.FileServer handler to serve

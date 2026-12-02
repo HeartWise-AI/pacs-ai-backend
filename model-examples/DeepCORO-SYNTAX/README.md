@@ -100,9 +100,9 @@ checkpoint:
   `syntax_right_category` 3).
 - `_postprocess` returns every head: continuous scores clamped at zero, severity heads softmaxed
   with an argmax class.
-- `_filter_dicoms_with_metadata` keeps **both** coronary territories. This is the substantive
-  difference from CathEF, which sees left coronary acquisitions only; dropping the right
-  acquisitions would remove the evidence for the right-territory head.
+- Every series sent is scored; `additionalMetadata` is ignored (`supportedAdditionalMetadata: []`).
+  SYNTAX is a whole-study score: dropping the right coronary acquisitions would remove the evidence
+  for the right-territory head.
 - Study assembly uses `num_videos` from `models/config.json` (**10**, not CathEF's 4).
 - HTML and JSON output report the continuous score, both territory scores, the severity band and
   the >=23 decision, with the rule-out framing and the modified-reference-standard caveat on the
@@ -140,6 +140,7 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 6.0.3: release-only patch bump so the existing 6.0.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 6.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python
   dependencies are now pinned to the versions of the previous image. Same weights, preprocessing, thresholds

@@ -98,11 +98,15 @@ async def predict(http_request: Request):
     declared = http_request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_REQUEST_BYTES:
         print(f"EchoAlign request refused: {int(declared) / 2**30:.1f} GiB > {MAX_REQUEST_BYTES / 2**30:.1f} GiB")
-        return HTTPResponse(
-            status=413, success=False, error_code="STUDY_TOO_LARGE",
-            message=(f"Study skipped: request of {int(declared) / 2**30:.1f} GiB exceeds the "
-                     f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this research model"),
-        ).to_response()
+        from logic import skip_result
+        result = skip_result("STUDY_TOO_LARGE", f"request of {int(declared) / 2**30:.1f} GiB exceeds the "
+                             f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this research model")
+        # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned.
+        return HTTPResponse(status=200, success=True, message="Prediction skipped", data={
+            "predictions": result, "diagnosis": PredictionService.diagnosis(result),
+            "modelRecommendations": {"en": result["banner"], "fr": result["banner"], "presentable": False},
+            "htmlBase64": base64.b64encode(PredictionService.render_html(result).encode("utf-8")).decode("ascii"),
+        }).to_response()
     body = await read_body(http_request)
     received = time.perf_counter()
     body_bytes = len(body)
@@ -202,14 +206,18 @@ async def _bounded_body(request: Request, limit: int):
 
 
 def _render_stored_result(payload) -> str:
-    if not isinstance(payload, dict) or set(payload) != {"result"}:
-        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
+    if not isinstance(payload, dict) or "result" not in payload or not set(payload) <= {"result", "measured", "sex"}:
+        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>, '
+                          '"measured": <optional echo-sr-measurements result>, "sex": <optional>}')
+    measured = payload.get("measured")
+    if measured is not None and not (isinstance(measured, dict) and measured.get("schema") == "echo-sr-measurements/1"):
+        raise ResultError("measured must be an echo-sr-measurements/1 result")
     result = payload["result"]
     predictions = result.get("predictions") if isinstance(result, dict) else None
     if not isinstance(predictions, dict) or not isinstance(predictions.get("keyHeads"), dict) \
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
-    return CustomPredictionService.render_html(predictions)
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex"))
 
 
 @app.post("/inference/render-report")

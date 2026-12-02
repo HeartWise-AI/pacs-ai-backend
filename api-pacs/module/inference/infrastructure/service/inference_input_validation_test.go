@@ -103,6 +103,28 @@ func TestValidateModelSeriesBoundsFailsClosedForInvalidModelContract(t *testing.
 	require.EqualError(t, err, apiError.InferenceModelConfigurationInvalid)
 }
 
+func TestDeclaredAdditionalMetadataKeepsOnlyDeclaredFields(t *testing.T) {
+	metadata := map[string]interface{}{
+		"smoking": true,
+		"note":    "present",
+		"1.2.3.1": map[string]interface{}{"status": "diagnostic", "main_structure": "Left Coronary"},
+		"1.2.3.2": map[string]interface{}{"status": "non-diagnostic"},
+		"1.2.3.9": map[string]interface{}{"status": "non-diagnostic"},
+	}
+
+	require.Nil(t, declaredAdditionalMetadata(nil, []string{"1.2.3.1"}, metadata))
+	require.Nil(t, declaredAdditionalMetadata([]interface{}{}, []string{"1.2.3.1"}, metadata))
+	require.Equal(t, map[string]interface{}{
+		"smoking": true,
+		"1.2.3.1": map[string]interface{}{"status": "diagnostic"},
+		"1.2.3.2": map[string]interface{}{"status": "non-diagnostic"},
+	}, declaredAdditionalMetadata(
+		[]interface{}{"status", map[string]interface{}{"id": "smoking", "type": "boolean"}},
+		[]string{"1.2.3.1", "1.2.3.2"},
+		metadata,
+	))
+}
+
 func TestSortedSeriesInstanceUIDsUsesNumericSuffixAfterValidation(t *testing.T) {
 	values := []string{"1.2.10", "1.2.2", "1.2.0003", "1.2.999999999999999999999999999999999999"}
 
