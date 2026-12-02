@@ -84,6 +84,9 @@ class JsonPredictionResponse(BaseModel):
     diagnosis: Optional[str] = None
     # Aortic stenosis screening scores (1.1.2): pSevere, pAny, avVmaxEstimate, note.
     asScreening: Optional[Dict[str, Any]] = None
+    # 1.1.4: declared so pydantic keeps them in /inference/predict JSON responses.
+    binaryProbabilities: Optional[Dict[str, Any]] = None
+    structuredReport: Optional[Dict[str, Any]] = None
     modelRecommendations: Optional[ModelRecommendations]
     # Which clips PanEcho used, their predicted views, and the skip reason when it did not run.
     viewSelection: Optional[Dict[str, Any]] = None

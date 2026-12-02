@@ -1,11 +1,25 @@
 import base64
 import asyncio
+from io import BytesIO
 from datetime import datetime
 
-from utils.ct_pixel_limits import check_decoded_size, read_ct_instance
+import pydicom
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
+
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
 from pipeline_script import BrainGPTInference
+
+
+def _read_dicom(dicom_bytes: bytes):
+    # dcmread inflates a deflated dataset in full before any size check can run.
+    fp = BytesIO(dicom_bytes)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated DICOM datasets are not supported.")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 class CustomPredictionService(BasePredictionService):
@@ -28,10 +42,7 @@ class CustomPredictionService(BasePredictionService):
             return dicoms
         for series in request.seriesInstanceImages.values():
             for uid, b64 in series.items():
-                dicom_bytes = base64.b64decode(b64)
-                ds = read_ct_instance(dicom_bytes)
-                dicoms.append(ds)
-        check_decoded_size(dicoms)
+                dicoms.append(_read_dicom(base64.b64decode(b64)))
         print(f"Received {len(dicoms)} slices in memory.")
         return dicoms
 

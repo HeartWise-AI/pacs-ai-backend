@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"time"
 
 	cloudflareAPITypes "api-pacs/infrastructures/providers/api/cloudflare/types"
 	mailchimpAPITypes "api-pacs/infrastructures/providers/api/mailchimp/types"
@@ -14,20 +16,18 @@ import (
 type LeadCommandService struct {
 	mailchimpAPITypes.MailchimpAPIInterface
 	cloudflareAPITypes.CloudflareAPIInterface
+
+	mu            sync.Mutex
+	writeCounters map[string]leadWriteCounter
 }
 
 // AddContactForm adds a contact form to the mailchimp list
 func (service *LeadCommandService) AddContactForm(ctx context.Context, data types.AddContactForm) error {
-	res, err := service.CloudflareAPIInterface.ValidateTurnstileToken(ctx, data.Token)
-	if err != nil {
+	if err := service.authorizeLeadWrite(ctx, data.Token, data.Email, data.ClientIP); err != nil {
 		return err
 	}
 
-	if !res.Success {
-		return errors.New(apiError.UnauthorizedAccess)
-	}
-
-	err = service.MailchimpAPIInterface.AddContactForm(ctx, mailchimpAPITypes.AddContactFormRequest{
+	err := service.MailchimpAPIInterface.AddContactForm(ctx, mailchimpAPITypes.AddContactFormRequest{
 		Name:    data.Name,
 		Email:   data.Email,
 		Message: data.Message,
@@ -41,7 +41,20 @@ func (service *LeadCommandService) AddContactForm(ctx context.Context, data type
 
 // Subscribe adds a subscriber to the mailchimp list
 func (service *LeadCommandService) Subscribe(ctx context.Context, data types.Subscribe) error {
-	res, err := service.CloudflareAPIInterface.ValidateTurnstileToken(ctx, data.Token)
+	if err := service.authorizeLeadWrite(ctx, data.Token, data.Email, data.ClientIP); err != nil {
+		return err
+	}
+
+	err := service.MailchimpAPIInterface.Subscribe(ctx, data.Email)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (service *LeadCommandService) authorizeLeadWrite(ctx context.Context, token, email, clientIP string) error {
+	res, err := service.CloudflareAPIInterface.ValidateTurnstileToken(ctx, token)
 	if err != nil {
 		return err
 	}
@@ -50,9 +63,8 @@ func (service *LeadCommandService) Subscribe(ctx context.Context, data types.Sub
 		return errors.New(apiError.UnauthorizedAccess)
 	}
 
-	err = service.MailchimpAPIInterface.Subscribe(ctx, data.Email)
-	if err != nil {
-		return err
+	if retryAfter := service.reserveLeadWrite(time.Now(), email, clientIP); retryAfter > 0 {
+		return &apiError.LeadRateLimitError{RetryAfterSeconds: int((retryAfter + time.Second - 1) / time.Second)}
 	}
 
 	return nil

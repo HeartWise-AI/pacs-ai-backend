@@ -169,9 +169,14 @@ func (k *kernel) RegisterIAMRESTMiddleware() iamMiddleware.IAMMiddleware {
 // RegisterLeadRESTCommandController performs dependency injection to the RegisterLeadRESTCommandController
 func (k *kernel) RegisterLeadRESTCommandController() leadREST.LeadCommandController {
 	service := k.leadCommandServiceContainer()
+	trustedProxyCIDRs, err := clientip.ParseTrustedProxyCIDRs(os.Getenv("REGISTRATION_TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Printf("[security] event=lead_trusted_proxy_config_invalid err=%v", err)
+	}
 
 	controller := leadREST.LeadCommandController{
 		LeadCommandServiceInterface: service,
+		TrustedProxyCIDRs:           trustedProxyCIDRs,
 	}
 
 	return controller
@@ -947,7 +952,7 @@ func registerHandlers() {
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{ControlTokens: dockerSDK}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)
@@ -1124,6 +1129,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunInferenceIngestionRetrievalWorkerHandler()
 			go RunInferenceIngestionReconciliationWorkerHandler()
 			go RunOrthancLocalStudiesCacheHandler()
+			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
 		})
 	}

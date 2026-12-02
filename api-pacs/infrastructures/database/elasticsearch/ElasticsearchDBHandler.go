@@ -54,9 +54,43 @@ func (c *ElasticsearchDBHandler) IndexDocument(ctx context.Context, index string
 	return res, nil
 }
 
+// auditLogSearchFields are the audit log text fields the search text is matched against.
+var auditLogSearchFields = []string{
+	"tenant_id",
+	"tenant_name",
+	"session_id",
+	"user_id",
+	"email",
+	"name",
+	"role",
+	"specialty",
+	"license_no",
+	"action",
+	"actor_user_id",
+	"actor_role",
+	"outcome",
+	"modality_id",
+	"query_id",
+	"container_id",
+	"container_name",
+	"inference_model_id",
+	"inference_model_name",
+	"docker_image",
+	"model",
+	"model_name",
+	"model_version",
+	"patient_id",
+	"study_instance_uid",
+	"series_instance_uid",
+	"series_instance_uids",
+	"custom_series_instance_uid",
+	"custom_sop_instance_uid",
+}
+
 // SearchDocuments search ecs documents
 func (c *ElasticsearchDBHandler) SearchDocuments(ctx context.Context, param types.SearchDocument) (*search.Response, error) {
-	size := 5000 // TODO: max size, dynamic size for pagination
+	size := 100
+	lenient := true
 	startDateTimestamp := ecsTypes.Float64(param.StartDate)
 	endtDateTimestamp := ecsTypes.Float64(param.EndDate)
 
@@ -65,16 +99,12 @@ func (c *ElasticsearchDBHandler) SearchDocuments(ctx context.Context, param type
 	// check if query is not empty
 	if len(param.Query) > 0 {
 		mustQuery = append(mustQuery, ecsTypes.Query{
-			Bool: &ecsTypes.BoolQuery{
-				Should: []ecsTypes.Query{
-					{
-						// wildcard search
-						QueryString: &ecsTypes.QueryStringQuery{
-							Query:  "*" + param.Query + "*",
-							Fields: []string{"*"},
-						},
-					},
-				},
+			// match analyzes the text as plain terms, so Lucene wildcard and
+			// regular expression syntax in the caller's text is never evaluated.
+			MultiMatch: &ecsTypes.MultiMatchQuery{
+				Query:   param.Query,
+				Fields:  auditLogSearchFields,
+				Lenient: &lenient,
 			},
 		})
 	}

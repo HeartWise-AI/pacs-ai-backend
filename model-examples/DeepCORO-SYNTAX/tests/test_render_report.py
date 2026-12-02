@@ -1,6 +1,7 @@
 """/inference/render-report: the HTML of a stored JSON-mode result, identical to HTML-mode predict, without the model."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import json
@@ -330,7 +331,7 @@ def test_render_report_does_not_load_the_model_or_need_class_mapping_from_load(c
     assert CustomPredictionService.is_initialized is False and CustomPredictionService.models == {}
     assert main.last_request_time == before  # the idle timer is left alone
     assert main.inference_lock._value == 1  # the inference semaphore was not taken
-    runtime = client.get("/inference/model/runtime").json()["data"]
+    runtime = asyncio.run(main.model_lifecycle.runtime())
     assert runtime["state"] == "UNLOADED"
 
 

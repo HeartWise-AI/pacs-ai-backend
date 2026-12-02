@@ -103,6 +103,14 @@ Customer must whitelist the api-pacs host in their source PACS.
 | api-pacs → remote PACS | DICOM (DIMSE) | _customer-defined_ | C-FIND, C-MOVE — port is set on the customer's source PACS; ask their PACS admin during the §7.1 kickoff call. Common values seen in the field: 104, 11112, or a hospital-assigned high port. |
 | remote PACS → Orthanc | DICOM (DIMSE) | 4242 | C-STORE (study transfer) |
 
+Orthanc accepts a DICOM association only when the calling AE title is a registered modality and the connection comes from that modality's registered host (`DicomCheckModalityHost`). A registered PACS may only C-STORE and C-ECHO; Orthanc answers no C-FIND, C-GET, C-MOVE, worklist or storage-commitment request from any peer. Restrict the Orthanc DIMSE port with a host firewall to the source PACS addresses, for example:
+
+```bash
+# Docker-published ports bypass INPUT; filter them in DOCKER-USER.
+iptables -I DOCKER-USER -p tcp --dport ${ORTHANC_DICOM_PORT} -j DROP
+iptables -I DOCKER-USER -p tcp --dport ${ORTHANC_DICOM_PORT} -s <REMOTE_PACS_IP> -j RETURN
+```
+
 ---
 
 ## 3. Network & ports
@@ -113,7 +121,7 @@ Customer must whitelist the api-pacs host in their source PACS.
 | nginx | 443 | 443 | Public | Browsers, API clients |
 | api-pacs | 8000 | `127.0.0.1:8000` | Loopback + internal | nginx, local diagnostics |
 | Orthanc REST | 8042 | `127.0.0.1:8042` | Loopback + internal | api-pacs, study-service, local diagnostics |
-| Orthanc DIMSE | 4242 | 4242 | Customer LAN | Remote PACS (C-STORE) |
+| Orthanc DIMSE | 4242 | 4242 | Remote PACS addresses only (host firewall, §2.5) | Remote PACS (C-STORE) |
 | study-service | 8600 | — | Internal | api-pacs |
 | PostgreSQL (control) | 5432 | 5433 | Loopback only | api-pacs |
 | PostgreSQL (cardio) | 5432 | 5434 | Loopback only | study-service, Celery |
@@ -206,7 +214,7 @@ The same value must appear in both api-pacs `.env` and study-service `.env` for 
 ### 5.4 Third-party integrations (optional)
 - **DocuSign:** `DOCUSIGN_ACCOUNT_BASE_URI`, `DOCUSIGN_ACCOUNT_ID`, `DOCUSIGN_AUTH_SERVER`, `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_PRIVATE_KEY`, `DOCUSIGN_USER_ID`.
 - **Cloudflare Turnstile:** `CLOUDFLARE_SECRET_KEY`, `CLOUDFLARE_TURNSTILE_BASE_URL`.
-- **OpenAPI docs gate:** `OPENAPI_DOCS_PASSWORD` (basic-auth on the `/docs` route).
+- **OpenAPI docs gate:** `OPENAPI_DOCS_PASSWORD` (basic-auth user `sudo` on `/docs` and `/debug/vars`; unset or blank leaves both routes disabled).
 
 ### 5.5 Database credentials
 - Two Postgres instances — control plane (`5433`) and cardio-agent (`5434`).
@@ -388,6 +396,9 @@ Configure each remote PACS as a modality in Orthanc:
 - File: [orthanc/](../orthanc/) configuration.
 - Required fields: AE title, host, port.
 - Restart Orthanc to pick up changes.
+- The host must be the IP address the PACS connects to Orthanc from, as Orthanc sees it, not a DNS name: Orthanc refuses a calling AE title from any other address. If the PACS sends C-STORE from a different node than the one that answers C-FIND/C-MOVE, ask the PACS admin to send from the registered address.
+- Give every modality its own AE title. Orthanc refuses an AE title from every host but the first registered modality's when two modalities share it.
+- api-pacs registers each modality for inbound C-STORE and C-ECHO only, and on start and every hour rewrites any modality in Orthanc that allows more.
 
 Every tenant shares the one Orthanc, so api-pacs only lets a tenant list, query, retrieve from, store to, echo, update or remove a modality for which that tenant has a record in the Firestore `dicom_modalities` collection. Any other modality ID answers 404, and ingestion jobs on it fail. Create one document per tenant and modality in the Firebase Console:
 
@@ -463,7 +474,8 @@ Once filled in, copy the assigned values into:
 ### 7.2 DIMSE services used
 - **C-FIND** — study discovery (api-pacs ingestion runner).
 - **C-MOVE** — study retrieval (api-pacs retrieval worker → Orthanc as destination).
-- **C-STORE** — Orthanc receives DICOM instances.
+- **C-STORE** — Orthanc receives DICOM instances, only from a registered modality's AE title and host.
+- Orthanc does not serve C-FIND, C-GET, C-MOVE or storage commitment to any peer.
 - Modality Worklist (MWL): **No** — PACS-AI does not provide or consume MWL. We only do C-FIND/C-MOVE for retrieval and C-STORE for receipt. The hospital's own RIS/PACS owns worklist for the imaging modalities.
 
 ### 7.3 Polling load and intervals
@@ -696,7 +708,7 @@ Prometheus instrumentation is **wired up but not actively scraped** by default �
 | Service | Endpoint | Auth | Notes |
 |---|---|---|---|
 | study-service | `GET /metrics` | Bearer `STUDY_SERVICE_OPERATOR_TOKEN` | FastAPI + Celery exposition; uses `PROMETHEUS_MULTIPROC_DIR` shared between the API process and the worker so worker counters are aggregated |
-| api-pacs | `GET /debug/vars` | superuser-guarded (`X-FB-SUDO-KEY`) | Go [expvar](https://pkg.go.dev/expvar) — not Prometheus format; readable as JSON for ad-hoc inspection |
+| api-pacs | `GET /debug/vars` | Basic auth `sudo` / `OPENAPI_DOCS_PASSWORD`; disabled when the password is unset | Go [expvar](https://pkg.go.dev/expvar) — not Prometheus format; readable as JSON for ad-hoc inspection |
 
 To collect metrics, deploy Prometheus alongside the stack and add a scrape job for `study-service:8600/metrics` with the operator-token header. There's no built-in alerting — see §10.4 for recommended rules to author.
 
@@ -1048,14 +1060,14 @@ docker compose images > pacs-ai-versions.txt
 | `STUDY_SERVICE_DISPATCH_CONCURRENCY` | optional | — | Parallel dispatch fan-out |
 | **Mail** | | | |
 | `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` / `MAILGUN_SENDER_EMAIL` | yes | — | Transactional email |
-| `MAILCHIMP_API_KEY` / `MAILCHIMP_BASE_URL` / `MAILCHIMP_LIST_ID` | optional | — | Marketing list sync |
+| `MAILCHIMP_API_KEY` / `MAILCHIMP_BASE_URL` / `MAILCHIMP_LIST_ID` | optional | — | Marketing list sync. Public `/v1/lead` writes create members as `pending` (Mailchimp double opt-in) and are limited to 5 per address and 10 per client IP every 10 minutes, after Turnstile |
 | **Public registration protection** | | | |
 | `CLOUDFLARE_SECRET_KEY` / `CLOUDFLARE_TURNSTILE_BASE_URL` | required when public registration or adaptive login is enabled | — | Server-side Turnstile verification |
 | `REGISTRATION_RATE_LIMIT_WINDOW_SECONDS` | optional | `600` | Fixed registration throttle window in seconds |
 | `REGISTRATION_RATE_LIMIT_TENANT_ATTEMPTS` | optional | `100` | Maximum attempts per tenant and window |
 | `REGISTRATION_RATE_LIMIT_EMAIL_ATTEMPTS` | optional | `5` | Maximum attempts per normalized email within its tenant and window |
 | `REGISTRATION_RATE_LIMIT_IP_ATTEMPTS` | optional | `10` | Maximum attempts per trusted client IP within its tenant and window |
-| `REGISTRATION_TRUSTED_PROXY_CIDRS` | required behind a reverse proxy | empty | Comma-separated CIDRs of direct proxies allowed to supply `X-Real-IP`; use the exact `pacs-net` subnet for the bundled Nginx deployment |
+| `REGISTRATION_TRUSTED_PROXY_CIDRS` | required behind a reverse proxy | empty | Comma-separated CIDRs of direct proxies allowed to supply `X-Real-IP`; use the exact `pacs-net` subnet for the bundled Nginx deployment. Also used for the public `/v1/lead` newsletter and contact-form limits |
 | **Adaptive login protection** | | | |
 | `FIREBASE_WEB_API_KEY` | yes | — | Firebase Web API key used for tenant-aware backend password authentication; allow the Identity Toolkit API |
 | `LOGIN_ABUSE_PROTECTION_ENABLED` | optional | `true` | Emergency-only switch for Redis/Turnstile policy; disabling logs a security warning but keeps backend-owned Firebase authentication |
@@ -1095,7 +1107,7 @@ docker compose images > pacs-ai-versions.txt
 | `HTTP_SERVER_IDLE_TIMEOUT_SECONDS` | optional | `120` | Keep-alive idle timeout |
 | **Optional integrations** | | | |
 | `DOCUSIGN_*` (6 vars) | optional | — | DocuSign integration |
-| `OPENAPI_DOCS_PASSWORD` | optional | — | Basic-auth on `/docs` |
+| `OPENAPI_DOCS_PASSWORD` | optional | — | Basic-auth on `/docs` and `/debug/vars`; unset or blank disables both routes |
 | `ORCHESTRATOR_API_URL` | optional | — | URL of the optional orchestrator service |
 
 The bundled production Nginx terminates HTTPS and always redirects port 80 to
