@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 from pathlib import Path
 
@@ -10,8 +11,12 @@ from torchvision.transforms import functional as TF
 
 N_FRAMES, STRIDE, SIZE, TARGET_FPS = 16, 1, 224, 24
 # Frame counts come from file headers and are checked before an index is built from them.
-# Echo clips are at most a few thousand frames; this also bounds the 24 fps resampled timeline.
+# Echo clips are at most a few thousand frames; MAX_FRAMES bounds a read of every frame.
 MAX_FRAMES = 10_000
+# A header frame count, or the 24 fps timeline it resamples to, above this is refused outright.
+MAX_DECLARED_FRAMES = 1_000_000
+# Only the first MAX_TIMELINE resampled positions can be read (16 frames, stride 1).
+MAX_TIMELINE = 4 * N_FRAMES * STRIDE
 MEAN, STD = [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
@@ -24,6 +29,9 @@ def load_echo(path, n_frames=N_FRAMES, stride=STRIDE, size=SIZE, mean=MEAN, std=
 
 def read_frames(path, n_frames=N_FRAMES, stride=STRIDE, crop_to_region=None, pad_to_square=None, rotate_180=None,
                 target_fps=None):
+    if n_frames is None or (int(n_frames) - 1) * max(1, int(stride)) >= MAX_TIMELINE:
+        raise ValueError(f"at most {MAX_TIMELINE} resampled frame positions can be read per clip")
+
     def pick(n, fps=None):
         kept = resample_indices(n, fps, target_fps)
         return [kept[i] for i in frame_indices(len(kept), n_frames, stride)]
@@ -61,19 +69,25 @@ def to_tensor(frames, size=SIZE, mean=MEAN, std=STD):
     return TF.normalize(torch.stack(out, 0), list(mean), list(std))
 
 
-def _check_frame_count(n, what="has"):
-    if not n <= MAX_FRAMES:
-        raise ValueError(f"clip {what} {n} frames, above the limit of {MAX_FRAMES}")
+def _check_frame_count(n, what="has", limit=MAX_FRAMES):
+    if not n <= limit:
+        raise ValueError(f"clip {what} {n} frames, above the limit of {limit}")
 
 
 def resample_indices(n, src_fps, target_fps):
-    _check_frame_count(n)
-    if not src_fps or not target_fps or src_fps <= 0:
-        return list(range(n))
+    # A tiny frame rate or a large declared frame count must not size the timeline: only the
+    # first MAX_TIMELINE output positions can be read. Absurd headers are refused first.
+    _check_frame_count(n, limit=MAX_DECLARED_FRAMES)
+    if not _valid_fps(src_fps) or not _valid_fps(target_fps):
+        return list(range(min(n, MAX_TIMELINE)))
     length = n / src_fps * target_fps
-    _check_frame_count(length, "resamples to")
-    t_out = max(1, int(round(length)))
-    return np.clip(np.round(np.arange(t_out) * (src_fps / target_fps)).astype(int), 0, n - 1).tolist()
+    _check_frame_count(length, "resamples to", limit=MAX_DECLARED_FRAMES)
+    t_out = max(1, int(round(min(float(MAX_TIMELINE), length))))
+    return np.clip(np.round(np.arange(t_out) * (src_fps / target_fps)), 0, n - 1).astype(int).tolist()
+
+
+def _valid_fps(fps):
+    return fps is not None and 0 < fps < math.inf
 
 
 def frame_indices(n, k=N_FRAMES, stride=STRIDE):
