@@ -941,14 +941,13 @@ func registerHandlers() {
 		Network:            os.Getenv("DOCKER_NETWORK"),
 		GPUDefaultUUID:     os.Getenv("MODEL_GPU_DEFAULT_UUID"),
 		GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"),
-		MemoryLimitMiB:     os.Getenv("MODEL_CONTAINER_MEMORY_LIMIT_MIB"),
 	})
 	if err != nil {
 		log.Fatalf("[SERVER] cannot initialize docker: %v", err)
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{ControlTokens: dockerSDK}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)
@@ -1125,6 +1124,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunInferenceIngestionRetrievalWorkerHandler()
 			go RunInferenceIngestionReconciliationWorkerHandler()
 			go RunOrthancLocalStudiesCacheHandler()
+			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
 		})
 	}

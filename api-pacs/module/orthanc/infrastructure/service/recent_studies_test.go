@@ -131,7 +131,7 @@ func (records *fakeModalityRecords) SelectDICOMModalityByModalityID(_ context.Co
 	if tenantID != records.tenantID || !slices.Contains(records.modalityIDs, modalityID) {
 		return entity.DICOMModality{}, errors.New(apiError.FirestoreError)
 	}
-	return entity.DICOMModality{ID: tenantID + ":" + modalityID, TenantID: tenantID, ModalityID: modalityID}, nil
+	return entity.DICOMModality{ID: tenantID + ":" + modalityID, TenantID: tenantID, ModalityID: modalityID, CFindEnabled: true}, nil
 }
 
 func TestFindModalityStudiesKeepsOneQueryForPatientSearches(t *testing.T) {

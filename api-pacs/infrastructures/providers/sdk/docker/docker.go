@@ -2,15 +2,14 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,10 +28,44 @@ const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
 
-	// Without a limit one model process can exhaust host memory and take down
-	// every other container on the machine, the PACS API included.
-	defaultContainerMemoryLimit int64 = 16 * 1024 * 1024 * 1024
+	// modelContainerMemoryLimit caps a model container's host memory, so one
+	// request cannot exhaust the host and the other services on it. Docker
+	// applies no cgroup limit when Memory is 0.
+	modelContainerMemoryLimit int64 = 16 << 30
 )
+
+// ModelControlTokenEnv holds the credential a model's lifecycle routes require.
+// Every container gets its own value, so a model on the shared network that
+// reads its own environment still cannot drive another model's lifecycle.
+const ModelControlTokenEnv = "PACS_AI_MODEL_CONTROL_TOKEN"
+
+func withModelControlToken(envs []string) []string {
+	kept := make([]string, 0, len(envs)+1)
+	for _, env := range envs {
+		if env != ModelControlTokenEnv && !strings.HasPrefix(env, ModelControlTokenEnv+"=") {
+			kept = append(kept, env)
+		}
+	}
+	return append(kept, ModelControlTokenEnv+"="+rand.Text())
+}
+
+// ModelControlToken returns the lifecycle credential of the named container. It
+// is empty for a container created before credentials were issued.
+func (d *DockerSDK) ModelControlToken(ctx context.Context, containerName string) (string, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", err
+	}
+	if inspected.Container.Config == nil {
+		return "", nil
+	}
+	for _, env := range inspected.Container.Config.Env {
+		if token, ok := strings.CutPrefix(env, ModelControlTokenEnv+"="); ok {
+			return token, nil
+		}
+	}
+	return "", nil
+}
 
 // DockerSDK docker sdk
 type DockerSDK struct {
@@ -41,8 +74,6 @@ type DockerSDK struct {
 	Network        string
 	GPUDefaultUUID string
 	GPUAssignments map[string]string
-	// MemoryLimit is the memory, in bytes, of each model container; 0 uses the default.
-	MemoryLimit int64
 }
 
 // NewClient creates a new docker client instance
@@ -53,10 +84,6 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	}
 
 	assignments, err := parseGPUAssignments(config.GPUDefaultUUID, config.GPUAssignmentsJSON)
-	if err != nil {
-		return nil, err
-	}
-	memoryLimit, err := parseMemoryLimitMiB(config.MemoryLimitMiB)
 	if err != nil {
 		return nil, err
 	}
@@ -79,27 +106,7 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 		Network:        config.Network,
 		GPUDefaultUUID: config.GPUDefaultUUID,
 		GPUAssignments: assignments,
-		MemoryLimit:    memoryLimit,
 	}, nil
-}
-
-func parseMemoryLimitMiB(raw string) (int64, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, nil
-	}
-	mib, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || mib <= 0 || mib > math.MaxInt64>>20 {
-		return 0, fmt.Errorf("MODEL_CONTAINER_MEMORY_LIMIT_MIB must be a positive number of MiB")
-	}
-	return mib << 20, nil
-}
-
-func (d *DockerSDK) containerMemoryLimit() int64 {
-	if d.MemoryLimit > 0 {
-		return d.MemoryLimit
-	}
-	return defaultContainerMemoryLimit
 }
 
 // CreateContainer creates a new container
@@ -108,7 +115,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	// define container config
 	containerConfig := &container.Config{
 		Image:  config.Image,
-		Env:    config.Envs,
+		Env:    withModelControlToken(config.Envs),
 		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
@@ -116,11 +123,12 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	}
 
 	// define host config
-	memoryLimit := d.containerMemoryLimit()
 	hostConfig := &container.HostConfig{
-		ShmSize:   2 * 1024 * 1024 * 1024, // 2GB in bytes
-		Resources: container.Resources{Memory: memoryLimit, MemorySwap: memoryLimit},
+		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
+	hostConfig.Memory = modelContainerMemoryLimit
+	// Swap is capped at the same value so the limit cannot spill into swap.
+	hostConfig.MemorySwap = modelContainerMemoryLimit
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -238,6 +246,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		containerConfig = &copied
 	}
+	containerConfig.Env = withModelControlToken(containerConfig.Env)
 	if active.Config != nil {
 		containerConfig.ExposedPorts = clonePortSet(active.Config.ExposedPorts)
 	}
@@ -264,10 +273,12 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		hostConfig = &copied
 	}
-	if hostConfig.Memory <= 0 {
-		hostConfig.Memory = d.containerMemoryLimit()
-		hostConfig.MemorySwap = hostConfig.Memory
+	// Containers created before the limit existed run without one; a candidate
+	// replacing them must not inherit that.
+	if hostConfig.Memory <= 0 || hostConfig.Memory > modelContainerMemoryLimit {
+		hostConfig.Memory = modelContainerMemoryLimit
 	}
+	hostConfig.MemorySwap = hostConfig.Memory
 
 	// Apply the registration's stable placement policy across repeated upgrades.
 	// With no configured policy, preserve its existing devices.

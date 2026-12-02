@@ -92,7 +92,7 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr1" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr3" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
     assert "LAD: mid LAD " in reading["en"] and "D2 mild to moderate ~20%" in reading["en"]
@@ -118,6 +118,65 @@ def test_a_not_imaged_side_reads_not_imaged():
     CustomPredictionService.add_final_reading(preds, enabled=True)
     assert "RCA: not imaged." in preds["final_reading"]["en"]
     assert predictions_of({"predictions": json.loads(json.dumps(preds))})
+
+
+PHYS = {"ffr": 0.756, "ifr": 0.823, "ffr_abnormal": True, "ifr_abnormal": True, "region": ["prox_lad", "mid_lad"],
+        "region_label": "proximal and mid LAD"}
+
+
+def _reading(segments, phys, rules="fr2"):
+    return fr.final_reading({"segments": segments, "lad_physiology": phys}, rules=rules)["lines"][1]
+
+
+def test_an_abnormal_predicted_ffr_or_ifr_reads_severe_on_the_lad_line():
+    mild = {"prox_lad": seg(22), "mid_lad": seg(27)}
+    line = _reading(mild, PHYS)
+    assert line["en"] == "severe by predicted FFR and iFR (prox and mid LAD); mild disease, no significant stenosis"
+    assert line["fr"] == ("sévère selon la FFR et l'iFR prédites (IVA proximale et moyenne) ; "
+                          "atteinte légère, sans sténose significative")
+    assert line["band"] == "red"
+    only_ffr = _reading(mild, {**PHYS, "ifr_abnormal": False})
+    assert only_ffr["en"].startswith("severe by predicted FFR (prox") and only_ffr["fr"].startswith("sévère selon la FFR prédite (")
+    only_ifr = _reading(mild, {**PHYS, "ffr_abnormal": False})
+    assert only_ifr["en"].startswith("severe by predicted iFR (") and only_ifr["fr"].startswith("sévère selon l'iFR prédite (")
+    severe = _reading({"mid_lad": seg(93, "severe", calcif=True), "dist_lad": seg(23, "possible")}, PHYS)
+    assert severe["en"] == ("severe by predicted FFR and iFR (prox and mid LAD); mid LAD critical ~90% (calcified), "
+                            "then dist LAD mild to moderate ~20%")
+    for text in (line["en"], line["fr"], severe["en"]):
+        assert "0.7" not in text and "0.8" not in text  # no value printed
+
+
+def test_a_normal_or_unassessed_physiology_leaves_the_lad_line_alone():
+    mild = {"prox_lad": seg(22), "mid_lad": seg(27)}
+    base = _reading(mild, None)
+    assert base["en"] == "mild disease, no significant stenosis" and base["band"] == "yellow"
+    assert _reading(mild, {**PHYS, "ffr_abnormal": False, "ifr_abnormal": False}) == base
+    assert _reading(mild, {**PHYS, "assessed": False}) == base
+    assert _reading(mild, PHYS, rules="fr1") == base  # 2.2.4 results keep their text
+
+
+def test_fr3_gives_the_values_and_the_probability_abnormal():
+    phys = {**PHYS, "ffr_abnormal_prob": 0.721743, "ifr_abnormal_prob": 0.935347}
+    line = _reading({"mid_lad": seg(93, "severe")}, phys, rules="fr3")
+    assert line["en"] == ("severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD; probability abnormal ~70% and ~90%); "
+                          "mid LAD critical ~90%")
+    assert line["fr"] == ("sévère selon la FFR prédite 0,76 et l'iFR prédite 0,82 (IVA proximale et moyenne ; "
+                          "probabilité anormale ~70 % et ~90 %) ; IVA moyenne critique ~90 %")
+    only = _reading({"mid_lad": seg(27)}, {**phys, "ffr_abnormal": False}, rules="fr3")
+    assert only["en"].startswith("severe by predicted iFR 0.82 (prox and mid LAD; probability abnormal ~90%); ")
+    assert _reading({"mid_lad": seg(27)}, phys, rules="fr2")["en"].startswith("severe by predicted FFR and iFR (prox")
+    other = fr.final_reading({"segments": {"prox_rca": seg(78, "severe")}, "lad_physiology": PHYS})["lines"]
+    assert [x["en"] for x in other if x["vessel"] == "rca"] == ["prox RCA severe ~80%"]
+
+
+def test_a_stored_fr1_reading_still_validates():
+    preds = _result(prob={"mid_lad": 0.9})
+    stored = json.loads(json.dumps(preds))
+    stored["final_reading"] = fr.final_reading(stored, rules="fr1")
+    assert predictions_of({"predictions": stored})["final_reading"]["rules"] == "fr1"
+    stored["final_reading"]["rules"] = "fr9"
+    with pytest.raises(ResultError, match="final_reading.rules"):
+        predictions_of({"predictions": stored})
 
 
 def test_the_switch_and_the_states_are_both_needed():
@@ -182,3 +241,33 @@ def test_the_image_copies_every_python_module_the_service_imports():
     copied = set(re.findall(r"^COPY (\S+\.py) \.$", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
     modules = {p.name for p in ROOT.glob("*.py")}
     assert modules <= copied, sorted(modules - copied)
+
+
+def test_an_abnormal_ffr_is_drawn_on_the_schema_and_a_normal_one_is_not():
+    preds = _result(prob={"mid_lad": 0.9}, severity={"mid_lad": 45.0})
+    preds["lad_physiology"].update({"ffr_abnormal": True, "ifr_abnormal": True, "region": ["prox_lad", "mid_lad"],
+                                    "region_label": "proximal and mid LAD"})
+    preds.pop("final_reading")
+    CustomPredictionService.add_final_reading(preds, enabled=True)
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    assert html.count('class="phys-halo"') == 2 and re.search(r"FFR \d\.\d\d · iFR \d\.\d\d</text><text [^>]*>abnormal \(predicted\)</text>", html)
+    assert "Predicted FFR/iFR abnormal · FFR/iFR prédite anormale" in html
+    preds["lad_physiology"].update({"ffr_abnormal": False, "ifr_abnormal": False})
+    preds.pop("final_reading")
+    CustomPredictionService.add_final_reading(preds, enabled=True)
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    assert 'class="phys-halo"' not in html and "phys-tag" not in html.split("</style>")[1]
+
+
+def test_fr3_rounds_every_shown_stenosis_to_the_nearest_10():
+    assert [fr.rounded_text(seg(p)) for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
+    assert fr.rounded_text(seg(100, "severe", occluded=True)) == "100%"
+    preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
+    html = SERVICE.report_html(predictions_of({"predictions": preds}))
+    schema = html.split('<svg class="schema"')[1].split("</svg>")[0]
+    table = html.split('<table class="ctable">')[1].split("</table>")[0]
+    import re as _re
+    for part in (schema, table):
+        shown = _re.findall(r">(?:[^<>]* )?(~?\d+)%<", part)
+        assert shown and all(x.startswith("~") or x in ("0", "100") for x in shown), shown
+        assert all(int(x.lstrip("~")) % 10 == 0 for x in shown)

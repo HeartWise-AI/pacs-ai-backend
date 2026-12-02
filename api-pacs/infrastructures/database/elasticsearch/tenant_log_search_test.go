@@ -80,11 +80,11 @@ func TestLogsViewSearchReturnsOnlyTheExactCallerTenant(t *testing.T) {
 	day := time.Now().UTC().Format("2006-01-02")
 	for _, index := range indices {
 		t.Run(index, func(t *testing.T) {
-			body := getLogs(t, logs, index, day, "")
+			body := getLogs(t, logs, index, day, callerTenant)
 			assertExactCallerTenant(t, body, index)
 		})
 		t.Run(index+"/shared-text", func(t *testing.T) {
-			body := getLogs(t, logs, index, day, "example")
+			body := getLogs(t, logs, index, day, "example.test")
 			assertExactCallerTenant(t, body, index)
 		})
 		t.Run(index+"/other-tenant-text", func(t *testing.T) {
@@ -232,7 +232,7 @@ func getLogs(t *testing.T, handler http.Handler, index, day, query string) strin
 func getLogsExport(t *testing.T, handler http.Handler, index, day string) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, logsRequest(index, day, "", true))
+	handler.ServeHTTP(recorder, logsRequest(index, day, callerTenant, true))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	require.Contains(t, recorder.Header().Get("Content-Type"), "text/csv")
 	return recorder.Body.String()
