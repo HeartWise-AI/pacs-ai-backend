@@ -12,9 +12,13 @@ CANONICAL = REPOSITORY_ROOT / "model-template" / "utils" / "dicom_pixels.py"
 
 # Containers that decode DICOM pixel data themselves and must use the shared helper.
 CONVERTING_MODELS = [
+    "BrainGPT_v1",
     "CATH-EF",
     "CathEF-CLIP",
     "DeepCORO-CTO",
+    # JEPA decodes with the helper but keeps its own training conversion (min-max for
+    # high-bit input, raw palette indices). Do not substitute percentile windowing.
+    "DeepCORO-JEPA",
     "DeepCORO-MACE",
     "DeepCORO-SCAD",
     "DeepCORO-SYNTAX",
@@ -27,7 +31,9 @@ CONVERTING_MODELS = [
     "DeepRV-CLIP",
     "ECHO-PRIME/generic",
     "ECHO-PRIME/view_classifier",
+    "Hemorrhage",
     "PanEcho",
+    "TotalSegmentator",
     "med_gemma_1.5",
 ]
 
