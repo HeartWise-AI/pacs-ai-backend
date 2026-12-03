@@ -74,12 +74,16 @@ probability-only in the weights and the container calls each pattern from `model
 (in git, copied into the image with `models/`; the weights and the model revision are unchanged):
 
 - `present`: probability >= the pattern's F1-max cutoff (this is also its `threshold`, so `positive` is true);
-- `possible`: probability >= the highest cutoff with sensitivity >= 0.90, only when that cutoff is below the
-  F1-max cutoff; otherwise there is no possible band (`possibleThreshold` null; 8 of the 75 patterns);
+- `possible`: only for the dangerous patterns listed in the set's `possible_band_classes` (data, chosen by the
+  model owner): probability >= the highest cutoff with sensitivity >= 0.90 (below the F1-max cutoff). Today:
+  Third Degree AV Block, 2nd degree AV block - mobitz 2, Ventricular tachycardia, Acute MI and the five ST
+  elevation patterns (inferior, anterior, septal, lateral, posterior). Every other pattern has no possible band
+  (`possibleThreshold` null): it is `present` or `not called`;
 - `not called`: below both.
 
-Threshold set `f1max` (owner's decision, 2026-12-03). The Youden cutoffs stay in the file as
-`youden_reference` and are not used.
+Threshold set `f1max` (owner's decisions, 2026-12-03). The Youden and sensitivity-0.90 cutoffs of every
+pattern stay in the file as reference (`youden_reference`, `at_sens90`) and are not used otherwise. The
+service refuses a file in which a pattern outside `possible_band_classes` has a possible cutoff.
 
 Patterns with fewer than 30 positives in the calibration sample stay probability only (`called` null,
 `calibration` "too few to calibrate"). The file maps every input source (`waveform`, `pdf`, `image`) to a
@@ -97,8 +101,10 @@ AUROC / AUPRC with 95% CI are in the file. Too few to calibrate: Brugada (4 posi
 misplacement (5). The fitted Youden cutoffs agree with the validation Youden values recorded when the probe
 was fitted on the full validation split (e.g. RBBB 0.0794 vs 0.0791).
 
-Operating points on the random part of the sample: a validation ECG gets on average 5.7 `present` calls,
-0.9 of them false (5.7 true labels per ECG), and 4.3 `possible` calls, 0.5 of them true. With Youden as
+Operating points on the random part of the sample (11,998 ECGs): a validation ECG gets on average 5.7
+`present` calls, 0.9 of them false (5.7 true labels per ECG), and 0.48 `possible` calls, 0.03 of them true;
+29% of ECGs get at least one `possible`. The widest band is third-degree AV block (cutoff 0.0017): possible on
+14.9% of ECGs, 1.3% of them true. With Youden as
 `present` it would have got 9.9 `present` calls, 4.8 false (third-degree AV block: Youden 0.0014, PPV 0.015;
 F1-max 0.249, sensitivity 0.30, specificity 0.999, PPV 0.54).
 
@@ -232,8 +238,8 @@ copy instead (instructions at its top) and is for development only.
 
 ## Changelog
 
-- 1.5.2: the 77 ECG patterns are called: `present` (>= F1-max cutoff), `possible` (>= sensitivity-0.90 cutoff
-  when it is below F1-max; otherwise no possible band) or `not called`, from `models/ecg77_thresholds.json`
+- 1.5.2: the 77 ECG patterns are called: `present` (>= F1-max cutoff), `possible` (>= sensitivity-0.90 cutoff,
+  only for the nine dangerous patterns of `possible_band_classes`) or `not called`, from `models/ecg77_thresholds.json`
   (threshold set `f1max`, fitted on the DeepECG-PNG validation split; Youden kept for reference; 75 of 77 patterns calibrated, the rest "too few to calibrate" and probability
   only). New head fields `called`, `possibleThreshold`, `thresholdSet`, `calibration`; the diagnosis lists
   present patterns among the positive outputs and adds a "possible:" list; the report shows both cutoffs and

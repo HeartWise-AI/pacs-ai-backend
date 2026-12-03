@@ -311,7 +311,7 @@ def test_pattern_call_follows_present_and_possible_cutoffs(client, served, fixed
 
 @pytest.mark.parametrize("p,call", [(0.5, "present"), (0.499999, "not called"), (0.3, "not called"), (0.0, "not called")])
 def test_no_possible_band_when_its_cutoff_is_not_below_present(client, served, fixed_patterns, p, call):
-    """possible exists only when the sensitivity-0.90 cutoff is below the F1-max cutoff (possible null)."""
+    """A pattern outside possible_band_classes is present (>= F1-max) or not called (possible null)."""
     fixed_patterns({pf.NO_BAND: p})
     data = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
     entry = next(h for h in data["predictions"]["heads"] if h["id"] == pf.NO_BAND)
@@ -369,6 +369,10 @@ def test_threshold_set_is_picked_by_input_source(served, monkeypatch, tmp_path):
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.6),   # possible above present
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.5),   # possible equal to present
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(present=None),
+    lambda d: d["sets"]["rendered"]["classes"][pf.NO_BAND].update(possible=0.3),   # band outside the list
+    lambda d: d["sets"]["rendered"]["possible_band_classes"].append("Not an output"),
+    lambda d: d["sets"]["rendered"]["possible_band_classes"].append("Pattern 00"),   # repeated
+    lambda d: d["sets"]["rendered"].pop("possible_band_classes"),
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(status="maybe"),
 ])
 def test_invalid_calibration_files_are_refused(tmp_path, bad):
@@ -385,6 +389,12 @@ def test_calibration_must_cover_exactly_the_probe_outputs(served, tmp_path):
         head_registry(CustomPredictionService.probes, calibration)
 
 
+DANGEROUS = ["Third Degree AV Block", "2nd degree AV block - mobitz 2", "Ventricular tachycardia", "Acute MI",
+             "ST elevation (inferior - II, III, aVF)", "ST elevation (anterior - V3-V4)",
+             "ST elevation (septal - V1-V2)", "ST elevation (lateral - I, aVL, V5-V6)",
+             "ST elevation (posterior - V7-V8-V9)"]
+
+
 def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone():
     """models/ecg77_thresholds.json: the released head's 77 output names, F1-max set for every source, valid
     cutoffs (possible below present, or no band), Youden kept for reference only; ACO cutoff unchanged."""
@@ -392,13 +402,17 @@ def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone(
     calibration = read_calibration()["ecg77_clean"]
     assert len(calibration) == 77
     assert shipped["sources"] == {"waveform": "f1max", "pdf": "f1max", "image": "f1max"}
+    assert shipped["sets"]["f1max"]["possible_band_classes"] == DANGEROUS   # owner's list, 2026-12-03
+    assert sum(cutoffs["waveform"].possible is not None
+               for status, cutoffs in calibration.values() if status == "calibrated") == len(DANGEROUS)
     classes = shipped["sets"]["f1max"]["classes"]
     for output, (status, cutoffs) in calibration.items():
         if status == "calibrated":
             entry = classes[output]
             assert entry["present"] == entry["at_present"]["threshold"] == cutoffs["waveform"].present
             band = entry["at_sens90"]["threshold"]
-            assert entry["possible"] == (band if band < entry["present"] else None)
+            listed = output in DANGEROUS
+            assert entry["possible"] == (band if listed and band < entry["present"] else None)
             assert "youden_reference" in entry
     calibrated = {o for o, (status, _) in calibration.items() if status == "calibrated"}
     too_few = {o for o, (status, _) in calibration.items() if status == "too few to calibrate"}
@@ -406,9 +420,9 @@ def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone(
     for output in too_few:
         for set_name in set(shipped["sources"].values()):
             assert shipped["sets"][set_name]["classes"][output]["n_pos"] < shipped["identity"]["min_positives"]
-    h24 = {o: calibration[o][1]["waveform"] for o in ("Third Degree AV Block", "Junctional rhythm",
-                                                      "Right bundle branch block")}
-    assert all(c.set == "f1max" and 0 < c.possible < c.present < 1 for c in h24.values())
+    third, junctional = (calibration[o][1]["waveform"] for o in ("Third Degree AV Block", "Junctional rhythm"))
+    assert third.set == "f1max" and 0 < third.possible < third.present < 1
+    assert junctional.possible is None and 0 < junctional.present < 1   # not a dangerous pattern: no band
     assert json.loads((ROOT / "models/class_mapping.json").read_text())["aco"]["threshold"] == ACO_T
 
 

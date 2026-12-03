@@ -8,7 +8,7 @@
     },
     "Mechanism": {
       "Outcome": "aco: acute coronary occlusion on the catheterization following the ECG (ACS cohort v6).",
-      "Output": "One entry per head: probability (sigmoid), validation Youden threshold, positive flag. The 77 ECG patterns are also called present (at or above their F1-max cutoff), possible (at or above their sensitivity-0.90 cutoff, when that cutoff is below F1-max) or not called, with the threshold set named; patterns with too few validation positives stay probability only. Every available head is returned by default; additionalMetadata.heads selects a subset.",
+      "Output": "One entry per head: probability (sigmoid), validation Youden threshold, positive flag. The 77 ECG patterns are also called present (at or above their F1-max cutoff), possible (at or above their sensitivity-0.90 cutoff; only third-degree AV block, Mobitz II, ventricular tachycardia, acute MI and the ST elevation patterns) or not called, with the threshold set named; patterns with too few validation positives stay probability only. Every available head is returned by default; additionalMetadata.heads selects a subset.",
       "Target_population": "Adults with a 12-lead resting ECG in the MHI acute coronary syndrome cohort (development population).",
       "Input_data_source": "One ECG per request, chosen from the study: DICOM 12-lead or general ECG waveform first, then an Encapsulated PDF holding a vector ECG (standard 3x4 + lead II rhythm layout), then a single-frame ECG image; earliest acquisition first.",
       "Input_data_type": "dicom",
@@ -29,7 +29,7 @@
       "Research_only": "No regulatory clearance, no calibration analysis, no external validation.",
       "Input_fidelity": "Waveforms sampled at a multiple of 250 Hz give the training pixels exactly (training renderer, MUSE-era style); about 30% of training pages came from a later render style, on which outputs differ slightly. PDFs are redrawn from their vector traces (close, not identical). Images are used as they are and were only seen through training augmentation.",
       "Pretraining_overlap": "311 of 4,371 test patients have another ECG in the encoder's pretraining corpus; without them the aco AUROC is 0.90.",
-      "Thresholds": "ACO, SHD, LVEF and the other binary heads: Youden points of their validation split (unchanged since 1.1.0). 77 ECG patterns (since 1.5.2): F1-max (present) and sensitivity-0.90 (possible, only below F1-max) cutoffs fitted on an enriched sample of the DeepECG-PNG validation split rendered with the training renderer (models/ecg77_thresholds.json); the same set is applied to waveform, PDF and image inputs, so image inputs that do not look like training pages are less reliable. No clinical operating point chosen.",
+      "Thresholds": "ACO, SHD, LVEF and the other binary heads: Youden points of their validation split (unchanged since 1.1.0). 77 ECG patterns (since 1.5.2): F1-max (present) and, for a short list of dangerous patterns only, sensitivity-0.90 (possible) cutoffs fitted on an enriched sample of the DeepECG-PNG validation split rendered with the training renderer (models/ecg77_thresholds.json); the same set is applied to waveform, PDF and image inputs, so image inputs that do not look like training pages are less reliable. No clinical operating point chosen.",
       "License": "Weights derive from Meta DINOv3 and are subject to the DINOv3 license."
     },
     "Artifact_provenance": {

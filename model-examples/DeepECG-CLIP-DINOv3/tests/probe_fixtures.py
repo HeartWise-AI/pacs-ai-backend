@@ -65,7 +65,7 @@ def standard_heads(root: Path) -> None:
 
 
 TOO_FEW = PATTERNS[-2:]   # stand-ins for the classes with too few validation positives
-NO_BAND = PATTERNS[-3]    # a pattern whose sensitivity-0.90 cutoff is not below its F1-max cutoff
+NO_BAND = PATTERNS[-3]    # a pattern without a possible band (not in possible_band_classes)
 
 
 def calibration_doc(outputs: list[str] = PATTERNS, image_shift: float = 0.0) -> dict:
@@ -77,10 +77,11 @@ def calibration_doc(outputs: list[str] = PATTERNS, image_shift: float = 0.0) -> 
                     {"status": "calibrated", "present": 0.5 + shift,
                      "possible": None if o == NO_BAND else 0.3 + shift, "youden_reference": {"threshold": 0.01}})
                 for o in outputs}
-    sets = {"rendered": {"classes": classes(0.0)}}
+    band = [o for o in outputs if o not in TOO_FEW and o != NO_BAND]
+    sets = {"rendered": {"possible_band_classes": band, "classes": classes(0.0)}}
     sources = {"waveform": "rendered", "pdf": "rendered", "image": "rendered"}
     if image_shift:
-        sets["image"] = {"classes": classes(image_shift)}
+        sets["image"] = {"possible_band_classes": band, "classes": classes(image_shift)}
         sources["image"] = "image"
     return {"head": "ecg77_clean", "sources": sources, "sets": sets}
 
