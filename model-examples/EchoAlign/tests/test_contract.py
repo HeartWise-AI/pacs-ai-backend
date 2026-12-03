@@ -9,10 +9,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_manifest_is_research_only_and_pinned():
+def test_manifest_is_named_echoalign_and_pinned():
     info = json.loads((ROOT / "data/model_info.json").read_text())
-    assert info["modelId"] == "EchoAlign"
-    assert info["researchOnly"] is True
+    assert info["modelId"] == "EchoAlign" and info["modelName"] == "EchoAlign"
+    assert "researchOnly" not in info and "research" not in info["license"].lower()
     assert "CC BY-NC 4.0" in info["license"]
     prov = info["provenance"]
     assert prov["modelRepository"] == "EchoAlign/EchoAlign"
@@ -20,10 +20,12 @@ def test_manifest_is_research_only_and_pinned():
     assert len(prov["weightsSha256"]) == 64
 
 
-def test_facts_have_no_automatic_runs_and_state_research_use():
+def test_facts_have_no_automatic_runs_and_no_research_label():
     facts = json.loads((ROOT / "data/model_facts.json").read_text())
     assert facts["automaticRunLabels"] == []  # automatic runs carry no clinical label
-    assert "RESEARCH USE ONLY" in facts["en"]["Summary"]["Description"]
+    for lang in ("en", "fr"):
+        assert facts[lang]["Summary"]["Name"] == "EchoAlign"
+        assert "RESEARCH USE ONLY" not in facts[lang]["Summary"]["Description"]
 
 
 def test_downloader_pins_match_manifest():
@@ -107,9 +109,8 @@ def test_heads_follow_the_model_card_recipe():
     assert apply_head(x, "r", meta, heads, grades)["value"] == 3.0
 
 
-def test_html_has_research_banner():
-    from logic import RESEARCH_BANNER, CustomPredictionService
-    assert RESEARCH_BANNER == "Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions"
+def test_html_has_no_research_banner():
+    from logic import CustomPredictionService
     head = {"type": "regression", "value": 2.5, "unit": "m/s"}
     result = {"keyHeads": {"transaortic_peak_velocity": head}, "clipsUsed": 3, "instanceSelection": "multiframe",
               "summary": {"aorticStenosis": {"grade": "mild", "severeProbability": 0.01, "moderateOrSevereProbability": 0.2,
@@ -122,10 +123,10 @@ def test_html_has_research_banner():
         "type": "ordinal", "probabilities": {"normal": 0.32, "trace": 0.56, "mild": 0.12, "moderate": 0.0, "severe": 0.0},
         "grade": "trace", "gradeIndex": 1}
     page = CustomPredictionService.render_html(result)
-    assert "Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions" in page
+    assert "Research use only" not in page and 'class="research-banner"' not in page
     assert "arXiv:2611.27517" in page
-    # 0.1.6: structured echo report, banner first, AS screening inside the aortic valve subsection, conclusion last.
-    assert page.index("research-banner") < page.index('id="section-lv"') < page.index('id="section-av"') < page.index('id="conclusion"')
+    # Structured echo report, AS screening inside the aortic valve subsection, conclusion last.
+    assert page.index('id="section-lv"') < page.index('id="section-av"') < page.index('id="conclusion"')
     av = page[page.index('id="section-av"'):page.index('id="conclusion"')]
     assert "AI aortic stenosis screening (not a diagnosis)" in av and "P(severe AS)" in av and "11 %" in av
     assert "LV ejection fraction" in page and "66.8 %" in page
@@ -146,7 +147,7 @@ def test_render_report_contract_and_banner():
                                                              "meanGradient": 31.0}, "ejectionFraction": 67.0}},
               "diagnosis": "x", "modelRecommendations": {}}
     page = main._render_stored_result({"result": stored})
-    assert page.index("Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions") < page.index("<h1>Echocardiography report")
+    assert "<h1>Echocardiography report" in page and "Research use only" not in page
     measured = {"schema": "echo-sr-measurements/1", "measurements": [],
                 "summary": {"avVmax": {"value": 4.8, "unit": "m/s"}, "avMeanGradient": {"value": 57, "unit": "mmHg"}},
                 "asGrading": {"grade": "severe", "label": "Severe AS (measured)", "labelFr": "Sténose aortique sévère (mesurée)"}}
@@ -194,15 +195,15 @@ def test_skips_are_successful_results_with_a_reason(monkeypatch):
     monkeypatch.setattr(logic.CustomPredictionService, "supported_output_modes", ["HTML", "JSON"], raising=False)
 
     def too_large(self, request):
-        raise logic.StudyTooLarge("Study skipped: more than 200 usable clips (limit of this research model)")
+        raise logic.StudyTooLarge("Study skipped: more than 200 usable clips (limit of this model)")
 
     monkeypatch.setattr(logic.CustomPredictionService, "_run_inference", too_large)
     success, data = asyncio.run(service.predict(SimpleNamespace(outputMode="JSON")))
     assert success is True and data["predictions"]["skipReason"] == "STUDY_TOO_LARGE"
-    assert data["diagnosis"].startswith("[Research use only] Not run: more than 200 usable clips")
+    assert data["diagnosis"].startswith("Not run: more than 200 usable clips")
     success, data = asyncio.run(service.predict(SimpleNamespace(outputMode="HTML")))
     assert success is True and data["htmlBase64"]
 
     tee = logic.skip_result("TEE_NOT_SUPPORTED", "transesophageal echo (TEE) is not supported", {"tee": 15})
     page = logic.CustomPredictionService.render_html(tee)
-    assert "Research use only" in page and "Not run: transesophageal echo (TEE) is not supported" in page
+    assert "Research use only" not in page and "Not run: transesophageal echo (TEE) is not supported" in page

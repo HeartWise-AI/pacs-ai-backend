@@ -163,6 +163,7 @@ func TestGetStudyLatestModelResultsReturns503WhenStudyServiceIsDown(t *testing.T
 }
 
 func TestReportEndpointsReturnHTMLAndMapErrors(t *testing.T) {
+	t.Setenv("PACS_RESEARCH_MODEL_IDS", "EchoAlign") // the mechanism; no model is research by default
 	service := &viewerResultsQueryService{report: serviceTypes.ModelReport{HTMLBase64: "PGgxPg==", ContentType: "text/html"}}
 	controller := InferenceQueryController{InferenceQueryServiceInterface: service}
 

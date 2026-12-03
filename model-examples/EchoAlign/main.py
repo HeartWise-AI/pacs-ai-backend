@@ -100,11 +100,11 @@ async def predict(http_request: Request):
         print(f"EchoAlign request refused: {int(declared) / 2**30:.1f} GiB > {MAX_REQUEST_BYTES / 2**30:.1f} GiB")
         from logic import skip_result
         result = skip_result("STUDY_TOO_LARGE", f"request of {int(declared) / 2**30:.1f} GiB exceeds the "
-                             f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this research model")
+                             f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this model")
         # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned.
         return HTTPResponse(status=200, success=True, message="Prediction skipped", data={
             "predictions": result, "diagnosis": PredictionService.diagnosis(result),
-            "modelRecommendations": {"en": result["banner"], "fr": result["banner"], "presentable": False},
+            "modelRecommendations": {"en": result["attribution"], "fr": result["attribution"], "presentable": False},
             "htmlBase64": base64.b64encode(PredictionService.render_html(result).encode("utf-8")).decode("ascii"),
         }).to_response()
     body = await read_body(http_request)
@@ -222,7 +222,7 @@ def _render_stored_result(payload) -> str:
 
 @app.post("/inference/render-report")
 async def render_report(request: Request):
-    """HTML report (with the research-use banner) of a stored JSON-mode result. CPU only: no model load, no
+    """HTML report of a stored JSON-mode result. CPU only: no model load, no
     forward pass, and it does not count as model activity."""
     body = await _bounded_body(request, RENDER_REPORT_MAX_BYTES)
     if body is None:

@@ -108,7 +108,7 @@ func TestResearchModelListComesFromTheEnvironment(t *testing.T) {
 }
 
 func TestDefaultResearchModelList(t *testing.T) {
-	require.Equal(t, []string{"EchoAlign"}, DefaultResearchModelIDs)
+	require.Empty(t, DefaultResearchModelIDs)
 }
 
 func TestResearchModelNamesFollowTheModelAccess(t *testing.T) {

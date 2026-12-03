@@ -83,13 +83,13 @@ func contains(values []string, value string) bool {
 	return false
 }
 
-// DefaultResearchModelIDs are the model-info modelIds of research-only models
-// (for example non-commercial licences). "Every model" access of a USER, from
+// DefaultResearchModelIDs are the model-info modelIds of research-only models.
+// None by default (EchoAlign was one until 2026-12-03; every MHI case is research). "Every model" access of a USER, from
 // the baseline or from a custom role with all_models, does not include them:
 // a USER sees one only when its custom role lists it explicitly. OWNER and
 // ADMIN keep every model. PACS_RESEARCH_MODEL_IDS (comma-separated) replaces
 // the default list; an empty value disables the exclusion.
-var DefaultResearchModelIDs = []string{"EchoAlign"}
+var DefaultResearchModelIDs = []string{}
 
 // ResearchModelIDs returns the research-only model ids in effect.
 func ResearchModelIDs() []string {
