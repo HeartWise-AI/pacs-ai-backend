@@ -230,7 +230,7 @@ type userMemberHandlers struct {
 	listUsers, policyStatus, update, suspend, reactivate http.HandlerFunc
 	remove                                               http.HandlerFunc
 	myAccess, listRoles, createRole, updateRole          http.HandlerFunc
-	deleteRole, assignRole                               http.HandlerFunc
+	deleteRole, assignRole, accessSettings               http.HandlerFunc
 }
 
 // mountUserMemberRoutes exposes member and role management. Invitations need
@@ -266,6 +266,9 @@ func mountUserMemberRoutes(r chi.Router, guards userMemberGuards, handlers userM
 		r.Put("/roles/{roleID}", handlers.updateRole)
 		r.Delete("/roles/{roleID}", handlers.deleteRole)
 		r.Put("/{ID}/custom-role", handlers.assignRole)
+		if handlers.accessSettings != nil {
+			r.Put("/access-settings", handlers.accessSettings)
+		}
 	})
 }
 
@@ -638,23 +641,24 @@ func (router *router) InitRouter() *chi.Mux {
 						manage:       iamMiddleware.RequirePermission(accessEntity.PermMembersManage),
 						ownerOrAdmin: iamMiddleware.RBACOwnerOrAdminGuard,
 					}, userMemberHandlers{
-						add:          userCommandController.CreateTenantUser,
-						invite:       userCommandController.SendTenantEmailInvite,
-						resendInvite: userCommandController.ResendTenantEmailInvite,
-						listInvites:  userQueryController.GetTenantUserEmailInvites,
-						removeInvite: userCommandController.RemoveTenantUserEmailInvite,
-						listUsers:    userQueryController.GetTenantUsers,
-						policyStatus: userQueryController.GetTenantUserPolicyStatus,
-						update:       userCommandController.UpdateTenantUser,
-						suspend:      userCommandController.SuspendTenantUser,
-						reactivate:   userCommandController.ReactivateTenantUser,
-						remove:       userCommandController.DeleteTenantUser,
-						myAccess:     accessController.GetMyAccess,
-						listRoles:    accessController.ListRoles,
-						createRole:   accessController.CreateRole,
-						updateRole:   accessController.UpdateRole,
-						deleteRole:   accessController.DeleteRole,
-						assignRole:   accessController.AssignCustomRole,
+						add:            userCommandController.CreateTenantUser,
+						invite:         userCommandController.SendTenantEmailInvite,
+						resendInvite:   userCommandController.ResendTenantEmailInvite,
+						listInvites:    userQueryController.GetTenantUserEmailInvites,
+						removeInvite:   userCommandController.RemoveTenantUserEmailInvite,
+						listUsers:      userQueryController.GetTenantUsers,
+						policyStatus:   userQueryController.GetTenantUserPolicyStatus,
+						update:         userCommandController.UpdateTenantUser,
+						suspend:        userCommandController.SuspendTenantUser,
+						reactivate:     userCommandController.ReactivateTenantUser,
+						remove:         userCommandController.DeleteTenantUser,
+						myAccess:       accessController.GetMyAccess,
+						listRoles:      accessController.ListRoles,
+						createRole:     accessController.CreateRole,
+						updateRole:     accessController.UpdateRole,
+						deleteRole:     accessController.DeleteRole,
+						assignRole:     accessController.AssignCustomRole,
+						accessSettings: accessController.UpdateAccessSettings,
 					})
 				})
 			})

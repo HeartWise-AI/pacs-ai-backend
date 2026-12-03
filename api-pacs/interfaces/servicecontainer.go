@@ -142,6 +142,9 @@ func (k *kernel) accessServiceContainer() *accessService.AccessService {
 			Repository: &accessRepository.RoleRepositoryCircuitBreaker{
 				RoleRepositoryInterface: &accessRepository.RoleRepository{FirebaseAdminSDK: firebaseAdminSDK},
 			},
+			Settings: &accessRepository.TenantAccessSettingsCircuitBreaker{
+				TenantAccessSettingsRepositoryInterface: &accessRepository.RoleRepository{FirebaseAdminSDK: firebaseAdminSDK},
+			},
 			TTL: accessService.DefaultAccessCacheTTL,
 		}
 	})
@@ -150,7 +153,8 @@ func (k *kernel) accessServiceContainer() *accessService.AccessService {
 
 // RegisterAccessRESTController wires /user/me/access and the role endpoints.
 func (k *kernel) RegisterAccessRESTController() accessREST.AccessController {
-	return accessREST.AccessController{Roles: k.accessServiceContainer()}
+	service := k.accessServiceContainer()
+	return accessREST.AccessController{Roles: service, Settings: service}
 }
 
 // ================================= REST ===================================
