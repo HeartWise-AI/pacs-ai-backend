@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks the /study-service/ location of default.conf: only NGINX_STUDY_SERVICE_ALLOWED_IP,
-# GET/HEAD only, /study-service prefix stripped, X-Real-IP set, and closed by default.
+# GET/HEAD only (POST only on /inference/ephemeral), /study-service prefix stripped, X-Real-IP set, and closed by default.
 # Builds the nginx image and runs it next to a stub study-service on a throwaway
 # network. Needs docker.   ./nginx/test-study-service-route.sh
 set -eu
@@ -54,6 +54,15 @@ got=$(req "ss-other-$id" GET "https://10.231.7.10/study-service/models")
 expect "other host GET" "$got" "403"
 got=$(req "ss-ok-$id" GET "https://10.231.7.11/study-service/models")
 expect "closed by default" "$got" "403"
+# Ephemeral inference: POST only, same allowed host.
+got=$(req "ss-ok-$id" POST "https://10.231.7.10/study-service/inference/ephemeral")
+expect "ephemeral allowed POST" "$got" "POST /inference/ephemeral ip=10.231.7.20"
+got=$(req "ss-ok-$id" GET "https://10.231.7.10/study-service/inference/ephemeral")
+expect "ephemeral GET" "$got" "403"
+got=$(req "ss-other-$id" POST "https://10.231.7.10/study-service/inference/ephemeral")
+expect "ephemeral other host" "$got" "403"
+got=$(req "ss-ok-$id" POST "https://10.231.7.10:8443/study-service/inference/ephemeral")
+expect "8443 ephemeral POST" "$got" "POST /inference/ephemeral ip=10.231.7.20"
 # 8443 listener (own certificate): same rules, nothing else served.
 got=$(req "ss-ok-$id" GET "https://10.231.7.10:8443/study-service/jobs/abc")
 expect "8443 allowed GET" "$got" "GET /jobs/abc ip=10.231.7.20"
