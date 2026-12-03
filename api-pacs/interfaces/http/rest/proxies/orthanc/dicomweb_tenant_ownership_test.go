@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 )
 
@@ -366,7 +367,7 @@ func contains(values []string, value string) bool {
 	return index < len(sorted) && sorted[index] == value
 }
 
-func TestUploadOnlyStoresIntoTheTenantsStudies(t *testing.T) {
+func TestUploadOnlyStoresNewStudiesAndNeverGrantsOwnership(t *testing.T) {
 	retrieved := tenantInstance("60", "PATIENT-RETRIEVED")
 	pushed := tenantInstance("62", "PATIENT-PUSHED")
 	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc(retrieved, pushed)}
@@ -374,37 +375,45 @@ func TestUploadOnlyStoresIntoTheTenantsStudies(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
 
-	ownership := newMemoryOwnership("") // multi-tenant
-	ownership.own("tenant-a", retrieved.studyUID)
-	uploader := ownedRouter("tenant-a", ownership)
-	other := ownedRouter("tenant-made-up-7f3", ownership)
+	owners := newOwners("") // multi-tenant
+	owners.own("tenant-a", retrieved.studyUID)
+	uploader := workspaceUser{tenantID: "tenant-a", userID: "uploader", permissions: []string{accessEntity.PermStudiesUpload}}
+	other := workspaceUser{tenantID: "tenant-made-up-7f3", userID: "intruder", permissions: []string{accessEntity.PermStudiesUpload}}
+	workspace := newUploadWorkspace(owners, uploader, other)
 
-	// an instance into the tenant's study is accepted
+	// an instance into a study already in PACS-AI is refused, the tenant's own included
 	second := retrieved
 	second.sopUID = retrieved.studyUID + ".1.2"
-	contentType, body := part10STOWBody(second)
-	require.Equal(t, http.StatusOK, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
-	require.True(t, store.containsSOP(second.sopUID))
-
-	// another tenant cannot add to it
 	third := retrieved
 	third.sopUID = retrieved.studyUID + ".1.3"
-	contentType, body = part10STOWBody(third)
-	require.Equal(t, http.StatusNotFound, call(t, other, "tenant-made-up-7f3", http.MethodPost, "/proxy/orthanc/dicom-web/studies/"+retrieved.studyUID, body, contentType).Code)
-	require.False(t, store.containsSOP(third.sopUID))
-
-	// a study no tenant owns, new or already in Orthanc, is not claimed by an upload
-	uploaded := tenantInstance("61", "PATIENT-UPLOADED")
 	intruder := pushed
 	intruder.sopUID = pushed.studyUID + ".1.7"
-	for _, instance := range []cachedInstance{uploaded, intruder} {
-		contentType, body = part10STOWBody(instance)
-		require.Equal(t, http.StatusNotFound, call(t, uploader, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType).Code)
-		require.False(t, store.containsSOP(instance.sopUID))
-		owned, err := ownership.SelectOwnedStudies(context.Background(), []string{instance.studyUID})
+	for _, attempt := range []struct {
+		user      workspaceUser
+		instance  cachedInstance
+		intoStudy bool
+	}{
+		{uploader, second, false},
+		{other, third, true},
+		{uploader, intruder, false},
+	} {
+		require.Equal(t, http.StatusConflict, workspace.upload(t, attempt.user, attempt.instance, attempt.intoStudy).Code)
+		require.False(t, store.containsSOP(attempt.instance.sopUID))
+	}
+
+	// a new study is stored, recorded as the uploader's, and owned by nobody
+	uploaded := tenantInstance("61", "PATIENT-UPLOADED")
+	require.Equal(t, http.StatusOK, workspace.upload(t, uploader, uploaded, false).Code)
+	require.True(t, store.containsSOP(uploaded.sopUID))
+	for _, study := range []string{uploaded.studyUID, pushed.studyUID} {
+		owned, err := owners.SelectOwnedStudies(context.Background(), []string{study})
 		require.NoError(t, err)
 		require.Empty(t, owned)
 	}
+	live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{uploaded.studyUID})
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	require.True(t, live[0].IsBy("tenant-a", "uploader"))
 }
 
 // part10STOWBody is a STOW-RS body with one Part 10 instance that has a file

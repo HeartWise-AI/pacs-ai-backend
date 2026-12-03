@@ -2,6 +2,7 @@ package orthanc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,7 +22,12 @@ import (
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/inputlimits"
+	"api-pacs/module/access/accessctx"
+	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
+	orthancService "api-pacs/module/orthanc/infrastructure/service"
+	userTypes "api-pacs/module/user/infrastructure/service/types"
 )
 
 // stowHeaderMaxBytes bounds what a STOW-RS request without a study is read
@@ -30,10 +36,25 @@ const stowHeaderMaxBytes = 16 * 1024 * 1024
 
 // OrthancProxy serves the DICOMweb API of the Orthanc that all tenants share.
 // A tenant only reaches its studies (TenantStudies): the ones it retrieved, or
-// that its ingestion records, an upload label or the install's default tenant
-// assign to it. Without TenantStudies no study is reachable.
+// that its ingestion records or the install's default tenant assign to it,
+// plus the studies the signed-in user uploaded (see
+// UploadAwareTenantStudies). Without TenantStudies no study is reachable.
 type OrthancProxy struct {
 	TenantStudies repository.OrthancTenantStudyRepositoryInterface
+	// Uploads records the studies users store with STOW-RS. Without it every
+	// STOW-RS request is refused.
+	Uploads repository.OrthancStudyUploadRepositoryInterface
+	// UploaderNames resolves the name recorded with an upload (optional).
+	UploaderNames UploaderNameResolver
+	// Audit records each upload without patient identifiers (optional).
+	Audit orthancService.UploadAuditLogger
+	// Now returns the current time (tests); time.Now when nil.
+	Now func() time.Time
+}
+
+// UploaderNameResolver returns a tenant user's display name.
+type UploaderNameResolver interface {
+	GetTenantUserByID(ctx context.Context, tenantID, id string) (userTypes.GetTenantUser, error)
 }
 
 // dicomWebPath is a DICOMweb path under /studies, /series or /instances.
@@ -391,18 +412,47 @@ func resultStudyInstanceUID(result json.RawMessage) string {
 	return study.Value[0]
 }
 
-// serveSTOW stores into a study the tenant retrieved. The request is always
-// sent to /studies/{StudyInstanceUID}, where Orthanc refuses, without storing
-// them, the instances of any other study. A request without a study is sent to
-// the study of its first instance.
+// serveSTOW stores an upload. The caller needs studies.upload. The request is
+// always sent to /studies/{StudyInstanceUID}, where Orthanc refuses, without
+// storing them, the instances of any other study; a request without a study
+// is sent to the study of its first instance.
 //
-// An upload never makes a study the tenant's: ownership is keyed by Study
-// Instance UID, so a tenant that owned a UID it uploaded first would read every
-// instance another tenant later retrieves or receives under that UID.
+// Only a new study, or the caller's own upload in progress, is accepted: a
+// study already in PACS-AI (in Orthanc, owned by a tenant, or uploaded by
+// someone else) answers 409, so nobody reaches an existing study by uploading
+// into it. The upload is recorded (tenant_study_uploads) before the instances
+// are forwarded, which keeps the new study private to its uploader from its
+// first instance on; it never makes the study the tenant's.
 func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID string, path dicomWebPath) {
+	access, err := accessctx.Get(r.Context())
+	if err != nil {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   "Access verification is temporarily unavailable.",
+			ErrorCode: apiError.AccessUnavailable,
+		}
+		response.JSON(w)
+		return
+	}
+	if !access.Has(accessEntity.PermStudiesUpload) {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusForbidden,
+			Success:   false,
+			Message:   "You do not have permission to upload studies",
+			ErrorCode: apiError.ForbiddenAccess,
+		}
+		response.JSON(w)
+		return
+	}
+	userID, _ := r.Context().Value(iamTypes.UserIDCtx).(string)
+	if proxy.Uploads == nil || userID == "" {
+		writeServerError(w)
+		return
+	}
+
 	study := path.studyInstanceUID
 	if study == "" {
-		var err error
 		study, err = firstSTOWInstanceStudy(r)
 		if err != nil || !inputlimits.ValidDICOMUID(study) {
 			response := viewmodels.HTTPResponseVM{
@@ -417,10 +467,159 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 		}
 	}
 
-	if !proxy.tenantRetrievedStudy(w, r, tenantID, study) {
+	upload, ok := proxy.claimUpload(w, r, targetURL, tenantID, userID, study)
+	if !ok {
 		return
 	}
-	forward(w, r, targetURL, dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study})
+	recorder := &statusRecorder{ResponseWriter: w}
+	forward(recorder, r, targetURL, dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study})
+	proxy.recordUpload(r.Context(), targetURL, upload, recorder.status)
+}
+
+// claimUpload answers 409 unless the study is new or the caller's own upload,
+// and returns the caller's live upload of the study.
+func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID, userID, study string) (entity.StudyUpload, bool) {
+	ctx := r.Context()
+	ownership := proxy.ownership()
+	if ownership == nil {
+		writeServerError(w)
+		return entity.StudyUpload{}, false
+	}
+	owned, err := ownership.SelectOwnedStudies(ctx, []string{study})
+	if err != nil {
+		writeServerError(w)
+		return entity.StudyUpload{}, false
+	}
+	if len(owned) > 0 {
+		writeStudyExists(w)
+		return entity.StudyUpload{}, false
+	}
+	live, err := proxy.Uploads.SelectLiveUploads(ctx, []string{study})
+	if err != nil {
+		writeServerError(w)
+		return entity.StudyUpload{}, false
+	}
+	for _, upload := range live {
+		if !upload.IsBy(tenantID, userID) {
+			writeStudyExists(w)
+			return entity.StudyUpload{}, false
+		}
+	}
+	if len(live) > 0 {
+		return live[0], true // the caller continues their upload
+	}
+
+	_, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
+	if err != nil {
+		log.Println("[dicom-web] cannot check whether an uploaded study exists:", err)
+		writeServerError(w)
+		return entity.StudyUpload{}, false
+	}
+	if exists {
+		writeStudyExists(w)
+		return entity.StudyUpload{}, false
+	}
+
+	now := time.Now()
+	if proxy.Now != nil {
+		now = proxy.Now()
+	}
+	claimed, _, err := proxy.Uploads.ClaimUpload(ctx, entity.StudyUpload{
+		TenantID:         tenantID,
+		StudyInstanceUID: study,
+		UploadedByUserID: userID,
+		UploadedByName:   proxy.uploaderName(ctx, tenantID, userID),
+		UploadedAt:       now,
+		ExpiresAt:        now.Add(entity.UploadRetention()),
+	})
+	if err != nil {
+		writeServerError(w)
+		return entity.StudyUpload{}, false
+	}
+	if !claimed.IsBy(tenantID, userID) {
+		writeStudyExists(w) // someone else started uploading it meanwhile
+		return entity.StudyUpload{}, false
+	}
+	return claimed, true
+}
+
+func (proxy *OrthancProxy) uploaderName(ctx context.Context, tenantID, userID string) string {
+	if proxy.UploaderNames == nil {
+		return ""
+	}
+	user, err := proxy.UploaderNames.GetTenantUserByID(ctx, tenantID, userID)
+	if err != nil {
+		log.Printf("[dicom-web] cannot read the name of uploader %s: %v", userID, err)
+		return ""
+	}
+	return user.Name
+}
+
+// recordUpload stores the number of instances the study now holds and
+// audits what the request added. A claim that stored nothing is kept (with
+// no instances): another request of the same upload may be in flight, and
+// the retention job closes it.
+func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), 2*time.Minute)
+	defer cancel()
+	count, _, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), upload.StudyInstanceUID)
+	if err != nil {
+		log.Printf("[dicom-web] cannot count the instances of upload %s: %v", upload.ID, err)
+		return
+	}
+	if count != upload.InstanceCount {
+		if err := proxy.Uploads.UpdateInstanceCount(ctx, upload.ID, count); err != nil {
+			return
+		}
+	}
+	if proxy.Audit != nil && (count != upload.InstanceCount || status < http.StatusBadRequest) {
+		proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
+			Event:          orthancService.UploadEventStored,
+			TenantID:       upload.TenantID,
+			UserID:         upload.UploadedByUserID,
+			UploadID:       upload.ID,
+			StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
+			InstanceCount:  count,
+			InstancesAdded: count - upload.InstanceCount,
+			Reason:         "status " + strconv.Itoa(status),
+		})
+	}
+}
+
+// statusRecorder remembers the status Orthanc answered a STOW-RS request with.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (recorder *statusRecorder) WriteHeader(status int) {
+	if recorder.status == 0 {
+		recorder.status = status
+	}
+	recorder.ResponseWriter.WriteHeader(status)
+}
+
+func (recorder *statusRecorder) Write(body []byte) (int, error) {
+	if recorder.status == 0 {
+		recorder.status = http.StatusOK
+	}
+	return recorder.ResponseWriter.Write(body)
+}
+
+func (recorder *statusRecorder) Flush() {
+	if flusher, ok := recorder.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func writeStudyExists(w http.ResponseWriter) {
+	response := viewmodels.HTTPResponseVM{
+		Status:    http.StatusConflict,
+		Success:   false,
+		Message:   "This study already exists in PACS-AI",
+		ErrorCode: apiError.StudyAlreadyExists,
+	}
+	response.JSON(w)
 }
 
 // firstSTOWInstanceStudy reads the Study Instance UID of the first instance of

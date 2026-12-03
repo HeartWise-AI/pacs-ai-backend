@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apiError "api-pacs/internal/errors"
+	orthancEntity "api-pacs/module/orthanc/domain/entity"
 )
 
 // RunInferenceIngestionServiceHandler run inference ingestion service handler
@@ -198,4 +199,17 @@ func RunOrthancTenantStudySyncHandler() {
 	sync := OrthancTenantStudySync()
 	log.Printf("[orthanc-tenant-studies] sync every %s default_tenant_set=%t", interval, sync.DefaultTenantID != "")
 	sync.Run(context.Background(), interval)
+}
+
+// RunOrthancUploadRetentionHandler deletes the studies whose DICOMweb upload
+// expired (UPLOAD_RETENTION_DAYS, default 30), once at start then hourly.
+// UPLOAD_RETENTION_JOB=false disables it.
+func RunOrthancUploadRetentionHandler() {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("UPLOAD_RETENTION_JOB")), "false") {
+		log.Println("[study-uploads] retention disabled")
+		return
+	}
+	job := OrthancUploadRetention()
+	log.Printf("[study-uploads] retention every %s, uploads kept %s", time.Hour, orthancEntity.UploadRetention())
+	job.Run(context.Background(), time.Hour)
 }

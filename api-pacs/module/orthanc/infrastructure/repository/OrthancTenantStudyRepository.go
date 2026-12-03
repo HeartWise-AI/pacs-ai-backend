@@ -81,6 +81,17 @@ func (repository *OrthancTenantStudyRepository) InsertTenantStudy(ctx context.Co
 		return err
 	}
 
+	// The tenant owns the study now: a user's upload of it is no longer
+	// private. The study stays in Orthanc. A failure leaves a row that grants
+	// nothing (owned studies follow tenant rules) and that retention closes
+	// without deleting the study.
+	if _, dropErr := repository.PostgresSQLDBHandlerInterface.Execute(dropTenantUploadSQL, map[string]interface{}{
+		"tenant_id":          tenantID,
+		"study_instance_uid": studyInstanceUID,
+	}); dropErr != nil {
+		log.Printf("[orthanc-tenant-studies] cannot drop the upload record of a retrieved study: %v", dropErr)
+	}
+
 	return nil
 }
 

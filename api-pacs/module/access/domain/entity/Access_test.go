@@ -64,7 +64,7 @@ func TestCatalogPartitions(t *testing.T) {
 	for _, permission := range GrantablePermissions {
 		require.True(t, IsGrantablePermission(permission))
 	}
-	require.Len(t, AllPermissions(), 11)
+	require.Len(t, AllPermissions(), 13)
 }
 
 func TestResearchModelsAreOutsideEveryModelAccessOfUsers(t *testing.T) {
@@ -131,4 +131,18 @@ func TestResearchModelNamesFollowTheModelAccess(t *testing.T) {
 	admin := ForRole(iamEntity.AdminRole, nil)
 	require.True(t, admin.AllowsModelName("EchoAlign (research use only)"))
 	require.False(t, admin.HidesResearchModels())
+}
+
+func TestUploadPermissionsAreGrantableAndHeldByOwnerAndAdminOnly(t *testing.T) {
+	for _, permission := range []string{"studies.upload", "uploads.view_all"} {
+		require.True(t, IsGrantablePermission(permission), permission)
+		require.False(t, IsBaselinePermission(permission), permission)
+		for _, role := range []string{iamEntity.OwnerRole, iamEntity.AdminRole} {
+			require.True(t, ForRole(role, nil).Has(permission), "%s holds %s", role, permission)
+		}
+		require.False(t, ForRole(iamEntity.UserRole, nil).Has(permission), "baseline USER lacks %s", permission)
+		require.True(t, ForRole(iamEntity.UserRole, &CustomRole{Permissions: []string{permission}}).Has(permission))
+	}
+	require.Equal(t, PermStudiesUpload, "studies.upload")
+	require.Equal(t, PermUploadsViewAll, "uploads.view_all")
 }

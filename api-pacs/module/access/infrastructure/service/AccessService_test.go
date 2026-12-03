@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -328,4 +329,28 @@ func TestPermissionCatalog(t *testing.T) {
 	require.Len(t, catalog, len(entity.AllPermissions()))
 	require.Equal(t, PermissionInfo{ID: entity.PermModelsUse, Baseline: true}, catalog[0])
 	require.Equal(t, PermissionInfo{ID: entity.PermResultsViewAll, Baseline: false}, catalog[2])
+}
+
+func TestRolesAcceptTheUploadPermissions(t *testing.T) {
+	service, _, _ := seeded()
+	ctx := context.Background()
+	cases := []struct {
+		name        string
+		permissions []string
+		want        []string
+	}{
+		{name: "upload", permissions: []string{"studies.upload"}, want: []string{entity.PermStudiesUpload}},
+		{name: "view all uploads", permissions: []string{"uploads.view_all"}, want: []string{entity.PermUploadsViewAll}},
+		{name: "both", permissions: []string{" uploads.view_all", "studies.upload"}, want: []string{entity.PermStudiesUpload, entity.PermUploadsViewAll}},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view, err := service.CreateRole(ctx, "t1", "a1", RoleInput{Name: "Uploaders " + strconv.Itoa(index), Permissions: tc.permissions, AllModels: true})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, view.Permissions)
+			updated, err := service.UpdateRole(ctx, "t1", view.ID, RoleInput{Name: "Uploaders " + strconv.Itoa(index), Permissions: tc.permissions, AllModels: true})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, updated.Permissions)
+		})
+	}
 }

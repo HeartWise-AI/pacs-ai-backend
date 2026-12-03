@@ -78,7 +78,8 @@ expect_ok "$(es PUT "/_security/role/$API_PACS_ROLE" <<'JSON'
         "predict_inference_models",
         "retrieved_studies",
         "signed_consents",
-        "stored_custom_series"
+        "stored_custom_series",
+        "study_uploads"
       ],
       "privileges": ["auto_configure", "create_doc", "read", "view_index_metadata", "monitor"]
     }

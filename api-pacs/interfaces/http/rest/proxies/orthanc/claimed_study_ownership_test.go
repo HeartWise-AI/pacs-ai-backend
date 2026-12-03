@@ -21,6 +21,7 @@ import (
 
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	orthancservice "api-pacs/module/orthanc/infrastructure/service"
@@ -570,7 +571,10 @@ func runClaimedStudy(t *testing.T, claimPath string, later cachedInstance, byRet
 		memoryOwnership: newMemoryOwnership(""),
 		evidence:        map[string][]string{later.studyUID: {"tenant-b"}},
 	}
-	attacker := ownedRouter("tenant-a", ownership)
+	// The attacker may upload: the placeholder becomes their private upload.
+	attackerUser := workspaceUser{tenantID: "tenant-a", userID: "attacker", permissions: []string{accessEntity.PermStudiesUpload, accessEntity.PermUploadsViewAll}}
+	workspace := newUploadWorkspace(ownership, attackerUser)
+	attacker := workspace.as(attackerUser)
 	owner := ownedRouter("tenant-b", ownership)
 
 	placeholder := cachedInstance{
@@ -581,7 +585,8 @@ func runClaimedStudy(t *testing.T, claimPath string, later cachedInstance, byRet
 		sopUID:      later.studyUID + ".10.1",
 	}
 	contentType, body := part10STOWBody(placeholder)
-	_ = call(t, attacker, "tenant-a", http.MethodPost, claimPath, body, contentType)
+	claimed := call(t, attacker, "tenant-a", http.MethodPost, claimPath, body, contentType)
+	require.Equal(t, http.StatusOK, claimed.Code, claimed.Body.String())
 
 	cursor := archive.cursor()
 	if byRetrieve {
@@ -602,7 +607,7 @@ func runClaimedStudy(t *testing.T, claimPath string, later cachedInstance, byRet
 		require.NoError(t, err)
 	} else {
 		archive.store(later)
-		sync := &orthancservice.TenantStudySync{Store: ownership, OrthancBaseURL: upstream.URL, PageSize: 1}
+		sync := &orthancservice.TenantStudySync{Store: ownership, Uploads: workspace.uploads, OrthancBaseURL: upstream.URL, PageSize: 1}
 		_, err := sync.Backfill(context.Background())
 		require.NoError(t, err)
 		_, _, err = sync.Follow(context.Background(), cursor)
@@ -634,7 +639,7 @@ func runClaimedStudy(t *testing.T, claimPath string, later cachedInstance, byRet
 	}
 
 	find := &orthancservice.OrthancQueryService{
-		OrthancTenantStudyRepositoryInterface: ownership,
+		OrthancTenantStudyRepositoryInterface: workspace.studies,
 		OrthancAPIInterface: claimFindAPI{
 			instance:  later,
 			orthancID: "orthanc-later-instance",
@@ -699,7 +704,9 @@ func TestClaimedStudyReadChecksTheSameStudyItAuthorizes(t *testing.T) {
 
 	ownership := &evidenceOwnership{memoryOwnership: newMemoryOwnership(""), evidence: map[string][]string{}}
 	ownership.own("tenant-b", decoy.studyUID)
-	attacker := ownedRouter("tenant-a", ownership)
+	attackerUser := workspaceUser{tenantID: "tenant-a", userID: "attacker", permissions: []string{accessEntity.PermStudiesUpload}}
+	workspace := newUploadWorkspace(ownership, attackerUser)
+	attacker := workspace.as(attackerUser)
 	placeholder := cachedInstance{
 		patientName: "PLACEHOLDER-PATIENT",
 		patientID:   later.patientID,
@@ -708,7 +715,10 @@ func TestClaimedStudyReadChecksTheSameStudyItAuthorizes(t *testing.T) {
 		sopUID:      later.studyUID + ".10.1",
 	}
 	contentType, body := part10STOWBody(placeholder)
-	_ = call(t, attacker, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType)
+	claimed := call(t, attacker, "tenant-a", http.MethodPost, "/proxy/orthanc/dicom-web/studies", body, contentType)
+	require.Equal(t, http.StatusOK, claimed.Code, claimed.Body.String())
+	// A study with the same UID arrives without a tenant (C-STORE push): the
+	// upload now holds instances it did not store and grants nothing.
 	archive.store(later)
 
 	request := httptest.NewRequest(
@@ -716,7 +726,6 @@ func TestClaimedStudyReadChecksTheSameStudyItAuthorizes(t *testing.T) {
 		"/proxy/orthanc/dicom-web/studies/"+later.studyUID+"/series/"+later.seriesUID+"?StudyInstanceUID="+decoy.studyUID,
 		nil,
 	)
-	request.Header.Set("Authorization", "Bearer session-tenant-a")
 	recorder := httptest.NewRecorder()
 	attacker.ServeHTTP(recorder, request)
 	require.NotContains(t, recorder.Body.String(), later.pixels)

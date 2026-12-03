@@ -92,6 +92,7 @@ type ServiceContainerInterface interface {
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
 	RegisterOrthancRESTQueryController() orthancREST.OrthancQueryController
+	RegisterOrthancUploadController() orthancREST.OrthancUploadController
 	RegisterTenantRESTCommandController() tenantREST.TenantCommandController
 	RegisterTenantRESTQueryController() tenantREST.TenantQueryController
 	RegisterUserRESTCommandController() userREST.UserCommandController
@@ -191,7 +192,10 @@ func (k *kernel) RegisterDockerInferenceProxy() dockerInferenceProxy.DockerInfer
 // RegisterOrthancProxy performs dependency injection to the RegisterOrthancProxy
 func (k *kernel) RegisterOrthancProxy() orthancProxy.OrthancProxy {
 	return orthancProxy.OrthancProxy{
-		TenantStudies: orthancTenantStudyRepository(),
+		TenantStudies: orthancVisibleStudyRepository(),
+		Uploads:       orthancStudyUploadRepository(),
+		UploaderNames: k.userQueryServiceContainer(),
+		Audit:         orthancUploadAudit(),
 	}
 }
 
@@ -199,6 +203,53 @@ func orthancTenantStudyRepository() *orthancRepository.OrthancTenantStudyReposit
 	return &orthancRepository.OrthancTenantStudyRepository{
 		PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
 		DefaultTenantID:               orthancRepository.DefaultTenantID(),
+	}
+}
+
+func orthancStudyUploadRepository() *orthancRepository.OrthancStudyUploadRepository {
+	return &orthancRepository.OrthancStudyUploadRepository{
+		PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+	}
+}
+
+// orthancVisibleStudyRepository answers which studies a signed-in user may
+// read: the tenant's studies plus the user's own uploads.
+func orthancVisibleStudyRepository() *orthancRepository.UploadAwareTenantStudies {
+	return &orthancRepository.UploadAwareTenantStudies{
+		Owners:  orthancTenantStudyRepository(),
+		Uploads: orthancStudyUploadRepository(),
+		Intact:  orthancUploadIntegrity.Intact,
+	}
+}
+
+// orthancUploadIntegrity is shared so its short cache serves every reader.
+var orthancUploadIntegrity = &orthancService.UploadIntegrity{
+	OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") },
+}
+
+func orthancUploadAudit() *orthancService.ElasticsearchUploadAudit {
+	audit := &orthancService.ElasticsearchUploadAudit{}
+	if elasticsearchDBHandler != nil {
+		audit.Indexer = elasticsearchDBHandler
+	}
+	return audit
+}
+
+// RegisterOrthancUploadController performs dependency injection to the uploaded studies controller
+func (k *kernel) RegisterOrthancUploadController() orthancREST.OrthancUploadController {
+	return orthancREST.OrthancUploadController{Uploads: orthancStudyUploadRepository()}
+}
+
+// OrthancUploadRetention deletes expired uploads from the shared Orthanc.
+func OrthancUploadRetention() *orthancService.UploadRetention {
+	m.Lock()
+	defer m.Unlock()
+
+	return &orthancService.UploadRetention{
+		Uploads:        orthancStudyUploadRepository(),
+		Owners:         orthancTenantStudyRepository(),
+		OrthancBaseURL: os.Getenv("ORTHANC_BASE_URL"),
+		Audit:          orthancUploadAudit(),
 	}
 }
 
@@ -489,7 +540,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		ProcessingReconciliationMetricsRecorder: &inferenceService.LoggingProcessingReconciliationMetricsRecorder{},
 		AutoRunExpireAfter:                      inferenceService.ConfiguredAutoRunExpireAfter(),
 		WorklistNotificationAudienceRepository:  processingRunRepository,
-		TenantStudies:                           orthancTenantStudyRepository(),
+		TenantStudies:                           orthancVisibleStudyRepository(),
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
@@ -535,6 +586,7 @@ func OrthancTenantStudySync() *orthancService.TenantStudySync {
 
 	return &orthancService.TenantStudySync{
 		Store:           orthancTenantStudyRepository(),
+		Uploads:         orthancStudyUploadRepository(),
 		OrthancBaseURL:  os.Getenv("ORTHANC_BASE_URL"),
 		DefaultTenantID: orthancRepository.DefaultTenantID(),
 	}
@@ -557,7 +609,7 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 				FirebaseAdminSDK: firebaseAdminSDK,
 			},
 		},
-		OrthancTenantStudyRepositoryInterface: orthancTenantStudyRepository(),
+		OrthancTenantStudyRepositoryInterface: orthancVisibleStudyRepository(),
 		OrthancAPIInterface:                   orthancAPI,
 		TenantQueryServiceInterface:           k.tenantQueryServiceContainer(),
 		ElasticsearchCommandServiceInterface:  k.elasticsearchCommandServiceContainer(),
@@ -729,7 +781,7 @@ func (k *kernel) orthancQueryServiceContainer() *orthancService.OrthancQueryServ
 		OrthancQueryRepositoryInterface: &orthancRepository.OrthancQueryRepositoryCircuitBreaker{
 			OrthancQueryRepositoryInterface: repository,
 		},
-		OrthancTenantStudyRepositoryInterface: orthancTenantStudyRepository(),
+		OrthancTenantStudyRepositoryInterface: orthancVisibleStudyRepository(),
 		OrthancAPIInterface:                   orthancAPI,
 		TenantQueryServiceInterface:           k.tenantQueryServiceContainer(),
 		ElasticsearchCommandServiceInterface:  k.elasticsearchCommandServiceContainer(),
@@ -1131,6 +1183,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunOrthancLocalStudiesCacheHandler()
 			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
+			go RunOrthancUploadRetentionHandler()
 		})
 	}
 	return k
