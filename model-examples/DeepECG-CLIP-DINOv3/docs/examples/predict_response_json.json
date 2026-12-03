@@ -24,7 +24,7 @@
       "source": "waveform",
       "description": "DICOM 12-lead waveform, drawn with the training renderer"
     },
-    "notes": "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its validation set; an output without a threshold gives a probability only (positive is null). An output with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called with the threshold set named in thresholdSet: present at or above threshold (Youden), possible at or above possibleThreshold (sensitivity 0.90), otherwise not called; a pattern with too few validation positives to calibrate stays probability only."
+    "notes": "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its validation set; an output without a threshold gives a probability only (positive is null). An output with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or above possibleThreshold (sensitivity 0.90; null when that cutoff is not below threshold, then there is no possible band), otherwise not called; a pattern with too few validation positives to calibrate stays probability only."
   },
   "modelRecommendations": {
     "en": "<strong>Acute coronary occlusion suspected (probability 0.421).</strong> The model output is above the research threshold. Correlate with symptoms, serial ECGs and troponin. Research use only: do not change management on the basis of this output.",

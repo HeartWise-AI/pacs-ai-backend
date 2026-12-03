@@ -40,8 +40,9 @@ THRESHOLD_NOTE = (
     "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its "
     "validation set; an output without a threshold gives a probability only (positive is null). An output "
     "with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called "
-    "with the threshold set named in thresholdSet: present at or above threshold (Youden), possible at or "
-    "above possibleThreshold (sensitivity 0.90), otherwise not called; a pattern with too few validation "
+    "with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or "
+    "above possibleThreshold (sensitivity 0.90; null when that cutoff is not below threshold, then there is "
+    "no possible band), otherwise not called; a pattern with too few validation "
     "positives to calibrate stays probability only."
 )
 # The note of versions <= 1.5.1, which wrote no pattern calls: their stored results are redrawn with it.
@@ -73,10 +74,11 @@ class HeadSpec:
 
 @dataclass(frozen=True)
 class Cutoffs:
-    """A calibrated output's cutoffs for one input source: present (Youden) and possible (sensitivity 0.90)."""
+    """A calibrated output's cutoffs for one input source: present (F1-max) and possible (sensitivity 0.90),
+    None when the sensitivity-0.90 cutoff is not below the present cutoff (no possible band)."""
     set: str
     present: float
-    possible: float
+    possible: Optional[float]
 
 
 def _read_json(name: str) -> dict:
@@ -89,7 +91,8 @@ def read_calibration(path: Optional[str] = None) -> dict:
 
     The file names one or more threshold sets (``sets``: {set: {"classes": {output: {...}}}}) and which set each
     input source reads (``sources``: {waveform|pdf|image: set}). A class is either calibrated (``present`` and
-    ``possible`` cutoffs, possible <= present) or ``too few to calibrate`` (no cutoff: probability only)."""
+    ``possible`` cutoffs, possible < present or null for no possible band) or ``too few to calibrate`` (no
+    cutoff: probability only). Other keys of a class (reference values) are not read."""
     path = path or os.path.join(MODEL_DIRECTORY, CALIBRATION_FILE)
     name = os.path.basename(path)
     with open(path) as fp:   # shipped in git with the code: a missing file fails the start, not silently
@@ -118,9 +121,11 @@ def read_calibration(path: Optional[str] = None) -> dict:
         cutoffs = {}
         for source, set_name in sources.items():
             entry = classes[set_name][output]
-            present, possible = float(entry["present"]), float(entry["possible"])
-            if not 0.0 < possible <= present < 1.0:
-                raise ValueError(f"{name}: {output} needs 0 < possible <= present < 1 in set {set_name}")
+            present = float(entry["present"])
+            possible = None if entry["possible"] is None else float(entry["possible"])
+            if not 0.0 < present < 1.0 or (possible is not None and not 0.0 < possible < present):
+                raise ValueError(f"{name}: {output} needs 0 < possible < present < 1 (or possible null) "
+                                 f"in set {set_name}")
             cutoffs[source] = Cutoffs(set_name, present, possible)
         result[output] = (status, cutoffs)
     return {doc["head"]: result}
@@ -331,14 +336,17 @@ class CustomPredictionService(BasePredictionService):
         if cutoffs is None:
             return None
         value = preds[spec.id]
-        return "present" if value >= cutoffs.present else "possible" if value >= cutoffs.possible else "not called"
+        if value >= cutoffs.present:
+            return "present"
+        return "possible" if cutoffs.possible is not None and value >= cutoffs.possible else "not called"
 
     @classmethod
     def _show_probability(cls, spec: HeadSpec, value: float, source: str = "waveform") -> str:
         """A probability as the report shows it: 3 decimals, or every stored decimal when the output's cutoff
         is below LOW_THRESHOLD (HCM: 0.0027), so a reader can see which side of the cutoff it lies."""
         cutoffs = cls._cutoffs(spec, source)
-        lowest = cutoffs.possible if cutoffs is not None else spec.threshold
+        lowest = (spec.threshold if cutoffs is None
+                  else cutoffs.present if cutoffs.possible is None else cutoffs.possible)
         low = lowest is not None and lowest < LOW_THRESHOLD
         return f"{value:.{DECIMALS if low else 3}f}"
 
@@ -476,7 +484,8 @@ class CustomPredictionService(BasePredictionService):
                 result = "Positive / Positif" if positive else "Negative / Négatif"
                 css = "flag-pos" if positive else "flag-neg"
             if cutoffs is not None:
-                threshold = f"{self._show_cutoff(cutoffs.present)} / {self._show_cutoff(cutoffs.possible)}"
+                possible = "&mdash;" if cutoffs.possible is None else self._show_cutoff(cutoffs.possible)
+                threshold = f"{self._show_cutoff(cutoffs.present)} / {possible}"
             elif self._threshold(spec, source) is None:
                 threshold = "&mdash;"
             else:
@@ -520,13 +529,14 @@ class CustomPredictionService(BasePredictionService):
  <div class=\"rec\"><h2>Research recommendation / Recommandation de recherche</h2>
  <p lang=\"en\">{recs["en"]}</p><p lang=\"fr\">{recs["fr"]}</p></div>
  <div class=\"warn\"><p lang=\"en\"><strong>Research use only — not for clinical decision-making.</strong>
- The probabilities are model outputs, not calibrated risks; thresholds are validation Youden points. On the
+ The probabilities are model outputs, not calibrated risks; thresholds are validation Youden points (F1-max
+ points for the 77 ECG patterns, with a possible band down to sensitivity 0.90). On the
  held-out Montreal Heart Institute ACS test set (9,021 ECGs, 589 occlusions) the ACO output reached an AUROC of
  0.92 with a sensitivity of 0.83 and a specificity of 0.87 at its threshold. No external validation and no
  calibration analysis yet. No regulatory clearance.</p>
  <p lang=\"fr\"><strong>Usage en recherche seulement — non destiné à la prise de décision clinique.</strong>
  Les probabilités sont des sorties du modèle et non des risques étalonnés ; les seuils sont des points de Youden de
- validation. Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
+ validation (points F1-max pour les 77 anomalies ECG, avec une zone « possible » jusqu'à une sensibilité de 0,90). Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
  sortie OCA a obtenu une ASC de 0,92, une sensibilité de 0,83 et une spécificité de 0,87 à son seuil. Pas encore
  de validation externe ni d'analyse d'étalonnage. Aucune autorisation réglementaire.</p></div>
 </div></body></html>"""

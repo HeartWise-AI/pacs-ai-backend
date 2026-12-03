@@ -1,5 +1,5 @@
 {
- "_comment": "Per-class cutoffs of the 77-pattern frozen probe (ecg77_clean). present = Youden, possible = highest cutoff with sensitivity >= 0.90 (capped at present). Fitted on rendered training pages of the DeepECG-PNG validation split; one set for every input source. Aggregates only.",
+ "_comment": "Per-class cutoffs of the 77-pattern frozen probe (ecg77_clean). present = F1-max cutoff; possible = highest cutoff with sensitivity >= 0.90 when it is below the F1-max cutoff, else null (no possible band). youden_reference is not used for calls. Fitted on rendered training pages of the DeepECG-PNG validation split; one set for every input source. PPV at the validation prevalence. Aggregates only.",
  "head": "ecg77_clean",
  "identity": {
   "model": "DeepECG-CLIP-DINOv3",
@@ -18,31 +18,41 @@
   "min_positives": 30,
   "classes_calibrated": 75,
   "classes_total": 77,
-  "date": "2026-12-03"
+  "date": "2026-12-03",
+  "decision_rule": "present = probability >= F1-max cutoff (weighted F1 at val prevalence); possible = probability >= highest cutoff with sensitivity >= 0.90, only when that cutoff is below the F1-max cutoff (otherwise no possible band); Youden kept for reference. Owner's decision 2026-12-03."
  },
  "sources": {
-  "waveform": "val-youden-2026-12-03",
-  "pdf": "val-youden-2026-12-03",
-  "image": "val-youden-2026-12-03"
+  "waveform": "f1max",
+  "pdf": "f1max",
+  "image": "f1max"
  },
  "sets": {
-  "val-youden-2026-12-03": {
-   "description": "Youden / sensitivity-0.90 cutoffs on DeepECG-PNG val, training-renderer pages",
+  "f1max": {
+   "description": "present = F1-max, possible = sensitivity 0.90 (below F1-max only); DeepECG-PNG val, training-renderer pages",
    "classes": {
     "Sinusal": {
      "status": "calibrated",
-     "present": 0.791514,
-     "possible": 0.791514,
+     "present": 0.506717,
+     "possible": null,
      "n_pos": 10643,
-     "present_sens_spec": [
-      0.9619,
-      0.9556
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9801
-     ],
-     "f1max": 0.506717,
+     "at_present": {
+      "threshold": 0.506717,
+      "sensitivity": 0.9796,
+      "specificity": 0.9201,
+      "ppv": 0.9765
+     },
+     "at_sens90": {
+      "threshold": 0.965613,
+      "sensitivity": 0.9,
+      "specificity": 0.9801,
+      "ppv": 0.9935
+     },
+     "youden_reference": {
+      "threshold": 0.791514,
+      "sensitivity": 0.9619,
+      "specificity": 0.9556,
+      "ppv": 0.9865
+     },
      "auroc": [
       0.9893,
       0.9874,
@@ -56,18 +66,27 @@
     },
     "Regular": {
      "status": "calibrated",
-     "present": 0.9015,
-     "possible": 0.9015,
+     "present": 0.431147,
+     "possible": null,
      "n_pos": 11975,
-     "present_sens_spec": [
-      0.9462,
-      0.9574
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9726
-     ],
-     "f1max": 0.431147,
+     "at_present": {
+      "threshold": 0.431147,
+      "sensitivity": 0.9884,
+      "specificity": 0.8509,
+      "ppv": 0.9762
+     },
+     "at_sens90": {
+      "threshold": 0.97135,
+      "sensitivity": 0.9,
+      "specificity": 0.9726,
+      "ppv": 0.9951
+     },
+     "youden_reference": {
+      "threshold": 0.9015,
+      "sensitivity": 0.9462,
+      "specificity": 0.9574,
+      "ppv": 0.9928
+     },
      "auroc": [
       0.9872,
       0.9846,
@@ -81,18 +100,27 @@
     },
     "Monomorph": {
      "status": "calibrated",
-     "present": 0.924768,
-     "possible": 0.924065,
+     "present": 0.453415,
+     "possible": null,
      "n_pos": 12737,
-     "present_sens_spec": [
-      0.8997,
-      0.9141
-     ],
-     "possible_sens_spec": [
-      0.9001,
-      0.9121
-     ],
-     "f1max": 0.453415,
+     "at_present": {
+      "threshold": 0.453415,
+      "sensitivity": 0.9835,
+      "specificity": 0.6101,
+      "ppv": 0.966
+     },
+     "at_sens90": {
+      "threshold": 0.924065,
+      "sensitivity": 0.9001,
+      "specificity": 0.9121,
+      "ppv": 0.9914
+     },
+     "youden_reference": {
+      "threshold": 0.924768,
+      "sensitivity": 0.8997,
+      "specificity": 0.9141,
+      "ppv": 0.9916
+     },
      "auroc": [
       0.9648,
       0.9603,
@@ -106,18 +134,27 @@
     },
     "QS complex in V1-V2-V3": {
      "status": "calibrated",
-     "present": 0.024294,
-     "possible": 0.024294,
+     "present": 0.442368,
+     "possible": 0.06415,
      "n_pos": 400,
-     "present_sens_spec": [
-      0.9552,
-      0.9412
-     ],
-     "possible_sens_spec": [
-      0.901,
-      0.9675
-     ],
-     "f1max": 0.442368,
+     "at_present": {
+      "threshold": 0.442368,
+      "sensitivity": 0.7164,
+      "specificity": 0.993,
+      "ppv": 0.7513
+     },
+     "at_sens90": {
+      "threshold": 0.06415,
+      "sensitivity": 0.901,
+      "specificity": 0.9675,
+      "ppv": 0.4483
+     },
+     "youden_reference": {
+      "threshold": 0.024294,
+      "sensitivity": 0.9552,
+      "specificity": 0.9412,
+      "ppv": 0.3226
+     },
      "auroc": [
       0.9856,
       0.981,
@@ -131,18 +168,27 @@
     },
     "R complex in V5-V6": {
      "status": "calibrated",
-     "present": 0.038524,
-     "possible": 0.038524,
+     "present": 0.305764,
+     "possible": 0.129287,
      "n_pos": 919,
-     "present_sens_spec": [
-      0.9506,
-      0.9413
-     ],
-     "possible_sens_spec": [
-      0.9008,
-      0.9698
-     ],
-     "f1max": 0.305764,
+     "at_present": {
+      "threshold": 0.305764,
+      "sensitivity": 0.8661,
+      "specificity": 0.9824,
+      "ppv": 0.7913
+     },
+     "at_sens90": {
+      "threshold": 0.129287,
+      "sensitivity": 0.9008,
+      "specificity": 0.9698,
+      "ppv": 0.6964
+     },
+     "youden_reference": {
+      "threshold": 0.038524,
+      "sensitivity": 0.9506,
+      "specificity": 0.9413,
+      "ppv": 0.5547
+     },
      "auroc": [
       0.9856,
       0.9824,
@@ -156,18 +202,27 @@
     },
     "T wave inversion (inferior - II, III, aVF)": {
      "status": "calibrated",
-     "present": 0.244564,
+     "present": 0.357197,
      "possible": 0.09339,
      "n_pos": 2896,
-     "present_sens_spec": [
-      0.7463,
-      0.8531
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.6621
-     ],
-     "f1max": 0.357197,
+     "at_present": {
+      "threshold": 0.357197,
+      "sensitivity": 0.6569,
+      "specificity": 0.9111,
+      "ppv": 0.6386
+     },
+     "at_sens90": {
+      "threshold": 0.09339,
+      "sensitivity": 0.9,
+      "specificity": 0.6621,
+      "ppv": 0.389
+     },
+     "youden_reference": {
+      "threshold": 0.244564,
+      "sensitivity": 0.7463,
+      "specificity": 0.8531,
+      "ppv": 0.5484
+     },
      "auroc": [
       0.8886,
       0.881,
@@ -181,18 +236,27 @@
     },
     "Left bundle branch block": {
      "status": "calibrated",
-     "present": 0.046811,
-     "possible": 0.046811,
+     "present": 0.53778,
+     "possible": 0.059862,
      "n_pos": 863,
-     "present_sens_spec": [
-      0.92,
-      0.933
-     ],
-     "possible_sens_spec": [
-      0.9012,
-      0.9439
-     ],
-     "f1max": 0.53778,
+     "at_present": {
+      "threshold": 0.53778,
+      "sensitivity": 0.717,
+      "specificity": 0.9948,
+      "ppv": 0.8959
+     },
+     "at_sens90": {
+      "threshold": 0.059862,
+      "sensitivity": 0.9012,
+      "specificity": 0.9439,
+      "ppv": 0.5025
+     },
+     "youden_reference": {
+      "threshold": 0.046811,
+      "sensitivity": 0.92,
+      "specificity": 0.933,
+      "ppv": 0.4632
+     },
      "auroc": [
       0.9763,
       0.9706,
@@ -206,18 +270,27 @@
     },
     "RaVL > 11 mm": {
      "status": "calibrated",
-     "present": 0.040692,
-     "possible": 0.040692,
+     "present": 0.34649,
+     "possible": 0.099171,
      "n_pos": 839,
-     "present_sens_spec": [
-      0.9451,
-      0.929
-     ],
-     "possible_sens_spec": [
-      0.9006,
-      0.9513
-     ],
-     "f1max": 0.34649,
+     "at_present": {
+      "threshold": 0.34649,
+      "sensitivity": 0.7577,
+      "specificity": 0.9789,
+      "ppv": 0.6917
+     },
+     "at_sens90": {
+      "threshold": 0.099171,
+      "sensitivity": 0.9006,
+      "specificity": 0.9513,
+      "ppv": 0.5357
+     },
+     "youden_reference": {
+      "threshold": 0.040692,
+      "sensitivity": 0.9451,
+      "specificity": 0.929,
+      "ppv": 0.4535
+     },
      "auroc": [
       0.9778,
       0.9725,
@@ -231,18 +304,27 @@
     },
     "SV1 + RV5 or RV6 > 35 mm": {
      "status": "calibrated",
-     "present": 0.020833,
-     "possible": 0.020833,
+     "present": 0.21028,
+     "possible": 0.050057,
      "n_pos": 406,
-     "present_sens_spec": [
-      0.9395,
-      0.9283
-     ],
-     "possible_sens_spec": [
-      0.902,
-      0.9562
-     ],
-     "f1max": 0.21028,
+     "at_present": {
+      "threshold": 0.21028,
+      "sensitivity": 0.7653,
+      "specificity": 0.9834,
+      "ppv": 0.556
+     },
+     "at_sens90": {
+      "threshold": 0.050057,
+      "sensitivity": 0.902,
+      "specificity": 0.9562,
+      "ppv": 0.3592
+     },
+     "youden_reference": {
+      "threshold": 0.020833,
+      "sensitivity": 0.9395,
+      "specificity": 0.9283,
+      "ppv": 0.2629
+     },
      "auroc": [
       0.9817,
       0.977,
@@ -256,18 +338,27 @@
     },
     "T wave inversion (lateral -I, aVL, V5-V6)": {
      "status": "calibrated",
-     "present": 0.189106,
+     "present": 0.278683,
      "possible": 0.098894,
      "n_pos": 2793,
-     "present_sens_spec": [
-      0.8168,
-      0.8307
-     ],
-     "possible_sens_spec": [
-      0.9004,
-      0.7123
-     ],
-     "f1max": 0.278683,
+     "at_present": {
+      "threshold": 0.278683,
+      "sensitivity": 0.7302,
+      "specificity": 0.8882,
+      "ppv": 0.6059
+     },
+     "at_sens90": {
+      "threshold": 0.098894,
+      "sensitivity": 0.9004,
+      "specificity": 0.7123,
+      "ppv": 0.4242
+     },
+     "youden_reference": {
+      "threshold": 0.189106,
+      "sensitivity": 0.8168,
+      "specificity": 0.8307,
+      "ppv": 0.5317
+     },
      "auroc": [
       0.9042,
       0.8976,
@@ -281,18 +372,27 @@
     },
     "T wave inversion (anterior - V3-V4)": {
      "status": "calibrated",
-     "present": 0.07316,
+     "present": 0.276172,
      "possible": 0.064839,
      "n_pos": 1322,
-     "present_sens_spec": [
-      0.8903,
-      0.8349
-     ],
-     "possible_sens_spec": [
-      0.9005,
-      0.8188
-     ],
-     "f1max": 0.276172,
+     "at_present": {
+      "threshold": 0.276172,
+      "sensitivity": 0.6614,
+      "specificity": 0.9558,
+      "ppv": 0.5989
+     },
+     "at_sens90": {
+      "threshold": 0.064839,
+      "sensitivity": 0.9005,
+      "specificity": 0.8188,
+      "ppv": 0.3317
+     },
+     "youden_reference": {
+      "threshold": 0.07316,
+      "sensitivity": 0.8903,
+      "specificity": 0.8349,
+      "ppv": 0.3501
+     },
      "auroc": [
       0.9365,
       0.9294,
@@ -306,18 +406,27 @@
     },
     "Left axis deviation": {
      "status": "calibrated",
-     "present": 0.182318,
+     "present": 0.398397,
      "possible": 0.084058,
      "n_pos": 2330,
-     "present_sens_spec": [
-      0.8472,
-      0.9221
-     ],
-     "possible_sens_spec": [
-      0.9002,
-      0.8346
-     ],
-     "f1max": 0.398397,
+     "at_present": {
+      "threshold": 0.398397,
+      "sensitivity": 0.7449,
+      "specificity": 0.9692,
+      "ppv": 0.8212
+     },
+     "at_sens90": {
+      "threshold": 0.084058,
+      "sensitivity": 0.9002,
+      "specificity": 0.8346,
+      "ppv": 0.5083
+     },
+     "youden_reference": {
+      "threshold": 0.182318,
+      "sensitivity": 0.8472,
+      "specificity": 0.9221,
+      "ppv": 0.6738
+     },
      "auroc": [
       0.9463,
       0.9404,
@@ -331,18 +440,27 @@
     },
     "Left ventricular hypertrophy": {
      "status": "calibrated",
-     "present": 0.107674,
-     "possible": 0.107674,
+     "present": 0.412855,
+     "possible": 0.16837,
      "n_pos": 1980,
-     "present_sens_spec": [
-      0.917,
-      0.9665
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.976
-     ],
-     "f1max": 0.412855,
+     "at_present": {
+      "threshold": 0.412855,
+      "sensitivity": 0.8562,
+      "specificity": 0.9877,
+      "ppv": 0.9126
+     },
+     "at_sens90": {
+      "threshold": 0.16837,
+      "sensitivity": 0.9,
+      "specificity": 0.976,
+      "ppv": 0.8491
+     },
+     "youden_reference": {
+      "threshold": 0.107674,
+      "sensitivity": 0.917,
+      "specificity": 0.9665,
+      "ppv": 0.8043
+     },
      "auroc": [
       0.9793,
       0.9752,
@@ -356,18 +474,27 @@
     },
     "Bradycardia": {
      "status": "calibrated",
-     "present": 0.136499,
-     "possible": 0.136499,
+     "present": 0.561405,
+     "possible": null,
      "n_pos": 2626,
-     "present_sens_spec": [
-      0.9706,
-      0.975
-     ],
-     "possible_sens_spec": [
-      0.9004,
-      0.9962
-     ],
-     "f1max": 0.561405,
+     "at_present": {
+      "threshold": 0.561405,
+      "sensitivity": 0.943,
+      "specificity": 0.9917,
+      "ppv": 0.9644
+     },
+     "at_sens90": {
+      "threshold": 0.900929,
+      "sensitivity": 0.9004,
+      "specificity": 0.9962,
+      "ppv": 0.9824
+     },
+     "youden_reference": {
+      "threshold": 0.136499,
+      "sensitivity": 0.9706,
+      "specificity": 0.975,
+      "ppv": 0.9024
+     },
      "auroc": [
       0.9945,
       0.9927,
@@ -381,18 +508,27 @@
     },
     "Q wave (inferior - II, III, aVF)": {
      "status": "calibrated",
-     "present": 0.106022,
+     "present": 0.444777,
      "possible": 0.078634,
      "n_pos": 2045,
-     "present_sens_spec": [
-      0.8859,
-      0.9133
-     ],
-     "possible_sens_spec": [
-      0.9002,
-      0.8905
-     ],
-     "f1max": 0.444777,
+     "at_present": {
+      "threshold": 0.444777,
+      "sensitivity": 0.7652,
+      "specificity": 0.9695,
+      "ppv": 0.8018
+     },
+     "at_sens90": {
+      "threshold": 0.078634,
+      "sensitivity": 0.9002,
+      "specificity": 0.8905,
+      "ppv": 0.5697
+     },
+     "youden_reference": {
+      "threshold": 0.106022,
+      "sensitivity": 0.8859,
+      "specificity": 0.9133,
+      "ppv": 0.622
+     },
      "auroc": [
       0.9576,
       0.9522,
@@ -406,18 +542,27 @@
     },
     "Afib": {
      "status": "calibrated",
-     "present": 0.041858,
-     "possible": 0.041858,
+     "present": 0.419028,
+     "possible": null,
      "n_pos": 1366,
-     "present_sens_spec": [
-      0.9806,
-      0.9554
-     ],
-     "possible_sens_spec": [
-      0.9005,
-      0.9868
-     ],
-     "f1max": 0.419028,
+     "at_present": {
+      "threshold": 0.419028,
+      "sensitivity": 0.9087,
+      "specificity": 0.9864,
+      "ppv": 0.8791
+     },
+     "at_sens90": {
+      "threshold": 0.460196,
+      "sensitivity": 0.9005,
+      "specificity": 0.9868,
+      "ppv": 0.8817
+     },
+     "youden_reference": {
+      "threshold": 0.041858,
+      "sensitivity": 0.9806,
+      "specificity": 0.9554,
+      "ppv": 0.7054
+     },
      "auroc": [
       0.9942,
       0.9929,
@@ -431,18 +576,27 @@
     },
     "Irregularly irregular": {
      "status": "calibrated",
-     "present": 0.113308,
-     "possible": 0.113308,
+     "present": 0.468085,
+     "possible": 0.245879,
      "n_pos": 1607,
-     "present_sens_spec": [
-      0.9508,
-      0.9453
-     ],
-     "possible_sens_spec": [
-      0.9004,
-      0.9693
-     ],
-     "f1max": 0.468085,
+     "at_present": {
+      "threshold": 0.468085,
+      "sensitivity": 0.8448,
+      "specificity": 0.9845,
+      "ppv": 0.8774
+     },
+     "at_sens90": {
+      "threshold": 0.245879,
+      "sensitivity": 0.9004,
+      "specificity": 0.9693,
+      "ppv": 0.7945
+     },
+     "youden_reference": {
+      "threshold": 0.113308,
+      "sensitivity": 0.9508,
+      "specificity": 0.9453,
+      "ppv": 0.696
+     },
      "auroc": [
       0.9888,
       0.987,
@@ -456,18 +610,27 @@
     },
     "Atrial tachycardia (>= 100 BPM)": {
      "status": "calibrated",
-     "present": 0.036771,
-     "possible": 0.036771,
+     "present": 0.277491,
+     "possible": 0.242554,
      "n_pos": 1096,
-     "present_sens_spec": [
-      0.9535,
-      0.9608
-     ],
-     "possible_sens_spec": [
-      0.9011,
-      0.9874
-     ],
-     "f1max": 0.277491,
+     "at_present": {
+      "threshold": 0.277491,
+      "sensitivity": 0.8976,
+      "specificity": 0.9888,
+      "ppv": 0.8395
+     },
+     "at_sens90": {
+      "threshold": 0.242554,
+      "sensitivity": 0.9011,
+      "specificity": 0.9874,
+      "ppv": 0.8241
+     },
+     "youden_reference": {
+      "threshold": 0.036771,
+      "sensitivity": 0.9535,
+      "specificity": 0.9608,
+      "ppv": 0.6134
+     },
      "auroc": [
       0.9887,
       0.986,
@@ -481,18 +644,27 @@
     },
     "Nonspecific intraventricular conduction delay": {
      "status": "calibrated",
-     "present": 0.029321,
-     "possible": 0.029321,
+     "present": 0.261696,
+     "possible": 0.035731,
      "n_pos": 463,
-     "present_sens_spec": [
-      0.929,
-      0.9252
-     ],
-     "possible_sens_spec": [
-      0.9001,
-      0.9333
-     ],
-     "f1max": 0.261696,
+     "at_present": {
+      "threshold": 0.261696,
+      "sensitivity": 0.6917,
+      "specificity": 0.9802,
+      "ppv": 0.5266
+     },
+     "at_sens90": {
+      "threshold": 0.035731,
+      "sensitivity": 0.9001,
+      "specificity": 0.9333,
+      "ppv": 0.3006
+     },
+     "youden_reference": {
+      "threshold": 0.029321,
+      "sensitivity": 0.929,
+      "specificity": 0.9252,
+      "ppv": 0.2836
+     },
      "auroc": [
       0.9708,
       0.9624,
@@ -506,18 +678,27 @@
     },
     "Premature ventricular complex": {
      "status": "calibrated",
-     "present": 0.061262,
-     "possible": 0.061262,
+     "present": 0.333491,
+     "possible": 0.10276,
      "n_pos": 1224,
-     "present_sens_spec": [
-      0.9271,
-      0.9498
-     ],
-     "possible_sens_spec": [
-      0.901,
-      0.9645
-     ],
-     "f1max": 0.333491,
+     "at_present": {
+      "threshold": 0.333491,
+      "sensitivity": 0.854,
+      "specificity": 0.9815,
+      "ppv": 0.7954
+     },
+     "at_sens90": {
+      "threshold": 0.10276,
+      "sensitivity": 0.901,
+      "specificity": 0.9645,
+      "ppv": 0.681
+     },
+     "youden_reference": {
+      "threshold": 0.061262,
+      "sensitivity": 0.9271,
+      "specificity": 0.9498,
+      "ppv": 0.6089
+     },
      "auroc": [
       0.9722,
       0.9653,
@@ -531,18 +712,27 @@
     },
     "Polymorph": {
      "status": "calibrated",
-     "present": 0.016897,
+     "present": 0.32586,
      "possible": 0.01517,
      "n_pos": 290,
-     "present_sens_spec": [
-      0.8987,
-      0.8952
-     ],
-     "possible_sens_spec": [
-      0.9035,
-      0.8881
-     ],
-     "f1max": 0.32586,
+     "at_present": {
+      "threshold": 0.32586,
+      "sensitivity": 0.4864,
+      "specificity": 0.9924,
+      "ppv": 0.5302
+     },
+     "at_sens90": {
+      "threshold": 0.01517,
+      "sensitivity": 0.9035,
+      "specificity": 0.8881,
+      "ppv": 0.125
+     },
+     "youden_reference": {
+      "threshold": 0.016897,
+      "sensitivity": 0.8987,
+      "specificity": 0.8952,
+      "ppv": 0.1317
+     },
      "auroc": [
       0.9466,
       0.9288,
@@ -556,18 +746,27 @@
     },
     "T wave inversion (septal- V1-V2)": {
      "status": "calibrated",
-     "present": 0.109815,
+     "present": 0.320156,
      "possible": 0.047999,
      "n_pos": 1512,
-     "present_sens_spec": [
-      0.7952,
-      0.8573
-     ],
-     "possible_sens_spec": [
-      0.9006,
-      0.7216
-     ],
-     "f1max": 0.320156,
+     "at_present": {
+      "threshold": 0.320156,
+      "sensitivity": 0.5988,
+      "specificity": 0.9629,
+      "ppv": 0.6368
+     },
+     "at_sens90": {
+      "threshold": 0.047999,
+      "sensitivity": 0.9006,
+      "specificity": 0.7216,
+      "ppv": 0.2602
+     },
+     "youden_reference": {
+      "threshold": 0.109815,
+      "sensitivity": 0.7952,
+      "specificity": 0.8573,
+      "ppv": 0.3772
+     },
      "auroc": [
       0.9088,
       0.8993,
@@ -581,18 +780,27 @@
     },
     "Right bundle branch block": {
      "status": "calibrated",
-     "present": 0.079392,
-     "possible": 0.079392,
+     "present": 0.413898,
+     "possible": 0.202474,
      "n_pos": 1425,
-     "present_sens_spec": [
-      0.9311,
-      0.9665
-     ],
-     "possible_sens_spec": [
-      0.9009,
-      0.9817
-     ],
-     "f1max": 0.413898,
+     "at_present": {
+      "threshold": 0.413898,
+      "sensitivity": 0.8676,
+      "specificity": 0.9892,
+      "ppv": 0.889
+     },
+     "at_sens90": {
+      "threshold": 0.202474,
+      "sensitivity": 0.9009,
+      "specificity": 0.9817,
+      "ppv": 0.8304
+     },
+     "youden_reference": {
+      "threshold": 0.079392,
+      "sensitivity": 0.9311,
+      "specificity": 0.9665,
+      "ppv": 0.7347
+     },
      "auroc": [
       0.9843,
       0.9798,
@@ -606,18 +814,27 @@
     },
     "Ventricular paced": {
      "status": "calibrated",
-     "present": 0.040374,
-     "possible": 0.040374,
+     "present": 0.508055,
+     "possible": null,
      "n_pos": 694,
-     "present_sens_spec": [
-      0.9768,
-      0.9797
-     ],
-     "possible_sens_spec": [
-      0.901,
-      0.9969
-     ],
-     "f1max": 0.508055,
+     "at_present": {
+      "threshold": 0.508055,
+      "sensitivity": 0.9061,
+      "specificity": 0.9967,
+      "ppv": 0.9375
+     },
+     "at_sens90": {
+      "threshold": 0.575148,
+      "sensitivity": 0.901,
+      "specificity": 0.9969,
+      "ppv": 0.9411
+     },
+     "youden_reference": {
+      "threshold": 0.040374,
+      "sensitivity": 0.9768,
+      "specificity": 0.9797,
+      "ppv": 0.7251
+     },
      "auroc": [
       0.9962,
       0.9927,
@@ -631,18 +848,27 @@
     },
     "ST elevation (anterior - V3-V4)": {
      "status": "calibrated",
-     "present": 0.009671,
-     "possible": 0.009671,
+     "present": 0.210171,
+     "possible": 0.011119,
      "n_pos": 256,
-     "present_sens_spec": [
-      0.912,
-      0.9208
-     ],
-     "possible_sens_spec": [
-      0.9001,
-      0.9282
-     ],
-     "f1max": 0.210171,
+     "at_present": {
+      "threshold": 0.210171,
+      "sensitivity": 0.5709,
+      "specificity": 0.9936,
+      "ppv": 0.5358
+     },
+     "at_sens90": {
+      "threshold": 0.011119,
+      "sensitivity": 0.9001,
+      "specificity": 0.9282,
+      "ppv": 0.1395
+     },
+     "youden_reference": {
+      "threshold": 0.009671,
+      "sensitivity": 0.912,
+      "specificity": 0.9208,
+      "ppv": 0.1296
+     },
      "auroc": [
       0.9676,
       0.9564,
@@ -656,18 +882,27 @@
     },
     "ST elevation (septal - V1-V2)": {
      "status": "calibrated",
-     "present": 0.012222,
+     "present": 0.325577,
      "possible": 0.009206,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.8916,
-      0.9359
-     ],
-     "possible_sens_spec": [
-      0.9035,
-      0.9229
-     ],
-     "f1max": 0.325577,
+     "at_present": {
+      "threshold": 0.325577,
+      "sensitivity": 0.4578,
+      "specificity": 0.997,
+      "ppv": 0.5726
+     },
+     "at_sens90": {
+      "threshold": 0.009206,
+      "sensitivity": 0.9035,
+      "specificity": 0.9229,
+      "ppv": 0.0937
+     },
+     "youden_reference": {
+      "threshold": 0.012222,
+      "sensitivity": 0.8916,
+      "specificity": 0.9359,
+      "ppv": 0.1093
+     },
      "auroc": [
       0.9749,
       0.9671,
@@ -681,18 +916,27 @@
     },
     "1st degree AV block": {
      "status": "calibrated",
-     "present": 0.053836,
-     "possible": 0.053836,
+     "present": 0.49737,
+     "possible": 0.106694,
      "n_pos": 1272,
-     "present_sens_spec": [
-      0.9345,
-      0.9382
-     ],
-     "possible_sens_spec": [
-      0.9005,
-      0.9589
-     ],
-     "f1max": 0.49737,
+     "at_present": {
+      "threshold": 0.49737,
+      "sensitivity": 0.8041,
+      "specificity": 0.9877,
+      "ppv": 0.8643
+     },
+     "at_sens90": {
+      "threshold": 0.106694,
+      "sensitivity": 0.9005,
+      "specificity": 0.9589,
+      "ppv": 0.682
+     },
+     "youden_reference": {
+      "threshold": 0.053836,
+      "sensitivity": 0.9345,
+      "specificity": 0.9382,
+      "ppv": 0.5967
+     },
      "auroc": [
       0.9842,
       0.9812,
@@ -706,18 +950,27 @@
     },
     "Premature atrial complex": {
      "status": "calibrated",
-     "present": 0.022953,
-     "possible": 0.022953,
+     "present": 0.358658,
+     "possible": 0.037925,
      "n_pos": 533,
-     "present_sens_spec": [
-      0.9406,
-      0.8989
-     ],
-     "possible_sens_spec": [
-      0.9016,
-      0.9181
-     ],
-     "f1max": 0.358658,
+     "at_present": {
+      "threshold": 0.358658,
+      "sensitivity": 0.6638,
+      "specificity": 0.9856,
+      "ppv": 0.6363
+     },
+     "at_sens90": {
+      "threshold": 0.037925,
+      "sensitivity": 0.9016,
+      "specificity": 0.9181,
+      "ppv": 0.2945
+     },
+     "youden_reference": {
+      "threshold": 0.022953,
+      "sensitivity": 0.9406,
+      "specificity": 0.8989,
+      "ppv": 0.2609
+     },
      "auroc": [
       0.9704,
       0.9629,
@@ -731,18 +984,27 @@
     },
     "Atrial flutter": {
      "status": "calibrated",
-     "present": 0.017685,
-     "possible": 0.017685,
+     "present": 0.319198,
+     "possible": 0.029668,
      "n_pos": 291,
-     "present_sens_spec": [
-      0.9302,
-      0.9622
-     ],
-     "possible_sens_spec": [
-      0.9009,
-      0.9717
-     ],
-     "f1max": 0.319198,
+     "at_present": {
+      "threshold": 0.319198,
+      "sensitivity": 0.6506,
+      "specificity": 0.9927,
+      "ppv": 0.6091
+     },
+     "at_sens90": {
+      "threshold": 0.029668,
+      "sensitivity": 0.9009,
+      "specificity": 0.9717,
+      "ppv": 0.3563
+     },
+     "youden_reference": {
+      "threshold": 0.017685,
+      "sensitivity": 0.9302,
+      "specificity": 0.9622,
+      "ppv": 0.2995
+     },
      "auroc": [
       0.9779,
       0.9686,
@@ -756,18 +1018,27 @@
     },
     "rSR' in V1-V2": {
      "status": "calibrated",
-     "present": 0.018157,
-     "possible": 0.018157,
+     "present": 0.289108,
+     "possible": 0.094393,
      "n_pos": 567,
-     "present_sens_spec": [
-      0.9539,
-      0.9426
-     ],
-     "possible_sens_spec": [
-      0.9011,
-      0.9671
-     ],
-     "f1max": 0.289108,
+     "at_present": {
+      "threshold": 0.289108,
+      "sensitivity": 0.8039,
+      "specificity": 0.984,
+      "ppv": 0.6736
+     },
+     "at_sens90": {
+      "threshold": 0.094393,
+      "sensitivity": 0.9011,
+      "specificity": 0.9671,
+      "ppv": 0.5299
+     },
+     "youden_reference": {
+      "threshold": 0.018157,
+      "sensitivity": 0.9539,
+      "specificity": 0.9426,
+      "ppv": 0.4059
+     },
      "auroc": [
       0.9823,
       0.977,
@@ -781,18 +1052,27 @@
     },
     "qRS in V5-V6-I, aVL": {
      "status": "calibrated",
-     "present": 0.009452,
-     "possible": 0.009452,
+     "present": 0.197773,
+     "possible": 0.013669,
      "n_pos": 295,
-     "present_sens_spec": [
-      0.9256,
-      0.8994
-     ],
-     "possible_sens_spec": [
-      0.9037,
-      0.9158
-     ],
-     "f1max": 0.197773,
+     "at_present": {
+      "threshold": 0.197773,
+      "sensitivity": 0.7122,
+      "specificity": 0.9843,
+      "ppv": 0.4815
+     },
+     "at_sens90": {
+      "threshold": 0.013669,
+      "sensitivity": 0.9037,
+      "specificity": 0.9158,
+      "ppv": 0.18
+     },
+     "youden_reference": {
+      "threshold": 0.009452,
+      "sensitivity": 0.9256,
+      "specificity": 0.8994,
+      "ppv": 0.1584
+     },
      "auroc": [
       0.9712,
       0.9622,
@@ -806,18 +1086,27 @@
     },
     "Left anterior fascicular block": {
      "status": "calibrated",
-     "present": 0.032906,
+     "present": 0.317427,
      "possible": 0.024409,
      "n_pos": 469,
-     "present_sens_spec": [
-      0.8948,
-      0.9335
-     ],
-     "possible_sens_spec": [
-      0.9013,
-      0.9201
-     ],
-     "f1max": 0.317427,
+     "at_present": {
+      "threshold": 0.317427,
+      "sensitivity": 0.6545,
+      "specificity": 0.9894,
+      "ppv": 0.6393
+     },
+     "at_sens90": {
+      "threshold": 0.024409,
+      "sensitivity": 0.9013,
+      "specificity": 0.9201,
+      "ppv": 0.244
+     },
+     "youden_reference": {
+      "threshold": 0.032906,
+      "sensitivity": 0.8948,
+      "specificity": 0.9335,
+      "ppv": 0.2779
+     },
      "auroc": [
       0.9688,
       0.958,
@@ -831,18 +1120,27 @@
     },
     "Right axis deviation": {
      "status": "calibrated",
-     "present": 0.010152,
-     "possible": 0.010152,
+     "present": 0.272903,
+     "possible": 0.09608,
      "n_pos": 324,
-     "present_sens_spec": [
-      0.9915,
-      0.9585
-     ],
-     "possible_sens_spec": [
-      0.9024,
-      0.987
-     ],
-     "f1max": 0.272903,
+     "at_present": {
+      "threshold": 0.272903,
+      "sensitivity": 0.8259,
+      "specificity": 0.9929,
+      "ppv": 0.7099
+     },
+     "at_sens90": {
+      "threshold": 0.09608,
+      "sensitivity": 0.9024,
+      "specificity": 0.987,
+      "ppv": 0.5917
+     },
+     "youden_reference": {
+      "threshold": 0.010152,
+      "sensitivity": 0.9915,
+      "specificity": 0.9585,
+      "ppv": 0.3336
+     },
      "auroc": [
       0.9945,
       0.9922,
@@ -856,18 +1154,27 @@
     },
     "2nd degree AV block - mobitz 1": {
      "status": "calibrated",
-     "present": 0.005875,
+     "present": 0.183762,
      "possible": 0.003192,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.8644,
-      0.9272
-     ],
-     "possible_sens_spec": [
-      0.903,
-      0.8757
-     ],
-     "f1max": 0.183762,
+     "at_present": {
+      "threshold": 0.183762,
+      "sensitivity": 0.4968,
+      "specificity": 0.9968,
+      "ppv": 0.485
+     },
+     "at_sens90": {
+      "threshold": 0.003192,
+      "sensitivity": 0.903,
+      "specificity": 0.8757,
+      "ppv": 0.0421
+     },
+     "youden_reference": {
+      "threshold": 0.005875,
+      "sensitivity": 0.8644,
+      "specificity": 0.9272,
+      "ppv": 0.067
+     },
      "auroc": [
       0.9527,
       0.9344,
@@ -881,18 +1188,27 @@
     },
     "ST depression (inferior - II, III, aVF)": {
      "status": "calibrated",
-     "present": 0.009929,
+     "present": 0.366271,
      "possible": 0.007853,
      "n_pos": 224,
-     "present_sens_spec": [
-      0.8973,
-      0.9275
-     ],
-     "possible_sens_spec": [
-      0.9014,
-      0.9167
-     ],
-     "f1max": 0.366271,
+     "at_present": {
+      "threshold": 0.366271,
+      "sensitivity": 0.4749,
+      "specificity": 0.9967,
+      "ppv": 0.6524
+     },
+     "at_sens90": {
+      "threshold": 0.007853,
+      "sensitivity": 0.9014,
+      "specificity": 0.9167,
+      "ppv": 0.1234
+     },
+     "youden_reference": {
+      "threshold": 0.009929,
+      "sensitivity": 0.8973,
+      "specificity": 0.9275,
+      "ppv": 0.1388
+     },
      "auroc": [
       0.9607,
       0.9387,
@@ -906,18 +1222,27 @@
     },
     "Acute pericarditis": {
      "status": "calibrated",
-     "present": 0.002865,
-     "possible": 0.002865,
+     "present": 0.357856,
+     "possible": 0.015749,
      "n_pos": 221,
-     "present_sens_spec": [
-      0.9605,
-      0.958
-     ],
-     "possible_sens_spec": [
-      0.9035,
-      0.9803
-     ],
-     "f1max": 0.357856,
+     "at_present": {
+      "threshold": 0.357856,
+      "sensitivity": 0.4859,
+      "specificity": 0.9973,
+      "ppv": 0.5265
+     },
+     "at_sens90": {
+      "threshold": 0.015749,
+      "sensitivity": 0.9035,
+      "specificity": 0.9803,
+      "ppv": 0.22
+     },
+     "youden_reference": {
+      "threshold": 0.002865,
+      "sensitivity": 0.9605,
+      "specificity": 0.958,
+      "ppv": 0.1235
+     },
      "auroc": [
       0.9856,
       0.9766,
@@ -931,18 +1256,27 @@
     },
     "ST elevation (inferior - II, III, aVF)": {
      "status": "calibrated",
-     "present": 0.011903,
-     "possible": 0.011903,
+     "present": 0.200357,
+     "possible": 0.019389,
      "n_pos": 414,
-     "present_sens_spec": [
-      0.9328,
-      0.9275
-     ],
-     "possible_sens_spec": [
-      0.9031,
-      0.9477
-     ],
-     "f1max": 0.200357,
+     "at_present": {
+      "threshold": 0.200357,
+      "sensitivity": 0.6439,
+      "specificity": 0.9919,
+      "ppv": 0.5457
+     },
+     "at_sens90": {
+      "threshold": 0.019389,
+      "sensitivity": 0.9031,
+      "specificity": 0.9477,
+      "ppv": 0.2075
+     },
+     "youden_reference": {
+      "threshold": 0.011903,
+      "sensitivity": 0.9328,
+      "specificity": 0.9275,
+      "ppv": 0.1634
+     },
      "auroc": [
       0.9784,
       0.9689,
@@ -956,18 +1290,27 @@
     },
     "Low voltage": {
      "status": "calibrated",
-     "present": 0.016088,
-     "possible": 0.016088,
+     "present": 0.410716,
+     "possible": 0.056582,
      "n_pos": 492,
-     "present_sens_spec": [
-      0.9563,
-      0.9273
-     ],
-     "possible_sens_spec": [
-      0.9022,
-      0.9704
-     ],
-     "f1max": 0.410716,
+     "at_present": {
+      "threshold": 0.410716,
+      "sensitivity": 0.7627,
+      "specificity": 0.9915,
+      "ppv": 0.7683
+     },
+     "at_sens90": {
+      "threshold": 0.056582,
+      "sensitivity": 0.9022,
+      "specificity": 0.9704,
+      "ppv": 0.5285
+     },
+     "youden_reference": {
+      "threshold": 0.016088,
+      "sensitivity": 0.9563,
+      "specificity": 0.9273,
+      "ppv": 0.3257
+     },
      "auroc": [
       0.9792,
       0.9704,
@@ -981,18 +1324,27 @@
     },
     "Regularly irregular": {
      "status": "calibrated",
-     "present": 0.023962,
-     "possible": 0.023962,
+     "present": 0.259905,
+     "possible": 0.050917,
      "n_pos": 838,
-     "present_sens_spec": [
-      0.9387,
-      0.9058
-     ],
-     "possible_sens_spec": [
-      0.9012,
-      0.939
-     ],
-     "f1max": 0.259905,
+     "at_present": {
+      "threshold": 0.259905,
+      "sensitivity": 0.7647,
+      "specificity": 0.9828,
+      "ppv": 0.7273
+     },
+     "at_sens90": {
+      "threshold": 0.050917,
+      "sensitivity": 0.9012,
+      "specificity": 0.939,
+      "ppv": 0.4699
+     },
+     "youden_reference": {
+      "threshold": 0.023962,
+      "sensitivity": 0.9387,
+      "specificity": 0.9058,
+      "ppv": 0.3743
+     },
      "auroc": [
       0.97,
       0.9633,
@@ -1006,18 +1358,27 @@
     },
     "Junctional rhythm": {
      "status": "calibrated",
-     "present": 0.009101,
-     "possible": 0.009101,
+     "present": 0.275025,
+     "possible": 0.015596,
      "n_pos": 311,
-     "present_sens_spec": [
-      0.9571,
-      0.8493
-     ],
-     "possible_sens_spec": [
-      0.9037,
-      0.8879
-     ],
-     "f1max": 0.275025,
+     "at_present": {
+      "threshold": 0.275025,
+      "sensitivity": 0.431,
+      "specificity": 0.9929,
+      "ppv": 0.5078
+     },
+     "at_sens90": {
+      "threshold": 0.015596,
+      "sensitivity": 0.9037,
+      "specificity": 0.8879,
+      "ppv": 0.1212
+     },
+     "youden_reference": {
+      "threshold": 0.009101,
+      "sensitivity": 0.9571,
+      "specificity": 0.8493,
+      "ppv": 0.098
+     },
      "auroc": [
       0.9622,
       0.9541,
@@ -1031,18 +1392,27 @@
     },
     "Left atrial enlargement": {
      "status": "calibrated",
-     "present": 0.026281,
-     "possible": 0.026281,
+     "present": 0.201135,
+     "possible": 0.030177,
      "n_pos": 448,
-     "present_sens_spec": [
-      0.9136,
-      0.9431
-     ],
-     "possible_sens_spec": [
-      0.9007,
-      0.9482
-     ],
-     "f1max": 0.201135,
+     "at_present": {
+      "threshold": 0.201135,
+      "sensitivity": 0.7717,
+      "specificity": 0.9853,
+      "ppv": 0.6462
+     },
+     "at_sens90": {
+      "threshold": 0.030177,
+      "sensitivity": 0.9007,
+      "specificity": 0.9482,
+      "ppv": 0.3762
+     },
+     "youden_reference": {
+      "threshold": 0.026281,
+      "sensitivity": 0.9136,
+      "specificity": 0.9431,
+      "ppv": 0.3578
+     },
      "auroc": [
       0.9745,
       0.9658,
@@ -1056,18 +1426,27 @@
     },
     "ST elevation (lateral - I, aVL, V5-V6)": {
      "status": "calibrated",
-     "present": 0.008405,
-     "possible": 0.008405,
+     "present": 0.27327,
+     "possible": 0.013664,
      "n_pos": 229,
-     "present_sens_spec": [
-      0.936,
-      0.9495
-     ],
-     "possible_sens_spec": [
-      0.9076,
-      0.9617
-     ],
-     "f1max": 0.27327,
+     "at_present": {
+      "threshold": 0.27327,
+      "sensitivity": 0.5936,
+      "specificity": 0.9954,
+      "ppv": 0.5724
+     },
+     "at_sens90": {
+      "threshold": 0.013664,
+      "sensitivity": 0.9076,
+      "specificity": 0.9617,
+      "ppv": 0.199
+     },
+     "youden_reference": {
+      "threshold": 0.008405,
+      "sensitivity": 0.936,
+      "specificity": 0.9495,
+      "ppv": 0.1625
+     },
      "auroc": [
       0.9782,
       0.9608,
@@ -1081,18 +1460,27 @@
     },
     "Atrial paced": {
      "status": "calibrated",
-     "present": 0.003432,
-     "possible": 0.003432,
+     "present": 0.262962,
+     "possible": 0.128308,
      "n_pos": 227,
-     "present_sens_spec": [
-      0.9834,
-      0.9537
-     ],
-     "possible_sens_spec": [
-      0.905,
-      0.9941
-     ],
-     "f1max": 0.262962,
+     "at_present": {
+      "threshold": 0.262962,
+      "sensitivity": 0.8815,
+      "specificity": 0.9962,
+      "ppv": 0.7819
+     },
+     "at_sens90": {
+      "threshold": 0.128308,
+      "sensitivity": 0.905,
+      "specificity": 0.9941,
+      "ppv": 0.7053
+     },
+     "youden_reference": {
+      "threshold": 0.003432,
+      "sensitivity": 0.9834,
+      "specificity": 0.9537,
+      "ppv": 0.2484
+     },
      "auroc": [
       0.9962,
       0.9946,
@@ -1106,18 +1494,27 @@
     },
     "Right ventricular hypertrophy": {
      "status": "calibrated",
-     "present": 0.007616,
-     "possible": 0.007616,
+     "present": 0.228195,
+     "possible": 0.016838,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.9391,
-      0.9478
-     ],
-     "possible_sens_spec": [
-      0.9029,
-      0.967
-     ],
-     "f1max": 0.228195,
+     "at_present": {
+      "threshold": 0.228195,
+      "sensitivity": 0.6546,
+      "specificity": 0.9969,
+      "ppv": 0.6439
+     },
+     "at_sens90": {
+      "threshold": 0.016838,
+      "sensitivity": 0.9029,
+      "specificity": 0.967,
+      "ppv": 0.1923
+     },
+     "youden_reference": {
+      "threshold": 0.007616,
+      "sensitivity": 0.9391,
+      "specificity": 0.9478,
+      "ppv": 0.1353
+     },
      "auroc": [
       0.9813,
       0.9683,
@@ -1131,18 +1528,27 @@
     },
     "Delta wave": {
      "status": "calibrated",
-     "present": 0.000948,
-     "possible": 0.000948,
+     "present": 0.24481,
+     "possible": 0.005727,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.955,
-      0.9764
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9945
-     ],
-     "f1max": 0.24481,
+     "at_present": {
+      "threshold": 0.24481,
+      "sensitivity": 0.675,
+      "specificity": 0.9997,
+      "ppv": 0.7584
+     },
+     "at_sens90": {
+      "threshold": 0.005727,
+      "sensitivity": 0.9,
+      "specificity": 0.9945,
+      "ppv": 0.1825
+     },
+     "youden_reference": {
+      "threshold": 0.000948,
+      "sensitivity": 0.955,
+      "specificity": 0.9764,
+      "ppv": 0.0525
+     },
      "auroc": [
       0.9896,
       0.9805,
@@ -1156,18 +1562,27 @@
     },
     "Wolff-Parkinson-White (Pre-excitation syndrome)": {
      "status": "calibrated",
-     "present": 0.00111,
-     "possible": 0.00111,
+     "present": 0.15106,
+     "possible": 0.006016,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.955,
-      0.9823
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9948
-     ],
-     "f1max": 0.15106,
+     "at_present": {
+      "threshold": 0.15106,
+      "sensitivity": 0.71,
+      "specificity": 0.9996,
+      "ppv": 0.72
+     },
+     "at_sens90": {
+      "threshold": 0.006016,
+      "sensitivity": 0.9,
+      "specificity": 0.9948,
+      "ppv": 0.1901
+     },
+     "youden_reference": {
+      "threshold": 0.00111,
+      "sensitivity": 0.955,
+      "specificity": 0.9823,
+      "ppv": 0.0685
+     },
      "auroc": [
       0.9918,
       0.9852,
@@ -1181,18 +1596,27 @@
     },
     "Prolonged QT": {
      "status": "calibrated",
-     "present": 0.058652,
+     "present": 0.279189,
      "possible": 0.022395,
      "n_pos": 687,
-     "present_sens_spec": [
-      0.8321,
-      0.9056
-     ],
-     "possible_sens_spec": [
-      0.9001,
-      0.8004
-     ],
-     "f1max": 0.279189,
+     "at_present": {
+      "threshold": 0.279189,
+      "sensitivity": 0.596,
+      "specificity": 0.9781,
+      "ppv": 0.5793
+     },
+     "at_sens90": {
+      "threshold": 0.022395,
+      "sensitivity": 0.9001,
+      "specificity": 0.8004,
+      "ppv": 0.1859
+     },
+     "youden_reference": {
+      "threshold": 0.058652,
+      "sensitivity": 0.8321,
+      "specificity": 0.9056,
+      "ppv": 0.3086
+     },
      "auroc": [
       0.9315,
       0.9198,
@@ -1206,18 +1630,27 @@
     },
     "ST depression (anterior - V3-V4)": {
      "status": "calibrated",
-     "present": 0.003007,
-     "possible": 0.003007,
+     "present": 0.318145,
+     "possible": 0.009342,
      "n_pos": 260,
-     "present_sens_spec": [
-      0.9839,
-      0.9229
-     ],
-     "possible_sens_spec": [
-      0.9003,
-      0.9601
-     ],
-     "f1max": 0.318145,
+     "at_present": {
+      "threshold": 0.318145,
+      "sensitivity": 0.551,
+      "specificity": 0.9973,
+      "ppv": 0.6265
+     },
+     "at_sens90": {
+      "threshold": 0.009342,
+      "sensitivity": 0.9003,
+      "specificity": 0.9601,
+      "ppv": 0.1556
+     },
+     "youden_reference": {
+      "threshold": 0.003007,
+      "sensitivity": 0.9839,
+      "specificity": 0.9229,
+      "ppv": 0.0943
+     },
      "auroc": [
       0.9864,
       0.9823,
@@ -1231,18 +1664,27 @@
     },
     "QRS complex negative in III": {
      "status": "calibrated",
-     "present": 0.125729,
+     "present": 0.345348,
      "possible": 0.062972,
      "n_pos": 2043,
-     "present_sens_spec": [
-      0.8017,
-      0.7871
-     ],
-     "possible_sens_spec": [
-      0.9003,
-      0.6614
-     ],
-     "f1max": 0.345348,
+     "at_present": {
+      "threshold": 0.345348,
+      "sensitivity": 0.5556,
+      "specificity": 0.9361,
+      "ppv": 0.5796
+     },
+     "at_sens90": {
+      "threshold": 0.062972,
+      "sensitivity": 0.9003,
+      "specificity": 0.6614,
+      "ppv": 0.2966
+     },
+     "youden_reference": {
+      "threshold": 0.125729,
+      "sensitivity": 0.8017,
+      "specificity": 0.7871,
+      "ppv": 0.3739
+     },
      "auroc": [
       0.8805,
       0.8726,
@@ -1256,18 +1698,27 @@
     },
     "Q wave (lateral- I, aVL, V5-V6)": {
      "status": "calibrated",
-     "present": 0.02523,
-     "possible": 0.02523,
+     "present": 0.469053,
+     "possible": 0.049558,
      "n_pos": 491,
-     "present_sens_spec": [
-      0.9344,
-      0.9351
-     ],
-     "possible_sens_spec": [
-      0.9025,
-      0.9561
-     ],
-     "f1max": 0.469053,
+     "at_present": {
+      "threshold": 0.469053,
+      "sensitivity": 0.6733,
+      "specificity": 0.9921,
+      "ppv": 0.7175
+     },
+     "at_sens90": {
+      "threshold": 0.049558,
+      "sensitivity": 0.9025,
+      "specificity": 0.9561,
+      "ppv": 0.3792
+     },
+     "youden_reference": {
+      "threshold": 0.02523,
+      "sensitivity": 0.9344,
+      "specificity": 0.9351,
+      "ppv": 0.2995
+     },
      "auroc": [
       0.9818,
       0.9772,
@@ -1281,18 +1732,27 @@
     },
     "Supraventricular tachycardia": {
      "status": "calibrated",
-     "present": 0.003099,
+     "present": 0.17059,
      "possible": 0.002761,
      "n_pos": 211,
-     "present_sens_spec": [
-      0.8965,
-      0.8724
-     ],
-     "possible_sens_spec": [
-      0.9002,
-      0.8626
-     ],
-     "f1max": 0.17059,
+     "at_present": {
+      "threshold": 0.17059,
+      "sensitivity": 0.4776,
+      "specificity": 0.9966,
+      "ppv": 0.4126
+     },
+     "at_sens90": {
+      "threshold": 0.002761,
+      "sensitivity": 0.9002,
+      "specificity": 0.8626,
+      "ppv": 0.0316
+     },
+     "youden_reference": {
+      "threshold": 0.003099,
+      "sensitivity": 0.8965,
+      "specificity": 0.8724,
+      "ppv": 0.0339
+     },
      "auroc": [
       0.962,
       0.9521,
@@ -1306,18 +1766,27 @@
     },
     "ST downslopping": {
      "status": "calibrated",
-     "present": 0.075587,
-     "possible": 0.075587,
+     "present": 0.31123,
+     "possible": 0.086469,
      "n_pos": 1525,
-     "present_sens_spec": [
-      0.9099,
-      0.8945
-     ],
-     "possible_sens_spec": [
-      0.9003,
-      0.9017
-     ],
-     "f1max": 0.31123,
+     "at_present": {
+      "threshold": 0.31123,
+      "sensitivity": 0.756,
+      "specificity": 0.9641,
+      "ppv": 0.7003
+     },
+     "at_sens90": {
+      "threshold": 0.086469,
+      "sensitivity": 0.9003,
+      "specificity": 0.9017,
+      "ppv": 0.5041
+     },
+     "youden_reference": {
+      "threshold": 0.075587,
+      "sensitivity": 0.9099,
+      "specificity": 0.8945,
+      "ppv": 0.4891
+     },
      "auroc": [
       0.9632,
       0.9584,
@@ -1331,18 +1800,27 @@
     },
     "ST depression (lateral - I, avL, V5-V6)": {
      "status": "calibrated",
-     "present": 0.037828,
+     "present": 0.298715,
      "possible": 0.025149,
      "n_pos": 453,
-     "present_sens_spec": [
-      0.8801,
-      0.9169
-     ],
-     "possible_sens_spec": [
-      0.9022,
-      0.8876
-     ],
-     "f1max": 0.298715,
+     "at_present": {
+      "threshold": 0.298715,
+      "sensitivity": 0.6256,
+      "specificity": 0.9869,
+      "ppv": 0.623
+     },
+     "at_sens90": {
+      "threshold": 0.025149,
+      "sensitivity": 0.9022,
+      "specificity": 0.8876,
+      "ppv": 0.217
+     },
+     "youden_reference": {
+      "threshold": 0.037828,
+      "sensitivity": 0.8801,
+      "specificity": 0.9169,
+      "ppv": 0.2677
+     },
      "auroc": [
       0.962,
       0.9528,
@@ -1356,18 +1834,27 @@
     },
     "2nd degree AV block - mobitz 2": {
      "status": "calibrated",
-     "present": 0.010224,
-     "possible": 0.010224,
+     "present": 0.316364,
+     "possible": 0.030888,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.9585,
-      0.9556
-     ],
-     "possible_sens_spec": [
-      0.9015,
-      0.9752
-     ],
-     "f1max": 0.316364,
+     "at_present": {
+      "threshold": 0.316364,
+      "sensitivity": 0.6614,
+      "specificity": 0.9941,
+      "ppv": 0.613
+     },
+     "at_sens90": {
+      "threshold": 0.030888,
+      "sensitivity": 0.9015,
+      "specificity": 0.9752,
+      "ppv": 0.3406
+     },
+     "youden_reference": {
+      "threshold": 0.010224,
+      "sensitivity": 0.9585,
+      "specificity": 0.9556,
+      "ppv": 0.2348
+     },
      "auroc": [
       0.9881,
       0.983,
@@ -1381,18 +1868,27 @@
     },
     "U wave": {
      "status": "calibrated",
-     "present": 0.000506,
-     "possible": 0.000506,
+     "present": 0.253015,
+     "possible": 0.014463,
      "n_pos": 127,
-     "present_sens_spec": [
-      0.9843,
-      0.9627
-     ],
-     "possible_sens_spec": [
-      0.9055,
-      0.9957
-     ],
-     "f1max": 0.253015,
+     "at_present": {
+      "threshold": 0.253015,
+      "sensitivity": 0.5591,
+      "specificity": 0.9999,
+      "ppv": 0.8025
+     },
+     "at_sens90": {
+      "threshold": 0.014463,
+      "sensitivity": 0.9055,
+      "specificity": 0.9957,
+      "ppv": 0.1544
+     },
+     "youden_reference": {
+      "threshold": 0.000506,
+      "sensitivity": 0.9843,
+      "specificity": 0.9627,
+      "ppv": 0.0224
+     },
      "auroc": [
       0.997,
       0.995,
@@ -1406,18 +1902,27 @@
     },
     "R/S ratio in V1-V2 >1": {
      "status": "calibrated",
-     "present": 0.009771,
-     "possible": 0.009771,
+     "present": 0.548133,
+     "possible": 0.056485,
      "n_pos": 350,
-     "present_sens_spec": [
-      0.9741,
-      0.9442
-     ],
-     "possible_sens_spec": [
-      0.9001,
-      0.9721
-     ],
-     "f1max": 0.548133,
+     "at_present": {
+      "threshold": 0.548133,
+      "sensitivity": 0.6111,
+      "specificity": 0.9957,
+      "ppv": 0.7676
+     },
+     "at_sens90": {
+      "threshold": 0.056485,
+      "sensitivity": 0.9001,
+      "specificity": 0.9721,
+      "ppv": 0.4257
+     },
+     "youden_reference": {
+      "threshold": 0.009771,
+      "sensitivity": 0.9741,
+      "specificity": 0.9442,
+      "ppv": 0.2864
+     },
      "auroc": [
       0.9894,
       0.9863,
@@ -1431,18 +1936,27 @@
     },
     "RV1 + SV6 > 11 mm": {
      "status": "calibrated",
-     "present": 0.00038,
-     "possible": 0.00038,
+     "present": 0.050752,
+     "possible": 0.000696,
      "n_pos": 40,
-     "present_sens_spec": [
-      0.95,
-      0.9444
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9647
-     ],
-     "f1max": 0.050752,
+     "at_present": {
+      "threshold": 0.050752,
+      "sensitivity": 0.225,
+      "specificity": 0.9996,
+      "ppv": 0.1229
+     },
+     "at_sens90": {
+      "threshold": 0.000696,
+      "sensitivity": 0.9,
+      "specificity": 0.9647,
+      "ppv": 0.0069
+     },
+     "youden_reference": {
+      "threshold": 0.00038,
+      "sensitivity": 0.95,
+      "specificity": 0.9444,
+      "ppv": 0.0046
+     },
      "auroc": [
       0.9854,
       0.9771,
@@ -1456,18 +1970,27 @@
     },
     "Left posterior fascicular block": {
      "status": "calibrated",
-     "present": 0.001215,
-     "possible": 0.001215,
+     "present": 0.191935,
+     "possible": 0.005812,
      "n_pos": 204,
-     "present_sens_spec": [
-      0.9718,
-      0.9177
-     ],
-     "possible_sens_spec": [
-      0.9023,
-      0.9682
-     ],
-     "f1max": 0.191935,
+     "at_present": {
+      "threshold": 0.191935,
+      "sensitivity": 0.5887,
+      "specificity": 0.9964,
+      "ppv": 0.4028
+     },
+     "at_sens90": {
+      "threshold": 0.005812,
+      "sensitivity": 0.9023,
+      "specificity": 0.9682,
+      "ppv": 0.1039
+     },
+     "youden_reference": {
+      "threshold": 0.001215,
+      "sensitivity": 0.9718,
+      "specificity": 0.9177,
+      "ppv": 0.0461
+     },
      "auroc": [
       0.9868,
       0.9819,
@@ -1481,18 +2004,27 @@
     },
     "Right atrial enlargement": {
      "status": "calibrated",
-     "present": 0.002548,
-     "possible": 0.002548,
+     "present": 0.246823,
+     "possible": 0.004528,
      "n_pos": 201,
-     "present_sens_spec": [
-      0.936,
-      0.9507
-     ],
-     "possible_sens_spec": [
-      0.905,
-      0.9675
-     ],
-     "f1max": 0.246823,
+     "at_present": {
+      "threshold": 0.246823,
+      "sensitivity": 0.6227,
+      "specificity": 0.9985,
+      "ppv": 0.5946
+     },
+     "at_sens90": {
+      "threshold": 0.004528,
+      "sensitivity": 0.905,
+      "specificity": 0.9675,
+      "ppv": 0.0885
+     },
+     "youden_reference": {
+      "threshold": 0.002548,
+      "sensitivity": 0.936,
+      "specificity": 0.9507,
+      "ppv": 0.0622
+     },
      "auroc": [
       0.9823,
       0.9714,
@@ -1506,18 +2038,27 @@
     },
     "ST depression (septal- V1-V2)": {
      "status": "calibrated",
-     "present": 0.001179,
-     "possible": 0.001179,
+     "present": 0.198755,
+     "possible": 0.001459,
      "n_pos": 200,
-     "present_sens_spec": [
-      0.915,
-      0.9545
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9602
-     ],
-     "f1max": 0.198755,
+     "at_present": {
+      "threshold": 0.198755,
+      "sensitivity": 0.3401,
+      "specificity": 0.9993,
+      "ppv": 0.392
+     },
+     "at_sens90": {
+      "threshold": 0.001459,
+      "sensitivity": 0.9,
+      "specificity": 0.9602,
+      "ppv": 0.0301
+     },
+     "youden_reference": {
+      "threshold": 0.001179,
+      "sensitivity": 0.915,
+      "specificity": 0.9545,
+      "ppv": 0.0269
+     },
      "auroc": [
       0.9782,
       0.9689,
@@ -1531,18 +2072,27 @@
     },
     "Q wave (septal- V1-V2)": {
      "status": "calibrated",
-     "present": 0.032401,
-     "possible": 0.032401,
+     "present": 0.289789,
+     "possible": 0.078881,
      "n_pos": 747,
-     "present_sens_spec": [
-      0.9545,
-      0.9353
-     ],
-     "possible_sens_spec": [
-      0.9003,
-      0.9629
-     ],
-     "f1max": 0.289789,
+     "at_present": {
+      "threshold": 0.289789,
+      "sensitivity": 0.802,
+      "specificity": 0.9847,
+      "ppv": 0.7403
+     },
+     "at_sens90": {
+      "threshold": 0.078881,
+      "sensitivity": 0.9003,
+      "specificity": 0.9629,
+      "ppv": 0.5683
+     },
+     "youden_reference": {
+      "threshold": 0.032401,
+      "sensitivity": 0.9545,
+      "specificity": 0.9353,
+      "ppv": 0.4445
+     },
      "auroc": [
       0.9838,
       0.9789,
@@ -1556,18 +2106,27 @@
     },
     "Q wave (anterior - V3-V4)": {
      "status": "calibrated",
-     "present": 0.032644,
-     "possible": 0.032644,
+     "present": 0.391717,
+     "possible": 0.075508,
      "n_pos": 917,
-     "present_sens_spec": [
-      0.9445,
-      0.9162
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9501
-     ],
-     "f1max": 0.391717,
+     "at_present": {
+      "threshold": 0.391717,
+      "sensitivity": 0.7731,
+      "specificity": 0.9852,
+      "ppv": 0.7793
+     },
+     "at_sens90": {
+      "threshold": 0.075508,
+      "sensitivity": 0.9,
+      "specificity": 0.9501,
+      "ppv": 0.5493
+     },
+     "youden_reference": {
+      "threshold": 0.032644,
+      "sensitivity": 0.9445,
+      "specificity": 0.9162,
+      "ppv": 0.4325
+     },
      "auroc": [
       0.9798,
       0.9753,
@@ -1581,18 +2140,27 @@
     },
     "ST upslopping": {
      "status": "calibrated",
-     "present": 0.010198,
+     "present": 0.298267,
      "possible": 0.006375,
      "n_pos": 320,
-     "present_sens_spec": [
-      0.8816,
-      0.912
-     ],
-     "possible_sens_spec": [
-      0.9014,
-      0.8772
-     ],
-     "f1max": 0.298267,
+     "at_present": {
+      "threshold": 0.298267,
+      "sensitivity": 0.4774,
+      "specificity": 0.9915,
+      "ppv": 0.447
+     },
+     "at_sens90": {
+      "threshold": 0.006375,
+      "sensitivity": 0.9014,
+      "specificity": 0.8772,
+      "ppv": 0.0951
+     },
+     "youden_reference": {
+      "threshold": 0.010198,
+      "sensitivity": 0.8816,
+      "specificity": 0.912,
+      "ppv": 0.1254
+     },
      "auroc": [
       0.9442,
       0.9222,
@@ -1606,18 +2174,27 @@
     },
     "Right superior axis": {
      "status": "calibrated",
-     "present": 0.00061,
-     "possible": 0.00061,
+     "present": 0.154714,
+     "possible": 0.000822,
      "n_pos": 30,
-     "present_sens_spec": [
-      0.9333,
-      0.9855
-     ],
-     "possible_sens_spec": [
-      0.9,
-      0.9881
-     ],
-     "f1max": 0.154714,
+     "at_present": {
+      "threshold": 0.154714,
+      "sensitivity": 0.5333,
+      "specificity": 0.9999,
+      "ppv": 0.5674
+     },
+     "at_sens90": {
+      "threshold": 0.000822,
+      "sensitivity": 0.9,
+      "specificity": 0.9881,
+      "ppv": 0.0152
+     },
+     "youden_reference": {
+      "threshold": 0.00061,
+      "sensitivity": 0.9333,
+      "specificity": 0.9855,
+      "ppv": 0.013
+     },
      "auroc": [
       0.9929,
       0.9815,
@@ -1631,18 +2208,27 @@
     },
     "Ventricular tachycardia": {
      "status": "calibrated",
-     "present": 0.000751,
-     "possible": 0.000751,
+     "present": 0.169646,
+     "possible": 0.006337,
      "n_pos": 139,
-     "present_sens_spec": [
-      0.9784,
-      0.9748
-     ],
-     "possible_sens_spec": [
-      0.9065,
-      0.9928
-     ],
-     "f1max": 0.169646,
+     "at_present": {
+      "threshold": 0.169646,
+      "sensitivity": 0.5683,
+      "specificity": 0.9991,
+      "ppv": 0.3805
+     },
+     "at_sens90": {
+      "threshold": 0.006337,
+      "sensitivity": 0.9065,
+      "specificity": 0.9928,
+      "ppv": 0.1073
+     },
+     "youden_reference": {
+      "threshold": 0.000751,
+      "sensitivity": 0.9784,
+      "specificity": 0.9748,
+      "ppv": 0.0356
+     },
      "auroc": [
       0.9966,
       0.9944,
@@ -1656,18 +2242,27 @@
     },
     "ST elevation (posterior - V7-V8-V9)": {
      "status": "calibrated",
-     "present": 0.00168,
-     "possible": 0.00168,
+     "present": 0.210489,
+     "possible": 0.00605,
      "n_pos": 194,
-     "present_sens_spec": [
-      0.9639,
-      0.9755
-     ],
-     "possible_sens_spec": [
-      0.9021,
-      0.9883
-     ],
-     "f1max": 0.210489,
+     "at_present": {
+      "threshold": 0.210489,
+      "sensitivity": 0.4848,
+      "specificity": 0.9991,
+      "ppv": 0.4195
+     },
+     "at_sens90": {
+      "threshold": 0.00605,
+      "sensitivity": 0.9021,
+      "specificity": 0.9883,
+      "ppv": 0.0946
+     },
+     "youden_reference": {
+      "threshold": 0.00168,
+      "sensitivity": 0.9639,
+      "specificity": 0.9755,
+      "ppv": 0.0507
+     },
      "auroc": [
       0.992,
       0.9844,
@@ -1681,18 +2276,27 @@
     },
     "Ectopic atrial rhythm (< 100 BPM)": {
      "status": "calibrated",
-     "present": 0.010787,
+     "present": 0.226696,
      "possible": 0.002629,
      "n_pos": 201,
-     "present_sens_spec": [
-      0.7818,
-      0.9008
-     ],
-     "possible_sens_spec": [
-      0.9056,
-      0.7428
-     ],
-     "f1max": 0.226696,
+     "at_present": {
+      "threshold": 0.226696,
+      "sensitivity": 0.2951,
+      "specificity": 0.9979,
+      "ppv": 0.5055
+     },
+     "at_sens90": {
+      "threshold": 0.002629,
+      "sensitivity": 0.9056,
+      "specificity": 0.7428,
+      "ppv": 0.0255
+     },
+     "youden_reference": {
+      "threshold": 0.010787,
+      "sensitivity": 0.7818,
+      "specificity": 0.9008,
+      "ppv": 0.0554
+     },
      "auroc": [
       0.9149,
       0.8841,
@@ -1710,18 +2314,27 @@
     },
     "Third Degree AV Block": {
      "status": "calibrated",
-     "present": 0.001425,
-     "possible": 0.001425,
+     "present": 0.248724,
+     "possible": 0.001687,
      "n_pos": 201,
-     "present_sens_spec": [
-      0.9294,
-      0.8417
-     ],
-     "possible_sens_spec": [
-      0.904,
-      0.8517
-     ],
-     "f1max": 0.248724,
+     "at_present": {
+      "threshold": 0.248724,
+      "sensitivity": 0.298,
+      "specificity": 0.9993,
+      "ppv": 0.5383
+     },
+     "at_sens90": {
+      "threshold": 0.001687,
+      "sensitivity": 0.904,
+      "specificity": 0.8517,
+      "ppv": 0.0157
+     },
+     "youden_reference": {
+      "threshold": 0.001425,
+      "sensitivity": 0.9294,
+      "specificity": 0.8417,
+      "ppv": 0.0151
+     },
      "auroc": [
       0.9505,
       0.937,
@@ -1735,18 +2348,27 @@
     },
     "Acute MI": {
      "status": "calibrated",
-     "present": 0.009654,
-     "possible": 0.009654,
+     "present": 0.374461,
+     "possible": 0.017053,
      "n_pos": 538,
-     "present_sens_spec": [
-      0.9452,
-      0.905
-     ],
-     "possible_sens_spec": [
-      0.9011,
-      0.935
-     ],
-     "f1max": 0.374461,
+     "at_present": {
+      "threshold": 0.374461,
+      "sensitivity": 0.6255,
+      "specificity": 0.9945,
+      "ppv": 0.7222
+     },
+     "at_sens90": {
+      "threshold": 0.017053,
+      "sensitivity": 0.9011,
+      "specificity": 0.935,
+      "ppv": 0.2416
+     },
+     "youden_reference": {
+      "threshold": 0.009654,
+      "sensitivity": 0.9452,
+      "specificity": 0.905,
+      "ppv": 0.186
+     },
      "auroc": [
       0.9756,
       0.9659,
@@ -1760,18 +2382,27 @@
     },
     "Early repolarization": {
      "status": "calibrated",
-     "present": 0.007196,
-     "possible": 0.007196,
+     "present": 0.13203,
+     "possible": 0.026591,
      "n_pos": 201,
-     "present_sens_spec": [
-      0.9427,
-      0.9738
-     ],
-     "possible_sens_spec": [
-      0.9002,
-      0.9854
-     ],
-     "f1max": 0.13203,
+     "at_present": {
+      "threshold": 0.13203,
+      "sensitivity": 0.795,
+      "specificity": 0.9941,
+      "ppv": 0.4758
+     },
+     "at_sens90": {
+      "threshold": 0.026591,
+      "sensitivity": 0.9002,
+      "specificity": 0.9854,
+      "ppv": 0.2931
+     },
+     "youden_reference": {
+      "threshold": 0.007196,
+      "sensitivity": 0.9427,
+      "specificity": 0.9738,
+      "ppv": 0.1949
+     },
      "auroc": [
       0.9892,
       0.9838,
@@ -1785,18 +2416,27 @@
     },
     "Q wave (posterior - V7-V9)": {
      "status": "calibrated",
-     "present": 0.002348,
-     "possible": 0.002348,
+     "present": 0.254012,
+     "possible": 0.009845,
      "n_pos": 201,
-     "present_sens_spec": [
-      0.9467,
-      0.937
-     ],
-     "possible_sens_spec": [
-      0.9013,
-      0.9719
-     ],
-     "f1max": 0.254012,
+     "at_present": {
+      "threshold": 0.254012,
+      "sensitivity": 0.6122,
+      "specificity": 0.998,
+      "ppv": 0.6245
+     },
+     "at_sens90": {
+      "threshold": 0.009845,
+      "sensitivity": 0.9013,
+      "specificity": 0.9719,
+      "ppv": 0.1457
+     },
+     "youden_reference": {
+      "threshold": 0.002348,
+      "sensitivity": 0.9467,
+      "specificity": 0.937,
+      "ppv": 0.074
+     },
      "auroc": [
       0.9849,
       0.9756,
@@ -1810,18 +2450,27 @@
     },
     "Bi-atrial enlargement": {
      "status": "calibrated",
-     "present": 0.000957,
-     "possible": 0.000957,
+     "present": 0.129769,
+     "possible": 0.010435,
      "n_pos": 193,
-     "present_sens_spec": [
-      0.9793,
-      0.9744
-     ],
-     "possible_sens_spec": [
-      0.9016,
-      0.9926
-     ],
-     "f1max": 0.129769,
+     "at_present": {
+      "threshold": 0.129769,
+      "sensitivity": 0.6062,
+      "specificity": 0.9989,
+      "ppv": 0.4302
+     },
+     "at_sens90": {
+      "threshold": 0.010435,
+      "sensitivity": 0.9016,
+      "specificity": 0.9926,
+      "ppv": 0.1382
+     },
+     "youden_reference": {
+      "threshold": 0.000957,
+      "sensitivity": 0.9793,
+      "specificity": 0.9744,
+      "ppv": 0.0481
+     },
      "auroc": [
       0.9967,
       0.9952,
@@ -1835,18 +2484,27 @@
     },
     "LV pacing": {
      "status": "calibrated",
-     "present": 6.2e-05,
-     "possible": 6.2e-05,
+     "present": 0.1343,
+     "possible": 0.000672,
      "n_pos": 48,
-     "present_sens_spec": [
-      1.0,
-      0.9356
-     ],
-     "possible_sens_spec": [
-      0.9167,
-      0.9793
-     ],
-     "f1max": 0.1343,
+     "at_present": {
+      "threshold": 0.1343,
+      "sensitivity": 0.3125,
+      "specificity": 0.9994,
+      "ppv": 0.1563
+     },
+     "at_sens90": {
+      "threshold": 0.000672,
+      "sensitivity": 0.9167,
+      "specificity": 0.9793,
+      "ppv": 0.0143
+     },
+     "youden_reference": {
+      "threshold": 6.2e-05,
+      "sensitivity": 1.0,
+      "specificity": 0.9356,
+      "ppv": 0.0051
+     },
      "auroc": [
       0.9914,
       0.9858,
@@ -1864,18 +2522,27 @@
     },
     "Ventricular Rhythm": {
      "status": "calibrated",
-     "present": 0.045365,
-     "possible": 0.045365,
+     "present": 0.218044,
+     "possible": null,
      "n_pos": 494,
-     "present_sens_spec": [
-      0.9712,
-      0.9756
-     ],
-     "possible_sens_spec": [
-      0.9022,
-      0.9899
-     ],
-     "f1max": 0.218044,
+     "at_present": {
+      "threshold": 0.218044,
+      "sensitivity": 0.9074,
+      "specificity": 0.9897,
+      "ppv": 0.7522
+     },
+     "at_sens90": {
+      "threshold": 0.226922,
+      "sensitivity": 0.9022,
+      "specificity": 0.9899,
+      "ppv": 0.7542
+     },
+     "youden_reference": {
+      "threshold": 0.045365,
+      "sensitivity": 0.9712,
+      "specificity": 0.9756,
+      "ppv": 0.5778
+     },
      "auroc": [
       0.9954,
       0.9941,
@@ -1890,17 +2557,26 @@
     "no_qrs": {
      "status": "calibrated",
      "present": 0.015294,
-     "possible": 0.015294,
+     "possible": null,
      "n_pos": 58,
-     "present_sens_spec": [
-      1.0,
-      1.0
-     ],
-     "possible_sens_spec": [
-      0.9138,
-      1.0
-     ],
-     "f1max": 0.015294,
+     "at_present": {
+      "threshold": 0.015294,
+      "sensitivity": 1.0,
+      "specificity": 1.0,
+      "ppv": 1.0
+     },
+     "at_sens90": {
+      "threshold": 0.60439,
+      "sensitivity": 0.9138,
+      "specificity": 1.0,
+      "ppv": 1.0
+     },
+     "youden_reference": {
+      "threshold": 0.015294,
+      "sensitivity": 1.0,
+      "specificity": 1.0,
+      "ppv": 1.0
+     },
      "auroc": [
       1.0,
       1.0,

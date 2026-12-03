@@ -73,9 +73,13 @@ DeepECG_Docker's bank refuses cutoffs in the 77-class head's `thresholds.json`, 
 probability-only in the weights and the container calls each pattern from `models/ecg77_thresholds.json`
 (in git, copied into the image with `models/`; the weights and the model revision are unchanged):
 
-- `present`: probability >= the pattern's Youden cutoff (this is also its `threshold`, so `positive` is true);
-- `possible`: probability >= the highest cutoff with sensitivity >= 0.90 (capped at the Youden cutoff);
+- `present`: probability >= the pattern's F1-max cutoff (this is also its `threshold`, so `positive` is true);
+- `possible`: probability >= the highest cutoff with sensitivity >= 0.90, only when that cutoff is below the
+  F1-max cutoff; otherwise there is no possible band (`possibleThreshold` null; 8 of the 75 patterns);
 - `not called`: below both.
+
+Threshold set `f1max` (owner's decision, 2026-12-03). The Youden cutoffs stay in the file as
+`youden_reference` and are not used.
 
 Patterns with fewer than 30 positives in the calibration sample stay probability only (`called` null,
 `calibration` "too few to calibrate"). The file maps every input source (`waveform`, `pdf`, `image`) to a
@@ -93,12 +97,10 @@ AUROC / AUPRC with 95% CI are in the file. Too few to calibrate: Brugada (4 posi
 misplacement (5). The fitted Youden cutoffs agree with the validation Youden values recorded when the probe
 was fitted on the full validation split (e.g. RBBB 0.0794 vs 0.0791).
 
-Operating point, read before relying on `present`: Youden puts the cutoff of rare patterns very low
-(third-degree AV block 0.0014: sensitivity 0.93, specificity 0.84, PPV 0.015 at its validation prevalence of
-0.26%). On the random part of the sample a validation ECG gets on average 9.9 `present` calls, 4.8 of them
-false (5.7 true labels per ECG); with the F1-max cutoffs (in the file) it would get 5.7 calls, 0.9 false.
-For 57 of the 75 patterns the sensitivity-0.90 cutoff is above the Youden cutoff, so `possible` is capped at
-`present` and never fires alone. Changing the rule is a data change of this file only.
+Operating points on the random part of the sample: a validation ECG gets on average 5.7 `present` calls,
+0.9 of them false (5.7 true labels per ECG), and 4.3 `possible` calls, 0.5 of them true. With Youden as
+`present` it would have got 9.9 `present` calls, 4.8 false (third-degree AV block: Youden 0.0014, PPV 0.015;
+F1-max 0.249, sensitivity 0.30, specificity 0.999, PPV 0.54).
 
 ### Reuse of DeepECG_Docker
 
@@ -230,9 +232,9 @@ copy instead (instructions at its top) and is for development only.
 
 ## Changelog
 
-- 1.5.2: the 77 ECG patterns are called: `present` (>= Youden), `possible` (>= sensitivity-0.90 cutoff) or
-  `not called`, from `models/ecg77_thresholds.json` (threshold set `val-youden-2026-12-03`, fitted on the
-  DeepECG-PNG validation split; 75 of 77 patterns calibrated, the rest "too few to calibrate" and probability
+- 1.5.2: the 77 ECG patterns are called: `present` (>= F1-max cutoff), `possible` (>= sensitivity-0.90 cutoff
+  when it is below F1-max; otherwise no possible band) or `not called`, from `models/ecg77_thresholds.json`
+  (threshold set `f1max`, fitted on the DeepECG-PNG validation split; Youden kept for reference; 75 of 77 patterns calibrated, the rest "too few to calibrate" and probability
   only). New head fields `called`, `possibleThreshold`, `thresholdSet`, `calibration`; the diagnosis lists
   present patterns among the positive outputs and adds a "possible:" list; the report shows both cutoffs and
   the call. Weights, model revision, probabilities and the ACO / SHD / LVEF / AFib / HCM thresholds and flags

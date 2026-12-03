@@ -96,7 +96,7 @@ def test_one_ecg_returns_every_head_self_described(client, served):
     patterns = [h for h in heads if h["head"] == "ecg77_clean"]
     assert len(patterns) == 77
     assert all(h["task"] == "multilabel" for h in patterns)
-    calibrated = [h for h in patterns if h["id"] not in pf.TOO_FEW]
+    calibrated = [h for h in patterns if h["id"] not in pf.TOO_FEW and h["id"] != pf.NO_BAND]
     assert all(h["threshold"] == 0.5 and h["possibleThreshold"] == 0.3 and h["thresholdSet"] == "rendered"
                and h["calibration"] == "calibrated" and h["called"] in ("present", "possible", "not called")
                and h["positive"] is (h["called"] == "present") for h in calibrated)
@@ -309,6 +309,20 @@ def test_pattern_call_follows_present_and_possible_cutoffs(client, served, fixed
     assert entry["called"] == call and entry["positive"] is (call == "present")
 
 
+@pytest.mark.parametrize("p,call", [(0.5, "present"), (0.499999, "not called"), (0.3, "not called"), (0.0, "not called")])
+def test_no_possible_band_when_its_cutoff_is_not_below_present(client, served, fixed_patterns, p, call):
+    """possible exists only when the sensitivity-0.90 cutoff is below the F1-max cutoff (possible null)."""
+    fixed_patterns({pf.NO_BAND: p})
+    data = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
+    entry = next(h for h in data["predictions"]["heads"] if h["id"] == pf.NO_BAND)
+    assert entry["called"] == call and entry["threshold"] == 0.5 and entry["possibleThreshold"] is None
+    assert entry["calibration"] == "calibrated"
+    html = base64.b64decode(client.post("/inference/predict", json=_waveform_request("HTML")).json()["data"]["htmlBase64"]).decode()
+    assert f"<td>{pf.NO_BAND}</td><td>{p:.3f}</td><td>0.5000 / &mdash;</td>" in html
+    rendered = client.post("/inference/render-report", json={"result": json.loads(json.dumps(data))})
+    assert rendered.status_code == 200, rendered.json()
+
+
 def test_too_few_to_calibrate_stays_probability_only(client, served, fixed_patterns):
     fixed_patterns({pf.TOO_FEW[0]: 0.99})
     data = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
@@ -353,12 +367,14 @@ def test_threshold_set_is_picked_by_input_source(served, monkeypatch, tmp_path):
     lambda d: d["sources"].pop("image"),
     lambda d: d["sources"].update(image="nope"),
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.6),   # possible above present
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.5),   # possible equal to present
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(present=None),
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(status="maybe"),
 ])
 def test_invalid_calibration_files_are_refused(tmp_path, bad):
     doc = pf.calibration_doc()
     bad(doc)
-    with pytest.raises((ValueError, KeyError)):
+    with pytest.raises((ValueError, KeyError, TypeError)):
         read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))
 
 
@@ -370,12 +386,20 @@ def test_calibration_must_cover_exactly_the_probe_outputs(served, tmp_path):
 
 
 def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone():
-    """models/ecg77_thresholds.json: the released head's 77 output names, valid cutoffs, every source mapped;
-    the ACO cutoff (class_mapping.json) is unchanged."""
+    """models/ecg77_thresholds.json: the released head's 77 output names, F1-max set for every source, valid
+    cutoffs (possible below present, or no band), Youden kept for reference only; ACO cutoff unchanged."""
     shipped = json.loads((ROOT / "models/ecg77_thresholds.json").read_text())
     calibration = read_calibration()["ecg77_clean"]
     assert len(calibration) == 77
-    assert set(shipped["sources"]) == {"waveform", "pdf", "image"}
+    assert shipped["sources"] == {"waveform": "f1max", "pdf": "f1max", "image": "f1max"}
+    classes = shipped["sets"]["f1max"]["classes"]
+    for output, (status, cutoffs) in calibration.items():
+        if status == "calibrated":
+            entry = classes[output]
+            assert entry["present"] == entry["at_present"]["threshold"] == cutoffs["waveform"].present
+            band = entry["at_sens90"]["threshold"]
+            assert entry["possible"] == (band if band < entry["present"] else None)
+            assert "youden_reference" in entry
     calibrated = {o for o, (status, _) in calibration.items() if status == "calibrated"}
     too_few = {o for o, (status, _) in calibration.items() if status == "too few to calibrate"}
     assert calibrated | too_few == set(calibration) and len(calibrated) >= 70
@@ -384,7 +408,7 @@ def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone(
             assert shipped["sets"][set_name]["classes"][output]["n_pos"] < shipped["identity"]["min_positives"]
     h24 = {o: calibration[o][1]["waveform"] for o in ("Third Degree AV Block", "Junctional rhythm",
                                                       "Right bundle branch block")}
-    assert all(0 < c.possible <= c.present < 1 for c in h24.values())
+    assert all(c.set == "f1max" and 0 < c.possible < c.present < 1 for c in h24.values())
     assert json.loads((ROOT / "models/class_mapping.json").read_text())["aco"]["threshold"] == ACO_T
 
 

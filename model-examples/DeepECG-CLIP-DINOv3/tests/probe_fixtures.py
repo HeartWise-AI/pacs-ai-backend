@@ -65,14 +65,17 @@ def standard_heads(root: Path) -> None:
 
 
 TOO_FEW = PATTERNS[-2:]   # stand-ins for the classes with too few validation positives
+NO_BAND = PATTERNS[-3]    # a pattern whose sensitivity-0.90 cutoff is not below its F1-max cutoff
 
 
 def calibration_doc(outputs: list[str] = PATTERNS, image_shift: float = 0.0) -> dict:
-    """A models/ecg77_thresholds.json for synthetic heads: present 0.5 / possible 0.3 (waveform, pdf); the
-    image set is shifted by ``image_shift`` so a test can tell which set a source read."""
+    """A models/ecg77_thresholds.json for synthetic heads: present 0.5 / possible 0.3 (waveform, pdf), no
+    possible band for NO_BAND; the image set is shifted by ``image_shift`` so a test can tell which set a
+    source read."""
     def classes(shift: float) -> dict:
         return {o: ({"status": "too few to calibrate", "n_pos": 3} if o in TOO_FEW else
-                    {"status": "calibrated", "present": 0.5 + shift, "possible": 0.3 + shift})
+                    {"status": "calibrated", "present": 0.5 + shift,
+                     "possible": None if o == NO_BAND else 0.3 + shift, "youden_reference": {"threshold": 0.01}})
                 for o in outputs}
     sets = {"rendered": {"classes": classes(0.0)}}
     sources = {"waveform": "rendered", "pdf": "rendered", "image": "rendered"}
