@@ -237,7 +237,15 @@ func orthancUploadAudit() *orthancService.ElasticsearchUploadAudit {
 
 // RegisterOrthancUploadController performs dependency injection to the uploaded studies controller
 func (k *kernel) RegisterOrthancUploadController() orthancREST.OrthancUploadController {
-	return orthancREST.OrthancUploadController{Uploads: orthancStudyUploadRepository()}
+	return orthancREST.OrthancUploadController{
+		Uploads: orthancStudyUploadRepository(),
+		Modality: &orthancService.UploadModality{
+			Uploads:        orthancStudyUploadRepository(),
+			Owners:         orthancTenantStudyRepository(),
+			OrthancBaseURL: os.Getenv("ORTHANC_BASE_URL"),
+			Audit:          orthancUploadAudit(),
+		},
+	}
 }
 
 // OrthancUploadRetention deletes expired uploads from the shared Orthanc.
