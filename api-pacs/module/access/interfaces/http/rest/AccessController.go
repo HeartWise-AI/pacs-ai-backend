@@ -31,9 +31,27 @@ type RoleManager interface {
 	AssignCustomRole(ctx context.Context, tenantID, userID, roleID string) error
 }
 
-// AccessController serves /user/me/access and /user/roles.
+// TenantSettingsManager reads and changes the workspace access switches.
+type TenantSettingsManager interface {
+	GetTenantAccessSettings(ctx context.Context, tenantID string) (accessEntity.TenantAccessSettings, error)
+	UpdateTenantAccessSettings(ctx context.Context, tenantID string, settings accessEntity.TenantAccessSettings) (accessEntity.TenantAccessSettings, error)
+}
+
+// AccessController serves /user/me/access, /user/roles and
+// /user/access-settings.
 type AccessController struct {
-	Roles RoleManager
+	Roles    RoleManager
+	Settings TenantSettingsManager
+}
+
+// TenantAccessSettingsResponse is the body of the workspace switches.
+type TenantAccessSettingsResponse struct {
+	UsersCanUpload bool `json:"usersCanUpload"`
+}
+
+// TenantAccessSettingsRequest changes the workspace switches.
+type TenantAccessSettingsRequest struct {
+	UsersCanUpload *bool `json:"usersCanUpload"`
 }
 
 // AccessResponse is the effective access of the signed-in user.
@@ -62,6 +80,8 @@ type RoleResponse struct {
 type RoleListResponse struct {
 	Roles       []RoleResponse                 `json:"roles"`
 	Permissions []accessService.PermissionInfo `json:"permissions"`
+	// Settings are the workspace switches (absent when they cannot be read).
+	Settings *TenantAccessSettingsResponse `json:"settings,omitempty"`
 }
 
 // RoleRequest is the body of role create and update.
@@ -135,9 +155,39 @@ func (controller *AccessController) ListRoles(w http.ResponseWriter, r *http.Req
 	for _, view := range views {
 		roles = append(roles, toRoleResponse(view))
 	}
-	writeAccessSuccess(w, http.StatusOK, "Successfully retrieved roles.", RoleListResponse{
-		Roles: roles, Permissions: accessService.PermissionCatalog(),
-	})
+	response := RoleListResponse{Roles: roles, Permissions: accessService.PermissionCatalog()}
+	if controller.Settings != nil {
+		if settings, err := controller.Settings.GetTenantAccessSettings(r.Context(), tenantID); err == nil {
+			response.Settings = &TenantAccessSettingsResponse{UsersCanUpload: settings.UsersCanUpload}
+		}
+	}
+	writeAccessSuccess(w, http.StatusOK, "Successfully retrieved roles.", response)
+}
+
+// UpdateAccessSettings changes the workspace access switches (OWNER/ADMIN).
+func (controller *AccessController) UpdateAccessSettings(w http.ResponseWriter, r *http.Request) {
+	tenantID, _, ok := identity(r)
+	if !ok {
+		writeAccessError(w, apiError.UnauthorizedAccess)
+		return
+	}
+	if controller.Settings == nil {
+		writeAccessError(w, apiError.AccessUnavailable)
+		return
+	}
+	var request TenantAccessSettingsRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, roleRequestMaxBytes)).Decode(&request); err != nil || request.UsersCanUpload == nil {
+		writeAccessError(w, apiError.InvalidPayload)
+		return
+	}
+	settings, err := controller.Settings.UpdateTenantAccessSettings(r.Context(), tenantID,
+		accessEntity.TenantAccessSettings{UsersCanUpload: *request.UsersCanUpload})
+	if err != nil {
+		writeAccessError(w, err.Error())
+		return
+	}
+	writeAccessSuccess(w, http.StatusOK, "Successfully updated access settings.",
+		TenantAccessSettingsResponse{UsersCanUpload: settings.UsersCanUpload})
 }
 
 func decodeRoleRequest(r *http.Request) (accessService.RoleInput, error) {
