@@ -8,7 +8,7 @@
       "name": "HeartWise AI",
       "email": "hello@heartwise.ai"
     },
-    "version": "1.5.1"
+    "version": "1.5.2"
   },
   "servers": [
     {
@@ -121,14 +121,18 @@
                         "threshold": 0.05062838,
                         "positive": true,
                         "applicable": true,
-                        "applicableWhen": null
+                        "applicableWhen": null,
+                        "called": null,
+                        "possibleThreshold": null,
+                        "thresholdSet": null,
+                        "calibration": null
                       }
                     ],
                     "input": {
                       "source": "waveform",
                       "description": "DICOM 12-lead waveform, drawn with the training renderer"
                     },
-                    "notes": "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its validation set; an output without a threshold gives a probability only (positive is null). An output with applicableWhen is only interpreted when that output is positive."
+                    "notes": "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its validation set; an output without a threshold gives a probability only (positive is null). An output with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or above possibleThreshold (sensitivity 0.90 with a floor; only for the patterns listed in the threshold set, otherwise null), otherwise not called; a pattern with too few validation positives to calibrate stays probability only."
                   },
                   "modelRecommendations": {
                     "en": "<strong>Acute coronary occlusion suspected (probability 0.421).</strong> The model output is above the research threshold. Correlate with symptoms, serial ECGs and troponin. Research use only: do not change management on the basis of this output.",
@@ -234,7 +238,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "ECG",
-                    "version": "1.5.1",
+                    "version": "1.5.2",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -421,11 +425,11 @@
                         "Name": "DeepECG-CLIP-DINOv3",
                         "Description": "Research ECG model from one 12-lead ECG: acute coronary occlusion (ACO), from a DINOv3 ViT-B/16 encoder pretrained contrastively on MHI ECG images and reports, plus frozen linear-probe heads on the same encoder (77 ECG patterns, SHD, LVEF, AFib 5 y, HCM).",
                         "Developed_by": "HeartWise.AI / Montreal Heart Institute",
-                        "Version": "1.5.1"
+                        "Version": "1.5.2"
                       },
                       "Mechanism": {
                         "Outcome": "aco: acute coronary occlusion on the catheterization following the ECG (ACS cohort v6).",
-                        "Output": "One entry per head: probability (sigmoid), validation Youden threshold, positive flag. Every available head is returned by default; additionalMetadata.heads selects a subset.",
+                        "Output": "One entry per head: probability (sigmoid), validation Youden threshold, positive flag. The 77 ECG patterns are also called present (at or above their F1-max cutoff), possible (only for the patterns listed in the threshold set: at or above max(sensitivity-0.90 cutoff, floor)) or not called, with the threshold set named; patterns with too few validation positives stay probability only. Every available head is returned by default; additionalMetadata.heads selects a subset.",
                         "Target_population": "Adults with a 12-lead resting ECG in the MHI acute coronary syndrome cohort (development population).",
                         "Input_data_source": "One ECG per request, chosen from the study: DICOM 12-lead or general ECG waveform first, then an Encapsulated PDF holding a vector ECG (standard 3x4 + lead II rhythm layout), then a single-frame ECG image; earliest acquisition first.",
                         "Input_data_type": "dicom",
@@ -446,7 +450,7 @@
                         "Research_only": "No regulatory clearance, no calibration analysis, no external validation.",
                         "Input_fidelity": "Waveforms sampled at a multiple of 250 Hz give the training pixels exactly (training renderer, MUSE-era style); about 30% of training pages came from a later render style, on which outputs differ slightly. PDFs are redrawn from their vector traces (close, not identical). Images are used as they are and were only seen through training augmentation.",
                         "Pretraining_overlap": "311 of 4,371 test patients have another ECG in the encoder's pretraining corpus; without them the aco AUROC is 0.90.",
-                        "Thresholds": "Youden points on the augmented validation split; no clinical operating point chosen.",
+                        "Thresholds": "ACO, SHD, LVEF and the other binary heads: Youden points of their validation split (unchanged since 1.1.0). 77 ECG patterns (since 1.5.2): F1-max cutoffs (present) and, for the patterns listed in the threshold set only, sensitivity-0.90 cutoffs with a floor (possible) fitted on an enriched sample of the DeepECG-PNG validation split rendered with the training renderer (models/ecg77_thresholds.json); the same set is applied to waveform, PDF and image inputs, so image inputs that do not look like training pages are less reliable. No clinical operating point chosen.",
                         "License": "Weights derive from Meta DINOv3 and are subject to the DINOv3 license."
                       },
                       "Artifact_provenance": {
@@ -460,7 +464,7 @@
                       "Résumé": {
                         "Nom": "DeepECG-CLIP-DINOv3",
                         "Description": "Modèle ECG de recherche : occlusion coronarienne aiguë (OCA), à partir d'un ECG 12 dérivations, et têtes de sondage linéaire (77 anomalies ECG, cardiopathie structurelle, FEVG, FA à 5 ans, CMH).",
-                        "Version": "1.5.1"
+                        "Version": "1.5.2"
                       },
                       "Performance": {
                         "OCA": "ASC 0,92 (IC 95 % 0,89-0,93), sensibilité 0,83, spécificité 0,87 au seuil 0,0506 (test ICM, 9 021 ECG)."
@@ -820,7 +824,7 @@
             "properties": {
               "predictions": {
                 "type": "object",
-                "description": "predictions.heads: one entry per output (id, head, label, description, task, kind, probability, threshold, positive, applicable, applicableWhen); predictions.input: which DICOM object was read."
+                "description": "predictions.heads: one entry per output (id, head, label, description, task, kind, probability, threshold, positive, applicable, applicableWhen, called, possibleThreshold, thresholdSet, calibration; the last four are set for the 77 ECG patterns: called = present | possible | not called, or null with calibration 'too few to calibrate'); predictions.input: which DICOM object was read."
               },
               "diagnosis": {
                 "type": "string",

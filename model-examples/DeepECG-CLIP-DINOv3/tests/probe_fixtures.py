@@ -62,3 +62,31 @@ def standard_heads(root: Path) -> None:
     write_head(root, "ecg77_clean", PATTERNS, {}, seed=2, standardize=False)
     write_head(root, "lvef_le40_clean", ["LVEF<=40"], {"LVEF<=40": 0.2}, seed=1)
     write_head(root, "shd_clean", ["SHD"], {"SHD": 0.5}, seed=3)
+
+
+TOO_FEW = PATTERNS[-2:]   # stand-ins for the classes with too few validation positives
+NO_BAND = PATTERNS[-3]    # a pattern without a possible band (not in possible_band_classes)
+
+
+def calibration_doc(outputs: list[str] = PATTERNS, image_shift: float = 0.0) -> dict:
+    """A models/ecg77_thresholds.json for synthetic heads: present 0.5, sensitivity-0.90 cutoff 0.3 (waveform,
+    pdf); every calibrated pattern but NO_BAND has a possible band (so possible = 0.3), no floor; the image set
+    is shifted by ``image_shift`` so a test can tell which set a source read."""
+    def classes(shift: float) -> dict:
+        return {o: ({"status": "too few to calibrate", "n_pos": 3} if o in TOO_FEW else
+                    {"status": "calibrated", "present": 0.5 + shift, "at_sens90": {"threshold": 0.3 + shift},
+                     "youden_reference": {"threshold": 0.01}})
+                for o in outputs}
+    band = [o for o in outputs if o not in TOO_FEW and o != NO_BAND]
+    sets = {"rendered": {"possible_band_classes": band, "possible_min_probability": None, "classes": classes(0.0)}}
+    sources = {"waveform": "rendered", "pdf": "rendered", "image": "rendered"}
+    if image_shift:
+        sets["image"] = {"possible_band_classes": band, "possible_min_probability": None,
+                         "classes": classes(image_shift)}
+        sources["image"] = "image"
+    return {"head": "ecg77_clean", "sources": sources, "sets": sets}
+
+
+def write_calibration(path: Path, doc: dict | None = None) -> Path:
+    path.write_text(json.dumps(doc or calibration_doc()))
+    return path
