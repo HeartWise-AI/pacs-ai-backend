@@ -1,0 +1,1918 @@
+{
+ "_comment": "Per-class cutoffs of the 77-pattern frozen probe (ecg77_clean). present = Youden, possible = highest cutoff with sensitivity >= 0.90 (capped at present). Fitted on rendered training pages of the DeepECG-PNG validation split; one set for every input source. Aggregates only.",
+ "head": "ecg77_clean",
+ "identity": {
+  "model": "DeepECG-CLIP-DINOv3",
+  "container_version_scored": "1.5.1",
+  "hf_model_revision": "7d35c2e75b8013097c9bb4a578750434e9e10be2",
+  "weights_sha256": {
+   "base/epoch_030.pt (frozen encoder read by the probe)": "335aaec39064d009c31710a96fe17d98450d85611c5bb0271ce3aad118149ae6",
+   "probes/ecg77_clean/classifier.safetensors": "b969252e48484c5a43b20ab9fb4a03996397d657614f4233f4dcb2e31ed05821",
+   "aco/best_model.pth (manifest checkpoint, not used by these outputs)": "49db22c3f252d6ba13ec87562df07e4da4d68e5d1ca282dffb484b7c10459026"
+  },
+  "input_path": "training-renderer pages (stored DeepECG-PNG PNGs) through the container's page preprocessing; the waveform path draws the same pixels (training renderer), PDFs are redrawn with it",
+  "split": "val (the probe head was fitted on train; val was not used to fit it)",
+  "label_rule": "positive = label >= 1 (labels take 0-4; with this rule the val positive counts equal those recorded by the probe fit, e.g. Sinusal 113,780)",
+  "sample": "14182 ECGs of 8099 patients: 12,000 random + enrichment to >= 200 positives per class where available; inverse-inclusion weights restore val prevalence; hosp24 benchmark patients excluded",
+  "bootstrap": "1000 resamples of patients with replacement, seed 42",
+  "min_positives": 30,
+  "classes_calibrated": 75,
+  "classes_total": 77,
+  "date": "2026-12-03"
+ },
+ "sources": {
+  "waveform": "val-youden-2026-12-03",
+  "pdf": "val-youden-2026-12-03",
+  "image": "val-youden-2026-12-03"
+ },
+ "sets": {
+  "val-youden-2026-12-03": {
+   "description": "Youden / sensitivity-0.90 cutoffs on DeepECG-PNG val, training-renderer pages",
+   "classes": {
+    "Sinusal": {
+     "status": "calibrated",
+     "present": 0.791514,
+     "possible": 0.791514,
+     "n_pos": 10643,
+     "present_sens_spec": [
+      0.9619,
+      0.9556
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9801
+     ],
+     "f1max": 0.506717,
+     "auroc": [
+      0.9893,
+      0.9874,
+      0.991
+     ],
+     "auprc": [
+      0.9964,
+      0.9956,
+      0.997
+     ]
+    },
+    "Regular": {
+     "status": "calibrated",
+     "present": 0.9015,
+     "possible": 0.9015,
+     "n_pos": 11975,
+     "present_sens_spec": [
+      0.9462,
+      0.9574
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9726
+     ],
+     "f1max": 0.431147,
+     "auroc": [
+      0.9872,
+      0.9846,
+      0.9894
+     ],
+     "auprc": [
+      0.9975,
+      0.9966,
+      0.9981
+     ]
+    },
+    "Monomorph": {
+     "status": "calibrated",
+     "present": 0.924768,
+     "possible": 0.924065,
+     "n_pos": 12737,
+     "present_sens_spec": [
+      0.8997,
+      0.9141
+     ],
+     "possible_sens_spec": [
+      0.9001,
+      0.9121
+     ],
+     "f1max": 0.453415,
+     "auroc": [
+      0.9648,
+      0.9603,
+      0.9688
+     ],
+     "auprc": [
+      0.9965,
+      0.9959,
+      0.9971
+     ]
+    },
+    "QS complex in V1-V2-V3": {
+     "status": "calibrated",
+     "present": 0.024294,
+     "possible": 0.024294,
+     "n_pos": 400,
+     "present_sens_spec": [
+      0.9552,
+      0.9412
+     ],
+     "possible_sens_spec": [
+      0.901,
+      0.9675
+     ],
+     "f1max": 0.442368,
+     "auroc": [
+      0.9856,
+      0.981,
+      0.9895
+     ],
+     "auprc": [
+      0.7871,
+      0.7407,
+      0.8289
+     ]
+    },
+    "R complex in V5-V6": {
+     "status": "calibrated",
+     "present": 0.038524,
+     "possible": 0.038524,
+     "n_pos": 919,
+     "present_sens_spec": [
+      0.9506,
+      0.9413
+     ],
+     "possible_sens_spec": [
+      0.9008,
+      0.9698
+     ],
+     "f1max": 0.305764,
+     "auroc": [
+      0.9856,
+      0.9824,
+      0.9887
+     ],
+     "auprc": [
+      0.865,
+      0.8388,
+      0.8902
+     ]
+    },
+    "T wave inversion (inferior - II, III, aVF)": {
+     "status": "calibrated",
+     "present": 0.244564,
+     "possible": 0.09339,
+     "n_pos": 2896,
+     "present_sens_spec": [
+      0.7463,
+      0.8531
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.6621
+     ],
+     "f1max": 0.357197,
+     "auroc": [
+      0.8886,
+      0.881,
+      0.8956
+     ],
+     "auprc": [
+      0.7103,
+      0.6899,
+      0.7287
+     ]
+    },
+    "Left bundle branch block": {
+     "status": "calibrated",
+     "present": 0.046811,
+     "possible": 0.046811,
+     "n_pos": 863,
+     "present_sens_spec": [
+      0.92,
+      0.933
+     ],
+     "possible_sens_spec": [
+      0.9012,
+      0.9439
+     ],
+     "f1max": 0.53778,
+     "auroc": [
+      0.9763,
+      0.9706,
+      0.9815
+     ],
+     "auprc": [
+      0.8661,
+      0.8439,
+      0.8869
+     ]
+    },
+    "RaVL > 11 mm": {
+     "status": "calibrated",
+     "present": 0.040692,
+     "possible": 0.040692,
+     "n_pos": 839,
+     "present_sens_spec": [
+      0.9451,
+      0.929
+     ],
+     "possible_sens_spec": [
+      0.9006,
+      0.9513
+     ],
+     "f1max": 0.34649,
+     "auroc": [
+      0.9778,
+      0.9725,
+      0.9824
+     ],
+     "auprc": [
+      0.7859,
+      0.753,
+      0.816
+     ]
+    },
+    "SV1 + RV5 or RV6 > 35 mm": {
+     "status": "calibrated",
+     "present": 0.020833,
+     "possible": 0.020833,
+     "n_pos": 406,
+     "present_sens_spec": [
+      0.9395,
+      0.9283
+     ],
+     "possible_sens_spec": [
+      0.902,
+      0.9562
+     ],
+     "f1max": 0.21028,
+     "auroc": [
+      0.9817,
+      0.977,
+      0.9857
+     ],
+     "auprc": [
+      0.6726,
+      0.611,
+      0.7316
+     ]
+    },
+    "T wave inversion (lateral -I, aVL, V5-V6)": {
+     "status": "calibrated",
+     "present": 0.189106,
+     "possible": 0.098894,
+     "n_pos": 2793,
+     "present_sens_spec": [
+      0.8168,
+      0.8307
+     ],
+     "possible_sens_spec": [
+      0.9004,
+      0.7123
+     ],
+     "f1max": 0.278683,
+     "auroc": [
+      0.9042,
+      0.8976,
+      0.9103
+     ],
+     "auprc": [
+      0.7442,
+      0.7268,
+      0.7613
+     ]
+    },
+    "T wave inversion (anterior - V3-V4)": {
+     "status": "calibrated",
+     "present": 0.07316,
+     "possible": 0.064839,
+     "n_pos": 1322,
+     "present_sens_spec": [
+      0.8903,
+      0.8349
+     ],
+     "possible_sens_spec": [
+      0.9005,
+      0.8188
+     ],
+     "f1max": 0.276172,
+     "auroc": [
+      0.9365,
+      0.9294,
+      0.9432
+     ],
+     "auprc": [
+      0.6754,
+      0.6421,
+      0.7065
+     ]
+    },
+    "Left axis deviation": {
+     "status": "calibrated",
+     "present": 0.182318,
+     "possible": 0.084058,
+     "n_pos": 2330,
+     "present_sens_spec": [
+      0.8472,
+      0.9221
+     ],
+     "possible_sens_spec": [
+      0.9002,
+      0.8346
+     ],
+     "f1max": 0.398397,
+     "auroc": [
+      0.9463,
+      0.9404,
+      0.9519
+     ],
+     "auprc": [
+      0.8483,
+      0.8322,
+      0.8633
+     ]
+    },
+    "Left ventricular hypertrophy": {
+     "status": "calibrated",
+     "present": 0.107674,
+     "possible": 0.107674,
+     "n_pos": 1980,
+     "present_sens_spec": [
+      0.917,
+      0.9665
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.976
+     ],
+     "f1max": 0.412855,
+     "auroc": [
+      0.9793,
+      0.9752,
+      0.9832
+     ],
+     "auprc": [
+      0.9372,
+      0.9277,
+      0.9466
+     ]
+    },
+    "Bradycardia": {
+     "status": "calibrated",
+     "present": 0.136499,
+     "possible": 0.136499,
+     "n_pos": 2626,
+     "present_sens_spec": [
+      0.9706,
+      0.975
+     ],
+     "possible_sens_spec": [
+      0.9004,
+      0.9962
+     ],
+     "f1max": 0.561405,
+     "auroc": [
+      0.9945,
+      0.9927,
+      0.996
+     ],
+     "auprc": [
+      0.9842,
+      0.98,
+      0.9877
+     ]
+    },
+    "Q wave (inferior - II, III, aVF)": {
+     "status": "calibrated",
+     "present": 0.106022,
+     "possible": 0.078634,
+     "n_pos": 2045,
+     "present_sens_spec": [
+      0.8859,
+      0.9133
+     ],
+     "possible_sens_spec": [
+      0.9002,
+      0.8905
+     ],
+     "f1max": 0.444777,
+     "auroc": [
+      0.9576,
+      0.9522,
+      0.9632
+     ],
+     "auprc": [
+      0.851,
+      0.8324,
+      0.8682
+     ]
+    },
+    "Afib": {
+     "status": "calibrated",
+     "present": 0.041858,
+     "possible": 0.041858,
+     "n_pos": 1366,
+     "present_sens_spec": [
+      0.9806,
+      0.9554
+     ],
+     "possible_sens_spec": [
+      0.9005,
+      0.9868
+     ],
+     "f1max": 0.419028,
+     "auroc": [
+      0.9942,
+      0.9929,
+      0.9953
+     ],
+     "auprc": [
+      0.9472,
+      0.9357,
+      0.9571
+     ]
+    },
+    "Irregularly irregular": {
+     "status": "calibrated",
+     "present": 0.113308,
+     "possible": 0.113308,
+     "n_pos": 1607,
+     "present_sens_spec": [
+      0.9508,
+      0.9453
+     ],
+     "possible_sens_spec": [
+      0.9004,
+      0.9693
+     ],
+     "f1max": 0.468085,
+     "auroc": [
+      0.9888,
+      0.987,
+      0.9904
+     ],
+     "auprc": [
+      0.9304,
+      0.9207,
+      0.9404
+     ]
+    },
+    "Atrial tachycardia (>= 100 BPM)": {
+     "status": "calibrated",
+     "present": 0.036771,
+     "possible": 0.036771,
+     "n_pos": 1096,
+     "present_sens_spec": [
+      0.9535,
+      0.9608
+     ],
+     "possible_sens_spec": [
+      0.9011,
+      0.9874
+     ],
+     "f1max": 0.277491,
+     "auroc": [
+      0.9887,
+      0.986,
+      0.9911
+     ],
+     "auprc": [
+      0.9115,
+      0.8842,
+      0.9343
+     ]
+    },
+    "Nonspecific intraventricular conduction delay": {
+     "status": "calibrated",
+     "present": 0.029321,
+     "possible": 0.029321,
+     "n_pos": 463,
+     "present_sens_spec": [
+      0.929,
+      0.9252
+     ],
+     "possible_sens_spec": [
+      0.9001,
+      0.9333
+     ],
+     "f1max": 0.261696,
+     "auroc": [
+      0.9708,
+      0.9624,
+      0.9777
+     ],
+     "auprc": [
+      0.6068,
+      0.5458,
+      0.6662
+     ]
+    },
+    "Premature ventricular complex": {
+     "status": "calibrated",
+     "present": 0.061262,
+     "possible": 0.061262,
+     "n_pos": 1224,
+     "present_sens_spec": [
+      0.9271,
+      0.9498
+     ],
+     "possible_sens_spec": [
+      0.901,
+      0.9645
+     ],
+     "f1max": 0.333491,
+     "auroc": [
+      0.9722,
+      0.9653,
+      0.9785
+     ],
+     "auprc": [
+      0.8512,
+      0.8294,
+      0.8719
+     ]
+    },
+    "Polymorph": {
+     "status": "calibrated",
+     "present": 0.016897,
+     "possible": 0.01517,
+     "n_pos": 290,
+     "present_sens_spec": [
+      0.8987,
+      0.8952
+     ],
+     "possible_sens_spec": [
+      0.9035,
+      0.8881
+     ],
+     "f1max": 0.32586,
+     "auroc": [
+      0.9466,
+      0.9288,
+      0.9627
+     ],
+     "auprc": [
+      0.4673,
+      0.4005,
+      0.5306
+     ]
+    },
+    "T wave inversion (septal- V1-V2)": {
+     "status": "calibrated",
+     "present": 0.109815,
+     "possible": 0.047999,
+     "n_pos": 1512,
+     "present_sens_spec": [
+      0.7952,
+      0.8573
+     ],
+     "possible_sens_spec": [
+      0.9006,
+      0.7216
+     ],
+     "f1max": 0.320156,
+     "auroc": [
+      0.9088,
+      0.8993,
+      0.9176
+     ],
+     "auprc": [
+      0.6587,
+      0.6248,
+      0.6891
+     ]
+    },
+    "Right bundle branch block": {
+     "status": "calibrated",
+     "present": 0.079392,
+     "possible": 0.079392,
+     "n_pos": 1425,
+     "present_sens_spec": [
+      0.9311,
+      0.9665
+     ],
+     "possible_sens_spec": [
+      0.9009,
+      0.9817
+     ],
+     "f1max": 0.413898,
+     "auroc": [
+      0.9843,
+      0.9798,
+      0.9883
+     ],
+     "auprc": [
+      0.9338,
+      0.9203,
+      0.9459
+     ]
+    },
+    "Ventricular paced": {
+     "status": "calibrated",
+     "present": 0.040374,
+     "possible": 0.040374,
+     "n_pos": 694,
+     "present_sens_spec": [
+      0.9768,
+      0.9797
+     ],
+     "possible_sens_spec": [
+      0.901,
+      0.9969
+     ],
+     "f1max": 0.508055,
+     "auroc": [
+      0.9962,
+      0.9927,
+      0.9982
+     ],
+     "auprc": [
+      0.9703,
+      0.9598,
+      0.9789
+     ]
+    },
+    "ST elevation (anterior - V3-V4)": {
+     "status": "calibrated",
+     "present": 0.009671,
+     "possible": 0.009671,
+     "n_pos": 256,
+     "present_sens_spec": [
+      0.912,
+      0.9208
+     ],
+     "possible_sens_spec": [
+      0.9001,
+      0.9282
+     ],
+     "f1max": 0.210171,
+     "auroc": [
+      0.9676,
+      0.9564,
+      0.9772
+     ],
+     "auprc": [
+      0.5736,
+      0.5004,
+      0.6384
+     ]
+    },
+    "ST elevation (septal - V1-V2)": {
+     "status": "calibrated",
+     "present": 0.012222,
+     "possible": 0.009206,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.8916,
+      0.9359
+     ],
+     "possible_sens_spec": [
+      0.9035,
+      0.9229
+     ],
+     "f1max": 0.325577,
+     "auroc": [
+      0.9749,
+      0.9671,
+      0.9816
+     ],
+     "auprc": [
+      0.4838,
+      0.4062,
+      0.5636
+     ]
+    },
+    "1st degree AV block": {
+     "status": "calibrated",
+     "present": 0.053836,
+     "possible": 0.053836,
+     "n_pos": 1272,
+     "present_sens_spec": [
+      0.9345,
+      0.9382
+     ],
+     "possible_sens_spec": [
+      0.9005,
+      0.9589
+     ],
+     "f1max": 0.49737,
+     "auroc": [
+      0.9842,
+      0.9812,
+      0.9869
+     ],
+     "auprc": [
+      0.9019,
+      0.8867,
+      0.9181
+     ]
+    },
+    "Premature atrial complex": {
+     "status": "calibrated",
+     "present": 0.022953,
+     "possible": 0.022953,
+     "n_pos": 533,
+     "present_sens_spec": [
+      0.9406,
+      0.8989
+     ],
+     "possible_sens_spec": [
+      0.9016,
+      0.9181
+     ],
+     "f1max": 0.358658,
+     "auroc": [
+      0.9704,
+      0.9629,
+      0.9764
+     ],
+     "auprc": [
+      0.6673,
+      0.6236,
+      0.7146
+     ]
+    },
+    "Atrial flutter": {
+     "status": "calibrated",
+     "present": 0.017685,
+     "possible": 0.017685,
+     "n_pos": 291,
+     "present_sens_spec": [
+      0.9302,
+      0.9622
+     ],
+     "possible_sens_spec": [
+      0.9009,
+      0.9717
+     ],
+     "f1max": 0.319198,
+     "auroc": [
+      0.9779,
+      0.9686,
+      0.9868
+     ],
+     "auprc": [
+      0.6426,
+      0.5776,
+      0.7147
+     ]
+    },
+    "rSR' in V1-V2": {
+     "status": "calibrated",
+     "present": 0.018157,
+     "possible": 0.018157,
+     "n_pos": 567,
+     "present_sens_spec": [
+      0.9539,
+      0.9426
+     ],
+     "possible_sens_spec": [
+      0.9011,
+      0.9671
+     ],
+     "f1max": 0.289108,
+     "auroc": [
+      0.9823,
+      0.977,
+      0.9871
+     ],
+     "auprc": [
+      0.7953,
+      0.7553,
+      0.8314
+     ]
+    },
+    "qRS in V5-V6-I, aVL": {
+     "status": "calibrated",
+     "present": 0.009452,
+     "possible": 0.009452,
+     "n_pos": 295,
+     "present_sens_spec": [
+      0.9256,
+      0.8994
+     ],
+     "possible_sens_spec": [
+      0.9037,
+      0.9158
+     ],
+     "f1max": 0.197773,
+     "auroc": [
+      0.9712,
+      0.9622,
+      0.9788
+     ],
+     "auprc": [
+      0.5601,
+      0.4994,
+      0.6316
+     ]
+    },
+    "Left anterior fascicular block": {
+     "status": "calibrated",
+     "present": 0.032906,
+     "possible": 0.024409,
+     "n_pos": 469,
+     "present_sens_spec": [
+      0.8948,
+      0.9335
+     ],
+     "possible_sens_spec": [
+      0.9013,
+      0.9201
+     ],
+     "f1max": 0.317427,
+     "auroc": [
+      0.9688,
+      0.958,
+      0.9772
+     ],
+     "auprc": [
+      0.672,
+      0.6129,
+      0.7346
+     ]
+    },
+    "Right axis deviation": {
+     "status": "calibrated",
+     "present": 0.010152,
+     "possible": 0.010152,
+     "n_pos": 324,
+     "present_sens_spec": [
+      0.9915,
+      0.9585
+     ],
+     "possible_sens_spec": [
+      0.9024,
+      0.987
+     ],
+     "f1max": 0.272903,
+     "auroc": [
+      0.9945,
+      0.9922,
+      0.9964
+     ],
+     "auprc": [
+      0.8252,
+      0.7787,
+      0.8683
+     ]
+    },
+    "2nd degree AV block - mobitz 1": {
+     "status": "calibrated",
+     "present": 0.005875,
+     "possible": 0.003192,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.8644,
+      0.9272
+     ],
+     "possible_sens_spec": [
+      0.903,
+      0.8757
+     ],
+     "f1max": 0.183762,
+     "auroc": [
+      0.9527,
+      0.9344,
+      0.9682
+     ],
+     "auprc": [
+      0.4486,
+      0.3649,
+      0.5375
+     ]
+    },
+    "ST depression (inferior - II, III, aVF)": {
+     "status": "calibrated",
+     "present": 0.009929,
+     "possible": 0.007853,
+     "n_pos": 224,
+     "present_sens_spec": [
+      0.8973,
+      0.9275
+     ],
+     "possible_sens_spec": [
+      0.9014,
+      0.9167
+     ],
+     "f1max": 0.366271,
+     "auroc": [
+      0.9607,
+      0.9387,
+      0.9776
+     ],
+     "auprc": [
+      0.553,
+      0.4735,
+      0.6338
+     ]
+    },
+    "Acute pericarditis": {
+     "status": "calibrated",
+     "present": 0.002865,
+     "possible": 0.002865,
+     "n_pos": 221,
+     "present_sens_spec": [
+      0.9605,
+      0.958
+     ],
+     "possible_sens_spec": [
+      0.9035,
+      0.9803
+     ],
+     "f1max": 0.357856,
+     "auroc": [
+      0.9856,
+      0.9766,
+      0.9925
+     ],
+     "auprc": [
+      0.4995,
+      0.4175,
+      0.5926
+     ]
+    },
+    "ST elevation (inferior - II, III, aVF)": {
+     "status": "calibrated",
+     "present": 0.011903,
+     "possible": 0.011903,
+     "n_pos": 414,
+     "present_sens_spec": [
+      0.9328,
+      0.9275
+     ],
+     "possible_sens_spec": [
+      0.9031,
+      0.9477
+     ],
+     "f1max": 0.200357,
+     "auroc": [
+      0.9784,
+      0.9689,
+      0.9861
+     ],
+     "auprc": [
+      0.6126,
+      0.5401,
+      0.6813
+     ]
+    },
+    "Low voltage": {
+     "status": "calibrated",
+     "present": 0.016088,
+     "possible": 0.016088,
+     "n_pos": 492,
+     "present_sens_spec": [
+      0.9563,
+      0.9273
+     ],
+     "possible_sens_spec": [
+      0.9022,
+      0.9704
+     ],
+     "f1max": 0.410716,
+     "auroc": [
+      0.9792,
+      0.9704,
+      0.9864
+     ],
+     "auprc": [
+      0.821,
+      0.783,
+      0.8567
+     ]
+    },
+    "Regularly irregular": {
+     "status": "calibrated",
+     "present": 0.023962,
+     "possible": 0.023962,
+     "n_pos": 838,
+     "present_sens_spec": [
+      0.9387,
+      0.9058
+     ],
+     "possible_sens_spec": [
+      0.9012,
+      0.939
+     ],
+     "f1max": 0.259905,
+     "auroc": [
+      0.97,
+      0.9633,
+      0.9759
+     ],
+     "auprc": [
+      0.8071,
+      0.7815,
+      0.833
+     ]
+    },
+    "Junctional rhythm": {
+     "status": "calibrated",
+     "present": 0.009101,
+     "possible": 0.009101,
+     "n_pos": 311,
+     "present_sens_spec": [
+      0.9571,
+      0.8493
+     ],
+     "possible_sens_spec": [
+      0.9037,
+      0.8879
+     ],
+     "f1max": 0.275025,
+     "auroc": [
+      0.9622,
+      0.9541,
+      0.9703
+     ],
+     "auprc": [
+      0.4766,
+      0.4102,
+      0.5429
+     ]
+    },
+    "Left atrial enlargement": {
+     "status": "calibrated",
+     "present": 0.026281,
+     "possible": 0.026281,
+     "n_pos": 448,
+     "present_sens_spec": [
+      0.9136,
+      0.9431
+     ],
+     "possible_sens_spec": [
+      0.9007,
+      0.9482
+     ],
+     "f1max": 0.201135,
+     "auroc": [
+      0.9745,
+      0.9658,
+      0.9817
+     ],
+     "auprc": [
+      0.7121,
+      0.6572,
+      0.7581
+     ]
+    },
+    "ST elevation (lateral - I, aVL, V5-V6)": {
+     "status": "calibrated",
+     "present": 0.008405,
+     "possible": 0.008405,
+     "n_pos": 229,
+     "present_sens_spec": [
+      0.936,
+      0.9495
+     ],
+     "possible_sens_spec": [
+      0.9076,
+      0.9617
+     ],
+     "f1max": 0.27327,
+     "auroc": [
+      0.9782,
+      0.9608,
+      0.9899
+     ],
+     "auprc": [
+      0.5719,
+      0.4883,
+      0.6581
+     ]
+    },
+    "Atrial paced": {
+     "status": "calibrated",
+     "present": 0.003432,
+     "possible": 0.003432,
+     "n_pos": 227,
+     "present_sens_spec": [
+      0.9834,
+      0.9537
+     ],
+     "possible_sens_spec": [
+      0.905,
+      0.9941
+     ],
+     "f1max": 0.262962,
+     "auroc": [
+      0.9962,
+      0.9946,
+      0.9976
+     ],
+     "auprc": [
+      0.8704,
+      0.8218,
+      0.9129
+     ]
+    },
+    "Right ventricular hypertrophy": {
+     "status": "calibrated",
+     "present": 0.007616,
+     "possible": 0.007616,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.9391,
+      0.9478
+     ],
+     "possible_sens_spec": [
+      0.9029,
+      0.967
+     ],
+     "f1max": 0.228195,
+     "auroc": [
+      0.9813,
+      0.9683,
+      0.9906
+     ],
+     "auprc": [
+      0.6417,
+      0.5373,
+      0.7308
+     ]
+    },
+    "Delta wave": {
+     "status": "calibrated",
+     "present": 0.000948,
+     "possible": 0.000948,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.955,
+      0.9764
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9945
+     ],
+     "f1max": 0.24481,
+     "auroc": [
+      0.9896,
+      0.9805,
+      0.996
+     ],
+     "auprc": [
+      0.7086,
+      0.5865,
+      0.8118
+     ]
+    },
+    "Wolff-Parkinson-White (Pre-excitation syndrome)": {
+     "status": "calibrated",
+     "present": 0.00111,
+     "possible": 0.00111,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.955,
+      0.9823
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9948
+     ],
+     "f1max": 0.15106,
+     "auroc": [
+      0.9918,
+      0.9852,
+      0.9968
+     ],
+     "auprc": [
+      0.7193,
+      0.6053,
+      0.8245
+     ]
+    },
+    "Prolonged QT": {
+     "status": "calibrated",
+     "present": 0.058652,
+     "possible": 0.022395,
+     "n_pos": 687,
+     "present_sens_spec": [
+      0.8321,
+      0.9056
+     ],
+     "possible_sens_spec": [
+      0.9001,
+      0.8004
+     ],
+     "f1max": 0.279189,
+     "auroc": [
+      0.9315,
+      0.9198,
+      0.942
+     ],
+     "auprc": [
+      0.5762,
+      0.5331,
+      0.6168
+     ]
+    },
+    "ST depression (anterior - V3-V4)": {
+     "status": "calibrated",
+     "present": 0.003007,
+     "possible": 0.003007,
+     "n_pos": 260,
+     "present_sens_spec": [
+      0.9839,
+      0.9229
+     ],
+     "possible_sens_spec": [
+      0.9003,
+      0.9601
+     ],
+     "f1max": 0.318145,
+     "auroc": [
+      0.9864,
+      0.9823,
+      0.9897
+     ],
+     "auprc": [
+      0.6077,
+      0.4998,
+      0.7001
+     ]
+    },
+    "QRS complex negative in III": {
+     "status": "calibrated",
+     "present": 0.125729,
+     "possible": 0.062972,
+     "n_pos": 2043,
+     "present_sens_spec": [
+      0.8017,
+      0.7871
+     ],
+     "possible_sens_spec": [
+      0.9003,
+      0.6614
+     ],
+     "f1max": 0.345348,
+     "auroc": [
+      0.8805,
+      0.8726,
+      0.8884
+     ],
+     "auprc": [
+      0.6123,
+      0.586,
+      0.6377
+     ]
+    },
+    "Q wave (lateral- I, aVL, V5-V6)": {
+     "status": "calibrated",
+     "present": 0.02523,
+     "possible": 0.02523,
+     "n_pos": 491,
+     "present_sens_spec": [
+      0.9344,
+      0.9351
+     ],
+     "possible_sens_spec": [
+      0.9025,
+      0.9561
+     ],
+     "f1max": 0.469053,
+     "auroc": [
+      0.9818,
+      0.9772,
+      0.9859
+     ],
+     "auprc": [
+      0.7278,
+      0.6698,
+      0.779
+     ]
+    },
+    "Supraventricular tachycardia": {
+     "status": "calibrated",
+     "present": 0.003099,
+     "possible": 0.002761,
+     "n_pos": 211,
+     "present_sens_spec": [
+      0.8965,
+      0.8724
+     ],
+     "possible_sens_spec": [
+      0.9002,
+      0.8626
+     ],
+     "f1max": 0.17059,
+     "auroc": [
+      0.962,
+      0.9521,
+      0.9709
+     ],
+     "auprc": [
+      0.396,
+      0.3145,
+      0.4779
+     ]
+    },
+    "ST downslopping": {
+     "status": "calibrated",
+     "present": 0.075587,
+     "possible": 0.075587,
+     "n_pos": 1525,
+     "present_sens_spec": [
+      0.9099,
+      0.8945
+     ],
+     "possible_sens_spec": [
+      0.9003,
+      0.9017
+     ],
+     "f1max": 0.31123,
+     "auroc": [
+      0.9632,
+      0.9584,
+      0.968
+     ],
+     "auprc": [
+      0.784,
+      0.7574,
+      0.8106
+     ]
+    },
+    "ST depression (lateral - I, avL, V5-V6)": {
+     "status": "calibrated",
+     "present": 0.037828,
+     "possible": 0.025149,
+     "n_pos": 453,
+     "present_sens_spec": [
+      0.8801,
+      0.9169
+     ],
+     "possible_sens_spec": [
+      0.9022,
+      0.8876
+     ],
+     "f1max": 0.298715,
+     "auroc": [
+      0.962,
+      0.9528,
+      0.9694
+     ],
+     "auprc": [
+      0.653,
+      0.5964,
+      0.6991
+     ]
+    },
+    "2nd degree AV block - mobitz 2": {
+     "status": "calibrated",
+     "present": 0.010224,
+     "possible": 0.010224,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.9585,
+      0.9556
+     ],
+     "possible_sens_spec": [
+      0.9015,
+      0.9752
+     ],
+     "f1max": 0.316364,
+     "auroc": [
+      0.9881,
+      0.983,
+      0.9922
+     ],
+     "auprc": [
+      0.6422,
+      0.5663,
+      0.7198
+     ]
+    },
+    "U wave": {
+     "status": "calibrated",
+     "present": 0.000506,
+     "possible": 0.000506,
+     "n_pos": 127,
+     "present_sens_spec": [
+      0.9843,
+      0.9627
+     ],
+     "possible_sens_spec": [
+      0.9055,
+      0.9957
+     ],
+     "f1max": 0.253015,
+     "auroc": [
+      0.997,
+      0.995,
+      0.9985
+     ],
+     "auprc": [
+      0.6399,
+      0.5112,
+      0.7683
+     ]
+    },
+    "R/S ratio in V1-V2 >1": {
+     "status": "calibrated",
+     "present": 0.009771,
+     "possible": 0.009771,
+     "n_pos": 350,
+     "present_sens_spec": [
+      0.9741,
+      0.9442
+     ],
+     "possible_sens_spec": [
+      0.9001,
+      0.9721
+     ],
+     "f1max": 0.548133,
+     "auroc": [
+      0.9894,
+      0.9863,
+      0.9918
+     ],
+     "auprc": [
+      0.7515,
+      0.6918,
+      0.801
+     ]
+    },
+    "RV1 + SV6 > 11 mm": {
+     "status": "calibrated",
+     "present": 0.00038,
+     "possible": 0.00038,
+     "n_pos": 40,
+     "present_sens_spec": [
+      0.95,
+      0.9444
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9647
+     ],
+     "f1max": 0.050752,
+     "auroc": [
+      0.9854,
+      0.9771,
+      0.9931
+     ],
+     "auprc": [
+      0.0453,
+      0.0192,
+      0.259
+     ]
+    },
+    "Left posterior fascicular block": {
+     "status": "calibrated",
+     "present": 0.001215,
+     "possible": 0.001215,
+     "n_pos": 204,
+     "present_sens_spec": [
+      0.9718,
+      0.9177
+     ],
+     "possible_sens_spec": [
+      0.9023,
+      0.9682
+     ],
+     "f1max": 0.191935,
+     "auroc": [
+      0.9868,
+      0.9819,
+      0.9908
+     ],
+     "auprc": [
+      0.3691,
+      0.281,
+      0.4858
+     ]
+    },
+    "Right atrial enlargement": {
+     "status": "calibrated",
+     "present": 0.002548,
+     "possible": 0.002548,
+     "n_pos": 201,
+     "present_sens_spec": [
+      0.936,
+      0.9507
+     ],
+     "possible_sens_spec": [
+      0.905,
+      0.9675
+     ],
+     "f1max": 0.246823,
+     "auroc": [
+      0.9823,
+      0.9714,
+      0.9904
+     ],
+     "auprc": [
+      0.5545,
+      0.4481,
+      0.6694
+     ]
+    },
+    "ST depression (septal- V1-V2)": {
+     "status": "calibrated",
+     "present": 0.001179,
+     "possible": 0.001179,
+     "n_pos": 200,
+     "present_sens_spec": [
+      0.915,
+      0.9545
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9602
+     ],
+     "f1max": 0.198755,
+     "auroc": [
+      0.9782,
+      0.9689,
+      0.9861
+     ],
+     "auprc": [
+      0.2583,
+      0.178,
+      0.4001
+     ]
+    },
+    "Q wave (septal- V1-V2)": {
+     "status": "calibrated",
+     "present": 0.032401,
+     "possible": 0.032401,
+     "n_pos": 747,
+     "present_sens_spec": [
+      0.9545,
+      0.9353
+     ],
+     "possible_sens_spec": [
+      0.9003,
+      0.9629
+     ],
+     "f1max": 0.289789,
+     "auroc": [
+      0.9838,
+      0.9789,
+      0.9879
+     ],
+     "auprc": [
+      0.8394,
+      0.8103,
+      0.8674
+     ]
+    },
+    "Q wave (anterior - V3-V4)": {
+     "status": "calibrated",
+     "present": 0.032644,
+     "possible": 0.032644,
+     "n_pos": 917,
+     "present_sens_spec": [
+      0.9445,
+      0.9162
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9501
+     ],
+     "f1max": 0.391717,
+     "auroc": [
+      0.9798,
+      0.9753,
+      0.9839
+     ],
+     "auprc": [
+      0.8402,
+      0.8103,
+      0.8701
+     ]
+    },
+    "ST upslopping": {
+     "status": "calibrated",
+     "present": 0.010198,
+     "possible": 0.006375,
+     "n_pos": 320,
+     "present_sens_spec": [
+      0.8816,
+      0.912
+     ],
+     "possible_sens_spec": [
+      0.9014,
+      0.8772
+     ],
+     "f1max": 0.298267,
+     "auroc": [
+      0.9442,
+      0.9222,
+      0.9623
+     ],
+     "auprc": [
+      0.4133,
+      0.3481,
+      0.4792
+     ]
+    },
+    "Right superior axis": {
+     "status": "calibrated",
+     "present": 0.00061,
+     "possible": 0.00061,
+     "n_pos": 30,
+     "present_sens_spec": [
+      0.9333,
+      0.9855
+     ],
+     "possible_sens_spec": [
+      0.9,
+      0.9881
+     ],
+     "f1max": 0.154714,
+     "auroc": [
+      0.9929,
+      0.9815,
+      0.9992
+     ],
+     "auprc": [
+      0.5116,
+      0.282,
+      0.7444
+     ]
+    },
+    "Ventricular tachycardia": {
+     "status": "calibrated",
+     "present": 0.000751,
+     "possible": 0.000751,
+     "n_pos": 139,
+     "present_sens_spec": [
+      0.9784,
+      0.9748
+     ],
+     "possible_sens_spec": [
+      0.9065,
+      0.9928
+     ],
+     "f1max": 0.169646,
+     "auroc": [
+      0.9966,
+      0.9944,
+      0.9983
+     ],
+     "auprc": [
+      0.3773,
+      0.2712,
+      0.5672
+     ]
+    },
+    "ST elevation (posterior - V7-V8-V9)": {
+     "status": "calibrated",
+     "present": 0.00168,
+     "possible": 0.00168,
+     "n_pos": 194,
+     "present_sens_spec": [
+      0.9639,
+      0.9755
+     ],
+     "possible_sens_spec": [
+      0.9021,
+      0.9883
+     ],
+     "f1max": 0.210489,
+     "auroc": [
+      0.992,
+      0.9844,
+      0.9964
+     ],
+     "auprc": [
+      0.4395,
+      0.3425,
+      0.556
+     ]
+    },
+    "Ectopic atrial rhythm (< 100 BPM)": {
+     "status": "calibrated",
+     "present": 0.010787,
+     "possible": 0.002629,
+     "n_pos": 201,
+     "present_sens_spec": [
+      0.7818,
+      0.9008
+     ],
+     "possible_sens_spec": [
+      0.9056,
+      0.7428
+     ],
+     "f1max": 0.226696,
+     "auroc": [
+      0.9149,
+      0.8841,
+      0.939
+     ],
+     "auprc": [
+      0.2736,
+      0.1975,
+      0.3765
+     ]
+    },
+    "Lead misplacement": {
+     "status": "too few to calibrate",
+     "n_pos": 5
+    },
+    "Third Degree AV Block": {
+     "status": "calibrated",
+     "present": 0.001425,
+     "possible": 0.001425,
+     "n_pos": 201,
+     "present_sens_spec": [
+      0.9294,
+      0.8417
+     ],
+     "possible_sens_spec": [
+      0.904,
+      0.8517
+     ],
+     "f1max": 0.248724,
+     "auroc": [
+      0.9505,
+      0.937,
+      0.9622
+     ],
+     "auprc": [
+      0.2956,
+      0.2042,
+      0.3855
+     ]
+    },
+    "Acute MI": {
+     "status": "calibrated",
+     "present": 0.009654,
+     "possible": 0.009654,
+     "n_pos": 538,
+     "present_sens_spec": [
+      0.9452,
+      0.905
+     ],
+     "possible_sens_spec": [
+      0.9011,
+      0.935
+     ],
+     "f1max": 0.374461,
+     "auroc": [
+      0.9756,
+      0.9659,
+      0.9833
+     ],
+     "auprc": [
+      0.7088,
+      0.6587,
+      0.7611
+     ]
+    },
+    "Early repolarization": {
+     "status": "calibrated",
+     "present": 0.007196,
+     "possible": 0.007196,
+     "n_pos": 201,
+     "present_sens_spec": [
+      0.9427,
+      0.9738
+     ],
+     "possible_sens_spec": [
+      0.9002,
+      0.9854
+     ],
+     "f1max": 0.13203,
+     "auroc": [
+      0.9892,
+      0.9838,
+      0.9935
+     ],
+     "auprc": [
+      0.6141,
+      0.5297,
+      0.6985
+     ]
+    },
+    "Q wave (posterior - V7-V9)": {
+     "status": "calibrated",
+     "present": 0.002348,
+     "possible": 0.002348,
+     "n_pos": 201,
+     "present_sens_spec": [
+      0.9467,
+      0.937
+     ],
+     "possible_sens_spec": [
+      0.9013,
+      0.9719
+     ],
+     "f1max": 0.254012,
+     "auroc": [
+      0.9849,
+      0.9756,
+      0.9913
+     ],
+     "auprc": [
+      0.6,
+      0.4955,
+      0.7045
+     ]
+    },
+    "Bi-atrial enlargement": {
+     "status": "calibrated",
+     "present": 0.000957,
+     "possible": 0.000957,
+     "n_pos": 193,
+     "present_sens_spec": [
+      0.9793,
+      0.9744
+     ],
+     "possible_sens_spec": [
+      0.9016,
+      0.9926
+     ],
+     "f1max": 0.129769,
+     "auroc": [
+      0.9967,
+      0.9952,
+      0.9979
+     ],
+     "auprc": [
+      0.4561,
+      0.3729,
+      0.5864
+     ]
+    },
+    "LV pacing": {
+     "status": "calibrated",
+     "present": 6.2e-05,
+     "possible": 6.2e-05,
+     "n_pos": 48,
+     "present_sens_spec": [
+      1.0,
+      0.9356
+     ],
+     "possible_sens_spec": [
+      0.9167,
+      0.9793
+     ],
+     "f1max": 0.1343,
+     "auroc": [
+      0.9914,
+      0.9858,
+      0.9957
+     ],
+     "auprc": [
+      0.1128,
+      0.0307,
+      0.3208
+     ]
+    },
+    "Brugada": {
+     "status": "too few to calibrate",
+     "n_pos": 4
+    },
+    "Ventricular Rhythm": {
+     "status": "calibrated",
+     "present": 0.045365,
+     "possible": 0.045365,
+     "n_pos": 494,
+     "present_sens_spec": [
+      0.9712,
+      0.9756
+     ],
+     "possible_sens_spec": [
+      0.9022,
+      0.9899
+     ],
+     "f1max": 0.218044,
+     "auroc": [
+      0.9954,
+      0.9941,
+      0.9966
+     ],
+     "auprc": [
+      0.893,
+      0.8664,
+      0.9166
+     ]
+    },
+    "no_qrs": {
+     "status": "calibrated",
+     "present": 0.015294,
+     "possible": 0.015294,
+     "n_pos": 58,
+     "present_sens_spec": [
+      1.0,
+      1.0
+     ],
+     "possible_sens_spec": [
+      0.9138,
+      1.0
+     ],
+     "f1max": 0.015294,
+     "auroc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "auprc": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   }
+  }
+ }
+}

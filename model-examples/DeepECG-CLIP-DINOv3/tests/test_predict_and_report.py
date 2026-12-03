@@ -20,12 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import ecg_fixtures as fx  # noqa: E402
 import probe_fixtures as pf  # noqa: E402
-from logic import CustomPredictionService, HeadSpec, head_registry  # noqa: E402
+from logic import CustomPredictionService, HeadSpec, head_registry, read_calibration  # noqa: E402
 from models.probes import discover_probes  # noqa: E402
 from report_input import NO_ECG_HTML, NO_ECG_RESULT  # noqa: E402
 
 FIELDS = {"id", "head", "label", "description", "task", "kind", "probability", "threshold", "positive",
-          "applicable", "applicableWhen"}
+          "applicable", "applicableWhen", "called", "possibleThreshold", "thresholdSet", "calibration"}
 ACO_T = 0.05062838
 
 
@@ -64,7 +64,8 @@ def served(monkeypatch, tmp_path):
     monkeypatch.setattr(CustomPredictionService, "is_initialized", True)
     monkeypatch.setattr(CustomPredictionService, "load_model", lambda self, config: None)
     monkeypatch.setattr(CustomPredictionService, "probes", probes)
-    monkeypatch.setattr(CustomPredictionService, "_registry", head_registry(probes), raising=False)
+    calibration = read_calibration(str(pf.write_calibration(tmp_path / "ecg77_thresholds.json")))
+    monkeypatch.setattr(CustomPredictionService, "_registry", head_registry(probes, calibration), raising=False)
     monkeypatch.setattr(CustomPredictionService, "preprocessing", pf.ENCODER_CONFIG["preprocessing"], raising=False)
     monkeypatch.setitem(CustomPredictionService.models, "classifiers", fake)
     return fake
@@ -94,7 +95,19 @@ def test_one_ecg_returns_every_head_self_described(client, served):
     assert aco["applicable"] is True and aco["applicableWhen"] is None
     patterns = [h for h in heads if h["head"] == "ecg77_clean"]
     assert len(patterns) == 77
-    assert all(h["threshold"] is None and h["positive"] is None and h["task"] == "multilabel" for h in patterns)
+    assert all(h["task"] == "multilabel" for h in patterns)
+    calibrated = [h for h in patterns if h["id"] not in pf.TOO_FEW]
+    assert all(h["threshold"] == 0.5 and h["possibleThreshold"] == 0.3 and h["thresholdSet"] == "rendered"
+               and h["calibration"] == "calibrated" and h["called"] in ("present", "possible", "not called")
+               and h["positive"] is (h["called"] == "present") for h in calibrated)
+    too_few = [h for h in patterns if h["id"] in pf.TOO_FEW]
+    assert [h["id"] for h in too_few] == pf.TOO_FEW
+    assert all(h["threshold"] is None and h["positive"] is None and h["called"] is None
+               and h["possibleThreshold"] is None and h["thresholdSet"] is None
+               and h["calibration"] == "too few to calibrate" for h in too_few)
+    others = [h for h in heads if h["head"] != "ecg77_clean"]
+    assert all(h["called"] is None and h["thresholdSet"] is None and h["calibration"] is None for h in others)
+    assert next(h for h in heads if h["id"] == "LVEF<=40")["threshold"] == 0.2   # probe cutoffs unchanged
     assert next(h for h in heads if h["id"] == "SHD")["kind"] == "linear-probe"
     assert data["predictions"]["input"]["source"] == "waveform"
     assert "occlusion suspected" in data["diagnosis"]
@@ -144,7 +157,8 @@ def test_one_output_of_a_multiclass_probe_renders_from_its_stored_result(client,
     pf.write_head(tmp_path / "mc", "hcm_3class_clean", outputs, {}, activation="softmax")   # probabilities only
     probes = [*CustomPredictionService.probes, *discover_probes(tmp_path / "mc", pf.FROZEN_SHA256)]
     monkeypatch.setattr(CustomPredictionService, "probes", probes)
-    monkeypatch.setattr(CustomPredictionService, "_registry", head_registry(probes), raising=False)
+    calibration = read_calibration(str(tmp_path / "ecg77_thresholds.json"))   # written by the served fixture
+    monkeypatch.setattr(CustomPredictionService, "_registry", head_registry(probes, calibration), raising=False)
     for wanted in (["rest"], ["probable HCM"]):
         extra = {"additionalMetadata": {"heads": wanted}}
         stored = client.post("/inference/predict", json=_waveform_request("JSON", **extra)).json()["data"]
@@ -262,3 +276,141 @@ def test_stored_result_at_six_decimals_renders_again(client, served):
     assert stored["predictions"]["heads"][0]["probability"] == round(0.0012345, 6)
     html = client.post("/inference/predict", json=_waveform_request("HTML")).json()["data"]["htmlBase64"]
     assert client.post("/inference/render-report", json={"result": stored}).json()["data"]["htmlBase64"] == html
+
+
+# -- 1.5.2: calls of the 77 patterns -------------------------------------------------------------
+
+@pytest.fixture
+def fixed_patterns(monkeypatch, served):
+    """Make the served 77-pattern probe return fixed probabilities (0.01 for the unnamed patterns)."""
+    import dataclasses
+    from models.probes import Probe
+
+    def fix(values: dict[str, float]):
+        probes = list(CustomPredictionService.probes)
+        k = next(i for i, p in enumerate(probes) if p.key == "ecg77_clean")
+        row = torch.tensor([[values.get(o, 0.01) for o in probes[k].outputs]])
+
+        class Fixed(Probe):
+            def __call__(self, features):
+                return row
+
+        probes[k] = Fixed(**{f.name: getattr(probes[k], f.name) for f in dataclasses.fields(Probe)})
+        monkeypatch.setattr(CustomPredictionService, "probes", probes)
+    return fix
+
+
+@pytest.mark.parametrize("p,call", [(0.5, "present"), (0.73, "present"), (0.499999, "possible"),
+                                     (0.3, "possible"), (0.299999, "not called"), (0.0, "not called")])
+def test_pattern_call_follows_present_and_possible_cutoffs(client, served, fixed_patterns, p, call):
+    fixed_patterns({"Pattern 05": p})
+    heads = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]["predictions"]["heads"]
+    entry = next(h for h in heads if h["id"] == "Pattern 05")
+    assert entry["called"] == call and entry["positive"] is (call == "present")
+
+
+def test_too_few_to_calibrate_stays_probability_only(client, served, fixed_patterns):
+    fixed_patterns({pf.TOO_FEW[0]: 0.99})
+    data = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
+    entry = next(h for h in data["predictions"]["heads"] if h["id"] == pf.TOO_FEW[0])
+    assert entry["probability"] == 0.99 and entry["called"] is None and entry["positive"] is None
+    assert entry["calibration"] == "too few to calibrate"
+    assert pf.TOO_FEW[0] not in data["diagnosis"]
+    html = base64.b64decode(client.post("/inference/predict", json=_waveform_request("HTML")).json()["data"]["htmlBase64"]).decode()
+    assert "too few to calibrate" in html
+
+
+def test_diagnosis_and_report_name_present_and_possible_patterns(client, served, fixed_patterns):
+    fixed_patterns({"Pattern 01": 0.6, "Pattern 02": 0.35})
+    data = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
+    assert "Pattern 01 (0.600)" in data["diagnosis"].split("possible:")[0]
+    assert "possible: Pattern 02 (0.350)" in data["diagnosis"]
+    html = base64.b64decode(client.post("/inference/predict", json=_waveform_request("HTML")).json()["data"]["htmlBase64"]).decode()
+    assert '<td>Pattern 01</td><td>0.600</td><td>0.5000 / 0.3000</td><td class="flag-pos">Present / Présent</td>' in html
+    assert '<td>Pattern 02</td><td>0.350</td><td>0.5000 / 0.3000</td><td class="flag-possible">Possible / Possible</td>' in html
+    rendered = client.post("/inference/render-report", json={"result": json.loads(json.dumps(data))})
+    assert rendered.status_code == 200, rendered.json()
+    assert base64.b64decode(rendered.json()["data"]["htmlBase64"]).decode() == html
+
+
+def test_threshold_set_is_picked_by_input_source(served, monkeypatch, tmp_path):
+    """Each source reads the set the file names for it (here image reads a set shifted by +0.2)."""
+    doc = pf.calibration_doc(image_shift=0.2)
+    calibration = read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))
+    registry = head_registry(CustomPredictionService.probes, calibration)
+    monkeypatch.setattr(CustomPredictionService, "_registry", registry, raising=False)
+    service = CustomPredictionService()
+    spec = next(s for s in registry if s.id == "Pattern 03")
+    preds = {"Pattern 03": 0.6}
+    assert service._call(spec, preds, "waveform") == "present"
+    assert service._call(spec, preds, "pdf") == "present"
+    assert service._call(spec, preds, "image") == "possible"   # 0.6 < 0.7 present, >= 0.5 possible
+    entry = service._head_entry(spec, preds, "image")
+    assert entry["thresholdSet"] == "image" and entry["threshold"] == 0.7 and entry["possibleThreshold"] == 0.5
+
+
+@pytest.mark.parametrize("bad", [
+    lambda d: d["sources"].pop("image"),
+    lambda d: d["sources"].update(image="nope"),
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.6),   # possible above present
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(status="maybe"),
+])
+def test_invalid_calibration_files_are_refused(tmp_path, bad):
+    doc = pf.calibration_doc()
+    bad(doc)
+    with pytest.raises((ValueError, KeyError)):
+        read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))
+
+
+def test_calibration_must_cover_exactly_the_probe_outputs(served, tmp_path):
+    doc = pf.calibration_doc(outputs=pf.PATTERNS[:-1])
+    calibration = read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))
+    with pytest.raises(ValueError, match="does not cover exactly"):
+        head_registry(CustomPredictionService.probes, calibration)
+
+
+def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone():
+    """models/ecg77_thresholds.json: the released head's 77 output names, valid cutoffs, every source mapped;
+    the ACO cutoff (class_mapping.json) is unchanged."""
+    shipped = json.loads((ROOT / "models/ecg77_thresholds.json").read_text())
+    calibration = read_calibration()["ecg77_clean"]
+    assert len(calibration) == 77
+    assert set(shipped["sources"]) == {"waveform", "pdf", "image"}
+    calibrated = {o for o, (status, _) in calibration.items() if status == "calibrated"}
+    too_few = {o for o, (status, _) in calibration.items() if status == "too few to calibrate"}
+    assert calibrated | too_few == set(calibration) and len(calibrated) >= 70
+    for output in too_few:
+        for set_name in set(shipped["sources"].values()):
+            assert shipped["sets"][set_name]["classes"][output]["n_pos"] < shipped["identity"]["min_positives"]
+    h24 = {o: calibration[o][1]["waveform"] for o in ("Third Degree AV Block", "Junctional rhythm",
+                                                      "Right bundle branch block")}
+    assert all(0 < c.possible <= c.present < 1 for c in h24.values())
+    assert json.loads((ROOT / "models/class_mapping.json").read_text())["aco"]["threshold"] == ACO_T
+
+
+def test_a_stored_result_of_1_5_1_still_renders(client, served, fixed_patterns):
+    """Results stored before 1.5.2 have no pattern calls (11 fields per head, patterns probability only, the
+    earlier note): they are redrawn by those rules. Adding one call field to such a result is refused."""
+    import dataclasses
+    fixed_patterns({"Pattern 01": 0.9})   # present under 1.5.2, probability only under 1.5.1
+    served.logits.update(aco=_logit(0.4))
+    service = CustomPredictionService()
+    service.legacy = True
+    heads = [dataclasses.replace(h, calibration=None, calibration_status=None)
+             for h in CustomPredictionService.registry()]
+    current = client.post("/inference/predict", json=_waveform_request("JSON")).json()["data"]
+    preds = {h["id"]: h["probability"] for h in current["predictions"]["heads"]}
+    old = json.loads(json.dumps(service._json_result(preds, "waveform", heads)))   # what 1.5.1 stored
+    entries = old["predictions"]["heads"]
+    assert all(set(h) == FIELDS - {"called", "possibleThreshold", "thresholdSet", "calibration"} for h in entries)
+    assert all(h["threshold"] is None and h["positive"] is None for h in entries if h["head"] == "ecg77_clean")
+    assert "Pattern 01" not in old["diagnosis"] and "Pattern 01 (0.900)" in current["diagnosis"]
+    assert old["predictions"]["notes"] == "Probabilities are model outputs, not calibrated risks. Each threshold is " \
+        "the Youden point of its validation set; an output without a threshold gives a probability only (positive " \
+        "is null). An output with applicableWhen is only interpreted when that output is positive."
+    response = client.post("/inference/render-report", json={"result": old})
+    assert response.status_code == 200, response.json()
+    assert CustomPredictionService.legacy is False   # the class default is untouched
+    mixed = copy.deepcopy(old)
+    mixed["predictions"]["heads"][0]["called"] = None
+    assert client.post("/inference/render-report", json={"result": mixed}).status_code == 422

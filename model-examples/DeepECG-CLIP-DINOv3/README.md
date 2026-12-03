@@ -30,7 +30,7 @@ Youden; 95% CI = 1,000 resamples of 80% of the patients):
 
 | folder | outputs | test AUROC [95% CI] | threshold |
 |---|---|---|---|
-| `ecg77_clean` | 77 ECG patterns | 0.97 [0.97, 0.97] (macro) | probabilities only |
+| `ecg77_clean` | 77 ECG patterns | 0.97 [0.97, 0.97] (macro) | per pattern since 1.5.2: present / possible (`models/ecg77_thresholds.json`) |
 | `shd_clean` | `SHD` | 0.77 [0.76, 0.78] | 0.5374 |
 | `lvef_le40_clean` | `LVEF<=40` | 0.89 [0.88, 0.90] | 0.1695 |
 | `lvef_lt50_clean` | `LVEF<50` | 0.87 [0.86, 0.88] | 0.2696 |
@@ -66,6 +66,39 @@ Adding heads needs no code change: upload the head folders under `probes/` in th
 then bump `modelRevision` in `data/model_info.json` (and `PACS_AI_MODEL_REVISION` in `Dockerfile.local`)
 and the minor version. `download_model.py` checks every head with the bank and every file of
 `probes/SHA256SUMS`.
+
+### Calls of the 77 patterns (1.5.2)
+
+DeepECG_Docker's bank refuses cutoffs in the 77-class head's `thresholds.json`, so the head stays
+probability-only in the weights and the container calls each pattern from `models/ecg77_thresholds.json`
+(in git, copied into the image with `models/`; the weights and the model revision are unchanged):
+
+- `present`: probability >= the pattern's Youden cutoff (this is also its `threshold`, so `positive` is true);
+- `possible`: probability >= the highest cutoff with sensitivity >= 0.90 (capped at the Youden cutoff);
+- `not called`: below both.
+
+Patterns with fewer than 30 positives in the calibration sample stay probability only (`called` null,
+`calibration` "too few to calibrate"). The file maps every input source (`waveform`, `pdf`, `image`) to a
+threshold set and the service reads the set of the input it scored; today the three sources read the one
+set, fitted on rendered training pages (the waveform path draws the same pixels; PDFs are redrawn with the
+same renderer; images that do not look like training pages are less reliable).
+
+Calibration (2026-12-03): the 1.5.1 image (`@sha256:b08cc734...`, scored with a local cu129 torch rebuild
+for Blackwell; GPU vs CPU max |diff| 1.1e-5 on 20 ECGs) on 14,182 ECGs of 8,099 patients of the DeepECG-PNG 77-class
+validation split (the probe head was fitted on train), stored training-renderer pages, positive = label >= 1.
+12,000 ECGs at random plus enrichment to >= 200 positives per pattern where available, inverse-inclusion
+weights so every metric estimates the full validation split, patient-level bootstrap (1,000 resamples).
+75 of 77 patterns calibrated. Per-pattern cutoffs, sensitivity and specificity at each, F1-max cutoff and
+AUROC / AUPRC with 95% CI are in the file. Too few to calibrate: Brugada (4 positives) and Lead
+misplacement (5). The fitted Youden cutoffs agree with the validation Youden values recorded when the probe
+was fitted on the full validation split (e.g. RBBB 0.0794 vs 0.0791).
+
+Operating point, read before relying on `present`: Youden puts the cutoff of rare patterns very low
+(third-degree AV block 0.0014: sensitivity 0.93, specificity 0.84, PPV 0.015 at its validation prevalence of
+0.26%). On the random part of the sample a validation ECG gets on average 9.9 `present` calls, 4.8 of them
+false (5.7 true labels per ECG); with the F1-max cutoffs (in the file) it would get 5.7 calls, 0.9 false.
+For 57 of the 75 patterns the sensitivity-0.90 cutoff is above the Youden cutoff, so `possible` is capped at
+`present` and never fires alone. Changing the rule is a data change of this file only.
 
 ### Reuse of DeepECG_Docker
 
@@ -120,7 +153,10 @@ but has no ECG model in its registry, and drops DOC and OT series. Registering t
 
 `id` is the output name (a probe head's `head.json` `outputs`, the column names DeepECG_Docker writes);
 `head` is the head it comes from (a probe folder name). `positive` is null when the output is not
-applicable (an output with `applicableWhen` whose parent is negative; none is served now) or has no threshold (probability-only head). `predictions.input` names the object that was read. Probabilities
+applicable (an output with `applicableWhen` whose parent is negative; none is served now) or has no threshold (probability-only head).
+For the 77 patterns, `called` is `present`, `possible` or `not called`, with `threshold` (present),
+`possibleThreshold` and `thresholdSet`; `calibration` is `calibrated` or `too few to calibrate` (then the four
+are null). For every other output these four fields are null. `predictions.input` names the object that was read. Probabilities
 are rounded to 6 decimals before anything reads them (flags included), so a flag differs from the unrounded
 rule only within 5e-7 of its cutoff. The report shows 3 decimals, or all 6 for an output whose cutoff is below
 0.01 (HCM, cutoff 0.0027), with that cutoff to 7 decimals. Example: `docs/examples/predict_response_json.json`.
@@ -194,6 +230,15 @@ copy instead (instructions at its top) and is for development only.
 
 ## Changelog
 
+- 1.5.2: the 77 ECG patterns are called: `present` (>= Youden), `possible` (>= sensitivity-0.90 cutoff) or
+  `not called`, from `models/ecg77_thresholds.json` (threshold set `val-youden-2026-12-03`, fitted on the
+  DeepECG-PNG validation split; 75 of 77 patterns calibrated, the rest "too few to calibrate" and probability
+  only). New head fields `called`, `possibleThreshold`, `thresholdSet`, `calibration`; the diagnosis lists
+  present patterns among the positive outputs and adds a "possible:" list; the report shows both cutoffs and
+  the call. Weights, model revision, probabilities and the ACO / SHD / LVEF / AFib / HCM thresholds and flags
+  are unchanged. Stored 1.5.1 results are not redrawn by render-report (their head entries lack the new fields).
+  Note: docs/model-image-release.md would make this a minor bump (inference output change); 1.5.2 at the
+  owner's request.
 - 1.5.1: security patch only. Pillow 12.3.0 -> 13.0.0 (Dependabot advisories for Pillow <= 12.3.0). The renderer golden-pixel test and
   the predictions on the fixtures and synthetic ECGs are unchanged (see the PR for the side-by-side numbers).
 - 1.5.0: image (secondary capture) ECGs in YBR_FULL / YBR_FULL_422 are no longer colour-converted twice

@@ -62,3 +62,26 @@ def standard_heads(root: Path) -> None:
     write_head(root, "ecg77_clean", PATTERNS, {}, seed=2, standardize=False)
     write_head(root, "lvef_le40_clean", ["LVEF<=40"], {"LVEF<=40": 0.2}, seed=1)
     write_head(root, "shd_clean", ["SHD"], {"SHD": 0.5}, seed=3)
+
+
+TOO_FEW = PATTERNS[-2:]   # stand-ins for the classes with too few validation positives
+
+
+def calibration_doc(outputs: list[str] = PATTERNS, image_shift: float = 0.0) -> dict:
+    """A models/ecg77_thresholds.json for synthetic heads: present 0.5 / possible 0.3 (waveform, pdf); the
+    image set is shifted by ``image_shift`` so a test can tell which set a source read."""
+    def classes(shift: float) -> dict:
+        return {o: ({"status": "too few to calibrate", "n_pos": 3} if o in TOO_FEW else
+                    {"status": "calibrated", "present": 0.5 + shift, "possible": 0.3 + shift})
+                for o in outputs}
+    sets = {"rendered": {"classes": classes(0.0)}}
+    sources = {"waveform": "rendered", "pdf": "rendered", "image": "rendered"}
+    if image_shift:
+        sets["image"] = {"classes": classes(image_shift)}
+        sources["image"] = "image"
+    return {"head": "ecg77_clean", "sources": sources, "sets": sets}
+
+
+def write_calibration(path: Path, doc: dict | None = None) -> Path:
+    path.write_text(json.dumps(doc or calibration_doc()))
+    return path
