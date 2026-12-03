@@ -1,4 +1,5 @@
 import base64
+import dataclasses
 import json
 import os
 from dataclasses import dataclass
@@ -38,8 +39,21 @@ SOURCE_LABELS = {
 THRESHOLD_NOTE = (
     "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its "
     "validation set; an output without a threshold gives a probability only (positive is null). An output "
-    "with applicableWhen is only interpreted when that output is positive."
+    "with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called "
+    "with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or "
+    "above possibleThreshold (sensitivity 0.90 with a floor; only for the patterns listed in the threshold set, "
+    "otherwise null), otherwise not called; a pattern with too few validation "
+    "positives to calibrate stays probability only."
 )
+# The note of versions <= 1.5.1, which wrote no pattern calls: their stored results are redrawn with it.
+LEGACY_THRESHOLD_NOTE = THRESHOLD_NOTE.split(" The 77 ECG patterns")[0]
+CALL_FIELDS = ("called", "possibleThreshold", "thresholdSet", "calibration")
+CALIBRATION_FILE = "ecg77_thresholds.json"   # per-class cutoffs of the 77-pattern probe (models/, in git)
+CALL_LABELS = {
+    "present": ("Present", "Présent"),
+    "possible": ("Possible", "Possible"),
+    "not called": ("Not called", "Non retenu"),
+}
 
 
 @dataclass(frozen=True)
@@ -53,6 +67,18 @@ class HeadSpec:
     kind: str                  # fine-tuned | linear-probe
     threshold: Optional[float]
     applies_when: Optional[str] = None
+    # Per-source cutoffs of a calibrated output (the 77 patterns): {source: Cutoffs}. None: ``threshold`` holds.
+    calibration: Optional[dict] = None
+    calibration_status: Optional[str] = None   # calibrated | too few to calibrate | None (not in the set)
+
+
+@dataclass(frozen=True)
+class Cutoffs:
+    """A calibrated output's cutoffs for one input source: present (F1-max) and possible (sensitivity 0.90),
+    None when the pattern has no possible band (not in possible_band_classes, or the cutoff is not below present)."""
+    set: str
+    present: float
+    possible: Optional[float]
 
 
 def _read_json(name: str) -> dict:
@@ -60,20 +86,103 @@ def _read_json(name: str) -> dict:
         return json.load(fp)
 
 
-def head_registry(probes: list[Probe]) -> list[HeadSpec]:
+def read_calibration(path: Optional[str] = None) -> dict:
+    """{probe key: {output: (status, {source: Cutoffs} or None)}} from models/ecg77_thresholds.json (or path).
+
+    The file names one or more threshold sets (``sets``: {set: {"classes": {output: {...}}}}) and which set each
+    input source reads (``sources``: {waveform|pdf|image: set}). A class is either calibrated (``present``
+    cutoff, plus the reference ``at_sens90`` operating point) or ``too few to calibrate`` (no cutoff: probability
+    only).
+
+    The possible band is set by two values of each set (data, chosen by the model owner):
+    ``possible_band_classes`` (the outputs that have one; [] = no band at all) and ``possible_min_probability``
+    (null or a floor). For a listed output, possible = max(at_sens90 threshold, floor) when that is below
+    ``present``; otherwise, and for every unlisted output, there is no band. A class may not carry its own
+    ``possible`` key: the band comes from the two set values only."""
+    path = path or os.path.join(MODEL_DIRECTORY, CALIBRATION_FILE)
+    name = os.path.basename(path)
+    with open(path) as fp:   # shipped in git with the code: a missing file fails the start, not silently
+        doc = json.load(fp)
+    sources, sets = doc["sources"], doc["sets"]
+    if set(sources) != set(SOURCE_LABELS):
+        raise ValueError(f"{name}: sources must name a threshold set for each of {sorted(SOURCE_LABELS)}")
+    unknown = sorted(set(sources.values()) - set(sets))
+    if unknown:
+        raise ValueError(f"{name}: unknown threshold set(s) {unknown}")
+    classes = {k: v["classes"] for k, v in sets.items()}
+    names = {frozenset(c) for c in classes.values()}
+    if len(names) != 1:
+        raise ValueError(f"{name}: every threshold set must cover the same outputs")
+    band, floor = {}, {}
+    for set_name, entry in sets.items():
+        listed = entry["possible_band_classes"]
+        if not isinstance(listed, list) or len(set(listed)) != len(listed) or not set(listed) <= set(classes[set_name]):
+            raise ValueError(f"{name}: possible_band_classes of set {set_name} must list distinct outputs of the set")
+        if any(classes[set_name][o]["status"] != "calibrated" for o in listed):
+            raise ValueError(f"{name}: possible_band_classes of set {set_name} lists an uncalibrated output")
+        band[set_name] = set(listed)
+        minimum = entry["possible_min_probability"]
+        if minimum is not None and (isinstance(minimum, bool) or not 0.0 <= float(minimum) < 1.0):
+            raise ValueError(f"{name}: possible_min_probability of set {set_name} must be null or in [0, 1)")
+        floor[set_name] = 0.0 if minimum is None else float(minimum)
+    result: dict[str, tuple[str, Optional[dict]]] = {}
+    for output in next(iter(classes.values())):
+        statuses = {classes[s][output]["status"] for s in sources.values()}
+        if len(statuses) != 1:
+            raise ValueError(f"{name}: {output} is calibrated in one set and not in another")
+        status = statuses.pop()
+        if status == "too few to calibrate":
+            result[output] = (status, None)
+            continue
+        if status != "calibrated":
+            raise ValueError(f"{name}: {output} has unknown status {status!r}")
+        cutoffs = {}
+        for source, set_name in sources.items():
+            entry = classes[set_name][output]
+            if "possible" in entry:
+                raise ValueError(f"{name}: {output} carries its own possible cutoff; the band comes from "
+                                 f"possible_band_classes and possible_min_probability of set {set_name}")
+            present = float(entry["present"])
+            if not 0.0 < present < 1.0:
+                raise ValueError(f"{name}: {output} needs 0 < present < 1 in set {set_name}")
+            possible = None
+            if output in band[set_name]:
+                candidate = max(float(entry["at_sens90"]["threshold"]), floor[set_name])
+                if not 0.0 < candidate:
+                    raise ValueError(f"{name}: {output} has a possible cutoff of 0 in set {set_name}")
+                possible = candidate if candidate < present else None
+            cutoffs[source] = Cutoffs(set_name, present, possible)
+        result[output] = (status, cutoffs)
+    return {doc["head"]: result}
+
+
+def head_registry(probes: list[Probe], calibration: Optional[dict] = None) -> list[HeadSpec]:
     """Every output of the service, in report order: the fine-tuned heads of class_mapping.json,
-    then the outputs of each probe head (folders sorted by name)."""
+    then the outputs of each probe head (folders sorted by name). Outputs of the calibrated probe
+    (models/ecg77_thresholds.json) carry their per-source cutoffs."""
     specs = [
         HeadSpec(head, head, spec["name"], spec.get("description", ""), "binary", "fine-tuned",
                  float(spec["threshold"]), spec.get("applies_when"))
         for head, spec in _read_json("class_mapping.json").items()
     ]
+    calibration = read_calibration() if calibration is None else calibration
+    unknown = sorted(set(calibration) - {p.key for p in probes})
+    if probes and unknown:
+        raise ValueError(f"{CALIBRATION_FILE} calibrates the unknown probe head(s) {unknown}")
     for probe in probes:
         task = ("binary" if len(probe.outputs) == 1
                 else "multiclass" if probe.activation == "softmax" else "multilabel")
+        calibrated = calibration.get(probe.key)
+        if calibrated is not None:
+            if set(calibrated) != set(probe.outputs):
+                raise ValueError(f"{CALIBRATION_FILE} does not cover exactly the outputs of {probe.key}")
+            if probe.thresholds:
+                raise ValueError(f"{probe.key} has its own thresholds and a calibration file")
         for output in probe.outputs:
+            status, cutoffs = calibrated[output] if calibrated is not None else (None, None)
             specs.append(HeadSpec(output, probe.key, output, probe.task, task, "linear-probe",
-                                  probe.thresholds.get(output)))
+                                  probe.thresholds.get(output), calibration=cutoffs,
+                                  calibration_status=status))
     ids = [s.id for s in specs]
     if len(set(ids)) != len(ids):
         raise ValueError("Two outputs share an id")
@@ -95,6 +204,7 @@ def discover_heads(with_weights: bool = True) -> list[Probe]:
 class CustomPredictionService(BasePredictionService):
     PRIMARY_HEAD = PRIMARY_HEAD
     probes: list[Probe] = []
+    legacy = False   # True only while redrawing a stored result of a version <= 1.5.1 (no pattern calls)
 
     def load_model(self, config: Config):
         if CustomPredictionService.is_initialized:
@@ -227,33 +337,62 @@ class CustomPredictionService(BasePredictionService):
             result[key] = round(float(torch.sigmoid(logit[0])), DECIMALS)
         return result
 
-    def _positive(self, spec: HeadSpec, preds: dict[str, float]) -> Optional[bool]:
-        if spec.applies_when and not self._positive(self._spec(spec.applies_when), preds):
-            return None
-        if spec.threshold is None:
-            return None   # a probability-only output (DeepECG_Docker thresholds.json without cutoffs)
-        return bool(preds[spec.id] >= spec.threshold)
-
     @staticmethod
-    def _show_probability(spec: HeadSpec, value: float) -> str:
+    def _cutoffs(spec: HeadSpec, source: str) -> Optional[Cutoffs]:
+        return None if spec.calibration is None else spec.calibration[source]
+
+    @classmethod
+    def _threshold(cls, spec: HeadSpec, source: str) -> Optional[float]:
+        """The output's positive cutoff for this input: its calibrated 'present' cutoff, else its own."""
+        cutoffs = cls._cutoffs(spec, source)
+        return spec.threshold if cutoffs is None else cutoffs.present
+
+    def _positive(self, spec: HeadSpec, preds: dict[str, float], source: str = "waveform") -> Optional[bool]:
+        if spec.applies_when and not self._positive(self._spec(spec.applies_when), preds, source):
+            return None
+        threshold = self._threshold(spec, source)
+        if threshold is None:
+            return None   # a probability-only output (DeepECG_Docker thresholds.json without cutoffs)
+        return bool(preds[spec.id] >= threshold)
+
+    def _call(self, spec: HeadSpec, preds: dict[str, float], source: str) -> Optional[str]:
+        """present / possible / not called for a calibrated output; None otherwise."""
+        cutoffs = self._cutoffs(spec, source)
+        if cutoffs is None:
+            return None
+        value = preds[spec.id]
+        if value >= cutoffs.present:
+            return "present"
+        return "possible" if cutoffs.possible is not None and value >= cutoffs.possible else "not called"
+
+    @classmethod
+    def _show_probability(cls, spec: HeadSpec, value: float, source: str = "waveform") -> str:
         """A probability as the report shows it: 3 decimals, or every stored decimal when the output's cutoff
         is below LOW_THRESHOLD (HCM: 0.0027), so a reader can see which side of the cutoff it lies."""
-        low = spec.threshold is not None and spec.threshold < LOW_THRESHOLD
+        cutoffs = cls._cutoffs(spec, source)
+        lowest = (spec.threshold if cutoffs is None
+                  else cutoffs.present if cutoffs.possible is None else cutoffs.possible)
+        low = lowest is not None and lowest < LOW_THRESHOLD
         return f"{value:.{DECIMALS if low else 3}f}"
 
     @staticmethod
-    def _show_threshold(spec: HeadSpec) -> str:
+    def _show_cutoff(value: float) -> str:
         """A cutoff as the report shows it; a low one gets one decimal more than a probability, so a shown
         probability never equals a shown cutoff it lies below."""
-        low = spec.threshold < LOW_THRESHOLD
-        return f"{spec.threshold:.{DECIMALS + 1 if low else 4}f}"
+        low = value < LOW_THRESHOLD
+        return f"{value:.{DECIMALS + 1 if low else 4}f}"
+
+    @classmethod
+    def _show_threshold(cls, spec: HeadSpec, source: str = "waveform") -> str:
+        return cls._show_cutoff(cls._threshold(spec, source))
 
     def _spec(self, head_id: str) -> HeadSpec:
         return next(s for s in self.registry() if s.id == head_id)
 
-    def _head_entry(self, spec: HeadSpec, preds: dict[str, float]) -> dict:
-        applicable = spec.applies_when is None or bool(self._positive(self._spec(spec.applies_when), preds))
-        return {
+    def _head_entry(self, spec: HeadSpec, preds: dict[str, float], source: str) -> dict:
+        applicable = spec.applies_when is None or bool(self._positive(self._spec(spec.applies_when), preds, source))
+        cutoffs = self._cutoffs(spec, source)
+        entry = {
             "id": spec.id,
             "head": spec.head,
             "label": spec.label,
@@ -261,17 +400,25 @@ class CustomPredictionService(BasePredictionService):
             "task": spec.task,
             "kind": spec.kind,
             "probability": preds[spec.id],
-            "threshold": spec.threshold,
-            "positive": self._positive(spec, preds),
+            "threshold": self._threshold(spec, source),
+            "positive": self._positive(spec, preds, source),
             "applicable": applicable,
             "applicableWhen": spec.applies_when,
+            "called": self._call(spec, preds, source),
+            "possibleThreshold": None if cutoffs is None else cutoffs.possible,
+            "thresholdSet": None if cutoffs is None else cutoffs.set,
+            "calibration": spec.calibration_status,
         }
+        if self.legacy:
+            for field in CALL_FIELDS:
+                del entry[field]
+        return entry
 
     def _format_predictions(self, preds: dict[str, float], source: str, heads: list[HeadSpec]) -> dict:
         return {
-            "heads": [self._head_entry(spec, preds) for spec in heads],
+            "heads": [self._head_entry(spec, preds, source) for spec in heads],
             "input": {"source": source, "description": SOURCE_LABELS[source]["en"]},
-            "notes": THRESHOLD_NOTE,
+            "notes": LEGACY_THRESHOLD_NOTE if self.legacy else THRESHOLD_NOTE,
         }
 
     def _diagnosis_text(self, preds: dict[str, float], source: str, heads: list[HeadSpec]) -> str:
@@ -279,22 +426,26 @@ class CustomPredictionService(BasePredictionService):
         ids = {s.id for s in heads}
         if PRIMARY_HEAD in ids:
             aco = preds[PRIMARY_HEAD]
-            positive = self._positive(self._spec(PRIMARY_HEAD), preds)
+            positive = self._positive(self._spec(PRIMARY_HEAD), preds, source)
             parts.append(f"{'occlusion suspected' if positive else 'occlusion not suspected'} (ACO probability "
                          f"{aco:.3f}, threshold {self._spec(PRIMARY_HEAD).threshold:.4f})")
         others = [s for s in heads if s.id != PRIMARY_HEAD]
-        flagged = [s for s in others if self._positive(s, preds)]
+        flagged = [s for s in others if self._positive(s, preds, source)]
         if others:
             parts.append("other positive outputs: " + (", ".join(
-                f"{s.label} ({self._show_probability(s, preds[s.id])})" for s in flagged) if flagged else "none")
+                f"{s.label} ({self._show_probability(s, preds[s.id], source)})" for s in flagged) if flagged else "none")
                 + f" of {len(others)}")
+        possible = [s for s in others if self._call(s, preds, source) == "possible"]
+        if possible:
+            parts.append("possible: " + ", ".join(
+                f"{s.label} ({self._show_probability(s, preds[s.id], source)})" for s in possible))
         return f"DeepECG-CLIP-DINOv3: {'; '.join(parts)}; input: {source} | research use only, not a clinical diagnosis"
 
     def _recommendations(self, preds: dict[str, float], source: str, heads: list[HeadSpec]) -> dict[str, object]:
         ids = {s.id for s in heads}
         if PRIMARY_HEAD in ids:
             aco = preds[PRIMARY_HEAD]
-            if self._positive(self._spec(PRIMARY_HEAD), preds):
+            if self._positive(self._spec(PRIMARY_HEAD), preds, source):
                 en = (f"<strong>Acute coronary occlusion suspected (probability {aco:.3f}).</strong> "
                       "The model output is above the research threshold. Correlate with symptoms, "
                       "serial ECGs and troponin. Research use only: do not change management on the basis "
@@ -339,20 +490,36 @@ class CustomPredictionService(BasePredictionService):
         recs = self._recommendations(preds, source, heads)
         rows = []
         for spec in heads:
-            positive = self._positive(spec, preds)
-            if positive is None and spec.threshold is None:
+            positive = self._positive(spec, preds, source)
+            call = self._call(spec, preds, source)
+            cutoffs = self._cutoffs(spec, source)
+            if call is not None:
+                result = " / ".join(CALL_LABELS[call])
+                css = {"present": "flag-pos", "possible": "flag-possible", "not called": "flag-neg"}[call]
+            elif spec.calibration_status == "too few to calibrate":
+                result = "Probability only (too few to calibrate) / Probabilité seulement (trop peu pour étalonner)"
+                css = "flag-neg"
+            elif positive is None and self._threshold(spec, source) is None:
                 result = "Probability only / Probabilité seulement"
+                css = "flag-neg"
             elif positive is None:
                 result = "Not applicable / Sans objet"
+                css = "flag-neg"
             else:
                 result = "Positive / Positif" if positive else "Negative / Négatif"
-            css = "flag-pos" if positive else "flag-neg"
-            threshold = "&mdash;" if spec.threshold is None else self._show_threshold(spec)
-            rows.append(f'<tr><td>{self._escape(spec.label)}</td><td>{self._show_probability(spec, preds[spec.id])}</td>'
+                css = "flag-pos" if positive else "flag-neg"
+            if cutoffs is not None:
+                possible = "&mdash;" if cutoffs.possible is None else self._show_cutoff(cutoffs.possible)
+                threshold = f"{self._show_cutoff(cutoffs.present)} / {possible}"
+            elif self._threshold(spec, source) is None:
+                threshold = "&mdash;"
+            else:
+                threshold = self._show_threshold(spec, source)
+            rows.append(f'<tr><td>{self._escape(spec.label)}</td><td>{self._show_probability(spec, preds[spec.id], source)}</td>'
                         f'<td>{threshold}</td><td class="{css}">{result}</td></tr>')
         headline = ""
         if PRIMARY_HEAD in {s.id for s in heads}:
-            positive = self._positive(self._spec(PRIMARY_HEAD), preds)
+            positive = self._positive(self._spec(PRIMARY_HEAD), preds, source)
             status = ("Occlusion suspected / Occlusion suspectée" if positive
                       else "Occlusion not suspected / Occlusion non suspectée")
             headline = (f'<div class="score"><strong>{preds[PRIMARY_HEAD]:.3f}</strong>'
@@ -371,6 +538,7 @@ class CustomPredictionService(BasePredictionService):
  .score strong{{font-size:40px;display:block}} table{{width:100%;border-collapse:collapse}}
  th,td{{padding:9px;border-bottom:1px solid #e3e7eb;text-align:left}} th{{background:#f4f6f8}}
  .flag-pos{{color:#b03a2e;font-weight:600}} .flag-neg{{color:#1e8449;font-weight:600}}
+ .flag-possible{{color:#b9770e;font-weight:600}}
  .rec{{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-top:20px}}
  .rec p{{margin:8px 0}} .translation{{display:block;color:#526171;font-size:.94em;margin-top:2px}}
  .warn{{background:#fff4e5;border-left:4px solid #e67e22;padding:14px 18px;border-radius:6px;margin-top:16px}}
@@ -386,13 +554,14 @@ class CustomPredictionService(BasePredictionService):
  <div class=\"rec\"><h2>Research recommendation / Recommandation de recherche</h2>
  <p lang=\"en\">{recs["en"]}</p><p lang=\"fr\">{recs["fr"]}</p></div>
  <div class=\"warn\"><p lang=\"en\"><strong>Research use only — not for clinical decision-making.</strong>
- The probabilities are model outputs, not calibrated risks; thresholds are validation Youden points. On the
+ The probabilities are model outputs, not calibrated risks; thresholds are validation Youden points (F1-max
+ points for the 77 ECG patterns; a possible band only for the patterns the threshold set lists). On the
  held-out Montreal Heart Institute ACS test set (9,021 ECGs, 589 occlusions) the ACO output reached an AUROC of
  0.92 with a sensitivity of 0.83 and a specificity of 0.87 at its threshold. No external validation and no
  calibration analysis yet. No regulatory clearance.</p>
  <p lang=\"fr\"><strong>Usage en recherche seulement — non destiné à la prise de décision clinique.</strong>
  Les probabilités sont des sorties du modèle et non des risques étalonnés ; les seuils sont des points de Youden de
- validation. Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
+ validation (points F1-max pour les 77 anomalies ECG ; zone « possible » seulement pour les anomalies listées). Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
  sortie OCA a obtenu une ASC de 0,92, une sensibilité de 0,83 et une spécificité de 0,87 à son seuil. Pas encore
  de validation externe ni d'analyse d'étalonnage. Aucune autorisation réglementaire.</p></div>
 </div></body></html>"""
@@ -405,7 +574,10 @@ class CustomPredictionService(BasePredictionService):
         same prediction. No model, no weights, no GPU. Predict rounds every probability to DECIMALS before
         anything reads it, so the stored probabilities are the values the report was drawn from: the whole
         result is regenerated from them by the predict code and must equal the stored one, or ResultError is
-        raised. Nothing stored is copied into the page."""
+        raised. Nothing stored is copied into the page.
+
+        A result of a version <= 1.5.1 (head entries without ``called``) is regenerated by the rules of those
+        versions: the 77 patterns probability only, the other outputs unchanged."""
         result = unwrap(result)
         if not result["predictions"]:
             if difference(NO_ECG_RESULT, result) is not None:
@@ -413,6 +585,8 @@ class CustomPredictionService(BasePredictionService):
             return NO_ECG_HTML
         service = cls()
         heads, preds, source = service._stored_inputs(result["predictions"])
+        if service.legacy:
+            heads = [dataclasses.replace(h, calibration=None, calibration_status=None) for h in heads]
         regenerated = JsonPredictionResponse(**service._json_result(preds, source, heads)).model_dump()
         where = difference(regenerated, result)
         if where is not None:
@@ -428,6 +602,7 @@ class CustomPredictionService(BasePredictionService):
             fail("predictions.heads", "must be a non-empty list")
         by_id = {s.id: s for s in self.registry()}
         stored: dict[str, float] = {}
+        self.legacy = all(isinstance(e, dict) and "called" not in e for e in entries)
         for k, entry in enumerate(entries):
             head_id = member(entry, "id", f"predictions.heads[{k}]")
             if head_id not in by_id or head_id in stored:
