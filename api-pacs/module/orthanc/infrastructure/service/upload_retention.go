@@ -20,6 +20,10 @@ import (
 // A study is never deleted when a tenant owns it (a retrieve, ingestion
 // records of another tenant) or when it holds more instances than the upload
 // stored: the record is closed and the study follows tenant rules.
+//
+// A first upload that stored nothing (instance_count 0) for an hour is
+// closed so it does not hold the study UID; when Orthanc does hold its
+// instances (a lost count update), its count is repaired instead.
 type UploadRetention struct {
 	Uploads        repository.OrthancStudyUploadRepositoryInterface
 	Owners         StudyOwners
@@ -42,7 +46,11 @@ type UploadRetentionReport struct {
 	Deleted int `json:"deleted"`
 	Kept    int `json:"kept"`
 	Missing int `json:"missing"`
-	Failed  int `json:"failed"`
+	// Abandoned counts the empty uploads closed; Repaired those whose
+	// instances were found in Orthanc.
+	Abandoned int `json:"abandoned"`
+	Repaired  int `json:"repaired"`
+	Failed    int `json:"failed"`
 }
 
 func (job *UploadRetention) now() time.Time {
@@ -59,13 +67,78 @@ func (job *UploadRetention) client() *http.Client {
 	return &http.Client{Timeout: 2 * time.Minute}
 }
 
-// RunOnce handles every upload expired now.
+// RunOnce handles every upload expired now, then every abandoned one.
 func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport, error) {
-	var report UploadRetentionReport
-	batch := job.BatchSize
-	if batch <= 0 {
-		batch = 100
+	report, err := job.expireAll(ctx)
+	if err != nil {
+		return report, err
 	}
+	return report, job.closeAbandoned(ctx, &report)
+}
+
+func (job *UploadRetention) batchSize() int {
+	if job.BatchSize <= 0 {
+		return 100
+	}
+	return job.BatchSize
+}
+
+// closeAbandoned closes the uploads that stored nothing for AbandonedUploadAge.
+func (job *UploadRetention) closeAbandoned(ctx context.Context, report *UploadRetentionReport) error {
+	batch := job.batchSize()
+	for {
+		abandoned, err := job.Uploads.SelectAbandonedUploads(ctx, job.now().Add(-entity.AbandonedUploadAge), batch)
+		if err != nil {
+			return err
+		}
+		handled := 0
+		for _, upload := range abandoned {
+			if err := job.abandon(ctx, upload, report); err != nil {
+				report.Failed++
+				log.Printf("[study-uploads] cannot close abandoned upload %s: %v", upload.ID, err)
+				continue
+			}
+			handled++
+		}
+		if len(abandoned) < batch || handled == 0 {
+			return nil
+		}
+	}
+}
+
+func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
+	studies, err := job.lookupStudies(ctx, upload.StudyInstanceUID)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, id := range studies {
+		count, err := job.countInstances(ctx, id)
+		if err != nil {
+			return err
+		}
+		total += count
+	}
+	if total > 0 {
+		report.Repaired++
+		return job.Uploads.UpdateInstanceCount(ctx, upload.ID, total)
+	}
+	if _, err := job.close(ctx, upload, UploadAuditEvent{
+		Event:     UploadEventAbandoned,
+		TenantID:  upload.TenantID,
+		UserID:    upload.UploadedByUserID,
+		UploadID:  upload.ID,
+		StudyHash: StudyUIDHash(upload.StudyInstanceUID),
+	}); err != nil {
+		return err
+	}
+	report.Abandoned++
+	return nil
+}
+
+func (job *UploadRetention) expireAll(ctx context.Context) (UploadRetentionReport, error) {
+	var report UploadRetentionReport
+	batch := job.batchSize()
 	for {
 		expired, err := job.Uploads.SelectExpiredUploads(ctx, job.now(), batch)
 		if err != nil {
@@ -241,9 +314,9 @@ func (job *UploadRetention) Run(ctx context.Context, interval time.Duration) {
 		report, err := job.RunOnce(ctx)
 		if err != nil {
 			log.Printf("[study-uploads] retention pass failed: %v", err)
-		} else if report.Expired > 0 {
-			log.Printf("[study-uploads] retention expired=%d deleted=%d kept=%d missing=%d failed=%d",
-				report.Expired, report.Deleted, report.Kept, report.Missing, report.Failed)
+		} else if report.Expired > 0 || report.Abandoned > 0 || report.Repaired > 0 || report.Failed > 0 {
+			log.Printf("[study-uploads] retention expired=%d deleted=%d kept=%d missing=%d abandoned=%d repaired=%d failed=%d",
+				report.Expired, report.Deleted, report.Kept, report.Missing, report.Abandoned, report.Repaired, report.Failed)
 		}
 		select {
 		case <-ctx.Done():

@@ -70,6 +70,13 @@ WHERE deleted_at IS NULL AND expires_at <= :now
 ORDER BY expires_at, id
 LIMIT :limit`
 
+const selectAbandonedUploadsSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE deleted_at IS NULL AND instance_count = 0 AND uploaded_at <= :started_before
+ORDER BY uploaded_at, id
+LIMIT :limit`
+
 const markUploadDeletedSQL = `
 UPDATE tenant_study_uploads SET deleted_at = :deleted_at
 WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL`
@@ -170,6 +177,19 @@ func (repository *OrthancStudyUploadRepository) SelectExpiredUploads(ctx context
 	uploads := []entity.StudyUpload{}
 	if err := repository.PostgresSQLDBHandlerInterface.Query(selectExpiredUploadsSQL, map[string]interface{}{
 		"now": now, "limit": limit,
+	}, &uploads); err != nil {
+		log.Println(err)
+		return nil, err
+	}
+	return uploads, nil
+}
+
+// SelectAbandonedUploads returns live uploads that stored nothing and started
+// at or before startedBefore.
+func (repository *OrthancStudyUploadRepository) SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
+	uploads := []entity.StudyUpload{}
+	if err := repository.PostgresSQLDBHandlerInterface.Query(selectAbandonedUploadsSQL, map[string]interface{}{
+		"started_before": startedBefore, "limit": limit,
 	}, &uploads); err != nil {
 		log.Println(err)
 		return nil, err

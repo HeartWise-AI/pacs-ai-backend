@@ -64,6 +64,15 @@ func (store *memoryUploads) ClaimUpload(_ context.Context, upload entity.StudyUp
 	if row := store.live(upload.StudyInstanceUID); row != nil {
 		return *row, false, nil
 	}
+	for _, row := range store.rows {
+		if row.TenantID == upload.TenantID && row.StudyInstanceUID == upload.StudyInstanceUID {
+			// a closed row of the same tenant and study is reused
+			id := row.ID
+			*row = upload
+			row.ID, row.InstanceCount, row.DeletedAt = id, 0, nil
+			return *row, true, nil
+		}
+	}
 	store.counter++
 	upload.ID = fmt.Sprintf("upload-%d", store.counter)
 	upload.InstanceCount = 0
@@ -120,6 +129,18 @@ func (store *memoryUploads) SelectExpiredUploads(_ context.Context, now time.Tim
 	out := []entity.StudyUpload{}
 	for _, row := range store.rows {
 		if row.DeletedAt == nil && !row.ExpiresAt.After(now) && len(out) < limit {
+			out = append(out, *row)
+		}
+	}
+	return out, nil
+}
+
+func (store *memoryUploads) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	out := []entity.StudyUpload{}
+	for _, row := range store.rows {
+		if row.DeletedAt == nil && row.InstanceCount == 0 && !row.UploadedAt.After(startedBefore) && len(out) < limit {
 			out = append(out, *row)
 		}
 	}
@@ -190,6 +211,8 @@ func (*keptSessions) SetTokenSession(context.Context, iamServiceTypes.SetTokenSe
 	return nil
 }
 
+var uploadTestNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
 type uploadWorkspace struct {
 	owners  *evidenceOwnership
 	uploads *memoryUploads
@@ -220,7 +243,7 @@ func newUploadWorkspace(owners *evidenceOwnership, users ...workspaceUser) *uplo
 		TenantStudies: workspace.studies,
 		Uploads:       workspace.uploads,
 		Audit:         workspace.audit,
-		Now:           func() time.Time { return time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC) },
+		Now:           func() time.Time { return uploadTestNow },
 	}
 	controller := &orthancREST.OrthancUploadController{Uploads: workspace.uploads}
 	router := chi.NewRouter()
@@ -345,14 +368,6 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 			user: uploaderA,
 		},
 		{
-			name: "study the tenant retrieved",
-			setup: func(workspace *uploadWorkspace, store *pagedOrthanc, existing cachedInstance) {
-				store.instances = append(store.instances, existing)
-				workspace.owners.own("tenant-a", existing.studyUID)
-			},
-			user: uploaderA,
-		},
-		{
 			name: "study another tenant retrieved",
 			setup: func(workspace *uploadWorkspace, store *pagedOrthanc, existing cachedInstance) {
 				store.instances = append(store.instances, existing)
@@ -368,27 +383,42 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 			user: uploaderA,
 		},
 		{
+			name: "study a colleague started uploading half an hour ago, nothing stored yet",
+			setup: func(workspace *uploadWorkspace, _ *pagedOrthanc, existing cachedInstance) {
+				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: existing.studyUID, UploadedByUserID: colleagueA.userID, UploadedAt: uploadTestNow.Add(-30 * time.Minute)})
+			},
+			user: uploaderA,
+		},
+		{
+			name: "study a colleague started uploading two hours ago whose instances Orthanc holds",
+			setup: func(workspace *uploadWorkspace, store *pagedOrthanc, existing cachedInstance) {
+				store.instances = append(store.instances, existing)
+				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: existing.studyUID, UploadedByUserID: colleagueA.userID, UploadedAt: uploadTestNow.Add(-2 * time.Hour)})
+			},
+			user: uploaderA,
+		},
+		{
+			name: "study another tenant's user is uploading, not yet in Orthanc",
+			setup: func(workspace *uploadWorkspace, _ *pagedOrthanc, existing cachedInstance) {
+				upload, _, _ := workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute)})
+				_ = workspace.uploads.UpdateInstanceCount(context.Background(), upload.ID, 1)
+			},
+			user: uploaderA,
+		},
+		{
 			name: "study a colleague is uploading",
 			setup: func(workspace *uploadWorkspace, store *pagedOrthanc, existing cachedInstance) {
 				store.instances = append(store.instances, existing)
-				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: existing.studyUID, UploadedByUserID: colleagueA.userID})
+				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: existing.studyUID, UploadedByUserID: colleagueA.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute)})
 			},
 			user: uploaderA,
 		},
 		{
 			name: "study another tenant's user is uploading",
 			setup: func(workspace *uploadWorkspace, _ *pagedOrthanc, existing cachedInstance) {
-				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID})
+				_, _, _ = workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute)})
 			},
 			user: uploaderA,
-		},
-		{
-			name: "admin into a study the tenant retrieved",
-			setup: func(workspace *uploadWorkspace, store *pagedOrthanc, existing cachedInstance) {
-				store.instances = append(store.instances, existing)
-				workspace.owners.own("tenant-a", existing.studyUID)
-			},
-			user: adminA,
 		},
 	}
 	for index, tc := range cases {
@@ -591,4 +621,126 @@ func TestUploadsListIsTheCallersOrTheTenantsWithViewAll(t *testing.T) {
 			require.ElementsMatch(t, tc.want, studies)
 		})
 	}
+}
+
+func TestStoreIntoAStudyTheWorkspaceOwnsWorksAsBeforeUploads(t *testing.T) {
+	cases := []struct {
+		name      string
+		user      workspaceUser
+		intoStudy bool
+	}{
+		{name: "baseline user saves an SR into the study", user: plainA, intoStudy: true},
+		{name: "baseline user, study read from the file", user: plainA},
+		{name: "user holding studies.upload", user: uploaderA, intoStudy: true},
+		{name: "admin", user: adminA},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			retrieved := tenantInstance(fmt.Sprintf("75%d", index), "PATIENT-RETRIEVED")
+			store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc(retrieved)}
+			upstream := httptest.NewServer(store)
+			defer upstream.Close()
+			t.Setenv("ORTHANC_BASE_URL", upstream.URL)
+			workspace := newUploadWorkspace(newOwners("tenant-a"), plainA, uploaderA, adminA, colleagueA)
+			workspace.owners.own("tenant-a", retrieved.studyUID)
+
+			report := retrieved
+			report.seriesUID = retrieved.studyUID + ".99"
+			report.sopUID = retrieved.studyUID + ".99.1"
+			got := workspace.upload(t, tc.user, report, tc.intoStudy)
+			require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+			require.True(t, store.containsSOP(report.sopUID))
+
+			live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{retrieved.studyUID})
+			require.NoError(t, err)
+			require.Empty(t, live, "no upload record")
+			require.Empty(t, workspace.audit.events)
+			require.ElementsMatch(t, []string{"tenant-a"}, workspace.owners.ownersOf(retrieved.studyUID), "ownership unchanged")
+
+			// every member of the workspace still reads it
+			search := workspace.do(t, colleagueA, http.MethodGet, "/proxy/orthanc/dicom-web/studies?StudyInstanceUID="+url.QueryEscape(retrieved.studyUID), nil, "")
+			require.True(t, contains(qidoStudies(t, search), retrieved.studyUID))
+		})
+	}
+}
+
+func TestStoreIntoAStudyTheWorkspaceDoesNotOwnIsAnUpload(t *testing.T) {
+	cases := []struct {
+		name   string
+		user   workspaceUser
+		owner  string
+		status int
+	}{
+		{name: "another workspace's study, no studies.upload", user: plainA, owner: "tenant-b", status: http.StatusForbidden},
+		{name: "another workspace's study, studies.upload", user: uploaderA, owner: "tenant-b", status: http.StatusConflict},
+		{name: "unowned study the default workspace reads, no studies.upload", user: plainA, status: http.StatusForbidden},
+		{name: "unowned study the default workspace reads, studies.upload", user: uploaderA, status: http.StatusConflict},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := tenantInstance(fmt.Sprintf("76%d", index), "PATIENT-EXISTING")
+			store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc(existing)}
+			upstream := httptest.NewServer(store)
+			defer upstream.Close()
+			t.Setenv("ORTHANC_BASE_URL", upstream.URL)
+			workspace := newUploadWorkspace(newOwners("tenant-a"), plainA, uploaderA)
+			if tc.owner != "" {
+				workspace.owners.own(tc.owner, existing.studyUID)
+			}
+			added := existing
+			added.sopUID = existing.studyUID + ".1.9"
+			got := workspace.upload(t, tc.user, added, true)
+			require.Equal(t, tc.status, got.Code, got.Body.String())
+			require.False(t, store.containsSOP(added.sopUID))
+		})
+	}
+}
+
+func TestAnAbandonedEmptyUploadDoesNotHoldTheStudy(t *testing.T) {
+	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc()}
+	upstream := httptest.NewServer(store)
+	defer upstream.Close()
+	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
+	workspace := newUploadWorkspace(newOwners("tenant-a"), uploaderA, colleagueA, uploaderB)
+
+	cases := []struct {
+		name  string
+		owner workspaceUser
+	}{
+		{name: "a colleague's first upload stored nothing two hours ago", owner: colleagueA},
+		{name: "another workspace's first upload stored nothing two hours ago", owner: uploaderB},
+	}
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			instance := tenantInstance(fmt.Sprintf("77%d", index), "PATIENT-RETRY")
+			stale, _, err := workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: tc.owner.tenantID, StudyInstanceUID: instance.studyUID, UploadedByUserID: tc.owner.userID, UploadedAt: uploadTestNow.Add(-2 * time.Hour)})
+			require.NoError(t, err)
+
+			got := workspace.upload(t, uploaderA, instance, false)
+			require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+			require.True(t, store.containsSOP(instance.sopUID))
+			live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{instance.studyUID})
+			require.NoError(t, err)
+			require.Len(t, live, 1)
+			require.True(t, live[0].IsBy("tenant-a", uploaderA.userID))
+			require.Equal(t, 1, live[0].InstanceCount)
+			closed := false
+			for _, event := range workspace.audit.events {
+				if event.Event == orthancService.UploadEventAbandoned && event.UploadID == stale.ID && event.UserID == tc.owner.userID {
+					closed = true
+				}
+			}
+			require.True(t, closed, "the abandoned record is closed and audited")
+		})
+	}
+}
+
+func (store *memoryOwnership) ownersOf(study string) []string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	out := []string{}
+	for owner := range store.owners[study] {
+		out = append(out, owner)
+	}
+	return out
 }
