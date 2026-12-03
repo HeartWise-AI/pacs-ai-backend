@@ -19,6 +19,8 @@ const (
 	UploadEventExpiredKept = "study_upload_expired_kept"
 	// UploadEventExpiredMissing closes an expired upload whose study is gone.
 	UploadEventExpiredMissing = "study_upload_expired_missing"
+	// UploadEventAbandoned closes a first upload that stored nothing for an hour.
+	UploadEventAbandoned = "study_upload_abandoned"
 )
 
 // UploadAuditEvent is one audit entry about a DICOMweb upload. It carries no

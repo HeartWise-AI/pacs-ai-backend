@@ -412,18 +412,51 @@ func resultStudyInstanceUID(result json.RawMessage) string {
 	return study.Value[0]
 }
 
-// serveSTOW stores an upload. The caller needs studies.upload. The request is
-// always sent to /studies/{StudyInstanceUID}, where Orthanc refuses, without
-// storing them, the instances of any other study; a request without a study
-// is sent to the study of its first instance.
+// serveSTOW stores DICOM instances. The request is always sent to
+// /studies/{StudyInstanceUID}, where Orthanc refuses, without storing them,
+// the instances of any other study; a request without a study is sent to the
+// study of its first instance.
 //
-// Only a new study, or the caller's own upload in progress, is accepted: a
-// study already in PACS-AI (in Orthanc, owned by a tenant, or uploaded by
-// someone else) answers 409, so nobody reaches an existing study by uploading
-// into it. The upload is recorded (tenant_study_uploads) before the instances
-// are forwarded, which keeps the new study private to its uploader from its
-// first instance on; it never makes the study the tenant's.
+// Into a study the caller's tenant owns (a retrieved hospital study, where
+// OHIF saves SR or SEG objects) the request is forwarded as before uploads
+// existed: no studies.upload needed, no upload record, no ownership change.
+//
+// Anything else is an upload and needs studies.upload. Only a new study, or
+// the caller's own upload in progress, is accepted: any other study already
+// in PACS-AI (in Orthanc, owned by another tenant, or uploaded by someone
+// else) answers 409, so nobody reaches an existing study by uploading into
+// it. The upload is recorded (tenant_study_uploads) before the instances are
+// forwarded, which keeps the new study private to its uploader from its first
+// instance on; it never makes the study the tenant's.
 func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID string, path dicomWebPath) {
+	study := path.studyInstanceUID
+	if study == "" {
+		var err error
+		study, err = firstSTOWInstanceStudy(r)
+		if err != nil || !inputlimits.ValidDICOMUID(study) {
+			response := viewmodels.HTTPResponseVM{
+				Status:    http.StatusBadRequest,
+				Success:   false,
+				Message:   "Cannot read the study of the first DICOM instance.",
+				ErrorCode: apiError.DICOMParseError,
+			}
+
+			response.JSON(w)
+			return
+		}
+	}
+	target := dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study}
+
+	owned, err := proxy.tenantOwnsStudy(r, tenantID, study)
+	if err != nil {
+		writeServerError(w)
+		return
+	}
+	if owned {
+		forward(w, r, targetURL, target)
+		return
+	}
+
 	access, err := accessctx.Get(r.Context())
 	if err != nil {
 		response := viewmodels.HTTPResponseVM{
@@ -451,29 +484,39 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 
-	study := path.studyInstanceUID
-	if study == "" {
-		study, err = firstSTOWInstanceStudy(r)
-		if err != nil || !inputlimits.ValidDICOMUID(study) {
-			response := viewmodels.HTTPResponseVM{
-				Status:    http.StatusBadRequest,
-				Success:   false,
-				Message:   "Cannot read the study of the first DICOM instance.",
-				ErrorCode: apiError.DICOMParseError,
-			}
-
-			response.JSON(w)
-			return
-		}
-	}
-
 	upload, ok := proxy.claimUpload(w, r, targetURL, tenantID, userID, study)
 	if !ok {
 		return
 	}
 	recorder := &statusRecorder{ResponseWriter: w}
-	forward(recorder, r, targetURL, dicomWebPath{segments: []string{"studies", study}, studyInstanceUID: study})
+	forward(recorder, r, targetURL, target)
 	proxy.recordUpload(r.Context(), targetURL, upload, recorder.status)
+}
+
+// tenantOwnsStudy reports whether the caller's tenant owns the study in
+// orthanc_tenant_studies (a retrieve, ingestion records, the ownership sync).
+// An unowned study the default tenant merely reads, or an upload, is not owned.
+func (proxy *OrthancProxy) tenantOwnsStudy(r *http.Request, tenantID, study string) (bool, error) {
+	ownership := proxy.ownership()
+	if ownership == nil {
+		return false, nil
+	}
+	ownedByAny, err := ownership.SelectOwnedStudies(r.Context(), []string{study})
+	if err != nil || len(ownedByAny) == 0 {
+		return false, err
+	}
+	// The study has an owner, so the tenant reads it only as one of its owners
+	// (the default tenant's rule and uploads cover unowned studies only).
+	readable, err := ownership.SelectTenantStudies(r.Context(), tenantID, []string{study})
+	if err != nil {
+		return false, err
+	}
+	for _, uid := range readable {
+		if uid == study {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // claimUpload answers 409 unless the study is new or the caller's own upload,
@@ -499,14 +542,21 @@ func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, t
 		writeServerError(w)
 		return entity.StudyUpload{}, false
 	}
+	now := time.Now()
+	if proxy.Now != nil {
+		now = proxy.Now()
+	}
+	var abandoned []entity.StudyUpload
 	for _, upload := range live {
-		if !upload.IsBy(tenantID, userID) {
+		switch {
+		case upload.IsBy(tenantID, userID):
+			return upload, true // the caller continues their upload
+		case upload.Abandoned(now):
+			abandoned = append(abandoned, upload)
+		default:
 			writeStudyExists(w)
 			return entity.StudyUpload{}, false
 		}
-	}
-	if len(live) > 0 {
-		return live[0], true // the caller continues their upload
 	}
 
 	_, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
@@ -519,11 +569,24 @@ func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, t
 		writeStudyExists(w)
 		return entity.StudyUpload{}, false
 	}
-
-	now := time.Now()
-	if proxy.Now != nil {
-		now = proxy.Now()
+	// Someone else's first upload stored nothing over an hour ago and the
+	// study is not in Orthanc: close it so it does not hold the study UID.
+	for _, upload := range abandoned {
+		if err := proxy.Uploads.MarkUploadDeleted(ctx, upload.ID, now); err != nil {
+			writeServerError(w)
+			return entity.StudyUpload{}, false
+		}
+		if proxy.Audit != nil {
+			proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
+				Event:     orthancService.UploadEventAbandoned,
+				TenantID:  upload.TenantID,
+				UserID:    upload.UploadedByUserID,
+				UploadID:  upload.ID,
+				StudyHash: orthancService.StudyUIDHash(upload.StudyInstanceUID),
+			})
+		}
 	}
+
 	claimed, _, err := proxy.Uploads.ClaimUpload(ctx, entity.StudyUpload{
 		TenantID:         tenantID,
 		StudyInstanceUID: study,

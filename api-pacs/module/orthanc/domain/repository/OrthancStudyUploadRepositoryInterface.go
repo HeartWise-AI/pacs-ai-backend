@@ -27,6 +27,9 @@ type OrthancStudyUploadRepositoryInterface interface {
 	HasLiveUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error)
 	// SelectExpiredUploads returns at most limit live uploads expired at now.
 	SelectExpiredUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error)
+	// SelectAbandonedUploads returns at most limit live uploads that stored no
+	// instance and started at or before startedBefore.
+	SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error)
 	// MarkUploadDeleted sets deleted_at of a live upload.
 	MarkUploadDeleted(ctx context.Context, id string, at time.Time) error
 }

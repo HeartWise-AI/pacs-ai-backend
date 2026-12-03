@@ -81,6 +81,18 @@ func (store *uploadRows) SelectExpiredUploads(_ context.Context, now time.Time, 
 	return out, nil
 }
 
+func (store *uploadRows) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	out := []entity.StudyUpload{}
+	for _, row := range store.rows {
+		if row.DeletedAt == nil && row.InstanceCount == 0 && !row.UploadedAt.After(startedBefore) && len(out) < limit {
+			out = append(out, *row)
+		}
+	}
+	return out, nil
+}
+
 func (store *uploadRows) MarkUploadDeleted(_ context.Context, id string, at time.Time) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -293,4 +305,68 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			require.Zero(t, report.Expired)
 		})
 	}
+}
+
+func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	const study = "1.2.826.0.1.3680043.10.543.96"
+	cases := []struct {
+		name      string
+		started   time.Duration
+		count     int
+		instances int // in Orthanc
+		wantOpen  bool
+		wantCount int
+		wantEvent string
+	}{
+		{name: "empty for two hours, not in Orthanc: closed", started: 2 * time.Hour, wantEvent: UploadEventAbandoned},
+		{name: "empty for half an hour: left alone", started: 30 * time.Minute, wantOpen: true},
+		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, instances: 4, wantOpen: true, wantCount: 4},
+		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, instances: 2, wantOpen: true, wantCount: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			orthanc := &retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}}
+			if tc.instances > 0 {
+				orthanc.studies["o-study"] = study
+				orthanc.instances["o-study"] = tc.instances
+			}
+			server := httptest.NewServer(orthanc)
+			defer server.Close()
+			uploads := &countingRows{uploadRows: &uploadRows{}}
+			uploads.add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
+				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count})
+			audit := &auditSink{}
+			job := &UploadRetention{Uploads: uploads, Owners: newSyncStore(), OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }}
+
+			_, err := job.RunOnce(context.Background())
+			require.NoError(t, err)
+			row := uploads.get("u1")
+			require.Equal(t, tc.wantOpen, row.DeletedAt == nil)
+			require.Equal(t, tc.wantCount, row.InstanceCount)
+			require.Empty(t, orthanc.deleted, "nothing is deleted from Orthanc")
+			if tc.wantEvent == "" {
+				require.Empty(t, audit.events)
+			} else {
+				require.Len(t, audit.events, 1)
+				require.Equal(t, tc.wantEvent, audit.events[0].Event)
+			}
+		})
+	}
+}
+
+// countingRows stores instance counts, which uploadRows does not.
+type countingRows struct {
+	*uploadRows
+}
+
+func (store *countingRows) UpdateInstanceCount(_ context.Context, id string, count int) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, row := range store.rows {
+		if row.ID == id && row.DeletedAt == nil {
+			row.InstanceCount = count
+		}
+	}
+	return nil
 }
