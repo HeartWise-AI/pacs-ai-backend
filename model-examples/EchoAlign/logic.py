@@ -1,4 +1,4 @@
-"""EchoAlign inference for PACS-AI (research use only, CC BY-NC 4.0).
+"""EchoAlign inference for PACS-AI (CC BY-NC 4.0).
 
 EchoAlign (Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed, Yaqub;
 MBZUAI BioMedIA with iCardio.ai and DKFZ; arXiv:2611.27517) encodes each echo clip with a
@@ -42,7 +42,6 @@ from utils.http_utils import Config, PredictRequest
 MODEL_KEY = "echoalign"
 # Memory/runtime guard for automatic runs: a study with more usable clips is skipped with a reason.
 MAX_CLIPS = int(os.environ.get("ECHOALIGN_MAX_CLIPS", "200"))
-RESEARCH_BANNER = "Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions"
 ATTRIBUTION = (
     "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub "
     "(MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. "
@@ -148,7 +147,7 @@ def apply_head(x: np.ndarray, name: str, meta: Dict[str, Any], heads: Dict[str, 
 
 
 class StudyTooLarge(ValueError):
-    """The study exceeds the size limits of this research model; it is skipped, not failed."""
+    """The study exceeds the size limits of this model; it is skipped, not failed."""
 
 
 def skip_result(code: str, message: str, skipped: Optional[Dict[str, int]] = None,
@@ -156,7 +155,7 @@ def skip_result(code: str, message: str, skipped: Optional[Dict[str, int]] = Non
     """A study the model does not run on: a successful result that says why (as PanEcho 1.2.x),
     so that ingestion records it instead of retrying and failing."""
     return {
-        "researchUseOnly": True, "banner": RESEARCH_BANNER, "attribution": ATTRIBUTION, "license": "CC BY-NC 4.0",
+        "attribution": ATTRIBUTION, "license": "CC BY-NC 4.0",
         "skipReason": code, "skipMessage": f"Not run: {message}", "instanceSelection": selection,
         "clipsUsed": 0, "skipped": skipped or {}, "summary": {}, "keyHeads": {}, "allHeads": {},
         "zeroShotScores": {}, "perClip": [], "seconds": 0.0,
@@ -185,7 +184,7 @@ class CustomPredictionService(BasePredictionService):
         CustomPredictionService.batch_size = max(1, int(cfg.clip_batch_size))
         CustomPredictionService.default_selection = cfg.instance_selection
         CustomPredictionService.is_initialized = True
-        print("EchoAlign loaded (research use only, CC BY-NC 4.0)")
+        print("EchoAlign loaded (CC BY-NC 4.0)")
 
     def stop_model(self):
         CustomPredictionService.models.clear()
@@ -265,7 +264,7 @@ class CustomPredictionService(BasePredictionService):
                     continue
                 if len(labels) + len(clips) >= MAX_CLIPS:
                     raise StudyTooLarge(
-                        f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this research model)"
+                        f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this model)"
                     )
                 with open(path, "wb") as handle:
                     handle.write(data)
@@ -315,8 +314,7 @@ class CustomPredictionService(BasePredictionService):
                               for k in ("aortic_regurgitation", "mitral_regurgitation", "tricuspid_regurgitation")},
         }
         return {
-            "researchUseOnly": True, "banner": RESEARCH_BANNER, "attribution": ATTRIBUTION,
-            "license": "CC BY-NC 4.0", "instanceSelection": selection, "clipsUsed": len(clips), "skipped": skipped,
+            "attribution": ATTRIBUTION, "license": "CC BY-NC 4.0", "instanceSelection": selection, "clipsUsed": len(clips), "skipped": skipped,
             "summary": summary, "keyHeads": {k: heads[k] for k in KEY_HEADS}, "allHeads": heads,
             "zeroShotScores": zs, "perClip": per_clip, "seconds": round(time.time() - started, 1),
         }
@@ -325,9 +323,9 @@ class CustomPredictionService(BasePredictionService):
     @staticmethod
     def diagnosis(result: Dict[str, Any]) -> str:
         if result.get("skipReason"):
-            return f"[Research use only] {result.get('skipMessage') or 'Not run'}"
+            return result.get('skipMessage') or 'Not run'
         a = result["summary"]["aorticStenosis"]
-        return (f"[Research use only] AS grade {a['grade']} (P severe {a['severeProbability']:.2f}, "
+        return (f"AS grade {a['grade']} (P severe {a['severeProbability']:.2f}, "
                 f"P moderate or severe {a['moderateOrSevereProbability']:.2f}); AV Vmax estimate "
                 f"{a['avPeakVelocity']:.2f} m/s; MG estimate {a['meanGradient']:.0f} mmHg; "
                 f"LVEF {result['summary']['ejectionFraction']:.0f}%")
@@ -354,7 +352,7 @@ class CustomPredictionService(BasePredictionService):
         if result.get("skipReason"):
             extra = f"{result.get('skipMessage') or 'Not run'}. {ATTRIBUTION}"
         return HTMLParser.generate_detection_results({
-            "report": report, "banner": RESEARCH_BANNER, "modelLabel": "EchoAlign (research use only)",
+            "report": report, "modelLabel": "EchoAlign",
             "extraNote": extra,
         })
 
@@ -381,9 +379,7 @@ class CustomPredictionService(BasePredictionService):
             "structuredReport": self.structured_report(result, self._request_measured(),
                                                        getattr(self, "_request_sex", None)),
             "diagnosis": self.diagnosis(result),
-            "modelRecommendations": {"en": RESEARCH_BANNER,
-                                     "fr": "Recherche seulement — EchoAlign (CC BY-NC 4.0), pas pour des décisions cliniques",
-                                     "presentable": False},
+            "modelRecommendations": {"en": ATTRIBUTION, "fr": ATTRIBUTION, "presentable": False},
         }
 
     async def _handle_html_output(self, request: PredictRequest):

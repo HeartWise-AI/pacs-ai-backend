@@ -1,7 +1,6 @@
-# EchoAlign (research use only)
+# EchoAlign
 
-> **Research use only — EchoAlign (CC BY-NC 4.0), not for clinical decisions.**
-> Not for diagnosis or treatment. Non-commercial use with attribution only.
+> EchoAlign weights and code are CC BY-NC 4.0: non-commercial use with attribution.
 
 EchoAlign is an echocardiography vision-language foundation model by Ahmed Aly, Darya Taratynova,
 Lotfi Abdelkrim Mecharbat, Roman A. Sandler, Joseph Z. Sokol, Joshua Penn, Klaus H. Maier-Hein,
@@ -10,8 +9,7 @@ Numan Saeed and Mohammad Yaqub (MBZUAI BioMedIA, with iCardio.ai and DKFZ).
 - Paper: https://arxiv.org/abs/2611.27517
 - Code: https://github.com/BioMedIA-MBZUAI/EchoAlign (package copied in `models/echoalign/` from commit 7f0d78a)
 - Weights and probes: https://huggingface.co/EchoAlign/EchoAlign, revision `7ceeb3e3e3dc342b4e36ecf0312a50edb120adde`
-- License: [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) for code and weights. The model card adds
-  "Research use only. Model outputs are not clinical advice."
+- License: [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) for code and weights.
 
 The weights are not in git. `download_model.py` fetches `EchoAlign.pt` and the released probes from Hugging Face at the
 pinned revision and checks every file's sha256 during the Docker build.
@@ -26,13 +24,11 @@ pinned revision and checks every file's sha256 during the Docker build.
   The 53 released linear probes are applied with the developers' thresholds and grade cuts. No view classifier.
 - Output (JSON): AS grade and P(severe), P(moderate or severe), AV Vmax / mean / peak gradient estimates, LVEF,
   AR/MR/TR grades, every head (`allHeads`), zero-shot scores, and per-clip AS/Vmax/EF.
-  The HTML report starts with the research banner.
 
 ## PACS-AI policy
 
-- Registered as a research model. Only OWNER/ADMIN and custom roles that list `EchoAlign` explicitly can see or run it.
-  Base USERs and "all models" custom roles do not see it (api-pacs research-model exclusion).
-- Runs on demand, and automatically when its gateway ingestion job is RUNNING (research-gated as above).
+- Registered as "EchoAlign" (0.1.8 onward; "EchoAlign (research use only)" before). Visible like any other model.
+- Runs on demand, and automatically when its gateway ingestion job is RUNNING.
   Guards for automatic runs: a request above 16 GiB (`ECHOALIGN_MAX_REQUEST_BYTES`) or a study with more than
   200 usable clips (`ECHOALIGN_MAX_CLIPS`) is skipped with `STUDY_TOO_LARGE`; one inference at a time.
   Skips (TEE_NOT_SUPPORTED, NO_VIDEO_CLIPS, STUDY_TOO_LARGE) are successful results with `predictions.skipReason`.
@@ -42,7 +38,7 @@ pinned revision and checks every file's sha256 during the Docker build.
 
 The HTML report (and `structuredReport` in the JSON output) is the same structured echo report as PanEcho 1.1.4,
 built by `utils/echo_report.py` from `data/echo_report_thresholds.json` (shared with PanEcho, the viewer and
-CardioAgent), with the research banner at the very top:
+CardioAgent):
 
 - Sections in standard echo order: left ventricle, right ventricle, atria, valves (aortic, mitral, tricuspid,
   pulmonic), aorta, pericardium and other. Measured SR values first (SR instances sent with the study, or

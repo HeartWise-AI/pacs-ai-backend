@@ -2,8 +2,8 @@
   "automaticRunLabels": [],
   "en": {
     "Summary": {
-      "Name": "EchoAlign (research use only)",
-      "Description": "Echocardiography vision-language foundation model that aligns each cardiac structure, video and study with report text. PACS-AI runs the authors' released linear probes (53 tasks: aortic stenosis detection and grade, AV peak velocity and gradients, LVEF, regurgitation detection and grades, chamber size, and others) on the study embedding. RESEARCH USE ONLY (CC BY-NC 4.0): not for diagnosis or treatment.",
+      "Name": "EchoAlign",
+      "Description": "Echocardiography vision-language foundation model that aligns each cardiac structure, video and study with report text. PACS-AI runs the authors' released linear probes (53 tasks: aortic stenosis detection and grade, AV peak velocity and gradients, LVEF, regurgitation detection and grades, chamber size, and others) on the study embedding.",
       "Developed_by": "Ahmed Aly, Darya Taratynova, Lotfi Abdelkrim Mecharbat, Roman A. Sandler, Joseph Z. Sokol, Joshua Penn, Klaus H. Maier-Hein, Numan Saeed, Mohammad Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ)",
       "Development_period": "2026",
       "Licensed_to": "CC BY-NC 4.0 (non-commercial, attribution)",
@@ -16,7 +16,7 @@
       "Outcome": "53 echo findings and measurements (released probes) plus zero-shot prompt scores",
       "Output": "Per-study probabilities, grades and measurements; per-clip AS, AV Vmax and EF",
       "Target_population": "Adult transthoracic echocardiography",
-      "Time_of_prediction": "Automatic on new echocardiograms (research-gated: OWNER/ADMIN and the Research role) and on demand",
+      "Time_of_prediction": "Automatic on new echocardiograms and on demand",
       "Input_data_source": "Transthoracic echo DICOM clips: every multi-frame US instance by default (the same clips PanEcho receives); TEE and non-image instances are skipped. No view classifier.",
       "Input_data_type": "Video data",
       "Training_data_location_and_time-period": "2.87 million echo videos and images from 159 centres (telecardiology; test data from iCardio.ai). Probes fitted on the developers' private cohort.",
@@ -28,15 +28,15 @@
       "MHI local check (54 TTE studies, SR truth, nothing fitted): severe AS AUROC 0.94 (95% CI 0.83-1.00), same as PanEcho 0.94; any AS 0.95 vs 0.95; LVEF<40 0.96 vs 0.96. The severe grade was never called (0/5 severe AS, including 4 TAVI patients); released grade >= moderate flagged 3/5 severe at specificity 48/49. AV Vmax estimate compressed (slope 0.12; severe AS predicted about 2.9 m/s)."
     ],
     "Uses_and_directions": {
-      "Benefits": "Research comparison with PanEcho and other echo models.",
-      "Target_population_and_use_case": "Research evaluation by authorized researchers only.",
-      "General_use": "Research only.",
-      "Appropriate_decision_and_support": "None: research use only.",
-      "Before_using_this_model": "Read the research-use banner. Results are visible only to OWNER/ADMIN and to roles that list EchoAlign explicitly.",
+      "Benefits": "A second echo model next to PanEcho; CardioAgent combines both (ensemble).",
+      "Target_population_and_use_case": "Adult transthoracic echocardiograms (TTE); TEE studies are skipped.",
+      "General_use": "Echo AI estimates for review with the measured values.",
+      "Appropriate_decision_and_support": "Supports review; does not replace the measured echo report.",
+      "Before_using_this_model": "Read the measured values first; AI estimates are not calibrated on MHI.",
       "Safety_and_efficacy_evaluation": "Not clinically validated."
     },
     "Warnings_and_limitations": {
-      "Risks": "Research use only, not for diagnosis or treatment (CC BY-NC 4.0 and the developers' model card). Not calibrated on MHI: severe AS is not called and AV peak velocity/gradients are compressed toward the middle because spectral Doppler is not an input.",
+      "Risks": "Not calibrated on MHI: severe AS is not called and AV peak velocity/gradients are compressed toward the middle because spectral Doppler is not an input. Weights under CC BY-NC 4.0 (non-commercial, attribution).",
       "Inappropriate_settings": "Clinical decisions of any kind; commercial use; TEE; pediatric or congenital echo.",
       "Clinical_rationale": "N/A",
       "Inappropriate_decision_support": "Do not use for diagnosis, grading or treatment decisions.",
@@ -62,13 +62,14 @@
       "0.1.4": "2026-11-27: Automatic-run guards: a study whose request exceeds 16 GiB (ECHOALIGN_MAX_REQUEST_BYTES) or that has more than 200 usable clips (ECHOALIGN_MAX_CLIPS) is skipped with STUDY_TOO_LARGE; binary findings in the report state the finding (e.g. RV systolic function: Reduced/Normal). Predictions unchanged.",
       "0.1.7": "2026-11-30: no change to EchoAlign outputs or its findings. Shared echo report thresholds 2026-11-30.1 (copy kept identical across PanEcho, EchoAlign, the viewer and CardioAgent): the PanEcho bicuspid rule now uses an MHI cut-off on P(bicuspid).",
       "0.1.6": "2026-11-28: presentation only, outputs identical to 0.1.5 (which made TEE, no-clip and too-large studies successful results with a skip reason). The HTML report is a complete structured echo report in standard echo order (left ventricle, right ventricle, atria, valves, aorta, pericardium and other), measured SR values first when the study SR is sent with the request or to render-report, then the AI estimates with error bands; the aortic valve is one subsection; it ends with a conclusion of positive findings by structure at the released thresholds (data/echo_report_thresholds.json). The research banner stays at the top. New JSON field: structuredReport.",
-      "0.1.5": "2026-11-28: Studies the model does not run on (TEE: TEE_NOT_SUPPORTED; no usable clips: NO_VIDEO_CLIPS; over the size limits: STUDY_TOO_LARGE) return a successful result with skipReason, as PanEcho 1.2.x, instead of an error that ingestion retried and recorded as failed. Predictions unchanged."
+      "0.1.5": "2026-11-28: Studies the model does not run on (TEE: TEE_NOT_SUPPORTED; no usable clips: NO_VIDEO_CLIPS; over the size limits: STUDY_TOO_LARGE) return a successful result with skipReason, as PanEcho 1.2.x, instead of an error that ingestion retried and recorded as failed. Predictions unchanged.",
+      "0.1.9": "2026-12-03: registered as \"EchoAlign\"; the research-only flag, the report banner and the diagnosis prefix are removed. Built from the 0.1.7 source (same weights, code path and predictions). 0.1.8 has the same change on newer master code that needs model lifecycle credentials."
     }
   },
   "fr": {
     "Summary": {
-      "Name": "EchoAlign (research use only)",
-      "Description": "Modèle de fondation en échocardiographie. RECHERCHE SEULEMENT (CC BY-NC 4.0) : pas pour le diagnostic ni le traitement. Echocardiography vision-language foundation model that aligns each cardiac structure, video and study with report text. PACS-AI runs the authors' released linear probes (53 tasks: aortic stenosis detection and grade, AV peak velocity and gradients, LVEF, regurgitation detection and grades, chamber size, and others) on the study embedding. RESEARCH USE ONLY (CC BY-NC 4.0): not for diagnosis or treatment.",
+      "Name": "EchoAlign",
+      "Description": "Modèle de fondation en échocardiographie. Echocardiography vision-language foundation model that aligns each cardiac structure, video and study with report text. PACS-AI runs the authors' released linear probes (53 tasks: aortic stenosis detection and grade, AV peak velocity and gradients, LVEF, regurgitation detection and grades, chamber size, and others) on the study embedding.",
       "Developed_by": "Ahmed Aly, Darya Taratynova, Lotfi Abdelkrim Mecharbat, Roman A. Sandler, Joseph Z. Sokol, Joshua Penn, Klaus H. Maier-Hein, Numan Saeed, Mohammad Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ)",
       "Development_period": "2026",
       "Licensed_to": "CC BY-NC 4.0 (non-commercial, attribution)",
@@ -81,7 +82,7 @@
       "Outcome": "53 echo findings and measurements (released probes) plus zero-shot prompt scores",
       "Output": "Per-study probabilities, grades and measurements; per-clip AS, AV Vmax and EF",
       "Target_population": "Adult transthoracic echocardiography",
-      "Time_of_prediction": "Automatic on new echocardiograms (research-gated: OWNER/ADMIN and the Research role) and on demand",
+      "Time_of_prediction": "Automatic on new echocardiograms and on demand",
       "Input_data_source": "Transthoracic echo DICOM clips: every multi-frame US instance by default (the same clips PanEcho receives); TEE and non-image instances are skipped. No view classifier.",
       "Input_data_type": "Video data",
       "Training_data_location_and_time-period": "2.87 million echo videos and images from 159 centres (telecardiology; test data from iCardio.ai). Probes fitted on the developers' private cohort.",
@@ -93,15 +94,15 @@
       "MHI local check (54 TTE studies, SR truth, nothing fitted): severe AS AUROC 0.94 (95% CI 0.83-1.00), same as PanEcho 0.94; any AS 0.95 vs 0.95; LVEF<40 0.96 vs 0.96. The severe grade was never called (0/5 severe AS, including 4 TAVI patients); released grade >= moderate flagged 3/5 severe at specificity 48/49. AV Vmax estimate compressed (slope 0.12; severe AS predicted about 2.9 m/s)."
     ],
     "Uses_and_directions": {
-      "Benefits": "Research comparison with PanEcho and other echo models.",
-      "Target_population_and_use_case": "Research evaluation by authorized researchers only.",
-      "General_use": "Research only.",
-      "Appropriate_decision_and_support": "None: research use only.",
-      "Before_using_this_model": "Read the research-use banner. Results are visible only to OWNER/ADMIN and to roles that list EchoAlign explicitly.",
+      "Benefits": "A second echo model next to PanEcho; CardioAgent combines both (ensemble).",
+      "Target_population_and_use_case": "Adult transthoracic echocardiograms (TTE); TEE studies are skipped.",
+      "General_use": "Echo AI estimates for review with the measured values.",
+      "Appropriate_decision_and_support": "Supports review; does not replace the measured echo report.",
+      "Before_using_this_model": "Read the measured values first; AI estimates are not calibrated on MHI.",
       "Safety_and_efficacy_evaluation": "Not clinically validated."
     },
     "Warnings_and_limitations": {
-      "Risks": "Research use only, not for diagnosis or treatment (CC BY-NC 4.0 and the developers' model card). Not calibrated on MHI: severe AS is not called and AV peak velocity/gradients are compressed toward the middle because spectral Doppler is not an input.",
+      "Risks": "Not calibrated on MHI: severe AS is not called and AV peak velocity/gradients are compressed toward the middle because spectral Doppler is not an input. Weights under CC BY-NC 4.0 (non-commercial, attribution).",
       "Inappropriate_settings": "Clinical decisions of any kind; commercial use; TEE; pediatric or congenital echo.",
       "Clinical_rationale": "N/A",
       "Inappropriate_decision_support": "Do not use for diagnosis, grading or treatment decisions.",
@@ -127,7 +128,8 @@
       "0.1.4": "2026-11-27: Automatic-run guards: a study whose request exceeds 16 GiB (ECHOALIGN_MAX_REQUEST_BYTES) or that has more than 200 usable clips (ECHOALIGN_MAX_CLIPS) is skipped with STUDY_TOO_LARGE; binary findings in the report state the finding (e.g. RV systolic function: Reduced/Normal). Predictions unchanged.",
       "0.1.7": "2026-11-30 : aucun changement des sorties ni des résultats d'EchoAlign. Seuils partagés du rapport écho 2026-11-30.1 (copie identique entre PanEcho, EchoAlign, le visualiseur et CardioAgent) : la règle bicuspide de PanEcho utilise maintenant un seuil ICM sur P(bicuspide).",
       "0.1.6": "2026-11-28 : présentation seulement, sorties identiques à 0.1.5 (qui renvoie un résultat réussi avec une raison pour les ETO, les examens sans clip et les examens trop gros). Le rapport HTML est un compte rendu d'écho structuré complet dans l'ordre habituel (ventricule gauche, ventricule droit, oreillettes, valves, aorte, péricarde et autres), les valeurs mesurées du SR d'abord lorsque le SR est envoyé, puis les estimations de l'IA avec leurs marges d'erreur ; la valve aortique est une sous-section ; il se termine par une conclusion des résultats positifs par structure aux seuils publiés (data/echo_report_thresholds.json). Le bandeau recherche reste en haut. Nouveau champ JSON : structuredReport.",
-      "0.1.5": "2026-11-28: Studies the model does not run on (TEE: TEE_NOT_SUPPORTED; no usable clips: NO_VIDEO_CLIPS; over the size limits: STUDY_TOO_LARGE) return a successful result with skipReason, as PanEcho 1.2.x, instead of an error that ingestion retried and recorded as failed. Predictions unchanged."
+      "0.1.5": "2026-11-28: Studies the model does not run on (TEE: TEE_NOT_SUPPORTED; no usable clips: NO_VIDEO_CLIPS; over the size limits: STUDY_TOO_LARGE) return a successful result with skipReason, as PanEcho 1.2.x, instead of an error that ingestion retried and recorded as failed. Predictions unchanged.",
+      "0.1.9": "2026-12-03: registered as \"EchoAlign\"; the research-only flag, the report banner and the diagnosis prefix are removed. Built from the 0.1.7 source (same weights, code path and predictions). 0.1.8 has the same change on newer master code that needs model lifecycle credentials."
     }
   }
 }

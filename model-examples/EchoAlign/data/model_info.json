@@ -1,12 +1,11 @@
 {
   "modelId": "EchoAlign",
-  "modelName": "EchoAlign (research use only)",
+  "modelName": "EchoAlign",
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Echocardiogram",
-  "version": "0.1.7",
-  "researchOnly": true,
-  "license": "CC BY-NC 4.0, research use only, not for diagnosis or treatment",
+  "version": "0.1.9",
+  "license": "CC BY-NC 4.0",
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",
     "sourceRevision": null,
