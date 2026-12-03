@@ -366,10 +366,15 @@ def test_threshold_set_is_picked_by_input_source(served, monkeypatch, tmp_path):
 @pytest.mark.parametrize("bad", [
     lambda d: d["sources"].pop("image"),
     lambda d: d["sources"].update(image="nope"),
-    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.6),   # possible above present
-    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.5),   # possible equal to present
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=0.3),   # a class's own possible key
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(possible=None),
+    lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].pop("at_sens90"),       # listed, no reference cutoff
+    lambda d: d["sets"]["rendered"].update(possible_min_probability=1.0),
+    lambda d: d["sets"]["rendered"].update(possible_min_probability=-0.1),
+    lambda d: d["sets"]["rendered"].update(possible_min_probability=True),
+    lambda d: d["sets"]["rendered"].pop("possible_min_probability"),
+    lambda d: d["sets"]["rendered"]["possible_band_classes"].append(pf.TOO_FEW[0]),   # uncalibrated output
     lambda d: d["sets"]["rendered"]["classes"]["Pattern 00"].update(present=None),
-    lambda d: d["sets"]["rendered"]["classes"][pf.NO_BAND].update(possible=0.3),   # band outside the list
     lambda d: d["sets"]["rendered"]["possible_band_classes"].append("Not an output"),
     lambda d: d["sets"]["rendered"]["possible_band_classes"].append("Pattern 00"),   # repeated
     lambda d: d["sets"]["rendered"].pop("possible_band_classes"),
@@ -392,7 +397,9 @@ def test_calibration_must_cover_exactly_the_probe_outputs(served, tmp_path):
 DANGEROUS = ["Third Degree AV Block", "2nd degree AV block - mobitz 2", "Ventricular tachycardia", "Acute MI",
              "ST elevation (inferior - II, III, aVF)", "ST elevation (anterior - V3-V4)",
              "ST elevation (septal - V1-V2)", "ST elevation (lateral - I, aVL, V5-V6)",
-             "ST elevation (posterior - V7-V8-V9)"]
+             "ST elevation (posterior - V7-V8-V9)"]   # the owner's candidate list (dangerous_patterns)
+SHIPPED_BAND = DANGEROUS   # owner's decision 2026-12-03: possible band for the nine, floor 0.05
+SHIPPED_FLOOR = 0.05
 
 
 def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone():
@@ -402,17 +409,25 @@ def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone(
     calibration = read_calibration()["ecg77_clean"]
     assert len(calibration) == 77
     assert shipped["sources"] == {"waveform": "f1max", "pdf": "f1max", "image": "f1max"}
-    assert shipped["sets"]["f1max"]["possible_band_classes"] == DANGEROUS   # owner's list, 2026-12-03
-    assert sum(cutoffs["waveform"].possible is not None
-               for status, cutoffs in calibration.values() if status == "calibrated") == len(DANGEROUS)
+    shipped_set = shipped["sets"]["f1max"]
+    assert shipped_set["possible_band_classes"] == SHIPPED_BAND
+    assert shipped_set["possible_min_probability"] == SHIPPED_FLOOR
+    assert shipped_set["dangerous_patterns"] == DANGEROUS
+    for output, (status, cutoffs) in calibration.items():
+        if status == "calibrated":
+            expected = None
+            if output in SHIPPED_BAND:
+                cut = max(shipped_set["classes"][output]["at_sens90"]["threshold"], SHIPPED_FLOOR)
+                expected = cut if cut < shipped_set["classes"][output]["present"] else None
+            assert {c.possible for c in cutoffs.values()} == {expected}
+    assert {o for o, (st, c) in calibration.items() if st == "calibrated" and c["waveform"].possible} == set(DANGEROUS)
+    assert all(calibration[o][1]["waveform"].possible == 0.05 for o in DANGEROUS)   # every sens-0.90 cutoff < 0.05
     classes = shipped["sets"]["f1max"]["classes"]
     for output, (status, cutoffs) in calibration.items():
         if status == "calibrated":
             entry = classes[output]
             assert entry["present"] == entry["at_present"]["threshold"] == cutoffs["waveform"].present
-            band = entry["at_sens90"]["threshold"]
-            listed = output in DANGEROUS
-            assert entry["possible"] == (band if listed and band < entry["present"] else None)
+            assert "possible" not in entry   # the band comes from the set's two values only
             assert "youden_reference" in entry
     calibrated = {o for o, (status, _) in calibration.items() if status == "calibrated"}
     too_few = {o for o, (status, _) in calibration.items() if status == "too few to calibrate"}
@@ -420,9 +435,12 @@ def test_shipped_thresholds_cover_the_77_patterns_and_leave_other_cutoffs_alone(
     for output in too_few:
         for set_name in set(shipped["sources"].values()):
             assert shipped["sets"][set_name]["classes"][output]["n_pos"] < shipped["identity"]["min_positives"]
-    third, junctional = (calibration[o][1]["waveform"] for o in ("Third Degree AV Block", "Junctional rhythm"))
-    assert third.set == "f1max" and 0 < third.possible < third.present < 1
-    assert junctional.possible is None and 0 < junctional.present < 1   # not a dangerous pattern: no band
+    third = calibration["Third Degree AV Block"][1]["waveform"]
+    assert third.set == "f1max" and third.possible == 0.05 < third.present < 1
+    for o in ("Junctional rhythm", "Right bundle branch block"):   # not dangerous patterns: no band
+        cutoffs = calibration[o][1]["waveform"]
+        assert cutoffs.set == "f1max" and cutoffs.possible is None and 0 < cutoffs.present < 1
+
     assert json.loads((ROOT / "models/class_mapping.json").read_text())["aco"]["threshold"] == ACO_T
 
 
@@ -452,3 +470,46 @@ def test_a_stored_result_of_1_5_1_still_renders(client, served, fixed_patterns):
     mixed = copy.deepcopy(old)
     mixed["predictions"]["heads"][0]["called"] = None
     assert client.post("/inference/render-report", json={"result": mixed}).status_code == 422
+
+
+def test_shipped_thresholds_refuse_a_per_class_possible_cutoff(tmp_path):
+    """A possible cutoff written on a class of the shipped file is refused: the band comes only from
+    possible_band_classes and possible_min_probability."""
+    shipped = json.loads((ROOT / "models/ecg77_thresholds.json").read_text())
+    classes = shipped["sets"]["f1max"]["classes"]
+    for output in ("Third Degree AV Block", "Acute MI", "Right bundle branch block"):
+        doc = copy.deepcopy(shipped)
+        doc["sets"]["f1max"]["classes"][output]["possible"] = classes[output]["present"] / 2
+        with pytest.raises(ValueError, match="carries its own possible cutoff"):
+            read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))
+
+
+@pytest.mark.parametrize("floor", [None, 0.0, 0.02, 0.05, 0.10])
+def test_one_value_switches_on_the_dangerous_pattern_band(tmp_path, floor):
+    """Setting possible_band_classes to dangerous_patterns gives exactly those nine a band, at
+    max(sensitivity-0.90 cutoff, possible_min_probability) when that is below present; nothing else changes."""
+    shipped = json.loads((ROOT / "models/ecg77_thresholds.json").read_text())
+    doc = copy.deepcopy(shipped)
+    doc["sets"]["f1max"]["possible_band_classes"] = doc["sets"]["f1max"]["dangerous_patterns"]
+    doc["sets"]["f1max"]["possible_min_probability"] = floor
+    before = read_calibration()["ecg77_clean"]
+    after = read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))["ecg77_clean"]
+    classes = shipped["sets"]["f1max"]["classes"]
+    for output, (status, cutoffs) in after.items():
+        if status != "calibrated":
+            continue
+        assert cutoffs["waveform"].present == before[output][1]["waveform"].present
+        expected = None
+        if output in DANGEROUS:
+            cut = max(classes[output]["at_sens90"]["threshold"], floor or 0.0)
+            expected = cut if cut < classes[output]["present"] else None
+        assert {c.possible for c in cutoffs.values()} == {expected}
+    assert all(after[o][1]["waveform"].possible is not None for o in DANGEROUS)   # all nine stay below F1-max
+
+
+def test_floor_raises_the_possible_cutoff_and_can_close_the_band(tmp_path):
+    for floor, possible in ((None, 0.3), (0.2, 0.3), (0.4, 0.4), (0.5, None), (0.6, None)):
+        doc = pf.calibration_doc()
+        doc["sets"]["rendered"]["possible_min_probability"] = floor
+        cutoffs = read_calibration(str(pf.write_calibration(tmp_path / "c.json", doc)))["ecg77_clean"]["Pattern 04"][1]
+        assert cutoffs["waveform"].possible == possible

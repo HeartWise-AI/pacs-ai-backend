@@ -41,8 +41,8 @@ THRESHOLD_NOTE = (
     "validation set; an output without a threshold gives a probability only (positive is null). An output "
     "with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called "
     "with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or "
-    "above possibleThreshold (sensitivity 0.90; only for a short list of dangerous patterns, otherwise null and "
-    "there is no possible band), otherwise not called; a pattern with too few validation "
+    "above possibleThreshold (sensitivity 0.90 with a floor; only for the patterns listed in the threshold set, "
+    "otherwise null), otherwise not called; a pattern with too few validation "
     "positives to calibrate stays probability only."
 )
 # The note of versions <= 1.5.1, which wrote no pattern calls: their stored results are redrawn with it.
@@ -90,10 +90,15 @@ def read_calibration(path: Optional[str] = None) -> dict:
     """{probe key: {output: (status, {source: Cutoffs} or None)}} from models/ecg77_thresholds.json (or path).
 
     The file names one or more threshold sets (``sets``: {set: {"classes": {output: {...}}}}) and which set each
-    input source reads (``sources``: {waveform|pdf|image: set}). A class is either calibrated (``present`` and
-    ``possible`` cutoffs, possible < present or null for no possible band) or ``too few to calibrate`` (no
-    cutoff: probability only). Each set lists ``possible_band_classes``: only those classes may have a possible
-    cutoff (the list is data, chosen by the model owner). Other keys of a class (reference values) are not read."""
+    input source reads (``sources``: {waveform|pdf|image: set}). A class is either calibrated (``present``
+    cutoff, plus the reference ``at_sens90`` operating point) or ``too few to calibrate`` (no cutoff: probability
+    only).
+
+    The possible band is set by two values of each set (data, chosen by the model owner):
+    ``possible_band_classes`` (the outputs that have one; [] = no band at all) and ``possible_min_probability``
+    (null or a floor). For a listed output, possible = max(at_sens90 threshold, floor) when that is below
+    ``present``; otherwise, and for every unlisted output, there is no band. A class may not carry its own
+    ``possible`` key: the band comes from the two set values only."""
     path = path or os.path.join(MODEL_DIRECTORY, CALIBRATION_FILE)
     name = os.path.basename(path)
     with open(path) as fp:   # shipped in git with the code: a missing file fails the start, not silently
@@ -108,12 +113,18 @@ def read_calibration(path: Optional[str] = None) -> dict:
     names = {frozenset(c) for c in classes.values()}
     if len(names) != 1:
         raise ValueError(f"{name}: every threshold set must cover the same outputs")
-    band = {}
+    band, floor = {}, {}
     for set_name, entry in sets.items():
         listed = entry["possible_band_classes"]
         if not isinstance(listed, list) or len(set(listed)) != len(listed) or not set(listed) <= set(classes[set_name]):
             raise ValueError(f"{name}: possible_band_classes of set {set_name} must list distinct outputs of the set")
+        if any(classes[set_name][o]["status"] != "calibrated" for o in listed):
+            raise ValueError(f"{name}: possible_band_classes of set {set_name} lists an uncalibrated output")
         band[set_name] = set(listed)
+        minimum = entry["possible_min_probability"]
+        if minimum is not None and (isinstance(minimum, bool) or not 0.0 <= float(minimum) < 1.0):
+            raise ValueError(f"{name}: possible_min_probability of set {set_name} must be null or in [0, 1)")
+        floor[set_name] = 0.0 if minimum is None else float(minimum)
     result: dict[str, tuple[str, Optional[dict]]] = {}
     for output in next(iter(classes.values())):
         statuses = {classes[s][output]["status"] for s in sources.values()}
@@ -128,14 +139,18 @@ def read_calibration(path: Optional[str] = None) -> dict:
         cutoffs = {}
         for source, set_name in sources.items():
             entry = classes[set_name][output]
+            if "possible" in entry:
+                raise ValueError(f"{name}: {output} carries its own possible cutoff; the band comes from "
+                                 f"possible_band_classes and possible_min_probability of set {set_name}")
             present = float(entry["present"])
-            possible = None if entry["possible"] is None else float(entry["possible"])
-            if possible is not None and output not in band[set_name]:
-                raise ValueError(f"{name}: {output} has a possible cutoff but is not in possible_band_classes "
-                                 f"of set {set_name}")
-            if not 0.0 < present < 1.0 or (possible is not None and not 0.0 < possible < present):
-                raise ValueError(f"{name}: {output} needs 0 < possible < present < 1 (or possible null) "
-                                 f"in set {set_name}")
+            if not 0.0 < present < 1.0:
+                raise ValueError(f"{name}: {output} needs 0 < present < 1 in set {set_name}")
+            possible = None
+            if output in band[set_name]:
+                candidate = max(float(entry["at_sens90"]["threshold"]), floor[set_name])
+                if not 0.0 < candidate:
+                    raise ValueError(f"{name}: {output} has a possible cutoff of 0 in set {set_name}")
+                possible = candidate if candidate < present else None
             cutoffs[source] = Cutoffs(set_name, present, possible)
         result[output] = (status, cutoffs)
     return {doc["head"]: result}
@@ -540,13 +555,13 @@ class CustomPredictionService(BasePredictionService):
  <p lang=\"en\">{recs["en"]}</p><p lang=\"fr\">{recs["fr"]}</p></div>
  <div class=\"warn\"><p lang=\"en\"><strong>Research use only — not for clinical decision-making.</strong>
  The probabilities are model outputs, not calibrated risks; thresholds are validation Youden points (F1-max
- points for the 77 ECG patterns; a few dangerous patterns also have a possible band down to sensitivity 0.90). On the
+ points for the 77 ECG patterns; a possible band only for the patterns the threshold set lists). On the
  held-out Montreal Heart Institute ACS test set (9,021 ECGs, 589 occlusions) the ACO output reached an AUROC of
  0.92 with a sensitivity of 0.83 and a specificity of 0.87 at its threshold. No external validation and no
  calibration analysis yet. No regulatory clearance.</p>
  <p lang=\"fr\"><strong>Usage en recherche seulement — non destiné à la prise de décision clinique.</strong>
  Les probabilités sont des sorties du modèle et non des risques étalonnés ; les seuils sont des points de Youden de
- validation (points F1-max pour les 77 anomalies ECG ; quelques anomalies dangereuses ont aussi une zone « possible » jusqu'à une sensibilité de 0,90). Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
+ validation (points F1-max pour les 77 anomalies ECG ; zone « possible » seulement pour les anomalies listées). Sur l'ensemble de test SCA de l'Institut de Cardiologie de Montréal (9 021 ECG, 589 occlusions), la
  sortie OCA a obtenu une ASC de 0,92, une sensibilité de 0,83 et une spécificité de 0,87 à son seuil. Pas encore
  de validation externe ni d'analyse d'étalonnage. Aucune autorisation réglementaire.</p></div>
 </div></body></html>"""

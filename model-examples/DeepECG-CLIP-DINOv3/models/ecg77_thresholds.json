@@ -1,5 +1,5 @@
 {
- "_comment": "Per-class cutoffs of the 77-pattern frozen probe (ecg77_clean). present = F1-max cutoff; possible = highest cutoff with sensitivity >= 0.90, only for the classes listed in the set's possible_band_classes and only when it is below the F1-max cutoff, else null (no possible band); at_sens90 is kept for every class as reference. youden_reference is not used for calls. Fitted on rendered training pages of the DeepECG-PNG validation split; one set for every input source. PPV at the validation prevalence. Aggregates only.",
+ "_comment": "Per-class cutoffs of the 77-pattern frozen probe (ecg77_clean). present = F1-max cutoff. The possible band is set by two values of the set: possible_band_classes ([] = no band) and possible_min_probability; for a listed class possible = max(at_sens90 threshold, possible_min_probability) when below present. dangerous_patterns (reference) is the owner's list of nine candidate classes. at_sens90 and youden_reference are reference operating points. Fitted on rendered training pages of the DeepECG-PNG validation split; one set for every input source. PPV at the validation prevalence. Aggregates only.",
  "head": "ecg77_clean",
  "identity": {
   "model": "DeepECG-CLIP-DINOv3",
@@ -19,7 +19,7 @@
   "classes_calibrated": 75,
   "classes_total": 77,
   "date": "2026-12-03",
-  "decision_rule": "present = probability >= F1-max cutoff (weighted F1 at val prevalence); possible = probability >= highest cutoff with sensitivity >= 0.90, only for the classes of possible_band_classes and only when that cutoff is below the F1-max cutoff; every other class: present or not called. Youden kept for reference. Owner's decisions 2026-12-03."
+  "decision_rule": "present = probability >= F1-max cutoff (weighted F1 at val prevalence). possible = probability >= max(sensitivity-0.90 cutoff, possible_min_probability), only for the classes of possible_band_classes and only when below the F1-max cutoff; otherwise not called. possible_band_classes [] = no possible band. Sensitivity-0.90 and Youden cutoffs kept for reference. Owner's decisions 2026-12-03."
  },
  "sources": {
   "waveform": "f1max",
@@ -28,8 +28,20 @@
  },
  "sets": {
   "f1max": {
-   "description": "present = F1-max; possible = sensitivity 0.90 (below F1-max) for possible_band_classes only; DeepECG-PNG val, training-renderer pages",
+   "description": "present = F1-max; possible band per possible_band_classes and possible_min_probability; DeepECG-PNG val, training-renderer pages",
    "possible_band_classes": [
+    "Third Degree AV Block",
+    "2nd degree AV block - mobitz 2",
+    "Ventricular tachycardia",
+    "Acute MI",
+    "ST elevation (inferior - II, III, aVF)",
+    "ST elevation (anterior - V3-V4)",
+    "ST elevation (septal - V1-V2)",
+    "ST elevation (lateral - I, aVL, V5-V6)",
+    "ST elevation (posterior - V7-V8-V9)"
+   ],
+   "possible_min_probability": 0.05,
+   "dangerous_patterns": [
     "Third Degree AV Block",
     "2nd degree AV block - mobitz 2",
     "Ventricular tachycardia",
@@ -44,7 +56,6 @@
     "Sinusal": {
      "status": "calibrated",
      "present": 0.506717,
-     "possible": null,
      "n_pos": 10643,
      "at_present": {
       "threshold": 0.506717,
@@ -78,7 +89,6 @@
     "Regular": {
      "status": "calibrated",
      "present": 0.431147,
-     "possible": null,
      "n_pos": 11975,
      "at_present": {
       "threshold": 0.431147,
@@ -112,7 +122,6 @@
     "Monomorph": {
      "status": "calibrated",
      "present": 0.453415,
-     "possible": null,
      "n_pos": 12737,
      "at_present": {
       "threshold": 0.453415,
@@ -146,7 +155,6 @@
     "QS complex in V1-V2-V3": {
      "status": "calibrated",
      "present": 0.442368,
-     "possible": null,
      "n_pos": 400,
      "at_present": {
       "threshold": 0.442368,
@@ -180,7 +188,6 @@
     "R complex in V5-V6": {
      "status": "calibrated",
      "present": 0.305764,
-     "possible": null,
      "n_pos": 919,
      "at_present": {
       "threshold": 0.305764,
@@ -214,7 +221,6 @@
     "T wave inversion (inferior - II, III, aVF)": {
      "status": "calibrated",
      "present": 0.357197,
-     "possible": null,
      "n_pos": 2896,
      "at_present": {
       "threshold": 0.357197,
@@ -248,7 +254,6 @@
     "Left bundle branch block": {
      "status": "calibrated",
      "present": 0.53778,
-     "possible": null,
      "n_pos": 863,
      "at_present": {
       "threshold": 0.53778,
@@ -282,7 +287,6 @@
     "RaVL > 11 mm": {
      "status": "calibrated",
      "present": 0.34649,
-     "possible": null,
      "n_pos": 839,
      "at_present": {
       "threshold": 0.34649,
@@ -316,7 +320,6 @@
     "SV1 + RV5 or RV6 > 35 mm": {
      "status": "calibrated",
      "present": 0.21028,
-     "possible": null,
      "n_pos": 406,
      "at_present": {
       "threshold": 0.21028,
@@ -350,7 +353,6 @@
     "T wave inversion (lateral -I, aVL, V5-V6)": {
      "status": "calibrated",
      "present": 0.278683,
-     "possible": null,
      "n_pos": 2793,
      "at_present": {
       "threshold": 0.278683,
@@ -384,7 +386,6 @@
     "T wave inversion (anterior - V3-V4)": {
      "status": "calibrated",
      "present": 0.276172,
-     "possible": null,
      "n_pos": 1322,
      "at_present": {
       "threshold": 0.276172,
@@ -418,7 +419,6 @@
     "Left axis deviation": {
      "status": "calibrated",
      "present": 0.398397,
-     "possible": null,
      "n_pos": 2330,
      "at_present": {
       "threshold": 0.398397,
@@ -452,7 +452,6 @@
     "Left ventricular hypertrophy": {
      "status": "calibrated",
      "present": 0.412855,
-     "possible": null,
      "n_pos": 1980,
      "at_present": {
       "threshold": 0.412855,
@@ -486,7 +485,6 @@
     "Bradycardia": {
      "status": "calibrated",
      "present": 0.561405,
-     "possible": null,
      "n_pos": 2626,
      "at_present": {
       "threshold": 0.561405,
@@ -520,7 +518,6 @@
     "Q wave (inferior - II, III, aVF)": {
      "status": "calibrated",
      "present": 0.444777,
-     "possible": null,
      "n_pos": 2045,
      "at_present": {
       "threshold": 0.444777,
@@ -554,7 +551,6 @@
     "Afib": {
      "status": "calibrated",
      "present": 0.419028,
-     "possible": null,
      "n_pos": 1366,
      "at_present": {
       "threshold": 0.419028,
@@ -588,7 +584,6 @@
     "Irregularly irregular": {
      "status": "calibrated",
      "present": 0.468085,
-     "possible": null,
      "n_pos": 1607,
      "at_present": {
       "threshold": 0.468085,
@@ -622,7 +617,6 @@
     "Atrial tachycardia (>= 100 BPM)": {
      "status": "calibrated",
      "present": 0.277491,
-     "possible": null,
      "n_pos": 1096,
      "at_present": {
       "threshold": 0.277491,
@@ -656,7 +650,6 @@
     "Nonspecific intraventricular conduction delay": {
      "status": "calibrated",
      "present": 0.261696,
-     "possible": null,
      "n_pos": 463,
      "at_present": {
       "threshold": 0.261696,
@@ -690,7 +683,6 @@
     "Premature ventricular complex": {
      "status": "calibrated",
      "present": 0.333491,
-     "possible": null,
      "n_pos": 1224,
      "at_present": {
       "threshold": 0.333491,
@@ -724,7 +716,6 @@
     "Polymorph": {
      "status": "calibrated",
      "present": 0.32586,
-     "possible": null,
      "n_pos": 290,
      "at_present": {
       "threshold": 0.32586,
@@ -758,7 +749,6 @@
     "T wave inversion (septal- V1-V2)": {
      "status": "calibrated",
      "present": 0.320156,
-     "possible": null,
      "n_pos": 1512,
      "at_present": {
       "threshold": 0.320156,
@@ -792,7 +782,6 @@
     "Right bundle branch block": {
      "status": "calibrated",
      "present": 0.413898,
-     "possible": null,
      "n_pos": 1425,
      "at_present": {
       "threshold": 0.413898,
@@ -826,7 +815,6 @@
     "Ventricular paced": {
      "status": "calibrated",
      "present": 0.508055,
-     "possible": null,
      "n_pos": 694,
      "at_present": {
       "threshold": 0.508055,
@@ -860,7 +848,6 @@
     "ST elevation (anterior - V3-V4)": {
      "status": "calibrated",
      "present": 0.210171,
-     "possible": 0.011119,
      "n_pos": 256,
      "at_present": {
       "threshold": 0.210171,
@@ -894,7 +881,6 @@
     "ST elevation (septal - V1-V2)": {
      "status": "calibrated",
      "present": 0.325577,
-     "possible": 0.009206,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.325577,
@@ -928,7 +914,6 @@
     "1st degree AV block": {
      "status": "calibrated",
      "present": 0.49737,
-     "possible": null,
      "n_pos": 1272,
      "at_present": {
       "threshold": 0.49737,
@@ -962,7 +947,6 @@
     "Premature atrial complex": {
      "status": "calibrated",
      "present": 0.358658,
-     "possible": null,
      "n_pos": 533,
      "at_present": {
       "threshold": 0.358658,
@@ -996,7 +980,6 @@
     "Atrial flutter": {
      "status": "calibrated",
      "present": 0.319198,
-     "possible": null,
      "n_pos": 291,
      "at_present": {
       "threshold": 0.319198,
@@ -1030,7 +1013,6 @@
     "rSR' in V1-V2": {
      "status": "calibrated",
      "present": 0.289108,
-     "possible": null,
      "n_pos": 567,
      "at_present": {
       "threshold": 0.289108,
@@ -1064,7 +1046,6 @@
     "qRS in V5-V6-I, aVL": {
      "status": "calibrated",
      "present": 0.197773,
-     "possible": null,
      "n_pos": 295,
      "at_present": {
       "threshold": 0.197773,
@@ -1098,7 +1079,6 @@
     "Left anterior fascicular block": {
      "status": "calibrated",
      "present": 0.317427,
-     "possible": null,
      "n_pos": 469,
      "at_present": {
       "threshold": 0.317427,
@@ -1132,7 +1112,6 @@
     "Right axis deviation": {
      "status": "calibrated",
      "present": 0.272903,
-     "possible": null,
      "n_pos": 324,
      "at_present": {
       "threshold": 0.272903,
@@ -1166,7 +1145,6 @@
     "2nd degree AV block - mobitz 1": {
      "status": "calibrated",
      "present": 0.183762,
-     "possible": null,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.183762,
@@ -1200,7 +1178,6 @@
     "ST depression (inferior - II, III, aVF)": {
      "status": "calibrated",
      "present": 0.366271,
-     "possible": null,
      "n_pos": 224,
      "at_present": {
       "threshold": 0.366271,
@@ -1234,7 +1211,6 @@
     "Acute pericarditis": {
      "status": "calibrated",
      "present": 0.357856,
-     "possible": null,
      "n_pos": 221,
      "at_present": {
       "threshold": 0.357856,
@@ -1268,7 +1244,6 @@
     "ST elevation (inferior - II, III, aVF)": {
      "status": "calibrated",
      "present": 0.200357,
-     "possible": 0.019389,
      "n_pos": 414,
      "at_present": {
       "threshold": 0.200357,
@@ -1302,7 +1277,6 @@
     "Low voltage": {
      "status": "calibrated",
      "present": 0.410716,
-     "possible": null,
      "n_pos": 492,
      "at_present": {
       "threshold": 0.410716,
@@ -1336,7 +1310,6 @@
     "Regularly irregular": {
      "status": "calibrated",
      "present": 0.259905,
-     "possible": null,
      "n_pos": 838,
      "at_present": {
       "threshold": 0.259905,
@@ -1370,7 +1343,6 @@
     "Junctional rhythm": {
      "status": "calibrated",
      "present": 0.275025,
-     "possible": null,
      "n_pos": 311,
      "at_present": {
       "threshold": 0.275025,
@@ -1404,7 +1376,6 @@
     "Left atrial enlargement": {
      "status": "calibrated",
      "present": 0.201135,
-     "possible": null,
      "n_pos": 448,
      "at_present": {
       "threshold": 0.201135,
@@ -1438,7 +1409,6 @@
     "ST elevation (lateral - I, aVL, V5-V6)": {
      "status": "calibrated",
      "present": 0.27327,
-     "possible": 0.013664,
      "n_pos": 229,
      "at_present": {
       "threshold": 0.27327,
@@ -1472,7 +1442,6 @@
     "Atrial paced": {
      "status": "calibrated",
      "present": 0.262962,
-     "possible": null,
      "n_pos": 227,
      "at_present": {
       "threshold": 0.262962,
@@ -1506,7 +1475,6 @@
     "Right ventricular hypertrophy": {
      "status": "calibrated",
      "present": 0.228195,
-     "possible": null,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.228195,
@@ -1540,7 +1508,6 @@
     "Delta wave": {
      "status": "calibrated",
      "present": 0.24481,
-     "possible": null,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.24481,
@@ -1574,7 +1541,6 @@
     "Wolff-Parkinson-White (Pre-excitation syndrome)": {
      "status": "calibrated",
      "present": 0.15106,
-     "possible": null,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.15106,
@@ -1608,7 +1574,6 @@
     "Prolonged QT": {
      "status": "calibrated",
      "present": 0.279189,
-     "possible": null,
      "n_pos": 687,
      "at_present": {
       "threshold": 0.279189,
@@ -1642,7 +1607,6 @@
     "ST depression (anterior - V3-V4)": {
      "status": "calibrated",
      "present": 0.318145,
-     "possible": null,
      "n_pos": 260,
      "at_present": {
       "threshold": 0.318145,
@@ -1676,7 +1640,6 @@
     "QRS complex negative in III": {
      "status": "calibrated",
      "present": 0.345348,
-     "possible": null,
      "n_pos": 2043,
      "at_present": {
       "threshold": 0.345348,
@@ -1710,7 +1673,6 @@
     "Q wave (lateral- I, aVL, V5-V6)": {
      "status": "calibrated",
      "present": 0.469053,
-     "possible": null,
      "n_pos": 491,
      "at_present": {
       "threshold": 0.469053,
@@ -1744,7 +1706,6 @@
     "Supraventricular tachycardia": {
      "status": "calibrated",
      "present": 0.17059,
-     "possible": null,
      "n_pos": 211,
      "at_present": {
       "threshold": 0.17059,
@@ -1778,7 +1739,6 @@
     "ST downslopping": {
      "status": "calibrated",
      "present": 0.31123,
-     "possible": null,
      "n_pos": 1525,
      "at_present": {
       "threshold": 0.31123,
@@ -1812,7 +1772,6 @@
     "ST depression (lateral - I, avL, V5-V6)": {
      "status": "calibrated",
      "present": 0.298715,
-     "possible": null,
      "n_pos": 453,
      "at_present": {
       "threshold": 0.298715,
@@ -1846,7 +1805,6 @@
     "2nd degree AV block - mobitz 2": {
      "status": "calibrated",
      "present": 0.316364,
-     "possible": 0.030888,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.316364,
@@ -1880,7 +1838,6 @@
     "U wave": {
      "status": "calibrated",
      "present": 0.253015,
-     "possible": null,
      "n_pos": 127,
      "at_present": {
       "threshold": 0.253015,
@@ -1914,7 +1871,6 @@
     "R/S ratio in V1-V2 >1": {
      "status": "calibrated",
      "present": 0.548133,
-     "possible": null,
      "n_pos": 350,
      "at_present": {
       "threshold": 0.548133,
@@ -1948,7 +1904,6 @@
     "RV1 + SV6 > 11 mm": {
      "status": "calibrated",
      "present": 0.050752,
-     "possible": null,
      "n_pos": 40,
      "at_present": {
       "threshold": 0.050752,
@@ -1982,7 +1937,6 @@
     "Left posterior fascicular block": {
      "status": "calibrated",
      "present": 0.191935,
-     "possible": null,
      "n_pos": 204,
      "at_present": {
       "threshold": 0.191935,
@@ -2016,7 +1970,6 @@
     "Right atrial enlargement": {
      "status": "calibrated",
      "present": 0.246823,
-     "possible": null,
      "n_pos": 201,
      "at_present": {
       "threshold": 0.246823,
@@ -2050,7 +2003,6 @@
     "ST depression (septal- V1-V2)": {
      "status": "calibrated",
      "present": 0.198755,
-     "possible": null,
      "n_pos": 200,
      "at_present": {
       "threshold": 0.198755,
@@ -2084,7 +2036,6 @@
     "Q wave (septal- V1-V2)": {
      "status": "calibrated",
      "present": 0.289789,
-     "possible": null,
      "n_pos": 747,
      "at_present": {
       "threshold": 0.289789,
@@ -2118,7 +2069,6 @@
     "Q wave (anterior - V3-V4)": {
      "status": "calibrated",
      "present": 0.391717,
-     "possible": null,
      "n_pos": 917,
      "at_present": {
       "threshold": 0.391717,
@@ -2152,7 +2102,6 @@
     "ST upslopping": {
      "status": "calibrated",
      "present": 0.298267,
-     "possible": null,
      "n_pos": 320,
      "at_present": {
       "threshold": 0.298267,
@@ -2186,7 +2135,6 @@
     "Right superior axis": {
      "status": "calibrated",
      "present": 0.154714,
-     "possible": null,
      "n_pos": 30,
      "at_present": {
       "threshold": 0.154714,
@@ -2220,7 +2168,6 @@
     "Ventricular tachycardia": {
      "status": "calibrated",
      "present": 0.169646,
-     "possible": 0.006337,
      "n_pos": 139,
      "at_present": {
       "threshold": 0.169646,
@@ -2254,7 +2201,6 @@
     "ST elevation (posterior - V7-V8-V9)": {
      "status": "calibrated",
      "present": 0.210489,
-     "possible": 0.00605,
      "n_pos": 194,
      "at_present": {
       "threshold": 0.210489,
@@ -2288,7 +2234,6 @@
     "Ectopic atrial rhythm (< 100 BPM)": {
      "status": "calibrated",
      "present": 0.226696,
-     "possible": null,
      "n_pos": 201,
      "at_present": {
       "threshold": 0.226696,
@@ -2326,7 +2271,6 @@
     "Third Degree AV Block": {
      "status": "calibrated",
      "present": 0.248724,
-     "possible": 0.001687,
      "n_pos": 201,
      "at_present": {
       "threshold": 0.248724,
@@ -2360,7 +2304,6 @@
     "Acute MI": {
      "status": "calibrated",
      "present": 0.374461,
-     "possible": 0.017053,
      "n_pos": 538,
      "at_present": {
       "threshold": 0.374461,
@@ -2394,7 +2337,6 @@
     "Early repolarization": {
      "status": "calibrated",
      "present": 0.13203,
-     "possible": null,
      "n_pos": 201,
      "at_present": {
       "threshold": 0.13203,
@@ -2428,7 +2370,6 @@
     "Q wave (posterior - V7-V9)": {
      "status": "calibrated",
      "present": 0.254012,
-     "possible": null,
      "n_pos": 201,
      "at_present": {
       "threshold": 0.254012,
@@ -2462,7 +2403,6 @@
     "Bi-atrial enlargement": {
      "status": "calibrated",
      "present": 0.129769,
-     "possible": null,
      "n_pos": 193,
      "at_present": {
       "threshold": 0.129769,
@@ -2496,7 +2436,6 @@
     "LV pacing": {
      "status": "calibrated",
      "present": 0.1343,
-     "possible": null,
      "n_pos": 48,
      "at_present": {
       "threshold": 0.1343,
@@ -2534,7 +2473,6 @@
     "Ventricular Rhythm": {
      "status": "calibrated",
      "present": 0.218044,
-     "possible": null,
      "n_pos": 494,
      "at_present": {
       "threshold": 0.218044,
@@ -2568,7 +2506,6 @@
     "no_qrs": {
      "status": "calibrated",
      "present": 0.015294,
-     "possible": null,
      "n_pos": 58,
      "at_present": {
       "threshold": 0.015294,
