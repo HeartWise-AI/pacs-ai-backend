@@ -586,6 +586,8 @@ func (router *router) InitRouter() *chi.Mux {
 			// studies uploaded through DICOMweb STOW-RS: the caller's, or the
 			// tenant's with uploads.view_all (checked by the handler)
 			r.With(iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard).Get("/uploads", orthancUploadController.ListUploads)
+			// exam type of an uploaded study (owner, or uploads.view_all; checked by the handler)
+			r.With(iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard).Put("/uploads/{studyInstanceUID}/modality", orthancUploadController.ChangeUploadModality)
 
 			// tenant module
 			r.Route("/tenant", func(r chi.Router) {
