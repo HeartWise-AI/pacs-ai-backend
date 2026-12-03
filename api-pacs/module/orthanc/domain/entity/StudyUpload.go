@@ -27,6 +27,16 @@ func (upload StudyUpload) IsBy(tenantID, userID string) bool {
 	return upload.TenantID == tenantID && upload.UploadedByUserID == userID && userID != ""
 }
 
+// AbandonedUploadAge is how long a first upload that stored nothing keeps its
+// study UID before another user may upload it.
+const AbandonedUploadAge = time.Hour
+
+// Abandoned reports whether the upload stored nothing and started more than
+// AbandonedUploadAge before now.
+func (upload StudyUpload) Abandoned(now time.Time) bool {
+	return upload.DeletedAt == nil && upload.InstanceCount == 0 && !upload.UploadedAt.After(now.Add(-AbandonedUploadAge))
+}
+
 // UploadRetentionEnv sets how many days an upload is kept after its first
 // instance arrived.
 const UploadRetentionEnv = "UPLOAD_RETENTION_DAYS"

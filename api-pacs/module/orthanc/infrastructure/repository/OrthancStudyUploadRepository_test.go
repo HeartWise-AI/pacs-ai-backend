@@ -78,6 +78,14 @@ func TestStudyUploadSQL(t *testing.T) {
 	other, _ := claim("tenant-b", "u9", "1.2.9.4", start.Add(4*time.Hour))
 	require.NoError(t, uploads.UpdateInstanceCount(ctx, other.ID, 2))
 
+	abandoned, err := uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour), 10)
+	require.NoError(t, err)
+	require.Len(t, abandoned, 1, "only the upload that stored nothing")
+	require.Equal(t, empty.ID, abandoned[0].ID)
+	abandoned, err = uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour-time.Second), 10)
+	require.NoError(t, err)
+	require.Empty(t, abandoned)
+
 	live, err := uploads.SelectLiveUploads(ctx, []string{"1.2.9.1", "1.2.9.4", "1.2.9.404"})
 	require.NoError(t, err)
 	require.Len(t, live, 2)

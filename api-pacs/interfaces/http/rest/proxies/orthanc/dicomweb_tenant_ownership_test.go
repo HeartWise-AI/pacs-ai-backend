@@ -381,9 +381,13 @@ func TestUploadOnlyStoresNewStudiesAndNeverGrantsOwnership(t *testing.T) {
 	other := workspaceUser{tenantID: "tenant-made-up-7f3", userID: "intruder", permissions: []string{accessEntity.PermStudiesUpload}}
 	workspace := newUploadWorkspace(owners, uploader, other)
 
-	// an instance into a study already in PACS-AI is refused, the tenant's own included
+	// an instance into the tenant's own study is stored as before uploads
 	second := retrieved
 	second.sopUID = retrieved.studyUID + ".1.2"
+	require.Equal(t, http.StatusOK, workspace.upload(t, uploader, second, false).Code)
+	require.True(t, store.containsSOP(second.sopUID))
+
+	// an instance into any other study already in PACS-AI is refused
 	third := retrieved
 	third.sopUID = retrieved.studyUID + ".1.3"
 	intruder := pushed
@@ -393,7 +397,6 @@ func TestUploadOnlyStoresNewStudiesAndNeverGrantsOwnership(t *testing.T) {
 		instance  cachedInstance
 		intoStudy bool
 	}{
-		{uploader, second, false},
 		{other, third, true},
 		{uploader, intruder, false},
 	} {
