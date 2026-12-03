@@ -116,6 +116,8 @@ const (
 	ReportRenderFailed string = "REPORT_RENDER_FAILED"
 	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
 	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
+	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.
 	InferenceModelUnavailable string = "INFERENCE_MODEL_UNAVAILABLE"
 	// InferenceUpgradeConflict rejects a stale or conflicting registration replacement.

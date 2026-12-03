@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 )
 
@@ -36,9 +37,16 @@ const TenantLabelPrefix = "pacs-ai-tenant-"
 // Nothing is guessed: with several tenants and no evidence the study waits
 // for a retrieve, an ingestion record or a label. Retrieves
 // (/orthanc/modality/retrieve) record their tenant themselves; STOW-RS through
-// the gateway only stores into a study the tenant already has.
+// the gateway create private upload records instead (tenant_study_uploads).
+//
+// A study with a live upload record is never given to the default tenant, to
+// a labelled tenant, nor to the uploading tenant (whose own model runs leave
+// ingestion records): it stays private to its uploader. Only ingestion
+// records of another tenant assign it, which ends the upload's visibility.
 type TenantStudySync struct {
-	Store           repository.OrthancTenantStudyOwnershipInterface
+	Store repository.OrthancTenantStudyOwnershipInterface
+	// Uploads, when set, names the studies uploaded through the gateway.
+	Uploads         StudyUploadLookup
 	OrthancBaseURL  string
 	DefaultTenantID string
 	Client          *http.Client
@@ -56,6 +64,8 @@ type TenantStudySyncReport struct {
 	ByLabel         int `json:"assignedByLabel"`
 	ByDefault       int `json:"assignedToDefaultTenant"`
 	Unassigned      int `json:"unassigned"`
+	// Uploads counts the studies left private to their uploader.
+	Uploads int `json:"skippedUploads"`
 	// UnassignedOrthancIDs lists Orthanc's resource IDs (not DICOM UIDs) of the
 	// studies left unassigned, at most 50.
 	UnassignedOrthancIDs []string `json:"unassignedOrthancIds,omitempty"`
@@ -68,6 +78,7 @@ func (report *TenantStudySyncReport) add(other TenantStudySyncReport) {
 	report.ByLabel += other.ByLabel
 	report.ByDefault += other.ByDefault
 	report.Unassigned += other.Unassigned
+	report.Uploads += other.Uploads
 	for _, id := range other.UnassignedOrthancIDs {
 		if len(report.UnassignedOrthancIDs) < 50 {
 			report.UnassignedOrthancIDs = append(report.UnassignedOrthancIDs, id)
@@ -181,8 +192,19 @@ func (sync *TenantStudySync) assign(ctx context.Context, studies []orthancStudy)
 	if err != nil {
 		return report, err
 	}
+	uploaders, err := sync.uploadingTenants(ctx, unowned)
+	if err != nil {
+		return report, err
+	}
 	for _, uid := range unowned {
 		tenants, source := sync.tenantsOf(uid, byUID[uid], evidence)
+		if uploading, uploaded := uploaders[uid]; uploaded {
+			tenants, source = otherTenants(evidence[uid], uploading), "evidence"
+			if len(tenants) == 0 {
+				report.Uploads++
+				continue
+			}
+		}
 		if len(tenants) == 0 {
 			report.Unassigned++
 			if len(report.UnassignedOrthancIDs) < 50 {
@@ -227,6 +249,44 @@ func (sync *TenantStudySync) tenantsOf(uid string, study orthancStudy, evidence 
 		return []string{sync.DefaultTenantID}, "default"
 	}
 	return nil, ""
+}
+
+// StudyUploadLookup returns the live uploads of studies.
+type StudyUploadLookup interface {
+	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+}
+
+// uploadingTenants returns, per uploaded study, the tenants of its live uploads.
+func (sync *TenantStudySync) uploadingTenants(ctx context.Context, uids []string) (map[string][]string, error) {
+	tenants := map[string][]string{}
+	if sync.Uploads == nil || len(uids) == 0 {
+		return tenants, nil
+	}
+	uploads, err := sync.Uploads.SelectLiveUploads(ctx, uids)
+	if err != nil {
+		return nil, err
+	}
+	for _, upload := range uploads {
+		tenants[upload.StudyInstanceUID] = append(tenants[upload.StudyInstanceUID], upload.TenantID)
+	}
+	return tenants, nil
+}
+
+// otherTenants returns the evidence tenants that did not upload the study.
+func otherTenants(evidence, uploading []string) []string {
+	var out []string
+	for _, tenantID := range uniqueSorted(evidence) {
+		mine := false
+		for _, uploader := range uploading {
+			if uploader == tenantID {
+				mine = true
+			}
+		}
+		if !mine {
+			out = append(out, tenantID)
+		}
+	}
+	return out
 }
 
 func uniqueSorted(values []string) []string {
@@ -338,8 +398,8 @@ func (sync *TenantStudySync) Run(ctx context.Context, interval time.Duration) {
 				log.Printf("[orthanc-tenant-studies] backfill failed, retrying: %v", err)
 			} else {
 				backfilled = true
-				log.Printf("[orthanc-tenant-studies] backfill studies=%d already=%d ingestion=%d label=%d default=%d unassigned=%d",
-					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByLabel, report.ByDefault, report.Unassigned)
+				log.Printf("[orthanc-tenant-studies] backfill studies=%d already=%d ingestion=%d label=%d default=%d unassigned=%d uploads=%d",
+					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByLabel, report.ByDefault, report.Unassigned, report.Uploads)
 			}
 		}
 		if cursor >= 0 && backfilled {

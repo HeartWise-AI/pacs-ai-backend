@@ -296,6 +296,7 @@ func (router *router) InitRouter() *chi.Mux {
 	userCommandController := interfaces.ServiceContainer().RegisterUserRESTCommandController()
 	userQueryController := interfaces.ServiceContainer().RegisterUserRESTQueryController()
 	accessController := interfaces.ServiceContainer().RegisterAccessRESTController()
+	orthancUploadController := interfaces.ServiceContainer().RegisterOrthancUploadController()
 
 	// create router
 	r := chi.NewRouter()
@@ -592,6 +593,10 @@ func (router *router) InitRouter() *chi.Mux {
 					})
 				})
 			})
+
+			// studies uploaded through DICOMweb STOW-RS: the caller's, or the
+			// tenant's with uploads.view_all (checked by the handler)
+			r.With(iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard).Get("/uploads", orthancUploadController.ListUploads)
 
 			// tenant module
 			r.Route("/tenant", func(r chi.Router) {

@@ -2427,7 +2427,9 @@
                         "models.manage",
                         "dicom.manage",
                         "logs.view",
-                        "workspace.manage"
+                        "workspace.manage",
+                        "studies.upload",
+                        "uploads.view_all"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
@@ -2581,7 +2583,9 @@
                         "models.manage",
                         "dicom.manage",
                         "logs.view",
-                        "workspace.manage"
+                        "workspace.manage",
+                        "studies.upload",
+                        "uploads.view_all"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."

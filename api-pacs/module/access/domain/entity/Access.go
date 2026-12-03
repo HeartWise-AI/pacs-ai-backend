@@ -24,6 +24,11 @@ const (
 	PermDicomManage      = "dicom.manage"
 	PermLogsView         = "logs.view"
 	PermWorkspaceManage  = "workspace.manage"
+	// PermStudiesUpload allows storing studies through DICOMweb STOW-RS. An
+	// uploaded study is visible to its uploader only (see PermUploadsViewAll).
+	PermStudiesUpload = "studies.upload"
+	// PermUploadsViewAll shows every study uploaded in the workspace.
+	PermUploadsViewAll = "uploads.view_all"
 )
 
 // BaselinePermissions are held by every OWNER, ADMIN and USER account.
@@ -40,6 +45,8 @@ var GrantablePermissions = []string{
 	PermDicomManage,
 	PermLogsView,
 	PermWorkspaceManage,
+	PermStudiesUpload,
+	PermUploadsViewAll,
 }
 
 // Custom role limits.

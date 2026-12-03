@@ -109,6 +109,7 @@ func backfillOrthancTenantStudies(dryRun bool) int {
 			PostgresSQLDBHandlerInterface: database,
 			DefaultTenantID:               orthancRepository.DefaultTenantID(),
 		},
+		Uploads:         &orthancRepository.OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: database},
 		OrthancBaseURL:  os.Getenv("ORTHANC_BASE_URL"),
 		DefaultTenantID: orthancRepository.DefaultTenantID(),
 		DryRun:          dryRun,
