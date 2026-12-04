@@ -40,18 +40,22 @@ migrate-schema:
 	mkdir -p infrastructures/database/postgresql/migrations
 	migrate create -ext sql -dir infrastructures/database/postgresql/migrations -seq ${NAME}
 
+# Certificate-verified TLS for every database host except loopback and the bundled
+# `postgresql` service on pacs-net. POSTGRES_SSLROOTCERT names the server's CA bundle.
+POSTGRES_DB_SSL_PARAMS = $(if $(filter localhost 127.0.0.1 ::1 postgresql,$(POSTGRES_DB_HOST)),sslmode=disable,sslmode=verify-full$(if $(POSTGRES_SSLROOTCERT),&sslrootcert=$(POSTGRES_SSLROOTCERT)))
+
 .PHONY: migrate-up
 migrate-up: 
-	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?sslmode=disable" -verbose up ${STEPS}
+	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?${POSTGRES_DB_SSL_PARAMS}" -verbose up ${STEPS}
 
 .PHONY: migrate-down
 migrate-down:
-	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?sslmode=disable" -verbose down ${STEPS}
+	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?${POSTGRES_DB_SSL_PARAMS}" -verbose down ${STEPS}
 
 .PHONY: migrate-version
 migrate-version:
-	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?sslmode=disable" version
+	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?${POSTGRES_DB_SSL_PARAMS}" version
 
 .PHONY: migrate-force
 migrate-force:
-	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?sslmode=disable" force ${STEPS}
+	migrate -path infrastructures/database/postgresql/migrations -database "postgresql://${POSTGRES_DB_USERNAME}:${POSTGRES_DB_PASSWORD}@${POSTGRES_DB_HOST}:${POSTGRES_DB_PORT}/${POSTGRES_DB_DATABASE}?${POSTGRES_DB_SSL_PARAMS}" force ${STEPS}
