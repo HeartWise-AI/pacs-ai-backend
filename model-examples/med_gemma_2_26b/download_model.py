@@ -54,16 +54,22 @@ def _token() -> str | None:
     return None
 
 
-def download(url: str, destination: Path, expected_sha256: str, token: str | None) -> Path:
+def download(url: str, destination: Path, expected_sha256: str, token: str | None,
+             source: Path | None = None) -> Path:
+    """Fetch one pinned file into ``destination`` and verify its sha256. With ``source`` (a local copy of the
+    same revision, e.g. the lab NAS folder) the file is copied from there instead of downloaded."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".part")
-    headers = {"User-Agent": USER_AGENT}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(request) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output, length=1024 * 1024)
+        if source is not None:
+            shutil.copyfile(source, temporary)
+        else:
+            headers = {"User-Agent": USER_AGENT}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request) as response, temporary.open("wb") as output:
+                shutil.copyfileobj(response, output, length=1024 * 1024)
         verify_file(temporary, expected_sha256)
         temporary.replace(destination)
     finally:
@@ -76,14 +82,17 @@ def resolve_url(repository: str, revision: str, path: str) -> str:
 
 
 def download_model(repository: str, revision: str, weights_path: str, weights_sha256: str,
-                   output_dir: Path) -> list[Path]:
+                   output_dir: Path, source_dir: Path | None = None) -> list[Path]:
     if (repository, revision, weights_path) != (EXPECTED_REPOSITORY, EXPECTED_REVISION, EXPECTED_WEIGHTS_PATH):
         raise ValueError("MedGemma release metadata does not identify the validated artifacts")
-    token = _token()
-    files = [download(resolve_url(repository, revision, weights_path), output_dir / weights_path, weights_sha256, token)]
+    token = None if source_dir else _token()
+    local = (lambda path: source_dir / path) if source_dir else (lambda path: None)
+    files = [download(resolve_url(repository, revision, weights_path), output_dir / weights_path, weights_sha256, token,
+                      local(weights_path))]
     for path, sha in COMPANION_FILES.items():
-        files.append(download(resolve_url(repository, revision, path), output_dir / path, sha, token))
-    print(f"Verified {repository}@{revision}:{weights_path} ({weights_sha256}) and {len(COMPANION_FILES)} companion files")
+        files.append(download(resolve_url(repository, revision, path), output_dir / path, sha, token, local(path)))
+    origin = f"local copy {source_dir}" if source_dir else "Hugging Face"
+    print(f"Verified {repository}@{revision}:{weights_path} ({weights_sha256}) and {len(COMPANION_FILES)} companion files from {origin}")
     return files
 
 
@@ -101,12 +110,16 @@ def main() -> None:
     parser.add_argument("--weights-sha256", required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("models"))
     parser.add_argument("--verify-only", action="store_true", help="Only verify the packaged artifacts")
+    parser.add_argument("--source-dir", type=Path,
+                        help="Copy the pinned files from this local copy of the same revision (e.g. the lab NAS) "
+                             "instead of downloading them; every file is still checked against its pinned sha256")
     args = parser.parse_args()
     if args.verify_only:
         verify_artifacts(args.output_dir, args.weights_path, args.weights_sha256)
         print("Verified packaged MedGemma artifacts")
         return
-    download_model(args.repository, args.revision, args.weights_path, args.weights_sha256, args.output_dir)
+    source_dir = args.source_dir if args.source_dir and any(args.source_dir.iterdir()) else None
+    download_model(args.repository, args.revision, args.weights_path, args.weights_sha256, args.output_dir, source_dir)
 
 
 if __name__ == "__main__":
