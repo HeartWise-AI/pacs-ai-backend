@@ -1,5 +1,11 @@
 # MedGemma 2 26B MoE (google/medgemma-2-26B-A4B-it, gated, HAI-DEF terms). Weights are fetched at a pinned revision
 # with the BuildKit hf_token secret and verified by sha256 (download_model.py); nothing is committed to git.
+# Optional local weights: by default this stage is empty and the build downloads from Hugging Face. To build
+# from the lab NAS copy of the same pinned revision (no download, no token), pass
+#   --build-context nas-weights=/mnt/data1/models/public_models/MedGemma2/<model folder>
+# Every file is still checked against its pinned sha256.
+FROM scratch AS nas-weights
+
 FROM python:3.12.1-slim
 
 ARG PACS_AI_SOURCE_REPOSITORY
@@ -25,12 +31,13 @@ COPY requirements.txt .
 RUN uv pip install --system --index-strategy unsafe-best-match -r requirements.txt
 
 COPY download_model.py .
-RUN --mount=type=secret,id=hf_token python download_model.py \
+RUN --mount=type=secret,id=hf_token --mount=type=bind,from=nas-weights,target=/nas-weights python download_model.py \
       --repository "${PACS_AI_MODEL_REPOSITORY}" \
       --revision "${PACS_AI_MODEL_REVISION}" \
       --weights-path "${PACS_AI_WEIGHTS_PATH}" \
       --weights-sha256 "${PACS_AI_WEIGHTS_SHA256}" \
-      --output-dir /app/models
+      --output-dir /app/models \
+      --source-dir /nas-weights
 
 # Copy application files
 COPY main.py .
