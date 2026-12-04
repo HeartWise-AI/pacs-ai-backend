@@ -24,7 +24,7 @@ from model.MedGemma import (  # noqa: E402
 from utils.http_utils import Config  # noqa: E402
 
 EXPECTED = {
-    "med_gemma_2_4b": {"quantization": "nf4", "double_quant": True, "per_layer_embeddings_on_cpu": True},
+    "med_gemma_2_4b": {"quantization": "int8", "double_quant": False, "per_layer_embeddings_on_cpu": True},
     "med_gemma_2_26b": {"quantization": "nf4", "double_quant": True, "per_layer_embeddings_on_cpu": False},
 }[ROOT.name]
 
