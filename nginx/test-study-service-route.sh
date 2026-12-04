@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks the /study-service/ location of default.conf: only NGINX_STUDY_SERVICE_ALLOWED_IP,
 # GET/HEAD only (POST only on /inference/ephemeral), /study-service prefix stripped, X-Real-IP set, and closed by default.
+# DeepECG push: POST /sources/deepecg/ecgs only, from NGINX_DEEPECG_PUSH_ALLOWED_IP only.
 # Builds the nginx image and runs it next to a stub study-service on a throwaway
 # network. Needs docker.   ./nginx/test-study-service-route.sh
 set -eu
@@ -10,7 +11,7 @@ net=nginx-ss-test-$id
 image=nginx-ss-test:$id
 tmp=$(mktemp -d)
 cleanup() {
-  docker rm -f "ss-nginx-$id" "ss-nginx-closed-$id" "ss-stub-$id" "ss-ok-$id" "ss-other-$id" >/dev/null 2>&1 || true
+  docker rm -f "ss-nginx-$id" "ss-nginx-closed-$id" "ss-stub-$id" "ss-ok-$id" "ss-other-$id" "ss-deepecg-$id" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf "$tmp"
@@ -30,10 +31,11 @@ openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj /CN=localhost \
   -keyout "$tmp/tls/server.key" -out "$tmp/tls/server.crt" >/dev/null 2>&1
 chmod 644 "$tmp/tls/server.key" "$tmp/tls/server.crt"
 docker run -d --name "ss-nginx-$id" --network "$net" --ip 10.231.7.10 -e SERVER_NAME=localhost \
-  -e NGINX_STUDY_SERVICE_ALLOWED_IP=10.231.7.20 -v "$tmp/tls:/etc/nginx/remote-tls:ro" "$image" >/dev/null
+  -e NGINX_STUDY_SERVICE_ALLOWED_IP=10.231.7.20 -e NGINX_DEEPECG_PUSH_ALLOWED_IP=10.231.7.22 -v "$tmp/tls:/etc/nginx/remote-tls:ro" "$image" >/dev/null
 docker run -d --name "ss-nginx-closed-$id" --network "$net" --ip 10.231.7.11 -e SERVER_NAME=localhost "$image" >/dev/null
 docker run -d --name "ss-ok-$id" --network "$net" --ip 10.231.7.20 alpine:3.20 sleep 300 >/dev/null
 docker run -d --name "ss-other-$id" --network "$net" --ip 10.231.7.21 alpine:3.20 sleep 300 >/dev/null
+docker run -d --name "ss-deepecg-$id" --network "$net" --ip 10.231.7.22 alpine:3.20 sleep 300 >/dev/null
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   docker exec "ss-ok-$id" wget -q --no-check-certificate -O /dev/null https://10.231.7.10/study-service/models 2>/dev/null && break
   docker exec "ss-ok-$id" sh -c 'read -t 1 x < /dev/zero' 2>/dev/null || true
@@ -63,6 +65,21 @@ got=$(req "ss-other-$id" POST "https://10.231.7.10/study-service/inference/ephem
 expect "ephemeral other host" "$got" "403"
 got=$(req "ss-ok-$id" POST "https://10.231.7.10:8443/study-service/inference/ephemeral")
 expect "8443 ephemeral POST" "$got" "POST /inference/ephemeral ip=10.231.7.20"
+# DeepECG push: POST only, DeepECG host only, on both listeners.
+got=$(req "ss-deepecg-$id" POST "https://10.231.7.10/study-service/sources/deepecg/ecgs")
+expect "deepecg push POST" "$got" "POST /sources/deepecg/ecgs ip=10.231.7.22"
+got=$(req "ss-deepecg-$id" POST "https://10.231.7.10:8443/study-service/sources/deepecg/ecgs")
+expect "8443 deepecg push POST" "$got" "POST /sources/deepecg/ecgs ip=10.231.7.22"
+got=$(req "ss-deepecg-$id" GET "https://10.231.7.10:8443/study-service/sources/deepecg/ecgs")
+expect "deepecg push GET" "$got" "403"
+got=$(req "ss-deepecg-$id" GET "https://10.231.7.10:8443/study-service/models")
+expect "deepecg host other route" "$got" "403"
+got=$(req "ss-ok-$id" POST "https://10.231.7.10:8443/study-service/sources/deepecg/ecgs")
+expect "study-service host deepecg push" "$got" "403"
+got=$(req "ss-other-$id" POST "https://10.231.7.10:8443/study-service/sources/deepecg/ecgs")
+expect "other host deepecg push" "$got" "403"
+got=$(req "ss-deepecg-$id" POST "https://10.231.7.11/study-service/sources/deepecg/ecgs")
+expect "deepecg push closed by default" "$got" "403"
 # 8443 listener (own certificate): same rules, nothing else served.
 got=$(req "ss-ok-$id" GET "https://10.231.7.10:8443/study-service/jobs/abc")
 expect "8443 allowed GET" "$got" "GET /jobs/abc ip=10.231.7.20"

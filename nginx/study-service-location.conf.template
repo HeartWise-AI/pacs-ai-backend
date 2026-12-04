@@ -21,6 +21,27 @@ location = /study-service/inference/ephemeral {
     proxy_read_timeout 240;
 }
 
+# DeepECG-AI → CardioAgent ECG sync (cardio-agent #919, HeartWise-AI/deepECG-AI#1178).
+# POST only, from the DeepECG host only; study-service still checks its dedicated bearer
+# token and source-tenant map. Contract v1 bodies are at most 1 MiB.
+location = /study-service/sources/deepecg/ecgs {
+    allow ${NGINX_DEEPECG_PUSH_ALLOWED_IP};
+    deny all;
+    limit_except POST {
+        deny all;
+    }
+    rewrite ^/study-service(/.*)$ $1 break;
+    proxy_pass http://$study_service_upstream;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header CF-Connecting-IP "";
+    client_max_body_size 1m;
+    client_body_buffer_size 1m;
+    proxy_read_timeout 30;
+}
+
 location /study-service/ {
     allow ${NGINX_STUDY_SERVICE_ALLOWED_IP};
     deny all;
