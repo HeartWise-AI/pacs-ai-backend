@@ -5,7 +5,7 @@
       "Description": "Assesses right ventricular function as normal or abnormal from coronary angiogram (XA) dicoms. Useful to access global cardiac function during coronary angiography",
       "Developed_by": "Heartwise",
       "Development_period": "2024-2025",
-      "Version": "1.0.4"
+      "Version": "1.0.5"
     },
     "Mechanism": {
       "Outcome": "Classification of right ventricle function",
