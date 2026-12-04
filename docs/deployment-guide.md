@@ -1026,6 +1026,7 @@ docker compose images > pacs-ai-versions.txt
 | `POSTGRES_DB_DATABASE` | yes | — | Database name |
 | `POSTGRES_DB_USERNAME` | yes | — | Username |
 | `POSTGRES_DB_PASSWORD` | yes | — | Password |
+| `POSTGRES_SSLROOTCERT` | for a remote host | system roots | CA bundle that signs the database certificate. Every host except `postgresql` and loopback is reached with `sslmode=verify-full` |
 | **Redis** | | | |
 | `REDIS_HOST` | yes | `redis` | Redis host |
 | `REDIS_PORT` | yes | `6379` | Redis port |
@@ -1309,6 +1310,9 @@ services:
       POSTGRES_DB_DATABASE: "pacs_control"
       POSTGRES_DB_USERNAME: "pacs_app"
       POSTGRES_DB_PASSWORD: "${POSTGRES_DB_PASSWORD}"
+      # api-pacs connects with sslmode=verify-full: the certificate must chain to this CA
+      # bundle (e.g. the RDS regional bundle, mounted into the container) and name the host.
+      POSTGRES_SSLROOTCERT: "/etc/pacs-control-ca/ca.pem"
 
   study-service:
     environment:
@@ -1318,7 +1322,7 @@ services:
       DATABASE_URL: "postgresql://cardio:${CARDIO_DB_PASSWORD}@cardio-agent.<rds-endpoint>:5432/cardio_agent"
 ```
 
-> Run migrations against the managed instance from a host with the `migrate` binary and `POSTGRES_DB_*` exported (see §6.4 / §11.3).
+> Run migrations against the managed instance from a host with the `migrate` binary and `POSTGRES_DB_*` and `POSTGRES_SSLROOTCERT` exported (see §6.4 / §11.3). The `make migrate-*` targets use the same `sslmode=verify-full` rule as api-pacs.
 
 **C) External (managed) Redis** — ElastiCache, Cloud Memorystore, etc.
 
