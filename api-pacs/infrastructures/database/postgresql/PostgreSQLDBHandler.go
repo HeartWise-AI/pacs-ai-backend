@@ -3,6 +3,8 @@ package postgresql
 import (
 	"database/sql"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"time"
 
@@ -28,10 +30,13 @@ func (h *PostgreSQLDBHandler) Begin() (*sqlx.Tx, error) {
 	return tx, nil
 }
 
+// bundledDatabaseHost is the compose service of the bundled control-plane
+// Postgres. It is reached over the local pacs-net Docker network and serves no TLS.
+const bundledDatabaseHost = "postgresql"
+
 // Connect opens a new connection to the postgresql interface
 func (h *PostgreSQLDBHandler) Connect(params types.ConnectionParams) error {
-	config, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable",
-		params.DBUsername, params.DBPassword, params.DBHost, params.DBPort, params.DBDatabase))
+	config, err := pgx.ParseConfig(connectionURL(params))
 	if err != nil {
 		return fmt.Errorf("[SERVER] Failed to parse database config: %w", err)
 	}
@@ -53,6 +58,40 @@ func (h *PostgreSQLDBHandler) Connect(params types.ConnectionParams) error {
 	fmt.Println("[SERVER] Database connected successfully")
 
 	return nil
+}
+
+// connectionURL requires certificate-verified TLS for every host except a
+// loopback or bundled database. POSTGRES_SSLROOTCERT names the CA bundle that
+// signs the server certificate; without it the system roots are used.
+func connectionURL(params types.ConnectionParams) string {
+	query := url.Values{}
+	if isLocalDatabaseHost(params.DBHost) {
+		query.Set("sslmode", "disable")
+	} else {
+		query.Set("sslmode", "verify-full")
+		if rootCert := os.Getenv("POSTGRES_SSLROOTCERT"); rootCert != "" {
+			query.Set("sslrootcert", rootCert)
+		}
+	}
+
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(params.DBUsername, params.DBPassword),
+		Host:     net.JoinHostPort(params.DBHost, params.DBPort),
+		Path:     "/" + params.DBDatabase,
+		RawQuery: query.Encode(),
+	}
+
+	return u.String()
+}
+
+func isLocalDatabaseHost(host string) bool {
+	if host == "localhost" || host == bundledDatabaseHost {
+		return true
+	}
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
 }
 
 func configuredTimezone() string {
