@@ -9,8 +9,10 @@ container is not registered in api-pacs or cardio-agent by this change.
   `/media/data1/models/public_models/MedGemma2/medgemma-2-E4B-it` matches this revision file by file.
 - Runtime: transformers 5.16.1, bitsandbytes 0.50.2, accelerate 1.16.0, torch 2.11.0+cu128 (CUDA 12.8
   build, runs on the MHI driver and on Blackwell).
-- Quantization: 4-bit NF4 with double quantization and BF16 compute, on one GPU (Robert Avram, 2026-12-04,
-  after the smoke test below; 8-bit remains available with `"quantization": "int8"`). The output head (tied to the input embedding)
+- Quantization: 8-bit (bitsandbytes LLM.int8) on one GPU (Robert Avram, 2026-12-04). NF4 (4-bit) was the
+  default briefly and was reverted: on 5 public chest radiographs it called a lobar pneumonia "no evidence of
+  pneumonia" while int8 and BF16 found the consolidation (see "Quantization choice" below). NF4 remains available
+  with `"quantization": "nf4"`. The output head (tied to the input embedding)
   and the vision encoder stay in BF16. The 5.25 GiB per-layer embedding table, an embedding lookup that
   bitsandbytes does not quantize, stays in host memory (`perLayerEmbeddingsOnCpu`); only the looked-up
   rows go to the GPU. The audio encoder is never loaded.
@@ -29,13 +31,20 @@ greedy decoding, two runs each (identical text):
 
 | Setting | GPU after load | GPU peak (nvidia-smi) | Time per report | Load |
 |---|---|---|---|---|
-| NF4 + double quant (default) | 4,034 MiB | 4,568 MiB | 6.9-9.2 s (66 tokens) | 12.5 s |
-| int8 | 5,874 MiB | 6,420 MiB | 20.4-23.3 s (71 tokens) | 21.9 s |
+| NF4 + double quant | 4,034 MiB | 4,568 MiB | 6.9-9.2 s (66 tokens) | 12.5 s |
+| int8 (default) | 5,874 MiB | 6,420 MiB | 20.4-23.3 s (71 tokens) | 21.9 s |
 
 Both keep the 5.25 GiB per-layer embedding table in host RAM. `data/model_info.json` declares resident
-4096 MiB and peak 5120 MiB (the measured NF4 peak plus about 0.5 GiB for larger images); the gateway
-reserves `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% at MHI) of the declared peak, about 7.5 GiB. The int8
+6144 MiB and peak 7168 MiB (the measured int8 peak plus about 0.7 GiB for larger images); the gateway
+reserves `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% at MHI) of the declared peak, about 10.5 GiB. The int8
 kernels of bitsandbytes are about 2.5 times slower here. Not yet measured on the MHI GPUs (A5000, RTX 3090).
+
+### Quantization choice
+
+5 public Wikimedia Commons chest radiographs (normal, pneumothorax, pleural effusion, lobar pneumonia,
+cardiomegaly), live prompt, greedy: NF4 missed the lobar pneumonia that int8 and BF16 both reported as a
+right-lung consolidation; all three 4B settings missed the pneumothorax, effusion and cardiomegaly. A
+demo, not an evaluation; the decision rests on the MHI side-by-side.
 
 ## Build and run
 
