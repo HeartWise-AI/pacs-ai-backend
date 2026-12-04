@@ -17,14 +17,15 @@ default model**; this container is not registered in api-pacs or cardio-agent by
   decoding. Model-card sampling with `"sampling": true` in `config.json` (off by default).
 - DICOM decoding: same bounded decoder as 1.5.
 
-## Memory (NOT YET MEASURED)
+## Memory and speed (measured)
 
-`data/model_info.json` declares **estimates** for one GPU, not measurements: resident 15360 MiB, peak
-16896 MiB. They come from the checkpoint tensor sizes (14.23 GiB of weights on the GPU: NF4 experts and
-decoder linears with double quantization, BF16 embedding/head, vision encoder and router) plus CUDA
-context and prefill activations. No GPU was free on the development server when this was written.
-Measure a load + one-image run before release. At this size the model does not fit the ~13 GB free on
-the MHI A5000, and the 150% gateway reservation (about 25 GB) exceeds a 24 GB card.
+Smoke test 2026-12-04 on one RTX PRO 5000 Blackwell (48 GB), through this container's own code, on one
+public CC0 chest radiograph wrapped in a synthetic DX DICOM, 1,120 image tokens, greedy decoding, two runs
+(identical text): GPU after load 15,106 MiB, peak 15,806 MiB, 25.1-29.0 s per report (134 tokens), load
+28.2 s. `data/model_info.json` declares resident 15360 MiB and peak 16384 MiB for one GPU. With the MHI
+gateway's 150% reservation that is about 24 GiB, more than the free memory of either 24 GB MHI card, so at
+MHI it runs outside the gateway across both cards (`docker run --gpus all`, the model's layers split by
+`device_map`) until api-pacs supports multi-GPU containers. Not yet measured split across two cards.
 
 ## GPUs
 

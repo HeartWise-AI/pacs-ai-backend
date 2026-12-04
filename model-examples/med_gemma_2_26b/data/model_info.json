@@ -8,7 +8,7 @@
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 15360,
-    "peakMemoryMiB": 16896,
+    "peakMemoryMiB": 16384,
     "maxConcurrentInferences": 1,
     "idleTimeoutSeconds": 600
   },

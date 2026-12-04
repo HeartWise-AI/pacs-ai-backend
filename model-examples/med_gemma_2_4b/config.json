@@ -3,7 +3,8 @@
   "models": {
     "medgemma": {
       "model_path": "/app/models/",
-      "quantization": "int8",
+      "quantization": "nf4",
+      "doubleQuant": true,
       "perLayerEmbeddingsOnCpu": true,
       "maxSoftTokens": 1120,
       "maxNewTokens": 2000,

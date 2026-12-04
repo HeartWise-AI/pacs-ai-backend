@@ -9,7 +9,8 @@ container is not registered in api-pacs or cardio-agent by this change.
   `/media/data1/models/public_models/MedGemma2/medgemma-2-E4B-it` matches this revision file by file.
 - Runtime: transformers 5.16.1, bitsandbytes 0.50.2, accelerate 1.16.0, torch 2.11.0+cu128 (CUDA 12.8
   build, runs on the MHI driver and on Blackwell).
-- Quantization: 8-bit (bitsandbytes LLM.int8) on one GPU. The output head (tied to the input embedding)
+- Quantization: 4-bit NF4 with double quantization and BF16 compute, on one GPU (Robert Avram, 2026-12-04,
+  after the smoke test below; 8-bit remains available with `"quantization": "int8"`). The output head (tied to the input embedding)
   and the vision encoder stay in BF16. The 5.25 GiB per-layer embedding table, an embedding lookup that
   bitsandbytes does not quantize, stays in host memory (`perLayerEmbeddingsOnCpu`); only the looked-up
   rows go to the GPU. The audio encoder is never loaded.
@@ -20,14 +21,21 @@ container is not registered in api-pacs or cardio-agent by this change.
   `config.json`; off by default.
 - DICOM decoding: same bounded decoder as 1.5 (`utils/dicom_limits.py`, `utils/dicom_pixels.py`).
 
-## Memory (NOT YET MEASURED)
+## Memory and speed (measured)
 
-`data/model_info.json` declares **estimates**, not measurements: resident 6144 MiB, peak 7680 MiB. They
-come from the checkpoint tensor sizes (5.32 GiB of weights on the GPU: int8 decoder linears, BF16
-embedding/head and vision encoder) plus CUDA context and prefill activations; the per-layer embedding
-table takes 5.25 GiB of host RAM. No GPU was free on the development server when this was written.
-Replace both numbers with a measured load + one-image run (peak including the 1,120-token image) before
-release. The gateway reserves `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% at MHI) of the declared peak.
+Smoke test 2026-12-04 on one RTX PRO 5000 Blackwell (torch 2.11.0+cu128), through this container's own
+code, on one public CC0 chest radiograph (PA, normal) wrapped in a synthetic DX DICOM, 1,120 image tokens,
+greedy decoding, two runs each (identical text):
+
+| Setting | GPU after load | GPU peak (nvidia-smi) | Time per report | Load |
+|---|---|---|---|---|
+| NF4 + double quant (default) | 4,034 MiB | 4,568 MiB | 6.9-9.2 s (66 tokens) | 12.5 s |
+| int8 | 5,874 MiB | 6,420 MiB | 20.4-23.3 s (71 tokens) | 21.9 s |
+
+Both keep the 5.25 GiB per-layer embedding table in host RAM. `data/model_info.json` declares resident
+4096 MiB and peak 5120 MiB (the measured NF4 peak plus about 0.5 GiB for larger images); the gateway
+reserves `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% at MHI) of the declared peak, about 7.5 GiB. The int8
+kernels of bitsandbytes are about 2.5 times slower here. Not yet measured on the MHI GPUs (A5000, RTX 3090).
 
 ## Build and run
 
