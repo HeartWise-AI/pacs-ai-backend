@@ -1,6 +1,9 @@
 package types
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
 type Status string
 
@@ -88,9 +91,12 @@ type GetContainerInfoResult struct {
 	// bare image ID for containers created from an immutable local image.
 	ImageReference string
 	Name           string
-	Lifecycle      Lifecycle
-	StartedAt      time.Time
-	FinishedAt     time.Time
+	// Address is the container's HTTP address on the model network. It is
+	// invalid when the container has no address there, e.g. while stopped.
+	Address    netip.AddrPort
+	Lifecycle  Lifecycle
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 // InspectImageResult exposes only the immutable image identity and release

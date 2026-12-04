@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"time"
 
 	types "api-pacs/infrastructures/providers/api/dockerinference/types"
 )
 
 var lifecycleClient = &http.Client{Timeout: 5 * time.Minute}
-var lifecycleHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(?::[0-9]+)?$`)
 
 // LifecycleStatusError is a non-200 answer from a model lifecycle endpoint.
 type LifecycleStatusError struct {
@@ -41,10 +39,11 @@ func (d *DockerInferenceAPI) UnloadModel(ctx context.Context, name string) (type
 	return d.lifecycle(ctx, name, "unload", http.MethodPost, lifecycleClient)
 }
 func (d *DockerInferenceAPI) lifecycle(ctx context.Context, name, operation, method string, client *http.Client) (types.ModelRuntime, error) {
-	if !lifecycleHost.MatchString(name) {
-		return types.ModelRuntime{}, fmt.Errorf("invalid inference container hostname")
+	url, err := d.modelURL(ctx, name, "/api/inference/model/"+operation)
+	if err != nil {
+		return types.ModelRuntime{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+name+"/api/inference/model/"+operation, nil)
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return types.ModelRuntime{}, err
 	}

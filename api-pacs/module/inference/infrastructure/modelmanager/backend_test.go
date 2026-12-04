@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,23 @@ import (
 	api "api-pacs/infrastructures/providers/api/dockerinference/types"
 	docker "api-pacs/infrastructures/providers/sdk/docker/types"
 )
+
+const testModelName = "model"
+
+type serverAddress struct{ server *httptest.Server }
+
+func (a serverAddress) ModelAddress(_ context.Context, name string) (netip.AddrPort, error) {
+	if name != testModelName {
+		return netip.AddrPort{}, errors.New("no such container")
+	}
+	return netip.MustParseAddrPort(a.server.Listener.Addr().String()), nil
+}
+
+// modelAPI is the inference client of a container named testModelName that
+// listens at server.
+func modelAPI(server *httptest.Server) *dockerinference.DockerInferenceAPI {
+	return &dockerinference.DockerInferenceAPI{Addresses: serverAddress{server}}
+}
 
 type dockerFake struct {
 	mu         sync.Mutex
@@ -97,8 +115,8 @@ func TestContainerBackendStartRaceAndDeferredProcessExit(t *testing.T) {
 		json.NewEncoder(w).Encode(api.ModelRuntimeResponse{Success: true, Data: api.ModelRuntime{State: state, Loaded: loaded}})
 	}))
 	defer server.Close()
-	d.name = strings.TrimPrefix(server.URL, "http://")
-	b := &ContainerBackend{Docker: d, API: &dockerinference.DockerInferenceAPI{}, PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
+	d.name = testModelName
+	b := &ContainerBackend{Docker: d, API: modelAPI(server), PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
 	model, err := b.Prepare(context.Background(), id(1))
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +156,8 @@ func TestBackendMalformedRuntimeCannotReleaseReservation(t *testing.T) {
 		w.Write([]byte(`{"success":true,"data":{"state":"UNLOADED"}}`))
 	}))
 	defer server.Close()
-	d := &dockerFake{name: strings.TrimPrefix(server.URL, "http://"), running: true, pid: "10"}
-	b := &ContainerBackend{Docker: d, API: &dockerinference.DockerInferenceAPI{}}
+	d := &dockerFake{name: testModelName, running: true, pid: "10"}
+	b := &ContainerBackend{Docker: d, API: modelAPI(server)}
 	if err := b.Unload(context.Background(), Model{Name: d.name, ContainerID: id(1)}); err == nil {
 		t.Fatal("malformed runtime accepted")
 	}
@@ -183,8 +201,8 @@ func TestBackendInspectReadsRunningRuntimeWithoutLoading(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	d.name = strings.TrimPrefix(server.URL, "http://")
-	b := &ContainerBackend{Docker: d, API: &dockerinference.DockerInferenceAPI{}}
+	d.name = testModelName
+	b := &ContainerBackend{Docker: d, API: modelAPI(server)}
 	model, runtime, err := b.Inspect(context.Background(), id(1))
 	if err != nil {
 		t.Fatal(err)
@@ -209,8 +227,8 @@ func TestBackendUnloadWaitsOutProcessRestart(t *testing.T) {
 		json.NewEncoder(w).Encode(api.ModelRuntimeResponse{Success: true, Data: api.ModelRuntime{State: api.RuntimeUnloaded}})
 	}))
 	defer server.Close()
-	d := &dockerFake{name: strings.TrimPrefix(server.URL, "http://"), running: true, pid: "10"}
-	b := &ContainerBackend{Docker: d, API: &dockerinference.DockerInferenceAPI{}, PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
+	d := &dockerFake{name: testModelName, running: true, pid: "10"}
+	b := &ContainerBackend{Docker: d, API: modelAPI(server), PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
 	if err := b.Unload(context.Background(), Model{Name: d.name, ContainerID: id(1)}); err != nil {
 		t.Fatalf("a model that restarted on its own and reports UNLOADED must release: %v", err)
 	}
@@ -221,8 +239,8 @@ func TestBackendUnloadStillFailsWhenProcessStaysDown(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer server.Close()
-	d := &dockerFake{name: strings.TrimPrefix(server.URL, "http://"), running: true, pid: "10"}
-	b := &ContainerBackend{Docker: d, API: &dockerinference.DockerInferenceAPI{}, PollInterval: time.Millisecond, ReadinessTimeout: 20 * time.Millisecond}
+	d := &dockerFake{name: testModelName, running: true, pid: "10"}
+	b := &ContainerBackend{Docker: d, API: modelAPI(server), PollInterval: time.Millisecond, ReadinessTimeout: 20 * time.Millisecond}
 	if err := b.Unload(context.Background(), Model{Name: d.name, ContainerID: id(1)}); err == nil {
 		t.Fatal("a process that never comes back must not release its reservation")
 	}
@@ -254,10 +272,10 @@ func TestBackendStreamedPredictWaitsForAReadyModel(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	b := &ContainerBackend{API: &dockerinference.DockerInferenceAPI{}, PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
+	b := &ContainerBackend{API: modelAPI(server), PollInterval: time.Millisecond, ReadinessTimeout: time.Second}
 	value := `{"outputMode":"JSON"}`
 	request := api.PredictRequest{Stream: strings.NewReader(value), StreamLength: int64(len(value))}
-	if _, err := b.Predict(context.Background(), Model{Name: strings.TrimPrefix(server.URL, "http://")}, request); err != nil {
+	if _, err := b.Predict(context.Background(), Model{Name: testModelName}, request); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -280,9 +298,9 @@ func TestBackendStreamedPredictLeavesTheStreamUnreadWhenTheModelIsNotReady(t *te
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(handler)
 			defer server.Close()
-			b := &ContainerBackend{API: &dockerinference.DockerInferenceAPI{}, PollInterval: time.Millisecond, ReadinessTimeout: 20 * time.Millisecond}
+			b := &ContainerBackend{API: modelAPI(server), PollInterval: time.Millisecond, ReadinessTimeout: 20 * time.Millisecond}
 			stream := strings.NewReader(`{"outputMode":"JSON"}`)
-			_, err := b.Predict(context.Background(), Model{Name: strings.TrimPrefix(server.URL, "http://")},
+			_, err := b.Predict(context.Background(), Model{Name: testModelName},
 				api.PredictRequest{Stream: stream, StreamLength: int64(stream.Len())})
 			var notReady *ModelNotReadyError
 			if !errors.As(err, &notReady) || !notReady.ModelNotReady() {
