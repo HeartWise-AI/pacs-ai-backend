@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Download and verify the immutable MedGemma 2 4B artifacts from Hugging Face (pinned revision, sha256).
+
+google/medgemma-2-E4B-it is a gated repository: the token comes from the BuildKit secret
+/run/secrets/hf_token (never an ARG or ENV). Nothing is committed to git; the Docker build
+fetches every file at the pinned revision and checks its sha256.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import urllib.request
+from pathlib import Path
+
+EXPECTED_REPOSITORY = "google/medgemma-2-E4B-it"
+EXPECTED_REVISION = "394ee9f08c07a240872abc64a7b63e0bb8cbc13b"
+EXPECTED_WEIGHTS_PATH = "model.safetensors"
+# Every other file from_pretrained needs, from the same revision.
+COMPANION_FILES = {
+    "chat_template.jinja": "0a2c8073c878ab1da004bee933a998606537bbb62016310352c7285c3f01c5b5",
+    "config.json": "aa9b35f7e68b4ff8686f94ab7d9ca327906dd4a2a4b406ce3fa5560cceee0b86",
+    "generation_config.json": "098fa7dccb5c1cc397998b9ec6110e6ecf4863301b9d9ed3de46cdd5578a1ff8",
+    "processor_config.json": "8abe3a25412c8cc353b1eec6b333423f0e1d6f114b709dfe9981d81bcab1fefb",
+    "tokenizer.json": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+    "tokenizer_config.json": "e1362ea24e613159d88c857b109c03d0f4e9e5134d3f6dbdc46a2a45caa8becf",
+}
+USER_AGENT = "PACS-AI-model-release/1.0"
+TOKEN_FILE = Path("/run/secrets/hf_token")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as artifact:
+        for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_file(path: Path, expected_sha256: str) -> Path:
+    if not path.is_file():
+        raise FileNotFoundError(f"Expected MedGemma artifact was not downloaded: {path}")
+    actual = sha256_file(path)
+    if actual != expected_sha256:
+        raise ValueError(f"SHA-256 mismatch for {path.name}: expected {expected_sha256}, received {actual}")
+    return path
+
+
+def _token() -> str | None:
+    if TOKEN_FILE.is_file():
+        return TOKEN_FILE.read_text(encoding="utf-8").strip() or None
+    return None
+
+
+def download(url: str, destination: Path, expected_sha256: str, token: str | None) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".part")
+    headers = {"User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request) as response, temporary.open("wb") as output:
+            shutil.copyfileobj(response, output, length=1024 * 1024)
+        verify_file(temporary, expected_sha256)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
+def resolve_url(repository: str, revision: str, path: str) -> str:
+    return f"https://huggingface.co/{repository}/resolve/{revision}/{path}"
+
+
+def download_model(repository: str, revision: str, weights_path: str, weights_sha256: str,
+                   output_dir: Path) -> list[Path]:
+    if (repository, revision, weights_path) != (EXPECTED_REPOSITORY, EXPECTED_REVISION, EXPECTED_WEIGHTS_PATH):
+        raise ValueError("MedGemma release metadata does not identify the validated artifacts")
+    token = _token()
+    files = [download(resolve_url(repository, revision, weights_path), output_dir / weights_path, weights_sha256, token)]
+    for path, sha in COMPANION_FILES.items():
+        files.append(download(resolve_url(repository, revision, path), output_dir / path, sha, token))
+    print(f"Verified {repository}@{revision}:{weights_path} ({weights_sha256}) and {len(COMPANION_FILES)} companion files")
+    return files
+
+
+def verify_artifacts(output_dir: Path, weights_path: str, weights_sha256: str) -> list[Path]:
+    files = [verify_file(output_dir / Path(weights_path).name, weights_sha256)]
+    files += [verify_file(output_dir / path, sha) for path, sha in COMPANION_FILES.items()]
+    return files
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--weights-path", required=True)
+    parser.add_argument("--weights-sha256", required=True)
+    parser.add_argument("--output-dir", type=Path, default=Path("models"))
+    parser.add_argument("--verify-only", action="store_true", help="Only verify the packaged artifacts")
+    args = parser.parse_args()
+    if args.verify_only:
+        verify_artifacts(args.output_dir, args.weights_path, args.weights_sha256)
+        print("Verified packaged MedGemma artifacts")
+        return
+    download_model(args.repository, args.revision, args.weights_path, args.weights_sha256, args.output_dir)
+
+
+if __name__ == "__main__":
+    main()
