@@ -25,7 +25,7 @@ func TestLifecycleClientRejectsFailedAndInvalidResponses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tt.status); w.Write([]byte(tt.body)) }))
 			defer s.Close()
-			_, err := (&DockerInferenceAPI{}).GetModelRuntime(context.Background(), strings.TrimPrefix(s.URL, "http://"))
+			_, err := (&DockerInferenceAPI{Addresses: serverAddresses(s)}).GetModelRuntime(context.Background(), testContainerName)
 			if err == nil {
 				t.Fatal("invalid response accepted")
 			}
@@ -49,8 +49,8 @@ func TestLifecyclePresentsTheNamedContainerControlToken(t *testing.T) {
 		w.Write([]byte(`{"success":true,"data":{"state":"UNLOADED","loaded":false,"activeRequests":0,"lastUsedAt":null}}`))
 	}))
 	defer s.Close()
-	name := strings.TrimPrefix(s.URL, "http://")
-	client := &DockerInferenceAPI{ControlTokens: controlTokensFake{tokens: map[string]string{name: "placeholder-token"}}}
+	name := testContainerName
+	client := &DockerInferenceAPI{ControlTokens: controlTokensFake{tokens: map[string]string{name: "placeholder-token"}}, Addresses: serverAddresses(s)}
 	if _, err := client.UnloadModel(context.Background(), name); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestLifecyclePresentsTheNamedContainerControlToken(t *testing.T) {
 		t.Fatalf("authorization = %v", authorization)
 	}
 
-	failing := &DockerInferenceAPI{ControlTokens: controlTokensFake{err: errors.New("no such container")}}
+	failing := &DockerInferenceAPI{ControlTokens: controlTokensFake{err: errors.New("no such container")}, Addresses: serverAddresses(s)}
 	if _, err := failing.UnloadModel(context.Background(), name); err == nil {
 		t.Fatal("unload sent without resolving the container credential")
 	}
@@ -72,13 +72,13 @@ func TestLifecycleContextAndRedirects(t *testing.T) {
 	defer s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, err := (&DockerInferenceAPI{}).LoadModel(ctx, strings.TrimPrefix(s.URL, "http://"))
+	_, err := (&DockerInferenceAPI{Addresses: serverAddresses(s)}).LoadModel(ctx, testContainerName)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("context lost: %v", err)
 	}
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "http://forbidden.invalid", 307) }))
 	defer redirect.Close()
-	_, err = (&DockerInferenceAPI{}).LoadModel(context.Background(), strings.TrimPrefix(redirect.URL, "http://"))
+	_, err = (&DockerInferenceAPI{Addresses: serverAddresses(redirect)}).LoadModel(context.Background(), testContainerName)
 	if err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("redirect followed: %v", err)
 	}

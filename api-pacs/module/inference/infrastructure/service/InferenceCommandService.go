@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -802,8 +803,22 @@ func normalizeRegistrationImage(dockerImage, namespaces string) (string, error) 
 	return "", lastErr
 }
 
+var registrationContainerName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$`)
+
+// inet_aton reads a lone decimal or hexadecimal number as an IPv4 address.
+var numericAddressName = regexp.MustCompile(`^(?:[0-9]+|0[xX][0-9A-Fa-f]*)$`)
+
+// validRegistrationContainerName accepts one DNS label that no resolver reads
+// as an IP address, since the name becomes the model's container hostname.
+func validRegistrationContainerName(name string) bool {
+	return registrationContainerName.MatchString(name) && !numericAddressName.MatchString(name)
+}
+
 // AddInferenceModel adds an inference model
 func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
+	if !validRegistrationContainerName(data.Name) {
+		return errors.New(apiError.InvalidPayload)
+	}
 	image, err := normalizeRegistrationImage(data.DockerImage, service.AllowedImageNamespace)
 	if err != nil {
 		return errors.New(apiError.InvalidPayload)

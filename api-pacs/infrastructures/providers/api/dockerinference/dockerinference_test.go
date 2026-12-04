@@ -2,9 +2,10 @@ package dockerinference
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/netip"
 	"sync"
 	"testing"
 
@@ -12,6 +13,46 @@ import (
 
 	"api-pacs/infrastructures/providers/api/dockerinference/types"
 )
+
+const testContainerName = "model"
+
+type staticAddresses map[string]netip.AddrPort
+
+func (addresses staticAddresses) ModelAddress(_ context.Context, name string) (netip.AddrPort, error) {
+	address, ok := addresses[name]
+	if !ok {
+		return netip.AddrPort{}, errors.New("no such container")
+	}
+	return address, nil
+}
+
+// serverAddresses resolves testContainerName to server, as Docker resolves a
+// container to its model-network address.
+func serverAddresses(server *httptest.Server) staticAddresses {
+	return staticAddresses{testContainerName: netip.MustParseAddrPort(server.Listener.Addr().String())}
+}
+
+func TestModelRequestsGoOnlyToTheResolvedContainerAddress(t *testing.T) {
+	var hosts []string
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		hosts = append(hosts, request.Host)
+		_, _ = response.Write([]byte("{}"))
+	}))
+	t.Cleanup(server.Close)
+	api := &DockerInferenceAPI{Addresses: serverAddresses(server)}
+
+	_, err := api.Predict(context.Background(), testContainerName, types.PredictRequest{})
+	require.NoError(t, err)
+	require.Equal(t, []string{server.Listener.Addr().String()}, hosts)
+
+	for _, name := range []string{"unknown", "127.0.0.1:80", "host/path", "user@host", "http://host"} {
+		_, err = api.Predict(context.Background(), name, types.PredictRequest{})
+		require.Error(t, err, name)
+	}
+	_, err = (&DockerInferenceAPI{}).Predict(context.Background(), testContainerName, types.PredictRequest{})
+	require.Error(t, err, "a client without a Docker resolver must not dial the name")
+	require.Len(t, hosts, 1)
+}
 
 func TestConcurrentInferenceRequestsUseRaceSafeClients(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -35,8 +76,8 @@ func TestConcurrentInferenceRequestsUseRaceSafeClients(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	containerName := strings.TrimPrefix(server.URL, "http://")
-	api := &DockerInferenceAPI{}
+	containerName := testContainerName
+	api := &DockerInferenceAPI{Addresses: serverAddresses(server)}
 	requestErrors := make(chan error, 30)
 	var requests sync.WaitGroup
 
@@ -86,10 +127,7 @@ func TestGetModelInfoDecodesAndValidatesResources(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	response, err := (&DockerInferenceAPI{}).GetModelInfo(
-		context.Background(),
-		strings.TrimPrefix(server.URL, "http://"),
-	)
+	response, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).GetModelInfo(context.Background(), testContainerName)
 	require.NoError(t, err)
 	require.Equal(t, 5744, response.Data.Resources.ResidentMemoryMiB)
 	require.Equal(t, 6488, response.Data.Resources.PeakMemoryMiB)
@@ -102,10 +140,7 @@ func TestGetModelInfoRejectsMissingResources(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	_, err := (&DockerInferenceAPI{}).GetModelInfo(
-		context.Background(),
-		strings.TrimPrefix(server.URL, "http://"),
-	)
+	_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).GetModelInfo(context.Background(), testContainerName)
 	require.Error(t, err)
 }
 
@@ -136,9 +171,6 @@ func TestGetModelInfoRejectsMalformedProvenance(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	_, err := (&DockerInferenceAPI{}).GetModelInfo(
-		context.Background(),
-		strings.TrimPrefix(server.URL, "http://"),
-	)
+	_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).GetModelInfo(context.Background(), testContainerName)
 	require.Error(t, err)
 }

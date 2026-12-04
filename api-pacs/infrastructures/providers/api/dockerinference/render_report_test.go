@@ -26,7 +26,7 @@ func TestRenderReportPostsOnlyStoredResultWithoutCredentials(t *testing.T) {
 	}))
 	defer server.Close()
 
-	response, err := (&DockerInferenceAPI{}).RenderReport(context.Background(), strings.TrimPrefix(server.URL, "http://"),
+	response, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(context.Background(), testContainerName,
 		types.RenderReportRequest{Result: json.RawMessage(`{"predictions":{"x":1}}`)}, 1024)
 
 	if err != nil {
@@ -62,7 +62,7 @@ func TestRenderReportMapsStatusesAndEnforcesSizeCap(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer server.Close()
-			_, err := (&DockerInferenceAPI{}).RenderReport(context.Background(), strings.TrimPrefix(server.URL, "http://"),
+			_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(context.Background(), testContainerName,
 				types.RenderReportRequest{Result: json.RawMessage(`{}`)}, tt.limit)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
@@ -81,7 +81,7 @@ func TestRenderReportRejectsInvalidHostAndHonoursDeadline(t *testing.T) {
 	defer close(blocked)
 	ctx, cancel := context.WithTimeout(context.Background(), 20_000_000)
 	defer cancel()
-	if _, err := (&DockerInferenceAPI{}).RenderReport(ctx, strings.TrimPrefix(server.URL, "http://"), types.RenderReportRequest{Result: json.RawMessage(`{}`)}, 1024); err == nil {
+	if _, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(ctx, testContainerName, types.RenderReportRequest{Result: json.RawMessage(`{}`)}, 1024); err == nil {
 		t.Fatal("deadline not enforced")
 	}
 }
