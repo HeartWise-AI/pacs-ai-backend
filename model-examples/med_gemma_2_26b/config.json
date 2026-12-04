@@ -1,0 +1,13 @@
+{
+  "modelDirectory": "models",
+  "models": {
+    "medgemma": {
+      "model_path": "/app/models/",
+      "quantization": "nf4",
+      "doubleQuant": true,
+      "maxSoftTokens": 1120,
+      "maxNewTokens": 2000,
+      "sampling": false
+    }
+  }
+}

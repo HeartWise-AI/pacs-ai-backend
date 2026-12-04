@@ -35,6 +35,8 @@ CONVERTING_MODELS = [
     "PanEcho",
     "TotalSegmentator",
     "med_gemma_1.5",
+    "med_gemma_2_26b",
+    "med_gemma_2_4b",
 ]
 
 # Files that decode without the helper because they bound the decode themselves.
