@@ -11,9 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && /root/.local/bin/uv venv --python 3.11 /opt/venv
-ENV PATH="/opt/venv/bin:/root/.local/bin:${PATH}"
+# Install uv from a pinned release archive; bump the sha256 together with the version.
+RUN curl -LsSf -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.9.27/uv-x86_64-unknown-linux-gnu.tar.gz \
+    && echo "8636e693ea0e05f5f4294b161f816c4d8df065267fdb0405cfb84c8e326991fa  /tmp/uv.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 uv-x86_64-unknown-linux-gnu/uv \
+    && rm /tmp/uv.tar.gz \
+    && uv venv --python 3.11 /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 
 # Create necessary directories
 WORKDIR /app
