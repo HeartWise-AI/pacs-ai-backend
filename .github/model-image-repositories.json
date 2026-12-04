@@ -22,6 +22,7 @@
     "model-examples/PanEcho": "heartwisehub/pacs-ai-pan-echo",
     "model-examples/TotalSegmentator": "heartwisehub/pacs-ai-segmentation",
     "model-examples/med_gemma_1.5": "heartwisehub/medgemma_1.5",
+    "model-examples/med_gemma_2_26b": "heartwisehub/medgemma_2_26b",
     "model-examples/med_gemma_2_4b": "heartwisehub/medgemma_2_4b"
   }
 }

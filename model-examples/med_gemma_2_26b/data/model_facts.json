@@ -1,0 +1,40 @@
+{
+  "en": {
+    "Summary": {
+      "Name": "MedGemma 2 26B MoE",
+      "Description": "MedGemma 2 26B MoE (A4B), a Gemma 4 mixture-of-experts model (25.2B parameters, 3.8B active per token), post-trained by Google on de-identified and licensed medical text and images. It uses the native Gemma 4 vision encoder (not MedSigLIP). In PACS-AI it writes a free-text description of one chest radiograph.",
+      "Developed_by": "Google",
+      "Development_period": "2026",
+      "Version": "2.0.0"
+    },
+    "Mechanism": {
+      "Outcome": "Free-text chest radiograph description",
+      "Output": "Generated text (greedy decoding)",
+      "Target_population": "",
+      "Input_data_source": "Chest radiograph (DICOM DX or CR); the middle frame of the first instance is used",
+      "Input_data_type": "Image and text prompt",
+      "Model_type": "Gemma 4 vision-language model, served with 4-bit NF4 (bitsandbytes, BF16 compute, double quantization), including the 128 experts of every layer",
+      "Supported_DICOM_modalities": "DX, CR"
+    },
+    "Model_Components": {
+      "Model": {
+        "Purpose": "Medical image comprehension",
+        "Output": "Free-text description"
+      }
+    },
+    "Uses_and_directions": {
+      "General_use": "Research comparison against MedGemma 1.5 on chest radiographs. Not validated for clinical use at the Montreal Heart Institute.",
+      "Target_population_and_use_case": "Adult chest radiographs; outputs must be reviewed by a qualified clinician.",
+      "Before_using_this_model": "The image is sent before the prompt with a 1,120 visual-token budget, thinking mode is off, and decoding is greedy so outputs are repeatable."
+    },
+    "Warnings_and_limitations": {
+      "Image_Quality": "Only one image per request is analysed; poor positioning or exposure degrades the output.",
+      "Quantization": "Google evaluated the BF16 weights; quantized versions may perform differently and must be validated separately (model card).",
+      "Licence": "Health AI Developer Foundations (HAI-DEF) Terms of Use.",
+      "Revalidation_required": "New model family (MedGemma 2, Gemma 4). Compare with MedGemma 1.5 and validate clinically before any clinical use."
+    }
+  },
+  "automaticRunLabels": [
+    "DIAGNOSTIC"
+  ]
+}
