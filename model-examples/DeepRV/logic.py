@@ -14,6 +14,7 @@ from io import BytesIO
 from typing import List
 from torchvision.transforms import v2
 
+from download_model import pytorchvideo_head
 from utils.dicom_pixels import dicom_display_pixels
 from utils.html_parser import HTMLParser
 from utils.pixel_limits import check_declared_pixel_size
@@ -64,8 +65,9 @@ class CustomPredictionService(BasePredictionService):
             CustomPredictionService.model_path = CustomPredictionService.model_config['models']['path']
             print(f"Model path: {CustomPredictionService.model_config['models']['path']}")         
 
+            # Strict load_state_dict below overwrites every tensor, so the Kinetics weights are not needed.
             CustomPredictionService.models['x3d_m'] = torch.hub.load(
-                "facebookresearch/pytorchvideo", "x3d_m", pretrained=True, source="local"
+                str(pytorchvideo_head()), "x3d_m", pretrained=False, source="local"
             )
             CustomPredictionService.models['x3d_m'].blocks[-1] = RegressionHead(dim_in=192, num_classes=1)
 
