@@ -25,6 +25,7 @@ The audio encoder of the 4B is never used for chest X-rays, so it is not built a
 from __future__ import annotations
 
 import json
+import logging
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -72,6 +73,9 @@ def quantization_config(quantization: str, double_quant: bool = False):
     # placed there (they are the MoE experts, the PLE table and unused audio modules).
     common = {"llm_int8_skip_modules": list(NOT_QUANTIZED), "llm_int8_enable_fp32_cpu_offload": True}
     if quantization == "int8":
+        # bitsandbytes 0.50 logs "inputs will be cast from torch.bfloat16 to float16" on every int8 matmul
+        # (about 300 lines per generated token with the 4B); the cast is expected, the log is not.
+        logging.getLogger("bitsandbytes.autograd._functions").setLevel(logging.ERROR)
         return BitsAndBytesConfig(load_in_8bit=True, **common)
     return BitsAndBytesConfig(
         load_in_4bit=True,

@@ -111,3 +111,11 @@ def test_nf4_experts_quantize_each_expert_like_bitsandbytes():
     weight_error = (module.expert_weight("down", 0).float() - down[0].float()).norm() / down[0].float().norm()
     assert weight_error < 0.12  # the usual NF4 error at this block size
 
+
+def test_int8_cast_notice_is_not_logged_per_matmul():
+    import logging
+
+    logger = logging.getLogger("bitsandbytes.autograd._functions")
+    logger.setLevel(logging.NOTSET)
+    quantization_config("int8")
+    assert not logger.isEnabledFor(logging.WARNING)
