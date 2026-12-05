@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import tempfile
 import uuid
 from io import BytesIO
 from typing import Optional
@@ -444,33 +445,34 @@ class CustomPredictionService(BasePredictionService):
         self, dicom: pydicom.Dataset, dicom_name: str
     ) -> Optional[np.ndarray]:
         try:
-            input_path = f"{dicom_name}.avi"
-            avi_path = _dicom_to_avi(dicom, input_path)
-            if avi_path is None:
-                return None
-            stride, _ = self._get_video_loading_config()
-            frame_count = 0
-            frames: list[np.ndarray] = []
-            capture = cv.VideoCapture(avi_path)
-            try:
-                while True:
-                    ret, frame = capture.read()
-                    if not ret:
-                        break
-                    if frame_count % stride == 0:
-                        if frame.ndim == 3:
-                            frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
-                        frames.append(frame)
-                    frame_count += 1
-            finally:
-                capture.release()
-                for p in (input_path, avi_path):
-                    if os.path.exists(p):
-                        try:
-                            os.remove(p)
-                        except Exception:
-                            pass
-            return np.asarray(frames) if frames else None
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                input_path = os.path.join(tmp_dir, "video.avi")
+                avi_path = _dicom_to_avi(dicom, input_path)
+                if avi_path is None:
+                    return None
+                stride, _ = self._get_video_loading_config()
+                frame_count = 0
+                frames: list[np.ndarray] = []
+                capture = cv.VideoCapture(avi_path)
+                try:
+                    while True:
+                        ret, frame = capture.read()
+                        if not ret:
+                            break
+                        if frame_count % stride == 0:
+                            if frame.ndim == 3:
+                                frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
+                            frames.append(frame)
+                        frame_count += 1
+                finally:
+                    capture.release()
+                    for p in (input_path, avi_path):
+                        if os.path.exists(p):
+                            try:
+                                os.remove(p)
+                            except Exception:
+                                pass
+                return np.asarray(frames) if frames else None
         except Exception as e:
             print(f"process_dicom_to_video error: {e}")
             return None
