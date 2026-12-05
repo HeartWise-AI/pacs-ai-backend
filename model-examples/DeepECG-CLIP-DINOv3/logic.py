@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Optional
 
 import pydicom
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 from models.dinov3_heads import SharedTrunkClassifiers, load_state_dict
 from models import dinov3_bank
@@ -57,6 +59,19 @@ CALL_LABELS = {
 
 
 @dataclass(frozen=True)
+def _read_dicom(data: bytes) -> pydicom.Dataset:
+    """Read a Part 10 instance, refusing a deflated dataset.
+
+    dcmread inflates a deflated dataset in full, with no size limit, before anything can be checked.
+    """
+    fp = BytesIO(data)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated Explicit VR Little Endian datasets are not accepted")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
+
+
 class HeadSpec:
     """One reported output: a fine-tuned head, or one output of a frozen linear-probe head."""
     id: str                    # output name (DeepECG_Docker head.json "outputs"; class_mapping key)
@@ -268,7 +283,7 @@ class CustomPredictionService(BasePredictionService):
                 if not self._is_valid_dicom(raw):
                     continue
                 try:
-                    dicoms.append(pydicom.dcmread(BytesIO(raw)))
+                    dicoms.append(_read_dicom(raw))
                 except Exception as e:
                     print(f"dcmread failed: {type(e).__name__}")
         return dicoms

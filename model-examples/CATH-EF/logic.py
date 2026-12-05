@@ -11,10 +11,25 @@ import numpy as np
 import pydicom
 import torch
 import torchvision
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 from utils.dicom_pixels import dicom_display_pixels
 from utils.genericLogic import BasePredictionService
 from utils.html_parser import generate_vessel_report
 from utils.http_utils import Config, PredictRequest
+
+
+def _read_dicom(data: bytes) -> pydicom.Dataset:
+    """Read a Part 10 instance, refusing a deflated dataset.
+
+    dcmread inflates a deflated dataset in full, with no size limit, before anything can be checked.
+    """
+    fp = BytesIO(data)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated Explicit VR Little Endian datasets are not accepted")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 class CustomPredictionService(BasePredictionService):
@@ -234,7 +249,7 @@ class CustomPredictionService(BasePredictionService):
 
     def _get_dicoms_from_payload(self, request: dict[str, Any]) -> list[pydicom.Dataset]:
         return [
-            pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64)))
+            _read_dicom(base64.b64decode(dicom_base64))
             for series in request.seriesInstanceImages.values()
             for dicom_base64 in series.values()
         ]
