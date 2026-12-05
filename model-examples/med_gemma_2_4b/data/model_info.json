@@ -7,8 +7,8 @@
   "version": "2.0.1",
   "resources": {
     "gpuRequired": true,
-    "residentMemoryMiB": 6144,
-    "peakMemoryMiB": 7168,
+    "residentMemoryMiB": 15360,
+    "peakMemoryMiB": 16384,
     "maxConcurrentInferences": 1,
     "idleTimeoutSeconds": 600
   },
