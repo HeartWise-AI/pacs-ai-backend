@@ -49,7 +49,7 @@ def downloader():
 def test_manifest_identifies_a_new_model_version():
     info = manifest()
     assert info["modelId"] == info["modelName"] == EXPECTED["modelId"]
-    assert info["version"] == "2.0.0"
+    assert info["version"] == "2.0.1"
     assert info["supportedDicomModalities"] == ["DX", "CR"]
     assert info["supportedAdditionalMetadata"] == []
     assert info["supportedOutputModes"] == ["HTML", "JSON"]

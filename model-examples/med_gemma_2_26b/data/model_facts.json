@@ -5,7 +5,7 @@
       "Description": "MedGemma 2 26B MoE (A4B), a Gemma 4 mixture-of-experts model (25.2B parameters, 3.8B active per token), post-trained by Google on de-identified and licensed medical text and images. It uses the native Gemma 4 vision encoder (not MedSigLIP). In PACS-AI it writes a free-text description of one chest radiograph.",
       "Developed_by": "Google",
       "Development_period": "2026",
-      "Version": "2.0.0"
+      "Version": "2.0.1"
     },
     "Mechanism": {
       "Outcome": "Free-text chest radiograph description",

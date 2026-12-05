@@ -6,19 +6,29 @@ Two parts of MedGemma 2 are not handled by ``BitsAndBytesConfig`` in transformer
 replaces ``nn.Linear`` modules:
 
 * The 26B MoE stores its 128 experts per layer as fused 3-D ``nn.Parameter`` tensors (about 45.6 GiB
-  of its 48 GiB). They are mapped to ``"disk"`` while transformers loads the rest of the model (the
-  safetensors files are only indexed, never copied), then read one expert at a time and quantized to
-  NF4 on the layer's GPU by :class:`Nf4Experts`.
+  of its 48 GiB). Its decoder layers are built with :class:`ExpertsPlaceholder` so transformers skips
+  those tensors, then each expert is read from the safetensors files and quantized to NF4 on its
+  layer's GPU by :class:`Nf4Experts`. Nothing is mapped to "disk" or "cpu".
 * The 4B (E4B) has a 5.25 GiB per-layer embedding table (PLE) that is an ``nn.Embedding`` lookup, which
   bitsandbytes does not quantize. With ``perLayerEmbeddingsOnCpu`` it is kept in host memory
   (:class:`CpuScaledEmbedding`): only the looked-up rows go to the GPU, which is how Gemma E-models are
   meant to run on small devices.
 
-The audio encoder of the 4B is never used for chest X-rays, so it is left on disk and never loaded.
+Placement (:func:`plan_placement`): every decoder layer is one device-map entry on one GPU (its
+quantized experts and its ``layer_scalar`` included), the embeddings, vision encoder and head are on
+the first GPU, and the planned weight bytes per GPU (at their quantized sizes) must fit in the GPU's
+budget (:func:`gpu_budgets`), or loading fails with :class:`GpuMemoryError`. With
+``splitAcrossGpus`` the layers are split across every visible GPU; otherwise only the first is used.
+
+The audio encoder of the 4B is never used for chest X-rays, so it is not built and never loaded.
 """
 from __future__ import annotations
 
 import json
+import logging
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 
@@ -38,11 +48,17 @@ CARD_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
 # and the MoE router, whose top-k choice is sensitive to small errors. Patterns follow
 # transformers' should_convert_module (matched from the start of the module name).
 NOT_QUANTIZED = ("lm_head", "model.vision_tower", "model.embed_vision", r".*\.router")
-# Modules a chest X-ray request never runs (4B audio encoder): mapped to disk, never loaded.
+# Modules a chest X-ray request never runs (4B audio encoder): not built, their weights are skipped.
 UNUSED_MODULES = ("model.audio_tower", "model.embed_audio")
 LANGUAGE_MODEL = "model.language_model"
 PER_LAYER_EMBEDDINGS = f"{LANGUAGE_MODEL}.embed_tokens_per_layer"
 NF4_BLOCKSIZE = 64
+MIB = 2**20
+# GPU memory kept free for activations, the KV cache and the CUDA context; the rest is the weight budget.
+# The first GPU also runs the vision encoder on 1,120 soft tokens (10,080 patches) and the prefill.
+# Measured on the 26B NF4 at 1,120 image tokens: see README "GPU memory".
+FIRST_GPU_RESERVE_MIB = 3072
+OTHER_GPU_RESERVE_MIB = 1536
 
 
 def quantization_config(quantization: str, double_quant: bool = False):
@@ -57,6 +73,9 @@ def quantization_config(quantization: str, double_quant: bool = False):
     # placed there (they are the MoE experts, the PLE table and unused audio modules).
     common = {"llm_int8_skip_modules": list(NOT_QUANTIZED), "llm_int8_enable_fp32_cpu_offload": True}
     if quantization == "int8":
+        # bitsandbytes 0.50 logs "inputs will be cast from torch.bfloat16 to float16" on every int8 matmul
+        # (about 300 lines per generated token with the 4B); the cast is expected, the log is not.
+        logging.getLogger("bitsandbytes.autograd._functions").setLevel(logging.ERROR)
         return BitsAndBytesConfig(load_in_8bit=True, **common)
     return BitsAndBytesConfig(
         load_in_4bit=True,
@@ -97,69 +116,252 @@ def rescale_to_uint8(image: Image.Image) -> Image.Image:
     return Image.fromarray(img_array.astype(np.uint8))
 
 
-def _estimated_bytes(module: nn.Module, quantized_bytes: float) -> float:
+class GpuMemoryError(RuntimeError):
+    """The model does not fit in the visible GPUs. Raised instead of offloading anything to disk or CPU."""
+
+
+class ExpertsPlaceholder(nn.Module):
+    """Stands in for Gemma4TextExperts while transformers loads the 26B.
+
+    The fused expert tensors are then not loaded at all (no parameter to load them into),
+    so every decoder layer stays one device-map entry on one GPU and nothing is mapped to "disk"; the
+    experts are read from the safetensors files afterwards and quantized by :class:`Nf4Experts` on
+    their layer's GPU.
+    """
+
+    _keys_to_ignore_on_load_unexpected = [r"\.experts\.(gate_up_proj|down_proj)$"]
+    # Nothing to initialize (Gemma4PreTrainedModel._init_weights would look for the fused tensors).
+    _is_hf_initialized = True
+
+    def __init__(self, config):
+        super().__init__()
+        self.num_experts = config.num_experts
+        self.hidden_dim = config.hidden_size
+        self.intermediate_dim = config.moe_intermediate_size
+        from transformers.activations import ACT2FN
+
+        self.act_fn = ACT2FN[config.hidden_activation]
+
+    @property
+    def expert_parameters(self) -> int:
+        return self.num_experts * 3 * self.intermediate_dim * self.hidden_dim
+
+    def forward(self, *args, **kwargs):
+        raise RuntimeError("MoE experts were not quantized after loading")
+
+
+@contextmanager
+def experts_not_loaded():
+    """Build Gemma 4 decoder layers with :class:`ExpertsPlaceholder` instead of the fused BF16 experts."""
+    from transformers.models.gemma4 import modeling_gemma4
+
+    original = modeling_gemma4.Gemma4TextExperts
+    modeling_gemma4.Gemma4TextExperts = ExpertsPlaceholder
+    try:
+        yield
+    finally:
+        modeling_gemma4.Gemma4TextExperts = original
+
+
+def bytes_per_weight(quantization: str, double_quant: bool = False) -> float:
+    """Bytes per weight of a quantized matrix, including the bitsandbytes scales.
+
+    int8 (LLM.int8): one byte per weight (+ one fp32 scale per output row, added by the caller).
+    nf4: half a byte per weight + one absmax per 64-weight block: fp32 (4/64), or with double
+    quantization one byte per block plus an fp32 constant per 256 blocks (1/64 + 4/16384).
+    """
+    if quantization == "bf16":
+        return 2.0
+    if quantization == "int8":
+        return 1.0
+    if quantization == "nf4":
+        return 0.5 + (1 / NF4_BLOCKSIZE + 4 / (NF4_BLOCKSIZE * 256) if double_quant else 4 / NF4_BLOCKSIZE)
+    raise ValueError(f"quantization must be one of {QUANTIZATION_MODES}, got {quantization!r}")
+
+
+def module_bytes(module: nn.Module, prefix: str, quantization: str, double_quant: bool = False) -> float:
+    """GPU bytes of ``module`` once loaded: quantized ``nn.Linear`` weights at their quantized size
+    (``NOT_QUANTIZED`` modules stay BF16), MoE experts at NF4 size, every other tensor at its dtype size."""
+    from transformers.quantizers.quantizers_utils import should_convert_module
+
+    per_weight = bytes_per_weight(quantization, double_quant)
     total = 0.0
-    for param in module.parameters():
-        total += param.numel() * (quantized_bytes if param.ndim >= 2 else 2)
+    for name, sub in module.named_modules(prefix=prefix):
+        if isinstance(sub, ExpertsPlaceholder):
+            total += sub.expert_parameters * bytes_per_weight("nf4", double_quant)
+        quantized = (
+            quantization != "bf16" and isinstance(sub, nn.Linear)
+            and should_convert_module(name, list(NOT_QUANTIZED))
+        )
+        for tensor_name, tensor in chain(sub.named_parameters(recurse=False), sub.named_buffers(recurse=False)):
+            if quantized and tensor_name == "weight":
+                total += tensor.numel() * per_weight
+                if quantization == "int8":
+                    total += tensor.shape[0] * 4
+            else:
+                total += tensor.numel() * tensor.element_size()
     return total
 
 
-def split_layers(layer_costs: list[float], devices: list, first_device_overhead: float) -> list:
-    """Assign consecutive decoder layers to devices so that each device holds a similar share.
+def split_layers(layer_costs: list[float], budgets: list[float], first_device_overhead: float) -> list[int]:
+    """Assign consecutive decoder layers to devices (returned as indices into ``budgets``).
 
-    The first device also holds the embeddings and the vision encoder (``first_device_overhead``).
+    Each device gets a share of the model proportional to its budget (the first device also holds the
+    embeddings and the vision encoder, ``first_device_overhead``). If that leaves a device over its
+    budget, the layers are packed device by device instead. Raises :class:`GpuMemoryError` when the
+    model does not fit; nothing is ever placed on the CPU or on disk.
     """
-    if not devices:
-        raise ValueError("at least one device is required")
+    if not budgets:
+        raise GpuMemoryError("no GPU is visible")
     total = sum(layer_costs) + first_device_overhead
-    target = total / len(devices)
-    assignment, running = [], first_device_overhead
+
+    def loads(assignment: list[int]) -> list[float]:
+        used = [0.0] * len(budgets)
+        used[0] += first_device_overhead
+        for index, cost in zip(assignment, layer_costs):
+            used[index] += cost
+        return used
+
+    def fits(assignment: list[int]) -> bool:
+        return all(used <= budget for used, budget in zip(loads(assignment), budgets))
+
+    # Proportional, contiguous: layer i goes to the device whose share contains the layer's midpoint.
+    bounds = [total * sum(budgets[: k + 1]) / sum(budgets) for k in range(len(budgets))] if sum(budgets) > 0 else []
+    proportional, running = [], first_device_overhead
     for cost in layer_costs:
-        index = min(int((running + cost / 2) // target), len(devices) - 1) if target else 0
-        assignment.append(devices[index])
+        midpoint = running + cost / 2
+        index = next((k for k, bound in enumerate(bounds) if midpoint <= bound), len(budgets) - 1)
+        proportional.append(index)
         running += cost
-    return assignment
+    if fits(proportional):
+        return proportional
+
+    packed, index, used = [], 0, first_device_overhead
+    for cost in layer_costs:
+        while index < len(budgets) and used + cost > budgets[index]:
+            index += 1
+            used = 0.0
+        if index == len(budgets):
+            break
+        packed.append(index)
+        used += cost
+    if len(packed) == len(layer_costs) and fits(packed):
+        return packed
+
+    raise GpuMemoryError(
+        f"MedGemma needs {total / MIB:,.0f} MiB of weights but the {len(budgets)} visible GPU(s) have "
+        f"{', '.join(f'{b / MIB:,.0f}' for b in budgets)} MiB available after the activation reserve. "
+        "Free GPU memory, expose another GPU, or use a smaller quantization; nothing is offloaded to disk."
+    )
 
 
-def build_device_map(model: nn.Module, devices: list, disk_modules: tuple[str, ...] = (),
-                     quantized_bytes: float = 2.0) -> dict:
-    """Module-level device map: embeddings, vision encoder and head on the first device, decoder
-    layers split across ``devices``, ``disk_modules`` mapped to "disk"."""
+@dataclass
+class Placement:
+    """Where each module goes, and the planned weight bytes per device (activation reserve excluded)."""
+
+    device_map: dict
+    devices: list
+    budgets: list[float]
+    planned_bytes: list[float]
+    layer_devices: list = field(default_factory=list)
+
+
+def plan_placement(model: nn.Module, devices: list, budgets: list[float], quantization: str,
+                   double_quant: bool = False, split: bool = True, offloaded: tuple[str, ...] = ()) -> Placement:
+    """Module-level device map with every decoder layer as one entry on one GPU.
+
+    Embeddings, vision encoder, final norm and head go on the first device; decoder layers are split
+    across ``devices`` (or all on the first one with ``split=False``) within ``budgets`` bytes each.
+    ``offloaded`` modules (the 4B per-layer embedding table, replaced by a host-memory lookup right after
+    loading) are mapped to "disk" so that transformers does not load them. Raises :class:`GpuMemoryError`
+    if the weights do not fit.
+    """
+    if len(devices) != len(budgets):
+        raise ValueError("one budget per device is required")
+    if not split:
+        devices, budgets = devices[:1], budgets[:1]
     names = {name for name, _ in model.named_modules()}
-    missing = [name for name in disk_modules if name not in names]
+    missing = [name for name in offloaded if name not in names]
     if missing:
-        raise ValueError(f"unknown modules for disk placement: {missing}")
-    device_map: dict = {}
-
-    def assign(prefix: str, module: nn.Module, device, skip: tuple[str, ...] = ()) -> None:
-        for name, _ in module.named_children():
-            if name not in skip:
-                device_map[f"{prefix}{name}"] = device
-        for name, _ in chain(module.named_parameters(recurse=False), module.named_buffers(recurse=False)):
-            device_map[f"{prefix}{name}"] = device
+        raise ValueError(f"unknown modules for offloading: {missing}")
+    tied = bool(getattr(model.config.get_text_config(), "tie_word_embeddings", False))
+    language_model = model.get_submodule(LANGUAGE_MODEL)
 
     first = devices[0]
-    language_model = model.get_submodule(LANGUAGE_MODEL)
-    assign("", model, first, skip=("model",))
-    assign("model.", model.model, first, skip=("language_model",))
-    assign(f"{LANGUAGE_MODEL}.", language_model, first, skip=("layers",))
+    device_map: dict = {}
+    overhead = 0.0
 
-    overhead = sum(
-        _estimated_bytes(model.get_submodule(name), 2)
-        for name, device in device_map.items()
-        if name in names and name not in disk_modules and name != "lm_head"  # lm_head is tied
-    )
+    def assign_children(prefix: str, module: nn.Module, skip: str | None) -> None:
+        nonlocal overhead
+        for name, child in module.named_children():
+            full = f"{prefix}{name}"
+            if name == skip or full in offloaded:
+                continue
+            device_map[full] = first
+            if not (tied and full == "lm_head"):  # tied to the input embedding: no extra memory
+                overhead += module_bytes(child, full, quantization, double_quant)
+        for name, tensor in chain(module.named_parameters(recurse=False), module.named_buffers(recurse=False)):
+            device_map[f"{prefix}{name}"] = first
+            overhead += tensor.numel() * tensor.element_size()
+
+    assign_children("", model, "model")
+    assign_children("model.", model.model, "language_model")
+    assign_children(f"{LANGUAGE_MODEL}.", language_model, "layers")
+
     layers = list(language_model.layers)
-    costs = [_estimated_bytes(layer, quantized_bytes) for layer in layers]
-    for index, (layer, device) in enumerate(zip(layers, split_layers(costs, devices, overhead))):
-        prefix = f"{LANGUAGE_MODEL}.layers.{index}"
-        if any(name.startswith(prefix + ".") for name in disk_modules):
-            assign(prefix + ".", layer, device)
-        else:
-            device_map[prefix] = device
-    for name in disk_modules:
+    costs = [
+        module_bytes(layer, f"{LANGUAGE_MODEL}.layers.{index}", quantization, double_quant)
+        for index, layer in enumerate(layers)
+    ]
+    assignment = split_layers(costs, budgets, overhead)
+    planned = [0.0] * len(devices)
+    planned[0] += overhead
+    for index, (cost, device_index) in enumerate(zip(costs, assignment)):
+        device_map[f"{LANGUAGE_MODEL}.layers.{index}"] = devices[device_index]
+        planned[device_index] += cost
+    for name in offloaded:
         device_map[name] = "disk"
-    return device_map
+    return Placement(device_map, list(devices), list(budgets), planned, [devices[i] for i in assignment])
+
+
+def gpu_budgets(free_total: list[tuple[int, int]], max_gpu_memory_mib: int | None = None,
+                first_reserve_mib: int = FIRST_GPU_RESERVE_MIB,
+                other_reserve_mib: int = OTHER_GPU_RESERVE_MIB) -> list[float]:
+    """Weight budget per GPU, in bytes: free memory (capped at ``max_gpu_memory_mib``) minus the
+    reserve for activations and the KV cache (larger on the first GPU, which runs the vision encoder)."""
+    budgets = []
+    for index, (free, total) in enumerate(free_total):
+        usable = min(free, total)
+        if max_gpu_memory_mib is not None:
+            usable = min(usable, max_gpu_memory_mib * MIB)
+        reserve = (first_reserve_mib if index == 0 else other_reserve_mib) * MIB
+        budgets.append(max(usable - reserve, 0.0))
+    return budgets
+
+
+def visible_gpus() -> list[tuple[int, tuple[int, int]]]:
+    """(index, (free bytes, total bytes)) of every visible GPU."""
+    return [(index, torch.cuda.mem_get_info(index)) for index in range(torch.cuda.device_count())]
+
+
+def check_placement(model: nn.Module, allowed_meta: tuple[str, ...] = ()) -> dict:
+    """Fail loudly if a weight was left on the meta device or a decoder layer spans several devices.
+
+    Returns the device of each decoder layer.
+    """
+    meta = [
+        name for name, tensor in chain(model.named_parameters(), model.named_buffers())
+        if tensor.device.type == "meta" and not name.startswith(allowed_meta)
+    ]
+    if meta:
+        raise GpuMemoryError(f"{len(meta)} weights were not loaded (meta device), e.g. {meta[:3]}")
+    layer_devices = {}
+    for index, layer in enumerate(model.get_submodule(LANGUAGE_MODEL).layers):
+        devices = {t.device for t in chain(layer.parameters(), layer.buffers()) if t.device.type != "meta"}
+        if len(devices) != 1 or next(iter(devices)).type != "cuda":
+            raise GpuMemoryError(f"decoder layer {index} is on {sorted(map(str, devices))}, expected one GPU")
+        layer_devices[index] = next(iter(devices))
+    return layer_devices
 
 
 class CheckpointReader:
@@ -286,6 +488,27 @@ class Nf4Experts(nn.Module):
         return final_hidden_states
 
 
+@contextmanager
+def _no_change():
+    yield
+
+
+@contextmanager
+def _ignore_unused_checkpoint_keys():
+    """Do not report the checkpoint tensors that are deliberately not loaded as unexpected keys: the audio
+    encoder (not built, see ``_load_model``) and the fused MoE experts (quantized after loading)."""
+    from transformers.models.gemma4.modeling_gemma4 import Gemma4ForConditionalGeneration
+
+    original = Gemma4ForConditionalGeneration._keys_to_ignore_on_load_unexpected
+    Gemma4ForConditionalGeneration._keys_to_ignore_on_load_unexpected = list(original or []) + [
+        rf"^{re.escape(name)}\." for name in UNUSED_MODULES
+    ] + ExpertsPlaceholder._keys_to_ignore_on_load_unexpected
+    try:
+        yield
+    finally:
+        Gemma4ForConditionalGeneration._keys_to_ignore_on_load_unexpected = original
+
+
 def _detach_accelerate_hook(module: nn.Module) -> None:
     from accelerate.hooks import remove_hook_from_module
 
@@ -302,13 +525,18 @@ class MedGemma:
         max_soft_tokens: int = DEFAULT_MAX_SOFT_TOKENS,
         max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
         sampling: bool = False,
+        split_across_gpus: bool = False,
+        max_gpu_memory_mib: int | None = None,
     ):
         if max_soft_tokens not in SOFT_TOKEN_BUDGETS:
             raise ValueError(f"max_soft_tokens must be one of {SOFT_TOKEN_BUDGETS}")
         self.max_soft_tokens = max_soft_tokens
         self.max_new_tokens = max_new_tokens
         self.sampling = sampling
-        self.model = self._load_model(model_path, quantization, double_quant, per_layer_embeddings_on_cpu)
+        self.model, self.placement = self._load_model(
+            model_path, quantization, double_quant, per_layer_embeddings_on_cpu, split_across_gpus,
+            max_gpu_memory_mib,
+        )
         self.model.eval()
         from transformers import AutoProcessor
 
@@ -316,65 +544,85 @@ class MedGemma:
         self.input_device = self.model.get_input_embeddings().weight.device
 
     @staticmethod
-    def _load_model(model_path: str, quantization: str, double_quant: bool, ple_on_cpu: bool):
+    def _load_model(model_path: str, quantization: str, double_quant: bool, ple_on_cpu: bool,
+                    split: bool, max_gpu_memory_mib: int | None):
         from accelerate import init_empty_weights
         from transformers import AutoConfig, AutoModelForImageTextToText
 
         if not torch.cuda.is_available():
             raise RuntimeError("MedGemma 2 requires a CUDA GPU")
-        devices = list(range(torch.cuda.device_count()))
         config = AutoConfig.from_pretrained(model_path, local_files_only=True)
-        with init_empty_weights():
+        # The audio encoder (4B) is never used for chest X-rays: build the model without it, so its
+        # checkpoint weights are skipped instead of being mapped to disk.
+        config.audio_config = None
+        quantize_experts = quantization == "nf4" and getattr(config.get_text_config(), "enable_moe_block", False)
+        experts_context = experts_not_loaded if quantize_experts else _no_change
+
+        with experts_context(), init_empty_weights():
             skeleton = AutoModelForImageTextToText.from_config(config, dtype=torch.bfloat16)
         names = {name for name, _ in skeleton.named_modules()}
+        offloaded = (PER_LAYER_EMBEDDINGS,) if ple_on_cpu and PER_LAYER_EMBEDDINGS in names else ()
+        if split and getattr(config.get_text_config(), "num_kv_shared_layers", 0):
+            raise ValueError("this model shares KV states across layers; it cannot be split across GPUs")
 
-        disk = [name for name in UNUSED_MODULES if name in names]
-        if ple_on_cpu and PER_LAYER_EMBEDDINGS in names:
-            disk.append(PER_LAYER_EMBEDDINGS)
-        expert_layers = []
-        if quantization == "nf4":
-            expert_layers = [
-                index
-                for index, layer in enumerate(skeleton.get_submodule(LANGUAGE_MODEL).layers)
-                if hasattr(layer, "experts")
-            ]
-            disk += [f"{LANGUAGE_MODEL}.layers.{index}.experts" for index in expert_layers]
-        quantized_bytes = {"bf16": 2.0, "int8": 1.0, "nf4": 0.5625}[quantization]
-        device_map = build_device_map(skeleton, devices, tuple(disk), quantized_bytes)
+        gpus = visible_gpus()
+        devices = [device for device, _ in gpus]
+        budgets = gpu_budgets([memory for _, memory in gpus], max_gpu_memory_mib)
+        placement = plan_placement(skeleton, devices, budgets, quantization, double_quant, split, offloaded)
         del skeleton
+        gib = 2**30
+        for device, planned, budget in zip(placement.devices, placement.planned_bytes, placement.budgets):
+            layers = [i for i, d in enumerate(placement.layer_devices) if d == device]
+            span = f"layers {layers[0]}-{layers[-1]}" if layers else "no decoder layers"
+            print(f"MedGemma placement: cuda:{device} {planned / gib:.2f} GiB of weights planned "
+                  f"(budget {budget / gib:.2f} GiB), {span}")
 
-        model = AutoModelForImageTextToText.from_pretrained(
-            model_path,
-            dtype=torch.bfloat16,
-            device_map=device_map,
-            quantization_config=quantization_config(quantization, double_quant),
-            local_files_only=True,
-        )
+        with experts_context(), _ignore_unused_checkpoint_keys():
+            model = AutoModelForImageTextToText.from_pretrained(
+                model_path,
+                config=config,
+                dtype=torch.bfloat16,
+                device_map=placement.device_map,
+                quantization_config=quantization_config(quantization, double_quant),
+                local_files_only=True,
+            )
 
         reader = CheckpointReader(model_path)
         try:
             language_model = model.get_submodule(LANGUAGE_MODEL)
-            if PER_LAYER_EMBEDDINGS in disk:
+            if offloaded:
                 old = language_model.embed_tokens_per_layer
                 _detach_accelerate_hook(old)
                 language_model.embed_tokens_per_layer = CpuScaledEmbedding(
                     reader.tensor(f"{PER_LAYER_EMBEDDINGS}.weight"), old.scalar_embed_scale
                 )
-            for index in expert_layers:
+            for index, layer in enumerate(language_model.layers):
+                if not isinstance(getattr(layer, "experts", None), ExpertsPlaceholder):
+                    continue
                 prefix = f"{LANGUAGE_MODEL}.layers.{index}"
-                layer = language_model.layers[index]
-                _detach_accelerate_hook(layer.experts)
                 layer.experts = Nf4Experts.from_weights(
                     reader.slice(f"{prefix}.experts.gate_up_proj"),
                     reader.slice(f"{prefix}.experts.down_proj"),
                     layer.experts.act_fn,
-                    device=torch.device("cuda", device_map[f"{prefix}.router"]),
+                    device=torch.device("cuda", placement.device_map[prefix]),
                     double_quant=double_quant,
                 )
         finally:
             reader.close()
         torch.cuda.empty_cache()
-        return model
+        # transformers only records the map when it dispatches across several devices.
+        model.hf_device_map = {**placement.device_map, **(getattr(model, "hf_device_map", None) or {})}
+        for name in offloaded:  # replaced by the host-memory lookup above
+            model.hf_device_map[name] = "cpu"
+        check_placement(model, allowed_meta=offloaded)
+        for device, budget in zip(placement.devices, placement.budgets):
+            used = torch.cuda.memory_allocated(device)
+            print(f"MedGemma loaded: cuda:{device} {used / gib:.2f} GiB allocated (budget {budget / gib:.2f} GiB)")
+            if used > budget:
+                raise GpuMemoryError(
+                    f"cuda:{device} holds {used / gib:.2f} GiB of weights, over its {budget / gib:.2f} GiB budget"
+                )
+        return model, placement
 
     def generation_kwargs(self) -> dict:
         return generation_kwargs(self.max_new_tokens, self.sampling)

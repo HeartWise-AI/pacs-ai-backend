@@ -3,7 +3,6 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 import json
 import os
-from datetime import datetime
 import signal
 import asyncio
 
@@ -19,6 +18,7 @@ from utils.http_utils import (
 )
 from logic import CustomPredictionService
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
+from utils.idle_watchdog import ModelActivity
 from utils.model_lifecycle import (
     ModelLifecycle,
     install_model_lifecycle_routes,
@@ -56,34 +56,34 @@ app.mount("/docs", StaticFiles(directory=os.path.join(root_path, "docs"), html=T
 model_lifecycle = ModelLifecycle(PredictionService, config, inference_lock)
 install_model_lifecycle_routes(app, model_lifecycle)
 
-last_request_time = datetime.now()
+model_activity = ModelActivity()
 
 @app.on_event("startup")
 async def startup_event():
     asyncio.create_task(check_inactivity())
 
 async def check_inactivity():
-    global last_request_time
+    idle_timeout = model_info.resources.idleTimeoutSeconds
     while True:
         await asyncio.sleep(1)  # Async sleep
-        current_time = datetime.now()
-        time_difference = (current_time - last_request_time).total_seconds()
-                
-        if time_difference > 600:  # 10 minutes threshold
+        # Counted from the end of the last model request, never while one is running.
+        if model_activity.idle_restart_due(idle_timeout):
             if PredictionService.is_initialized: # Only reset server if models are loaded
-                print("No requests received for 10 minutes. Restarting server...")
+                print(f"No model request for {idle_timeout} s. Restarting server...")
                 PredictionService.stop_model()
                 os.kill(os.getpid(), signal.SIGTERM)
             else:
-                last_request_time = datetime.now()
+                model_activity.touch()
 
 @app.middleware("http")
 async def update_last_request_time(request: Request, call_next):
-    global last_request_time
     if records_model_activity(request.url.path):
-        last_request_time = datetime.now()
-    response = await call_next(request)
-    return response
+        model_activity.started()
+        try:
+            return await call_next(request)
+        finally:
+            model_activity.finished()
+    return await call_next(request)
 
 @app.post("/inference/predict")
 async def predict(request: PredictRequest):

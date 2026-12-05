@@ -3,11 +3,12 @@
   "models": {
     "medgemma": {
       "model_path": "/app/models/",
-      "quantization": "int8",
-      "perLayerEmbeddingsOnCpu": true,
+      "quantization": "bf16",
+      "perLayerEmbeddingsOnCpu": false,
       "maxSoftTokens": 1120,
       "maxNewTokens": 2000,
-      "sampling": false
+      "sampling": false,
+      "splitAcrossGpus": false
     }
   }
 }

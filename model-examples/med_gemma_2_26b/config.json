@@ -7,7 +7,8 @@
       "doubleQuant": true,
       "maxSoftTokens": 1120,
       "maxNewTokens": 2000,
-      "sampling": false
+      "sampling": false,
+      "splitAcrossGpus": true
     }
   }
 }
