@@ -9,6 +9,8 @@ import cv2 as cv
 import numpy as np
 import pydicom
 import torch
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 import attribution as scad_attribution
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
@@ -32,6 +34,17 @@ from utils.http_utils import JsonPredictionResponse
 
 SERIES_TIME_TAG = (0x0008, 0x0031)
 MODEL_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+
+
+def _read_dicom(raw: bytes) -> pydicom.Dataset:
+    """Read a Part 10 instance, refusing Deflated Explicit VR Little Endian: dcmread inflates that dataset in
+    full, with no size limit, before the pixel data can be checked."""
+    fp = BytesIO(raw)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated Explicit VR Little Endian instances are not accepted")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 class VideoMILWrapper(torch.nn.Module):
@@ -398,7 +411,7 @@ class CustomPredictionService(BasePredictionService):
                 if not self._is_valid_dicom(raw):
                     continue
                 try:
-                    dicoms.append(pydicom.dcmread(BytesIO(raw)))
+                    dicoms.append(_read_dicom(raw))
                 except Exception as e:
                     print(f"dcmread failed: {e}")
         return dicoms
