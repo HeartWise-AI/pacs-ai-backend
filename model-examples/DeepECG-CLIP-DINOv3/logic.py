@@ -58,7 +58,6 @@ CALL_LABELS = {
 }
 
 
-@dataclass(frozen=True)
 def _read_dicom(data: bytes) -> pydicom.Dataset:
     """Read a Part 10 instance, refusing a deflated dataset.
 
@@ -72,6 +71,7 @@ def _read_dicom(data: bytes) -> pydicom.Dataset:
     return pydicom.dcmread(fp)
 
 
+@dataclass(frozen=True)
 class HeadSpec:
     """One reported output: a fine-tuned head, or one output of a frozen linear-probe head."""
     id: str                    # output name (DeepECG_Docker head.json "outputs"; class_mapping key)
