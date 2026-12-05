@@ -4,6 +4,8 @@ import uuid
 import torch
 import base64
 import pydicom
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 
 import cv2 as cv
 import numpy as np
@@ -93,6 +95,19 @@ SYNTAX_RECOMMENDATIONS = {
         ),
     },
 }
+
+
+def _read_dicom(data: bytes) -> pydicom.Dataset:
+    """Read a Part 10 instance, refusing a deflated dataset.
+
+    dcmread inflates a deflated dataset in full, with no size limit, before anything can be checked.
+    """
+    fp = BytesIO(data)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated Explicit VR Little Endian datasets are not accepted")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 class VideoMILWrapper(torch.nn.Module):
@@ -319,7 +334,7 @@ class CustomPredictionService(BasePredictionService):
         for series_number in request.seriesInstanceImages:
             for instance_number in request.seriesInstanceImages[series_number]:
                 dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                dicoms.append(pydicom.dcmread(BytesIO(base64.b64decode(dicom_base64))))
+                dicoms.append(_read_dicom(base64.b64decode(dicom_base64)))
 
         probability = self._run_inference(dicoms)
 
@@ -386,7 +401,7 @@ class CustomPredictionService(BasePredictionService):
                         if not self._is_valid_dicom(dicom_data):
                             print(f"Invalid DICOM for series {series_number} instance {instance_number}")
                             continue
-                        dicoms.append(pydicom.dcmread(BytesIO(dicom_data)))
+                        dicoms.append(_read_dicom(dicom_data))
                     except Exception as e:
                         print(f"Error processing series {series_number} instance {instance_number}: {e}")
                         continue
