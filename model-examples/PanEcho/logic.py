@@ -9,7 +9,9 @@ import numpy as np
 import torchvision
 
 from io import BytesIO
+from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.multival import MultiValue
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 from torchvision import tv_tensors
 from torchvision.transforms import v2
 from typing import Any, List, Dict, Union, Tuple, Optional
@@ -78,6 +80,20 @@ _TEE_DESCRIPTION = re.compile(
     r"\bTEE\b|\bETO\b|TRANS[- ]?O?ESOPH|TRANSESOPH|TRANSOESOPH", re.IGNORECASE
 )
 _TEE_TRANSDUCER = re.compile(r"^(X\d+[-_]\d+T|\d+VT(-D)?|.*TEE.*)$", re.IGNORECASE)
+
+
+def _read_dicom(data: bytes):
+    """Read a Part 10 instance, or return ``None`` if its dataset is deflated.
+
+    dcmread inflates a deflated dataset in full, with no size limit, before Number of Frames
+    or the pixel decode limits can be checked.
+    """
+    fp = BytesIO(data)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        return None
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 def is_tee_clip(dicom) -> bool:
@@ -998,9 +1014,12 @@ class CustomPredictionService(BasePredictionService):
                     print(f"Invalid DICOM data for series {series_number} instance {instance_number}")
                     continue
 
-                dicom = pydicom.dcmread(BytesIO(dicom_data))
+                dicom = _read_dicom(dicom_data)
                 del dicom_data
                 self._time("dicom_parse", started)
+                if dicom is None:
+                    print(f"Skipping deflated DICOM for series {series_number} instance {instance_number}")
+                    continue
 
                 if self._request_sex is None and getattr(dicom, "PatientSex", None):
                     self._request_sex = echo_report.normalize_sex(dicom.PatientSex)
