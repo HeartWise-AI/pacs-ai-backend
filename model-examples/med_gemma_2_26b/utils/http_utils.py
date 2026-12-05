@@ -18,6 +18,10 @@ class Config(BaseModel):
         maxSoftTokens: Literal[70, 140, 280, 560, 1120] = 1120
         maxNewTokens: int = Field(default=2000, gt=0)
         sampling: bool = False
+        # Split the decoder layers across every visible GPU (26B); otherwise only the first GPU is used.
+        splitAcrossGpus: bool = False
+        # Optional cap on the memory used on each GPU, in MiB (the weight budget is this minus a reserve).
+        maxGpuMemoryMiB: Optional[int] = Field(default=None, gt=0)
     
     modelDirectory: str
     models: Dict[str, ModelConfig]

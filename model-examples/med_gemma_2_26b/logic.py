@@ -25,6 +25,8 @@ def medgemma_settings(config: Config) -> dict:
         "max_soft_tokens": settings.maxSoftTokens,
         "max_new_tokens": settings.maxNewTokens,
         "sampling": settings.sampling,
+        "split_across_gpus": settings.splitAcrossGpus,
+        "max_gpu_memory_mib": settings.maxGpuMemoryMiB,
     }
 
 
