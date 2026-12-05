@@ -116,10 +116,22 @@ def file_kind(path):
     return "video"
 
 
-def _read_dicom(path, pick, crop):
+def read_dicom(fp, **kwargs):
+    """dcmread `fp`, refusing a deflated dataset: dcmread inflates it in full, with no size limit."""
     import pydicom
+    from pydicom.filereader import _read_file_meta_info, read_preamble
+    from pydicom.uid import DeflatedExplicitVRLittleEndian
 
-    ds = pydicom.dcmread(str(path))
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated DICOM datasets are not supported")
+    fp.seek(0)
+    return pydicom.dcmread(fp, **kwargs)
+
+
+def _read_dicom(path, pick, crop):
+    with open(path, "rb") as fp:
+        ds = read_dicom(fp)
     n = max(1, int(getattr(ds, "NumberOfFrames", 1) or 1))
     box = _ultrasound_region_box(ds) if crop else None
     idx = pick(n, _dicom_fps(ds))
