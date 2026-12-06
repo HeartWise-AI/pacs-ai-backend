@@ -10,9 +10,9 @@ geometry and return an error, without writing a file.
 A study that fits the caps below must still decode. Caps:
 
 * rows and columns at most 2048
-* frames at most 256
+* frames at most 2048
 * samples per pixel 1 or 3, bits allocated 8 or 16
-* uncompressed size rows * columns * samples * (bits/8) * frames at most 512 MiB
+* uncompressed size rows * columns * samples * (bits/8) * frames at most 1 GiB
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ from utils.http_utils import PredictRequest  # noqa: E402
 
 MAX_ROWS = 2048
 MAX_COLUMNS = 2048
-MAX_FRAMES = 256
-MAX_DECODED_BYTES = 512 * 1024 * 1024
+MAX_FRAMES = 2048
+MAX_DECODED_BYTES = 1024 * 1024 * 1024
 # Peak Python allocation allowed while refusing a study. Well under one declared frame.
 REFUSAL_ALLOCATION_BYTES = 2 * 1024 * 1024
 SERIES_UID = "1.2.840.113619.2.1"
@@ -256,7 +256,7 @@ def _decoder_calls(monkeypatch):
         pytest.param(65535, 65535, 1, 8, id="declared-frame-fills-gigabytes"),
         pytest.param(64, 4096, 2, 8, id="columns-over-cap"),
         pytest.param(32, 32, 4096, 8, id="frames-over-cap"),
-        pytest.param(2048, 2048, 65, 16, id="sixteen-bit-byte-cap"),
+        pytest.param(2048, 2048, 129, 16, id="sixteen-bit-byte-cap"),
     ],
 )
 def test_prediction_refuses_oversized_geometry_before_pixel_decode(

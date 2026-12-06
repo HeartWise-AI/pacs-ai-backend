@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.encaps import encapsulate, generate_frames
 from pydicom.uid import ExplicitVRLittleEndian, RLELossless, generate_uid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,12 +35,12 @@ from logic import CustomPredictionService, process_dicom_video  # noqa: E402
 from models.run_filter import RunFilter  # noqa: E402
 from utils.http_utils import PredictRequest  # noqa: E402
 
-# Caps the handlers must enforce before decoding. A 1024-square run of about
-# sixty frames fits; every fixture in OVERSIZED exceeds one of these.
+# Caps the handlers must enforce before decoding. A 1024-square 8-bit run of up to
+# 1024 frames fits; every fixture in OVERSIZED exceeds one of these.
 MAX_ROWS = 2048
 MAX_COLUMNS = 2048
-MAX_FRAMES = 1024
-MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_FRAMES = 2048
+MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
 # Peak traced allocation allowed while refusing. Every fixture below declares
 # more than this, and pydicom 3.0.2 reserves that declared buffer up front.
 DECODE_BUDGET_BYTES = 4 * 1024 * 1024
@@ -79,23 +80,35 @@ def _base_dataset() -> Dataset:
     return ds
 
 
+def _rle_frame(rows: int, columns: int, bits: int) -> bytes:
+    """One RLE Lossless frame of zeros, encoded by pydicom."""
+    one = _base_dataset()
+    one.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    one.Rows, one.Columns, one.NumberOfFrames = rows, columns, 1
+    one.BitsAllocated = one.BitsStored = bits
+    one.HighBit = bits - 1
+    one.PixelData = np.zeros((rows, columns), dtype=np.uint8 if bits == 8 else np.uint16).tobytes()
+    one.compress(RLELossless, encoding_plugin="pydicom")
+    return next(generate_frames(one.PixelData, number_of_frames=1))
+
+
 def declared_rle(rows: int, columns: int, frames: int, bits: int = 8) -> tuple[Dataset, bytes, int]:
     """Constant frame whose RLE payload is tiny and whose declared buffer is not.
 
     The pixels really do expand to ``declared`` bytes, so refusing only after
     a decoder error is not enough. The decoder must not be called.
     """
+    # Encode one constant frame and repeat it, so a fixture past the byte cap is never built in memory.
+    frame = _rle_frame(rows, columns, bits)
     ds = _base_dataset()
-    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.file_meta.TransferSyntaxUID = RLELossless
     ds.Rows = rows
     ds.Columns = columns
     ds.NumberOfFrames = frames
     ds.BitsAllocated = bits
     ds.BitsStored = bits
     ds.HighBit = bits - 1
-    dtype = np.uint8 if bits == 8 else np.uint16
-    ds.PixelData = np.zeros((frames, rows, columns), dtype=dtype).tobytes()
-    ds.compress(RLELossless, encoding_plugin="pydicom")
+    ds.PixelData = encapsulate([frame] * frames)
     decoded, raw = _part10(ds)
     declared = rows * columns * frames * (bits // 8)
     assert decoded.file_meta.TransferSyntaxUID == RLELossless
@@ -140,9 +153,9 @@ def _run_filter() -> RunFilter:
 OVERSIZED = [
     pytest.param(8192, 1024, 1, 8, id="rows"),
     pytest.param(1024, 8192, 1, 8, id="columns"),
-    pytest.param(128, 128, 2048, 8, id="frames"),
-    pytest.param(512, 512, 512, 8, id="uncompressed-size"),
-    pytest.param(1024, 1024, 40, 16, id="bits-allocated"),
+    pytest.param(128, 128, 2049, 8, id="frames"),
+    pytest.param(2048, 2048, 257, 8, id="uncompressed-size"),
+    pytest.param(2048, 2048, 129, 16, id="bits-allocated"),
 ]
 
 

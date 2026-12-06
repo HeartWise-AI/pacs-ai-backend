@@ -38,8 +38,10 @@ POSITIONER_SECONDARY_ANGLE_TAG = (0x0018, 0x1511)
 
 MAX_PIXEL_ROWS = 2048
 MAX_PIXEL_COLUMNS = 2048
-MAX_PIXEL_FRAMES = 256
-MAX_DECODED_PIXEL_BYTES = 512 * 1024 * 1024
+# Long cines are normal: MHI runs reach 327 frames of 512x512, and 1024x1024 runs of that length
+# (327 MiB at 8 bits) must also fit. Same frame cap as DeepCORO-MACE.
+MAX_PIXEL_FRAMES = 2048
+MAX_DECODED_PIXEL_BYTES = 1024 * 1024 * 1024
 
 
 class PixelDataRefused(ValueError):
