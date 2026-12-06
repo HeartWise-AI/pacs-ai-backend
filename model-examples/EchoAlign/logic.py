@@ -24,13 +24,13 @@ from io import BytesIO
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
-import pydicom
 import torch
 import yaml
 from pydicom.multival import MultiValue
 from scipy.special import expit, softmax
 
 from models.echoalign import EchoAlign, load_echo
+from models.echoalign.loader import read_dicom
 from models.echoalign.pooling import pool_studies
 from utils.fast_request import decode_base64
 from utils.genericLogic import BasePredictionService
@@ -247,7 +247,7 @@ class CustomPredictionService(BasePredictionService):
             path = os.path.join(tmp, "clip.dcm")
             for series, instance, data in self._iter_instances(request):
                 try:
-                    ds = pydicom.dcmread(BytesIO(data), stop_before_pixels=True)
+                    ds = read_dicom(BytesIO(data), stop_before_pixels=True)
                 except Exception:
                     skipped["invalid"] += 1
                     continue

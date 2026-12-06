@@ -40,6 +40,8 @@ from typing import Optional
 import cv2 as cv
 import numpy as np
 import pydicom
+from pydicom.filereader import _read_file_meta_info, read_preamble
+from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
 from final_reading import final_reading
@@ -98,6 +100,19 @@ def pressure_region_sentence(p: dict, segs: dict) -> str:
 
 def _count(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _read_dicom(data: bytes) -> pydicom.Dataset:
+    """Read a Part 10 instance, refusing a deflated dataset.
+
+    dcmread inflates a deflated dataset in full, with no size limit, before anything can be checked.
+    """
+    fp = BytesIO(data)
+    read_preamble(fp, False)
+    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
+        raise ValueError("Deflated Explicit VR Little Endian datasets are not accepted")
+    fp.seek(0)
+    return pydicom.dcmread(fp)
 
 
 class CustomPredictionService(BasePredictionService):
@@ -250,7 +265,7 @@ class CustomPredictionService(BasePredictionService):
                 if not self._is_valid_dicom(raw):
                     continue
                 try:
-                    dicoms.append(pydicom.dcmread(BytesIO(raw)))
+                    dicoms.append(_read_dicom(raw))
                 except Exception as e:
                     print(f"dcmread failed: {e}")
         return dicoms
