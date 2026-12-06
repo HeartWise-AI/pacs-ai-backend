@@ -87,6 +87,7 @@ def _retained_padding(datasets) -> int:
 
 def _assert_bounded(call):
     """Fail if ``call`` keeps the inflated dataset or writes a file while reading it."""
+    _bomb()  # build (and cache) the bomb before tracing, so its construction is not measured
     before = set(os.listdir("."))
     tracemalloc.start()
     try:
