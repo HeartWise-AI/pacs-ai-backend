@@ -12,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN uv pip install -r requirements.txt --system
 
-# Copy the model download script
+# Model weights and the pinned pytorchvideo hub checkout (see download_model.py)
 COPY download_model.py .
 RUN --mount=type=secret,id=hf_token \
     python download_model.py --token $(cat /run/secrets/hf_token)
