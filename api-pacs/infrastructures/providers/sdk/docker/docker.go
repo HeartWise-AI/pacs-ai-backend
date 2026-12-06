@@ -67,6 +67,34 @@ func (d *DockerSDK) ModelControlToken(ctx context.Context, containerName string)
 	return "", nil
 }
 
+// ModelAddress returns the address of the container with exactly this name on
+// the model network, where it serves HTTP on port 80.
+func (d *DockerSDK) ModelAddress(ctx context.Context, containerName string) (netip.AddrPort, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if inspected.Container.Name != "/"+containerName {
+		return netip.AddrPort{}, fmt.Errorf("no container is named %q", containerName)
+	}
+	address, ok := d.modelNetworkAddress(inspected.Container)
+	if !ok {
+		return netip.AddrPort{}, fmt.Errorf("container %q has no address on network %q", containerName, d.Network)
+	}
+	return address, nil
+}
+
+func (d *DockerSDK) modelNetworkAddress(inspected container.InspectResponse) (netip.AddrPort, bool) {
+	if d.Network == "" || inspected.NetworkSettings == nil {
+		return netip.AddrPort{}, false
+	}
+	endpoint := inspected.NetworkSettings.Networks[d.Network]
+	if endpoint == nil || !endpoint.IPAddress.IsValid() {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(endpoint.IPAddress, 80), true
+}
+
 // DockerSDK docker sdk
 type DockerSDK struct {
 	Client         *client.Client
@@ -403,7 +431,9 @@ func (d *DockerSDK) GetContainerInfo(ctx context.Context, containerID string) (t
 		placementName = containerJSON.Config.Labels[gpuPlacementNameLabel]
 		imageReference = containerJSON.Config.Image
 	}
+	address, _ := d.modelNetworkAddress(containerJSON)
 	return types.GetContainerInfoResult{
+		Address:        address,
 		PlacementName:  placementName,
 		GPUUUID:        singleGPUUUID(containerJSON.HostConfig),
 		ID:             containerJSON.ID,

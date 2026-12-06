@@ -97,9 +97,10 @@ func (service *InferenceCommandService) grantWebAppViewer(tenantID, containerID,
 	return nil
 }
 
-// ResolveWebAppViewer returns the container name a viewer token may be
-// proxied to. The grant's registration must still exist with WEB_APP output,
-// and the running container must be the one recorded when it was issued.
+// ResolveWebAppViewer returns the network address of the container a viewer
+// token may be proxied to. The grant's registration must still exist with
+// WEB_APP output, and the running container must be the one recorded when it
+// was issued.
 func (service *InferenceCommandService) ResolveWebAppViewer(ctx context.Context, token, containerName string) (string, error) {
 	if service.WebAppViewerGrants == nil {
 		return "", errors.New(apiError.UnauthorizedAccess)
@@ -130,5 +131,8 @@ func (service *InferenceCommandService) ResolveWebAppViewer(ctx context.Context,
 		strings.TrimPrefix(info.Name, "/") != grant.ContainerName {
 		return "", errors.New(apiError.ForbiddenAccess)
 	}
-	return grant.ContainerName, nil
+	if !info.Address.IsValid() {
+		return "", errors.New(apiError.DockerError)
+	}
+	return info.Address.String(), nil
 }
