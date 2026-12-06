@@ -24,15 +24,13 @@ from io import BytesIO
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
-import pydicom
 import torch
 import yaml
-from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.multival import MultiValue
-from pydicom.uid import DeflatedExplicitVRLittleEndian
 from scipy.special import expit, softmax
 
 from models.echoalign import EchoAlign, load_echo
+from models.echoalign.loader import read_dicom
 from models.echoalign.pooling import pool_studies
 from utils.fast_request import decode_base64
 from utils.genericLogic import BasePredictionService
@@ -148,19 +146,6 @@ def apply_head(x: np.ndarray, name: str, meta: Dict[str, Any], heads: Dict[str, 
     return out
 
 
-def _read_dicom(data: bytes, stop_before_pixels: bool = False) -> pydicom.Dataset:
-    """Read a Part 10 instance, refusing a deflated dataset.
-
-    dcmread inflates a deflated dataset in full, with no size limit, before anything can be checked.
-    """
-    fp = BytesIO(data)
-    read_preamble(fp, False)
-    if _read_file_meta_info(fp).get("TransferSyntaxUID") == DeflatedExplicitVRLittleEndian:
-        raise ValueError("Deflated Explicit VR Little Endian datasets are not accepted")
-    fp.seek(0)
-    return pydicom.dcmread(fp, stop_before_pixels=stop_before_pixels)
-
-
 class StudyTooLarge(ValueError):
     """The study exceeds the size limits of this model; it is skipped, not failed."""
 
@@ -262,7 +247,7 @@ class CustomPredictionService(BasePredictionService):
             path = os.path.join(tmp, "clip.dcm")
             for series, instance, data in self._iter_instances(request):
                 try:
-                    ds = _read_dicom(data, stop_before_pixels=True)
+                    ds = read_dicom(BytesIO(data), stop_before_pixels=True)
                 except Exception:
                     skipped["invalid"] += 1
                     continue
