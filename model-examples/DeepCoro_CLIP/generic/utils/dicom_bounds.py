@@ -16,8 +16,10 @@ from pydicom.uid import DeflatedExplicitVRLittleEndian
 
 MAX_ROWS = 2048
 MAX_COLUMNS = 2048
-MAX_FRAMES = 1024
-MAX_DECODED_BYTES = 64 * 1024 * 1024
+# Long cines are normal: MHI runs reach 327 frames of 512x512, and 1024x1024 runs of that length
+# (327 MiB at 8 bits) must also fit.
+MAX_FRAMES = 2048
+MAX_DECODED_BYTES = 1024 * 1024 * 1024
 _BYTES_PER_SAMPLE = {8: 1, 16: 2}
 _SAMPLES_PER_PIXEL = (1, 3)
 
