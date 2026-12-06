@@ -15,10 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends nginx superviso
 
 WORKDIR /app    
 
-# Install huggingface-cli
-RUN curl -LsSf https://hf.co/cli/install.sh | bash
-
-# Install uv and huggingface-cli
+# Install uv
 RUN pip install uv
 
 # Copy requirements first to leverage Docker cache
