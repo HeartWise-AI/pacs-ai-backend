@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import pprint
+import tempfile
 import uuid
 
 import cv2 as cv
@@ -747,46 +748,47 @@ class CustomPredictionService(BasePredictionService):
         """
         try:
             # Create temporary file paths
-            input_path = f"{dicom_name}.avi"
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                input_path = os.path.join(tmp_dir, "video.avi")
 
-            # Process using the provided function
-            avi_path = process_dicom_video(dicom, input_path)
+                # Process using the provided function
+                avi_path = process_dicom_video(dicom, input_path)
 
-            if avi_path is None:
-                print(f"Failed to process DICOM {dicom_name}")
-                return None
+                if avi_path is None:
+                    print(f"Failed to process DICOM {dicom_name}")
+                    return None
                 
-            # Read the processed AVI file
-            frame_count = 0
-            compressedVideo = []
-            capture = cv.VideoCapture(avi_path)
-            stride, _ = self._get_video_loading_config()
-            try:
-                while True:
-                    ret, frame = capture.read()
-                    if not ret:
-                        break
-                    if frame_count % stride == 0:
-                        if frame.ndim == 3:
-                            frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
-                        compressedVideo.append(frame)
-                    frame_count += 1
-            except Exception as e:
-                print(f"Error in process_dicom_to_video: {e}")
-                return None
-            finally:
-                capture.release()
+                # Read the processed AVI file
+                frame_count = 0
+                compressedVideo = []
+                capture = cv.VideoCapture(avi_path)
+                stride, _ = self._get_video_loading_config()
+                try:
+                    while True:
+                        ret, frame = capture.read()
+                        if not ret:
+                            break
+                        if frame_count % stride == 0:
+                            if frame.ndim == 3:
+                                frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
+                            compressedVideo.append(frame)
+                        frame_count += 1
+                except Exception as e:
+                    print(f"Error in process_dicom_to_video: {e}")
+                    return None
+                finally:
+                    capture.release()
                 
-            # Clean up temporary files
-            try:
-                if os.path.exists(input_path):
-                    os.remove(input_path)
-                if os.path.exists(avi_path):
-                    os.remove(avi_path)
-            except:
-                pass
+                # Clean up temporary files
+                try:
+                    if os.path.exists(input_path):
+                        os.remove(input_path)
+                    if os.path.exists(avi_path):
+                        os.remove(avi_path)
+                except:
+                    pass
                 
-            return np.asarray(compressedVideo)
+                return np.asarray(compressedVideo)
             
         except Exception as e:
             print(f"Error processing DICOM {dicom_name}: {e}")
