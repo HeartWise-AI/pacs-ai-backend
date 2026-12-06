@@ -89,7 +89,7 @@ def test_occluded_is_shown_100_on_epicardial_segments_only_and_tagged_by_the_cto
     assert "Proximal LAD (P 0.010, shown 100% (occluded) - acute/other, P(occluded) 0.80)" in text
     assert "Mid RCA (P 0.010, shown 100% (occluded) - CTO, P(occluded) 0.51)" in text
     html = SERVICE.render_html(preds)
-    assert "Prox LAD 100% (occluded)" in html and '<span class="chip occ">CTO</span>' in html
+    assert "Prox LAD 100% (occluded)" in html and '<span class="chip occ">Occluded · CTO</span>' in html
     assert html.count('class="cto-mark"') == 2  # drawn blocked: prox LAD and mid RCA
 
 
