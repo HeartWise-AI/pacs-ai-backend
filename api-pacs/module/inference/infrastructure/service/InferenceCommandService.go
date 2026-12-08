@@ -20,6 +20,7 @@ import (
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	inferenceApplication "api-pacs/module/inference/application"
@@ -76,6 +77,44 @@ type InferenceCommandService struct {
 	AllowedImageNamespace                   string
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
+	// MedLog records direct /predict executions in the AI usage log. Jobs
+	// are logged by the database trigger of migration 000019. Nil skips it.
+	MedLog MedLogRecorder
+}
+
+// MedLogRecorder logs one finished model execution in the AI usage log.
+type MedLogRecorder interface {
+	RecordExecution(ctx context.Context, tenantID string, source medlog.Source, started, finished time.Time) (string, error)
+}
+
+// recordDirectPrediction logs a direct /predict execution. It never fails
+// the prediction.
+func (service *InferenceCommandService) recordDirectPrediction(ctx context.Context, tenantID, containerName string, userID *string, data types.PredictInferenceModel, started time.Time, predictErr error) {
+	if service.MedLog == nil {
+		return
+	}
+	source := medlog.Source{
+		Source:             medlog.SourceDirectPredict,
+		ModelName:          containerName,
+		ContainerName:      containerName,
+		StudyInstanceUID:   data.StudyInstanceUID,
+		SeriesInstanceUIDs: data.SeriesInstanceUIDs,
+		Status:             "completed",
+	}
+	if predictErr != nil {
+		source.Status = "failed"
+	}
+	if userID != nil {
+		source.UserID = *userID
+	}
+	finished := time.Now()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, err := service.MedLog.RecordExecution(ctx, tenantID, source, started, finished); err != nil {
+			log.Printf("[medlog] cannot log a direct prediction on %s: %v", containerName, err)
+		}
+	}()
 }
 
 // ManagedPredictor is the admission boundary shared by user and internal inference.
@@ -3504,6 +3543,7 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	}
 
 	predictionResult, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest)
+	service.recordDirectPrediction(ctx, tenantID, containerName, userID, data, predictionStartTime, err)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err
 	}

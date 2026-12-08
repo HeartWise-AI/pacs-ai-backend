@@ -1,0 +1,92 @@
+# AI usage log (MedLog)
+
+PACS-456. Every model execution is logged as MedLog-style events in the
+existing Elasticsearch, with no person or patient identifier in clear.
+
+## Flow
+
+1. **Outbox (Postgres, migration 000019).** A trigger on
+   `ingestion_processing_jobs` writes the events in the same transaction as the
+   job change:
+   - `inference-start` when a job is created or retried;
+   - `human-output` when it reaches `completed`, `failed`, `skipped` or
+     `cancelled`, with `parent_event_id` set to the run's start.
+
+   Direct `/predict` calls are logged by `medlog.Recorder` (start and output).
+   A trigger error never blocks the job write: it is raised as a warning and
+   shows up as a count mismatch.
+2. **Chain (api-pacs `MedLogWorker`, every 10 s).** Each event is
+   pseudonymised and validated. It is then linked into its tenant's SHA-256
+   hash chain, where `chain.seq`, `chain.prev_hash` and `chain.hash` cover the
+   whole document. The raw `source` column is cleared, and the chain head is
+   kept in `medlog_chain`. An event that fails validation is set aside in
+   `rejected_at` / `last_error`.
+3. **Ship.** The worker creates each event in the data stream
+   `medlog-events-<tenant>` with `_id = event_id`. A resend of an existing
+   event is accepted, not duplicated.
+4. **Archive (optional).** When `MEDLOG_ARCHIVE_DIR` is set, each finished UTC
+   day is written once as `<dir>/<tenant>/<day>.ndjson`, with a `.sha256`
+   manifest that holds the digest and the chain head. Files are created
+   read-only and never rewritten. On MHI the directory is on the NAS.
+
+## Pseudonyms
+
+There is one helper, `logredact.Pseudonym(tenant, kind, value)`, which returns
+64 hex characters:
+
+```
+HMAC-SHA256(TenantKey(tenant), kind + ":" + value)
+TenantKey(tenant) = HMAC-SHA256(LOG_REDACTION_KEY, "pacs-ai/pseudonym/v1/" + tenant)
+```
+
+Every audit index uses it: logins, retrieved_studies, find_modality_studies,
+predict_inference_models, stored_custom_series, admin_members, admin_invites,
+signed_consents and study_uploads. It covers emails, names, licence numbers,
+patient IDs and DICOM UIDs. `predict_inference_models` keeps only the names of
+the additional metadata, not their values.
+
+The admin audit search also matches the pseudonym of the text the admin types,
+so searching by email or UID still works.
+
+## Schema (`pacs-ai-medlog/1`)
+
+| Field | Notes |
+|---|---|
+| `event_id` | Required. A UUID. |
+| `event_type` | Required. One of `inference-start`, `internal-artifact`, `human-output`, `user-feedback`, `outcome`. |
+| `run_id` | Required on every event. |
+| `parent_event_id` | Required on `user-feedback` and `outcome`, and must reference an existing event (enforced by a foreign key). |
+| `event_time`, `received_time` | Both stored. `@timestamp` equals `event_time`. |
+| `actor` | `{type, id}`. `id` is a user pseudonym; `type` is `user` or `system`. |
+| `model` | `{name, version}`. |
+| `target` | `{type: study/series/instance, id, study_id}`. All IDs are pseudonyms. |
+| `status`, `reason` | Coded `{system, code}` values. |
+| `output_ref` | Points to the result in study-service. Results and chat text stay in their own stores. |
+| `x` | Local additions only, with keys named `x-<name>`. |
+
+The Elasticsearch mapping is `dynamic: strict`, so a document with an unknown
+field is rejected.
+
+## Operations
+
+- **Set up Elasticsearch.** `elasticsearch/setup-security.sh` creates:
+  - the ILM policy `medlog-events`;
+  - the index template `medlog-events`;
+  - the `api_pacs_audit` role's rights on `medlog-events-*`.
+
+  Retention is `MEDLOG_RETENTION_DAYS`: the default is 183 and the minimum is
+  183 (six months). Choosing the final retention is still open.
+- **Verify a chain.** Run `docker exec api-pacs api-pacs medlog-verify <tenant>`.
+  It prints a JSON report and exits 0 when the chain is OK.
+- **Check counts.** Every job should have one `inference-start` per execution
+  and one `human-output` per terminal state:
+
+  ```sql
+  SELECT event_type, COUNT(*) FROM medlog_outbox GROUP BY 1;
+  SELECT COUNT(*) FROM medlog_outbox WHERE rejected_at IS NOT NULL OR (hash IS NOT NULL AND shipped_at IS NULL);
+  ```
+- **Disable the worker.** Set `MEDLOG_WORKER=false`. Events keep accumulating
+  in the outbox.
+- **Run the tests.**
+  - Unit: `go test ./internal/medlog ./internal/logredact`.
+  - Integration: `SCHEMA=<pg_dump --schema-only> api-pacs/internal/medlog/integration.sh`.

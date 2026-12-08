@@ -43,6 +43,7 @@ import (
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -557,6 +558,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
 		ModelManager:                            managedPredictor,
+		MedLog:                                  medLogRecorder(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -568,6 +570,26 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 	service.ProcessingDispatcherInterface.(*inferenceService.StudyServiceDispatcher).DeploymentResolver = service
 
 	return service
+}
+
+// medLogRecorder logs direct /predict executions in the AI usage log.
+func medLogRecorder() inferenceService.MedLogRecorder {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// MedLogWorker chains the AI usage log outbox and ships it to Elasticsearch.
+func MedLogWorker() *medlog.Worker {
+	m.Lock()
+	defer m.Unlock()
+
+	worker := &medlog.Worker{DB: postgresqlDBHanddler.Conn, Indexer: elasticsearchDBHandler}
+	if dir := strings.TrimSpace(os.Getenv("MEDLOG_ARCHIVE_DIR")); dir != "" {
+		worker.Archive = &medlog.Archive{Dir: dir}
+	}
+	return worker
 }
 
 func configuredProcessingRunIDRequirement() bool {
@@ -1197,6 +1219,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
 			go RunOrthancUploadRetentionHandler()
+			go RunMedLogWorkerHandler()
 		})
 	}
 	return k
