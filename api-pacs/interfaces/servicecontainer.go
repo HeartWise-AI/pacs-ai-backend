@@ -630,6 +630,7 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 			Results: k.inferenceQueryServiceContainer(),
 			Studies: orthancAPI,
 		},
+		LiveUploads: orthancStudyUploadRepository(),
 	}
 
 	return service
