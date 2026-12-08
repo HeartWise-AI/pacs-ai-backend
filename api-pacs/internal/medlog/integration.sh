@@ -20,6 +20,7 @@ until docker exec medlog-it-pg-$$ pg_isready -U postgres >/dev/null 2>&1; do sle
 sleep 2
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$SCHEMA" >/dev/null
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000019_add_medlog_outbox.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000020_medlog_central_intake.up.sql"
 docker run --rm --network $NET -v "$ROOT/elasticsearch/setup-security.sh:/s.sh:ro" -e ELASTIC_PASSWORD=$ADMIN \
   -e KIBANA_SYSTEM_PASSWORD=kib$RANDOM -e ELASTICSEARCH_API_PACS_USERNAME=api_pacs -e ELASTICSEARCH_API_PACS_PASSWORD=$API \
   --entrypoint sh docker.elastic.co/elasticsearch/elasticsearch:8.7.1 /s.sh | tail -1
@@ -27,4 +28,4 @@ S=${GOCACHE_DIR:-$HOME/.cache/medlog-it}
 docker run --rm --network $NET -v "$ROOT:/src" -w /src/api-pacs -v "$S/gomod:/go/pkg/mod" -v "$S/gocache:/root/.cache/go-build" \
   -e GOFLAGS=-mod=mod -e MEDLOG_IT_PG_DSN="postgres://postgres:it@medlog-it-pg-$$:5432/inference_db?sslmode=disable" \
   -e MEDLOG_IT_ES_URL=http://elasticsearch:9200 -e MEDLOG_IT_ES_USER=api_pacs -e MEDLOG_IT_ES_PASSWORD=$API \
-  -e MEDLOG_IT_ES_ADMIN_PASSWORD=$ADMIN golang:1.26 go test -tags integration -count=1 -v -run TestMedLogEndToEnd ./internal/medlog/
+  -e MEDLOG_IT_ES_ADMIN_PASSWORD=$ADMIN golang:1.26 go test -tags integration -count=1 -v -run "TestMedLog" ./internal/medlog/

@@ -84,6 +84,8 @@ type CreateStudyProcessingRun struct {
 	TenantID         string
 	StudyInstanceUID string
 	UserID           *string
+	// RunOrigin is recorded in the AI usage log (reprocess-batch).
+	RunOrigin string
 }
 
 type CreateStudyProcessingRunResult struct {

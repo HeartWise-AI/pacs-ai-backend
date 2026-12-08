@@ -126,6 +126,7 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			RunTrigger:        entity.InferenceIngestionProcessingRunTriggerViewerRequest,
 			Phase:             entity.InferenceIngestionProcessingRunPhaseQueued,
 			RequestedByUserID: &userID,
+			RunOrigin:         strings.TrimSpace(data.Origin),
 		},
 		Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{
 			ID:           executionID,

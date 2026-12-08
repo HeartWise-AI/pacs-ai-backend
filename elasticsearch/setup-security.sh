@@ -135,11 +135,18 @@ expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
         "event_time": {"type": "date"},
         "received_time": {"type": "date"},
         "tenant_id": {"type": "keyword"},
+        "producer": {"type": "keyword"},
+        "trigger": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+        "feedback": {"dynamic": "strict", "properties": {
+          "rating": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+          "reasons": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+          "action": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
+        }},
         "actor": {"dynamic": "strict", "properties": {
           "type": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
           "id": {"type": "keyword"}
         }},
-        "model": {"dynamic": "strict", "properties": {"name": {"type": "keyword"}, "version": {"type": "keyword"}}},
+        "model": {"dynamic": "strict", "properties": {"name": {"type": "keyword"}, "version": {"type": "keyword"}, "kind": {"type": "keyword"}}},
         "target": {"dynamic": "strict", "properties": {
           "type": {"type": "keyword"}, "id": {"type": "keyword"}, "study_id": {"type": "keyword"}
         }},
@@ -157,6 +164,26 @@ expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
 }
 JSON
 )" "create index template medlog-events"
+
+# Existing data streams keep their backing index mapping until rollover: add
+# new fields (additive only) to them too. 404 = no stream yet.
+status=$(es PUT "/medlog-events-*/_mapping?allow_no_indices=true" <<'JSON'
+{"properties": {
+  "producer": {"type": "keyword"},
+  "trigger": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+  "model": {"properties": {"kind": {"type": "keyword"}}},
+  "feedback": {"dynamic": "strict", "properties": {
+    "rating": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+    "reasons": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+    "action": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
+  }}
+}}
+JSON
+)
+case "$status" in
+  200|404) ;;
+  *) echo "update medlog-events mappings failed with HTTP $status" >&2; exit 1 ;;
+esac
 
 expect_ok "$(printf '{"password":"%s","roles":["%s"]}' "$ELASTICSEARCH_API_PACS_PASSWORD" "$API_PACS_ROLE" |
   es PUT "/_security/user/$ELASTICSEARCH_API_PACS_USERNAME")" "create user $ELASTICSEARCH_API_PACS_USERNAME"

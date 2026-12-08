@@ -286,6 +286,7 @@ func (router *router) InitRouter() *chi.Mux {
 	iamMiddleware := interfaces.ServiceContainer().RegisterIAMRESTMiddleware()
 	iamCommandController := interfaces.ServiceContainer().RegisterIAMRESTCommandController()
 	iamHandoffController := interfaces.ServiceContainer().RegisterIAMHandoffController()
+	medLogIntakeHandler := interfaces.MedLogIntakeHandler()
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
@@ -521,6 +522,9 @@ func (router *router) InitRouter() *chi.Mux {
 				// Sign-in handoff minted by CardioAgent's backend (service token,
 				// internal network only).
 				r.Post("/auth/handoff", iamHandoffController.MintHandoff)
+				// AI usage events from cardio-agent and study-service (service
+				// tokens in MEDLOG_SERVICE_TOKENS; internal network only).
+				r.Method(http.MethodPost, "/medlog/events", medLogIntakeHandler)
 				r.Route("/inference", func(r chi.Router) {
 					r.Post("/ingestion/candidates/{candidate_id}/processing", inferenceCommandController.StudyServiceProcessingCallback)
 				})

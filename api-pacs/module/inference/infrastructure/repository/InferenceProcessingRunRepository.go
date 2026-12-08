@@ -728,6 +728,13 @@ func insertProcessingRunPlan(ctx context.Context, tx *sqlx.Tx, data types.Create
 	`, data.Run.ID, data.Run.TenantID, data.Run.StudyInstanceUID, runNumber, data.Run.RunTrigger, data.Run.Phase, data.Run.RequestedByUserID); err != nil {
 		return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 	}
+	// Before the executions: the AI usage log trigger reads the origin when
+	// each execution is inserted.
+	if origin := strings.TrimSpace(data.Run.RunOrigin); origin != "" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO ingestion_processing_run_origins (run_id, origin) VALUES ($1, $2)`, run.ID, origin); err != nil {
+			return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
+		}
+	}
 
 	executions := make([]entity.InferenceIngestionProcessingJob, 0, len(data.Executions))
 	for _, expected := range data.Executions {

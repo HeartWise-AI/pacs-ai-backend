@@ -163,7 +163,7 @@ func (controller *InferenceCommandController) RemoveModelFeedback(w http.Respons
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.RemoveModelFeedback(context.TODO(), serviceTypes.RemoveModelFeedback{
+	err := controller.InferenceCommandServiceInterface.RemoveModelFeedback(r.Context(), serviceTypes.RemoveModelFeedback{
 		TenantID:    tenantID,
 		UserID:      userID,
 		ModelID:     modelID,

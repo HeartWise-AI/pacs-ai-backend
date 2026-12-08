@@ -131,6 +131,9 @@ type CreateViewerModelRun struct {
 	SeriesInstanceUIDs []string
 	// Modality is an optional DICOM modality (e.g. "XA") for multi-modality models.
 	Modality string
+	// Origin is what in the viewer started the run (viewer-request,
+	// upload-autorun, wake-run), recorded in the AI usage log.
+	Origin string
 }
 
 // CreateViewerModelRunResult describes the created run and its single execution.

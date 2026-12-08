@@ -28,8 +28,12 @@ import (
 	"api-pacs/internal/logredact"
 )
 
-// SchemaVersion names this document format.
-const SchemaVersion = "pacs-ai-medlog/1"
+// SchemaVersion names the document format written now. Version 1 documents
+// (written before triggers, feedback and model kinds were fields) stay valid.
+const SchemaVersion = "pacs-ai-medlog/2"
+
+// SchemaVersion1 is the first format, still accepted on read and verify.
+const SchemaVersion1 = "pacs-ai-medlog/1"
 
 // Event types.
 const (
@@ -51,7 +55,23 @@ const (
 	SystemActorType  = "https://pacs-ai.co/medlog/actor-type"
 	SystemOutputRef  = "https://pacs-ai.co/medlog/study-service-job"
 	SystemTrigger    = "https://pacs-ai.co/medlog/run-trigger"
+	// SystemFeedbackRating codes a vote: up, down, or none for a withdrawn vote.
+	SystemFeedbackRating = "https://pacs-ai.co/medlog/feedback-rating"
+	SystemFeedbackReason = "https://pacs-ai.co/medlog/feedback-reason"
+	SystemRaterRole      = "https://pacs-ai.co/medlog/rater-role"
+	SystemToolStatus     = "https://pacs-ai.co/medlog/tool-status"
+	SystemChatMessage    = "https://pacs-ai.co/medlog/chat-message"
+	SystemModelFeedback  = "https://pacs-ai.co/medlog/model-feedback"
+	SystemPipelineJob    = "https://pacs-ai.co/medlog/pipeline-job"
 )
+
+// Model kinds.
+var modelKinds = map[string]bool{"": true, "vision": true, "llm": true, "measurement": true, "tool": true}
+
+// Feedback actions: a vote set for the first time, changed, or withdrawn.
+var feedbackActions = map[string]bool{"set": true, "changed": true, "withdrawn": true}
+
+var feedbackRatings = map[string]bool{"up": true, "down": true, "none": true}
 
 // Target types.
 const (
@@ -72,10 +92,22 @@ type Actor struct {
 	ID   string `json:"id,omitempty"`
 }
 
-// Model names the model and its version.
+// Model names the model and its version. Kind is vision, llm, measurement or
+// tool.
 type Model struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+}
+
+// Feedback is the content of a user-feedback event. Free text is never
+// logged: HasComment says whether the rater wrote any.
+type Feedback struct {
+	Rating     Code   `json:"rating"`
+	Reasons    []Code `json:"reasons,omitempty"`
+	Action     string `json:"action"`
+	RaterRole  string `json:"rater_role,omitempty"`
+	HasComment bool   `json:"has_comment,omitempty"`
 }
 
 // Target is what the model looked at. IDs are pseudonyms.
@@ -109,6 +141,8 @@ type Document struct {
 	EventTime     string         `json:"event_time"`
 	ReceivedTime  string         `json:"received_time"`
 	TenantID      string         `json:"tenant_id"`
+	Producer      string         `json:"producer,omitempty"`
+	Trigger       *Code          `json:"trigger,omitempty"`
 	Actor         Actor          `json:"actor"`
 	Model         *Model         `json:"model,omitempty"`
 	Target        *Target        `json:"target,omitempty"`
@@ -116,6 +150,7 @@ type Document struct {
 	Status        *Code          `json:"status,omitempty"`
 	Reason        *Code          `json:"reason,omitempty"`
 	OutputRef     *Ref           `json:"output_ref,omitempty"`
+	Feedback      *Feedback      `json:"feedback,omitempty"`
 	X             map[string]any `json:"x,omitempty"`
 	Chain         Chain          `json:"chain"`
 }
@@ -144,7 +179,7 @@ func invalid(format string, args ...any) error {
 // check the chain fields (see VerifyChain) nor that the parent exists, which
 // the outbox's foreign key enforces.
 func (d *Document) Validate(now time.Time) error {
-	if d.SchemaVersion != SchemaVersion {
+	if d.SchemaVersion != SchemaVersion && d.SchemaVersion != SchemaVersion1 {
 		return invalid("schema_version %q", d.SchemaVersion)
 	}
 	if !uuidPattern.MatchString(d.EventID) {
@@ -188,6 +223,45 @@ func (d *Document) Validate(now time.Time) error {
 	}
 	if d.Model != nil && strings.TrimSpace(d.Model.Name) == "" {
 		return invalid("model.name is required")
+	}
+	if d.Model != nil && !modelKinds[d.Model.Kind] {
+		return invalid("model.kind %q", d.Model.Kind)
+	}
+	if d.Trigger != nil {
+		if err := validCode("trigger", d.Trigger, SystemTrigger); err != nil {
+			return err
+		}
+	}
+	if d.Producer != "" && !codePattern.MatchString(d.Producer) {
+		return invalid("producer %q", d.Producer)
+	}
+	switch {
+	case d.EventType == UserFeedback && d.Feedback == nil:
+		return invalid("user-feedback needs feedback")
+	case d.EventType != UserFeedback && d.Feedback != nil:
+		return invalid("feedback is only allowed on user-feedback")
+	}
+	if f := d.Feedback; f != nil {
+		if err := validCode("feedback.rating", &f.Rating, SystemFeedbackRating); err != nil {
+			return err
+		}
+		if !feedbackRatings[f.Rating.Code] {
+			return invalid("feedback.rating.code %q", f.Rating.Code)
+		}
+		if !feedbackActions[f.Action] {
+			return invalid("feedback.action %q", f.Action)
+		}
+		if f.RaterRole != "" && !codePattern.MatchString(f.RaterRole) {
+			return invalid("feedback.rater_role %q", f.RaterRole)
+		}
+		if len(f.Reasons) > 20 {
+			return invalid("too many feedback reasons")
+		}
+		for i := range f.Reasons {
+			if err := validCode("feedback.reasons", &f.Reasons[i], SystemFeedbackReason); err != nil {
+				return err
+			}
+		}
 	}
 	if d.Target != nil {
 		switch d.Target.Type {

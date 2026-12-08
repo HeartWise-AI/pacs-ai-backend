@@ -1,6 +1,8 @@
 package medlog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -29,13 +31,73 @@ type Source struct {
 	RunTrigger         string   `json:"run_trigger,omitempty"`
 	ContainerName      string   `json:"container_name,omitempty"`
 	Backfilled         bool     `json:"backfilled,omitempty"`
+
+	// RunOrigin says what started a run more precisely than RunTrigger
+	// (upload-autorun, wake-run, reprocess-batch, chat-agent, remote-api...).
+	RunOrigin string `json:"run_origin,omitempty"`
+	// Producer is the service that wrote the event (api-pacs when empty).
+	Producer  string `json:"producer,omitempty"`
+	ModelKind string `json:"model_kind,omitempty"`
+	// StatusSystem overrides the job-status code system (tool-status...).
+	StatusSystem string `json:"status_system,omitempty"`
+	// OutputRefSystem and OutputRefID reference the output kept elsewhere
+	// (a chat message, a pipeline job, a feedback record).
+	OutputRefSystem string `json:"output_ref_system,omitempty"`
+	OutputRefID     string `json:"output_ref_id,omitempty"`
+	// Feedback.
+	Rating         string   `json:"rating,omitempty"`
+	ReasonCodes    []string `json:"reason_codes,omitempty"`
+	FeedbackAction string   `json:"feedback_action,omitempty"`
+	RaterRole      string   `json:"rater_role,omitempty"`
+	HasComment     bool     `json:"has_comment,omitempty"`
+	// Local fields sent by another service, already checked by the intake.
+	Local map[string]any `json:"local,omitempty"`
 }
 
 // Source kinds.
 const (
 	SourceIngestionJob  = "ingestion-job"
 	SourceDirectPredict = "direct-predict"
+	SourceModelFeedback = "model-feedback"
+	SourceChat          = "chat"
+	SourceStudyService  = "study-service"
 )
+
+// TriggerCode is the coded trigger of a run: the run origin when one was
+// recorded, else the run trigger, else what the source implies.
+func TriggerCode(runTrigger, runOrigin, source string) string {
+	if origin := strings.TrimSpace(runOrigin); origin != "" {
+		return origin
+	}
+	switch runTrigger {
+	case "AUTO":
+		return "auto-screening"
+	case "MANUAL_REPROCESS":
+		return "reprocess"
+	case "VIEWER_REQUEST":
+		return "viewer-request"
+	case "LEGACY_IMPORT":
+		return "legacy-import"
+	}
+	switch source {
+	case SourceDirectPredict:
+		return "direct-predict"
+	case SourceChat:
+		return "chat-turn"
+	}
+	return ""
+}
+
+// reasonCode keeps a reason code that fits the code pattern and hashes one
+// that does not, so a free-text label never reaches the log.
+func reasonCode(value string) string {
+	value = strings.TrimSpace(value)
+	if codePattern.MatchString(value) {
+		return value
+	}
+	sum := sha256.Sum256([]byte(value))
+	return "h-" + hex.EncodeToString(sum[:8])
+}
 
 // OutboxRow is one unchained outbox row.
 type OutboxRow struct {
@@ -86,7 +148,16 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 		}
 	}
 	if source.ModelName != "" {
-		document.Model = &Model{Name: source.ModelName, Version: source.ModelVersion}
+		document.Model = &Model{Name: source.ModelName, Version: source.ModelVersion, Kind: source.ModelKind}
+		if document.Model.Kind == "" && (source.Source == SourceIngestionJob || source.Source == SourceDirectPredict) {
+			document.Model.Kind = "vision"
+		}
+	}
+	if source.Producer != "" && source.Producer != "api-pacs" {
+		document.Producer = source.Producer
+	}
+	if code := TriggerCode(source.RunTrigger, source.RunOrigin, source.Source); code != "" && row.EventType != UserFeedback {
+		document.Trigger = &Code{System: SystemTrigger, Code: code}
 	}
 	if source.StudyInstanceUID != "" {
 		study := logredact.Pseudonym(tenant, logredact.KindStudy, source.StudyInstanceUID)
@@ -96,16 +167,34 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 			document.Target.ID = logredact.Pseudonym(tenant, logredact.KindSeries, source.SeriesInstanceUIDs[0])
 		}
 	}
-	if source.Status != "" {
-		document.Status = &Code{System: SystemJobStatus, Code: source.Status}
+	if source.Status != "" && row.EventType != UserFeedback {
+		system := SystemJobStatus
+		if source.StatusSystem != "" {
+			system = source.StatusSystem
+		}
+		document.Status = &Code{System: system, Code: source.Status}
 	}
-	if row.EventType == HumanOutput {
-		if source.SkipReasonCode != "" {
-			document.Reason = &Code{System: SystemSkipReason, Code: source.SkipReasonCode}
+	if row.EventType == UserFeedback {
+		feedback := &Feedback{
+			Rating:     Code{System: SystemFeedbackRating, Code: source.Rating},
+			Action:     source.FeedbackAction,
+			RaterRole:  source.RaterRole,
+			HasComment: source.HasComment,
 		}
-		if source.StudyServiceJobID != "" && source.Status == "completed" {
-			document.OutputRef = &Ref{System: SystemOutputRef, ID: source.StudyServiceJobID}
+		for _, reason := range source.ReasonCodes {
+			if strings.TrimSpace(reason) != "" {
+				feedback.Reasons = append(feedback.Reasons, Code{System: SystemFeedbackReason, Code: reasonCode(reason)})
+			}
 		}
+		document.Feedback = feedback
+	}
+	if source.OutputRefSystem != "" && source.OutputRefID != "" {
+		document.OutputRef = &Ref{System: source.OutputRefSystem, ID: source.OutputRefID}
+	} else if row.EventType == HumanOutput && source.StudyServiceJobID != "" && source.Status == "completed" {
+		document.OutputRef = &Ref{System: SystemOutputRef, ID: source.StudyServiceJobID}
+	}
+	if row.EventType == HumanOutput && source.SkipReasonCode != "" {
+		document.Reason = &Code{System: SystemSkipReason, Code: reasonCode(source.SkipReasonCode)}
 	}
 	setLocal(document.X, "x-source", source.Source)
 	setLocal(document.X, "x-processing_run_id", source.ProcessingRunID)
@@ -113,6 +202,9 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 	setLocal(document.X, "x-container", source.ContainerName)
 	if source.Backfilled {
 		document.X["x-backfilled"] = true
+	}
+	for key, value := range source.Local {
+		document.X[key] = value
 	}
 	if n := len(source.SeriesInstanceUIDs); n > 0 {
 		document.X["x-series_count"] = n
