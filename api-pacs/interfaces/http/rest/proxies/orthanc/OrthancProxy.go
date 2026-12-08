@@ -578,11 +578,12 @@ func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, t
 		}
 		if proxy.Audit != nil {
 			proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
-				Event:     orthancService.UploadEventAbandoned,
-				TenantID:  upload.TenantID,
-				UserID:    upload.UploadedByUserID,
-				UploadID:  upload.ID,
-				StudyHash: orthancService.StudyUIDHash(upload.StudyInstanceUID),
+				Event:          orthancService.UploadEventAbandoned,
+				TenantID:       upload.TenantID,
+				UserID:         upload.UploadedByUserID,
+				UploadID:       upload.ID,
+				StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
+				StudyPseudonym: orthancService.StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
 			})
 		}
 	}
@@ -642,6 +643,7 @@ func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *u
 			UserID:         upload.UploadedByUserID,
 			UploadID:       upload.ID,
 			StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
+			StudyPseudonym: orthancService.StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
 			InstanceCount:  count,
 			InstancesAdded: count - upload.InstanceCount,
 			Reason:         "status " + strconv.Itoa(status),

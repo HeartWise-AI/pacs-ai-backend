@@ -124,11 +124,12 @@ func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUplo
 		return job.Uploads.UpdateInstanceCount(ctx, upload.ID, total)
 	}
 	if _, err := job.close(ctx, upload, UploadAuditEvent{
-		Event:     UploadEventAbandoned,
-		TenantID:  upload.TenantID,
-		UserID:    upload.UploadedByUserID,
-		UploadID:  upload.ID,
-		StudyHash: StudyUIDHash(upload.StudyInstanceUID),
+		Event:          UploadEventAbandoned,
+		TenantID:       upload.TenantID,
+		UserID:         upload.UploadedByUserID,
+		UploadID:       upload.ID,
+		StudyHash:      StudyUIDHash(upload.StudyInstanceUID),
+		StudyPseudonym: StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
 	}); err != nil {
 		return err
 	}
@@ -171,11 +172,12 @@ func (job *UploadRetention) expireAll(ctx context.Context) (UploadRetentionRepor
 
 func (job *UploadRetention) expire(ctx context.Context, upload entity.StudyUpload) (string, error) {
 	event := UploadAuditEvent{
-		TenantID:      upload.TenantID,
-		UserID:        upload.UploadedByUserID,
-		UploadID:      upload.ID,
-		StudyHash:     StudyUIDHash(upload.StudyInstanceUID),
-		InstanceCount: upload.InstanceCount,
+		TenantID:       upload.TenantID,
+		UserID:         upload.UploadedByUserID,
+		UploadID:       upload.ID,
+		StudyHash:      StudyUIDHash(upload.StudyInstanceUID),
+		StudyPseudonym: StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
+		InstanceCount:  upload.InstanceCount,
 	}
 	owned, err := job.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
 	if err != nil {

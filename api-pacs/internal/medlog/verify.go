@@ -1,0 +1,179 @@
+package medlog
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+)
+
+// farFuture disables the clock-skew check when re-validating stored events.
+var farFuture = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// DocumentSource yields a tenant's stored documents in chain order; next
+// returns nil at the end.
+type DocumentSource interface {
+	Next(ctx context.Context) ([]byte, error)
+}
+
+// VerifyReport is the result of Verify.
+type VerifyReport struct {
+	TenantID      string `json:"tenant_id"`
+	Events        int    `json:"events"`
+	FirstSeq      int64  `json:"first_seq"`
+	LastSeq       int64  `json:"last_seq"`
+	LastHash      string `json:"last_hash"`
+	HeadSeq       int64  `json:"database_head_seq"`
+	HeadHash      string `json:"database_head_hash"`
+	Unshipped     int    `json:"unshipped"`
+	SetAside      int    `json:"set_aside"`
+	OK            bool   `json:"ok"`
+	Problem       string `json:"problem,omitempty"`
+	SchemaInvalid int    `json:"schema_invalid"`
+}
+
+// Verify walks a tenant's whole chain from its first event, checks every
+// hash and link, validates every document, and compares the end of the chain
+// with the head kept in Postgres. Events chained but not shipped yet are
+// counted, not treated as missing, when the stored chain ends before the head.
+func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSource) (VerifyReport, error) {
+	report := VerifyReport{TenantID: tenantID}
+	if db != nil {
+		if err := db.QueryRowxContext(ctx, `SELECT last_seq, last_hash FROM medlog_chain WHERE tenant_id = $1`, tenantID).Scan(&report.HeadSeq, &report.HeadHash); err != nil {
+			return report, fmt.Errorf("chain head: %w", err)
+		}
+		if err := db.QueryRowxContext(ctx, `
+			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
+			       COUNT(*) FILTER (WHERE rejected_at IS NOT NULL)
+			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID).Scan(&report.Unshipped, &report.SetAside); err != nil {
+			return report, err
+		}
+	}
+	verifier := NewVerifier(0, GenesisHash)
+	for {
+		raw, err := source.Next(ctx)
+		if err != nil {
+			return report, err
+		}
+		if raw == nil {
+			break
+		}
+		if err := verifier.Add(raw); err != nil {
+			report.Problem = err.Error()
+			break
+		}
+		if _, err := Parse(raw, farFuture); err != nil {
+			report.SchemaInvalid++
+		}
+	}
+	chain := verifier.Report()
+	report.Events, report.FirstSeq, report.LastSeq, report.LastHash = chain.Events, chain.FirstSeq, chain.LastSeq, chain.LastHash
+	switch {
+	case report.Problem != "":
+	case report.SchemaInvalid > 0:
+		report.Problem = fmt.Sprintf("%d documents do not match the schema", report.SchemaInvalid)
+	case db != nil && report.LastSeq+int64(report.Unshipped) < report.HeadSeq:
+		report.Problem = fmt.Sprintf("chain ends at seq %d but the database head is %d with %d unshipped", report.LastSeq, report.HeadSeq, report.Unshipped)
+	case db != nil && report.Unshipped == 0 && report.LastHash != report.HeadHash:
+		report.Problem = "last hash differs from the database head"
+	}
+	report.OK = report.Problem == ""
+	return report, nil
+}
+
+// ElasticsearchSource reads a tenant's data stream in chain order with
+// search_after.
+type ElasticsearchSource struct {
+	URL, Username, Password string
+	TenantID                string
+	Client                  *http.Client
+	PageSize                int
+
+	page  [][]byte
+	after []any
+	done  bool
+}
+
+// Next returns the next document.
+func (s *ElasticsearchSource) Next(ctx context.Context) ([]byte, error) {
+	if len(s.page) == 0 && !s.done {
+		if err := s.fetch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if len(s.page) == 0 {
+		return nil, nil
+	}
+	next := s.page[0]
+	s.page = s.page[1:]
+	return next, nil
+}
+
+func (s *ElasticsearchSource) fetch(ctx context.Context) error {
+	size := s.PageSize
+	if size <= 0 {
+		size = 1000
+	}
+	query := map[string]any{
+		"size":  size,
+		"sort":  []any{map[string]any{"chain.seq": "asc"}},
+		"query": map[string]any{"term": map[string]any{"tenant_id": s.TenantID}},
+	}
+	if s.after != nil {
+		query["search_after"] = s.after
+	}
+	body, _ := json.Marshal(query)
+	url := strings.TrimRight(s.URL, "/") + "/" + IndexName(s.TenantID) + "/_search"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if s.Username != "" {
+		request.SetBasicAuth(s.Username, s.Password)
+	}
+	client := s.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("elasticsearch search: HTTP %d", response.StatusCode)
+	}
+	var result struct {
+		Hits struct {
+			Hits []struct {
+				Source json.RawMessage `json:"_source"`
+				Sort   []any           `json:"sort"`
+			} `json:"hits"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	hits := result.Hits.Hits
+	if len(hits) < size {
+		s.done = true
+	}
+	for _, hit := range hits {
+		s.page = append(s.page, hit.Source)
+	}
+	if len(hits) > 0 {
+		s.after = hits[len(hits)-1].Sort
+	}
+	return nil
+}

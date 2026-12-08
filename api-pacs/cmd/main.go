@@ -26,6 +26,7 @@ import (
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	"api-pacs/interfaces/http/rest"
 	"api-pacs/internal/logredact"
+	"api-pacs/internal/medlog"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 )
@@ -62,6 +63,13 @@ func main() {
 	// assigns every study in the shared Orthanc to its tenant and prints a report.
 	if len(os.Args) > 1 && os.Args[1] == "backfill-orthanc-tenant-studies" {
 		os.Exit(backfillOrthancTenantStudies(len(os.Args) > 2 && os.Args[2] == "--dry-run"))
+	}
+
+	// Verifies the AI usage log hash chain of a tenant, from Elasticsearch,
+	// against the chain head in Postgres:
+	//   api-pacs medlog-verify <tenant-id>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-verify" {
+		os.Exit(medlogVerify(os.Args[2]))
 	}
 
 	location, err := time.LoadLocation(configuredTimezone())
@@ -123,6 +131,37 @@ func backfillOrthancTenantStudies(dryRun bool) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "backfill failed:", err)
 		return 1
+	}
+	return 0
+}
+
+func medlogVerify(tenantID string) int {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	source := &medlog.ElasticsearchSource{
+		URL:      os.Getenv("ELASTICSEARCH_URL"),
+		Username: os.Getenv("ELASTICSEARCH_USERNAME"),
+		Password: os.Getenv("ELASTICSEARCH_PASSWORD"),
+		TenantID: tenantID,
+	}
+	report, err := medlog.Verify(context.Background(), database.Conn, tenantID, source)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "verify failed:", err)
+		return 1
+	}
+	if !report.OK {
+		return 2
 	}
 	return 0
 }

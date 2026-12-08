@@ -213,3 +213,16 @@ func RunOrthancUploadRetentionHandler() {
 	log.Printf("[study-uploads] retention every %s, uploads kept %s", time.Hour, orthancEntity.UploadRetention())
 	job.Run(context.Background(), time.Hour)
 }
+
+// RunMedLogWorkerHandler chains the AI usage log (MedLog) outbox and ships it
+// to Elasticsearch every 10 seconds, and archives each finished day when
+// MEDLOG_ARCHIVE_DIR is set. MEDLOG_WORKER=false disables it.
+func RunMedLogWorkerHandler() {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("MEDLOG_WORKER")), "false") {
+		log.Println("[medlog] worker disabled")
+		return
+	}
+	worker := MedLogWorker()
+	log.Printf("[medlog] worker every 10s, archive %t", worker.Archive != nil)
+	worker.Run(context.Background(), 10*time.Second)
+}

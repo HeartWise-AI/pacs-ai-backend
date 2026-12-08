@@ -79,7 +79,8 @@ expect_ok "$(es PUT "/_security/role/$API_PACS_ROLE" <<'JSON'
         "retrieved_studies",
         "signed_consents",
         "stored_custom_series",
-        "study_uploads"
+        "study_uploads",
+        "medlog-events-*"
       ],
       "privileges": ["auto_configure", "create_doc", "read", "view_index_metadata", "monitor"]
     }
@@ -94,6 +95,68 @@ expect_ok "$(es PUT "/_security/role/$API_PACS_ROLE" <<'JSON'
 }
 JSON
 )" "create role $API_PACS_ROLE"
+
+# AI usage log (MedLog, api-pacs internal/medlog): one data stream per tenant,
+# medlog-events-<tenant>. The mapping is strict, so a document with an unknown
+# field is rejected; local additions go under "x" as x-<name> keys. Events are
+# kept MEDLOG_RETENTION_DAYS after rollover (default 183, the EU AI Act's six
+# months minimum); the final retention period is a decision of the deployment.
+MEDLOG_RETENTION_DAYS=${MEDLOG_RETENTION_DAYS:-183}
+case "$MEDLOG_RETENTION_DAYS" in
+  '' | *[!0-9]*) echo "MEDLOG_RETENTION_DAYS must be a number of days" >&2; exit 1 ;;
+esac
+if [ "$MEDLOG_RETENTION_DAYS" -lt 183 ]; then
+  echo "MEDLOG_RETENTION_DAYS must be at least 183 (six months)" >&2
+  exit 1
+fi
+
+expect_ok "$(printf '{"policy":{"phases":{"hot":{"actions":{"rollover":{"max_age":"30d","max_primary_shard_size":"10gb"}}},"delete":{"min_age":"%sd","actions":{"delete":{}}}}}}' "$MEDLOG_RETENTION_DAYS" |
+  es PUT /_ilm/policy/medlog-events)" "create ILM policy medlog-events"
+
+expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
+{
+  "index_patterns": ["medlog-events-*"],
+  "data_stream": {},
+  "priority": 200,
+  "template": {
+    "settings": {
+      "index.lifecycle.name": "medlog-events",
+      "number_of_replicas": 0
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "schema_version": {"type": "keyword"},
+        "event_id": {"type": "keyword"},
+        "event_type": {"type": "keyword"},
+        "run_id": {"type": "keyword"},
+        "parent_event_id": {"type": "keyword"},
+        "event_time": {"type": "date"},
+        "received_time": {"type": "date"},
+        "tenant_id": {"type": "keyword"},
+        "actor": {"dynamic": "strict", "properties": {
+          "type": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+          "id": {"type": "keyword"}
+        }},
+        "model": {"dynamic": "strict", "properties": {"name": {"type": "keyword"}, "version": {"type": "keyword"}}},
+        "target": {"dynamic": "strict", "properties": {
+          "type": {"type": "keyword"}, "id": {"type": "keyword"}, "study_id": {"type": "keyword"}
+        }},
+        "modality": {"type": "keyword"},
+        "status": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+        "reason": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
+        "output_ref": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "id": {"type": "keyword"}}},
+        "x": {"type": "flattened"},
+        "chain": {"dynamic": "strict", "properties": {
+          "seq": {"type": "long"}, "prev_hash": {"type": "keyword"}, "hash": {"type": "keyword"}
+        }}
+      }
+    }
+  }
+}
+JSON
+)" "create index template medlog-events"
 
 expect_ok "$(printf '{"password":"%s","roles":["%s"]}' "$ELASTICSEARCH_API_PACS_PASSWORD" "$API_PACS_ROLE" |
   es PUT "/_security/user/$ELASTICSEARCH_API_PACS_USERNAME")" "create user $ELASTICSEARCH_API_PACS_USERNAME"

@@ -1,7 +1,12 @@
 package elasticsearch
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
 
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/typedapi/cat/indices"
@@ -11,6 +16,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v8/typedapi/types/enums/sortorder"
 
 	"api-pacs/infrastructures/database/elasticsearch/types"
+	"api-pacs/internal/logredact"
 )
 
 // ElasticsearchDBHandler elasticsearch db handler
@@ -54,6 +60,21 @@ func (c *ElasticsearchDBHandler) IndexDocument(ctx context.Context, index string
 	return res, nil
 }
 
+// CreateDocument creates a document with a fixed ID (op_type create, which
+// data streams require). An existing document with that ID is not changed and
+// reports created=false without error, so resending an event is harmless.
+func (c *ElasticsearchDBHandler) CreateDocument(ctx context.Context, index, id string, body []byte) (bool, error) {
+	_, err := c.TypedClient.Create(index, id).Raw(bytes.NewReader(body)).Do(ctx)
+	if err == nil {
+		return true, nil
+	}
+	var esErr *ecsTypes.ElasticsearchError
+	if errors.As(err, &esErr) && esErr.Status == http.StatusConflict {
+		return false, nil
+	}
+	return false, err
+}
+
 // auditLogSearchFields are the audit log text fields the search text is matched against.
 var auditLogSearchFields = []string{
 	"tenant_id",
@@ -87,6 +108,41 @@ var auditLogSearchFields = []string{
 	"custom_sop_instance_uid",
 }
 
+// pseudonymFields maps each pseudonymised audit field to its pseudonym kind.
+var pseudonymFields = map[string]string{
+	"email":                      logredact.KindEmail,
+	"name":                       logredact.KindName,
+	"license_no":                 logredact.KindLicense,
+	"patient_id":                 logredact.KindPatient,
+	"study_instance_uid":         logredact.KindStudy,
+	"study_hash":                 logredact.KindStudy,
+	"series_instance_uid":        logredact.KindSeries,
+	"series_instance_uids":       logredact.KindSeries,
+	"custom_series_instance_uid": logredact.KindSeries,
+	"custom_sop_instance_uid":    logredact.KindInstance,
+}
+
+func pseudonymQueries(tenantID, text string) []ecsTypes.Query {
+	text = strings.TrimSpace(text)
+	if text == "" || tenantID == "" {
+		return nil
+	}
+	fields := make([]string, 0, len(pseudonymFields))
+	for field := range pseudonymFields {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	queries := make([]ecsTypes.Query, 0, len(fields))
+	for _, field := range fields {
+		queries = append(queries, ecsTypes.Query{
+			Term: map[string]ecsTypes.TermQuery{
+				field + ".keyword": {Value: logredact.Pseudonym(tenantID, pseudonymFields[field], text)},
+			},
+		})
+	}
+	return queries
+}
+
 // SearchDocuments search ecs documents
 func (c *ElasticsearchDBHandler) SearchDocuments(ctx context.Context, param types.SearchDocument) (*search.Response, error) {
 	size := 100
@@ -98,7 +154,7 @@ func (c *ElasticsearchDBHandler) SearchDocuments(ctx context.Context, param type
 
 	// check if query is not empty
 	if len(param.Query) > 0 {
-		mustQuery = append(mustQuery, ecsTypes.Query{
+		should := []ecsTypes.Query{{
 			// match analyzes the text as plain terms, so Lucene wildcard and
 			// regular expression syntax in the caller's text is never evaluated.
 			MultiMatch: &ecsTypes.MultiMatchQuery{
@@ -106,6 +162,12 @@ func (c *ElasticsearchDBHandler) SearchDocuments(ctx context.Context, param type
 				Fields:  auditLogSearchFields,
 				Lenient: &lenient,
 			},
+		}}
+		// Identifiers are stored as tenant pseudonyms: an admin who types an
+		// email, a name or a UID still finds its entries.
+		should = append(should, pseudonymQueries(param.TenantID, param.Query)...)
+		mustQuery = append(mustQuery, ecsTypes.Query{
+			Bool: &ecsTypes.BoolQuery{Should: should, MinimumShouldMatch: 1},
 		})
 	}
 
