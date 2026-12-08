@@ -41,8 +41,10 @@ TenantKey(tenant) = HMAC-SHA256(LOG_REDACTION_KEY, "pacs-ai/pseudonym/v1/" + ten
 
 Every audit index uses it: logins, retrieved_studies, find_modality_studies,
 predict_inference_models, stored_custom_series, admin_members, admin_invites,
-signed_consents and study_uploads. It covers emails, names, licence numbers,
-patient IDs and DICOM UIDs. `predict_inference_models` keeps only the names of
+signed_consents and study_uploads. It covers names, licence numbers,
+patient IDs and DICOM UIDs. User emails stay in clear in the audit indexes
+(decision 2026-12-08) so admins can read who did what; the AI usage log names
+users only by pseudonym. `predict_inference_models` keeps only the names of
 the additional metadata, not their values.
 
 The admin audit search also matches the pseudonym of the text the admin types,

@@ -34,8 +34,9 @@ func (r *recordingIndexer) SearchDocuments(context.Context, types.SearchDocument
 	return nil, nil
 }
 
-// No audit index may receive an email, a name, a licence number, a patient ID
-// or a DICOM UID in clear: each is stored as its tenant pseudonym.
+// No audit index may receive a name, a licence number, a patient ID or a
+// DICOM UID in clear: each is stored as its tenant pseudonym. User emails stay
+// in clear so admins can read who did what.
 func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 	logredact.SetKeyForTest("test-key")
 	indexer := &recordingIndexer{documents: map[string]string{}}
@@ -101,14 +102,16 @@ func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 		t.Fatalf("indexed %d audit logs, want 8", len(indexer.documents))
 	}
 	for name, document := range indexer.documents {
-		for _, secret := range []string{email, name, license, patient, study, series, custom, sop, "71"} {
+		for _, secret := range []string{name, license, patient, study, series, custom, sop, "71"} {
 			if strings.Contains(document, secret) {
 				t.Errorf("%s holds %q in clear: %s", name, secret, document)
 			}
 		}
 	}
-	if !strings.Contains(indexer.documents["logins"], logredact.Pseudonym(tenant, logredact.KindEmail, email)) {
-		t.Errorf("logins does not hold the email pseudonym: %s", indexer.documents["logins"])
+	for name, document := range indexer.documents {
+		if !strings.Contains(document, `"`+email+`"`) {
+			t.Errorf("%s does not hold the user email in clear: %s", name, document)
+		}
 	}
 	if !strings.Contains(indexer.documents["retrieved_studies"], logredact.Pseudonym(tenant, logredact.KindStudy, study)) {
 		t.Errorf("retrieved_studies does not hold the study pseudonym")
