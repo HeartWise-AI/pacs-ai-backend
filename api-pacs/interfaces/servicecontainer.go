@@ -286,6 +286,9 @@ func (k *kernel) RegisterElasticsearchRESTQueryController() elasticsearchREST.El
 	controller := elasticsearchREST.ElasticsearchQueryController{
 		ElasticsearchQueryServiceInterface: service,
 	}
+	if elasticsearchDBHandler != nil {
+		controller.MedLog = elasticsearchDBHandler
+	}
 
 	return controller
 }

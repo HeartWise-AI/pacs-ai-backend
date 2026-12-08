@@ -75,6 +75,24 @@ func (c *ElasticsearchDBHandler) CreateDocument(ctx context.Context, index, id s
 	return false, err
 }
 
+// SearchRaw runs a search request body on an index and returns each hit's
+// stored document.
+func (c *ElasticsearchDBHandler) SearchRaw(ctx context.Context, index string, body []byte) ([][]byte, error) {
+	res, err := c.TypedClient.Search().Index(index).Raw(bytes.NewReader(body)).Do(ctx)
+	if err != nil {
+		var esErr *ecsTypes.ElasticsearchError
+		if errors.As(err, &esErr) && esErr.Status == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	documents := make([][]byte, 0, len(res.Hits.Hits))
+	for _, hit := range res.Hits.Hits {
+		documents = append(documents, hit.Source_)
+	}
+	return documents, nil
+}
+
 // auditLogSearchFields are the audit log text fields the search text is matched against.
 var auditLogSearchFields = []string{
 	"tenant_id",
