@@ -13,6 +13,7 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/elasticsearch/application"
 	"api-pacs/module/elasticsearch/domain/entity"
 	serviceTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
@@ -24,7 +25,18 @@ const maxSearchQueryLength = 128
 // ElasticsearchQueryController request controller for record query
 type ElasticsearchQueryController struct {
 	application.ElasticsearchQueryServiceInterface
+	// MedLog searches the AI usage log (index medlog_events in the view).
+	// Nil answers that index with no records.
+	MedLog MedLogSearcher
 }
+
+// MedLogSearcher runs a search on an Elasticsearch index.
+type MedLogSearcher interface {
+	SearchRaw(ctx context.Context, index string, body []byte) ([][]byte, error)
+}
+
+// maxMedLogRows bounds one admin view page of the AI usage log.
+const maxMedLogRows = 1000
 
 // SearchDocumentLogs search document logs from elasticsearch
 func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.ResponseWriter, r *http.Request) {
@@ -477,6 +489,30 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		logs = storedCustomSeriesLogs
 		message = "Successfully fetched search results for stored custom series logs."
 		indexName = storedCustomSeries.GetModelName()
+	case medlog.AdminIndex:
+		rows := []medlog.Row{}
+		if controller.MedLog != nil {
+			documents, err := controller.MedLog.SearchRaw(r.Context(), medlog.IndexName(tenantID),
+				medlog.SearchQuery(tenantID, query, startDate, endDate, maxMedLogRows))
+			if err != nil {
+				response := viewmodels.HTTPResponseVM{
+					Status:    http.StatusInternalServerError,
+					Success:   false,
+					Message:   "Database error.",
+					ErrorCode: errors.DatabaseError,
+				}
+				response.JSON(w)
+				return
+			}
+			for _, document := range documents {
+				if row, err := medlog.RowOf(document); err == nil {
+					rows = append(rows, row)
+				}
+			}
+		}
+		logs = rows
+		message = "Successfully fetched search results for AI usage logs."
+		indexName = medlog.AdminIndex
 	default:
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusNotFound,

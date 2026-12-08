@@ -218,6 +218,24 @@ func TestMedLogEndToEnd(t *testing.T) {
 		t.Fatalf("verify: %+v %v", report, err)
 	}
 
+	// 8a. The admin log view finds the events as the api_pacs user, by
+	// tenant and by the study UID typed in clear.
+	from, to := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	docs, err := es.SearchRaw(ctx, IndexName(itTenant), SearchQuery(itTenant, itTenant, from, to, 100))
+	if err != nil || len(docs) != 10 {
+		t.Fatalf("admin view: %d events, %v", len(docs), err)
+	}
+	docs, err = es.SearchRaw(ctx, IndexName(itTenant), SearchQuery(itTenant, itStudy, from, to, 100))
+	if err != nil || len(docs) != 10 {
+		t.Fatalf("admin view by study UID: %d events, %v", len(docs), err)
+	}
+	if row, err := RowOf(docs[0]); err != nil || row.Model == "" || row.StudyID == "" {
+		t.Fatalf("admin row: %+v %v", row, err)
+	}
+	if docs, err := es.SearchRaw(ctx, IndexName("other-tenant"), SearchQuery("other-tenant", "other-tenant", from, to, 100)); err != nil || len(docs) != 0 {
+		t.Fatalf("a tenant without events: %d %v", len(docs), err)
+	}
+
 	// 8b. Events chained during or after the walk are not an error.
 	seedJob(t, db, "job-race", "pending")
 	if _, err := worker.Chain(ctx); err != nil {
