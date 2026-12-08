@@ -14,6 +14,7 @@ import (
 	hashUtils "api-pacs/internal/hash"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	repositoryTypes "api-pacs/module/orthanc/infrastructure/repository/types"
 	"api-pacs/module/orthanc/infrastructure/service/types"
@@ -33,6 +34,15 @@ type OrthancCommandService struct {
 	// StoreBackReports looks up the model-run report a store-back may send.
 	// Nil refuses every store-back.
 	StoreBackReports StoreBackReportSource
+	// LiveUploads names the studies users uploaded that are still kept: the
+	// local cache purge leaves them to the upload retention job. Nil skips
+	// the purge, so an upload is never deleted early.
+	LiveUploads LiveUploadSource
+}
+
+// LiveUploadSource returns the live uploads of the studies, any tenant.
+type LiveUploadSource interface {
+	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
 const (
@@ -67,9 +77,13 @@ func inboundDICOMModality(aet, host string, port uint, useDicomTLS bool) orthanc
 // ClearLocalStudiesCache clear local studies cache
 func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context) error {
 	// get all local studies
+	if service.LiveUploads == nil {
+		return errors.New("local studies cache purge has no upload source")
+	}
 	localResources, err := service.OrthancAPIInterface.FindLocalResources(ctx, orthancAPITypes.QueryLocalResourceRequest{
-		Level:  "Study",
-		Expand: true,
+		Level:         "Study",
+		Expand:        true,
+		RequestedTags: []string{"StudyInstanceUID"},
 	})
 	if err != nil {
 		log.Println(err)
@@ -86,7 +100,29 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 		localCacheExpiration = 24
 	}
 
+	// Uploads are kept UPLOAD_RETENTION_DAYS by the upload retention job,
+	// not the cache expiration: they have no PACS to be retrieved from again.
+	studyInstanceUIDs := make([]string, 0, len(localResources))
 	for _, resource := range localResources {
+		if uid := resource.RequestedTags["StudyInstanceUID"]; uid != "" {
+			studyInstanceUIDs = append(studyInstanceUIDs, uid)
+		}
+	}
+	liveUploads, err := service.LiveUploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	if err != nil {
+		log.Println(err)
+		return err
+	}
+	uploaded := make(map[string]bool, len(liveUploads))
+	for _, upload := range liveUploads {
+		uploaded[upload.StudyInstanceUID] = true
+	}
+
+	for _, resource := range localResources {
+		uid := resource.RequestedTags["StudyInstanceUID"]
+		if uid == "" || uploaded[uid] {
+			continue
+		}
 		lastUpdateTime, err := time.Parse("20060102T150405", resource.LastUpdate)
 		if err != nil {
 			log.Println(err)
