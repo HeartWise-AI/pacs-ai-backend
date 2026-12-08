@@ -943,6 +943,27 @@ func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecution
 	return execution, processingRunError(err)
 }
 
+// SelectProcessingRunExecutionByStudyServiceJob finds a run's execution by the
+// study-service job that ran it: the callback of a model renamed in
+// study-service (EchoAlign) no longer carries the name the execution was
+// created with.
+func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error) {
+	var execution entity.InferenceIngestionProcessingJob
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(`
+		SELECT jobs.* FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
+		WHERE runs.tenant_id = :tenant_id
+		  AND jobs.tenant_id = :tenant_id
+		  AND runs.id = :processing_run_id
+		  AND jobs.candidate_id = :candidate_id
+		  AND jobs.study_service_job_id = :study_service_job_id
+	`, map[string]interface{}{
+		"tenant_id": tenantID, "processing_run_id": processingRunID,
+		"candidate_id": candidateID, "study_service_job_id": studyServiceJobID,
+	}, &execution)
+	return execution, processingRunError(err)
+}
+
 // SelectProcessingRunExecutionByID returns one execution only when its ID and
 // parent run both belong to the authenticated tenant.
 func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecutionByID(ctx context.Context, tenantID, processingRunID, executionID string) (entity.InferenceIngestionProcessingJob, error) {

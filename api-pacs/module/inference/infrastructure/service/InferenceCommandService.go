@@ -561,6 +561,20 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		existing, err = service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
 			ctx, candidate.TenantID, processingRunID, candidate.ID, modelName,
 		)
+		// A model renamed in study-service (EchoAlign) calls back with its new
+		// name: find the execution by the study-service job that ran it and
+		// keep the name the execution was created with.
+		if err != nil && err.Error() == apiError.MissingRecord && studyServiceJobID != nil {
+			if finder, ok := service.InferenceProcessingRunRepositoryInterface.(executionByStudyServiceJobFinder); ok {
+				byJob, findErr := finder.SelectProcessingRunExecutionByStudyServiceJob(
+					ctx, candidate.TenantID, processingRunID, candidate.ID, *studyServiceJobID,
+				)
+				if findErr == nil {
+					log.Printf("[Ingestion callback] execution matched by study-service job: callback model name differs from %q", byJob.ModelName)
+					existing, err, modelName = byJob, nil, strings.TrimSpace(byJob.ModelName)
+				}
+			}
+		}
 	} else {
 		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
 	}
@@ -784,6 +798,12 @@ func callbackPointerMismatch(incoming string, expected *string) bool {
 		return false
 	}
 	return strings.TrimSpace(incoming) != strings.TrimSpace(*expected)
+}
+
+// executionByStudyServiceJobFinder finds a run's execution by its
+// study-service job.
+type executionByStudyServiceJobFinder interface {
+	SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error)
 }
 
 func processingCallbackMatchesExecution(
