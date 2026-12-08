@@ -92,3 +92,44 @@ field is rejected.
 - **Run the tests.**
   - Unit: `go test ./internal/medlog ./internal/logredact`.
   - Integration: `SCHEMA=<pg_dump --schema-only> api-pacs/internal/medlog/integration.sh`.
+
+## One log for every AI event (PACS-455, P1)
+
+| What | How it reaches the log | run_id | Trigger code |
+|---|---|---|---|
+| Automatic screening | trigger on ingestion_processing_jobs | api-pacs job id | auto-screening |
+| Viewer run (click, upload auto-run, wake) | same; the origin is in ingestion_processing_run_origins | job id | viewer-request, upload-autorun, wake-run |
+| Reprocess (one study, batch) | same | job id | reprocess, reprocess-batch |
+| Legacy import | same | job id | legacy-import |
+| Direct /predict | medlog.Recorder | predict-<uuid> | direct-predict |
+| Model vote set, changed, withdrawn | Recorder.RecordFeedback after the Firestore write (dedupe key) | the rated job id | (user-feedback) |
+| Chat turn, tool calls, chat vote | cardio-agent outbox, then POST /v1/internal/medlog/events | chat-<message id> | chat-turn |
+| study-service jobs not started by api-pacs (chat, remote, rerun, companion) | study-service outbox, then the same endpoint | ss:<job id> | chat-agent, remote-api, ss-rerun, companion |
+
+Every event in schema `pacs-ai-medlog/2` carries a coded `trigger`, `model.kind`
+(vision, llm, measurement, tool) and, for user-feedback, a `feedback` object:
+`rating` (up, down, none), `reasons` (codes only), `action` (set, changed,
+withdrawn), `rater_role`, `has_comment` (the comment itself is never logged).
+Version 1 documents stay valid.
+
+**Intake.** `POST /v1/internal/medlog/events`, `Authorization: Bearer <token>`, with
+`MEDLOG_SERVICE_TOKENS=cardio-agent:<token>,study-service:<token>` (24+ chars).
+- Docker network only: nginx denies `/api/v1/internal/medlog/`.
+- Body `{"events":[...]}`, at most 200 events and 512 KiB. A batch is stored all or nothing.
+- Identifiers are sent raw and pseudonymised by api-pacs.
+- Each producer may only create its own runs: `chat-` for cardio-agent; `ss:`, `eph-`, `pre-` for study-service.
+- A feedback or outcome event may point to any run through its parent.
+- A study-service event for a job api-pacs already logs is `skipped`.
+
+| Status | Meaning |
+|---|---|
+| 201 | Created |
+| 200 | Replayed (same event_id, same content) |
+| 400 | Invalid event (unknown fields and free text are rejected) |
+| 401 | Missing or wrong token |
+| 403 | The producer may not create that run |
+| 409 `event_id_conflict` | Same event_id, different content |
+| 409 `parent_pending` | Parent not logged yet; retry later |
+
+**Back-fill of stored model votes.** Run `api-pacs medlog-backfill-feedback <tenant>`.
+It prints counts only and adds nothing if run again.

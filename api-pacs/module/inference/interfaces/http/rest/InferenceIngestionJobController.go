@@ -258,6 +258,7 @@ func (controller *InferenceCommandController) ReprocessStudies(w http.ResponseWr
 	for _, studyInstanceUID := range studyInstanceUIDs {
 		result, err := controller.InferenceCommandServiceInterface.CreateManualStudyProcessingRun(r.Context(), serviceTypes.CreateStudyProcessingRun{
 			TenantID: tenantID, StudyInstanceUID: studyInstanceUID, UserID: &userID,
+			RunOrigin: reprocessOrigin(len(studyInstanceUIDs)),
 		})
 		if err != nil {
 			errorCode, message, retryAfterSeconds := bulkReprocessErrorPresentation(err)
@@ -1198,4 +1199,12 @@ func parseRFC3339Pointer(value *string) (*time.Time, error) {
 	}
 
 	return &parsed, nil
+}
+
+// reprocessOrigin tells a batch reprocess from a single one in the AI usage log.
+func reprocessOrigin(studies int) string {
+	if studies > 1 {
+		return "reprocess-batch"
+	}
+	return ""
 }

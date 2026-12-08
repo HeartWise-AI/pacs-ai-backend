@@ -24,9 +24,12 @@ import (
 
 	"api-pacs/infrastructures/database/postgresql"
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
+	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	"api-pacs/interfaces/http/rest"
 	"api-pacs/internal/logredact"
 	"api-pacs/internal/medlog"
+	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
+	inferenceService "api-pacs/module/inference/infrastructure/service"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 )
@@ -70,6 +73,12 @@ func main() {
 	//   api-pacs medlog-verify <tenant-id>
 	if len(os.Args) > 2 && os.Args[1] == "medlog-verify" {
 		os.Exit(medlogVerify(os.Args[2]))
+	}
+
+	// Logs the stored model votes of a tenant in the AI usage log, once:
+	//   api-pacs medlog-backfill-feedback <tenant-id>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-backfill-feedback" {
+		os.Exit(medlogBackfillFeedback(os.Args[2]))
 	}
 
 	location, err := time.LoadLocation(configuredTimezone())
@@ -162,6 +171,36 @@ func medlogVerify(tenantID string) int {
 	}
 	if !report.OK {
 		return 2
+	}
+	return 0
+}
+
+func medlogBackfillFeedback(tenantID string) int {
+	ctx := context.Background()
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	firebase, err := firebaseadmin.NewApp(ctx, os.Getenv("FIREBASE_CONFIG_FILE_PATH"), os.Getenv("FIREBASE_PROJECT_ID"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot initialise firebase:", err)
+		return 1
+	}
+	report, err := inferenceService.BackfillModelFeedback(ctx,
+		&inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebase},
+		&medlog.Recorder{DB: database.Conn}, tenantID)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "back-fill failed:", err)
+		return 1
 	}
 	return 0
 }

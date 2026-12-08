@@ -62,6 +62,9 @@ type CreateInferenceIngestionProcessingRun struct {
 	RunTrigger        entity.InferenceIngestionProcessingRunTrigger `db:"run_trigger"`
 	Phase             entity.InferenceIngestionProcessingRunPhase   `db:"phase"`
 	RequestedByUserID *string                                       `db:"requested_by_user_id"`
+	// RunOrigin says what started the run beyond RunTrigger (upload-autorun,
+	// wake-run, reprocess-batch); empty records none. AI usage log only.
+	RunOrigin string `db:"-"`
 }
 
 // CreateInferenceIngestionProcessingExecution contains one frozen expected-model execution.

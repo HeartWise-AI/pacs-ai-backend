@@ -22,7 +22,13 @@ const viewerModelRunMaxBodyBytes = 256 << 10
 type ViewerModelRunRequest struct {
 	SeriesInstanceUIDs []string `json:"seriesInstanceUIDs"`
 	Modality           string   `json:"modality"`
+	// Origin says what in the viewer started the run: viewer-request (a
+	// click, the default), upload-autorun or wake-run. AI usage log only.
+	Origin string `json:"origin,omitempty"`
 }
+
+// viewerRunOrigins are the origins a viewer may claim for its run.
+var viewerRunOrigins = map[string]bool{"": true, "viewer-request": true, "upload-autorun": true, "wake-run": true}
 
 // ViewerModelRunResponse is returned with 201 after a viewer run is created.
 type ViewerModelRunResponse struct {
@@ -160,6 +166,11 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		return
 	}
 
+	if !viewerRunOrigins[request.Origin] {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
+	}
+
 	if code := authorizeModelRef(r, controller.ModelArtifacts, tenantID, chi.URLParam(r, "modelId")); code != "" {
 		writeModelAccessError(w, code)
 		return
@@ -172,6 +183,7 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		ModelRef:           chi.URLParam(r, "modelId"),
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		Modality:           request.Modality,
+		Origin:             request.Origin,
 	})
 	if err != nil {
 		if writeInferenceQuotaError(w, err) {

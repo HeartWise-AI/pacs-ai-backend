@@ -40,6 +40,7 @@ import (
 	"api-pacs/infrastructures/providers/sdk/mailgun"
 	mailgunTypes "api-pacs/infrastructures/providers/sdk/mailgun/types"
 	"api-pacs/interfaces/http/rest/clientip"
+	"api-pacs/interfaces/http/rest/medlogintake"
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
@@ -581,6 +582,19 @@ func medLogRecorder() inferenceService.MedLogRecorder {
 		return nil
 	}
 	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// MedLogIntakeHandler serves POST /v1/internal/medlog/events for other
+// services' AI usage events.
+func MedLogIntakeHandler() *medlogintake.Handler {
+	m.Lock()
+	defer m.Unlock()
+
+	handler := &medlogintake.Handler{Tokens: medlogintake.FromEnv()}
+	if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+		handler.Intake = &medlog.Intake{DB: postgresqlDBHanddler.Conn}
+	}
+	return handler
 }
 
 // MedLogWorker chains the AI usage log outbox and ships it to Elasticsearch.

@@ -419,6 +419,7 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 			RunTrigger:        trigger,
 			Phase:             entity.InferenceIngestionProcessingRunPhaseQueued,
 			RequestedByUserID: requestedByUserID,
+			RunOrigin:         data.RunOrigin,
 		},
 		Executions: expected,
 	})
@@ -3783,6 +3784,10 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 	if err != nil {
 		return err
 	}
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
+		UserID: data.UserID, Rating: "none", Action: "withdrawn",
+	}, data.TenantID)
 
 	// get model feedback answers
 	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, modelFeedback.ID)
@@ -4032,6 +4037,17 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 			return err
 		}
 	}
+
+	action := "changed"
+	if missing {
+		action = "set"
+	}
+	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID,
+		UserID: data.UserID, Rating: feedbackRating(data.FeedbackType), Action: action,
+		ReasonCodes: reasons, HasComment: hasComment,
+	}, data.TenantID)
 
 	return nil
 }
