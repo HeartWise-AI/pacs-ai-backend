@@ -218,6 +218,20 @@ func TestMedLogEndToEnd(t *testing.T) {
 		t.Fatalf("verify: %+v %v", report, err)
 	}
 
+	// 8b. Events chained during or after the walk are not an error.
+	seedJob(t, db, "job-race", "pending")
+	if _, err := worker.Chain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	report, err = Verify(ctx, db, itTenant, &ElasticsearchSource{URL: url, Username: user, Password: password, TenantID: itTenant})
+	if err != nil || !report.OK || report.HeadSeq != 11 || report.LastSeq != 10 {
+		t.Fatalf("verify with a newer database head: %+v %v", report, err)
+	}
+	if _, err := worker.Ship(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refresh(t, url)
+
 	// 9. A changed event is found. (Data streams refuse updates through the
 	// stream; an attacker with write access to the backing index could.)
 	elastic := os.Getenv("MEDLOG_IT_ES_ADMIN_PASSWORD")
@@ -252,7 +266,7 @@ func TestMedLogEndToEnd(t *testing.T) {
 			t.Fatalf("archived chain: %v", err)
 		}
 	}
-	if verifier.Report().Events != 10 {
+	if verifier.Report().Events != 11 {
 		t.Fatalf("archived %d events", verifier.Report().Events)
 	}
 	if err := worker.Archive.Run(ctx, db, time.Now().Add(48*time.Hour)); err != nil {
@@ -268,7 +282,7 @@ func TestMedLogEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seq int64
-	if err := db.Get(&seq, `SELECT last_seq FROM medlog_chain WHERE tenant_id = $1`, itTenant); err != nil || seq != 11 {
+	if err := db.Get(&seq, `SELECT last_seq FROM medlog_chain WHERE tenant_id = $1`, itTenant); err != nil || seq != 12 {
 		t.Fatalf("chain head = %d %v", seq, err)
 	}
 }

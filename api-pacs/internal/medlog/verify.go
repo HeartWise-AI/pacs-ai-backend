@@ -24,37 +24,31 @@ type DocumentSource interface {
 
 // VerifyReport is the result of Verify.
 type VerifyReport struct {
-	TenantID      string `json:"tenant_id"`
-	Events        int    `json:"events"`
-	FirstSeq      int64  `json:"first_seq"`
-	LastSeq       int64  `json:"last_seq"`
-	LastHash      string `json:"last_hash"`
-	HeadSeq       int64  `json:"database_head_seq"`
-	HeadHash      string `json:"database_head_hash"`
-	Unshipped     int    `json:"unshipped"`
-	SetAside      int    `json:"set_aside"`
+	TenantID string `json:"tenant_id"`
+	Events   int    `json:"events"`
+	FirstSeq int64  `json:"first_seq"`
+	LastSeq  int64  `json:"last_seq"`
+	LastHash string `json:"last_hash"`
+	// HeadSeq is the database chain head read after the walk; events
+	// chained since then are not an error.
+	HeadSeq   int64 `json:"database_head_seq"`
+	Unshipped int   `json:"unshipped"`
+	SetAside  int   `json:"set_aside"`
+	// Missing counts events shipped over a minute ago that come after the
+	// end of the stored chain: they should be in Elasticsearch.
+	Missing       int    `json:"missing_from_elasticsearch"`
 	OK            bool   `json:"ok"`
 	Problem       string `json:"problem,omitempty"`
 	SchemaInvalid int    `json:"schema_invalid"`
 }
 
 // Verify walks a tenant's whole chain from its first event, checks every
-// hash and link, validates every document, and compares the end of the chain
-// with the head kept in Postgres. Events chained but not shipped yet are
-// counted, not treated as missing, when the stored chain ends before the head.
+// hash and link and validates every document. It then checks that the last
+// stored event is the one the database chained at that seq, and that no
+// event shipped more than a minute ago is missing after it. Events chained
+// during the walk are not an error.
 func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSource) (VerifyReport, error) {
 	report := VerifyReport{TenantID: tenantID}
-	if db != nil {
-		if err := db.QueryRowxContext(ctx, `SELECT last_seq, last_hash FROM medlog_chain WHERE tenant_id = $1`, tenantID).Scan(&report.HeadSeq, &report.HeadHash); err != nil {
-			return report, fmt.Errorf("chain head: %w", err)
-		}
-		if err := db.QueryRowxContext(ctx, `
-			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
-			       COUNT(*) FILTER (WHERE rejected_at IS NOT NULL)
-			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID).Scan(&report.Unshipped, &report.SetAside); err != nil {
-			return report, err
-		}
-	}
 	verifier := NewVerifier(0, GenesisHash)
 	for {
 		raw, err := source.Next(ctx)
@@ -74,14 +68,30 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 	}
 	chain := verifier.Report()
 	report.Events, report.FirstSeq, report.LastSeq, report.LastHash = chain.Events, chain.FirstSeq, chain.LastSeq, chain.LastHash
+	databaseHash := ""
+	if db != nil {
+		if err := db.QueryRowxContext(ctx, `SELECT last_seq FROM medlog_chain WHERE tenant_id = $1`, tenantID).Scan(&report.HeadSeq); err != nil {
+			return report, fmt.Errorf("chain head: %w", err)
+		}
+		if err := db.QueryRowxContext(ctx, `
+			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
+			       COUNT(*) FILTER (WHERE rejected_at IS NOT NULL),
+			       COUNT(*) FILTER (WHERE chain_seq > $2 AND shipped_at < now() - interval '1 minute'),
+			       COALESCE(MAX(hash) FILTER (WHERE chain_seq = $2), '')
+			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Missing, &databaseHash); err != nil {
+			return report, err
+		}
+	}
 	switch {
 	case report.Problem != "":
 	case report.SchemaInvalid > 0:
 		report.Problem = fmt.Sprintf("%d documents do not match the schema", report.SchemaInvalid)
-	case db != nil && report.LastSeq+int64(report.Unshipped) < report.HeadSeq:
-		report.Problem = fmt.Sprintf("chain ends at seq %d but the database head is %d with %d unshipped", report.LastSeq, report.HeadSeq, report.Unshipped)
-	case db != nil && report.Unshipped == 0 && report.LastHash != report.HeadHash:
-		report.Problem = "last hash differs from the database head"
+	case db != nil && report.LastSeq > report.HeadSeq:
+		report.Problem = fmt.Sprintf("Elasticsearch holds seq %d beyond the database head %d", report.LastSeq, report.HeadSeq)
+	case db != nil && report.LastSeq > 0 && databaseHash != report.LastHash:
+		report.Problem = fmt.Sprintf("event %d differs from the one the database chained", report.LastSeq)
+	case report.Missing > 0:
+		report.Problem = fmt.Sprintf("%d shipped events are missing from Elasticsearch after seq %d", report.Missing, report.LastSeq)
 	}
 	report.OK = report.Problem == ""
 	return report, nil
