@@ -363,11 +363,6 @@ func (manager *OperationManager) publishNow(operation entity.InferenceModelDeplo
 	}
 }
 
-// waitForPublications blocks until every queued publication was attempted.
-func (manager *OperationManager) waitForPublications() {
-	manager.pendingPublications.Wait()
-}
-
 func deploymentPublicErrorCode(err error) string {
 	var upgradeErr *UpgradeError
 	if errors.As(err, &upgradeErr) && upgradeErr.Err != nil {

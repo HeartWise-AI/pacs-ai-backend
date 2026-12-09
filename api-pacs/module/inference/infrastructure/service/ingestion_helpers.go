@@ -314,14 +314,6 @@ func formatEasternTime(value time.Time) string {
 	return value.In(time.Local).Format(time.RFC3339)
 }
 
-func candidateStatusLogValue(status entity.InferenceIngestionCandidateStatus, hasCandidate bool) string {
-	if !hasCandidate {
-		return ""
-	}
-
-	return string(status)
-}
-
 func candidateCountsChanged(previousSeriesCount, currentSeriesCount, previousInstanceCount, currentInstanceCount *int) bool {
 	return nullableIntChanged(previousSeriesCount, currentSeriesCount) || nullableIntChanged(previousInstanceCount, currentInstanceCount)
 }

@@ -182,13 +182,6 @@ type PredictInferenceModelRequest struct {
 	ForceJSON          *bool                  `json:"forceJSON,omitempty"`
 }
 
-// ManagedInferencePredictRequest is the trusted study-service gateway payload.
-type ManagedInferencePredictRequest struct {
-	TenantID     string                              `json:"tenantId" validate:"required"`
-	ContainerRef string                              `json:"containerRef" validate:"required"`
-	Request      dockerInferenceTypes.PredictRequest `json:"request" validate:"required"`
-}
-
 type UpdateInferenceModelRequest struct {
 	DisallowedDICOMTags []string          `json:"disallowedDICOMTags" validate:"required"`
 	OutputMode          entity.OutputMode `json:"outputMode" validate:"required"`

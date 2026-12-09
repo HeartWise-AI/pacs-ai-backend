@@ -141,12 +141,6 @@ func (cache *availableModelCache) retain(containerIDs map[string]struct{}) {
 	}
 }
 
-func (cache *availableModelCache) size() int {
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	return len(cache.entries)
-}
-
 func (cache *availableModelCache) load(containerID string) (types.GetInferenceAvailableModelResult, bool) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
