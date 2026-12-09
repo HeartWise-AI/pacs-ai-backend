@@ -144,6 +144,10 @@ once. A failed store logs nothing.
 
 **Intake.** `POST /v1/internal/medlog/events`, `Authorization: Bearer <token>`, with
 `MEDLOG_SERVICE_TOKENS=cardio-agent:<token>,study-service:<token>` (24+ chars).
+A producer may hold several tokens (one per host), so each can be revoked alone.
+A CardioAgent on another host with its own database (wise-training) sends its
+chat events itself (cardio-agent #985) to `https://<host>:8443/medlog/events`:
+POST only, from `NGINX_STUDY_SERVICE_ALLOWED_IP` only, with its own `cardio-agent` token.
 - Docker network only: nginx denies `/api/v1/internal/medlog/`.
 - Body `{"events":[...]}`, at most 200 events and 512 KiB. A batch is stored all or nothing.
 - Identifiers are sent raw and pseudonymised by api-pacs.

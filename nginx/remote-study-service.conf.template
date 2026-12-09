@@ -2,7 +2,8 @@
 # wise-training), rendered by start.sh into conf.d only when a certificate and
 # key are mounted in /etc/nginx/remote-tls (NGINX_REMOTE_TLS_DIR in compose).
 # It carries its own certificate, so remote callers do not depend on the
-# browser-facing certificate on 443. Only /study-service/ is served here.
+# browser-facing certificate on 443. Only /study-service/ and the AI usage
+# log intake (/medlog/events) are served here.
 server {
     listen 8443 ssl;
     http2 on;
@@ -20,6 +21,27 @@ server {
     set $study_service_upstream study-service:8600;
 
     include /etc/nginx/snippets/study-service-location.conf;
+
+    # AI usage log events from the CardioAgent on that host (its own database;
+    # cardio-agent #985). POST only, same allowed host; api-pacs still checks the
+    # producer's bearer token. The intake takes at most 512 KiB per request.
+    location = /medlog/events {
+        allow ${NGINX_STUDY_SERVICE_ALLOWED_IP};
+        deny all;
+        limit_except POST {
+            deny all;
+        }
+        set $medlog_intake_upstream api-pacs:8000;
+        proxy_pass http://$medlog_intake_upstream/v1/internal/medlog/events;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header CF-Connecting-IP "";
+        client_max_body_size 512k;
+        client_body_buffer_size 512k;
+        proxy_read_timeout 30;
+    }
 
     location / {
         return 404;
