@@ -143,6 +143,31 @@ type executionJob struct {
 	Study        string
 }
 
+// StudyServiceJobExecution returns the api-pacs execution that dispatched a
+// study-service job (ingestion_processing_jobs.id, its MedLog run_id), or ""
+// when api-pacs did not dispatch it.
+func (r *Recorder) StudyServiceJobExecution(ctx context.Context, tenantID, jobID string) (string, error) {
+	if r == nil || r.DB == nil {
+		return "", errors.New("medlog: no database")
+	}
+	tenantID, jobID = strings.TrimSpace(tenantID), strings.TrimSpace(jobID)
+	if tenantID == "" || jobID == "" {
+		return "", nil
+	}
+	var execution string
+	err := r.DB.GetContext(ctx, &execution, studyServiceJobExecutionQuery, tenantID, jobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return execution, err
+}
+
+// studyServiceJobExecutionQuery is the latest execution of a study-service job.
+const studyServiceJobExecutionQuery = `
+		SELECT id::text FROM ingestion_processing_jobs
+		 WHERE tenant_id = $1 AND study_service_job_id = $2
+		 ORDER BY created_at DESC LIMIT 1`
+
 // studyServiceJobRun returns the run a study-service job is logged under:
 // the api-pacs execution that dispatched it, else ss:<job> when study-service
 // logged it. Empty when the job names nothing logged.
@@ -152,10 +177,7 @@ func studyServiceJobRun(ctx context.Context, tx *sqlx.Tx, tenantID, jobID string
 		return "", nil
 	}
 	var execution string
-	err := tx.GetContext(ctx, &execution, `
-		SELECT id::text FROM ingestion_processing_jobs
-		 WHERE tenant_id = $1 AND study_service_job_id = $2
-		 ORDER BY created_at DESC LIMIT 1`, tenantID, jobID)
+	err := tx.GetContext(ctx, &execution, studyServiceJobExecutionQuery, tenantID, jobID)
 	if err == nil {
 		return execution, nil
 	}

@@ -12,7 +12,8 @@ type RunLabelProviderInterface interface {
 	// GetJobLabels returns found=false when the job is not the tenant's.
 	GetJobLabels(ctx context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJobLabels, bool, error)
 	// AddJobLabel returns added=false when the run already had the label.
-	AddJobLabel(ctx context.Context, tenantID, jobID, label, createdBy string) (labels serviceTypes.StudyServiceJobLabels, added bool, err error)
-	RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string) (serviceTypes.StudyServiceJobLabels, error)
+	// audit is forwarded so study-service can log the change in MedLog.
+	AddJobLabel(ctx context.Context, tenantID, jobID, label, createdBy string, audit serviceTypes.RunLabelAudit) (labels serviceTypes.StudyServiceJobLabels, added bool, err error)
+	RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, error)
 	GetRunLabelCatalog(ctx context.Context, tenantID string) (serviceTypes.RunLabelCatalog, error)
 }

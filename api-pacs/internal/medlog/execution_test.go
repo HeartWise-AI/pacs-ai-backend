@@ -265,3 +265,23 @@ func TestVerifyReportsJobsTheTriggerDidNotLog(t *testing.T) {
 		t.Fatalf("clean log: %+v", report)
 	}
 }
+
+func TestStudyServiceJobExecutionFindsTheDispatchingExecution(t *testing.T) {
+	recorder, mock := mockRecorder(t)
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE tenant_id = $1 AND study_service_job_id = $2")).WithArgs("tenant-a", "job-7").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("exec-1"))
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE tenant_id = $1 AND study_service_job_id = $2")).WithArgs("tenant-a", "job-8").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	if id, err := recorder.StudyServiceJobExecution(context.Background(), " tenant-a ", "job-7"); err != nil || id != "exec-1" {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	if id, err := recorder.StudyServiceJobExecution(context.Background(), "tenant-a", "job-8"); err != nil || id != "" {
+		t.Fatalf("a study-service run has no execution: id=%q err=%v", id, err)
+	}
+	if id, err := recorder.StudyServiceJobExecution(context.Background(), "tenant-a", " "); err != nil || id != "" {
+		t.Fatalf("no job: id=%q err=%v", id, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

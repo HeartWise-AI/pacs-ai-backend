@@ -36,6 +36,10 @@ type InferenceQueryService struct {
 	StudyResultsProvider application.StudyResultsProviderInterface
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
+	// MedLogRuns resolves the execution of a study-service job, forwarded
+	// with label changes so study-service logs them on the right run. Nil
+	// forwards none.
+	MedLogRuns StudyServiceJobExecutionResolver
 	// ModelReportRenderer re-renders stored results through model containers.
 	ModelReportRenderer dockerInferenceTypes.ModelReportRendererInterface
 	// ReportRenderTimeout bounds one render call (default 60s).

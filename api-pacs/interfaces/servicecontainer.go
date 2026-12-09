@@ -585,6 +585,14 @@ func medLogRecorder() inferenceService.MedLogRecorder {
 	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
 }
 
+// medLogRuns resolves the execution of a study-service job for run labels.
+func medLogRuns() inferenceService.StudyServiceJobExecutionResolver {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
 // MedLogIntakeHandler serves POST /v1/internal/medlog/events for other
 // services' AI usage events.
 func MedLogIntakeHandler() *medlogintake.Handler {
@@ -798,6 +806,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunLabelProvider:                  studyResults,
+		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
