@@ -96,7 +96,7 @@ envsubst '${NGINX_STUDY_SERVICE_ALLOWED_IP} ${NGINX_DEEPECG_PUSH_ALLOWED_IP}' < 
 # and key are mounted; without them nginx starts exactly as before.
 REMOTE_TLS_DIR=/etc/nginx/remote-tls
 if [ -s "$REMOTE_TLS_DIR/server.crt" ] && [ -s "$REMOTE_TLS_DIR/server.key" ]; then
-  envsubst '${SERVER_NAME}' < /etc/nginx/remote-study-service.conf.template > /etc/nginx/conf.d/remote-study-service.conf
+  envsubst '${SERVER_NAME} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < /etc/nginx/remote-study-service.conf.template > /etc/nginx/conf.d/remote-study-service.conf
   echo "Remote study-service listener on 8443 enabled."
 else
   rm -f /etc/nginx/conf.d/remote-study-service.conf
