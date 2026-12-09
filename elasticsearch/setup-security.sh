@@ -100,6 +100,24 @@ JSON
 # with a computed field run_trigger_code giving every event one trigger code
 # (version 1 events keep theirs in x.x-run_trigger; study-service runs from
 # before origins were recorded are "by-study": chat or remote token).
+# MEDLOG_TRIGGER_OVERRIDES (optional) names a file of "run_id|code" lines: the
+# established origin of older runs (also logged as annotation events), which
+# run_trigger_code then gives every event of those runs.
+MEDLOG_TRIGGER_OVERRIDES=${MEDLOG_TRIGGER_OVERRIDES:-}
+medlog_overrides_json='{}'
+if [ -n "$MEDLOG_TRIGGER_OVERRIDES" ]; then
+  medlog_overrides_json=$(awk -F'|' '
+    /^[[:space:]]*(#|$)/ { next }
+    NF != 2 || $1 !~ /^[A-Za-z0-9:._-]+$/ || $2 !~ /^[a-z0-9][a-z0-9-]*$/ { bad = 1; exit }
+    { printf "%s\"%s\": \"%s\"", (n++ ? ", " : "{"), $1, $2 }
+    END { if (bad) exit 1; printf "%s", (n ? "}" : "{}") }' "$MEDLOG_TRIGGER_OVERRIDES") || {
+    echo "MEDLOG_TRIGGER_OVERRIDES: each line must be run_id|code" >&2
+    exit 1
+  }
+fi
+with_overrides() {
+  awk -v o="$medlog_overrides_json" '{ gsub(/__MEDLOG_TRIGGER_OVERRIDES__/, o); print }'
+}
 # medlog-events-<tenant>. The mapping is strict, so a document with an unknown
 # field is rejected; local additions go under "x" as x-<name> keys. Events are
 # kept MEDLOG_RETENTION_DAYS after rollover (default 183, the EU AI Act's six
@@ -116,7 +134,7 @@ fi
 expect_ok "$(printf '{"policy":{"phases":{"hot":{"actions":{"rollover":{"max_age":"30d","max_primary_shard_size":"10gb"}}},"delete":{"min_age":"%sd","actions":{"delete":{}}}}}}' "$MEDLOG_RETENTION_DAYS" |
   es PUT /_ilm/policy/medlog-events)" "create ILM policy medlog-events"
 
-expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
+expect_ok "$(with_overrides <<'JSON' | es PUT /_index_template/medlog-events
 {
   "index_patterns": ["medlog-events-*"],
   "data_stream": {},
@@ -128,7 +146,7 @@ expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
     },
     "mappings": {
       "dynamic": "strict",
-      "runtime": {"run_trigger_code": {"type": "keyword", "script": {"source": "if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
+      "runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
       "properties": {
         "@timestamp": {"type": "date"},
         "schema_version": {"type": "keyword"},
@@ -171,8 +189,8 @@ JSON
 
 # Existing data streams keep their backing index mapping until rollover: add
 # new fields (additive only) to them too. 404 = no stream yet.
-status=$(es PUT "/medlog-events-*/_mapping?allow_no_indices=true" <<'JSON'
-{"runtime": {"run_trigger_code": {"type": "keyword", "script": {"source": "if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
+status=$(with_overrides <<'JSON' | es PUT "/medlog-events-*/_mapping?allow_no_indices=true"
+{"runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
 "properties": {
   "producer": {"type": "keyword"},
   "trigger": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},

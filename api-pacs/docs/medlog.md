@@ -139,6 +139,13 @@ It prints counts only and adds nothing if run again.
 - otherwise the version 1 `x-run_trigger` mapped to the same codes (`AUTO` → `auto-screening` and so on);
 - `feedback` for user-feedback;
 - `direct-predict`;
+- before all of these, the code of the event's run in `elasticsearch/medlog-trigger-overrides.txt` (`run_id|code`), when an older run's origin was established later;
 - `by-study` for study-service runs recorded before origins existed (CardioAgent chat or the remote token).
+
+**Correcting the origin of older runs.** When the origin of a run logged as `by-study` is established later,
+append an annotation event per model-run event (parent = that event, dedupe key `annotate-trigger-fix:<event_id>`,
+`x-supersedes` = the earlier annotation) and add the run to `elasticsearch/medlog-trigger-overrides.txt`,
+then re-run the Elasticsearch setup. Codes used so far: `script-backfill` and `script-benchmark` (one-off
+scripts run inside study-service) and `remote-api`.
 
 Use it in Kibana and in queries; stored documents are never rewritten, because they are hash-chained.
