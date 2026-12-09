@@ -134,7 +134,7 @@ req_no_cert() {
 echo "Test 5: mTLS nginx accepts valid client certificate"
 result=$(req_with_cert /client-certs "https://10.231.8.10:8443/study-service/models")
 case "$result" in
-  *200*study-service*) ;;
+  *study-service*200*) ;;
   *) echo "FAIL: valid client cert rejected: $result"; fail=1 ;;
 esac
 
@@ -155,7 +155,7 @@ esac
 echo "Test 8: nginx without mTLS CA accepts requests without client certificate"
 result=$(req_no_cert "https://10.231.8.11:8443/study-service/models")
 case "$result" in
-  *200*study-service*) ;;
+  *study-service*200*) ;;
   *) echo "FAIL: request without client cert rejected when mTLS disabled: $result"; fail=1 ;;
 esac
 
