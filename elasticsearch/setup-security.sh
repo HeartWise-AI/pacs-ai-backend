@@ -97,6 +97,9 @@ JSON
 )" "create role $API_PACS_ROLE"
 
 # AI usage log (MedLog, api-pacs internal/medlog): one data stream per tenant,
+# with a computed field run_trigger_code giving every event one trigger code
+# (version 1 events keep theirs in x.x-run_trigger; study-service runs from
+# before origins were recorded are "by-study": chat or remote token).
 # medlog-events-<tenant>. The mapping is strict, so a document with an unknown
 # field is rejected; local additions go under "x" as x-<name> keys. Events are
 # kept MEDLOG_RETENTION_DAYS after rollover (default 183, the EU AI Act's six
@@ -125,6 +128,7 @@ expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
     },
     "mappings": {
       "dynamic": "strict",
+      "runtime": {"run_trigger_code": {"type": "keyword", "script": {"source": "if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
       "properties": {
         "@timestamp": {"type": "date"},
         "schema_version": {"type": "keyword"},
@@ -168,7 +172,8 @@ JSON
 # Existing data streams keep their backing index mapping until rollover: add
 # new fields (additive only) to them too. 404 = no stream yet.
 status=$(es PUT "/medlog-events-*/_mapping?allow_no_indices=true" <<'JSON'
-{"properties": {
+{"runtime": {"run_trigger_code": {"type": "keyword", "script": {"source": "if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
+"properties": {
   "producer": {"type": "keyword"},
   "trigger": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
   "model": {"properties": {"kind": {"type": "keyword"}}},

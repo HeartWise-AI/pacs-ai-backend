@@ -133,3 +133,12 @@ Version 1 documents stay valid.
 
 **Back-fill of stored model votes.** Run `api-pacs medlog-backfill-feedback <tenant>`.
 It prints counts only and adds nothing if run again.
+
+**One trigger field for every event.** The Elasticsearch runtime field `run_trigger_code` gives each event its trigger code:
+- `trigger.code` when the event has one;
+- otherwise the version 1 `x-run_trigger` mapped to the same codes (`AUTO` → `auto-screening` and so on);
+- `feedback` for user-feedback;
+- `direct-predict`;
+- `by-study` for study-service runs recorded before origins existed (CardioAgent chat or the remote token).
+
+Use it in Kibana and in queries; stored documents are never rewritten, because they are hash-chained.
