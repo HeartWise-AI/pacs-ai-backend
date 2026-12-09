@@ -156,6 +156,9 @@ type InferenceCommandController struct {
 	// ModelArtifacts maps model references to model-info modelIds for
 	// custom-role model access. Nil denies users restricted to some models.
 	ModelArtifacts ModelArtifactResolver
+	// ViewerUploads checks a viewer's upload-autorun claim for the AI usage
+	// log; nil logs every such claim as client-claimed.
+	ViewerUploads ViewerUploadChecker
 	application.InferenceCommandServiceInterface
 	application.ModelDeploymentOperationSubscriberInterface
 	ModelDeploymentEventHeartbeatInterval time.Duration

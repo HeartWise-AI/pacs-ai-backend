@@ -242,3 +242,22 @@ func TestReprocessStudiesRejectsDuplicateOrOversizedSelections(t *testing.T) {
 		})
 	}
 }
+
+func TestReprocessStudiesRecordsBatchOriginEvenForOneStudy(t *testing.T) {
+	service := &manualProcessingRunService{}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+
+	controller.ReprocessStudies(httptest.NewRecorder(), bulkProcessingRunRequest(t, map[string]interface{}{
+		"studyInstanceUIDs": []string{"1.2.3"},
+	}))
+	controller.ReprocessStudies(httptest.NewRecorder(), bulkProcessingRunRequest(t, map[string]interface{}{
+		"studyInstanceUIDs": []string{"1.2.4", "1.2.5"},
+	}))
+	controller.ReprocessStudy(httptest.NewRecorder(), processingRunRequest("1.2.6"))
+
+	require.Len(t, service.inputs, 4)
+	for _, input := range service.inputs[:3] {
+		require.Equal(t, "reprocess-batch", input.RunOrigin, input.StudyInstanceUID)
+	}
+	require.Empty(t, service.inputs[3].RunOrigin, "the per-study button logs reprocess")
+}

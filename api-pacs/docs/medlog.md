@@ -103,6 +103,7 @@ field is rejected.
 | Legacy import | same | job id | legacy-import |
 | Direct /predict | medlog.Recorder | predict-<uuid> | direct-predict |
 | Model vote set, changed, withdrawn | Recorder.RecordFeedback after the Firestore write (dedupe key) | the rated job id | (user-feedback) |
+| Write to Study (result accepted) | Recorder.RecordAcceptance after a successful store-back (dedupe key) | the written job id, else model:<model> | (user-feedback) |
 | Chat turn, tool calls, chat vote | cardio-agent outbox, then POST /v1/internal/medlog/events | chat-<message id> | chat-turn |
 | study-service jobs not started by api-pacs (chat, remote, rerun, companion) | study-service outbox, then the same endpoint | ss:<job id> | chat-agent, remote-api, ss-rerun, companion |
 
@@ -111,6 +112,35 @@ Every event in schema `pacs-ai-medlog/2` carries a coded `trigger`, `model.kind`
 `rating` (up, down, none), `reasons` (codes only), `action` (set, changed,
 withdrawn), `rater_role`, `has_comment` (the comment itself is never logged).
 Version 1 documents stay valid.
+
+**Producer.** Every event chained from now on names its `producer`: `api-pacs`
+for the events api-pacs writes itself, otherwise the intake producer
+(`cardio-agent`, `study-service`). Events chained before have no producer and
+are never rewritten; `medlog-verify` hashes the stored documents, not a
+rebuild, so they still verify.
+
+**Reprocess.** The per-study button logs `reprocess`. The batch endpoint
+(`/worklist/studies/reprocess-batch`) always logs `reprocess-batch`, even when
+only one study is selected.
+
+**Write to Study.** When a user writes a model report to the study
+(`/v1/orthanc/modality/{id}/study/{uid}/series/store`), api-pacs logs a
+user-feedback event with `feedback.action` `accepted` and `feedback.rating`
+`none` (an acceptance, not a vote). The actor is the user's pseudonym. The
+parent is the human-output of the written execution (the `executionID` form
+field the viewer already sends, `<processing run>:<execution>`). An execution
+with no logged output (a result older than the log) is logged on the model as
+a whole (`run_id model:<model>`, `feedback.scope` `model`). The dedupe key is a
+pseudonym of execution and destination modality, so the same write is logged
+once. A failed store logs nothing.
+
+**Origins the viewer claims.** A viewer run may send `origin`:
+- `upload-autorun` is kept only when the study is a live upload of the tenant
+  (`tenant_study_uploads`). Otherwise api-pacs stores
+  `client-upload-autorun`, logged as trigger `viewer-request` with
+  `x-client_origin: upload-autorun` and `x-origin_source: client`.
+- `wake-run` has no server-side record, so it is kept but logged with
+  `x-origin_source: client`.
 
 **Intake.** `POST /v1/internal/medlog/events`, `Authorization: Bearer <token>`, with
 `MEDLOG_SERVICE_TOKENS=cardio-agent:<token>,study-service:<token>` (24+ chars).

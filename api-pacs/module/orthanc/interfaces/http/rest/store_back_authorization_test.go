@@ -336,6 +336,7 @@ type storeBackHarness struct {
 	recorder   *orthancRecorder
 	modalities *storeBackModalities
 	role       string
+	service    *service.OrthancCommandService
 }
 
 func newStoreBackHarness(t *testing.T, role string, custom *accessEntity.CustomRole, modalities *storeBackModalities) *storeBackHarness {
@@ -387,7 +388,7 @@ func newStoreBackHarness(t *testing.T, role string, custom *accessEntity.CustomR
 			r.Post("/modality/{modalityID}/study/{studyInstanceUID}/series/store", controller.StoreStudyCustomSeries)
 		})
 	})
-	return &storeBackHarness{handler: router, recorder: recorder, modalities: modalities, role: role}
+	return &storeBackHarness{handler: router, recorder: recorder, modalities: modalities, role: role, service: commandService}
 }
 
 func attachStoreBackCollaborators(target interface{}, modalities *storeBackModalities) {

@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
 	hashUtils "api-pacs/internal/hash"
+	"api-pacs/internal/medlog"
+	"api-pacs/module/access/accessctx"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	"api-pacs/module/orthanc/infrastructure/service/types"
 )
@@ -21,6 +24,39 @@ import (
 // the PDF to send. executionID is opaque to this package.
 type StoreBackReportSource interface {
 	RegisteredStoreBackReport(ctx context.Context, tenantID, executionID string) (patientID, patientName, studyInstanceUID, modelName, modelVersion string, pdf []byte, seriesInstanceUIDs []string, err error)
+}
+
+// StoreBackAcceptanceRecorder logs a written result in the AI usage log.
+type StoreBackAcceptanceRecorder interface {
+	RecordAcceptance(ctx context.Context, tenantID string, draft medlog.AcceptanceDraft) (bool, error)
+}
+
+// recordStoreBackAcceptance logs the Write to Study as the user's acceptance
+// of the result. It never fails the store; errors only reach the service log.
+func (service *OrthancCommandService) recordStoreBackAcceptance(ctx context.Context, data types.StoreStudyCustomSeries, modalityID, studyInstanceUID, modelName, modelVersion string) {
+	if service.MedLog == nil {
+		return
+	}
+	// The viewer names the written result "<processingRunID>:<executionID>".
+	processingRunID, executionID, found := strings.Cut(strings.TrimSpace(data.ExecutionID), ":")
+	if !found {
+		processingRunID, executionID = "", processingRunID
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if _, err := service.MedLog.RecordAcceptance(logCtx, data.TenantID, medlog.AcceptanceDraft{
+		ExecutionID:      strings.TrimSpace(executionID),
+		ProcessingRunID:  strings.TrimSpace(processingRunID),
+		ModelName:        modelName,
+		ModelVersion:     modelVersion,
+		StudyInstanceUID: studyInstanceUID,
+		Destination:      modalityID,
+		UserID:           data.UserID,
+		RaterRole:        accessctx.Role(ctx),
+		At:               time.Now(),
+	}); err != nil {
+		log.Printf("[medlog] write to study not logged: %v", err)
+	}
 }
 
 // StoreStudyCustomSeries C-STOREs a registered model-run report to one of the
@@ -95,6 +131,7 @@ func (service *OrthancCommandService) StoreStudyCustomSeries(ctx context.Context
 		return errors.New(apiError.OrthancError)
 	}
 	log.Printf("[store-back] stored tenant_id=%s modality_id=%s sop_class=%s", data.TenantID, modalityID, storeRes.SOPClassUID)
+	service.recordStoreBackAcceptance(ctx, data, modalityID, studyInstanceUID, modelName, modelVersion)
 
 	go func() {
 		auditContext := context.WithoutCancel(ctx)

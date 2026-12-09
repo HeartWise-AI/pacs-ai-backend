@@ -38,6 +38,9 @@ type OrthancCommandService struct {
 	// local cache purge leaves them to the upload retention job. Nil skips
 	// the purge, so an upload is never deleted early.
 	LiveUploads LiveUploadSource
+	// MedLog logs a Write to Study as the user's acceptance of the result in
+	// the AI usage log. Nil logs nothing.
+	MedLog StoreBackAcceptanceRecorder
 }
 
 // LiveUploadSource returns the live uploads of the studies, any tenant.

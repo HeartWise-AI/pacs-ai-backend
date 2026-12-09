@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // Feedback errors: the vote is not logged and the caller counts the skip.
@@ -72,58 +74,27 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var job struct {
-		ModelName    string  `db:"model_name"`
-		ModelVersion *string `db:"model_version"`
-		Modality     *string `db:"modality"`
-		Study        *string `db:"study_instance_uid"`
-	}
-	err = tx.GetContext(ctx, &job, `
-		SELECT j.model_name, j.model_version, j.modality, c.study_instance_uid
-		  FROM ingestion_processing_jobs j
-		  LEFT JOIN ingestion_candidates c ON c.id = j.candidate_id
-		 WHERE j.tenant_id = $1 AND j.id = $2`, tenantID, executionID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNoRun
-	}
-	if err != nil {
-		return false, err
-	}
-	var parent string
-	err = tx.GetContext(ctx, &parent, `
-		SELECT event_id::text FROM medlog_outbox
-		 WHERE tenant_id = $1 AND run_id = $2 AND event_type = 'human-output'
-		 ORDER BY (event_time <= $3) DESC, seq DESC
-		 LIMIT 1`, tenantID, executionID, at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNoOutput
-	}
+	job, parent, err := executionOutput(ctx, tx, tenantID, executionID, at)
 	if err != nil {
 		return false, err
 	}
 	source := Source{
-		Source:          SourceModelFeedback,
-		JobID:           executionID,
-		ProcessingRunID: draft.ProcessingRunID,
-		ModelName:       job.ModelName,
-		UserID:          draft.UserID,
-		Rating:          draft.Rating,
-		ReasonCodes:     draft.ReasonCodes,
-		FeedbackAction:  draft.Action,
-		RaterRole:       draft.RaterRole,
-		HasComment:      draft.HasComment,
-		OutputRefSystem: SystemModelFeedback,
-		OutputRefID:     draft.FeedbackID,
-		Backfilled:      draft.Backfilled,
-	}
-	if job.ModelVersion != nil {
-		source.ModelVersion = *job.ModelVersion
-	}
-	if job.Modality != nil {
-		source.Modality = *job.Modality
-	}
-	if job.Study != nil {
-		source.StudyInstanceUID = *job.Study
+		Source:           SourceModelFeedback,
+		JobID:            executionID,
+		ProcessingRunID:  draft.ProcessingRunID,
+		ModelName:        job.ModelName,
+		ModelVersion:     job.ModelVersion,
+		Modality:         job.Modality,
+		StudyInstanceUID: job.Study,
+		UserID:           draft.UserID,
+		Rating:           draft.Rating,
+		ReasonCodes:      draft.ReasonCodes,
+		FeedbackAction:   draft.Action,
+		RaterRole:        draft.RaterRole,
+		HasComment:       draft.HasComment,
+		OutputRefSystem:  SystemModelFeedback,
+		OutputRefID:      draft.FeedbackID,
+		Backfilled:       draft.Backfilled,
 	}
 	// Check now, not when chaining, so a bad vote is reported to the caller.
 	if _, err := Build(OutboxRow{
@@ -143,6 +114,59 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 	}
 	inserted, _ := result.RowsAffected()
 	return inserted == 1, tx.Commit()
+}
+
+// executionJob is what the log needs of a rated model execution.
+type executionJob struct {
+	ModelName    string
+	ModelVersion string
+	Modality     string
+	Study        string
+}
+
+// executionOutput reads a tenant's model execution and the event the user saw
+// of it: its last human-output at or before at (else its latest one).
+func executionOutput(ctx context.Context, tx *sqlx.Tx, tenantID, executionID string, at time.Time) (executionJob, string, error) {
+	var row struct {
+		ModelName    string  `db:"model_name"`
+		ModelVersion *string `db:"model_version"`
+		Modality     *string `db:"modality"`
+		Study        *string `db:"study_instance_uid"`
+	}
+	err := tx.GetContext(ctx, &row, `
+		SELECT j.model_name, j.model_version, j.modality, c.study_instance_uid
+		  FROM ingestion_processing_jobs j
+		  LEFT JOIN ingestion_candidates c ON c.id = j.candidate_id
+		 WHERE j.tenant_id = $1 AND j.id = $2`, tenantID, executionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return executionJob{}, "", ErrNoRun
+	}
+	if err != nil {
+		return executionJob{}, "", err
+	}
+	job := executionJob{ModelName: row.ModelName}
+	if row.ModelVersion != nil {
+		job.ModelVersion = *row.ModelVersion
+	}
+	if row.Modality != nil {
+		job.Modality = *row.Modality
+	}
+	if row.Study != nil {
+		job.Study = *row.Study
+	}
+	var parent string
+	err = tx.GetContext(ctx, &parent, `
+		SELECT event_id::text FROM medlog_outbox
+		 WHERE tenant_id = $1 AND run_id = $2 AND event_type = 'human-output'
+		 ORDER BY (event_time <= $3) DESC, seq DESC
+		 LIMIT 1`, tenantID, executionID, at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, "", ErrNoOutput
+	}
+	if err != nil {
+		return job, "", err
+	}
+	return job, parent, nil
 }
 
 func encodeJSON(value any) []byte {

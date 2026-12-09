@@ -102,6 +102,24 @@ func (repository *OrthancStudyUploadRepository) SelectLiveUploads(ctx context.Co
 	return uploads, nil
 }
 
+// IsLiveTenantUpload reports whether the study is a live upload of the tenant.
+// The AI usage log uses it to check a viewer's upload-autorun claim.
+func (repository *OrthancStudyUploadRepository) IsLiveTenantUpload(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
+	if tenantID == "" || studyInstanceUID == "" {
+		return false, nil
+	}
+	uploads, err := repository.SelectLiveUploads(ctx, []string{studyInstanceUID})
+	if err != nil {
+		return false, err
+	}
+	for _, upload := range uploads {
+		if upload.TenantID == tenantID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ClaimUpload records upload as the live upload of its study, or returns the
 // live upload already recorded.
 func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error) {
