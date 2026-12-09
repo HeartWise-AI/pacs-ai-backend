@@ -75,7 +75,7 @@ var modelKinds = map[string]bool{"": true, "vision": true, "llm": true, "measure
 
 // Feedback actions: a vote set for the first time, changed, or withdrawn, or
 // a result accepted by writing it to the study.
-var feedbackActions = map[string]bool{"set": true, "changed": true, "withdrawn": true, "accepted": true}
+var feedbackActions = map[string]bool{"set": true, "changed": true, "withdrawn": true, "accepted": true, "label-set": true, "label-removed": true}
 
 var feedbackRatings = map[string]bool{"up": true, "down": true, "none": true}
 

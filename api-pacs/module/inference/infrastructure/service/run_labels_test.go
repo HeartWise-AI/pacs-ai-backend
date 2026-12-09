@@ -40,7 +40,7 @@ func (provider *fakeRunLabelProvider) AddJobLabel(_ context.Context, tenantID, j
 	return labels, true, nil
 }
 
-func (provider *fakeRunLabelProvider) RemoveJobLabel(_ context.Context, tenantID, jobID, label string) (serviceTypes.StudyServiceJobLabels, error) {
+func (provider *fakeRunLabelProvider) RemoveJobLabel(_ context.Context, tenantID, jobID, label, _ string) (serviceTypes.StudyServiceJobLabels, error) {
 	provider.removed = append(provider.removed, label)
 	if label == "absent" {
 		return serviceTypes.StudyServiceJobLabels{}, errStudyServiceRunLabelNotFound
@@ -201,7 +201,7 @@ func TestStudyServiceDispatcherRunLabelRoutes(t *testing.T) {
 	_, _, err = dispatcher.AddJobLabel(ctx, "tenant-a", "job-1", "toolong", "user-a")
 	require.ErrorIs(t, err, errStudyServiceRunLabelInvalid)
 
-	_, err = dispatcher.RemoveJobLabel(ctx, "tenant-a", "job-1", "post PCI")
+	_, err = dispatcher.RemoveJobLabel(ctx, "tenant-a", "job-1", "post PCI", "user-a")
 	require.NoError(t, err)
 	catalog, err := dispatcher.GetRunLabelCatalog(ctx, "tenant-a")
 	require.NoError(t, err)
@@ -210,5 +210,5 @@ func TestStudyServiceDispatcherRunLabelRoutes(t *testing.T) {
 	require.Error(t, err, "a tenant is required")
 
 	require.Equal(t, call{http.MethodPost, "/jobs/job-1/labels", "", "tenant-a", "Bearer operator", `{"createdBy":"user-a","label":"post PCI"}`}, calls[2])
-	require.Equal(t, call{http.MethodDelete, "/jobs/job-1/labels", "label=post+PCI", "tenant-a", "Bearer operator", ""}, calls[4])
+	require.Equal(t, call{http.MethodDelete, "/jobs/job-1/labels", "label=post+PCI&removedBy=user-a", "tenant-a", "Bearer operator", ""}, calls[4])
 }

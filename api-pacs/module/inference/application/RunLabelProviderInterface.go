@@ -13,6 +13,6 @@ type RunLabelProviderInterface interface {
 	GetJobLabels(ctx context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJobLabels, bool, error)
 	// AddJobLabel returns added=false when the run already had the label.
 	AddJobLabel(ctx context.Context, tenantID, jobID, label, createdBy string) (labels serviceTypes.StudyServiceJobLabels, added bool, err error)
-	RemoveJobLabel(ctx context.Context, tenantID, jobID, label string) (serviceTypes.StudyServiceJobLabels, error)
+	RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string) (serviceTypes.StudyServiceJobLabels, error)
 	GetRunLabelCatalog(ctx context.Context, tenantID string) (serviceTypes.RunLabelCatalog, error)
 }
