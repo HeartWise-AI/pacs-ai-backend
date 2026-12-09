@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/afex/hystrix-go/hystrix"
-
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
@@ -20,36 +18,11 @@ type InferenceProcessingRunRepositoryCircuitBreaker struct {
 var _ domainRepository.InferenceProcessingRunRepositoryInterface = (*InferenceProcessingRunRepository)(nil)
 var _ domainRepository.InferenceProcessingRunRepositoryInterface = (*InferenceProcessingRunRepositoryCircuitBreaker)(nil)
 
-func withProcessingRunCircuit[T any](name string, operation func() (T, error)) (T, error) {
-	output := make(chan T, 1)
-	errChan := make(chan error, 1)
-	hystrix.ConfigureCommand(name, config.Settings())
-	errorsChannel := hystrix.Go(name, func() error {
-		value, err := operation()
-		if err != nil {
-			errChan <- err
-			return nil
-		}
-		output <- value
-		return nil
-	}, nil)
-
-	var zero T
-	select {
-	case value := <-output:
-		return value, nil
-	case err := <-errChan:
-		return zero, err
-	case err := <-errorsChannel:
-		return zero, err
-	}
-}
-
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ApplyProcessingRunExecutionTransition(
 	ctx context.Context,
 	data types.ApplyInferenceIngestionProcessingTransition,
 ) (types.ApplyInferenceIngestionProcessingTransitionResult, error) {
-	return withProcessingRunCircuit(
+	return withCircuit(
 		"apply_processing_run_execution_transition",
 		func() (types.ApplyInferenceIngestionProcessingTransitionResult, error) {
 			return repository.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(ctx, data)
@@ -61,49 +34,49 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) FailPendingPro
 	ctx context.Context,
 	data types.FailPendingInferenceIngestionProcessingJob,
 ) (bool, error) {
-	return withProcessingRunCircuit("fail_pending_processing_run_execution", func() (bool, error) {
+	return withCircuit("fail_pending_processing_run_execution", func() (bool, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.FailPendingProcessingRunExecution(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessingRun(ctx context.Context, data types.CreateInferenceIngestionProcessingRun) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("create_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("create_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.CreateProcessingRun(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error) {
-	return withProcessingRunCircuit("create_processing_run_plan", func() (types.CreateInferenceIngestionProcessingRunPlanResult, error) {
+	return withCircuit("create_processing_run_plan", func() (types.CreateInferenceIngestionProcessingRunPlanResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.CreateProcessingRunPlan(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectActiveProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("select_active_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("select_active_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectActiveProcessingRun(ctx, tenantID, studyInstanceUID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessingRun(ctx context.Context, tenantID, processingRunID string) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("select_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("select_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, processingRunID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectLatestProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("select_latest_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("select_latest_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectLatestProcessingRun(ctx, tenantID, studyInstanceUID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListProcessingRunHistory(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) ([]entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("list_processing_run_history", func() ([]entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("list_processing_run_history", func() ([]entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListProcessingRunHistory(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListProcessingRunHistoryPage(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) (types.InferenceIngestionProcessingRunHistoryPage, error) {
-	return withProcessingRunCircuit("list_processing_run_history_page", func() (types.InferenceIngestionProcessingRunHistoryPage, error) {
+	return withCircuit("list_processing_run_history_page", func() (types.InferenceIngestionProcessingRunHistoryPage, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListProcessingRunHistoryPage(ctx, data)
 	})
 }
@@ -112,7 +85,7 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListProcessing
 	ctx context.Context,
 	data types.ListInferenceIngestionProcessingRunsForReconciliation,
 ) ([]entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("list_processing_runs_for_reconciliation", func() ([]entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("list_processing_runs_for_reconciliation", func() ([]entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListProcessingRunsForReconciliation(ctx, data)
 	})
 }
@@ -121,7 +94,7 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListNeverRanAu
 	ctx context.Context,
 	data types.ListNeverRanAutomaticProcessingRuns,
 ) ([]entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("list_never_ran_automatic_processing_runs", func() ([]entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("list_never_ran_automatic_processing_runs", func() ([]entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListNeverRanAutomaticProcessingRuns(ctx, data)
 	})
 }
@@ -130,31 +103,31 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ExpireNeverRan
 	ctx context.Context,
 	data types.ExpireNeverRanProcessingRun,
 ) (types.ExpireNeverRanProcessingRunResult, error) {
-	return withProcessingRunCircuit("expire_never_ran_processing_run", func() (types.ExpireNeverRanProcessingRunResult, error) {
+	return withCircuit("expire_never_ran_processing_run", func() (types.ExpireNeverRanProcessingRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ExpireNeverRanProcessingRun(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListLegacyProcessingRunBackfillRows(ctx context.Context) ([]types.LegacyProcessingRunBackfillRow, error) {
-	return withProcessingRunCircuit("list_legacy_processing_run_backfill_rows", func() ([]types.LegacyProcessingRunBackfillRow, error) {
+	return withCircuit("list_legacy_processing_run_backfill_rows", func() ([]types.LegacyProcessingRunBackfillRow, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListLegacyProcessingRunBackfillRows(ctx)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) LoadLegacyProcessingRunVerificationSnapshot(ctx context.Context) (types.LegacyProcessingRunVerificationSnapshot, error) {
-	return withProcessingRunCircuit("load_legacy_processing_run_verification_snapshot", func() (types.LegacyProcessingRunVerificationSnapshot, error) {
+	return withCircuit("load_legacy_processing_run_verification_snapshot", func() (types.LegacyProcessingRunVerificationSnapshot, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.LoadLegacyProcessingRunVerificationSnapshot(ctx)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ImportLegacyProcessingRun(ctx context.Context, data types.ImportLegacyProcessingRun) (types.ImportLegacyProcessingRunResult, error) {
-	return withProcessingRunCircuit("import_legacy_processing_run", func() (types.ImportLegacyProcessingRunResult, error) {
+	return withCircuit("import_legacy_processing_run", func() (types.ImportLegacyProcessingRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ImportLegacyProcessingRun(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) RollbackLegacyProcessingRun(ctx context.Context, data types.RollbackLegacyProcessingRun) (types.RollbackLegacyProcessingRunResult, error) {
-	return withProcessingRunCircuit("rollback_legacy_processing_run", func() (types.RollbackLegacyProcessingRunResult, error) {
+	return withCircuit("rollback_legacy_processing_run", func() (types.RollbackLegacyProcessingRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.RollbackLegacyProcessingRun(ctx, data)
 	})
 }
@@ -163,49 +136,49 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) RecordProcessi
 	ctx context.Context,
 	data types.RecordInferenceIngestionProcessingRunReconciliationAttempt,
 ) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("record_processing_run_reconciliation_attempt", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("record_processing_run_reconciliation_attempt", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.RecordProcessingRunReconciliationAttempt(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListProcessingRunExecutions(ctx context.Context, tenantID, processingRunID string) ([]entity.InferenceIngestionProcessingJob, error) {
-	return withProcessingRunCircuit("list_processing_run_executions", func() ([]entity.InferenceIngestionProcessingJob, error) {
+	return withCircuit("list_processing_run_executions", func() ([]entity.InferenceIngestionProcessingJob, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, processingRunID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListProcessingRunExecutionsByRunIDs(ctx context.Context, data types.ListInferenceIngestionProcessingRunExecutions) ([]entity.InferenceIngestionProcessingJob, error) {
-	return withProcessingRunCircuit("list_processing_run_executions_by_run_ids", func() ([]entity.InferenceIngestionProcessingJob, error) {
+	return withCircuit("list_processing_run_executions_by_run_ids", func() ([]entity.InferenceIngestionProcessingJob, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutionsByRunIDs(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessingRunExecution(ctx context.Context, tenantID, processingRunID, candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error) {
-	return withProcessingRunCircuit("select_processing_run_execution", func() (entity.InferenceIngestionProcessingJob, error) {
+	return withCircuit("select_processing_run_execution", func() (entity.InferenceIngestionProcessingJob, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(ctx, tenantID, processingRunID, candidateID, modelName)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessingRunExecutionByID(ctx context.Context, tenantID, processingRunID, executionID string) (entity.InferenceIngestionProcessingJob, error) {
-	return withProcessingRunCircuit("select_processing_run_execution_by_id", func() (entity.InferenceIngestionProcessingJob, error) {
+	return withCircuit("select_processing_run_execution_by_id", func() (entity.InferenceIngestionProcessingJob, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, processingRunID, executionID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("update_processing_run_aggregate", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("update_processing_run_aggregate", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.UpdateProcessingRunAggregate(ctx, data)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectLatestStudyWideProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("select_latest_study_wide_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("select_latest_study_wide_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectLatestStudyWideProcessingRun(ctx, tenantID, studyInstanceUID)
 	})
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) MarkProcessingRunCancelled(ctx context.Context, data types.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("mark_processing_run_cancelled", func() (entity.InferenceIngestionProcessingRun, error) {
+	return withCircuit("mark_processing_run_cancelled", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.MarkProcessingRunCancelled(ctx, data)
 	})
 }
