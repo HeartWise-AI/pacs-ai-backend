@@ -66,7 +66,15 @@ const (
 	SourceChat          = "chat"
 	SourceStudyService  = "study-service"
 	SourceAnnotation    = "annotation"
+	// SourceInferenceGateway is a model call made through the internal
+	// inference gateway, on behalf of another service's run.
+	SourceInferenceGateway = "inference-gateway"
 )
+
+// OriginGatewayCall is the trigger of a gateway call. Such a call is a child
+// of the run it serves (a study-service job), not a run of its own: counts of
+// runs leave this trigger out.
+const OriginGatewayCall = "gateway-call"
 
 // TriggerCode is the coded trigger of a run: the run origin when one was
 // recorded, else the run trigger, else what the source implies.
@@ -182,7 +190,7 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 	}
 	if source.ModelName != "" {
 		document.Model = &Model{Name: source.ModelName, Version: source.ModelVersion, Kind: source.ModelKind}
-		if document.Model.Kind == "" && (source.Source == SourceIngestionJob || source.Source == SourceDirectPredict) {
+		if document.Model.Kind == "" && (source.Source == SourceIngestionJob || source.Source == SourceDirectPredict || source.Source == SourceInferenceGateway) {
 			document.Model.Kind = "vision"
 		}
 	}

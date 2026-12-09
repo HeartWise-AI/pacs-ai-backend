@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
@@ -409,14 +410,30 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		return
 	}
 
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully applied prediction to inference model.",
-		Data:    predictionResult.Data,
-	}
+	writePredictResponse(w, predictionResult)
+}
 
-	response.JSON(w)
+// predictResponseVM is a direct prediction's answer. medlogRunId is the run
+// the execution is logged under in the AI usage log, so a vote on the shown
+// report names it (as executionId), as the result drawer's votes do.
+type predictResponseVM struct {
+	Success     bool        `json:"success"`
+	Message     string      `json:"message"`
+	Data        interface{} `json:"data"`
+	MedLogRunID string      `json:"medlogRunId,omitempty"`
+}
+
+func writePredictResponse(w http.ResponseWriter, result dockerInferenceTypes.PredictResponse) {
+	var data interface{} = result.Data
+	if result.Data == nil {
+		data = map[string]interface{}{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(predictResponseVM{
+		Success: true, Message: "Successfully applied prediction to inference model.",
+		Data: data, MedLogRunID: result.MedLogRunID,
+	})
 }
 
 // RemoveInferenceModel deletes an inference model

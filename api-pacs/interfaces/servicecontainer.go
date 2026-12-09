@@ -610,9 +610,12 @@ func MedLogWorker() *medlog.Worker {
 	return worker
 }
 
+// configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
+// It is on unless set to an explicit false: a job without a processing run is
+// logged without the run that says who or what started it.
 func configuredProcessingRunIDRequirement() bool {
 	required, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("INFERENCE_REQUIRE_PROCESSING_RUN_ID")))
-	return err == nil && required
+	return err != nil || required
 }
 
 func configuredStudyServiceDispatchConcurrency() int {

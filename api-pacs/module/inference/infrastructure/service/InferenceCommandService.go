@@ -77,21 +77,88 @@ type InferenceCommandService struct {
 	AllowedImageNamespace                   string
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
-	// MedLog records direct /predict executions in the AI usage log. Jobs
-	// are logged by the database trigger of migration 000019. Nil skips it.
+	// MedLog records direct /predict executions and internal gateway calls in
+	// the AI usage log. Jobs are logged by the database trigger of migration
+	// 000019. Nil skips it.
 	MedLog MedLogRecorder
 }
 
-// MedLogRecorder logs one finished model execution in the AI usage log.
+// MedLogRecorder logs model executions in the AI usage log.
 type MedLogRecorder interface {
-	RecordExecution(ctx context.Context, tenantID string, source medlog.Source, started, finished time.Time) (string, error)
+	StartExecution(ctx context.Context, tenantID, runPrefix, parentEventID string, source medlog.Source, started time.Time) (medlog.Execution, error)
+	FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, finished time.Time) error
+	StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error)
 }
 
-// recordDirectPrediction logs a direct /predict execution. It never fails
-// the prediction.
-func (service *InferenceCommandService) recordDirectPrediction(ctx context.Context, tenantID, containerName string, userID *string, data types.PredictInferenceModel, started time.Time, predictErr error) {
-	if service.MedLog == nil {
+// medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.
+const medLogWriteTimeout = 5 * time.Second
+
+// executionLog logs one model execution the service runs without a job: its
+// inference-start before the model is called, its human-output after. A
+// failed write is reported in the service log and never fails the prediction.
+type executionLog struct {
+	recorder  MedLogRecorder
+	tenantID  string
+	runPrefix string
+	parent    string
+	source    medlog.Source
+	execution medlog.Execution
+}
+
+// start logs the inference-start. Called once the call is admitted (quota
+// reserved, deployment pinned), right before the model call.
+func (l *executionLog) start(ctx context.Context) {
+	if l == nil || l.recorder == nil {
 		return
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	execution, err := l.recorder.StartExecution(logCtx, l.tenantID, l.runPrefix, l.parent, l.source, time.Now())
+	if err != nil {
+		log.Printf("[medlog] cannot log the start of a %s execution on %s: %v", l.source.Source, l.source.ContainerName, err)
+		return
+	}
+	l.execution = execution
+}
+
+// finish logs the human-output of a started execution: completed, or failed
+// when predictErr is set. An execution that never started logs nothing.
+func (l *executionLog) finish(ctx context.Context, predictErr error) {
+	if l == nil || l.recorder == nil || l.execution.RunID == "" {
+		return
+	}
+	source := l.source
+	source.Status = "completed"
+	if predictErr != nil {
+		source.Status = "failed"
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	if err := l.recorder.FinishExecution(logCtx, l.execution, source, time.Now()); err != nil {
+		log.Printf("[medlog] cannot log the output of %s: %v", l.execution.RunID, err)
+	}
+}
+
+// setLocal adds a local x- field to the execution's events.
+func (l *executionLog) setLocal(key, value string) {
+	if l.source.Local == nil {
+		l.source.Local = map[string]any{}
+	}
+	l.source.Local[key] = value
+}
+
+// runID is the execution's run_id in the log, empty when it was not logged.
+func (l *executionLog) runID() string {
+	if l == nil {
+		return ""
+	}
+	return l.execution.RunID
+}
+
+// directPredictionLog prepares the log of a direct /predict execution.
+func (service *InferenceCommandService) directPredictionLog(tenantID, containerName string, userID *string, data types.PredictInferenceModel) *executionLog {
+	if service.MedLog == nil {
+		return nil
 	}
 	source := medlog.Source{
 		Source:             medlog.SourceDirectPredict,
@@ -99,22 +166,11 @@ func (service *InferenceCommandService) recordDirectPrediction(ctx context.Conte
 		ContainerName:      containerName,
 		StudyInstanceUID:   data.StudyInstanceUID,
 		SeriesInstanceUIDs: data.SeriesInstanceUIDs,
-		Status:             "completed",
-	}
-	if predictErr != nil {
-		source.Status = "failed"
 	}
 	if userID != nil {
 		source.UserID = *userID
 	}
-	finished := time.Now()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if _, err := service.MedLog.RecordExecution(ctx, tenantID, source, started, finished); err != nil {
-			log.Printf("[medlog] cannot log a direct prediction on %s: %v", containerName, err)
-		}
-	}()
+	return &executionLog{recorder: service.MedLog, tenantID: tenantID, runPrefix: medlog.RunPrefixDirectPredict, source: source}
 }
 
 // ManagedPredictor is the admission boundary shared by user and internal inference.
@@ -3563,8 +3619,7 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 		return dockerInferenceTypes.PredictResponse{}, err
 	}
 
-	predictionResult, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest)
-	service.recordDirectPrediction(ctx, tenantID, containerName, userID, data, predictionStartTime, err)
+	predictionResult, err := service.runDirectPrediction(ctx, tenantID, containerID, containerName, userID, data, predictRequest)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err
 	}
@@ -3638,6 +3693,27 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	return predictionResult, nil
 }
 
+// runDirectPrediction runs a direct /predict call under the user's quota and
+// logs it: the inference-start once the quota admits the call, before the
+// model runs, the human-output after. A call the quota rejects never ran and
+// is not logged. The result names the logged run (MedLogRunID).
+func (service *InferenceCommandService) runDirectPrediction(
+	ctx context.Context,
+	tenantID, containerID, containerName string,
+	userID *string,
+	data types.PredictInferenceModel,
+	predictRequest dockerInferenceTypes.PredictRequest,
+) (dockerInferenceTypes.PredictResponse, error) {
+	execution := service.directPredictionLog(tenantID, containerName, userID, data)
+	result, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest, execution.start)
+	execution.finish(ctx, err)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	result.MedLogRunID = execution.runID()
+	return result, nil
+}
+
 func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	ctx context.Context,
 	tenantID string,
@@ -3645,6 +3721,7 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	containerName string,
 	userID *string,
 	predictRequest dockerInferenceTypes.PredictRequest,
+	admitted func(context.Context),
 ) (dockerInferenceTypes.PredictResponse, error) {
 	var quotaReservation *types.InferenceQuotaReservation
 	if userID != nil {
@@ -3662,6 +3739,9 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 		}
 	}
 
+	if admitted != nil {
+		admitted(ctx)
+	}
 	predictionResult, err := service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
 	if err != nil {
 		service.finishInferenceQuotaReservation(quotaReservation, true)
@@ -3684,9 +3764,17 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	if tenantID == "" || containerRef == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.InvalidPayload)
 	}
+	execution := service.gatewayCallLog(ctx, tenantID, containerRef)
 	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
 		pinned, err := service.PinPreparedDeployment(ctx, tenantID, deployment)
 		if err != nil {
+			if execution != nil && err.Error() == apiError.InferenceUpgradeConflict {
+				// The caller asked for a deployment that is no longer active:
+				// its job fails here, so the log says so.
+				execution.setLocal("x-error_code", "inference-upgrade-conflict")
+				execution.start(ctx)
+				execution.finish(ctx, err)
+			}
 			return dockerInferenceTypes.PredictResponse{}, err
 		}
 		containerRef = pinned
@@ -3702,7 +3790,60 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
 	}
 
-	return service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
+	if execution != nil {
+		execution.source.ContainerName = containerName
+		if execution.source.ModelName == "" {
+			execution.source.ModelName = containerName
+		}
+	}
+	execution.start(ctx)
+	result, err := service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
+	execution.finish(ctx, err)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	result.MedLogRunID = execution.runID()
+	return result, nil
+}
+
+// gatewayCallLog prepares the log of a call through the internal inference
+// gateway. The call serves a run another service logs (study-service's
+// ss:<job>, or the api-pacs execution that dispatched the job): it is logged
+// as that run's child, trigger gateway-call, under its own run_id gw-<uuid>,
+// so it is never counted as a run of its own. The parent is found when the
+// caller names its job (X-PACS-Study-Service-Job) and that job's start is
+// already in the log; x-parent_run names the run either way.
+func (service *InferenceCommandService) gatewayCallLog(ctx context.Context, tenantID, containerRef string) *executionLog {
+	if service.MedLog == nil {
+		return nil
+	}
+	source := medlog.Source{
+		Source:        medlog.SourceInferenceGateway,
+		RunOrigin:     medlog.OriginGatewayCall,
+		Producer:      medlog.ProducerAPIPacs,
+		ContainerName: containerRef,
+	}
+	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
+		source.ModelName, source.ModelVersion = deployment.ModelName, deployment.ModelVersion
+	}
+	execution := &executionLog{recorder: service.MedLog, tenantID: tenantID, runPrefix: medlog.RunPrefixGateway, source: source}
+	job, ok := entity.StudyServiceJobFromContext(ctx)
+	if !ok {
+		return execution
+	}
+	execution.source.StudyServiceJobID = job
+	parentRun := "ss:" + job
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	runID, startID, err := service.MedLog.StudyServiceRun(logCtx, tenantID, job)
+	if err != nil {
+		log.Printf("[medlog] cannot find the run of a gateway call: %v", err)
+	}
+	if runID != "" {
+		parentRun, execution.parent = runID, startID
+	}
+	execution.setLocal("x-parent_run", parentRun)
+	return execution
 }
 
 func (service *InferenceCommandService) predictPreparedInferenceModel(
@@ -3805,7 +3946,8 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 		return err
 	}
 	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID, ModelID: data.ModelID,
+		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
+		StudyServiceJobID: modelFeedback.StudyServiceJobID, ModelID: data.ModelID,
 		UserID: data.UserID, Rating: "none", Action: "withdrawn",
 	}, data.TenantID)
 
@@ -3994,6 +4136,9 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	if err != nil && !missing {
 		return err
 	}
+	// The log says "set" for a vote record created now and "changed" for one
+	// that existed, whatever other votes the user has on the model.
+	newVote := false
 
 	if modelFeedbackID != nil {
 		if missing {
@@ -4011,6 +4156,7 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	} else {
 		modelFeedbackIDStr := generateID()
 		modelFeedbackID = &modelFeedbackIDStr
+		newVote = true
 	}
 
 	err = service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
@@ -4059,12 +4205,13 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	}
 
 	action := "changed"
-	if missing {
+	if newVote {
 		action = "set"
 	}
 	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)
 	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID, ModelID: data.ModelID,
+		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID,
+		StudyServiceJobID: data.StudyServiceJobID, ModelID: data.ModelID,
 		UserID: data.UserID, Rating: feedbackRating(data.FeedbackType), Action: action,
 		ReasonCodes: reasons, HasComment: hasComment,
 	}, data.TenantID)

@@ -299,3 +299,95 @@ func (r *Recorder) RecordExecution(ctx context.Context, tenantID string, source 
 	}
 	return runID, tx.Commit()
 }
+
+// Run-id prefixes of the executions api-pacs logs itself.
+const (
+	// RunPrefixDirectPredict starts the run_id of a direct /predict call.
+	RunPrefixDirectPredict = "predict-"
+	// RunPrefixGateway starts the run_id of a call through the internal
+	// inference gateway (/internal/v1/inference/predict).
+	RunPrefixGateway = "gw-"
+)
+
+// Execution is a model execution logged in two steps: its inference-start
+// before the model is called, its human-output once the model has answered.
+type Execution struct {
+	TenantID     string
+	RunID        string
+	StartEventID string
+}
+
+// StartExecution logs an inference-start at started under a new run_id
+// <runPrefix><uuid>, before the model is called, so an execution whose
+// process dies is still in the log. A non-empty parentEventID makes it a
+// child of that event (a gateway call made for a study-service job).
+func (r *Recorder) StartExecution(ctx context.Context, tenantID, runPrefix, parentEventID string, source Source, started time.Time) (Execution, error) {
+	if r == nil || r.DB == nil {
+		return Execution{}, errors.New("medlog: no database")
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return Execution{}, invalid("tenant_id is required")
+	}
+	if runPrefix != RunPrefixDirectPredict && runPrefix != RunPrefixGateway {
+		return Execution{}, invalid("run prefix %q", runPrefix)
+	}
+	source.Status = ""
+	var parent *string
+	if id := strings.TrimSpace(parentEventID); id != "" {
+		parent = &id
+	}
+	execution := Execution{TenantID: tenantID}
+	if err := r.DB.QueryRowxContext(ctx, `
+		INSERT INTO medlog_outbox (tenant_id, event_type, run_id, parent_event_id, event_time, source)
+		VALUES ($1, 'inference-start', $2 || gen_random_uuid()::text, $3::uuid, $4, $5::jsonb)
+		RETURNING run_id, event_id::text`, tenantID, runPrefix, parent, started, string(encodeJSON(source))).
+		Scan(&execution.RunID, &execution.StartEventID); err != nil {
+		return Execution{}, err
+	}
+	return execution, nil
+}
+
+// FinishExecution logs the human-output of a started execution at finished,
+// with source.Status (completed or failed).
+func (r *Recorder) FinishExecution(ctx context.Context, execution Execution, source Source, finished time.Time) error {
+	if r == nil || r.DB == nil {
+		return errors.New("medlog: no database")
+	}
+	if execution.TenantID == "" || execution.RunID == "" || execution.StartEventID == "" {
+		return invalid("execution was not started")
+	}
+	_, err := r.DB.ExecContext(ctx, `
+		INSERT INTO medlog_outbox (tenant_id, event_type, run_id, parent_event_id, event_time, source)
+		VALUES ($1, 'human-output', $2, $3::uuid, $4, $5::jsonb)`,
+		execution.TenantID, execution.RunID, execution.StartEventID, finished, string(encodeJSON(source)))
+	return err
+}
+
+// StudyServiceRun finds how a study-service job is logged: under the api-pacs
+// execution that dispatched it, else as the study-service run ss:<job>. It
+// returns that run and its latest inference-start, or empty strings when the
+// job is not in the log (yet: study-service ships its events later).
+func (r *Recorder) StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error) {
+	if r == nil || r.DB == nil {
+		return "", "", errors.New("medlog: no database")
+	}
+	tenantID, jobID = strings.TrimSpace(tenantID), strings.TrimSpace(jobID)
+	if tenantID == "" || jobID == "" {
+		return "", "", nil
+	}
+	err = r.DB.QueryRowxContext(ctx, `
+		SELECT o.run_id, o.event_id::text
+		  FROM medlog_outbox o
+		 WHERE o.tenant_id = $1 AND o.event_type = 'inference-start' AND o.rejected_at IS NULL
+		   AND o.run_id IN (
+		       SELECT j.id::text FROM ingestion_processing_jobs j
+		        WHERE j.tenant_id = $1 AND j.study_service_job_id = $2::text
+		       UNION ALL SELECT 'ss:' || $2::text)
+		 ORDER BY o.seq DESC
+		 LIMIT 1`, tenantID, jobID).Scan(&runID, &startEventID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return runID, startEventID, err
+}

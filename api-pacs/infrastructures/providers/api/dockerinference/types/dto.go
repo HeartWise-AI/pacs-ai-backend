@@ -290,4 +290,7 @@ type PredictResponse struct {
 	Success bool                   `json:"success"`
 	Message string                 `json:"message"`
 	Data    map[string]interface{} `json:"data"`
+	// MedLogRunID is the run_id api-pacs logged the execution under in the
+	// AI usage log; never read from or sent to a model.
+	MedLogRunID string `json:"-"`
 }
