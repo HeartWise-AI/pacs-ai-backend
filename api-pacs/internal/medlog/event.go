@@ -66,8 +66,11 @@ const (
 	SystemRaterRole      = "https://pacs-ai.co/medlog/rater-role"
 	SystemToolStatus     = "https://pacs-ai.co/medlog/tool-status"
 	SystemChatMessage    = "https://pacs-ai.co/medlog/chat-message"
-	SystemModelFeedback  = "https://pacs-ai.co/medlog/model-feedback"
-	SystemPipelineJob    = "https://pacs-ai.co/medlog/pipeline-job"
+	// SystemLLMCall names a direct call to a language model recorded by the
+	// logging proxy in front of it (prompt and answer stay with the proxy).
+	SystemLLMCall       = "https://pacs-ai.co/medlog/qwen-call"
+	SystemModelFeedback = "https://pacs-ai.co/medlog/model-feedback"
+	SystemPipelineJob   = "https://pacs-ai.co/medlog/pipeline-job"
 )
 
 // Model kinds.

@@ -88,7 +88,7 @@ func (e *IntakeError) Unwrap() error { return e.Kind }
 // Producers and the run_id prefixes each may create. Feedback and outcome
 // events may name another producer's run, through their parent.
 var producerRunPrefixes = map[string][]string{
-	"cardio-agent":  {"chat-"},
+	"cardio-agent":  {"chat-", "llm-"},
 	"study-service": {"ss:", "eph-", "pre-"},
 }
 
@@ -99,7 +99,7 @@ var producerSources = map[string]string{
 
 // Code systems another service may use.
 var intakeStatusSystems = map[string]bool{SystemJobStatus: true, SystemToolStatus: true}
-var intakeRefSystems = map[string]bool{SystemChatMessage: true, SystemPipelineJob: true, SystemOutputRef: true}
+var intakeRefSystems = map[string]bool{SystemChatMessage: true, SystemPipelineJob: true, SystemOutputRef: true, SystemLLMCall: true}
 
 // Bounds of one intake request.
 const (
