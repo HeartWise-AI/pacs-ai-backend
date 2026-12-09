@@ -38,6 +38,7 @@ services:
     restart: "no"
     volumes:
       - ./setup-security.sh:/usr/local/bin/setup-security.sh:ro
+      - ./medlog-trigger-overrides.txt:/usr/local/share/medlog-trigger-overrides.txt:ro
     entrypoint: ["sh", "/usr/local/bin/setup-security.sh"]
     environment:
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in elasticsearch/.env}
@@ -45,6 +46,7 @@ services:
       - ELASTICSEARCH_API_PACS_USERNAME=${ELASTICSEARCH_API_PACS_USERNAME:-api_pacs}
       - ELASTICSEARCH_API_PACS_PASSWORD=${ELASTICSEARCH_API_PACS_PASSWORD:?set ELASTICSEARCH_API_PACS_PASSWORD in elasticsearch/.env}
       - MEDLOG_RETENTION_DAYS=${MEDLOG_RETENTION_DAYS:-183}
+      - MEDLOG_TRIGGER_OVERRIDES=/usr/local/share/medlog-trigger-overrides.txt
     depends_on:
       elasticsearch:
         condition: service_healthy
