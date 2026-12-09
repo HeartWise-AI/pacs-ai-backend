@@ -102,6 +102,24 @@ func TestMedLogCentralIntake(t *testing.T) {
 		t.Fatalf("study-service batch: %+v %v", results, err)
 	}
 
+	// Write to Study of job-c's result, then the same store retried.
+	acceptance := AcceptanceDraft{ExecutionID: "job-c", ProcessingRunID: "run-c", ModelName: "PanEcho", ModelVersion: "1.1.5",
+		StudyInstanceUID: "1.2.826.0.1.3680043.8.498.900", Destination: "PACS_STORE", UserID: "uid-c", At: now.Add(8 * time.Second)}
+	if inserted, err := recorder.RecordAcceptance(ctx, centralTenant, acceptance); err != nil || !inserted {
+		t.Fatalf("acceptance: %v %v", inserted, err)
+	}
+	if inserted, err := recorder.RecordAcceptance(ctx, centralTenant, acceptance); err != nil || inserted {
+		t.Fatalf("retried acceptance logged twice: %v %v", inserted, err)
+	}
+	// A user label on job-c's run, sent by study-service (parent named by run).
+	label := IntakeEvent{EventID: "99999999-9999-4999-8999-999999999999", EventType: UserFeedback, RunID: "job-c",
+		EventTime: at(9 * time.Second), TenantID: centralTenant, UserID: "uid-c",
+		Parent: &IntakeParent{RunID: "job-c", EventType: HumanOutput},
+		Feedback: &IntakeFeedback{Rating: "none", Action: "label-set", Reasons: []string{"post pci"}}}
+	if results, err := intake.Accept(ctx, "study-service", []IntakeEvent{label}); err != nil || results[0].Outcome != "created" {
+		t.Fatalf("label: %+v %v", results, err)
+	}
+
 	// An old vote with no execution is a vote on the model.
 	if inserted, err := recorder.RecordFeedback(ctx, centralTenant, FeedbackDraft{FeedbackID: "fb-old", ModelID: "PanEcho",
 		UserID: "uid-c", Rating: "up", Action: "set", At: now}); err != nil || !inserted {
@@ -120,11 +138,11 @@ func TestMedLogCentralIntake(t *testing.T) {
 	}
 	refreshTenant(t, url, centralTenant)
 	report, err := Verify(ctx, db, centralTenant, &ElasticsearchSource{URL: url, Username: user, Password: password, TenantID: centralTenant})
-	if err != nil || !report.OK || report.Events != 9 {
+	if err != nil || !report.OK || report.Events != 11 {
 		t.Fatalf("verify: %+v %v", report, err)
 	}
 	_, all := esGet(t, "POST", url+"/"+IndexName(centralTenant)+"/_search?size=100", user, password, `{"query":{"match_all":{}}}`)
-	for _, want := range []string{`"code":"upload-autorun"`, `"code":"chat-agent"`, `"code":"chat-turn"`, `"rating":{"code":"down"`, `"producer":"cardio-agent"`, `"kind":"llm"`, `"producer":"api-pacs"`} {
+	for _, want := range []string{`"code":"upload-autorun"`, `"code":"chat-agent"`, `"code":"chat-turn"`, `"rating":{"code":"down"`, `"producer":"cardio-agent"`, `"kind":"llm"`, `"producer":"api-pacs"`, `"action":"accepted"`, `"action":"label-set"`} {
 		if !strings.Contains(strings.ReplaceAll(all, " ", ""), want) {
 			t.Errorf("Elasticsearch has no %s", want)
 		}
@@ -142,7 +160,7 @@ func TestMedLogCentralIntake(t *testing.T) {
 	}
 	refreshTenant(t, url, centralTenant)
 	report, err = Verify(ctx, db, centralTenant, &ElasticsearchSource{URL: url, Username: user, Password: password, TenantID: centralTenant})
-	if err != nil || !report.OK || report.Events != 9+annotated.Annotated {
+	if err != nil || !report.OK || report.Events != 11+annotated.Annotated {
 		t.Fatalf("verify after annotations: %+v %v", report, err)
 	}
 	for _, secret := range []string{"uid-c", "1.2.826.0.1.3680043.8.498.900"} {
