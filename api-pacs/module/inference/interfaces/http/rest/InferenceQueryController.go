@@ -211,63 +211,28 @@ func (controller *InferenceQueryController) GetInferenceModels(w http.ResponseWr
 
 // GetInferenceModelInfo returns the inference model info
 func (controller *InferenceQueryController) GetInferenceModelInfo(w http.ResponseWriter, r *http.Request) {
-	containerID := chi.URLParam(r, "containerID")
-	if len(containerID) == 0 {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusBadRequest,
-			Success:   false,
-			Message:   "Invalid container ID.",
-			ErrorCode: apiError.InvalidRequestPayload,
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	modelInfo, err := controller.InferenceQueryServiceInterface.GetInferenceModelInfo(r.Context(), tenantID, containerID)
-	if err != nil {
-		var httpCode int
-		var errorMsg string
-
-		switch err.Error() {
-		case apiError.MissingRecord:
-			httpCode = http.StatusNotFound
-			errorMsg = "Inference model container not found."
-		case apiError.DockerError:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Docker service encountered an error."
-		case apiError.DockerInferenceError:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Docker inference service encountered an error."
-		default:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Please contact technical support."
-		}
-
-		response := viewmodels.HTTPResponseVM{
-			Status:    httpCode,
-			Success:   false,
-			Message:   errorMsg,
-			ErrorCode: err.Error(),
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully retrieved inference model info.",
-		Data:    modelInfo.Data,
-	}
-
-	response.JSON(w)
+	writeContainerModelDocument(w, r, func(ctx context.Context, tenantID, containerID string) (interface{}, error) {
+		modelInfo, err := controller.InferenceQueryServiceInterface.GetInferenceModelInfo(ctx, tenantID, containerID)
+		return modelInfo.Data, err
+	}, "Successfully retrieved inference model info.")
 }
 
 // GetInferenceModelFacts returns the inference model facts
 func (controller *InferenceQueryController) GetInferenceModelFacts(w http.ResponseWriter, r *http.Request) {
+	writeContainerModelDocument(w, r, func(ctx context.Context, tenantID, containerID string) (interface{}, error) {
+		modelFacts, err := controller.InferenceQueryServiceInterface.GetInferenceModelFacts(ctx, tenantID, containerID)
+		return modelFacts.Data, err
+	}, "Successfully retrieved inference model facts.")
+}
+
+// writeContainerModelDocument fetches a document (info or facts) from the
+// model container named in the URL and writes the shared response.
+func writeContainerModelDocument(
+	w http.ResponseWriter,
+	r *http.Request,
+	fetch func(ctx context.Context, tenantID, containerID string) (interface{}, error),
+	successMessage string,
+) {
 	containerID := chi.URLParam(r, "containerID")
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -282,7 +247,7 @@ func (controller *InferenceQueryController) GetInferenceModelFacts(w http.Respon
 	}
 
 	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	modelFacts, err := controller.InferenceQueryServiceInterface.GetInferenceModelFacts(r.Context(), tenantID, containerID)
+	document, err := fetch(r.Context(), tenantID, containerID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -316,8 +281,8 @@ func (controller *InferenceQueryController) GetInferenceModelFacts(w http.Respon
 	response := viewmodels.HTTPResponseVM{
 		Status:  http.StatusOK,
 		Success: true,
-		Message: "Successfully retrieved inference model facts.",
-		Data:    modelFacts.Data,
+		Message: successMessage,
+		Data:    document,
 	}
 
 	response.JSON(w)

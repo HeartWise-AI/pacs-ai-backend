@@ -27,28 +27,26 @@ type InferenceCommandRepository struct {
 	postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
-// DeleteInferenceModel deletes an inference model
-func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.Context, ID string) error {
-	// firestore client
+// deleteFirestoreDocument deletes document ID from a Firestore collection.
+func (repository *InferenceCommandRepository) deleteFirestoreDocument(ctx context.Context, collection, ID string) error {
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
-	// delete inference model
-	var model entity.InferenceModel
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
+	_, err = firestoreClient.Doc(fmt.Sprintf("%s/%s", collection, ID)).Delete(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
 	return nil
+}
+
+// DeleteInferenceModel deletes an inference model
+func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.Context, ID string) error {
+	return repository.deleteFirestoreDocument(ctx, (&entity.InferenceModel{}).GetModelName(), ID)
 }
 
 // DeleteInferenceIngestionJob deletes an inference ingestion job
@@ -86,74 +84,17 @@ func (repository *InferenceCommandRepository) DeleteInferenceIngestionJobByConta
 
 // DeleteModelFeedback deletes model feedback
 func (repository *InferenceCommandRepository) DeleteModelFeedback(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	// delete model feedback
-	var model entity.ModelFeedback
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
+	return repository.deleteFirestoreDocument(ctx, (&entity.ModelFeedback{}).GetModelName(), ID)
 }
 
 // DeleteModelFeedbackAnswer deletes model feedback answer
 func (repository *InferenceCommandRepository) DeleteModelFeedbackAnswer(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	// delete model feedback answer
-	var model entity.ModelFeedbackAnswer
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
+	return repository.deleteFirestoreDocument(ctx, (&entity.ModelFeedbackAnswer{}).GetModelName(), ID)
 }
 
 // DeleteOnboardingModelQuestionnaireAnswer deletes an onboarding model questionnaire answer
 func (repository *InferenceCommandRepository) DeleteOnboardingModelQuestionnaireAnswer(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	// delete onboarding model questionnaire answer
-	var answer entity.OnboardingModelQuestionnaireAnswer
-
-	collectionPath := fmt.Sprintf("%s/%s", answer.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
+	return repository.deleteFirestoreDocument(ctx, (&entity.OnboardingModelQuestionnaireAnswer{}).GetModelName(), ID)
 }
 
 // InsertModelFeedbackAnswer inserts a new  model feedback answer

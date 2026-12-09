@@ -477,124 +477,30 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 
 // RestartInferenceModelContainer restarts an inference model container
 func (controller *InferenceCommandController) RestartInferenceModelContainer(w http.ResponseWriter, r *http.Request) {
-	containerID := chi.URLParam(r, "containerID")
-	if len(containerID) == 0 {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusBadRequest,
-			Success:   false,
-			Message:   "Invalid container ID.",
-			ErrorCode: apiError.InvalidRequestPayload,
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	err := controller.InferenceCommandServiceInterface.RestartInferenceModelContainer(r.Context(), tenantID, containerID)
-	if err != nil {
-		var httpCode int
-		var errorMsg string
-
-		switch err.Error() {
-		case apiError.MissingRecord:
-			httpCode = http.StatusNotFound
-			errorMsg = "Inference model container not found."
-		case apiError.DockerError:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Docker service encountered an error."
-		case apiError.InferenceUpgradeConflict:
-			httpCode = http.StatusConflict
-			errorMsg = "A model deployment is in progress. Try again when it has finished."
-		case apiError.InferenceUpgradeUnavailable:
-			httpCode = http.StatusServiceUnavailable
-			errorMsg = "Model deployment state is unavailable. Try again later."
-		default:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Please contact technical support."
-		}
-
-		response := viewmodels.HTTPResponseVM{
-			Status:    httpCode,
-			Success:   false,
-			Message:   errorMsg,
-			ErrorCode: err.Error(),
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully restarted inference model container.",
-	}
-
-	response.JSON(w)
+	runContainerLifecycleAction(w, r, controller.InferenceCommandServiceInterface.RestartInferenceModelContainer,
+		"Successfully restarted inference model container.")
 }
 
 // StartInferenceModelContainer starts an inference model container
 func (controller *InferenceCommandController) StartInferenceModelContainer(w http.ResponseWriter, r *http.Request) {
-	containerID := chi.URLParam(r, "containerID")
-	if len(containerID) == 0 {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusBadRequest,
-			Success:   false,
-			Message:   "Invalid container ID.",
-			ErrorCode: apiError.InvalidRequestPayload,
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	err := controller.InferenceCommandServiceInterface.StartInferenceModelContainer(r.Context(), tenantID, containerID)
-	if err != nil {
-		var httpCode int
-		var errorMsg string
-
-		switch err.Error() {
-		case apiError.MissingRecord:
-			httpCode = http.StatusNotFound
-			errorMsg = "Inference model container not found."
-		case apiError.DockerError:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Docker service encountered an error."
-		case apiError.InferenceUpgradeConflict:
-			httpCode = http.StatusConflict
-			errorMsg = "A model deployment is in progress. Try again when it has finished."
-		case apiError.InferenceUpgradeUnavailable:
-			httpCode = http.StatusServiceUnavailable
-			errorMsg = "Model deployment state is unavailable. Try again later."
-		default:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Please contact technical support."
-		}
-
-		response := viewmodels.HTTPResponseVM{
-			Status:    httpCode,
-			Success:   false,
-			Message:   errorMsg,
-			ErrorCode: err.Error(),
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully started inference model container.",
-	}
-
-	response.JSON(w)
+	runContainerLifecycleAction(w, r, controller.InferenceCommandServiceInterface.StartInferenceModelContainer,
+		"Successfully started inference model container.")
 }
 
 // StopInferenceModelContainer stops an inference model container
 func (controller *InferenceCommandController) StopInferenceModelContainer(w http.ResponseWriter, r *http.Request) {
+	runContainerLifecycleAction(w, r, controller.InferenceCommandServiceInterface.StopInferenceModelContainer,
+		"Successfully stopped inference model container.")
+}
+
+// runContainerLifecycleAction applies a start, stop or restart to the
+// container named in the URL and writes the shared response.
+func runContainerLifecycleAction(
+	w http.ResponseWriter,
+	r *http.Request,
+	action func(ctx context.Context, tenantID, containerID string) error,
+	successMessage string,
+) {
 	containerID := chi.URLParam(r, "containerID")
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -609,7 +515,7 @@ func (controller *InferenceCommandController) StopInferenceModelContainer(w http
 	}
 
 	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	err := controller.InferenceCommandServiceInterface.StopInferenceModelContainer(r.Context(), tenantID, containerID)
+	err := action(r.Context(), tenantID, containerID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -646,7 +552,7 @@ func (controller *InferenceCommandController) StopInferenceModelContainer(w http
 	response := viewmodels.HTTPResponseVM{
 		Status:  http.StatusOK,
 		Success: true,
-		Message: "Successfully stopped inference model container.",
+		Message: successMessage,
 	}
 
 	response.JSON(w)

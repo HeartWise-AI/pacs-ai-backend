@@ -878,55 +878,24 @@ func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http
 
 // StartInferenceIngestionJob starts an inference ingestion job
 func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
-	ID := chi.URLParam(r, "ID")
-	if len(ID) == 0 {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusBadRequest,
-			Success:   false,
-			Message:   "Invalid job ID.",
-			ErrorCode: apiError.InvalidRequestPayload,
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	err := controller.InferenceCommandServiceInterface.StartInferenceIngestionJob(context.TODO(), ID)
-	if err != nil {
-		var httpCode int
-		var errorMsg string
-
-		switch err.Error() {
-		case apiError.DockerError:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Docker service encountered an error."
-		default:
-			httpCode = http.StatusInternalServerError
-			errorMsg = "Please contact technical support."
-		}
-
-		response := viewmodels.HTTPResponseVM{
-			Status:    httpCode,
-			Success:   false,
-			Message:   errorMsg,
-			ErrorCode: err.Error(),
-		}
-
-		response.JSON(w)
-		return
-	}
-
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully started inference ingestion job.",
-	}
-
-	response.JSON(w)
+	runIngestionJobAction(w, r, controller.InferenceCommandServiceInterface.StartInferenceIngestionJob,
+		"Successfully started inference ingestion job.")
 }
 
 // StopInferenceInferenceJob stops an inference ingestion job
 func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.ResponseWriter, r *http.Request) {
+	runIngestionJobAction(w, r, controller.InferenceCommandServiceInterface.StopInferenceIngestionJob,
+		"Successfully stopped inference ingestion job.")
+}
+
+// runIngestionJobAction starts or stops the ingestion job named in the URL
+// and writes the shared response.
+func runIngestionJobAction(
+	w http.ResponseWriter,
+	r *http.Request,
+	action func(ctx context.Context, ID string) error,
+	successMessage string,
+) {
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -940,7 +909,7 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.StopInferenceIngestionJob(context.TODO(), ID)
+	err := action(context.TODO(), ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -968,7 +937,7 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 	response := viewmodels.HTTPResponseVM{
 		Status:  http.StatusOK,
 		Success: true,
-		Message: "Successfully stopped inference ingestion job.",
+		Message: successMessage,
 	}
 
 	response.JSON(w)
