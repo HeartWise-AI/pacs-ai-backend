@@ -122,7 +122,7 @@ func (service *InferenceQueryService) RemoveStudyRunLabel(ctx context.Context, d
 		return types.RunLabels{}, err
 	}
 	tenantID, jobID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyServiceJobID)
-	labels, err := service.RunLabelProvider.RemoveJobLabel(ctx, tenantID, jobID, label)
+	labels, err := service.RunLabelProvider.RemoveJobLabel(ctx, tenantID, jobID, label, data.UserID)
 	if err != nil {
 		return types.RunLabels{}, runLabelError(tenantID, jobID, err)
 	}

@@ -1,9 +1,11 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/inference/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
@@ -29,6 +32,32 @@ type ViewerModelRunRequest struct {
 
 // viewerRunOrigins are the origins a viewer may claim for its run.
 var viewerRunOrigins = map[string]bool{"": true, "viewer-request": true, "upload-autorun": true, "wake-run": true}
+
+// ViewerUploadChecker tells whether a study is a live user upload of the
+// tenant (tenant_study_uploads).
+type ViewerUploadChecker interface {
+	IsLiveTenantUpload(ctx context.Context, tenantID, studyInstanceUID string) (bool, error)
+}
+
+// checkedViewerOrigin keeps upload-autorun only for a study the tenant
+// uploaded; any other claim of it is recorded as client-upload-autorun, which
+// the AI usage log shows as viewer-request with x-client_origin. wake-run has
+// no server-side record and is logged as client-claimed (medlog.Build).
+func checkedViewerOrigin(ctx context.Context, uploads ViewerUploadChecker, tenantID, studyInstanceUID, origin string) string {
+	if origin != medlog.OriginUploadAutorun {
+		return origin
+	}
+	if uploads != nil {
+		uploaded, err := uploads.IsLiveTenantUpload(ctx, tenantID, strings.TrimSpace(studyInstanceUID))
+		if err == nil && uploaded {
+			return origin
+		}
+		if err != nil {
+			log.Printf("[Viewer run] upload check failed, origin logged as client-claimed: %v", err)
+		}
+	}
+	return medlog.OriginClaimedUploadAutorun
+}
 
 // ViewerModelRunResponse is returned with 201 after a viewer run is created.
 type ViewerModelRunResponse struct {
@@ -175,6 +204,7 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		writeModelAccessError(w, code)
 		return
 	}
+	origin := checkedViewerOrigin(r.Context(), controller.ViewerUploads, tenantID, chi.URLParam(r, "studyInstanceUID"), request.Origin)
 
 	result, err := controller.InferenceCommandServiceInterface.CreateViewerModelRun(r.Context(), serviceTypes.CreateViewerModelRun{
 		TenantID:           tenantID,
@@ -183,7 +213,7 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		ModelRef:           chi.URLParam(r, "modelId"),
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		Modality:           request.Modality,
-		Origin:             request.Origin,
+		Origin:             origin,
 	})
 	if err != nil {
 		if writeInferenceQuotaError(w, err) {

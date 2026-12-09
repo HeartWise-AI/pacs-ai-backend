@@ -367,6 +367,7 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	})
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
+		ViewerUploads:                    orthancStudyUploadRepository(),
 		ModelWake:                        modelWake,
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
 		GPUAdministration:                gpuAdministration,
@@ -670,6 +671,9 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 			Studies: orthancAPI,
 		},
 		LiveUploads: orthancStudyUploadRepository(),
+	}
+	if recorder, ok := medLogRecorder().(*medlog.Recorder); ok && recorder != nil {
+		service.MedLog = recorder
 	}
 
 	return service

@@ -117,9 +117,14 @@ func (service *StudyServiceDispatcher) AddJobLabel(ctx context.Context, tenantID
 }
 
 // RemoveJobLabel takes a label off a tenant job (matched without case).
-func (service *StudyServiceDispatcher) RemoveJobLabel(ctx context.Context, tenantID, jobID, label string) (serviceTypes.StudyServiceJobLabels, error) {
+// removedBy (the user) is sent so the AI usage log names who removed it.
+func (service *StudyServiceDispatcher) RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string) (serviceTypes.StudyServiceJobLabels, error) {
 	var labels serviceTypes.StudyServiceJobLabels
-	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobLabelsPath(jobID), url.Values{"label": []string{label}}, nil, &labels)
+	query := url.Values{"label": []string{label}}
+	if removedBy = strings.TrimSpace(removedBy); removedBy != "" {
+		query.Set("removedBy", removedBy)
+	}
+	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobLabelsPath(jobID), query, nil, &labels)
 	return labels, err
 }
 

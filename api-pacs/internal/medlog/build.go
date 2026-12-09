@@ -55,6 +55,9 @@ type Source struct {
 	Local map[string]any `json:"local,omitempty"`
 }
 
+// ProducerAPIPacs is the producer of the events api-pacs writes itself.
+const ProducerAPIPacs = "api-pacs"
+
 // Source kinds.
 const (
 	SourceIngestionJob  = "ingestion-job"
@@ -88,6 +91,34 @@ func TriggerCode(runTrigger, runOrigin, source string) string {
 		return "chat-turn"
 	}
 	return ""
+}
+
+// Run origins a viewer claims in its run request (api-pacs checks what it can).
+const (
+	// OriginUploadAutorun is a run started by the drop-to-analyse upload, on a
+	// study api-pacs found in the tenant's live uploads.
+	OriginUploadAutorun = "upload-autorun"
+	// OriginWakeRun is a run started after waking a sleeping model. No server
+	// record says so: it is logged with x-origin_source "client".
+	OriginWakeRun = "wake-run"
+	// OriginClaimedUploadAutorun is stored when a viewer claimed
+	// upload-autorun for a study that is not a live upload of its tenant: the
+	// run is logged as viewer-request with x-client_origin upload-autorun.
+	OriginClaimedUploadAutorun = "client-upload-autorun"
+)
+
+// viewerClaim returns the origin to log for a viewer run and marks in x what
+// only the client said.
+func viewerClaim(x map[string]any, origin string) string {
+	switch strings.TrimSpace(origin) {
+	case OriginWakeRun:
+		x["x-origin_source"] = "client"
+	case OriginClaimedUploadAutorun:
+		x["x-origin_source"] = "client"
+		x["x-client_origin"] = OriginUploadAutorun
+		return "viewer-request"
+	}
+	return origin
 }
 
 // reasonCode keeps a reason code that fits the code pattern and hashes one
@@ -155,10 +186,18 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 			document.Model.Kind = "vision"
 		}
 	}
-	if source.Producer != "" && source.Producer != "api-pacs" {
-		document.Producer = source.Producer
+	// Every new event names its producer; api-pacs when the source names none.
+	// Stored events are never rebuilt (the chain hash covers the stored bytes),
+	// so events chained before this field was set keep no producer.
+	document.Producer = ProducerAPIPacs
+	if producer := strings.TrimSpace(source.Producer); producer != "" {
+		document.Producer = producer
 	}
-	if code := TriggerCode(source.RunTrigger, source.RunOrigin, source.Source); code != "" && row.EventType != UserFeedback {
+	runOrigin := source.RunOrigin
+	if source.Source == SourceIngestionJob {
+		runOrigin = viewerClaim(document.X, runOrigin)
+	}
+	if code := TriggerCode(source.RunTrigger, runOrigin, source.Source); code != "" && row.EventType != UserFeedback {
 		document.Trigger = &Code{System: SystemTrigger, Code: code}
 	}
 	if source.StudyInstanceUID != "" {

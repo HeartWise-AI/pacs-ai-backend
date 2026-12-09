@@ -124,7 +124,7 @@ func TestMedLogCentralIntake(t *testing.T) {
 		t.Fatalf("verify: %+v %v", report, err)
 	}
 	_, all := esGet(t, "POST", url+"/"+IndexName(centralTenant)+"/_search?size=100", user, password, `{"query":{"match_all":{}}}`)
-	for _, want := range []string{`"code":"upload-autorun"`, `"code":"chat-agent"`, `"code":"chat-turn"`, `"rating":{"code":"down"`, `"producer":"cardio-agent"`, `"kind":"llm"`} {
+	for _, want := range []string{`"code":"upload-autorun"`, `"code":"chat-agent"`, `"code":"chat-turn"`, `"rating":{"code":"down"`, `"producer":"cardio-agent"`, `"kind":"llm"`, `"producer":"api-pacs"`} {
 		if !strings.Contains(strings.ReplaceAll(all, " ", ""), want) {
 			t.Errorf("Elasticsearch has no %s", want)
 		}
