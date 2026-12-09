@@ -27,6 +27,10 @@ type FeedbackDraft struct {
 	// the model execution in the log.
 	ExecutionID     string
 	ProcessingRunID string
+	// StudyServiceJobID names the rated study-service job when the vote
+	// names no execution (a report the drawer shows from study-service): the
+	// vote joins the run that job is logged under.
+	StudyServiceJobID string
 	// ModelID names the rated model when the vote names no execution (old
 	// votes saved before votes named the rated result): it is then logged as
 	// a vote on the model as a whole.
@@ -58,7 +62,7 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 	if tenantID == "" || strings.TrimSpace(draft.FeedbackID) == "" {
 		return false, ErrNoRun
 	}
-	if executionID == "" {
+	if executionID == "" && strings.TrimSpace(draft.StudyServiceJobID) == "" {
 		if strings.TrimSpace(draft.ModelID) == "" {
 			return false, ErrNoRun
 		}
@@ -73,6 +77,19 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if executionID == "" {
+		executionID, err = studyServiceJobRun(ctx, tx, tenantID, draft.StudyServiceJobID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if executionID == "" {
+		if strings.TrimSpace(draft.ModelID) == "" {
+			return false, ErrNoRun
+		}
+		_ = tx.Rollback()
+		return r.recordModelVote(ctx, tenantID, draft)
+	}
 
 	job, parent, err := executionOutput(ctx, tx, tenantID, executionID, at)
 	if err != nil {
@@ -84,6 +101,7 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 		ProcessingRunID:  draft.ProcessingRunID,
 		ModelName:        job.ModelName,
 		ModelVersion:     job.ModelVersion,
+		ModelKind:        job.ModelKind,
 		Modality:         job.Modality,
 		StudyInstanceUID: job.Study,
 		UserID:           draft.UserID,
@@ -120,8 +138,85 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 type executionJob struct {
 	ModelName    string
 	ModelVersion string
+	ModelKind    string
 	Modality     string
 	Study        string
+}
+
+// StudyServiceJobExecution returns the api-pacs execution that dispatched a
+// study-service job (ingestion_processing_jobs.id, its MedLog run_id), or ""
+// when api-pacs did not dispatch it.
+func (r *Recorder) StudyServiceJobExecution(ctx context.Context, tenantID, jobID string) (string, error) {
+	if r == nil || r.DB == nil {
+		return "", errors.New("medlog: no database")
+	}
+	tenantID, jobID = strings.TrimSpace(tenantID), strings.TrimSpace(jobID)
+	if tenantID == "" || jobID == "" {
+		return "", nil
+	}
+	var execution string
+	err := r.DB.GetContext(ctx, &execution, studyServiceJobExecutionQuery, tenantID, jobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return execution, err
+}
+
+// studyServiceJobExecutionQuery is the latest execution of a study-service job.
+const studyServiceJobExecutionQuery = `
+		SELECT id::text FROM ingestion_processing_jobs
+		 WHERE tenant_id = $1 AND study_service_job_id = $2
+		 ORDER BY created_at DESC LIMIT 1`
+
+// studyServiceJobRun returns the run a study-service job is logged under:
+// the api-pacs execution that dispatched it, else ss:<job> when study-service
+// logged it. Empty when the job names nothing logged.
+func studyServiceJobRun(ctx context.Context, tx *sqlx.Tx, tenantID, jobID string) (string, error) {
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return "", nil
+	}
+	var execution string
+	err := tx.GetContext(ctx, &execution, studyServiceJobExecutionQuery, tenantID, jobID)
+	if err == nil {
+		return execution, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	run := "ss:" + jobID
+	var logged bool
+	if err := tx.GetContext(ctx, &logged, `
+		SELECT EXISTS (SELECT 1 FROM medlog_outbox WHERE tenant_id = $1 AND run_id = $2 AND rejected_at IS NULL)`,
+		tenantID, run); err != nil {
+		return "", err
+	}
+	if logged {
+		return run, nil
+	}
+	return "", nil
+}
+
+// loggedRun reads a run api-pacs has no job for (a direct prediction
+// predict-<uuid>, a study-service run ss:<job>) from its events: the model is
+// in the source until the event is chained, in the document after.
+func loggedRun(ctx context.Context, tx *sqlx.Tx, tenantID, runID string) (executionJob, error) {
+	var job executionJob
+	err := tx.QueryRowxContext(ctx, `
+		SELECT COALESCE(source->>'model_name', document#>>'{model,name}', ''),
+		       COALESCE(source->>'model_version', document#>>'{model,version}', ''),
+		       COALESCE(source->>'model_kind', document#>>'{model,kind}', ''),
+		       COALESCE(source->>'modality', document->>'modality', ''),
+		       COALESCE(source->>'study_instance_uid', '')
+		  FROM medlog_outbox
+		 WHERE tenant_id = $1 AND run_id = $2 AND rejected_at IS NULL
+		   AND event_type IN ('inference-start', 'human-output')
+		 ORDER BY seq DESC
+		 LIMIT 1`, tenantID, runID).Scan(&job.ModelName, &job.ModelVersion, &job.ModelKind, &job.Modality, &job.Study)
+	if errors.Is(err, sql.ErrNoRows) {
+		return job, ErrNoRun
+	}
+	return job, err
 }
 
 // executionOutput reads a tenant's model execution and the event the user saw
@@ -138,26 +233,31 @@ func executionOutput(ctx context.Context, tx *sqlx.Tx, tenantID, executionID str
 		  FROM ingestion_processing_jobs j
 		  LEFT JOIN ingestion_candidates c ON c.id = j.candidate_id
 		 WHERE j.tenant_id = $1 AND j.id = $2`, tenantID, executionID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return executionJob{}, "", ErrNoRun
-	}
-	if err != nil {
+	var job executionJob
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Not a job: a run api-pacs logged without one (predict-, ss:).
+		if job, err = loggedRun(ctx, tx, tenantID, executionID); err != nil {
+			return job, "", err
+		}
+	case err != nil:
 		return executionJob{}, "", err
-	}
-	job := executionJob{ModelName: row.ModelName}
-	if row.ModelVersion != nil {
-		job.ModelVersion = *row.ModelVersion
-	}
-	if row.Modality != nil {
-		job.Modality = *row.Modality
-	}
-	if row.Study != nil {
-		job.Study = *row.Study
+	default:
+		job.ModelName = row.ModelName
+		if row.ModelVersion != nil {
+			job.ModelVersion = *row.ModelVersion
+		}
+		if row.Modality != nil {
+			job.Modality = *row.Modality
+		}
+		if row.Study != nil {
+			job.Study = *row.Study
+		}
 	}
 	var parent string
 	err = tx.GetContext(ctx, &parent, `
 		SELECT event_id::text FROM medlog_outbox
-		 WHERE tenant_id = $1 AND run_id = $2 AND event_type = 'human-output'
+		 WHERE tenant_id = $1 AND run_id = $2 AND event_type = 'human-output' AND rejected_at IS NULL
 		 ORDER BY (event_time <= $3) DESC, seq DESC
 		 LIMIT 1`, tenantID, executionID, at)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -472,7 +472,7 @@ func TestDirectPredictionChargesAcceptedWorkAndRefundsDispatchFailure(t *testing
 			}
 
 			response, err := service.predictInferenceModelWithQuota(
-				context.Background(), "tenant-a", strings.Repeat("a", 64), "model-container", &userID, dockerInferenceTypes.PredictRequest{},
+				context.Background(), "tenant-a", strings.Repeat("a", 64), "model-container", &userID, dockerInferenceTypes.PredictRequest{}, nil,
 			)
 
 			if test.predictErr == nil {
@@ -501,7 +501,7 @@ func TestDirectPredictionDoesNotDispatchWhenQuotaRejectsReservation(t *testing.T
 	}
 
 	_, err := service.predictInferenceModelWithQuota(
-		context.Background(), "tenant-a", strings.Repeat("a", 64), "model-container", &userID, dockerInferenceTypes.PredictRequest{},
+		context.Background(), "tenant-a", strings.Repeat("a", 64), "model-container", &userID, dockerInferenceTypes.PredictRequest{}, nil,
 	)
 
 	require.EqualError(t, err, apiError.InferenceConcurrencyExceeded)
@@ -524,7 +524,7 @@ func TestDirectPredictionUsesManagedPredictorAndPreservesQuotaFinalization(t *te
 
 	response, err := service.predictInferenceModelWithQuota(
 		context.Background(), "tenant-a", containerID, "model-container", &userID,
-		dockerInferenceTypes.PredictRequest{},
+		dockerInferenceTypes.PredictRequest{}, nil,
 	)
 
 	require.NoError(t, err)

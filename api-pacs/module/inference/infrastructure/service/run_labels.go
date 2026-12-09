@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/accessctx"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -104,7 +105,7 @@ func (service *InferenceQueryService) AddStudyRunLabel(ctx context.Context, data
 		return types.RunLabels{}, false, err
 	}
 	tenantID, jobID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyServiceJobID)
-	labels, added, err := service.RunLabelProvider.AddJobLabel(ctx, tenantID, jobID, label, data.UserID)
+	labels, added, err := service.RunLabelProvider.AddJobLabel(ctx, tenantID, jobID, label, data.UserID, service.runLabelAudit(ctx, tenantID, jobID))
 	if err != nil {
 		return types.RunLabels{}, false, runLabelError(tenantID, jobID, err)
 	}
@@ -122,12 +123,36 @@ func (service *InferenceQueryService) RemoveStudyRunLabel(ctx context.Context, d
 		return types.RunLabels{}, err
 	}
 	tenantID, jobID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyServiceJobID)
-	labels, err := service.RunLabelProvider.RemoveJobLabel(ctx, tenantID, jobID, label, data.UserID)
+	labels, err := service.RunLabelProvider.RemoveJobLabel(ctx, tenantID, jobID, label, data.UserID, service.runLabelAudit(ctx, tenantID, jobID))
 	if err != nil {
 		return types.RunLabels{}, runLabelError(tenantID, jobID, err)
 	}
 	log.Printf("[Run labels] removed tenant_id=%s job_id=%s user_id=%s", tenantID, jobID, data.UserID)
 	return viewerRunLabels(labels), nil
+}
+
+// StudyServiceJobExecutionResolver finds the api-pacs execution that
+// dispatched a study-service job: ingestion_processing_jobs.id, the run_id
+// MedLog logs that run under.
+type StudyServiceJobExecutionResolver interface {
+	StudyServiceJobExecution(ctx context.Context, tenantID, jobID string) (string, error)
+}
+
+// runLabelAudit gathers what study-service needs to log a label change: the
+// execution of a run api-pacs dispatched (study-service never receives it)
+// and the caller's role. A failed lookup only loses the link.
+func (service *InferenceQueryService) runLabelAudit(ctx context.Context, tenantID, jobID string) types.RunLabelAudit {
+	audit := types.RunLabelAudit{RaterRole: accessctx.Role(ctx)}
+	if service.MedLogRuns == nil {
+		return audit
+	}
+	executionID, err := service.MedLogRuns.StudyServiceJobExecution(ctx, tenantID, jobID)
+	if err != nil {
+		log.Printf("[Run labels] cannot resolve the execution tenant_id=%s job_id=%s err=%v", tenantID, jobID, err)
+		return audit
+	}
+	audit.ExecutionID = executionID
+	return audit
 }
 
 // GetRunLabelCatalog lists the labels the tenant has used, for suggestions.

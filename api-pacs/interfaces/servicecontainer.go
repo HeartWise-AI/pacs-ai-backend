@@ -585,6 +585,14 @@ func medLogRecorder() inferenceService.MedLogRecorder {
 	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
 }
 
+// medLogRuns resolves the execution of a study-service job for run labels.
+func medLogRuns() inferenceService.StudyServiceJobExecutionResolver {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
 // MedLogIntakeHandler serves POST /v1/internal/medlog/events for other
 // services' AI usage events.
 func MedLogIntakeHandler() *medlogintake.Handler {
@@ -610,9 +618,12 @@ func MedLogWorker() *medlog.Worker {
 	return worker
 }
 
+// configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
+// It is on unless set to an explicit false: a job without a processing run is
+// logged without the run that says who or what started it.
 func configuredProcessingRunIDRequirement() bool {
 	required, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("INFERENCE_REQUIRE_PROCESSING_RUN_ID")))
-	return err == nil && required
+	return err != nil || required
 }
 
 func configuredStudyServiceDispatchConcurrency() int {
@@ -795,6 +806,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunLabelProvider:                  studyResults,
+		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,

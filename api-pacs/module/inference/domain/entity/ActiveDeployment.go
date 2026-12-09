@@ -16,6 +16,19 @@ func ExpectedDeployment(ctx context.Context) (ActiveDeployment, bool) {
 	return deployment, ok
 }
 
+type studyServiceJobContextKey struct{}
+
+// WithStudyServiceJob names the study-service job a gateway call serves.
+func WithStudyServiceJob(ctx context.Context, jobID string) context.Context {
+	return context.WithValue(ctx, studyServiceJobContextKey{}, jobID)
+}
+
+// StudyServiceJobFromContext returns the job named by WithStudyServiceJob.
+func StudyServiceJobFromContext(ctx context.Context) (string, bool) {
+	jobID, ok := ctx.Value(studyServiceJobContextKey{}).(string)
+	return jobID, ok && jobID != ""
+}
+
 // ActiveDeployment is the internal, tenant-scoped execution contract. ContainerID
 // is immutable: a queued job must never resolve a mutable Docker name again.
 type ActiveDeployment struct {

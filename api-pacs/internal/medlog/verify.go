@@ -36,10 +36,16 @@ type VerifyReport struct {
 	SetAside  int   `json:"set_aside"`
 	// Missing counts events shipped over a minute ago that come after the
 	// end of the stored chain: they should be in Elasticsearch.
-	Missing       int    `json:"missing_from_elasticsearch"`
-	OK            bool   `json:"ok"`
-	Problem       string `json:"problem,omitempty"`
-	SchemaInvalid int    `json:"schema_invalid"`
+	Missing int `json:"missing_from_elasticsearch"`
+	// JobsWithoutStart counts processing jobs created since the tenant's log
+	// began that have no inference-start, and FinishedJobsWithoutOutput the
+	// finished ones that have no human-output: the job trigger (migration
+	// 000020) swallows its errors as a WARNING, so they show up only here.
+	JobsWithoutStart          int    `json:"jobs_without_start"`
+	FinishedJobsWithoutOutput int    `json:"finished_jobs_without_output"`
+	OK                        bool   `json:"ok"`
+	Problem                   string `json:"problem,omitempty"`
+	SchemaInvalid             int    `json:"schema_invalid"`
 }
 
 // Verify walks a tenant's whole chain from its first event, checks every
@@ -81,6 +87,9 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Missing, &databaseHash); err != nil {
 			return report, err
 		}
+		if err := db.QueryRowxContext(ctx, jobCoverageQuery, tenantID).Scan(&report.JobsWithoutStart, &report.FinishedJobsWithoutOutput); err != nil {
+			return report, fmt.Errorf("job coverage: %w", err)
+		}
 	}
 	switch {
 	case report.Problem != "":
@@ -92,10 +101,30 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 		report.Problem = fmt.Sprintf("event %d differs from the one the database chained", report.LastSeq)
 	case report.Missing > 0:
 		report.Problem = fmt.Sprintf("%d shipped events are missing from Elasticsearch after seq %d", report.Missing, report.LastSeq)
+	case report.SetAside > 0:
+		// A set-aside event is never chained: the log lacks it.
+		report.Problem = fmt.Sprintf("%d events were set aside and are not in the chain", report.SetAside)
+	case report.JobsWithoutStart > 0 || report.FinishedJobsWithoutOutput > 0:
+		report.Problem = fmt.Sprintf("%d jobs have no inference-start and %d finished jobs have no human-output",
+			report.JobsWithoutStart, report.FinishedJobsWithoutOutput)
 	}
 	report.OK = report.Problem == ""
 	return report, nil
 }
+
+// jobCoverageQuery counts a tenant's processing jobs the log should hold but
+// does not. Only jobs created since the tenant's first logged event count:
+// older jobs were never logged, unless they finished later (back-filled).
+const jobCoverageQuery = `
+	WITH since AS (SELECT MIN(created_at) AS at FROM medlog_outbox WHERE tenant_id = $1)
+	SELECT COUNT(*) FILTER (WHERE NOT EXISTS (
+	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND o.run_id = j.id::text
+	              AND o.event_type = 'inference-start')),
+	       COUNT(*) FILTER (WHERE j.status::text IN ('completed', 'failed', 'skipped', 'cancelled') AND NOT EXISTS (
+	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND o.run_id = j.id::text
+	              AND o.event_type = 'human-output'))
+	  FROM ingestion_processing_jobs j, since
+	 WHERE j.tenant_id = $1 AND since.at IS NOT NULL AND j.created_at >= since.at`
 
 // ElasticsearchSource reads a tenant's data stream in chain order with
 // search_after.

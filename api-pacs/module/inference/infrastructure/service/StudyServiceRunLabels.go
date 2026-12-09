@@ -27,12 +27,21 @@ var errStudyServiceRunLabelNotFound = errors.New("study-service run label not fo
 // too many labels.
 var errStudyServiceRunLabelInvalid = errors.New("study-service run label invalid")
 
+// Headers that carry a label change's audit facts to study-service, for its
+// MedLog event: the execution api-pacs logged the run under, and the role of
+// the user who changed the label.
+const (
+	runLabelExecutionHeader = "X-PACS-Execution-Id"
+	runLabelRaterRoleHeader = "X-PACS-Rater-Role"
+)
+
 func (service *StudyServiceDispatcher) runLabelRequest(
 	ctx context.Context,
 	method, tenantID, path string,
 	query url.Values,
 	body any,
 	out any,
+	audit ...serviceTypes.RunLabelAudit,
 ) (int, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(service.StudyServiceBaseURL), "/")
 	if baseURL == "" {
@@ -63,6 +72,14 @@ func (service *StudyServiceDispatcher) runLabelRequest(
 	}
 	req.Header.Set("X-Request-ID", generateID())
 	req.Header.Set("X-Tenant-ID", tenantID)
+	for _, facts := range audit {
+		if id := strings.TrimSpace(facts.ExecutionID); id != "" {
+			req.Header.Set(runLabelExecutionHeader, id)
+		}
+		if role := strings.TrimSpace(facts.RaterRole); role != "" {
+			req.Header.Set(runLabelRaterRoleHeader, role)
+		}
+	}
 	service.applyBearerToken(req, service.StudyServiceOperatorToken)
 
 	resp, err := service.StudyServiceClient.Do(req)
@@ -103,13 +120,13 @@ func (service *StudyServiceDispatcher) GetJobLabels(ctx context.Context, tenantI
 
 // AddJobLabel puts a label on a tenant job; added is false when the run
 // already had it in any case.
-func (service *StudyServiceDispatcher) AddJobLabel(ctx context.Context, tenantID, jobID, label, createdBy string) (serviceTypes.StudyServiceJobLabels, bool, error) {
+func (service *StudyServiceDispatcher) AddJobLabel(ctx context.Context, tenantID, jobID, label, createdBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, bool, error) {
 	var labels serviceTypes.StudyServiceJobLabels
 	body := map[string]string{"label": label}
 	if createdBy = strings.TrimSpace(createdBy); createdBy != "" {
 		body["createdBy"] = createdBy
 	}
-	status, err := service.runLabelRequest(ctx, http.MethodPost, tenantID, jobLabelsPath(jobID), nil, body, &labels)
+	status, err := service.runLabelRequest(ctx, http.MethodPost, tenantID, jobLabelsPath(jobID), nil, body, &labels, audit)
 	if err != nil {
 		return serviceTypes.StudyServiceJobLabels{}, false, err
 	}
@@ -118,13 +135,13 @@ func (service *StudyServiceDispatcher) AddJobLabel(ctx context.Context, tenantID
 
 // RemoveJobLabel takes a label off a tenant job (matched without case).
 // removedBy (the user) is sent so the AI usage log names who removed it.
-func (service *StudyServiceDispatcher) RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string) (serviceTypes.StudyServiceJobLabels, error) {
+func (service *StudyServiceDispatcher) RemoveJobLabel(ctx context.Context, tenantID, jobID, label, removedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, error) {
 	var labels serviceTypes.StudyServiceJobLabels
 	query := url.Values{"label": []string{label}}
 	if removedBy = strings.TrimSpace(removedBy); removedBy != "" {
 		query.Set("removedBy", removedBy)
 	}
-	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobLabelsPath(jobID), query, nil, &labels)
+	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobLabelsPath(jobID), query, nil, &labels, audit)
 	return labels, err
 }
 

@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/accessctx"
+	accessEntity "api-pacs/module/access/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -22,6 +24,7 @@ type fakeRunLabelProvider struct {
 	added   []string
 	removed []string
 	users   []string
+	audits  []serviceTypes.RunLabelAudit
 }
 
 func (provider *fakeRunLabelProvider) GetJobLabels(_ context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJobLabels, bool, error) {
@@ -32,16 +35,18 @@ func (provider *fakeRunLabelProvider) GetJobLabels(_ context.Context, tenantID, 
 	return labels, ok, nil
 }
 
-func (provider *fakeRunLabelProvider) AddJobLabel(_ context.Context, tenantID, jobID, label, createdBy string) (serviceTypes.StudyServiceJobLabels, bool, error) {
+func (provider *fakeRunLabelProvider) AddJobLabel(_ context.Context, tenantID, jobID, label, createdBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, bool, error) {
 	provider.added = append(provider.added, label)
+	provider.audits = append(provider.audits, audit)
 	provider.users = append(provider.users, createdBy)
 	labels := provider.jobs[tenantID+"/"+jobID]
 	labels.Labels = append(labels.Labels, serviceTypes.RunLabel{Label: label, Key: strings.ToLower(label), Source: "user"})
 	return labels, true, nil
 }
 
-func (provider *fakeRunLabelProvider) RemoveJobLabel(_ context.Context, tenantID, jobID, label, _ string) (serviceTypes.StudyServiceJobLabels, error) {
+func (provider *fakeRunLabelProvider) RemoveJobLabel(_ context.Context, tenantID, jobID, label, _ string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, error) {
 	provider.removed = append(provider.removed, label)
+	provider.audits = append(provider.audits, audit)
 	if label == "absent" {
 		return serviceTypes.StudyServiceJobLabels{}, errStudyServiceRunLabelNotFound
 	}
@@ -164,10 +169,12 @@ func TestGetStudyLatestModelResultsPassesTheLabelAndListsRunLabels(t *testing.T)
 
 func TestStudyServiceDispatcherRunLabelRoutes(t *testing.T) {
 	type call struct{ method, path, query, tenant, auth, body string }
+	var executions, roles []string
 	var calls []call
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		calls = append(calls, call{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Get("X-Tenant-ID"), r.Header.Get("Authorization"), string(body)})
+		executions, roles = append(executions, r.Header.Get("X-PACS-Execution-Id")), append(roles, r.Header.Get("X-PACS-Rater-Role"))
 		switch {
 		case r.URL.Path == "/run-labels":
 			_, _ = w.Write([]byte(`{"labels":[{"label":"DIAGNOSTIC","key":"diagnostic","runCount":2,"lastUsedAt":null}]}`))
@@ -194,14 +201,14 @@ func TestStudyServiceDispatcherRunLabelRoutes(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found)
 
-	labels, added, err := dispatcher.AddJobLabel(ctx, "tenant-a", "job-1", "post PCI", "user-a")
+	labels, added, err := dispatcher.AddJobLabel(ctx, "tenant-a", "job-1", "post PCI", "user-a", serviceTypes.RunLabelAudit{ExecutionID: "exec-1", RaterRole: "cardiologist"})
 	require.NoError(t, err)
 	require.True(t, added)
 	require.Equal(t, "post PCI", labels.Labels[0].Label)
-	_, _, err = dispatcher.AddJobLabel(ctx, "tenant-a", "job-1", "toolong", "user-a")
+	_, _, err = dispatcher.AddJobLabel(ctx, "tenant-a", "job-1", "toolong", "user-a", serviceTypes.RunLabelAudit{})
 	require.ErrorIs(t, err, errStudyServiceRunLabelInvalid)
 
-	_, err = dispatcher.RemoveJobLabel(ctx, "tenant-a", "job-1", "post PCI", "user-a")
+	_, err = dispatcher.RemoveJobLabel(ctx, "tenant-a", "job-1", "post PCI", "user-a", serviceTypes.RunLabelAudit{RaterRole: "admin"})
 	require.NoError(t, err)
 	catalog, err := dispatcher.GetRunLabelCatalog(ctx, "tenant-a")
 	require.NoError(t, err)
@@ -211,4 +218,60 @@ func TestStudyServiceDispatcherRunLabelRoutes(t *testing.T) {
 
 	require.Equal(t, call{http.MethodPost, "/jobs/job-1/labels", "", "tenant-a", "Bearer operator", `{"createdBy":"user-a","label":"post PCI"}`}, calls[2])
 	require.Equal(t, call{http.MethodDelete, "/jobs/job-1/labels", "label=post+PCI&removedBy=user-a", "tenant-a", "Bearer operator", ""}, calls[4])
+	// The audit facts travel as headers on both changes, and only when known.
+	require.Equal(t, "exec-1", executions[2])
+	require.Equal(t, "cardiologist", roles[2])
+	require.Equal(t, "", executions[3])
+	require.Equal(t, "", roles[3])
+	require.Equal(t, "", executions[4])
+	require.Equal(t, "admin", roles[4])
+	require.Equal(t, "", roles[0], "reads carry no audit facts")
+}
+
+type fakeJobExecutions struct {
+	executions map[string]string
+	err        error
+	asked      []string
+}
+
+func (f *fakeJobExecutions) StudyServiceJobExecution(_ context.Context, tenantID, jobID string) (string, error) {
+	f.asked = append(f.asked, tenantID+"/"+jobID)
+	return f.executions[tenantID+"/"+jobID], f.err
+}
+
+func TestRunLabelChangesForwardTheExecutionAndTheCallersRole(t *testing.T) {
+	service, provider := runLabelService()
+	resolver := &fakeJobExecutions{executions: map[string]string{"tenant-a/job-1": "exec-auto-1"}}
+	service.MedLogRuns = resolver
+	target := serviceTypes.GetRunLabels{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"}
+	ctx := accessctx.WithAccess(context.Background(), accessEntity.Access{Role: "ADMIN", AllModels: true})
+
+	_, _, err := service.AddStudyRunLabel(ctx, serviceTypes.ChangeRunLabel{GetRunLabels: target, UserID: "user-a", Label: "post PCI"})
+	require.NoError(t, err)
+	_, err = service.RemoveStudyRunLabel(ctx, serviceTypes.ChangeRunLabel{GetRunLabels: target, UserID: "user-a", Label: "DIAGNOSTIC"})
+	require.NoError(t, err)
+
+	want := serviceTypes.RunLabelAudit{ExecutionID: "exec-auto-1", RaterRole: "ADMIN"}
+	require.Equal(t, []serviceTypes.RunLabelAudit{want, want}, provider.audits)
+	require.Equal(t, []string{"tenant-a/job-1", "tenant-a/job-1"}, resolver.asked)
+}
+
+func TestRunLabelChangeOnAStudyServiceOnlyRunOrAFailedLookupStillGoesThrough(t *testing.T) {
+	service, provider := runLabelService()
+	target := serviceTypes.GetRunLabels{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"}
+
+	// study-service's own run: no api-pacs execution.
+	service.MedLogRuns = &fakeJobExecutions{}
+	_, _, err := service.AddStudyRunLabel(context.Background(), serviceTypes.ChangeRunLabel{GetRunLabels: target, UserID: "user-a", Label: "a"})
+	require.NoError(t, err)
+	// The lookup fails: the label is still changed, without the link.
+	service.MedLogRuns = &fakeJobExecutions{err: errors.New("database down")}
+	_, _, err = service.AddStudyRunLabel(context.Background(), serviceTypes.ChangeRunLabel{GetRunLabels: target, UserID: "user-a", Label: "b"})
+	require.NoError(t, err)
+	// No resolver configured.
+	service.MedLogRuns = nil
+	_, _, err = service.AddStudyRunLabel(context.Background(), serviceTypes.ChangeRunLabel{GetRunLabels: target, UserID: "user-a", Label: "c"})
+	require.NoError(t, err)
+
+	require.Equal(t, []serviceTypes.RunLabelAudit{{}, {}, {}}, provider.audits)
 }

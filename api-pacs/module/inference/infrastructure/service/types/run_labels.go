@@ -53,6 +53,14 @@ type GetRunLabels struct {
 	AllowModel func(modelID string) bool
 }
 
+// RunLabelAudit is what study-service needs to log a label change in the AI
+// usage log: the api-pacs execution that dispatched the job (its MedLog
+// run_id; empty when api-pacs did not dispatch it) and the caller's role.
+type RunLabelAudit struct {
+	ExecutionID string
+	RaterRole   string
+}
+
 // ChangeRunLabel adds or removes one label of a run on behalf of UserID.
 type ChangeRunLabel struct {
 	GetRunLabels
