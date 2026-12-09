@@ -49,7 +49,7 @@ Rules:
 | | |
 |---|---|
 | URL (`STUDY_SERVICE_URL`) | `https://<PACS-AI host>:8443/study-service` (a name the 8443 certificate covers) |
-| TLS | nginx's 8443 listener uses its own certificate from `NGINX_REMOTE_TLS_DIR` (`server.crt`/`server.key`), e.g. the same self-signed pair as cardio-postgres's opt-in TLS (`secrets/cardio-postgres-tls`). It does not depend on the browser certificate on 443. The remote host trusts that certificate explicitly. |
+| TLS | nginx's 8443 listener uses its own certificate from `NGINX_REMOTE_TLS_DIR` (`server.crt`/`server.key`), e.g. the same self-signed pair as cardio-postgres's opt-in TLS (`secrets/cardio-postgres-tls`). It does not depend on the browser certificate on 443. The remote host trusts that certificate explicitly. Optionally, mount `client-ca.crt` to require mTLS client certificates signed by that CA (nginx verifies the client certificate against the CA and rejects connections without a valid client certificate). |
 | nginx gate | `NGINX_STUDY_SERVICE_ALLOWED_IP=<remote IP>` (nginx/.env); GET/HEAD only (`limit_except GET`); `X-Real-IP` set from the socket address; `/study-service` stripped. The same location also exists on 443 for when the browser certificate is renewed. Default `127.0.0.1` = closed. |
 | study-service gate | `STUDY_SERVICE_REMOTE_*` in `cardio-agent/study-service/.env`: token SHA-256, tenant, scopes `read,run`, allowed CIDR `<remote IP>/32`, trusted proxy = the Docker network nginx is on. |
 | Routes | the GET read routes of CardioAgent's `StudyServiceClient` (cardio-agent `study-service/docs/remote-token.md`); everything else 403. |
