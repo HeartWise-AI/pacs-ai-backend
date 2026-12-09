@@ -77,6 +77,12 @@ func main() {
 
 	// Logs the stored model votes of a tenant in the AI usage log, once:
 	//   api-pacs medlog-backfill-feedback <tenant-id>
+	// States, once, the trigger code of every logged model-run event that has
+	// no trigger field (appended annotations; stored events are not changed):
+	//   api-pacs medlog-annotate-triggers <tenant-id>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-annotate-triggers" {
+		os.Exit(medlogAnnotateTriggers(os.Args[2]))
+	}
 	if len(os.Args) > 2 && os.Args[1] == "medlog-backfill-feedback" {
 		os.Exit(medlogBackfillFeedback(os.Args[2]))
 	}
@@ -200,6 +206,28 @@ func medlogBackfillFeedback(tenantID string) int {
 	fmt.Println(string(out))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "back-fill failed:", err)
+		return 1
+	}
+	return 0
+}
+
+func medlogAnnotateTriggers(tenantID string) int {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	report, err := medlog.AnnotateTriggers(context.Background(), database.Conn, tenantID)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "annotate failed:", err)
 		return 1
 	}
 	return 0

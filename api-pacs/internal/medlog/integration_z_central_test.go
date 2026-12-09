@@ -102,6 +102,12 @@ func TestMedLogCentralIntake(t *testing.T) {
 		t.Fatalf("study-service batch: %+v %v", results, err)
 	}
 
+	// An old vote with no execution is a vote on the model.
+	if inserted, err := recorder.RecordFeedback(ctx, centralTenant, FeedbackDraft{FeedbackID: "fb-old", ModelID: "PanEcho",
+		UserID: "uid-c", Rating: "up", Action: "set", At: now}); err != nil || !inserted {
+		t.Fatalf("model vote: %v %v", inserted, err)
+	}
+
 	// Chain, ship and verify the tenant.
 	worker := &Worker{DB: db, Indexer: es}
 	if _, _, err := worker.Step(ctx); err != nil {
@@ -114,7 +120,7 @@ func TestMedLogCentralIntake(t *testing.T) {
 	}
 	refreshTenant(t, url, centralTenant)
 	report, err := Verify(ctx, db, centralTenant, &ElasticsearchSource{URL: url, Username: user, Password: password, TenantID: centralTenant})
-	if err != nil || !report.OK || report.Events != 8 {
+	if err != nil || !report.OK || report.Events != 9 {
 		t.Fatalf("verify: %+v %v", report, err)
 	}
 	_, all := esGet(t, "POST", url+"/"+IndexName(centralTenant)+"/_search?size=100", user, password, `{"query":{"match_all":{}}}`)
@@ -122,6 +128,22 @@ func TestMedLogCentralIntake(t *testing.T) {
 		if !strings.Contains(strings.ReplaceAll(all, " ", ""), want) {
 			t.Errorf("Elasticsearch has no %s", want)
 		}
+	}
+	// Events without a trigger field get an annotation stating it.
+	annotated, err := AnnotateTriggers(ctx, db, centralTenant)
+	if err != nil || annotated.Annotated != annotated.Missing || annotated.Unknown != 0 {
+		t.Fatalf("annotate: %+v %v", annotated, err)
+	}
+	if again, _ := AnnotateTriggers(ctx, db, centralTenant); again.Annotated != 0 {
+		t.Fatalf("annotating twice added %d", again.Annotated)
+	}
+	if _, _, err := worker.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refreshTenant(t, url, centralTenant)
+	report, err = Verify(ctx, db, centralTenant, &ElasticsearchSource{URL: url, Username: user, Password: password, TenantID: centralTenant})
+	if err != nil || !report.OK || report.Events != 9+annotated.Annotated {
+		t.Fatalf("verify after annotations: %+v %v", report, err)
 	}
 	for _, secret := range []string{"uid-c", "1.2.826.0.1.3680043.8.498.900"} {
 		if strings.Contains(all, secret) {

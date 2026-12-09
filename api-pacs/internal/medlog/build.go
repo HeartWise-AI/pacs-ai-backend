@@ -48,6 +48,7 @@ type Source struct {
 	Rating         string   `json:"rating,omitempty"`
 	ReasonCodes    []string `json:"reason_codes,omitempty"`
 	FeedbackAction string   `json:"feedback_action,omitempty"`
+	FeedbackScope  string   `json:"feedback_scope,omitempty"`
 	RaterRole      string   `json:"rater_role,omitempty"`
 	HasComment     bool     `json:"has_comment,omitempty"`
 	// Local fields sent by another service, already checked by the intake.
@@ -61,6 +62,7 @@ const (
 	SourceModelFeedback = "model-feedback"
 	SourceChat          = "chat"
 	SourceStudyService  = "study-service"
+	SourceAnnotation    = "annotation"
 )
 
 // TriggerCode is the coded trigger of a run: the run origin when one was
@@ -178,6 +180,7 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 		feedback := &Feedback{
 			Rating:     Code{System: SystemFeedbackRating, Code: source.Rating},
 			Action:     source.FeedbackAction,
+			Scope:      source.FeedbackScope,
 			RaterRole:  source.RaterRole,
 			HasComment: source.HasComment,
 		}

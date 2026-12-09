@@ -30,6 +30,9 @@ func (f *fakeFeedbackRecorder) RecordFeedback(_ context.Context, _ string, draft
 	if draft.ExecutionID == "job-running" {
 		return false, medlog.ErrNoOutput
 	}
+	if draft.ExecutionID == "" && draft.ModelID == "" {
+		return false, medlog.ErrNoRun
+	}
 	f.drafts = append(f.drafts, draft)
 	return true, nil
 }

@@ -113,13 +113,9 @@ func BackfillModelFeedback(ctx context.Context, reader ModelFeedbackReader, reco
 	}
 	for _, vote := range votes {
 		report.Votes++
-		if strings.TrimSpace(vote.ExecutionID) == "" {
-			report.NoExecution++
-			continue
-		}
 		reasons, hasComment := feedbackReasons(byVote[vote.ID])
 		inserted, err := recorder.RecordFeedback(ctx, tenantID, medlog.FeedbackDraft{
-			FeedbackID: vote.ID, ExecutionID: vote.ExecutionID, ProcessingRunID: vote.RunID, UserID: vote.UserID,
+			FeedbackID: vote.ID, ExecutionID: vote.ExecutionID, ProcessingRunID: vote.RunID, ModelID: vote.ModelID, UserID: vote.UserID,
 			Rating: feedbackRating(vote.FeedbackType), Action: "set", ReasonCodes: reasons, HasComment: hasComment,
 			At: unixTime(vote.UpdatedAt, vote.CreatedAt), Backfilled: true,
 		})

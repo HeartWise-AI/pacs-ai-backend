@@ -42,10 +42,15 @@ const (
 	HumanOutput      = "human-output"
 	UserFeedback     = "user-feedback"
 	Outcome          = "outcome"
+	// Annotation is a PACS-AI addition to MedLog's five types: an appended
+	// statement about an earlier event (its parent), such as the trigger code
+	// of an event logged before triggers were a field. Events are never
+	// rewritten: the hash chain would break.
+	Annotation = "annotation"
 )
 
 var eventTypes = map[string]bool{
-	InferenceStart: true, InternalArtifact: true, HumanOutput: true, UserFeedback: true, Outcome: true,
+	InferenceStart: true, InternalArtifact: true, HumanOutput: true, UserFeedback: true, Outcome: true, Annotation: true,
 }
 
 // Code systems of the coded values.
@@ -103,9 +108,12 @@ type Model struct {
 // Feedback is the content of a user-feedback event. Free text is never
 // logged: HasComment says whether the rater wrote any.
 type Feedback struct {
-	Rating     Code   `json:"rating"`
-	Reasons    []Code `json:"reasons,omitempty"`
-	Action     string `json:"action"`
+	Rating  Code   `json:"rating"`
+	Reasons []Code `json:"reasons,omitempty"`
+	Action  string `json:"action"`
+	// Scope is "model" for a vote on a model as a whole (old votes saved
+	// before votes named the rated result); empty for a vote on one result.
+	Scope      string `json:"scope,omitempty"`
 	RaterRole  string `json:"rater_role,omitempty"`
 	HasComment bool   `json:"has_comment,omitempty"`
 }
@@ -194,8 +202,14 @@ func (d *Document) Validate(now time.Time) error {
 	switch {
 	case d.ParentEventID != "" && !uuidPattern.MatchString(d.ParentEventID):
 		return invalid("parent_event_id must be a lower-case UUID")
-	case d.ParentEventID == "" && (d.EventType == UserFeedback || d.EventType == Outcome):
+	case d.ParentEventID == "" && d.EventType == UserFeedback && d.Feedback != nil && d.Feedback.Scope == "model":
+		if !strings.HasPrefix(d.RunID, "model:") {
+			return invalid("a vote on a model needs run_id model:<model>")
+		}
+	case d.ParentEventID == "" && (d.EventType == UserFeedback || d.EventType == Outcome || d.EventType == Annotation):
 		return invalid("%s needs parent_event_id", d.EventType)
+	case d.EventType == Annotation && d.Trigger == nil:
+		return invalid("an annotation states a trigger")
 	case d.ParentEventID == d.EventID:
 		return invalid("an event cannot be its own parent")
 	}
@@ -247,6 +261,12 @@ func (d *Document) Validate(now time.Time) error {
 		}
 		if !feedbackRatings[f.Rating.Code] {
 			return invalid("feedback.rating.code %q", f.Rating.Code)
+		}
+		if f.Scope != "" && f.Scope != "model" {
+			return invalid("feedback.scope %q", f.Scope)
+		}
+		if f.Scope == "model" && d.ParentEventID != "" {
+			return invalid("a vote on a model has no parent")
 		}
 		if !feedbackActions[f.Action] {
 			return invalid("feedback.action %q", f.Action)

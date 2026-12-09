@@ -144,3 +144,50 @@ func TestDecodeIntakeRejectsUnknownFieldsAndText(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestAnAnnotationStatesTheTriggerOfAnEarlierEvent(t *testing.T) {
+	parent := "0d5e0c39-2f0c-4c2f-8f0e-6a8a3b1d9e22"
+	document, err := Build(OutboxRow{
+		EventID: "6f1c1b7e-8d4e-4a51-9a1e-0b6f8f0a7c11", TenantID: "t", EventType: Annotation, RunID: "job-1",
+		ParentEventID: &parent, EventTime: testNow,
+		Source: encodeJSON(Source{Source: SourceAnnotation, RunOrigin: "auto-screening", Local: map[string]any{"x-annotates": "trigger"}}),
+	}, testNow)
+	if err != nil || document.Trigger == nil || document.Trigger.Code != "auto-screening" {
+		t.Fatalf("annotation: %+v %v", document, err)
+	}
+	orphan := *document
+	orphan.ParentEventID = ""
+	if err := orphan.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatal("an annotation without the event it annotates was accepted")
+	}
+	if got := annotationTrigger("api-pacs", []byte(`{"x":{"x-run_trigger":"AUTO"}}`)); got != "auto-screening" {
+		t.Fatal(got)
+	}
+	if got := annotationTrigger("study-service", []byte(`{"x":{}}`)); got != "by-study" {
+		t.Fatal(got)
+	}
+}
+
+func TestAVoteOnAWholeModelHasNoParent(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	document, err := Build(OutboxRow{
+		EventID: "6f1c1b7e-8d4e-4a51-9a1e-0b6f8f0a7c11", TenantID: "t", EventType: UserFeedback, RunID: "model:DeepCORO-SCAD",
+		EventTime: testNow, Source: encodeJSON(Source{Source: SourceModelFeedback, ModelName: "DeepCORO-SCAD", UserID: "u",
+			Rating: "up", FeedbackAction: "set", FeedbackScope: "model"}),
+	}, testNow)
+	if err != nil || document.Feedback.Scope != "model" {
+		t.Fatalf("model vote: %+v %v", document, err)
+	}
+	bad := *document
+	bad.RunID = "job-1"
+	if err := bad.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatal("a model vote outside model:<model> was accepted")
+	}
+	bad = *document
+	feedback := *document.Feedback
+	feedback.Scope = ""
+	bad.Feedback = &feedback
+	if err := bad.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatal("a result vote without a parent was accepted")
+	}
+}

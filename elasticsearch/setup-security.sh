@@ -144,7 +144,7 @@ expect_ok "$(es PUT /_index_template/medlog-events <<'JSON'
         "feedback": {"dynamic": "strict", "properties": {
           "rating": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
           "reasons": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
-          "action": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
+          "action": {"type": "keyword"}, "scope": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
         }},
         "actor": {"dynamic": "strict", "properties": {
           "type": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
@@ -180,7 +180,7 @@ status=$(es PUT "/medlog-events-*/_mapping?allow_no_indices=true" <<'JSON'
   "feedback": {"dynamic": "strict", "properties": {
     "rating": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
     "reasons": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
-    "action": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
+    "action": {"type": "keyword"}, "scope": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
   }}
 }}
 JSON

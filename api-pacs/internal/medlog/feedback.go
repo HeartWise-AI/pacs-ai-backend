@@ -25,8 +25,12 @@ type FeedbackDraft struct {
 	// the model execution in the log.
 	ExecutionID     string
 	ProcessingRunID string
-	UserID          string
-	RaterRole       string
+	// ModelID names the rated model when the vote names no execution (old
+	// votes saved before votes named the rated result): it is then logged as
+	// a vote on the model as a whole.
+	ModelID   string
+	UserID    string
+	RaterRole string
 	// Rating is up, down, or none for a withdrawn vote.
 	Rating string
 	// Action is set, changed or withdrawn.
@@ -49,8 +53,14 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 	}
 	tenantID = strings.TrimSpace(tenantID)
 	executionID := strings.TrimSpace(draft.ExecutionID)
-	if tenantID == "" || executionID == "" || strings.TrimSpace(draft.FeedbackID) == "" {
+	if tenantID == "" || strings.TrimSpace(draft.FeedbackID) == "" {
 		return false, ErrNoRun
+	}
+	if executionID == "" {
+		if strings.TrimSpace(draft.ModelID) == "" {
+			return false, ErrNoRun
+		}
+		return r.recordModelVote(ctx, tenantID, draft)
 	}
 	at := draft.At
 	if at.IsZero() {
@@ -138,4 +148,38 @@ func (r *Recorder) RecordFeedback(ctx context.Context, tenantID string, draft Fe
 func encodeJSON(value any) []byte {
 	raw, _ := json.Marshal(value)
 	return raw
+}
+
+// recordModelVote logs a vote on a model as a whole: run_id model:<model>, no
+// parent, feedback.scope "model".
+func (r *Recorder) recordModelVote(ctx context.Context, tenantID string, draft FeedbackDraft) (bool, error) {
+	at := draft.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	model := strings.TrimSpace(draft.ModelID)
+	runID := "model:" + model
+	source := Source{
+		Source: SourceModelFeedback, ModelName: model, UserID: draft.UserID, Rating: draft.Rating,
+		ReasonCodes: draft.ReasonCodes, FeedbackAction: draft.Action, FeedbackScope: "model",
+		RaterRole: draft.RaterRole, HasComment: draft.HasComment, OutputRefSystem: SystemModelFeedback,
+		OutputRefID: draft.FeedbackID, Backfilled: draft.Backfilled,
+	}
+	if _, err := Build(OutboxRow{
+		EventID: "00000000-0000-4000-8000-000000000000", TenantID: tenantID, EventType: UserFeedback,
+		RunID: runID, EventTime: at, Source: encodeJSON(source),
+	}, time.Now()); err != nil {
+		return false, err
+	}
+	key := draft.FeedbackID + ":" + draft.Action + ":" + at.UTC().Format(time.RFC3339Nano)
+	result, err := r.DB.ExecContext(ctx, `
+		INSERT INTO medlog_outbox (tenant_id, event_type, run_id, event_time, source, dedupe_key)
+		VALUES ($1, 'user-feedback', $2, $3, $4::jsonb, $5)
+		ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+		tenantID, runID, at, string(encodeJSON(source)), key)
+	if err != nil {
+		return false, err
+	}
+	inserted, _ := result.RowsAffected()
+	return inserted == 1, nil
 }

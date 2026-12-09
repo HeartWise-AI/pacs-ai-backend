@@ -3805,7 +3805,7 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 		return err
 	}
 	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
+		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID, ModelID: data.ModelID,
 		UserID: data.UserID, Rating: "none", Action: "withdrawn",
 	}, data.TenantID)
 
@@ -4064,7 +4064,7 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	}
 	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)
 	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID,
+		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID, ModelID: data.ModelID,
 		UserID: data.UserID, Rating: feedbackRating(data.FeedbackType), Action: action,
 		ReasonCodes: reasons, HasComment: hasComment,
 	}, data.TenantID)

@@ -21,6 +21,7 @@ sleep 2
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$SCHEMA" >/dev/null
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000019_add_medlog_outbox.up.sql"
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000020_medlog_central_intake.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000021_medlog_annotations.up.sql"
 docker run --rm --network $NET -v "$ROOT/elasticsearch/setup-security.sh:/s.sh:ro" -e ELASTIC_PASSWORD=$ADMIN \
   -e KIBANA_SYSTEM_PASSWORD=kib$RANDOM -e ELASTICSEARCH_API_PACS_USERNAME=api_pacs -e ELASTICSEARCH_API_PACS_PASSWORD=$API \
   --entrypoint sh docker.elastic.co/elasticsearch/elasticsearch:8.7.1 /s.sh | tail -1
