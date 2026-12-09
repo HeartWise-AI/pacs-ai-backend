@@ -17,7 +17,7 @@ cat > "$tmp" <<'EOF'
     set $study_service_upstream study-service:8600;
 EOF
 
-sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 1;|' "$tmp"
+sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 2;|' "$tmp"
 
 if ! grep -q "ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;" "$tmp"; then
   echo "FAIL: ssl_client_certificate not inserted"
@@ -27,7 +27,7 @@ if ! grep -q "ssl_verify_client on;" "$tmp"; then
   echo "FAIL: ssl_verify_client not inserted"
   fail=1
 fi
-if ! grep -q "ssl_verify_depth 1;" "$tmp"; then
+if ! grep -q "ssl_verify_depth 2;" "$tmp"; then
   echo "FAIL: ssl_verify_depth not inserted"
   fail=1
 fi

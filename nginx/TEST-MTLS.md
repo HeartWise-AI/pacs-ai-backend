@@ -67,14 +67,14 @@ When `client-ca.crt` is present, `start.sh` adds these directives to the `:8443`
 ```nginx
 ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;
 ssl_verify_client on;
-ssl_verify_depth 1;
+ssl_verify_depth 2;
 ```
 
-## Zero-Downtime Rollout
+## Rollout Strategy
 
 Deployments can roll out mTLS in two stages:
 
 1. **Stage 1:** Deploy nginx with the updated image. Without `client-ca.crt` mounted, behavior is unchanged.
-2. **Stage 2:** Mount `client-ca.crt` and restart nginx. mTLS is now enforced.
+2. **Stage 2:** Provision client certificates on all remote hosts that use `:8443` (CardioAgent, DeepECG). Mount `client-ca.crt` and restart nginx. mTLS is now enforced.
 
-This allows updating nginx without coordinating client certificate deployment.
+**Note:** Stage 2 requires a brief nginx restart (affecting all ports). In a single-instance deployment, this causes a service interruption. For zero-downtime, use a load-balanced setup with rolling replacement.

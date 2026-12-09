@@ -49,7 +49,7 @@ Rules:
 | | |
 |---|---|
 | URL (`STUDY_SERVICE_URL`) | `https://<PACS-AI host>:8443/study-service` (a name the 8443 certificate covers) |
-| TLS | nginx's 8443 listener uses its own certificate from `NGINX_REMOTE_TLS_DIR` (`server.crt`/`server.key`), e.g. the same self-signed pair as cardio-postgres's opt-in TLS (`secrets/cardio-postgres-tls`). It does not depend on the browser certificate on 443. The remote host trusts that certificate explicitly. Optionally, mount `client-ca.crt` to require mTLS client certificates signed by that CA (nginx verifies the client certificate against the CA and rejects connections without a valid client certificate). |
+| TLS | nginx's 8443 listener uses its own certificate from `NGINX_REMOTE_TLS_DIR` (`server.crt`/`server.key`), e.g. the same self-signed pair as cardio-postgres's opt-in TLS (`secrets/cardio-postgres-tls`). It does not depend on the browser certificate on 443. The remote host trusts that certificate explicitly. Optionally, mount `client-ca.crt` to require mTLS client certificates signed by that CA (nginx verifies the client certificate against the CA and rejects connections without a valid client certificate). **Note:** When mTLS is enabled, all callers to :8443 (including DeepECG for ECG push) must present valid client certificates. |
 | nginx gate | `NGINX_STUDY_SERVICE_ALLOWED_IP=<remote IP>` (nginx/.env); GET/HEAD only (`limit_except GET`); `X-Real-IP` set from the socket address; `/study-service` stripped. The same location also exists on 443 for when the browser certificate is renewed. Default `127.0.0.1` = closed. |
 | study-service gate | `STUDY_SERVICE_REMOTE_*` in `cardio-agent/study-service/.env`: token SHA-256, tenant, scopes `read,run`, allowed CIDR `<remote IP>/32`, trusted proxy = the Docker network nginx is on. |
 | Routes | the GET read routes of CardioAgent's `StudyServiceClient` (cardio-agent `study-service/docs/remote-token.md`); everything else 403. |
@@ -90,14 +90,20 @@ Token (study-service remote token):
    `STUDY_SERVICE_OPERATOR_TOKEN` and restarts its backend.
 4. Remove the old hash, recreate study-service again. Revocation = step 4 alone.
 
-Certificate (8443): replace `server.crt`/`server.key` in
+Certificate (8443 server): replace `server.crt`/`server.key` in
 `NGINX_REMOTE_TLS_DIR` (shared with cardio-postgres if it is the same pair),
 recreate nginx (and cardio-postgres), and give the remote host the new public
 certificate.
 
+Client certificates (mTLS, when enabled):
+
+1. **Issuance**: Generate a private CA once (`openssl req -x509 -nodes -days 365 -newkey rsa:2048 -subj /CN=RemoteCA -keyout client-ca.key -out client-ca.crt`). Keep `client-ca.key` off git and secure. Issue one-year client certificates for each remote host: generate a CSR, sign with the CA, deliver cert+key to the remote host.
+2. **Rotation**: Issue new client certificates 30 days before expiry. Deploy new certificates to remote hosts, verify connectivity, then revoke/remove old certificates.
+3. **Revocation**: Remove the client certificate from the remote host. If the CA itself is compromised, generate a new CA, issue new client certificates, replace `client-ca.crt` on the PACS-AI host, and deploy new client certificates to all remote hosts.
+
 Hand-over: an operator puts the token in a mode-600 file in the agreed hand-off
 folder (as for the CA-268 sign-in token); the remote host copies it into its
-`.env` and deletes the file. The PACS-AI operator keeps a private mode-600 copy.
+   `.env` and deletes the file. The PACS-AI operator keeps a private mode-600 copy.
 
 ## Version rule
 

@@ -82,8 +82,8 @@ case "$config_with_ca" in
     case "$config_with_ca" in
       *ssl_verify_client\ on*)
         case "$config_with_ca" in
-          *ssl_verify_depth\ 1*) ;;
-          *) echo "FAIL: missing ssl_verify_depth"; fail=1 ;;
+          *ssl_verify_depth\ 2*) ;;
+          *) echo "FAIL: missing or incorrect ssl_verify_depth"; fail=1 ;;
         esac
         ;;
       *) echo "FAIL: missing ssl_verify_client on"; fail=1 ;;

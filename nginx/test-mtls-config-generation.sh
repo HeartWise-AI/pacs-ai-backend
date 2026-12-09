@@ -30,7 +30,7 @@ echo "dummy CA" > "$tmp/tls-with-ca/etc/nginx/remote-tls/client-ca.crt"
     envsubst '${SERVER_NAME} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < etc/nginx/remote-study-service.conf.template > etc/nginx/conf.d/remote-study-service.conf
     
     if [ -s "$REMOTE_TLS_DIR/client-ca.crt" ]; then
-      sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 1;|' etc/nginx/conf.d/remote-study-service.conf
+      sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 2;|' etc/nginx/conf.d/remote-study-service.conf
       echo "mTLS enabled" > etc/nginx/mtls-status.txt
     else
       sed -i.bak '/# MTLS_PLACEHOLDER/d' etc/nginx/conf.d/remote-study-service.conf
@@ -48,7 +48,7 @@ if ! echo "$config_with_ca" | grep -q "ssl_verify_client on"; then
   echo "FAIL: missing ssl_verify_client directive"
   fail=1
 fi
-if ! echo "$config_with_ca" | grep -q "ssl_verify_depth 1"; then
+if ! echo "$config_with_ca" | grep -q "ssl_verify_depth 2"; then
   echo "FAIL: missing ssl_verify_depth directive"
   fail=1
 fi
@@ -74,7 +74,7 @@ echo "dummy key" > "$tmp/tls-no-ca/etc/nginx/remote-tls/server.key"
     envsubst '${SERVER_NAME} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < etc/nginx/remote-study-service.conf.template > etc/nginx/conf.d/remote-study-service.conf
     
     if [ -s "$REMOTE_TLS_DIR/client-ca.crt" ]; then
-      sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 1;|' etc/nginx/conf.d/remote-study-service.conf
+      sed -i.bak 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 2;|' etc/nginx/conf.d/remote-study-service.conf
       echo "mTLS enabled" > etc/nginx/mtls-status.txt
     else
       sed -i.bak '/# MTLS_PLACEHOLDER/d' etc/nginx/conf.d/remote-study-service.conf

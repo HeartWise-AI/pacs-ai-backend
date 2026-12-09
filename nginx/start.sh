@@ -99,8 +99,12 @@ if [ -s "$REMOTE_TLS_DIR/server.crt" ] && [ -s "$REMOTE_TLS_DIR/server.key" ]; t
   envsubst '${SERVER_NAME} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < /etc/nginx/remote-study-service.conf.template > /etc/nginx/conf.d/remote-study-service.conf
   
   # When a client CA certificate is mounted, require mTLS client certificates.
-  if [ -s "$REMOTE_TLS_DIR/client-ca.crt" ]; then
-    sed -i 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 1;|' /etc/nginx/conf.d/remote-study-service.conf
+  if [ -f "$REMOTE_TLS_DIR/client-ca.crt" ]; then
+    if [ ! -s "$REMOTE_TLS_DIR/client-ca.crt" ]; then
+      echo "Error: $REMOTE_TLS_DIR/client-ca.crt exists but is empty" >&2
+      exit 1
+    fi
+    sed -i 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 2;|' /etc/nginx/conf.d/remote-study-service.conf
     echo "Remote study-service listener on 8443 enabled with mTLS client certificate verification."
   else
     sed -i '/# MTLS_PLACEHOLDER/d' /etc/nginx/conf.d/remote-study-service.conf
