@@ -246,6 +246,7 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 	operation.Status = entity.InferenceModelDeploymentOperationCompleted
 	operation.Active = &result.Active
 	operation.ContainerName = result.ContainerName
+	operation.UpdatedIngestionJobs = result.UpdatedIngestionJobs
 	if operation.KeepRunningImage {
 		operation.ImageSource = result.ImageSource
 		operation.ImageDrift = result.Image != nil && result.Image.Drift
@@ -258,8 +259,8 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 		return
 	}
 	log.Printf(
-		"[model-deployment] event=completed deployment_id=%s tenant_id=%s model_id=%s version_id=%s",
-		operation.ID, operation.TenantID, operation.ModelID, operation.CatalogVersionID,
+		"[model-deployment] event=completed deployment_id=%s tenant_id=%s model_id=%s version_id=%s updated_ingestion_jobs=%d",
+		operation.ID, operation.TenantID, operation.ModelID, operation.CatalogVersionID, operation.UpdatedIngestionJobs,
 	)
 }
 
