@@ -22,9 +22,9 @@ CSS_COMPACT = """
 :root[data-theme="dark"]{--g-bg:#123d2e;--g-ink:#9fe3c4;--g-edge:#4cc38a;--y-bg:#463707;--y-ink:#ffe28a;--y-edge:#e0b000;
   --r-bg:#c4362c;--r-ink:#ffffff;--r-edge:#ff8a80;--grey-bg:#2e3139}
 .wrap>*{min-width:0}
-.final{border:2px solid var(--ink);display:grid;gap:10px}
+.final{display:grid;gap:14px}
 .final h2{margin:0}
-.fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:12px 28px}
+.fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:20px 28px}
 .fr-grid dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:0;font-size:15px;line-height:1.4}
 .fr-grid dt{font-weight:700;display:flex;align-items:baseline;gap:7px;white-space:nowrap}
 .fr-grid dd{margin:0}
@@ -32,7 +32,8 @@ CSS_COMPACT = """
 .dot.green{background:var(--g-bg);border-color:var(--g-edge)} .dot.yellow{background:var(--y-bg);border-color:var(--y-edge)}
 .dot.red{background:var(--r-bg);border-color:var(--r-edge)} .dot.grey{background:var(--grey-bg);border-color:var(--line)}
 .dot.none{visibility:hidden}
-.fr-lang{font:600 11px/1 var(--font);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+.fr-lang{font:600 12px/1 var(--font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  margin:0 0 10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .lbl.band-green rect{fill:var(--g-bg);stroke:var(--g-edge);stroke-width:1.5}
 .lbl.band-green text{fill:var(--g-ink)}
 .lbl.band-yellow rect{fill:var(--y-bg);stroke:var(--y-edge);stroke-width:1.5}
@@ -66,6 +67,19 @@ details.method{background:var(--card);border:1px solid var(--line);border-radius
 details.method>summary{cursor:pointer;padding:14px 0;font:700 13px/1.2 var(--font);letter-spacing:.12em;text-transform:uppercase}
 details.method[open]>summary{border-bottom:1px solid var(--line);margin-bottom:14px}
 .method-body{display:grid;gap:18px;padding-bottom:16px}
+.method-body .details{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+.scroll:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+@media (max-width:440px){
+  .wrap{gap:14px;padding-block:16px 24px}
+  .card,details.method{padding-inline:12px}
+  .fr-grid dl{grid-template-columns:1fr;gap:2px}
+  .fr-grid dt:not(:first-child){margin-top:8px}
+  .fr-grid dd{padding-left:18px}
+  .method-body .seg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n p" "b b" "l l";row-gap:6px}
+  .method-body .pct.notimaged{grid-column:2}
+  .mgrid dl{grid-template-columns:1fr;gap:2px}
+  .mgrid dd{text-align:left;margin-bottom:6px}
+}
 .method-body .card{border:0;padding:0}
 .method-body p{margin:0;max-width:100ch}
 .method-body ul{margin:0;padding-left:1.2em;display:grid;gap:4px;max-width:100ch}
@@ -341,7 +355,7 @@ def render_compact(preds: dict, header: str, recommendation: str) -> str:
 {final_box(preds["final_reading"])}
 <section class="card schema-card">
   <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">{drawn}. Hover a label for details.</span></div>
-  <div class="scroll">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands, physiology=physiology,
+  <div class="scroll" role="region" aria-label="Coronary diagram · Schéma coronaire" tabindex="0">{schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states, band_of=bands, physiology=physiology,
                               pct_label=fr.rounded_text if round_pct else None)}</div>
   <div class="legend">{legend}</div>
 </section>

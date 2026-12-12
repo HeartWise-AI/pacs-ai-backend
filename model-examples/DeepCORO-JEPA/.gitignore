@@ -5,3 +5,6 @@ models/*.pt
 models/*.safetensors
 models/model_config.json
 models/thresholds.json
+
+# Public sample rendered from the versioned prediction response.
+!docs/examples/predict_report.html
