@@ -32,10 +32,11 @@ func TestAdminLogsShowTheCallerTenantAIUsageLog(t *testing.T) {
 		EventID: "4c0df44e-4a82-4808-892b-7ae9110e3922", EventType: medlog.HumanOutput, RunID: "run-1",
 		ParentEventID: "1ca158a6-1230-4047-b2c2-57b75acdac02", EventTime: "2026-12-08T20:55:38.471828Z",
 		ReceivedTime: "2026-12-08T20:55:44.196247Z", TenantID: "mhi1-ygu02",
-		Actor:  medlog.Actor{Type: medlog.Code{System: medlog.SystemActorType, Code: "system"}},
-		Model:  &medlog.Model{Name: "DeepCORO-SCAD", Version: "1.1.0"},
-		Target: &medlog.Target{Type: medlog.TargetStudy, ID: study, StudyID: study},
-		Status: &medlog.Code{System: medlog.SystemJobStatus, Code: "completed"},
+		Actor:   medlog.Actor{Type: medlog.Code{System: medlog.SystemActorType, Code: "system"}},
+		Model:   &medlog.Model{Name: "DeepCORO-SCAD", Version: "1.1.0"},
+		Target:  &medlog.Target{Type: medlog.TargetStudy, ID: study, StudyID: study},
+		Status:  &medlog.Code{System: medlog.SystemJobStatus, Code: "completed"},
+		Trigger: &medlog.Code{System: medlog.SystemTrigger, Code: "upload-autorun"},
 	}
 	raw, _ := medlog.Seal(&document, 16, medlog.GenesisHash)
 	fake := &fakeMedLog{docs: [][]byte{raw}}
@@ -59,7 +60,7 @@ func TestAdminLogsShowTheCallerTenantAIUsageLog(t *testing.T) {
 		t.Fatalf("response: %s", recorder.Body.String())
 	}
 	row := response.Data[0]
-	if row.Model != "DeepCORO-SCAD" || row.Status != "completed" || row.ChainSeq != 16 || row.StudyID != study {
+	if row.Model != "DeepCORO-SCAD" || row.Status != "completed" || row.ChainSeq != 16 || row.StudyID != study || row.Trigger != "upload-autorun" {
 		t.Fatalf("row = %+v", row)
 	}
 
@@ -67,7 +68,8 @@ func TestAdminLogsShowTheCallerTenantAIUsageLog(t *testing.T) {
 	export = export.WithContext(context.WithValue(export.Context(), iamTypes.TenantIDCtx, "mhi1-ygu02"))
 	recorder = httptest.NewRecorder()
 	controller.SearchDocumentLogs(recorder, export)
-	if !strings.HasPrefix(recorder.Body.String(), "timestamp,event_type,model,") || !strings.Contains(recorder.Body.String(), "DeepCORO-SCAD") {
+	if !strings.HasPrefix(recorder.Body.String(), "timestamp,event_type,model,") || !strings.Contains(recorder.Body.String(), "DeepCORO-SCAD") ||
+		!strings.Contains(recorder.Body.String(), "upload-autorun") {
 		t.Fatalf("csv export: %s", recorder.Body.String())
 	}
 }
