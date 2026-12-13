@@ -1,0 +1,39 @@
+{
+  "BaseCheckpoint": {
+    "repository": "heartwise/wcr_77_classes",
+    "revision": "1a29567e09e8ba38c6ad830e94b8e01f1057989f",
+    "file": "base_ssl.pt",
+    "path": "wcr_77_classes/base_ssl.pt",
+    "sha256": "39985e904bfcc4e3fa58f3e631d84598c7228bfa821a3279109dc2e05f54383c"
+  },
+  "Checkpoints": {
+    "wcr_77_classes": {
+      "repository": "heartwise/wcr_77_classes",
+      "revision": "1a29567e09e8ba38c6ad830e94b8e01f1057989f",
+      "file": "wcr_77_classes.pt",
+      "path": "wcr_77_classes/wcr_77_classes.pt",
+      "sha256": "e96da3efb61270e2387edb7edb9a291a75f17427e70af8ffb808ae60295fd332"
+    },
+    "wcr_lvef_equal_under_40": {
+      "repository": "heartwise/wcr_lvef_equal_under_40",
+      "revision": "ebd9ecc4400504088831e5263747ab2cc355b924",
+      "file": "wcr_lvef_equal_under_40.pt",
+      "path": "wcr_lvef_equal_under_40/wcr_lvef_equal_under_40.pt",
+      "sha256": "96e561be1ef2aee5595766e8028df9a7cb2fa6fc5e33d770b1b7454a2e30f9c1"
+    },
+    "wcr_lvef_under_50": {
+      "repository": "heartwise/wcr_lvef_under_50",
+      "revision": "f279a3692c575cb13b35d03024557975fe6da7cf",
+      "file": "wcr_lvef_under_50.pt",
+      "path": "wcr_lvef_under_50/wcr_lvef_under_50.pt",
+      "sha256": "2c23f22dcbd3733b77d657005032ad1f8e06c4fa17aadf455ba157a1f8bdad52"
+    },
+    "wcr_afib_5y": {
+      "repository": "heartwise/wcr_afib_5y",
+      "revision": "c3051308bded0d94cd76b0e34c39f3dc8d63882a",
+      "file": "wcr_afib_5y.pt",
+      "path": "wcr_afib_5y/wcr_afib_5y.pt",
+      "sha256": "e24eb62810a9b608ec855454d6651939556141be7777722a2a55f73eb7506e9e"
+    }
+  }
+}

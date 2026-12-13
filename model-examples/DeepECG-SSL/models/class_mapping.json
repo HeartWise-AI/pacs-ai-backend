@@ -1,0 +1,33 @@
+{
+  "wcr_77_classes": {
+    "task": "multilabel",
+    "name": "77 ECG patterns",
+    "nameFr": "77 anomalies ECG",
+    "description": "The 77 ECG patterns of DeepECG in 6 categories; one probability per pattern, each compared with its own threshold.",
+    "thresholds": "wcr_77_classes_ecg_machine_diagnosis.json"
+  },
+  "wcr_lvef_equal_under_40": {
+    "task": "binary",
+    "name": "LVEF ≤ 40%",
+    "nameFr": "FEVG ≤ 40 %",
+    "description": "Left ventricular ejection fraction of 40% or less on an echocardiogram near the ECG.",
+    "thresholds": "digital_biomarker_final.json",
+    "thresholdKey": "LVEF ≤ 40"
+  },
+  "wcr_lvef_under_50": {
+    "task": "binary",
+    "name": "LVEF < 50%",
+    "nameFr": "FEVG < 50 %",
+    "description": "Left ventricular ejection fraction below 50% on an echocardiogram near the ECG.",
+    "thresholds": "digital_biomarker_final.json",
+    "thresholdKey": "LVEF < 50"
+  },
+  "wcr_afib_5y": {
+    "task": "binary",
+    "name": "Atrial fibrillation within 5 years",
+    "nameFr": "Fibrillation auriculaire d'ici 5 ans",
+    "description": "Incident atrial fibrillation within 5 years of an ECG without atrial fibrillation.",
+    "thresholds": "digital_biomarker_final.json",
+    "thresholdKey": "iAF5"
+  }
+}

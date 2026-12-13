@@ -1,0 +1,818 @@
+{
+  "predictions": {
+    "heads": [
+      {
+        "id": "wcr_lvef_equal_under_40",
+        "head": "wcr_lvef_equal_under_40",
+        "label": "LVEF \u2264 40%",
+        "category": null,
+        "task": "binary",
+        "probability": 0.00727,
+        "threshold": 0.002,
+        "positive": true
+      },
+      {
+        "id": "wcr_lvef_under_50",
+        "head": "wcr_lvef_under_50",
+        "label": "LVEF < 50%",
+        "category": null,
+        "task": "binary",
+        "probability": 0.008209,
+        "threshold": 0.032,
+        "positive": false
+      },
+      {
+        "id": "wcr_afib_5y",
+        "head": "wcr_afib_5y",
+        "label": "Atrial fibrillation within 5 years",
+        "category": null,
+        "task": "binary",
+        "probability": 0.339353,
+        "threshold": 0.231,
+        "positive": true
+      },
+      {
+        "id": "Sinusal",
+        "head": "wcr_77_classes",
+        "label": "Sinusal",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.142617,
+        "threshold": 0.8075482249259949,
+        "positive": false
+      },
+      {
+        "id": "Regular",
+        "head": "wcr_77_classes",
+        "label": "Regular",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.651327,
+        "threshold": 0.8469119071960449,
+        "positive": false
+      },
+      {
+        "id": "Monomorph",
+        "head": "wcr_77_classes",
+        "label": "Monomorph",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.192534,
+        "threshold": 0.9181361794471741,
+        "positive": false
+      },
+      {
+        "id": "QS complex in V1-V2-V3",
+        "head": "wcr_77_classes",
+        "label": "QS complex in V1-V2-V3",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 2.4e-05,
+        "threshold": 0.016304679214954376,
+        "positive": false
+      },
+      {
+        "id": "R complex in V5-V6",
+        "head": "wcr_77_classes",
+        "label": "R complex in V5-V6",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000736,
+        "threshold": 0.0392032228410244,
+        "positive": false
+      },
+      {
+        "id": "T wave inversion (inferior - II, III, aVF)",
+        "head": "wcr_77_classes",
+        "label": "T wave inversion (inferior - II, III, aVF)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.220498,
+        "threshold": 0.15714240074157715,
+        "positive": true
+      },
+      {
+        "id": "Left bundle branch block",
+        "head": "wcr_77_classes",
+        "label": "Left bundle branch block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 7.3e-05,
+        "threshold": 0.018835967406630516,
+        "positive": false
+      },
+      {
+        "id": "RaVL > 11 mm",
+        "head": "wcr_77_classes",
+        "label": "RaVL > 11 mm",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 7.4e-05,
+        "threshold": 0.03399272263050079,
+        "positive": false
+      },
+      {
+        "id": "SV1 + RV5 or RV6 > 35 mm",
+        "head": "wcr_77_classes",
+        "label": "SV1 + RV5 or RV6 > 35 mm",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 6.3e-05,
+        "threshold": 0.0222533717751503,
+        "positive": false
+      },
+      {
+        "id": "T wave inversion (lateral -I, aVL, V5-V6)",
+        "head": "wcr_77_classes",
+        "label": "T wave inversion (lateral -I, aVL, V5-V6)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.002523,
+        "threshold": 0.13455051183700562,
+        "positive": false
+      },
+      {
+        "id": "T wave inversion (anterior - V3-V4)",
+        "head": "wcr_77_classes",
+        "label": "T wave inversion (anterior - V3-V4)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.018456,
+        "threshold": 0.0724065974354744,
+        "positive": false
+      },
+      {
+        "id": "Left axis deviation",
+        "head": "wcr_77_classes",
+        "label": "Left axis deviation",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.000248,
+        "threshold": 0.15760254859924316,
+        "positive": false
+      },
+      {
+        "id": "Left ventricular hypertrophy",
+        "head": "wcr_77_classes",
+        "label": "Left ventricular hypertrophy",
+        "category": "Enlargement of the heart chambers",
+        "task": "multilabel",
+        "probability": 0.002146,
+        "threshold": 0.08567972481250763,
+        "positive": false
+      },
+      {
+        "id": "Bradycardia",
+        "head": "wcr_77_classes",
+        "label": "Bradycardia",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.012286,
+        "threshold": 0.19554725289344788,
+        "positive": false
+      },
+      {
+        "id": "Q wave (inferior - II, III, aVF)",
+        "head": "wcr_77_classes",
+        "label": "Q wave (inferior - II, III, aVF)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.000999,
+        "threshold": 0.09673208743333817,
+        "positive": false
+      },
+      {
+        "id": "Afib",
+        "head": "wcr_77_classes",
+        "label": "Afib",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.008868,
+        "threshold": 0.1037951335310936,
+        "positive": false
+      },
+      {
+        "id": "Irregularly irregular",
+        "head": "wcr_77_classes",
+        "label": "Irregularly irregular",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.012523,
+        "threshold": 0.10453741252422333,
+        "positive": false
+      },
+      {
+        "id": "Atrial tachycardia (>= 100 BPM)",
+        "head": "wcr_77_classes",
+        "label": "Atrial tachycardia (>= 100 BPM)",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.013041,
+        "threshold": 0.04391631856560707,
+        "positive": false
+      },
+      {
+        "id": "Nonspecific intraventricular conduction delay",
+        "head": "wcr_77_classes",
+        "label": "Nonspecific intraventricular conduction delay",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.002079,
+        "threshold": 0.029311716556549072,
+        "positive": false
+      },
+      {
+        "id": "Premature ventricular complex",
+        "head": "wcr_77_classes",
+        "label": "Premature ventricular complex",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.011331,
+        "threshold": 0.060315560549497604,
+        "positive": false
+      },
+      {
+        "id": "Polymorph",
+        "head": "wcr_77_classes",
+        "label": "Polymorph",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000322,
+        "threshold": 0.01651196926832199,
+        "positive": false
+      },
+      {
+        "id": "T wave inversion (septal- V1-V2)",
+        "head": "wcr_77_classes",
+        "label": "T wave inversion (septal- V1-V2)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000664,
+        "threshold": 0.07128537446260452,
+        "positive": false
+      },
+      {
+        "id": "Right bundle branch block",
+        "head": "wcr_77_classes",
+        "label": "Right bundle branch block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.172404,
+        "threshold": 0.060605697333812714,
+        "positive": true
+      },
+      {
+        "id": "Ventricular paced",
+        "head": "wcr_77_classes",
+        "label": "Ventricular paced",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.001732,
+        "threshold": 0.04323868080973625,
+        "positive": false
+      },
+      {
+        "id": "ST elevation (anterior - V3-V4)",
+        "head": "wcr_77_classes",
+        "label": "ST elevation (anterior - V3-V4)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.003887,
+        "threshold": 0.009488987736403942,
+        "positive": false
+      },
+      {
+        "id": "ST elevation (septal - V1-V2)",
+        "head": "wcr_77_classes",
+        "label": "ST elevation (septal - V1-V2)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.001364,
+        "threshold": 0.007370146457105875,
+        "positive": false
+      },
+      {
+        "id": "1st degree AV block",
+        "head": "wcr_77_classes",
+        "label": "1st degree AV block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.038453,
+        "threshold": 0.054165828973054886,
+        "positive": false
+      },
+      {
+        "id": "Premature atrial complex",
+        "head": "wcr_77_classes",
+        "label": "Premature atrial complex",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.001606,
+        "threshold": 0.02900737151503563,
+        "positive": false
+      },
+      {
+        "id": "Atrial flutter",
+        "head": "wcr_77_classes",
+        "label": "Atrial flutter",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.042007,
+        "threshold": 0.012458192184567451,
+        "positive": true
+      },
+      {
+        "id": "rSR' in V1-V2",
+        "head": "wcr_77_classes",
+        "label": "rSR' in V1-V2",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000457,
+        "threshold": 0.024231072515249252,
+        "positive": false
+      },
+      {
+        "id": "qRS in V5-V6-I, aVL",
+        "head": "wcr_77_classes",
+        "label": "qRS in V5-V6-I, aVL",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.00028,
+        "threshold": 0.016562914475798607,
+        "positive": false
+      },
+      {
+        "id": "Left anterior fascicular block",
+        "head": "wcr_77_classes",
+        "label": "Left anterior fascicular block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.00097,
+        "threshold": 0.037277620285749435,
+        "positive": false
+      },
+      {
+        "id": "Right axis deviation",
+        "head": "wcr_77_classes",
+        "label": "Right axis deviation",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.122375,
+        "threshold": 0.010496498085558414,
+        "positive": true
+      },
+      {
+        "id": "2nd degree AV block - mobitz 1",
+        "head": "wcr_77_classes",
+        "label": "2nd degree AV block - mobitz 1",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.006701,
+        "threshold": 0.006294497288763523,
+        "positive": true
+      },
+      {
+        "id": "ST depression (inferior - II, III, aVF)",
+        "head": "wcr_77_classes",
+        "label": "ST depression (inferior - II, III, aVF)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.000619,
+        "threshold": 0.010292482562363148,
+        "positive": false
+      },
+      {
+        "id": "Acute pericarditis",
+        "head": "wcr_77_classes",
+        "label": "Acute pericarditis",
+        "category": "Pericarditis",
+        "task": "multilabel",
+        "probability": 0.000267,
+        "threshold": 0.004548099357634783,
+        "positive": false
+      },
+      {
+        "id": "ST elevation (inferior - II, III, aVF)",
+        "head": "wcr_77_classes",
+        "label": "ST elevation (inferior - II, III, aVF)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.000457,
+        "threshold": 0.00899659376591444,
+        "positive": false
+      },
+      {
+        "id": "Low voltage",
+        "head": "wcr_77_classes",
+        "label": "Low voltage",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.002601,
+        "threshold": 0.05578191205859184,
+        "positive": false
+      },
+      {
+        "id": "Regularly irregular",
+        "head": "wcr_77_classes",
+        "label": "Regularly irregular",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.000367,
+        "threshold": 0.051944803446531296,
+        "positive": false
+      },
+      {
+        "id": "Junctional rhythm",
+        "head": "wcr_77_classes",
+        "label": "Junctional rhythm",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.731401,
+        "threshold": 0.01158860418945551,
+        "positive": true
+      },
+      {
+        "id": "Left atrial enlargement",
+        "head": "wcr_77_classes",
+        "label": "Left atrial enlargement",
+        "category": "Enlargement of the heart chambers",
+        "task": "multilabel",
+        "probability": 0.000901,
+        "threshold": 0.025674456730484962,
+        "positive": false
+      },
+      {
+        "id": "ST elevation (lateral - I, aVL, V5-V6)",
+        "head": "wcr_77_classes",
+        "label": "ST elevation (lateral - I, aVL, V5-V6)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.002727,
+        "threshold": 0.006438542157411575,
+        "positive": false
+      },
+      {
+        "id": "Atrial paced",
+        "head": "wcr_77_classes",
+        "label": "Atrial paced",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.005411,
+        "threshold": 0.016819339245557785,
+        "positive": false
+      },
+      {
+        "id": "Right ventricular hypertrophy",
+        "head": "wcr_77_classes",
+        "label": "Right ventricular hypertrophy",
+        "category": "Enlargement of the heart chambers",
+        "task": "multilabel",
+        "probability": 0.997717,
+        "threshold": 0.0056317038834095,
+        "positive": true
+      },
+      {
+        "id": "Delta wave",
+        "head": "wcr_77_classes",
+        "label": "Delta wave",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.000157,
+        "threshold": 0.0004455529560800642,
+        "positive": false
+      },
+      {
+        "id": "Wolff-Parkinson-White (Pre-excitation syndrome)",
+        "head": "wcr_77_classes",
+        "label": "Wolff-Parkinson-White (Pre-excitation syndrome)",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.000101,
+        "threshold": 0.0005034709465689957,
+        "positive": false
+      },
+      {
+        "id": "Prolonged QT",
+        "head": "wcr_77_classes",
+        "label": "Prolonged QT",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.252722,
+        "threshold": 0.046002209186553955,
+        "positive": true
+      },
+      {
+        "id": "ST depression (anterior - V3-V4)",
+        "head": "wcr_77_classes",
+        "label": "ST depression (anterior - V3-V4)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000152,
+        "threshold": 0.006790333427488804,
+        "positive": false
+      },
+      {
+        "id": "QRS complex negative in III",
+        "head": "wcr_77_classes",
+        "label": "QRS complex negative in III",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.00017,
+        "threshold": 0.09670284390449524,
+        "positive": false
+      },
+      {
+        "id": "Q wave (lateral- I, aVL, V5-V6)",
+        "head": "wcr_77_classes",
+        "label": "Q wave (lateral- I, aVL, V5-V6)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.8804,
+        "threshold": 0.01590864546597004,
+        "positive": true
+      },
+      {
+        "id": "Supraventricular tachycardia",
+        "head": "wcr_77_classes",
+        "label": "Supraventricular tachycardia",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.011452,
+        "threshold": 0.007044760510325432,
+        "positive": true
+      },
+      {
+        "id": "ST downslopping",
+        "head": "wcr_77_classes",
+        "label": "ST downslopping",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.193917,
+        "threshold": 0.08333136141300201,
+        "positive": true
+      },
+      {
+        "id": "ST depression (lateral - I, avL, V5-V6)",
+        "head": "wcr_77_classes",
+        "label": "ST depression (lateral - I, avL, V5-V6)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.000174,
+        "threshold": 0.019376173615455627,
+        "positive": false
+      },
+      {
+        "id": "2nd degree AV block - mobitz 2",
+        "head": "wcr_77_classes",
+        "label": "2nd degree AV block - mobitz 2",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.003642,
+        "threshold": 0.00933077186346054,
+        "positive": false
+      },
+      {
+        "id": "U wave",
+        "head": "wcr_77_classes",
+        "label": "U wave",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 2e-06,
+        "threshold": 0.000755671935621649,
+        "positive": false
+      },
+      {
+        "id": "R/S ratio in V1-V2 >1",
+        "head": "wcr_77_classes",
+        "label": "R/S ratio in V1-V2 >1",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.000203,
+        "threshold": 0.01122095063328743,
+        "positive": false
+      },
+      {
+        "id": "RV1 + SV6 > 11 mm",
+        "head": "wcr_77_classes",
+        "label": "RV1 + SV6 > 11 mm",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 5.9e-05,
+        "threshold": 0.005522996187210083,
+        "positive": false
+      },
+      {
+        "id": "Left posterior fascicular block",
+        "head": "wcr_77_classes",
+        "label": "Left posterior fascicular block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.001782,
+        "threshold": 0.0036026940215379,
+        "positive": false
+      },
+      {
+        "id": "Right atrial enlargement",
+        "head": "wcr_77_classes",
+        "label": "Right atrial enlargement",
+        "category": "Enlargement of the heart chambers",
+        "task": "multilabel",
+        "probability": 0.000472,
+        "threshold": 0.002089146990329027,
+        "positive": false
+      },
+      {
+        "id": "ST depression (septal- V1-V2)",
+        "head": "wcr_77_classes",
+        "label": "ST depression (septal- V1-V2)",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 3.7e-05,
+        "threshold": 0.001671362086199224,
+        "positive": false
+      },
+      {
+        "id": "Q wave (septal- V1-V2)",
+        "head": "wcr_77_classes",
+        "label": "Q wave (septal- V1-V2)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.171405,
+        "threshold": 0.03893815353512764,
+        "positive": true
+      },
+      {
+        "id": "Q wave (anterior - V3-V4)",
+        "head": "wcr_77_classes",
+        "label": "Q wave (anterior - V3-V4)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.037298,
+        "threshold": 0.05494214594364166,
+        "positive": false
+      },
+      {
+        "id": "ST upslopping",
+        "head": "wcr_77_classes",
+        "label": "ST upslopping",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 5.9e-05,
+        "threshold": 0.009845602326095104,
+        "positive": false
+      },
+      {
+        "id": "Right superior axis",
+        "head": "wcr_77_classes",
+        "label": "Right superior axis",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 7e-06,
+        "threshold": 0.0002490754995960742,
+        "positive": false
+      },
+      {
+        "id": "Ventricular tachycardia",
+        "head": "wcr_77_classes",
+        "label": "Ventricular tachycardia",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 7.7e-05,
+        "threshold": 0.0002493064384907484,
+        "positive": false
+      },
+      {
+        "id": "ST elevation (posterior - V7-V8-V9)",
+        "head": "wcr_77_classes",
+        "label": "ST elevation (posterior - V7-V8-V9)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.000227,
+        "threshold": 0.0013480085181072354,
+        "positive": false
+      },
+      {
+        "id": "Ectopic atrial rhythm (< 100 BPM)",
+        "head": "wcr_77_classes",
+        "label": "Ectopic atrial rhythm (< 100 BPM)",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.022155,
+        "threshold": 0.004058691672980785,
+        "positive": true
+      },
+      {
+        "id": "Lead misplacement",
+        "head": "wcr_77_classes",
+        "label": "Lead misplacement",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 1.9e-05,
+        "threshold": 2.4045009922701865e-05,
+        "positive": false
+      },
+      {
+        "id": "Third Degree AV Block",
+        "head": "wcr_77_classes",
+        "label": "Third Degree AV Block",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 0.053051,
+        "threshold": 0.002749016275629401,
+        "positive": true
+      },
+      {
+        "id": "Acute MI",
+        "head": "wcr_77_classes",
+        "label": "Acute MI",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.005508,
+        "threshold": 0.013021176680922508,
+        "positive": false
+      },
+      {
+        "id": "Early repolarization",
+        "head": "wcr_77_classes",
+        "label": "Early repolarization",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 0.0002,
+        "threshold": 0.004803062882274389,
+        "positive": false
+      },
+      {
+        "id": "Q wave (posterior - V7-V9)",
+        "head": "wcr_77_classes",
+        "label": "Q wave (posterior - V7-V9)",
+        "category": "Infarction or ischemia",
+        "task": "multilabel",
+        "probability": 0.001678,
+        "threshold": 0.002231500344350934,
+        "positive": false
+      },
+      {
+        "id": "Bi-atrial enlargement",
+        "head": "wcr_77_classes",
+        "label": "Bi-atrial enlargement",
+        "category": "Enlargement of the heart chambers",
+        "task": "multilabel",
+        "probability": 1.6e-05,
+        "threshold": 0.0013420595787465572,
+        "positive": false
+      },
+      {
+        "id": "LV pacing",
+        "head": "wcr_77_classes",
+        "label": "LV pacing",
+        "category": "Conduction Disorder",
+        "task": "multilabel",
+        "probability": 1.1e-05,
+        "threshold": 0.0006026728078722954,
+        "positive": false
+      },
+      {
+        "id": "Brugada",
+        "head": "wcr_77_classes",
+        "label": "Brugada",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 2e-06,
+        "threshold": null,
+        "positive": null
+      },
+      {
+        "id": "Ventricular Rhythm",
+        "head": "wcr_77_classes",
+        "label": "Ventricular Rhythm",
+        "category": "Rhythm Disorders",
+        "task": "multilabel",
+        "probability": 0.000492,
+        "threshold": 0.010783462785184383,
+        "positive": false
+      },
+      {
+        "id": "no_qrs",
+        "head": "wcr_77_classes",
+        "label": "no_qrs",
+        "category": "Other diagnoses",
+        "task": "multilabel",
+        "probability": 1e-06,
+        "threshold": 0.00020396339823491871,
+        "positive": false
+      }
+    ],
+    "input": {
+      "source": "waveform",
+      "description": "DICOM 12-lead ECG waveform, rhythm group, 10 s at 250 Hz",
+      "samplingFrequencyHz": 500
+    },
+    "notes": "Probabilities are model outputs, not calibrated risks. Positive means probability at or above the threshold. LVEF and atrial fibrillation thresholds: DeepECG_Docker thresholds/digital_biomarker_final.json, SSL column (sensitivity/specificity operating points). ECG pattern thresholds: DeepECG_Docker thresholds/wcr_77_classes_ecg_machine_diagnosis.json (MHI training data, Youden index); a pattern without a threshold (Brugada) gives a probability only (positive is null). The ECG is scaled and cleaned on its own, as DeepECG_Docker does for a single ECG."
+  },
+  "diagnosis": "DeepECG-SSL: LVEF \u2264 40% positive (0.007270, threshold 0.0020000); LVEF < 50% negative (0.008, threshold 0.0320); Atrial fibrillation within 5 years positive (0.339, threshold 0.2310); ECG patterns at or above threshold: 14 of 76 | research use only, not a clinical diagnosis",
+  "modelRecommendations": {
+    "en": "<strong>Above the research threshold: LVEF \u2264 40%, Atrial fibrillation within 5 years.</strong> Correlate with the clinical picture; an echocardiogram is the reference for LVEF. Research use only: do not change management on the basis of these outputs.",
+    "fr": "<strong>Au-dessus du seuil de recherche : FEVG \u2264 40 %, Fibrillation auriculaire d'ici 5 ans.</strong> Corr\u00e9ler avec le tableau clinique ; l'\u00e9chocardiographie est la r\u00e9f\u00e9rence pour la FEVG. Usage en recherche seulement : ne pas modifier la prise en charge sur la base de ces r\u00e9sultats.",
+    "presentable": true
+  }
+}

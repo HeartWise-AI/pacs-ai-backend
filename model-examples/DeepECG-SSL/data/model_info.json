@@ -1,0 +1,136 @@
+{
+  "modelId": "DeepECG_SSL",
+  "modelName": "DeepECG-SSL",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "ECG",
+  "version": "1.0.0",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/wcr_77_classes",
+    "modelRevision": "1a29567e09e8ba38c6ad830e94b8e01f1057989f",
+    "weightsPath": "wcr_77_classes.pt",
+    "weightsSha256": "e96da3efb61270e2387edb7edb9a291a75f17427e70af8ffb808ae60295fd332"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 2000,
+    "peakMemoryMiB": 2200,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "capabilities": {
+    "renderReport": true
+  },
+  "dicomTargetLevel": "STUDY",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 4,
+  "supportedDicomModalities": [
+    "ECG"
+  ],
+  "supportedDicomTags": [
+    "*"
+  ],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": [
+    "HTML",
+    "JSON"
+  ],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you that the ECG result is consistent with the clinical picture?",
+      "questionFr": "À quel point êtes-vous confiant que le résultat de l'ECG concorde avec le tableau clinique ?",
+      "answerOptionsEn": [
+        {
+          "id": "very",
+          "answer": "Very confident"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Somewhat confident"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutral"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "very",
+          "answer": "Très confiant"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Assez confiant"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutre"
+        }
+      ]
+    },
+    {
+      "id": "comments",
+      "type": "TEXT",
+      "questionEn": "Any additional comments?",
+      "questionFr": "Des commentaires supplémentaires ?",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the output?",
+      "questionFr": "Pourquoi êtes-vous en désaccord avec le résultat ?",
+      "answerOptionsEn": [
+        {
+          "id": "lvef",
+          "answer": "LVEF output does not match the echocardiogram"
+        },
+        {
+          "id": "afib",
+          "answer": "Atrial fibrillation output is implausible"
+        },
+        {
+          "id": "patterns",
+          "answer": "ECG patterns wrong (missed or false)"
+        },
+        {
+          "id": "quality",
+          "answer": "ECG not read correctly (wrong tracing, poor quality)"
+        },
+        {
+          "id": "other",
+          "answer": "Other"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "lvef",
+          "answer": "La sortie FEVG ne concorde pas avec l'échocardiographie"
+        },
+        {
+          "id": "afib",
+          "answer": "La sortie fibrillation auriculaire est invraisemblable"
+        },
+        {
+          "id": "patterns",
+          "answer": "Anomalies ECG erronées (manquées ou fausses)"
+        },
+        {
+          "id": "quality",
+          "answer": "ECG mal lu (mauvais tracé, mauvaise qualité)"
+        },
+        {
+          "id": "other",
+          "answer": "Autre"
+        }
+      ]
+    }
+  ]
+}

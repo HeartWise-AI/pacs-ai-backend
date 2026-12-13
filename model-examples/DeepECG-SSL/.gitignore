@@ -1,0 +1,3 @@
+# Checkpoints are downloaded at build time (or copied in for Dockerfile.local); never committed.
+*.pt
+*.pth

@@ -1,0 +1,54 @@
+{
+  "en": {
+    "Summary": {
+      "Name": "DeepECG-SSL",
+      "Description": "Research ECG model from one 12-lead DICOM ECG waveform: 77 ECG patterns, LVEF ≤ 40%, LVEF < 50% and incident atrial fibrillation within 5 years, from the four WCR heads (self-supervised DeepECG-SSL backbone) of DeepECG_Docker.",
+      "Developed_by": "HeartWise.AI / Montreal Heart Institute",
+      "Version": "1.0.0"
+    },
+    "Mechanism": {
+      "Outcome": "wcr_77_classes: 77 ECG patterns in 6 categories; wcr_lvef_equal_under_40: LVEF ≤ 40%; wcr_lvef_under_50: LVEF < 50%; wcr_afib_5y: incident atrial fibrillation within 5 years.",
+      "Output": "One entry per output (3 single-output heads, then the 77 patterns): probability (sigmoid), threshold and positive flag (probability at or above the threshold; null when the output has no threshold).",
+      "Target_population": "Adults with a 12-lead resting ECG at the Montreal Heart Institute (development population).",
+      "Input_data_source": "One ECG per request: the earliest readable DICOM 12-lead or general ECG waveform of the study (rhythm group, at least 10 s, sampled at a multiple of 250 Hz, leads I, II and V1-V6). Images and PDFs are not read (DeepECG-CLIP-DINOv3 reads them).",
+      "Input_data_type": "dicom",
+      "Model_type": "Deep learning: WCR transformer (fairseq-signals) pretrained self-supervised on ECG signals (base_ssl.pt), one fine-tuned copy per head. Input 12 x 2500 (10 s at 250 Hz), PTB-XL spectral power scaling and line-noise removal as in DeepECG_Docker.",
+      "Supported_DICOM_modalities": "ECG (waveform)"
+    },
+    "Performance": {
+      "Test_set": "Not reported by this service: DeepECG_Docker records no test-set performance for these four heads. To be completed by the model owner from the DeepECG-SSL evaluation before clinical review.",
+      "Reproducibility": "On a 50-ECG MHI fixture each output equals DeepECG_Docker (commit a4791308) run on the same ECG alone, at tolerance 0 on CPU."
+    },
+    "Uses_and_directions": {
+      "General_use": "Research on ECG-based estimation of reduced LVEF, future atrial fibrillation and ECG patterns.",
+      "Directions": "Send the ECG study with its DICOM waveform. Read each output as a model score against its threshold.",
+      "Not_intended_use": "Diagnosis, triage or treatment decisions; replacing an echocardiogram or a physician's ECG reading."
+    },
+    "Warnings_and_limitations": {
+      "Research_only": "No regulatory clearance, no calibration analysis, no external validation of this service.",
+      "Thresholds": "LVEF ≤ 40% 0.002, LVEF < 50% 0.032 and atrial fibrillation 0.231: DeepECG_Docker thresholds/digital_biomarker_final.json, SSL column (sensitivity/specificity operating points). 77 patterns: thresholds/wcr_77_classes_ecg_machine_diagnosis.json (MHI training data, Youden index); Brugada has none (probability only). The LVEF thresholds are low, so many ECGs are positive.",
+      "Single_ECG_preprocessing": "DeepECG_Docker scales and cleans a batch of ECGs together (mean spectrum of the batch). This service scales each ECG on its own, which equals DeepECG_Docker run on that ECG alone; outputs can differ from those of the same ECG inside a larger batch.",
+      "Input_fidelity": "MUSE exports (4.88 uV per stored value, 500 Hz) give the same samples as DeepECG_Docker reads from the MUSE XML. Limb leads III, aVR, aVL and aVF are always derived from I and II, as in training."
+    },
+    "Artifact_provenance": {
+      "Repositories": "heartwise/wcr_77_classes@1a29567e, heartwise/wcr_lvef_equal_under_40@ebd9ecc4, heartwise/wcr_lvef_under_50@f279a369, heartwise/wcr_afib_5y@c3051308 (DeepECG_Docker models/manifest.json)",
+      "Checkpoints": "Each repository's <head>.pt; base_ssl.pt (sha256 39985e90...383c, identical in the four repositories) from heartwise/wcr_77_classes. Hashes in models/config.json.",
+      "Code": "DeepECG_Docker a4791308: utils/ecg_signal_processor.py vendored unchanged; model loading as models/wcr_ecg_transformer.py; HeartWise-AI/fairseq-signals 980e705."
+    }
+  },
+  "fr": {
+    "Résumé": {
+      "Nom": "DeepECG-SSL",
+      "Description": "Modèle ECG de recherche à partir d'un tracé ECG DICOM 12 dérivations : 77 anomalies ECG, FEVG ≤ 40 %, FEVG < 50 % et fibrillation auriculaire d'ici 5 ans (têtes WCR de DeepECG_Docker, préentraînement auto-supervisé).",
+      "Version": "1.0.0"
+    },
+    "Performance": {
+      "Test": "Non rapportée par ce service ; à compléter par le responsable du modèle avant la revue clinique."
+    },
+    "Avertissements": {
+      "Recherche": "Usage en recherche seulement ; aucune autorisation réglementaire, aucune validation externe.",
+      "Entrées": "Seuls les tracés ECG DICOM sont lus ; chaque ECG est mis à l'échelle seul, comme DeepECG_Docker pour un ECG unique.",
+      "Seuils": "Les seuils de FEVG sont bas (0,002 et 0,032) : beaucoup d'ECG sont positifs."
+    }
+  }
+}

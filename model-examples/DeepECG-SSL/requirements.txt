@@ -1,0 +1,22 @@
+# torch==2.11.0 (cu128) is installed first in the Dockerfile from the PyTorch index, as in DeepECG_Docker.
+# Versions of the DeepECG_Docker image the parity references were recorded with
+# (tests/fixtures/reproducibility/data_rows_reproducibility_50.torch211-cpu.reference.json, environment.packages):
+# the preprocessing (numpy FFT, scipy, statsmodels lowess) must stay bit-identical.
+numpy==2.4.6
+scipy==1.17.1
+pandas==3.1.2
+statsmodels==0.15.0
+tqdm==4.70.1
+pydicom==3.0.2
+pydantic==2.14.4
+huggingface_hub==1.33.0
+# fairseq-signals imports these; the Dockerfile installs it with this file as constraints so it cannot upgrade them.
+hydra-core==1.3.2
+omegaconf==2.3.1
+transformers==5.10.0
+tokenizers==0.22.2
+wfdb==4.3.1
+matplotlib==3.10.9
+python-dateutil==4.0.0
+fastapi==0.115.6
+uvicorn==0.34.0

@@ -1,0 +1,82 @@
+# Development build from local checkpoints, without Hugging Face. Copy the five files into models/ first
+# (same layout as models/config.json), for example from a DeepECG_Docker weights folder:
+#
+#   W=~/deepecg-docker-build-runs/ecg-repro-cpu/weights
+#   for h in wcr_77_classes wcr_lvef_equal_under_40 wcr_lvef_under_50 wcr_afib_5y; do
+#     mkdir -p models/$h && cp "$(find $W/$h -name $h.pt)" models/$h/; done
+#   cp "$(find $W/wcr_77_classes -name base_ssl.pt)" models/wcr_77_classes/
+#   docker build -f Dockerfile.local -t pacs-ai-deepecg-ssl:local .
+#
+# The build fails unless every copied file matches its pinned SHA-256. Local images must not be published.
+# Remove the copies afterwards: scripts/verify-model.py refuses a model folder that holds checkpoints.
+FROM python:3.11
+
+ARG PACS_AI_SOURCE_REPOSITORY="HeartWise-AI/pacs-ai-backend"
+ARG PACS_AI_SOURCE_REVISION=""
+ARG PACS_AI_MODEL_VERSION="1.0.0"
+ARG PACS_AI_MODEL_REPOSITORY="heartwise/wcr_77_classes"
+ARG PACS_AI_MODEL_REVISION="1a29567e09e8ba38c6ad830e94b8e01f1057989f"
+ARG PACS_AI_WEIGHTS_PATH="wcr_77_classes.pt"
+ARG PACS_AI_WEIGHTS_SHA256="e96da3efb61270e2387edb7edb9a291a75f17427e70af8ffb808ae60295fd332"
+
+RUN apt-get update && apt-get install -y --no-install-recommends git build-essential nginx supervisor \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install uv
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN uv pip install --system --index-url https://download.pytorch.org/whl/cu128 torch==2.11.0 && \
+    uv pip install --system -r requirements.txt
+
+# torch resolves the inductor cache directory from the login name; give it a fixed, writable place.
+ENV TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor
+
+# DeepECG_Docker's pinned fairseq-signals (Python 3.11 fixes); its setup.py still declares the old
+# Hydra/OmegaConf bounds, replaced by the versions of requirements.txt, as DeepECG_Docker does; requirements.txt
+# also constrains its dependencies to the versions of the tested DeepECG_Docker image.
+RUN git clone https://github.com/HeartWise-AI/fairseq-signals /opt/fairseq-signals && \
+    cd /opt/fairseq-signals && \
+    git checkout 980e705ce957c6f46b62f0ca2cfa2d846e112bae && \
+    sed -i 's/"hydra-core<1.1"/"hydra-core==1.3.2"/; s/"omegaconf<2.1"/"omegaconf==2.3.1"/' setup.py && \
+    uv pip install --system --constraint /app/requirements.txt --editable ./
+
+COPY models/ ./models/
+COPY download_model.py .
+RUN python download_model.py \
+      --verify-only \
+      --repository "${PACS_AI_MODEL_REPOSITORY}" \
+      --revision "${PACS_AI_MODEL_REVISION}" \
+      --weights-path "${PACS_AI_WEIGHTS_PATH}" \
+      --weights-sha256 "${PACS_AI_WEIGHTS_SHA256}"
+
+COPY main.py .
+COPY logic.py .
+COPY report_input.py .
+COPY config.json .
+COPY data/ ./data/
+COPY docs/ ./docs/
+COPY utils/ ./utils/
+COPY nginx.conf /etc/nginx/nginx.conf
+COPY supervisord.conf /etc/supervisord.conf
+
+ENV PACS_AI_SOURCE_REVISION="${PACS_AI_SOURCE_REVISION}"
+ENV PACS_AI_MODEL_VERSION="${PACS_AI_MODEL_VERSION}"
+ENV HF_HUB_OFFLINE=1
+
+LABEL org.opencontainers.image.title="DeepECG-SSL" \
+      org.opencontainers.image.version="${PACS_AI_MODEL_VERSION}" \
+      org.opencontainers.image.revision="${PACS_AI_SOURCE_REVISION}" \
+      org.opencontainers.image.source="https://github.com/${PACS_AI_SOURCE_REPOSITORY}" \
+      ai.heartwise.model.repository="${PACS_AI_MODEL_REPOSITORY}" \
+      ai.heartwise.model.revision="${PACS_AI_MODEL_REVISION}" \
+      ai.heartwise.model.weights.path="${PACS_AI_WEIGHTS_PATH}" \
+      ai.heartwise.model.weights.sha256="${PACS_AI_WEIGHTS_SHA256}" \
+      ai.heartwise.model.license="research use only; WCR weights Apache-2.0" \
+      ai.heartwise.release.channel="local"
+
+EXPOSE 8000
+
+ENTRYPOINT []
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisord.conf"]
