@@ -67,19 +67,26 @@ func (d *DockerSDK) ModelControlToken(ctx context.Context, containerName string)
 	return "", nil
 }
 
-// ModelAddress returns the address of the container with exactly this name on
-// the model network, where it serves HTTP on port 80.
-func (d *DockerSDK) ModelAddress(ctx context.Context, containerName string) (netip.AddrPort, error) {
-	inspected, err := d.Client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+var shortContainerID = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// ModelAddress returns the address of the container with exactly this name or
+// verified short ID on the model network, where it serves HTTP on port 80.
+// Short IDs let pinned deployment reads survive a container rename without
+// allowing an arbitrary Docker reference to retarget the request.
+func (d *DockerSDK) ModelAddress(ctx context.Context, containerReference string) (netip.AddrPort, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerReference, client.ContainerInspectOptions{})
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	if inspected.Container.Name != "/"+containerName {
-		return netip.AddrPort{}, fmt.Errorf("no container is named %q", containerName)
+	exactName := inspected.Container.Name == "/"+containerReference
+	verifiedShortID := shortContainerID.MatchString(containerReference) &&
+		strings.HasPrefix(inspected.Container.ID, containerReference)
+	if !exactName && !verifiedShortID {
+		return netip.AddrPort{}, fmt.Errorf("no container matches verified reference %q", containerReference)
 	}
 	address, ok := d.modelNetworkAddress(inspected.Container)
 	if !ok {
-		return netip.AddrPort{}, fmt.Errorf("container %q has no address on network %q", containerName, d.Network)
+		return netip.AddrPort{}, fmt.Errorf("container %q has no address on network %q", containerReference, d.Network)
 	}
 	return address, nil
 }
