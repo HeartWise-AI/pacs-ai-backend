@@ -6,7 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os/exec"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -70,9 +70,7 @@ func (l *ipListener) close() {
 
 func listenOnContainerPort(t *testing.T, ip string) *ipListener {
 	t.Helper()
-	allowPort80(t)
-	assignLoopbackAddress(t, ip)
-	ln, err := net.Listen("tcp4", net.JoinHostPort(ip, "80"))
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	capture := &ipListener{listener: ln}
 	capture.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,33 +93,17 @@ func listenOnContainerPort(t *testing.T, ip string) *ipListener {
 	return capture
 }
 
-func allowPort80(t *testing.T) {
+func (l *ipListener) address(t *testing.T) netip.AddrPort {
 	t.Helper()
-	probe, err := net.Listen("tcp4", "127.0.0.1:80")
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, sysctlErr := exec.Command("sudo", "-n", "sysctl", "-w", "net.ipv4.ip_unprivileged_port_start=0").CombinedOutput()
-	if sysctlErr != nil {
-		t.Fatalf("port 80 is not bindable (%v) and sysctl failed: %v %s", err, sysctlErr, out)
-	}
+	address, err := netip.ParseAddrPort(l.listener.Addr().String())
+	require.NoError(t, err)
+	return address
 }
 
-func assignLoopbackAddress(t *testing.T, ip string) {
-	t.Helper()
-	if strings.HasPrefix(ip, "127.") {
-		return
-	}
-	probe, err := net.Listen("tcp4", net.JoinHostPort(ip, "0"))
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, addErr := exec.Command("sudo", "-n", "ip", "addr", "replace", ip+"/32", "dev", "lo").CombinedOutput()
-	if addErr != nil {
-		t.Fatalf("cannot assign %s to loopback: %v %s", ip, addErr, out)
-	}
+type staticModelAddresses map[string]netip.AddrPort
+
+func (addresses staticModelAddresses) ModelAddress(_ context.Context, name string) (netip.AddrPort, error) {
+	return addresses[name], nil
 }
 
 func TestModelClientDoesNotCallContainerNamesThatAreIPAddresses(t *testing.T) {
@@ -134,7 +116,13 @@ func TestModelClientDoesNotCallContainerNamesThatAreIPAddresses(t *testing.T) {
 
 	public := listenOnContainerPort(t, publicDocIP)
 	private := listenOnContainerPort(t, privateIP)
-	api := &DockerInferenceAPI{ControlTokens: staticControlToken{token: lifecycleCredentialPlaceholder}}
+	api := &DockerInferenceAPI{
+		ControlTokens: staticControlToken{token: lifecycleCredentialPlaceholder},
+		Addresses: staticModelAddresses{
+			publicDocIP: public.address(t),
+			privateIP:   private.address(t),
+		},
+	}
 	ctx := context.Background()
 
 	study := types.PredictRequest{

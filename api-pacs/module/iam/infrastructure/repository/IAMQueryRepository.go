@@ -50,6 +50,9 @@ func (repository *IAMQueryRepository) GetTokenSession(key string) (entity.TokenS
 	if session.Generation != entity.SessionGeneration {
 		return entity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
+	if !validTokenSessionSignature(key, session) {
+		return entity.TokenSession{}, errors.New(apiError.MissingRecord)
+	}
 
 	return session, nil
 }

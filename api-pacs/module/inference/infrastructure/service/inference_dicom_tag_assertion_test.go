@@ -11,6 +11,7 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -84,7 +85,7 @@ type dicomTagOrthancAPI struct {
 	series    string
 }
 
-func (api *dicomTagOrthancAPI) GetDICOMWebSeriesInstances(_ context.Context, studyInstanceUID, seriesInstanceUID string) ([]map[string]interface{}, error) {
+func (api *dicomTagOrthancAPI) GetDICOMWebSeriesInstances(_ context.Context, studyInstanceUID, seriesInstanceUID string, _ int) ([]map[string]interface{}, error) {
 	api.mu.Lock()
 	api.study = studyInstanceUID
 	api.series = seriesInstanceUID
@@ -92,11 +93,11 @@ func (api *dicomTagOrthancAPI) GetDICOMWebSeriesInstances(_ context.Context, stu
 	return api.instances, nil
 }
 
-func (api *dicomTagOrthancAPI) RetrieveDICOMWebInstanceFile(context.Context, string, string, string) ([]byte, error) {
+func (api *dicomTagOrthancAPI) RetrieveDICOMWebInstanceFile(context.Context, string, string, string, inputlimits.ReadBudget) ([]byte, error) {
 	return []byte("dicom"), nil
 }
 
-func (api *dicomTagOrthancAPI) RetrieveDICOMWebInstanceMetadata(context.Context, string, string, string) ([]map[string]interface{}, error) {
+func (api *dicomTagOrthancAPI) RetrieveDICOMWebInstanceMetadata(context.Context, string, string, string, inputlimits.ReadBudget) ([]map[string]interface{}, error) {
 	return []map[string]interface{}{
 		{"00081030": qidoElement("LO", []interface{}{"synthetic"})},
 	}, nil

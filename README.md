@@ -218,8 +218,9 @@ Update `api-pacs/.env` with the following variables:
 | `POSTGRES_DB_PASSWORD`      | Should be set to `pacs.staging`                                                     |
 | `REDIS_HOST`                | Should be set to `redis`                                                            |
 | `REDIS_PORT`                | Should be set to `6379` (do not change)                                             |
-| `REDIS_PASSWORD`            | Should be set to `pacs.staging` (requires update in `redis/redis.conf` if changed)  |
+| `REDIS_PASSWORD`            | Strong deployment-specific Redis password; passed to Redis at runtime and never committed |
 | `REDIS_IAM_DB`              | Should be set to `1` (do not change)                                                |
+| `IAM_SESSION_SIGNING_KEY`   | Strong random secret shared by all api-pacs replicas; changing it invalidates active sessions |
 
 #### DICOM Configuration
 
@@ -332,8 +333,9 @@ Update `api-pacs/.env` with the following variables:
 | `POSTGRES_DB_PASSWORD`      | Should be set to `pacs.staging`                                                                                           |
 | `REDIS_HOST`                | Should be set to `localhost`                                                                                              |
 | `REDIS_PORT`                | Should be set to `6379` (do not change)                                                                                   |
-| `REDIS_PASSWORD`            | Should be set to `pacs.staging` (requires update in `redis/redis.conf` if changed)                                        |
+| `REDIS_PASSWORD`            | Strong deployment-specific Redis password; passed to Redis at runtime and never committed                                |
 | `REDIS_IAM_DB`              | Should be set to `1` (do not change)                                                                                      |
+| `IAM_SESSION_SIGNING_KEY`   | Strong random secret shared by all api-pacs replicas; changing it invalidates active sessions                             |
 
 Outside local development, expose the password-bearing `/v1/iam/login`
 endpoint only through HTTPS/TLS. The bundled Nginx TLS listener is the intended

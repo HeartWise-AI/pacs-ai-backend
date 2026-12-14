@@ -19,6 +19,32 @@ type recordingIndexer struct {
 	documents map[string]string
 }
 
+func clearAuditValue(value interface{}, forbiddenStrings map[string]struct{}) (interface{}, bool) {
+	switch value := value.(type) {
+	case map[string]interface{}:
+		for _, child := range value {
+			if clear, found := clearAuditValue(child, forbiddenStrings); found {
+				return clear, true
+			}
+		}
+	case []interface{}:
+		for _, child := range value {
+			if clear, found := clearAuditValue(child, forbiddenStrings); found {
+				return clear, true
+			}
+		}
+	case string:
+		for forbidden := range forbiddenStrings {
+			if strings.Contains(value, forbidden) {
+				return forbidden, true
+			}
+		}
+	case float64:
+		return value, value == 71
+	}
+	return nil, false
+}
+
 func (r *recordingIndexer) GetAllIndices() (indices.Response, error) { return nil, nil }
 
 func (r *recordingIndexer) IndexDocument(_ context.Context, name string, document interface{}) (*index.Response, error) {
@@ -43,15 +69,15 @@ func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 	repository := &ElasticsearchCommandRepository{ElasticsearchDBHandlerInterface: indexer}
 	ctx := context.Background()
 	const (
-		tenant  = "tenant-a"
-		email   = "jane.doctor@hospital.example"
-		name    = "Jane Doctor"
-		license = "LIC-778899"
-		patient = "MRN-0042"
-		study   = "1.2.826.0.1.3680043.8.498.11"
-		series  = "1.2.826.0.1.3680043.8.498.12"
-		custom  = "1.2.826.0.1.3680043.8.498.13"
-		sop     = "1.2.826.0.1.3680043.8.498.14"
+		tenant      = "tenant-a"
+		email       = "jane.doctor@hospital.example"
+		displayName = "Jane Doctor"
+		license     = "LIC-778899"
+		patient     = "MRN-0042"
+		study       = "1.2.826.0.1.3680043.8.498.11"
+		series      = "1.2.826.0.1.3680043.8.498.12"
+		custom      = "1.2.826.0.1.3680043.8.498.13"
+		sop         = "1.2.826.0.1.3680043.8.498.14"
 	)
 	calls := []func() error{
 		func() error {
@@ -59,26 +85,26 @@ func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 			return err
 		},
 		func() error {
-			_, err := repository.InsertAdminMemberLog(ctx, repositoryTypes.CreateAdminMemberLog{TenantID: tenant, Email: email, Name: name, LicenseNo: license})
+			_, err := repository.InsertAdminMemberLog(ctx, repositoryTypes.CreateAdminMemberLog{TenantID: tenant, Email: email, Name: displayName, LicenseNo: license})
 			return err
 		},
 		func() error {
-			_, err := repository.InsertGetModalityStudyLog(ctx, repositoryTypes.CreateGetModalityStudyLog{TenantID: tenant, Email: email, Name: name})
+			_, err := repository.InsertGetModalityStudyLog(ctx, repositoryTypes.CreateGetModalityStudyLog{TenantID: tenant, Email: email, Name: displayName})
 			return err
 		},
 		func() error {
-			_, err := repository.InsertLoginLog(ctx, repositoryTypes.CreateLoginLog{TenantID: tenant, Email: email, Name: name})
+			_, err := repository.InsertLoginLog(ctx, repositoryTypes.CreateLoginLog{TenantID: tenant, Email: email, Name: displayName})
 			return err
 		},
 		func() error {
 			_, err := repository.InsertPredictInferenceModelLog(ctx, repositoryTypes.CreatePredictInferenceModelLog{
-				TenantID: tenant, Email: email, Name: name, StudyInstanceUID: study, SeriesInstanceUIDs: []string{series},
+				TenantID: tenant, Email: email, Name: displayName, StudyInstanceUID: study, SeriesInstanceUIDs: []string{series},
 				AdditionalMetadata: map[string]interface{}{"patient_age": 71},
 			})
 			return err
 		},
 		func() error {
-			_, err := repository.InsertRetrieveStudyLog(ctx, repositoryTypes.CreateRetrieveStudyLog{TenantID: tenant, Email: email, Name: name, StudyInstanceUID: study})
+			_, err := repository.InsertRetrieveStudyLog(ctx, repositoryTypes.CreateRetrieveStudyLog{TenantID: tenant, Email: email, Name: displayName, StudyInstanceUID: study})
 			return err
 		},
 		func() error {
@@ -87,7 +113,7 @@ func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 		},
 		func() error {
 			_, err := repository.InsertStoredCustomSeriesLog(ctx, repositoryTypes.CreateStoredCustomSeriesLog{
-				TenantID: tenant, Email: email, Name: name, StudyInstanceUID: study, SeriesInstanceUIDs: []string{series},
+				TenantID: tenant, Email: email, Name: displayName, StudyInstanceUID: study, SeriesInstanceUIDs: []string{series},
 				PatientID: patient, CustomSeriesInstanceUID: custom, CustomSOPInstanceUID: sop,
 			})
 			return err
@@ -101,11 +127,16 @@ func TestAuditLogsStorePseudonymsOnly(t *testing.T) {
 	if len(indexer.documents) != 8 {
 		t.Fatalf("indexed %d audit logs, want 8", len(indexer.documents))
 	}
-	for name, document := range indexer.documents {
-		for _, secret := range []string{name, license, patient, study, series, custom, sop, "71"} {
-			if strings.Contains(document, secret) {
-				t.Errorf("%s holds %q in clear: %s", name, secret, document)
-			}
+	forbiddenStrings := map[string]struct{}{
+		displayName: {}, license: {}, patient: {}, study: {}, series: {}, custom: {}, sop: {},
+	}
+	for indexName, document := range indexer.documents {
+		var payload interface{}
+		if err := json.Unmarshal([]byte(document), &payload); err != nil {
+			t.Fatalf("decode %s audit document: %v", indexName, err)
+		}
+		if clear, found := clearAuditValue(payload, forbiddenStrings); found {
+			t.Errorf("%s holds %q in clear: %s", indexName, clear, document)
 		}
 	}
 	for name, document := range indexer.documents {

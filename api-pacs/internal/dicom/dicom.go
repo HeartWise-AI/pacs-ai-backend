@@ -2,6 +2,7 @@ package dicom
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,13 +21,20 @@ import (
 	"github.com/suyashkumar/dicom/pkg/uid"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
 )
 
-// ConvertBulkDataURIToInlineBinary convert bulk data URI to inline binary
-func ConvertBulkDataURIToInlineBinary(bulkDataURI string) (string, error) {
+// ConvertBulkDataURIToInlineBinary convert bulk data URI to inline binary,
+// keeping only the bytes budget accepts
+func ConvertBulkDataURIToInlineBinary(ctx context.Context, bulkDataURI string, budget inputlimits.ReadBudget) (string, error) {
 	bulkDataURI = strings.ReplaceAll(bulkDataURI, "/orthanc/", "/") // remove /orthanc/ prefix
 
-	resp, err := http.Get(bulkDataURI)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bulkDataURI, nil)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -64,7 +72,10 @@ func ConvertBulkDataURIToInlineBinary(bulkDataURI string) (string, error) {
 			}
 
 			if strings.HasPrefix(part.Header.Get("Content-Type"), "application/octet-stream") {
-				data, err := io.ReadAll(part)
+				data, err := inputlimits.ReadAll(part, part.Header.Get("Content-Length"), budget)
+				if errors.Is(err, inputlimits.ErrReadLimitExceeded) {
+					return "", err
+				}
 				if err != nil {
 					log.Println("[dicom-web] error reading image data", err)
 					return "", errors.New(apiError.DICOMParseError)
