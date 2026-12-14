@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/errdefs"
+	"github.com/distribution/reference"
+
 	api "api-pacs/infrastructures/providers/api/dockerinference/types"
 	docker "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
@@ -238,16 +241,54 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, errors.New("active registration is incomplete"), nil)
 	}
 	activeContainer, err := coordinator.docker.GetContainerInfo(ctx, registered.ContainerID)
-	if err != nil {
+	bootstrapMissing := errdefs.IsNotFound(err) && registered.Deployment == nil
+	if err != nil && !bootstrapMissing {
 		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, err, nil)
 	}
 	activeName := strings.TrimPrefix(strings.TrimSpace(activeContainer.Name), "/")
-	if activeContainer.ID != registered.ContainerID || activeName == "" {
-		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, errors.New("active container identity does not match registration"), nil)
-	}
-	activeModelInfo, err := coordinator.api.GetModelInfo(ctx, activeName)
-	if err != nil {
-		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, err, nil)
+	var activeModelInfo api.GetModelInfoResponse
+	var version entity.InferenceModelVersion
+	versionSelected := false
+	if bootstrapMissing {
+		// A legacy record can outlive its Docker container. There is no active
+		// runtime identity to inspect, so bind recovery to the same image
+		// repository and the explicitly selected immutable catalog artifact.
+		// Modern registrations retain their deployment snapshot and must use the
+		// normal path, even if their container is unexpectedly missing.
+		if request.KeepRunningImage || strings.TrimSpace(request.TargetGPUUUID) != "" || strings.TrimSpace(registered.PreferredGPUUUID) != "" {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, errors.New(apiError.InferenceUpgradeUnavailable), nil)
+		}
+		version, err = coordinator.versions.SelectInferenceModelVersion(ctx, request.VersionID)
+		if err != nil {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveVersion, err, nil)
+		}
+		version.Normalize()
+		if err = version.Validate(); err != nil || version.ID != request.VersionID ||
+			version.Status != entity.InferenceModelVersionAvailable ||
+			!sameImageRepository(registered.DockerImage, version.ImageReference) {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveVersion, errors.New(apiError.InvalidPayload), nil)
+		}
+		if version.Channel == entity.InferenceModelVersionCandidate && !coordinator.config.AllowCandidateDeployments {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveVersion, errors.New(apiError.InferenceCandidateDeploymentDisabled), nil)
+		}
+		versionSelected = true
+		activeName = strings.TrimSpace(registered.Name)
+		if activeName == "" {
+			activeName = version.ModelID
+		}
+		activeModelInfo.Data.ModelID = version.ModelID
+		log.Printf(
+			"[model-deployment] event=legacy_missing_bootstrap model_id=%s missing_container=%.12s target_version=%s",
+			request.ModelID, registered.ContainerID, version.Version,
+		)
+	} else {
+		if activeContainer.ID != registered.ContainerID || activeName == "" {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, errors.New("active container identity does not match registration"), nil)
+		}
+		activeModelInfo, err = coordinator.api.GetModelInfo(ctx, activeName)
+		if err != nil {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, err, nil)
+		}
 	}
 	targetGPUUUID := strings.TrimSpace(request.TargetGPUUUID)
 	if targetGPUUUID == "" {
@@ -277,7 +318,9 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	if err = reportUpgradeStage(ctx, request, UpgradeStageResolveVersion); err != nil {
 		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveVersion, err, nil)
 	}
-	version, err := coordinator.versions.SelectInferenceModelVersion(ctx, request.VersionID)
+	if !versionSelected {
+		version, err = coordinator.versions.SelectInferenceModelVersion(ctx, request.VersionID)
+	}
 	var running *RunningImage
 	if request.KeepRunningImage {
 		// A move does not deploy the catalog version; a registration whose
@@ -363,7 +406,14 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		create.Image, create.Envs = running.CreateReference, nil
 		create.KeepActiveConfiguration, create.ExpectedImageID = true, running.ImageID
 	}
-	candidateID, err := coordinator.docker.CreateCandidateContainer(ctx, create)
+	var candidateID string
+	if bootstrapMissing {
+		candidateID, err = coordinator.docker.CreateContainer(ctx, docker.CreateContainer{
+			Name: candidateName, Image: resolvedImage.LocalImageID, Envs: append([]string(nil), registered.Envs...),
+		})
+	} else {
+		candidateID, err = coordinator.docker.CreateCandidateContainer(ctx, create)
+	}
 	if err != nil {
 		return UpgradeResult{}, upgradeFailure(UpgradeStageCreate, err, nil)
 	}
@@ -438,32 +488,32 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, rollbackErr)
 	}
 	if err = reportUpgradeStage(ctx, request, UpgradeStagePrepare); err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
 	if err = coordinator.manager.ReplaceDrained(registered.ContainerID, candidateID); err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
 	if err = coordinator.manager.PrepareBlocked(ctx, candidateID); err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
 	if err = coordinator.verifyPreparedCandidate(ctx, validated); err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
 
 	if err = reportUpgradeStage(ctx, request, UpgradeStageActivate); err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
@@ -474,13 +524,13 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		Deployment: deployment, KeepsRunningImage: running != nil,
 	})
 	if err != nil {
-		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true)
+		rollbackErr := coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(
 			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
 	if err = coordinator.manager.Unblock(candidateID); err != nil {
-		rollbackErr := coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID)
+		rollbackErr := coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing)
 		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollbackErr)
 	}
 
@@ -541,6 +591,15 @@ func validateCatalogCandidate(version entity.InferenceModelVersion, candidate Va
 	return nil
 }
 
+func sameImageRepository(left, right string) bool {
+	leftNamed, leftErr := reference.ParseNormalizedNamed(strings.TrimSpace(left))
+	rightNamed, rightErr := reference.ParseNormalizedNamed(strings.TrimSpace(right))
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	return reference.Domain(leftNamed) == reference.Domain(rightNamed) && reference.Path(leftNamed) == reference.Path(rightNamed)
+}
+
 func (coordinator *UpgradeCoordinator) beginUpgrade(key string) bool {
 	coordinator.inFlightMu.Lock()
 	defer coordinator.inFlightMu.Unlock()
@@ -589,6 +648,7 @@ func (coordinator *UpgradeCoordinator) rollbackBeforeActivation(
 	ctx context.Context,
 	oldContainerID, candidateID string,
 	candidateTracked bool,
+	bootstrapMissing bool,
 ) error {
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
@@ -599,6 +659,11 @@ func (coordinator *UpgradeCoordinator) rollbackBeforeActivation(
 		if err := coordinator.manager.ReplaceDrained(candidateID, oldContainerID); err != nil {
 			return err
 		}
+	}
+	if bootstrapMissing {
+		// The legacy container was already gone. Restore its blocked manager
+		// tombstone instead of pretending it can be prepared and admitted.
+		return nil
 	}
 	if err := coordinator.manager.PrepareBlocked(rollbackCtx, oldContainerID); err != nil {
 		return err
@@ -612,6 +677,7 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	registered entity.InferenceModel,
 	candidate, previous entity.InferenceModelDeployment,
 	candidateID string,
+	bootstrapMissing bool,
 ) error {
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
@@ -621,8 +687,10 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	if err := coordinator.manager.ReplaceDrained(candidateID, registered.ContainerID); err != nil {
 		return err
 	}
-	if err := coordinator.manager.PrepareBlocked(rollbackCtx, registered.ContainerID); err != nil {
-		return err
+	if !bootstrapMissing {
+		if err := coordinator.manager.PrepareBlocked(rollbackCtx, registered.ContainerID); err != nil {
+			return err
+		}
 	}
 	if err := coordinator.registrations.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{
 		ID: request.ModelID, TenantID: request.TenantID,
@@ -631,8 +699,10 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	}); err != nil {
 		return err
 	}
-	if err := coordinator.manager.Unblock(registered.ContainerID); err != nil {
-		return err
+	if !bootstrapMissing {
+		if err := coordinator.manager.Unblock(registered.ContainerID); err != nil {
+			return err
+		}
 	}
 	return coordinator.removeCandidate(rollbackCtx, candidateID)
 }

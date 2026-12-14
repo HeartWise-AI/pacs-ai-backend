@@ -7,6 +7,7 @@ import "context"
 type CandidateDockerSDKInterface interface {
 	PullImage(context.Context, string) error
 	InspectImage(context.Context, string) (InspectImageResult, error)
+	CreateContainer(context.Context, CreateContainer) (string, error)
 	CreateCandidateContainer(context.Context, CreateCandidateContainer) (string, error)
 	GetContainerInfo(context.Context, string) (GetContainerInfoResult, error)
 	StartContainer(context.Context, string) error
