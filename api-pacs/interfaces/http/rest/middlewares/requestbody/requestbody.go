@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	DefaultAPIMaxBytes         int64         = 16 * 1024 * 1024
-	DefaultDICOMWebMaxBytes    int64         = 6 * 1024 * 1024 * 1024
-	DefaultDICOMWebReadTimeout time.Duration = 2 * time.Hour
+	DefaultAPIMaxBytes               int64         = 16 * 1024 * 1024
+	DefaultDICOMWebMaxBytes          int64         = 6 * 1024 * 1024 * 1024
+	DefaultInternalInferenceMaxBytes int64         = DefaultDICOMWebMaxBytes
+	DefaultDICOMWebReadTimeout       time.Duration = 2 * time.Hour
 )
 
 var ErrTooLarge = errors.New("request body too large")

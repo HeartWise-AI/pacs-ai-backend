@@ -33,6 +33,18 @@ func TestLimitRejectsDeclaredOversizedBodyBeforeHandler(t *testing.T) {
 	require.Equal(t, metricBefore+1, expvarMapValue(requestBodyRejectionsTotal, metricKey))
 }
 
+func TestDefaultInternalInferenceLimitCoversLargeEchoStudy(t *testing.T) {
+	// PanEcho receives base64-encoded DICOMs. This reproduces the raw byte count
+	// from a five-instance study that exceeded the former 2 GiB gateway limit.
+	const rawDICOMBytes int64 = 3_918_851_300
+	base64Bytes := 4 * ((rawDICOMBytes + 2) / 3)
+	const envelopeAllowance int64 = 16 * 1024 * 1024
+
+	require.Greater(t, base64Bytes, int64(2*1024*1024*1024))
+	require.Less(t, base64Bytes+envelopeAllowance, DefaultInternalInferenceMaxBytes)
+	require.Equal(t, DefaultDICOMWebMaxBytes, DefaultInternalInferenceMaxBytes)
+}
+
 type readDeadlineRecorder struct {
 	*httptest.ResponseRecorder
 	deadline time.Time
