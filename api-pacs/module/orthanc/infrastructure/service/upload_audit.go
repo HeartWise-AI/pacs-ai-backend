@@ -26,11 +26,15 @@ const (
 // UploadAuditEvent is one audit entry about a DICOMweb upload. It carries no
 // patient identifier: the study is named by a keyed hash of its UID.
 type UploadAuditEvent struct {
-	Event          string
-	TenantID       string
-	UserID         string
-	UploadID       string
-	StudyHash      string
+	Event     string
+	TenantID  string
+	UserID    string
+	UploadID  string
+	StudyHash string
+	// StudyPseudonym names the study in Elasticsearch: the tenant pseudonym
+	// every audit and AI usage log uses (StudyPseudonym). The service log
+	// keeps the short StudyHash.
+	StudyPseudonym string
 	InstanceCount  int
 	InstancesAdded int
 	Reason         string
@@ -86,7 +90,7 @@ func (audit *ElasticsearchUploadAudit) LogUpload(ctx context.Context, event Uplo
 		TenantID:       event.TenantID,
 		UserID:         event.UserID,
 		UploadID:       event.UploadID,
-		StudyHash:      event.StudyHash,
+		StudyHash:      auditStudyHash(event),
 		InstanceCount:  event.InstanceCount,
 		InstancesAdded: event.InstancesAdded,
 		Reason:         event.Reason,
@@ -99,4 +103,17 @@ func (audit *ElasticsearchUploadAudit) LogUpload(ctx context.Context, event Uplo
 			log.Printf("[study-uploads] cannot write the audit entry of upload %s: %v", event.UploadID, err)
 		}
 	}()
+}
+
+// StudyPseudonym is the study's tenant pseudonym (logredact.Pseudonym).
+func StudyPseudonym(tenantID, studyInstanceUID string) string {
+	return logredact.Pseudonym(tenantID, logredact.KindStudy, studyInstanceUID)
+}
+
+// auditStudyHash is the study name stored in Elasticsearch.
+func auditStudyHash(event UploadAuditEvent) string {
+	if event.StudyPseudonym != "" {
+		return event.StudyPseudonym
+	}
+	return event.StudyHash
 }

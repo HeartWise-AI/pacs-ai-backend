@@ -56,6 +56,7 @@ type inferenceWorklistHandlers struct {
 	getStudyJobReport  http.HandlerFunc
 	getStudyJobResult  http.HandlerFunc
 	runStudyModel      http.HandlerFunc
+	deriveInputs       http.HandlerFunc
 	getStudyMedia      http.HandlerFunc
 	getStudyMediaFile  http.HandlerFunc
 	// Cancelling the waiting models of a run is open to the same users as
@@ -177,6 +178,7 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/report", handlers.getStudyJobReport)
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/result", handlers.getStudyJobResult)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/run", handlers.runStudyModel)
+		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
 		r.Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
@@ -286,6 +288,7 @@ func (router *router) InitRouter() *chi.Mux {
 	iamMiddleware := interfaces.ServiceContainer().RegisterIAMRESTMiddleware()
 	iamCommandController := interfaces.ServiceContainer().RegisterIAMRESTCommandController()
 	iamHandoffController := interfaces.ServiceContainer().RegisterIAMHandoffController()
+	medLogIntakeHandler := interfaces.MedLogIntakeHandler()
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
@@ -495,6 +498,7 @@ func (router *router) InitRouter() *chi.Mux {
 						getStudyJobReport:  inferenceQueryController.GetStudyJobReport,
 						getStudyJobResult:  inferenceQueryController.GetStudyJobResult,
 						runStudyModel:      inferenceCommandController.RunStudyModel,
+						deriveInputs:       inferenceCommandController.DeriveUpstreamInputs,
 						getStudyMedia:      inferenceQueryController.GetStudyMedia,
 						getStudyMediaFile:  inferenceQueryController.GetStudyMediaFile,
 						cancelRun:          inferenceCommandController.CancelProcessingRun,
@@ -521,6 +525,9 @@ func (router *router) InitRouter() *chi.Mux {
 				// Sign-in handoff minted by CardioAgent's backend (service token,
 				// internal network only).
 				r.Post("/auth/handoff", iamHandoffController.MintHandoff)
+				// AI usage events from cardio-agent and study-service (service
+				// tokens in MEDLOG_SERVICE_TOKENS; internal network only).
+				r.Method(http.MethodPost, "/medlog/events", medLogIntakeHandler)
 				r.Route("/inference", func(r chi.Router) {
 					r.Post("/ingestion/candidates/{candidate_id}/processing", inferenceCommandController.StudyServiceProcessingCallback)
 				})

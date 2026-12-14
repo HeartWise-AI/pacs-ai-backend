@@ -36,8 +36,15 @@ type InferenceQueryService struct {
 	StudyResultsProvider application.StudyResultsProviderInterface
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
+	// MedLogRuns resolves the execution of a study-service job, forwarded
+	// with label changes so study-service logs them on the right run. Nil
+	// forwards none.
+	MedLogRuns StudyServiceJobExecutionResolver
 	// ModelReportRenderer re-renders stored results through model containers.
 	ModelReportRenderer dockerInferenceTypes.ModelReportRendererInterface
+	// UpstreamInputsDeriver previews the values a model computes from other
+	// models' stored results (docs/upstream-model-inputs.md). Nil disables it.
+	UpstreamInputsDeriver dockerInferenceTypes.UpstreamInputsDeriverInterface
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).
@@ -499,6 +506,7 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 					ApproveFeedbackQuestionnaires: modelInfo.Data.ApproveFeedbackQuestionnaires,
 					RejectFeedbackQuestionnaires:  modelInfo.Data.RejectFeedbackQuestionnaires,
 					OnboardingModelQuestionnaires: modelInfo.Data.OnboardingModelQuestionnaires,
+					UpstreamInputs:                modelInfo.Data.UpstreamInputs,
 					OutputMode:                    inferenceModel.OutputMode,
 				}
 				service.rememberModelInfo(egCtx, result)

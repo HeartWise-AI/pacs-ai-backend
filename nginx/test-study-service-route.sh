@@ -2,6 +2,7 @@
 # Checks the /study-service/ location of default.conf: only NGINX_STUDY_SERVICE_ALLOWED_IP,
 # GET/HEAD only (POST only on /inference/ephemeral), /study-service prefix stripped, X-Real-IP set, and closed by default.
 # DeepECG push: POST /sources/deepecg/ecgs only, from NGINX_DEEPECG_PUSH_ALLOWED_IP only.
+# 8443 /medlog/events: POST only, from NGINX_STUDY_SERVICE_ALLOWED_IP only, to api-pacs's intake.
 # Builds the nginx image and runs it next to a stub study-service on a throwaway
 # network. Needs docker.   ./nginx/test-study-service-route.sh
 set -eu
@@ -22,9 +23,10 @@ docker build -q -t "$image" "$here" >/dev/null
 docker network create --subnet 10.231.7.0/24 "$net" >/dev/null
 cat > "$tmp/stub.conf" <<'CONF'
 server { listen 8600; location / { default_type text/plain; return 200 "$request_method $request_uri ip=$http_x_real_ip cf=$http_cf_connecting_ip\n"; } }
+server { listen 8000; location / { default_type text/plain; return 200 "api $request_method $request_uri ip=$http_x_real_ip auth=$http_authorization\n"; } }
 CONF
 chmod 644 "$tmp/stub.conf"
-docker run -d --name "ss-stub-$id" --network "$net" --network-alias study-service \
+docker run -d --name "ss-stub-$id" --network "$net" --network-alias study-service --network-alias api-pacs \
   -v "$tmp/stub.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.30.8-alpine3.24-perl >/dev/null
 mkdir "$tmp/tls"
 openssl req -x509 -nodes -days 2 -newkey rsa:2048 -subj /CN=localhost \
@@ -89,6 +91,15 @@ got=$(req "ss-other-$id" GET "https://10.231.7.10:8443/study-service/models")
 expect "8443 other host" "$got" "403"
 got=$(req "ss-ok-$id" GET "https://10.231.7.10:8443/api/v1/user/me")
 expect "8443 serves nothing else" "$got" "404"
+# AI usage log intake on 8443: POST only, allowed host only, to api-pacs's internal route.
+got=$(req "ss-ok-$id" POST "https://10.231.7.10:8443/medlog/events")
+expect "8443 medlog POST" "$got" "api POST /v1/internal/medlog/events ip=10.231.7.20"
+got=$(req "ss-ok-$id" GET "https://10.231.7.10:8443/medlog/events")
+expect "8443 medlog GET" "$got" "403"
+got=$(req "ss-other-$id" POST "https://10.231.7.10:8443/medlog/events")
+expect "8443 medlog other host" "$got" "403"
+got=$(req "ss-ok-$id" POST "https://10.231.7.10/medlog/events")
+case "$got" in *"api POST /v1/internal/medlog"*) echo "FAIL 443 reaches the medlog intake"; fail=1 ;; esac
 got=$(docker exec "ss-nginx-$id" sh -c 'echo | openssl s_client -connect 127.0.0.1:8443 2>/dev/null | openssl x509 -noout -subject')
 expect "8443 uses the mounted certificate" "$(echo "$got" | tr -d " ")" "CN=localhost"
 # Without the mount there is no 8443 listener.

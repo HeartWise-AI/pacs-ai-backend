@@ -77,6 +77,16 @@ func TestServerIssuedSessionAuthorizesAndRawRedisWriteDoesNot(t *testing.T) {
 	attacker := goredis.NewClient(&goredis.Options{Addr: addr, Password: password, DB: documentedIAMRedisDB})
 	t.Cleanup(func() { _ = attacker.Close() })
 
+	// A valid signed record is bound to its original bearer-token key. Reading
+	// and copying that record to an attacker-chosen key must not create a new
+	// usable session.
+	serverRecord, err := attacker.Get(serverToken).Result()
+	require.NoError(t, err)
+	copiedToken := "copied-server-session"
+	require.NoError(t, attacker.Set(copiedToken, serverRecord, time.Minute).Err())
+	assertForgedSessionRejected(t, middleware.TokenSessionAuthGuard, copiedToken)
+	assertForgedSessionRejected(t, middleware.TokenSessionOrthancProxyAuthGuard, copiedToken)
+
 	for _, roleName := range []string{iamentity.OwnerRole, iamentity.AdminRole, iamentity.UserRole} {
 		token := "forged-" + strings.ToLower(roleName)
 		payload, err := json.Marshal(iamentity.TokenSession{

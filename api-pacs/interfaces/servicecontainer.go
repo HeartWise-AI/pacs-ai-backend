@@ -40,9 +40,11 @@ import (
 	"api-pacs/infrastructures/providers/sdk/mailgun"
 	mailgunTypes "api-pacs/infrastructures/providers/sdk/mailgun/types"
 	"api-pacs/interfaces/http/rest/clientip"
+	"api-pacs/interfaces/http/rest/medlogintake"
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -285,6 +287,9 @@ func (k *kernel) RegisterElasticsearchRESTQueryController() elasticsearchREST.El
 	controller := elasticsearchREST.ElasticsearchQueryController{
 		ElasticsearchQueryServiceInterface: service,
 	}
+	if elasticsearchDBHandler != nil {
+		controller.MedLog = elasticsearchDBHandler
+	}
 
 	return controller
 }
@@ -362,6 +367,8 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	})
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
+		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
+		ViewerUploads:                    orthancStudyUploadRepository(),
 		ModelWake:                        modelWake,
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
 		GPUAdministration:                gpuAdministration,
@@ -556,7 +563,9 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
+		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
+		MedLog:                                  medLogRecorder(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -570,9 +579,53 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 	return service
 }
 
+// medLogRecorder logs direct /predict executions in the AI usage log.
+func medLogRecorder() inferenceService.MedLogRecorder {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// medLogRuns resolves the execution of a study-service job for run labels.
+func medLogRuns() inferenceService.StudyServiceJobExecutionResolver {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// MedLogIntakeHandler serves POST /v1/internal/medlog/events for other
+// services' AI usage events.
+func MedLogIntakeHandler() *medlogintake.Handler {
+	m.Lock()
+	defer m.Unlock()
+
+	handler := &medlogintake.Handler{Tokens: medlogintake.FromEnv()}
+	if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+		handler.Intake = &medlog.Intake{DB: postgresqlDBHanddler.Conn}
+	}
+	return handler
+}
+
+// MedLogWorker chains the AI usage log outbox and ships it to Elasticsearch.
+func MedLogWorker() *medlog.Worker {
+	m.Lock()
+	defer m.Unlock()
+
+	worker := &medlog.Worker{DB: postgresqlDBHanddler.Conn, Indexer: elasticsearchDBHandler}
+	if dir := strings.TrimSpace(os.Getenv("MEDLOG_ARCHIVE_DIR")); dir != "" {
+		worker.Archive = &medlog.Archive{Dir: dir}
+	}
+	return worker
+}
+
+// configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
+// It is on unless set to an explicit false: a job without a processing run is
+// logged without the run that says who or what started it.
 func configuredProcessingRunIDRequirement() bool {
 	required, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("INFERENCE_REQUIRE_PROCESSING_RUN_ID")))
-	return err == nil && required
+	return err != nil || required
 }
 
 func configuredStudyServiceDispatchConcurrency() int {
@@ -630,6 +683,10 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 			Results: k.inferenceQueryServiceContainer(),
 			Studies: orthancAPI,
 		},
+		LiveUploads: orthancStudyUploadRepository(),
+	}
+	if recorder, ok := medLogRecorder().(*medlog.Recorder); ok && recorder != nil {
+		service.MedLog = recorder
 	}
 
 	return service
@@ -716,7 +773,12 @@ func (k *kernel) iamQueryServiceContainer() *iamService.IAMQueryService {
 }
 
 func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceCommandService {
-	return InferenceCommandServiceDI()
+	service := InferenceCommandServiceDI()
+	if service.UpstreamResults == nil {
+		// Upstream model inputs read stored results through the query side.
+		service.UpstreamResults = k.inferenceQueryServiceContainer()
+	}
+	return service
 }
 
 func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQueryService {
@@ -751,7 +813,9 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunLabelProvider:                  studyResults,
+		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
+		UpstreamInputsDeriver:             dockerInferenceAPI,
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),
@@ -1196,6 +1260,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
 			go RunOrthancUploadRetentionHandler()
+			go RunMedLogWorkerHandler()
 		})
 	}
 	return k

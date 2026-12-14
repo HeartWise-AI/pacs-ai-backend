@@ -10,6 +10,7 @@ import (
 
 	"api-pacs/infrastructures/database/elasticsearch/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/logredact"
 	"api-pacs/module/elasticsearch/domain/entity"
 	repositoryTypes "api-pacs/module/elasticsearch/infrastructure/repository/types"
 )
@@ -44,9 +45,9 @@ func (repository *ElasticsearchCommandRepository) InsertAdminMemberLog(ctx conte
 		TenantName:    data.TenantName,
 		UserID:        data.UserID,
 		Email:         data.Email,
-		Name:          data.Name,
+		Name:          logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
 		Role:          data.Role,
-		LicenseNo:     data.LicenseNo,
+		LicenseNo:     logredact.Pseudonym(data.TenantID, logredact.KindLicense, data.LicenseNo),
 		Specialty:     data.Specialty,
 		Action:        data.Action,
 		ActorUserID:   data.ActorUserID,
@@ -76,7 +77,7 @@ func (repository *ElasticsearchCommandRepository) InsertGetModalityStudyLog(ctx 
 		ModalityID: data.ModalityID,
 		UserID:     data.UserID,
 		Email:      data.Email,
-		Name:       data.Name,
+		Name:       logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
 		QueryID:    data.QueryID,
 		Timestamp:  uint(time.Now().Unix()),
 	}
@@ -98,7 +99,7 @@ func (repository *ElasticsearchCommandRepository) InsertLoginLog(ctx context.Con
 		TenantName: data.TenantName,
 		UserID:     data.UserID,
 		Email:      data.Email,
-		Name:       data.Name,
+		Name:       logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
 		Role:       data.Role,
 		Specialty:  data.Specialty,
 		Timestamp:  uint(time.Now().Unix()),
@@ -120,16 +121,16 @@ func (repository *ElasticsearchCommandRepository) InsertPredictInferenceModelLog
 		TenantName:         data.TenantName,
 		UserID:             data.UserID,
 		Email:              data.Email,
-		Name:               data.Name,
+		Name:               logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
 		ContainerID:        data.ContainerID,
 		ContainerName:      data.ContainerName,
 		InferenceModelID:   data.InferenceModelID,
 		InferenceModelName: data.InferenceModelName,
 		DockerImage:        data.DockerImage,
 		Model:              data.Model,
-		StudyInstanceUID:   data.StudyInstanceUID,
-		SeriesInstanceUIDs: data.SeriesInstanceUIDs,
-		AdditionalMetadata: data.AdditionalMetadata,
+		StudyInstanceUID:   logredact.Pseudonym(data.TenantID, logredact.KindStudy, data.StudyInstanceUID),
+		SeriesInstanceUIDs: logredact.Pseudonyms(data.TenantID, logredact.KindSeries, data.SeriesInstanceUIDs),
+		AdditionalMetadata: metadataKeys(data.AdditionalMetadata),
 		Timestamp:          uint(time.Now().Unix()),
 	}
 
@@ -150,8 +151,8 @@ func (repository *ElasticsearchCommandRepository) InsertRetrieveStudyLog(ctx con
 		ModalityID:       data.ModalityID,
 		UserID:           data.UserID,
 		Email:            data.Email,
-		Name:             data.Name,
-		StudyInstanceUID: data.StudyInstanceUID,
+		Name:             logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
+		StudyInstanceUID: logredact.Pseudonym(data.TenantID, logredact.KindStudy, data.StudyInstanceUID),
 		Timestamp:        uint(time.Now().Unix()),
 	}
 
@@ -190,15 +191,15 @@ func (repository *ElasticsearchCommandRepository) InsertStoredCustomSeriesLog(ct
 		TenantName:              data.TenantName,
 		UserID:                  data.UserID,
 		Email:                   data.Email,
-		Name:                    data.Name,
+		Name:                    logredact.Pseudonym(data.TenantID, logredact.KindName, data.Name),
 		ModalityID:              data.ModalityID,
-		StudyInstanceUID:        data.StudyInstanceUID,
-		SeriesInstanceUIDs:      data.SeriesInstanceUIDs,
-		PatientID:               data.PatientID,
+		StudyInstanceUID:        logredact.Pseudonym(data.TenantID, logredact.KindStudy, data.StudyInstanceUID),
+		SeriesInstanceUIDs:      logredact.Pseudonyms(data.TenantID, logredact.KindSeries, data.SeriesInstanceUIDs),
+		PatientID:               logredact.Pseudonym(data.TenantID, logredact.KindPatient, data.PatientID),
 		ModelName:               data.ModelName,
 		ModelVersion:            data.ModelVersion,
-		CustomSeriesInstanceUID: data.CustomSeriesInstanceUID,
-		CustomSOPInstanceUID:    data.CustomSOPInstanceUID,
+		CustomSeriesInstanceUID: logredact.Pseudonym(data.TenantID, logredact.KindSeries, data.CustomSeriesInstanceUID),
+		CustomSOPInstanceUID:    logredact.Pseudonym(data.TenantID, logredact.KindInstance, data.CustomSOPInstanceUID),
 		Timestamp:               uint(time.Now().Unix()),
 	}
 
@@ -209,4 +210,17 @@ func (repository *ElasticsearchCommandRepository) InsertStoredCustomSeriesLog(ct
 	}
 
 	return res, nil
+}
+
+// metadataKeys keeps only the names of a prediction's additional metadata:
+// its values are clinical inputs (age, measurements) and stay out of the log.
+func metadataKeys(metadata map[string]interface{}) map[string]interface{} {
+	if len(metadata) == 0 {
+		return nil
+	}
+	keys := make(map[string]interface{}, len(metadata))
+	for key := range metadata {
+		keys[key] = "[redacted]"
+	}
+	return keys
 }

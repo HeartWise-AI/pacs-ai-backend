@@ -744,3 +744,50 @@ func (store *memoryOwnership) ownersOf(study string) []string {
 	}
 	return out
 }
+
+// Regression (2026-12-08): the local cache purge deleted an upload's images
+// while its record stayed live. The uploader recovers it by uploading the
+// original files again into the same study (the viewer forces the
+// StudyInstanceUID), so the model results already stored for it reattach.
+func TestTheUploaderUploadsAgainIntoTheirUploadWhoseImagesWereDeleted(t *testing.T) {
+	store := &pagedOrthanc{sharedOrthanc: newSharedOrthanc()}
+	upstream := httptest.NewServer(store)
+	defer upstream.Close()
+	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
+	workspace := newUploadWorkspace(newOwners("tenant-a"), uploaderA, colleagueA)
+
+	original := tenantInstance("73", "PATIENT-UPLOAD")
+	got := workspace.upload(t, uploaderA, original, false)
+	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+	before, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{original.studyUID})
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	// The images are deleted from Orthanc; the upload record stays live.
+	store.mu.Lock()
+	store.instances = nil
+	store.mu.Unlock()
+
+	again := original
+	again.sopUID = original.studyUID + ".1.5" // the anonymizer gives new SOP UIDs
+	for _, step := range []struct {
+		name   string
+		user   workspaceUser
+		status int
+	}{
+		{name: "a colleague cannot fill the deleted upload", user: colleagueA, status: http.StatusConflict},
+		{name: "the uploader uploads it again into the same study", user: uploaderA, status: http.StatusOK},
+	} {
+		got := workspace.upload(t, step.user, again, true)
+		require.Equal(t, step.status, got.Code, "%s: %s", step.name, got.Body.String())
+	}
+	require.True(t, store.containsSOP(again.sopUID), "the uploaded images are back in Orthanc")
+
+	after, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{original.studyUID})
+	require.NoError(t, err)
+	require.Len(t, after, 1, "the same upload continues; no second record")
+	require.Equal(t, before[0].ID, after[0].ID)
+	require.Equal(t, uploaderA.userID, after[0].UploadedByUserID)
+	require.Equal(t, before[0].ExpiresAt, after[0].ExpiresAt, "uploading again does not extend the retention")
+	require.Equal(t, 1, after[0].InstanceCount, "the count follows what Orthanc holds")
+}

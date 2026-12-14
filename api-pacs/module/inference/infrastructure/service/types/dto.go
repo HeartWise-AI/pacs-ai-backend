@@ -84,6 +84,8 @@ type CreateStudyProcessingRun struct {
 	TenantID         string
 	StudyInstanceUID string
 	UserID           *string
+	// RunOrigin is recorded in the AI usage log (reprocess-batch).
+	RunOrigin string
 }
 
 type CreateStudyProcessingRunResult struct {
@@ -374,6 +376,7 @@ type GetInferenceAvailableModelResult struct {
 	ApproveFeedbackQuestionnaires []interface{}
 	RejectFeedbackQuestionnaires  []interface{}
 	OnboardingModelQuestionnaires []interface{}
+	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs
 	OutputMode                    entity.OutputMode
 	// State is set only when sleeping models are listed: running, sleeping
 	// (registered, container stopped) or waking (container starting).
@@ -418,6 +421,9 @@ type PredictInferenceModel struct {
 	SeriesInstanceUIDs []string
 	AdditionalMetadata map[string]interface{}
 	ForceJSON          *bool
+	// AllowModel, when set, must accept the model of every upstream result
+	// the request names (custom-role model access).
+	AllowModel func(modelID string) bool
 }
 
 type RemoveModelFeedback struct {

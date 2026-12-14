@@ -24,8 +24,12 @@ import (
 
 	"api-pacs/infrastructures/database/postgresql"
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
+	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	"api-pacs/interfaces/http/rest"
 	"api-pacs/internal/logredact"
+	"api-pacs/internal/medlog"
+	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
+	inferenceService "api-pacs/module/inference/infrastructure/service"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 )
@@ -62,6 +66,25 @@ func main() {
 	// assigns every study in the shared Orthanc to its tenant and prints a report.
 	if len(os.Args) > 1 && os.Args[1] == "backfill-orthanc-tenant-studies" {
 		os.Exit(backfillOrthancTenantStudies(len(os.Args) > 2 && os.Args[2] == "--dry-run"))
+	}
+
+	// Verifies the AI usage log hash chain of a tenant, from Elasticsearch,
+	// against the chain head in Postgres:
+	//   api-pacs medlog-verify <tenant-id>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-verify" {
+		os.Exit(medlogVerify(os.Args[2]))
+	}
+
+	// Logs the stored model votes of a tenant in the AI usage log, once:
+	//   api-pacs medlog-backfill-feedback <tenant-id>
+	// States, once, the trigger code of every logged model-run event that has
+	// no trigger field (appended annotations; stored events are not changed):
+	//   api-pacs medlog-annotate-triggers <tenant-id>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-annotate-triggers" {
+		os.Exit(medlogAnnotateTriggers(os.Args[2]))
+	}
+	if len(os.Args) > 2 && os.Args[1] == "medlog-backfill-feedback" {
+		os.Exit(medlogBackfillFeedback(os.Args[2]))
 	}
 
 	location, err := time.LoadLocation(configuredTimezone())
@@ -122,6 +145,89 @@ func backfillOrthancTenantStudies(dryRun bool) int {
 	fmt.Println(string(out))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "backfill failed:", err)
+		return 1
+	}
+	return 0
+}
+
+func medlogVerify(tenantID string) int {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	source := &medlog.ElasticsearchSource{
+		URL:      os.Getenv("ELASTICSEARCH_URL"),
+		Username: os.Getenv("ELASTICSEARCH_USERNAME"),
+		Password: os.Getenv("ELASTICSEARCH_PASSWORD"),
+		TenantID: tenantID,
+	}
+	report, err := medlog.Verify(context.Background(), database.Conn, tenantID, source)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "verify failed:", err)
+		return 1
+	}
+	if !report.OK {
+		return 2
+	}
+	return 0
+}
+
+func medlogBackfillFeedback(tenantID string) int {
+	ctx := context.Background()
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	firebase, err := firebaseadmin.NewApp(ctx, os.Getenv("FIREBASE_CONFIG_FILE_PATH"), os.Getenv("FIREBASE_PROJECT_ID"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot initialise firebase:", err)
+		return 1
+	}
+	report, err := inferenceService.BackfillModelFeedback(ctx,
+		&inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebase},
+		&medlog.Recorder{DB: database.Conn}, tenantID)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "back-fill failed:", err)
+		return 1
+	}
+	return 0
+}
+
+func medlogAnnotateTriggers(tenantID string) int {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	report, err := medlog.AnnotateTriggers(context.Background(), database.Conn, tenantID)
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "annotate failed:", err)
 		return 1
 	}
 	return 0

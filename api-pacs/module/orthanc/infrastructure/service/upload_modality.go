@@ -111,13 +111,14 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	}
 	if changer.Audit != nil {
 		changer.Audit.LogUpload(ctx, UploadAuditEvent{
-			Event:         UploadEventModalityChanged,
-			TenantID:      upload.TenantID,
-			UserID:        userID,
-			UploadID:      upload.ID,
-			StudyHash:     StudyUIDHash(studyInstanceUID),
-			InstanceCount: total,
-			Reason:        "modality " + modality,
+			Event:          UploadEventModalityChanged,
+			TenantID:       upload.TenantID,
+			UserID:         userID,
+			UploadID:       upload.ID,
+			StudyHash:      StudyUIDHash(studyInstanceUID),
+			StudyPseudonym: StudyPseudonym(upload.TenantID, studyInstanceUID),
+			InstanceCount:  total,
+			Reason:         "modality " + modality,
 		})
 	}
 	return nil
