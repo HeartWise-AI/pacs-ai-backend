@@ -403,6 +403,7 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			SupportedDicomModalities:      inferenceAvailableModel.SupportedDicomModalities,
 			SupportedDicomTags:            inferenceAvailableModel.SupportedDicomTags,
 			SupportedAdditionalMetadata:   inferenceAvailableModel.SupportedAdditionalMetadata,
+			UpstreamInputs:                inferenceAvailableModel.UpstreamInputs,
 			ApproveFeedbackQuestionnaires: inferenceAvailableModel.ApproveFeedbackQuestionnaires,
 			RejectFeedbackQuestionnaires:  inferenceAvailableModel.RejectFeedbackQuestionnaires,
 			OnboardingModelQuestionnaires: inferenceAvailableModel.OnboardingModelQuestionnaires,

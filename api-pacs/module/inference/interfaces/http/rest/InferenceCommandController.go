@@ -157,6 +157,9 @@ type InferenceCommandController struct {
 	// ModelArtifacts maps model references to model-info modelIds for
 	// custom-role model access. Nil denies users restricted to some models.
 	ModelArtifacts ModelArtifactResolver
+	// UpstreamInputs previews the values a model computes from other models'
+	// stored results (derive-inputs). Nil answers that route with unavailable.
+	UpstreamInputs UpstreamInputsPreviewer
 	// ViewerUploads checks a viewer's upload-autorun claim for the AI usage
 	// log; nil logs every such claim as client-claimed.
 	ViewerUploads ViewerUploadChecker
@@ -362,11 +365,18 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		return
 	}
 
+	// Upstream results the request names are read with the caller's model access.
+	allowModel, accessErr := resultModelFilter(r)
+	if accessErr != "" {
+		writeModelAccessError(w, accessErr)
+		return
+	}
 	predictionResult, err := controller.InferenceCommandServiceInterface.PredictInferenceModel(r.Context(), tenantID, containerID, &userID, serviceTypes.PredictInferenceModel{
 		StudyInstanceUID:   request.StudyInstanceUID,
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		AdditionalMetadata: request.AdditionalMetadata,
 		ForceJSON:          request.ForceJSON,
+		AllowModel:         allowModel,
 	})
 	if err != nil {
 		if writeInferenceManagerError(w, err) {
