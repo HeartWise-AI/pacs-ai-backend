@@ -24,6 +24,7 @@ func orchestratorTestContext() context.Context {
 }
 
 func TestCreateThreadForwardsTenantID(t *testing.T) {
+	var authorization string
 	var received struct {
 		Metadata    map[string]interface{} `json:"metadata"`
 		BearerToken string                 `json:"bearer_token"`
@@ -32,6 +33,7 @@ func TestCreateThreadForwardsTenantID(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
 		if r.URL.Path != "/chat/init_chat" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -68,12 +70,16 @@ func TestCreateThreadForwardsTenantID(t *testing.T) {
 	if received.BearerToken != "session-token-123" {
 		t.Fatalf("unexpected bearer_token: %q", received.BearerToken)
 	}
+	if authorization != "Bearer session-token-123" {
+		t.Fatalf("unexpected Authorization header: %q", authorization)
+	}
 	if received.Metadata["source"] != "test" {
 		t.Fatalf("thread metadata was not forwarded: %#v", received.Metadata)
 	}
 }
 
 func TestCreateMessageForwardsTenantID(t *testing.T) {
+	var authorization string
 	var received struct {
 		Message        string `json:"message"`
 		ConversationID string `json:"conversation_id"`
@@ -83,6 +89,7 @@ func TestCreateMessageForwardsTenantID(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
 		if r.URL.Path != "/chat/thread-123" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -114,9 +121,13 @@ func TestCreateMessageForwardsTenantID(t *testing.T) {
 	if received.ConversationID != "thread-123" {
 		t.Fatalf("unexpected conversation_id: %q", received.ConversationID)
 	}
+	if authorization != "Bearer session-token-123" {
+		t.Fatalf("unexpected Authorization header: %q", authorization)
+	}
 }
 
 func TestUploadDicomPayloadForwardsTenantID(t *testing.T) {
+	var authorization string
 	var received struct {
 		BearerToken string `json:"bearer_token"`
 		UserID      string `json:"user_id"`
@@ -124,6 +135,7 @@ func TestUploadDicomPayloadForwardsTenantID(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
 		if r.URL.Path != "/dicom/thread-123" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -164,6 +176,9 @@ func TestUploadDicomPayloadForwardsTenantID(t *testing.T) {
 	}
 	if received.BearerToken != "session-token-123" {
 		t.Fatalf("unexpected bearer_token: %q", received.BearerToken)
+	}
+	if authorization != "Bearer session-token-123" {
+		t.Fatalf("unexpected Authorization header: %q", authorization)
 	}
 }
 
