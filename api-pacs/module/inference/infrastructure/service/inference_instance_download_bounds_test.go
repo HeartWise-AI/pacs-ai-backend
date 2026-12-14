@@ -226,6 +226,10 @@ func (reader *countingReader) Read(buffer []byte) (int, error) {
 	}
 	reader.remaining -= len(buffer)
 	reader.read.Add(int64(len(buffer)))
+	// Keep the synthetic producer from filling the kernel socket buffer before
+	// the client can inspect the multipart Content-Length and close the body.
+	// The assertion measures application reads, not transport write-ahead.
+	time.Sleep(time.Millisecond)
 	return len(buffer), nil
 }
 
