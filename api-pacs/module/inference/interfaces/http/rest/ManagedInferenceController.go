@@ -22,8 +22,6 @@ import (
 	types "api-pacs/module/inference/interfaces/http"
 )
 
-const defaultManagedInferenceMaxRequestBodyBytes int64 = 2 * 1024 * 1024 * 1024
-
 // studyServiceJobHeader names the study-service job a gateway call serves, so
 // the AI usage log links the call to that job's run.
 const studyServiceJobHeader = "X-PACS-Study-Service-Job"
@@ -57,7 +55,7 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 	var request managedPredictEnvelope
 	maxBytes := requestbody.PositiveInt64FromEnvironment(
 		"INTERNAL_INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES",
-		defaultManagedInferenceMaxRequestBodyBytes,
+		requestbody.DefaultInternalInferenceMaxBytes,
 	)
 	if r.ContentLength > maxBytes {
 		requestbody.ObserveRejection(r, maxBytes, "internal_inference")

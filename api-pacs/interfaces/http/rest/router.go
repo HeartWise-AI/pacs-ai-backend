@@ -343,7 +343,7 @@ func (router *router) InitRouter() *chi.Mux {
 			)) * time.Second))
 			r.Use(requestbody.LimitWithScope(requestbody.PositiveInt64FromEnvironment(
 				"INTERNAL_INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES",
-				2*1024*1024*1024,
+				requestbody.DefaultInternalInferenceMaxBytes,
 			), "internal_inference"))
 			r.Post("/predict", inferenceCommandController.PredictPreparedInferenceModel)
 			r.Get("/deployments", inferenceCommandController.GetActiveDeployments)
