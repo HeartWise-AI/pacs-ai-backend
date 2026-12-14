@@ -12,7 +12,7 @@ import final_reading as fr
 from display_calibration import anchor_pct, calibration
 from report_html import (CSS, CSS_POSSIBLE, CSS_V19, LESION_NAMES, NOT_IMAGED, OPPOSITE_SIDE_WARN, SEGMENT_NAMES,
                          SIDE_LABEL, chance_text, detail_rows, displayed_pct, is_occluded, legend_cartoon, run_name,
-                         schema_svg, shown, states_of, study_lesion_text)
+                         model_dominance_note, schema_svg, shown, states_of, study_lesion_text)
 
 CSS_COMPACT = """
 :root{--g-bg:#d3efe2;--g-ink:#0b5a40;--g-edge:#1a8a62;--y-bg:#ffe08a;--y-ink:#3b2c00;--y-edge:#9a7000;
@@ -193,10 +193,7 @@ def flags_block(preds: dict, segs: dict) -> str:
                      f"{dom['video_count']} runs" + (f", tie broken by mean P(left) {dom['mean_left_probability']:.2f}"
                                                      if dom["method"] != "majority" else "") + ".")
     if own:
-        extra.append(f"Model's own dominance estimate (not used for the drawing): "
-                     f"{'left' if own['dominance_left_pred'] else 'right'}, P(left) "
-                     f"{shown(own['dominance_left_prob'], own['dominance_left_threshold'], 3)} / "
-                     f"{own['dominance_left_threshold']:.4f}.")
+        extra.append(model_dominance_note(dom, own).strip())
     return (f'<div><h3>Thresholds</h3><dl>{rows}</dl>'
             + "".join(f'<p class="muted small">{x}</p>' for x in extra) + "</div>")
 

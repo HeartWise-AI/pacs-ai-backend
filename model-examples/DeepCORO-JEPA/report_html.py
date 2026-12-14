@@ -492,14 +492,15 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
             if v is None or g in HIDDEN_SEGMENTS:
                 continue
             pct = displayed_pct(v)
-            model = f'<span class="muted small"> est. {v["stenosis_pct"]:.0f}%</span>' if is_occluded(v) else ""
-            shown_pct = ("100% (occluded)" if v.get("occluded") else f"{pct}%") if pct else '<span class="normal">0%</span>'
+            model = f'<span class="muted small"> est. {v["stenosis_pct"]:.0f}%</span>' if is_occluded(v) and not v.get("occluded") else ""
+            shown_pct = f"{pct}%" if pct else '<span class="normal">0%</span>'
             title = escape(f"{CATEGORY_LABELS[display_category(v)]}; model estimate {v['stenosis_pct']:.1f}%"
                            + ("; P(occluded) " + f"{v['occluded_prob']:.2f}" if "occluded_prob" in v else "")
                            + ("; P(stent) " + f"{v['stent_prob']:.2f}" if "stent_prob" in v else ""))
-            tags = "".join(f'<span class="chip warn">{t}</span>' for t in lesion_tags(v))
+            tags = "".join(f'<span class="chip warn">{t}</span>' for t in lesion_tags(v)
+                           if not (t == LESION_TAG["cto"] and v.get("occluded")))  # the occluded tag already says CTO
             if v.get("occluded"):
-                tags += f'<span class="chip occ">{escape(v.get("occlusion_tag") or "acute/other")}</span>'
+                tags += f'<span class="chip occ">Occluded · {escape(v.get("occlusion_tag") or "acute/other")}</span>'
             if g in region:
                 tags += '<span class="chip region">FFR/iFR region</span>'
             stent_note = (' · <span class="stent-note">possible stent: grade may be unreliable after PCI</span>'
@@ -707,6 +708,8 @@ CSS_V19 = """
 .xcard.none .ximgs{display:none}
 .stent-note{color:var(--warn)}
 .region-call{font-weight:600}
+.seg{grid-template-columns:minmax(0,1fr) auto minmax(110px,140px)}
+.seg .pct{white-space:nowrap}
 """
 
 
@@ -1001,14 +1004,31 @@ def study_lesion_text(study: dict | None) -> str:
                       for k in LESION_NAMES if f"study_{k}_prob" in study)
 
 
-def dominance_text(dom: dict | None, model_dom: dict | None = None) -> tuple[str, str]:
+def model_dominance_note(dom: dict | None, model_dom: dict | None) -> str:
+    """The model's own dominance estimate as a secondary line next to the classifier's call (v19 reports and the
+    compact report). Says plainly whether it agrees; no threshold: its 'balanced' cut (about 0.02) is set for
+    sensitivity and calls most uncertain studies left, so printing it next to the headline reads as a contradiction."""
+    if not model_dom:
+        return ""
+    call = "left" if model_dom["dominance_left_pred"] else "right"
+    p = model_dom["dominance_left_prob"]
+    if dom and dom.get("call") == call:
+        return f" DeepCORO-JEPA's own estimate agrees (P(left) {p:.2f})."
+    if dom:
+        return (f" Secondary estimate from DeepCORO-JEPA disagrees ({call}, P(left) {p:.2f}; trained on model-derived "
+                "labels); the angiogram classifier decides the drawing.")
+    return f" DeepCORO-JEPA's own estimate: {call} dominant (P(left) {p:.2f}; trained on model-derived labels)."
+
+
+def dominance_text(dom: dict | None, model_dom: dict | None = None, v19: bool = False) -> tuple[str, str]:
     """(value, detail) for the summary strip. `dom` is the caller-supplied dominance; it alone decides the drawing."""
+    note = model_dominance_note(dom, model_dom) if v19 else model_dominance_text(model_dom)
     if not dom:
-        return "Not provided", "Schema drawn right dominant (the usual anatomy)." + model_dominance_text(model_dom)
+        return "Not provided", "Schema drawn right dominant (the usual anatomy)." + note
     votes = f"{dom['left_votes'] if dom['call'] == 'left' else dom['right_votes']} of {dom['video_count']} diagnostic videos"
     how = (f"majority, {votes}" if dom["method"] == "majority"
            else f"tie ({dom['left_votes']}/{dom['right_votes']}) broken by mean P(left) {dom['mean_left_probability']:.2f}")
-    return f"{dom['call'].capitalize()} dominant", f"Angiogram classifier, {how}." + model_dominance_text(model_dom)
+    return f"{dom['call'].capitalize()} dominant", f"Angiogram classifier, {how}." + note
 
 
 def render_report(preds: dict, model_version: str, recommendation: str) -> str:
@@ -1022,7 +1042,7 @@ def render_report(preds: dict, model_version: str, recommendation: str) -> str:
     cuts = preds.get("lesion_thresholds", {})
     dom = preds.get("coronary_dominance")  # caller-supplied; the model's own estimate never draws the schema
     flagged = [g for g, v in segs.items() if is_flagged(v)]
-    dom_value, dom_detail = dominance_text(dom, preds.get("model_dominance"))
+    dom_value, dom_detail = dominance_text(dom, preds.get("model_dominance"), v19="occluded_threshold" in preds)
     states = states_of(preds, segs, version)
     seg_text = lambda g: (f"{SEGMENT_NAMES[g]} ({occluded_text(segs[g]) if segs[g].get('occluded') else pct_text(segs[g])}"
                           f"{', occluded' if is_occluded(segs[g]) and not segs[g].get('occluded') else ''})")
