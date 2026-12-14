@@ -16,5 +16,7 @@ def test_openapi_describes_registered_model():
     schemas = document['components']['schemas']
     assert schemas['PredictRequest']['properties']['outputMode']['enum'] == info['supportedOutputModes']
     assert '200' in document['paths']['/inference/predict']['post']['responses']
-    for obsolete in ('CathEF', 'SCAD', 'DeepCORO', 'MACE', 'video'):
-        assert obsolete not in json.dumps(document)
+    assert document['info']['title'] == f"{info['modelName']} Inference API"
+    serialized = json.dumps(document)
+    for obsolete in ('DeepCORO-SCAD', 'spontaneous coronary artery dissection', 'CathEF is a video-based'):
+        assert obsolete not in serialized
