@@ -45,3 +45,28 @@ func TestRowOfFlattensAStoredEvent(t *testing.T) {
 		t.Fatalf("row = %+v", row)
 	}
 }
+
+func TestAdminLogShowsRunOriginWithLegacyFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, legacy, want string
+	}{
+		{"upload started automatically", "upload-autorun", "VIEWER_REQUEST", "upload-autorun"},
+		{"coded event only", "wake-run", "", "wake-run"},
+		{"legacy job", "", "AUTO", "AUTO"},
+		{"no recorded origin", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := validDocument()
+			if tc.code != "" {
+				doc.Trigger = &Code{System: SystemTrigger, Code: tc.code}
+			}
+			if tc.legacy != "" {
+				doc.X["x-run_trigger"] = tc.legacy
+			}
+			row, err := RowOf(mustJSON(t, doc))
+			if err != nil || row.Trigger != tc.want {
+				t.Fatalf("admin trigger = %q, want %q (err %v)", row.Trigger, tc.want, err)
+			}
+		})
+	}
+}
