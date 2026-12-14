@@ -39,5 +39,7 @@
       "Validation": "Développé et validé sur des données de l'ICM seulement ; pas de validation externe."
     }
   },
-  "automaticRunLabels": []
+  "automaticRunLabels": [
+    "DIAGNOSTIC"
+  ]
 }
