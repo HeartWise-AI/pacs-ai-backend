@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
+	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
 func upstreamInputsFixture() *dockerInferenceTypes.UpstreamInputs {
@@ -58,4 +59,37 @@ func TestResolveUpstreamResultsRefusesOtherModelsStudiesAndAccess(t *testing.T) 
 	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", inputs, map[string]string{"jepa": "job-1"}, nil))
 	// A model without upstreamInputs reads nothing.
 	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", nil, map[string]string{"jepa": "job-1"}, nil))
+}
+
+type fakeUpstreamDeriver struct {
+	container string
+	request   dockerInferenceTypes.DeriveInputsRequest
+}
+
+func (fake *fakeUpstreamDeriver) DeriveInputs(_ context.Context, containerName string, request dockerInferenceTypes.DeriveInputsRequest, _ int64) (dockerInferenceTypes.DeriveInputsResponse, error) {
+	fake.container, fake.request = containerName, request
+	return dockerInferenceTypes.DeriveInputsResponse{Success: true, Data: []byte(`{"fields":{}}`)}, nil
+}
+
+func TestDeriveUpstreamInputsFindsTheModelByModelInfoID(t *testing.T) {
+	service, _, _ := viewerResultsService()
+	info := renderingModelInfo(true)
+	info.UpstreamInputs = upstreamInputsFixture()
+	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
+	service.ProcessingResultProviderInterface = jobResultFixture("DeepCORO-JEPA", "completed", "tenant-a")
+	deriver := &fakeUpstreamDeriver{}
+	service.UpstreamInputsDeriver = deriver
+
+	for _, ref := range []string{"deepcoro-jepa", "registration-1", "container-1"} {
+		data, err := service.DeriveUpstreamInputs(context.Background(), serviceTypes.DeriveUpstreamInputs{
+			TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: ref, UpstreamRuns: map[string]string{"jepa": "job-1"},
+		})
+		require.NoError(t, err, ref)
+		require.JSONEq(t, `{"fields":{}}`, string(data))
+		require.Contains(t, deriver.request.UpstreamResults, "jepa")
+	}
+	_, err := service.DeriveUpstreamInputs(context.Background(), serviceTypes.DeriveUpstreamInputs{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "other-model",
+	})
+	require.Error(t, err)
 }

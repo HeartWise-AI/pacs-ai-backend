@@ -124,8 +124,8 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 }
 
 // DeriveUpstreamInputs is the form preview: the values the model would compute
-// from the named runs. modelRef is the target model's registration id (or
-// container id) in the tenant.
+// from the named runs. modelRef is the target model's registration id,
+// container id or model-info modelId in the tenant.
 func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, data types.DeriveUpstreamInputs) (json.RawMessage, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	studyInstanceUID := strings.TrimSpace(data.StudyInstanceUID)
@@ -143,6 +143,16 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 		if strings.TrimSpace(entry.model.ID) == modelRef || strings.TrimSpace(entry.model.ContainerID) == modelRef {
 			target = entry
 			break
+		}
+	}
+	if target == nil {
+		// The viewer names the model by its model-info modelId.
+		for index := range directory.entries {
+			entry := &directory.entries[index]
+			if entry.running && strings.TrimSpace(entry.artifactModelID()) == modelRef {
+				target = entry
+				break
+			}
 		}
 	}
 	if target == nil {
