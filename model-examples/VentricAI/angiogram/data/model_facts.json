@@ -1,0 +1,44 @@
+{
+  "en": {
+    "Summary": {
+      "Name": "VENTRIC-AI angiogram",
+      "Description": "VENTRIC-AI V11 risk model, at the start of the procedure, with the angiogram AI values. Predicts acute kidney injury (AKI), major adverse cardiovascular events (MACE) and heart-failure hospitalisation (HF).",
+      "Developed_by": "HeartWise.AI / MHI (VENTRIC-AI team)",
+      "Version": "1.1.0"
+    },
+    "Mechanism": {
+      "Outcome": "Probability of AKI, MACE and HF, each with a risk category (low / intermediate / high)",
+      "Output": "Probability per outcome; low below the rule-out threshold (90% sensitivity), high at or above the rule-in threshold (90% specificity)",
+      "Target_population": "Adults undergoing coronary angiography at MHI",
+      "Input_data_source": "Clinical and ECG values typed in the pre-inference form; six angiogram AI values computed from this study's stored CathEF-CLIP (LVEF), DeepRV-CLIP (RV) and DeepCORO-JEPA (stenosis burden, calcification, occlusion, thrombus) results, chosen in the form (latest run by default). A value typed on the form overrides the computed one.",
+      "Input_data_type": "tabular (form values); the selected XA series is not read",
+      "Model_type": "TabPFN 8.0.3 tabular foundation model, fitted on MHI development data; missing values allowed",
+      "Supported_DICOM_modalities": "XA"
+    },
+    "Uses_and_directions": {
+      "General_use": "Research test only.",
+      "Before_using_this_model": "Developed and validated on MHI data only; not externally validated. A blank field is treated as missing."
+    },
+    "Warnings_and_limitations": {
+      "Research_only": "No regulatory approval. Not for clinical decisions.",
+      "Inputs": "Values must use SI units as labelled on the form; out-of-range values are refused.",
+      "AI_inputs": "VENTRIC-AI V11 was trained with calcification, occlusion and thrombus from the DeepCORO stenosis model and stenosis burden from DeepCORO-JEPA v16; here they come from the live DeepCORO-JEPA, so the values can differ from training."
+    }
+  },
+  "fr": {
+    "Résumé": {
+      "Nom": "VENTRIC-AI angiogram",
+      "Description": "Modèle de risque VENTRIC-AI V11, au début de l'intervention, avec les valeurs IA de l'angiographie. Prédit l'insuffisance rénale aiguë (IRA), les événements cardiovasculaires majeurs (ECIM) et l'hospitalisation pour insuffisance cardiaque (IC).",
+      "Version": "1.1.0"
+    },
+    "Mécanisme": {
+      "Entrées": "Valeurs cliniques et ECG saisies dans le formulaire avant l'inférence; plus six valeurs IA de l'angiographie (FEVG, anomalie du VD, fardeau de sténoses, occlusion, fardeau de calcification, thrombus), saisies à la main pour l'instant",
+      "Type_de_modèle": "TabPFN 8.0.3, ajusté sur les données de développement de l'ICM"
+    },
+    "Avertissements": {
+      "Recherche_uniquement": "Aucune autorisation réglementaire. Ne pas utiliser pour une décision clinique.",
+      "Validation": "Développé et validé sur des données de l'ICM seulement ; pas de validation externe."
+    }
+  },
+  "automaticRunLabels": []
+}

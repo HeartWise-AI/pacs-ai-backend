@@ -1,0 +1,203 @@
+{
+  "modelId": "VENTRIC_AI_clinical",
+  "modelName": "VENTRIC-AI clinical",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Angiogram",
+  "version": "1.0.2",
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 1200,
+    "peakMemoryMiB": 1500,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 1,
+  "supportedDicomModalities": [
+    "XA"
+  ],
+  "supportedDicomTags": [
+    "*"
+  ],
+  "supportedAdditionalMetadata": [
+    {
+      "id": "age",
+      "name": "Age (years)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "diabetes",
+      "name": "Diabetes (1 = yes, 0 = no)",
+      "type": "number",
+      "required": true
+    },
+    {
+      "id": "urgent",
+      "name": "Urgent procedure (1 = yes, 0 = elective)",
+      "type": "number",
+      "required": true
+    },
+    {
+      "id": "creatinine_pre",
+      "name": "Creatinine before the procedure (µmol/L)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "egfr",
+      "name": "eGFR (mL/min/1.73 m²)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "hemoglobin_pre",
+      "name": "Haemoglobin before the procedure (g/L)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "hematocrit_pre",
+      "name": "Haematocrit before the procedure (L/L)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "wbc_pre",
+      "name": "White blood cells before the procedure (×10⁹/L)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "rdw_pct",
+      "name": "RDW (%)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "qtc_ms",
+      "name": "QTc, last resting ECG (ms)",
+      "type": "number",
+      "required": false
+    },
+    {
+      "id": "ventricular_rate_bpm",
+      "name": "Ventricular rate, last resting ECG (bpm)",
+      "type": "number",
+      "required": false
+    }
+  ],
+  "supportedOutputModes": [
+    "HTML",
+    "JSON"
+  ],
+  "capabilities": {
+    "renderReport": true
+  },
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you that these risk estimates fit the clinical picture?",
+      "questionFr": "À quel point êtes-vous confiant que ces estimations de risque concordent avec le tableau clinique ?",
+      "answerOptionsEn": [
+        {
+          "id": "very",
+          "answer": "Very confident"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Somewhat confident"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutral"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "very",
+          "answer": "Très confiant"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Assez confiant"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutre"
+        }
+      ]
+    },
+    {
+      "id": "comments",
+      "type": "TEXT",
+      "questionEn": "Any additional comments?",
+      "questionFr": "Des commentaires supplémentaires ?",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the output?",
+      "questionFr": "Pourquoi êtes-vous en désaccord avec le résultat ?",
+      "answerOptionsEn": [
+        {
+          "id": "aki",
+          "answer": "AKI risk implausible"
+        },
+        {
+          "id": "mace",
+          "answer": "MACE risk implausible"
+        },
+        {
+          "id": "hf",
+          "answer": "HF risk implausible"
+        },
+        {
+          "id": "inputs",
+          "answer": "Inputs wrong or incomplete"
+        },
+        {
+          "id": "other",
+          "answer": "Other"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "aki",
+          "answer": "Risque d'IRA invraisemblable"
+        },
+        {
+          "id": "mace",
+          "answer": "Risque d'ECIM invraisemblable"
+        },
+        {
+          "id": "hf",
+          "answer": "Risque d'IC invraisemblable"
+        },
+        {
+          "id": "inputs",
+          "answer": "Valeurs saisies erronées ou incomplètes"
+        },
+        {
+          "id": "other",
+          "answer": "Autre"
+        }
+      ]
+    },
+    {
+      "id": "details",
+      "type": "TEXT",
+      "questionEn": "Please describe what was incorrect:",
+      "questionFr": "Veuillez décrire ce qui était incorrect :",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ]
+}

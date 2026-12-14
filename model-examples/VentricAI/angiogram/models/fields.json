@@ -1,0 +1,128 @@
+{
+  "_doc": "Form fields of the pre-inference page (data/model_info.json supportedAdditionalMetadata is built from this file; a test checks they agree). Units are SI, the units the models were fitted in. Ranges and binary checks come from the vendored spec.FEATURES. Binary clinical fields are numbers 0/1 and required, because the viewer pre-selects 'true' for boolean fields. An angiogram AI field fills both the AKI and the MACE/HF version of its column (`columns`); a model reads only the fields its inputs use. `range` is shown on the form only (a value range, not a unit).",
+  "fields": [
+    {
+      "id": "age",
+      "en": "Age",
+      "fr": "Âge",
+      "unit": "years"
+    },
+    {
+      "id": "diabetes",
+      "en": "Diabetes (1 = yes, 0 = no)",
+      "fr": "Diabète (1 = oui, 0 = non)",
+      "unit": "",
+      "required": true
+    },
+    {
+      "id": "urgent",
+      "en": "Urgent procedure (1 = yes, 0 = elective)",
+      "fr": "Intervention urgente (1 = oui, 0 = élective)",
+      "unit": "",
+      "required": true
+    },
+    {
+      "id": "creatinine_pre",
+      "en": "Creatinine before the procedure",
+      "fr": "Créatinine avant l'intervention",
+      "unit": "µmol/L"
+    },
+    {
+      "id": "egfr",
+      "en": "eGFR",
+      "fr": "DFGe",
+      "unit": "mL/min/1.73 m²"
+    },
+    {
+      "id": "hemoglobin_pre",
+      "en": "Haemoglobin before the procedure",
+      "fr": "Hémoglobine avant l'intervention",
+      "unit": "g/L"
+    },
+    {
+      "id": "hematocrit_pre",
+      "en": "Haematocrit before the procedure",
+      "fr": "Hématocrite avant l'intervention",
+      "unit": "L/L"
+    },
+    {
+      "id": "wbc_pre",
+      "en": "White blood cells before the procedure",
+      "fr": "Leucocytes avant l'intervention",
+      "unit": "×10⁹/L"
+    },
+    {
+      "id": "rdw_pct",
+      "en": "RDW",
+      "fr": "IDR (RDW)",
+      "unit": "%"
+    },
+    {
+      "id": "qtc_ms",
+      "en": "QTc, last resting ECG",
+      "fr": "QTc, dernier ECG au repos",
+      "unit": "ms"
+    },
+    {
+      "id": "ventricular_rate_bpm",
+      "en": "Ventricular rate, last resting ECG",
+      "fr": "Fréquence ventriculaire, dernier ECG au repos",
+      "unit": "bpm"
+    },
+    {
+      "id": "ai_lvef_pct",
+      "columns": [
+        "ai_lvef_pct_aki",
+        "ai_lvef_pct_macehf"
+      ],
+      "en": "LVEF, AI (CathEF)",
+      "fr": "FEVG, IA (CathEF)",
+      "unit": "%"
+    },
+    {
+      "id": "ai_rv_abnormal_prob",
+      "en": "Probability of RV dysfunction, AI (DeepRV)",
+      "fr": "Probabilité de dysfonction VD, IA (DeepRV)",
+      "unit": "",
+      "range": "0–1"
+    },
+    {
+      "id": "ai_stenosis_burden",
+      "en": "Stenosis burden, AI (DeepCORO-JEPA: sum of 17 segment probabilities)",
+      "fr": "Charge sténotique, IA (DeepCORO-JEPA : somme des probabilités des 17 segments)",
+      "unit": "",
+      "range": "0–17"
+    },
+    {
+      "id": "ai_occlusion_any",
+      "columns": [
+        "ai_occlusion_any_aki",
+        "ai_occlusion_any_macehf"
+      ],
+      "en": "Total occlusion, AI (DeepCORO-JEPA; 1 = yes, 0 = no)",
+      "fr": "Occlusion totale, IA (1 = oui, 0 = non)",
+      "unit": ""
+    },
+    {
+      "id": "ai_calcif_burden",
+      "columns": [
+        "ai_calcif_burden_aki",
+        "ai_calcif_burden_macehf"
+      ],
+      "en": "Calcification burden, AI (DeepCORO-JEPA: sum of segment probabilities)",
+      "fr": "Fardeau de calcification, IA (DeepCORO-JEPA : somme des probabilités par segment)",
+      "unit": "",
+      "range": "0–15"
+    },
+    {
+      "id": "ai_thrombus_any",
+      "columns": [
+        "ai_thrombus_any_aki",
+        "ai_thrombus_any_macehf"
+      ],
+      "en": "Thrombus, AI (DeepCORO-JEPA; 1 = yes, 0 = no)",
+      "fr": "Thrombus, IA (1 = oui, 0 = non)",
+      "unit": ""
+    }
+  ]
+}
