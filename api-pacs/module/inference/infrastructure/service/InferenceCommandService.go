@@ -81,6 +81,9 @@ type InferenceCommandService struct {
 	// the AI usage log. Jobs are logged by the database trigger of migration
 	// 000019. Nil skips it.
 	MedLog MedLogRecorder
+	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
+	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
+	UpstreamResults UpstreamResultResolver
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -3589,6 +3592,20 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 		SeriesInstanceMetadata: seriesInstanceMetadata,
 		AdditionalMetadata:     declaredAdditionalMetadata(modelInfo.Data.SupportedAdditionalMetadata, data.SeriesInstanceUIDs, data.AdditionalMetadata),
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
+	}
+
+	// The model reads other models' stored results: api-pacs resolves the runs
+	// the user picked. A client-sent upstreamResults never gets here (not declared).
+	if modelInfo.Data.UpstreamInputs != nil && service.UpstreamResults != nil {
+		if runs := UpstreamRunsFromMetadata(data.AdditionalMetadata); len(runs) > 0 {
+			results := service.UpstreamResults.ResolveUpstreamResults(ctx, tenantID, data.StudyInstanceUID, modelInfo.Data.UpstreamInputs, runs, data.AllowModel)
+			if len(results) > 0 {
+				if predictRequest.AdditionalMetadata == nil {
+					predictRequest.AdditionalMetadata = map[string]interface{}{}
+				}
+				predictRequest.AdditionalMetadata[UpstreamResultsMetadataKey] = results
+			}
+		}
 	}
 
 	// override OutputMode to JSON if ForceJSON is true
