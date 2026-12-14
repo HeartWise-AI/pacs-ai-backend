@@ -367,6 +367,7 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	})
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
+		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
 		ViewerUploads:                    orthancStudyUploadRepository(),
 		ModelWake:                        modelWake,
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
@@ -562,6 +563,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
+		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		MedLog:                                  medLogRecorder(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
@@ -771,7 +773,12 @@ func (k *kernel) iamQueryServiceContainer() *iamService.IAMQueryService {
 }
 
 func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceCommandService {
-	return InferenceCommandServiceDI()
+	service := InferenceCommandServiceDI()
+	if service.UpstreamResults == nil {
+		// Upstream model inputs read stored results through the query side.
+		service.UpstreamResults = k.inferenceQueryServiceContainer()
+	}
+	return service
 }
 
 func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQueryService {
@@ -808,6 +815,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
+		UpstreamInputsDeriver:             dockerInferenceAPI,
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),

@@ -221,6 +221,68 @@ type ModelInfo struct {
 	Provenance                    *ModelProvenance `json:"provenance,omitempty"`
 	// Capabilities advertises optional model endpoints. Absent means none.
 	Capabilities *ModelCapabilities `json:"capabilities,omitempty"`
+	// UpstreamInputs names the stored results of other models this model reads
+	// (docs/upstream-model-inputs.md). Absent means none.
+	UpstreamInputs *UpstreamInputs `json:"upstreamInputs,omitempty"`
+}
+
+// UpstreamInputs lists, per role, the models whose stored results of the same
+// study this model may read, and the form fields their values fill.
+type UpstreamInputs struct {
+	Modality string         `json:"modality"`
+	Roles    []UpstreamRole `json:"roles"`
+}
+
+// UpstreamRole is one input: accepted model-info modelIds (the whitelist).
+type UpstreamRole struct {
+	Role     string   `json:"role"`
+	ModelIDs []string `json:"modelIds"`
+	Label    string   `json:"label"`
+	Fields   []string `json:"fields"`
+}
+
+// Role returns the declared role, or nil.
+func (inputs *UpstreamInputs) Role(role string) *UpstreamRole {
+	if inputs == nil {
+		return nil
+	}
+	for index := range inputs.Roles {
+		if inputs.Roles[index].Role == role {
+			return &inputs.Roles[index]
+		}
+	}
+	return nil
+}
+
+// Accepts reports whether modelID is on the role's whitelist.
+func (role UpstreamRole) Accepts(modelID string) bool {
+	for _, accepted := range role.ModelIDs {
+		if accepted != "" && accepted == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+// UpstreamResult is one resolved input handed to the model container.
+type UpstreamResult struct {
+	ModelID      string          `json:"modelId"`
+	ModelVersion string          `json:"modelVersion,omitempty"`
+	JobID        string          `json:"jobId"`
+	CompletedAt  string          `json:"completedAt,omitempty"`
+	Result       json.RawMessage `json:"result"`
+}
+
+// DeriveInputsRequest is the body of POST /api/inference/derive-inputs.
+type DeriveInputsRequest struct {
+	UpstreamResults map[string]UpstreamResult `json:"upstreamResults"`
+}
+
+// DeriveInputsResponse is the container answer; Data is passed through.
+type DeriveInputsResponse struct {
+	Success bool            `json:"success"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
 }
 
 // ModelCapabilities lists optional endpoints a model container implements.

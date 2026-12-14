@@ -15,4 +15,5 @@ type TokenSession struct {
 	UserID     string `json:"userId"`
 	Role       string `json:"role"`
 	Generation int    `json:"generation,omitempty"`
+	Signature  string `json:"signature,omitempty"`
 }

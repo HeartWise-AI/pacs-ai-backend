@@ -19,6 +19,7 @@ import (
 	"api-pacs/infrastructures/providers/api/orthanc/types"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
 	"github.com/segmentio/ksuid"
 )
 
@@ -400,14 +401,16 @@ func (o *OrthancAPI) getJobInfo(jobID string) (types.GetJobResponse, error) {
 	return job, nil
 }
 
-// GetDICOMWebSeriesInstances get DICOM web series instances
-func (o *OrthancAPI) GetDICOMWebSeriesInstances(ctx context.Context, studyInstanceUID, seriesInstanceUID string) ([]map[string]interface{}, error) {
+// GetDICOMWebSeriesInstances get DICOM web series instances. A series with
+// more than maxInstances instances is refused with inputlimits.ErrReadLimitExceeded.
+func (o *OrthancAPI) GetDICOMWebSeriesInstances(ctx context.Context, studyInstanceUID, seriesInstanceUID string, maxInstances int) ([]map[string]interface{}, error) {
 	endpoint, err := o.resourceURL("/dicom-web/studies/%s/series/%s/instances", studyInstanceUID, seriesInstanceUID)
 	if err != nil {
 		return nil, err
 	}
+	endpoint += "?limit=" + strconv.Itoa(maxInstances+1)
 
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -429,10 +432,22 @@ func (o *OrthancAPI) GetDICOMWebSeriesInstances(ctx context.Context, studyInstan
 		return nil, errors.New(apiError.OrthancError)
 	}
 
+	decoder := json.NewDecoder(resp.Body)
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
+		log.Println("[dicom-web] series instances are not a JSON array", err)
+		return nil, errors.New(apiError.OrthancError)
+	}
 	var instances []map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&instances); err != nil {
-		log.Println("Error:", err)
-		return nil, err
+	for decoder.More() {
+		if len(instances) == maxInstances {
+			return nil, inputlimits.ErrReadLimitExceeded
+		}
+		var instance map[string]interface{}
+		if err := decoder.Decode(&instance); err != nil {
+			log.Println("Error:", err)
+			return nil, err
+		}
+		instances = append(instances, instance)
 	}
 
 	return instances, nil
@@ -730,14 +745,15 @@ func (o *OrthancAPI) submitSeriesMove(modalityID string, request map[string]inte
 	return answer, nil
 }
 
-// RetrieveDICOMWebInstanceFile retrieve DICOM web instance file
-func (o *OrthancAPI) RetrieveDICOMWebInstanceFile(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string) ([]byte, error) {
+// RetrieveDICOMWebInstanceFile retrieve DICOM web instance file, keeping only
+// the bytes budget accepts.
+func (o *OrthancAPI) RetrieveDICOMWebInstanceFile(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string, budget inputlimits.ReadBudget) ([]byte, error) {
 	endpoint, err := o.resourceURL("/dicom-web/studies/%s/series/%s/instances/%s", studyInstanceUID, seriesInstanceUID, sopInstanceUID)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +803,10 @@ func (o *OrthancAPI) RetrieveDICOMWebInstanceFile(ctx context.Context, studyInst
 			}
 
 			if strings.HasPrefix(part.Header.Get("Content-Type"), "application/dicom") {
-				data, err := io.ReadAll(part)
+				data, err := inputlimits.ReadAll(part, part.Header.Get("Content-Length"), budget)
+				if errors.Is(err, inputlimits.ErrReadLimitExceeded) {
+					return nil, err
+				}
 				if err != nil {
 					log.Println("[dicom-web] error reading image data", err)
 					return nil, errors.New(apiError.DICOMParseError)
@@ -802,14 +821,15 @@ func (o *OrthancAPI) RetrieveDICOMWebInstanceFile(ctx context.Context, studyInst
 	return nil, errors.New(apiError.DICOMParseError)
 }
 
-// RetrieveDICOMWebInstanceMetadata retrieve DICOM web instance metadata
-func (o *OrthancAPI) RetrieveDICOMWebInstanceMetadata(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string) ([]map[string]interface{}, error) {
+// RetrieveDICOMWebInstanceMetadata retrieve DICOM web instance metadata,
+// reading only the bytes budget accepts.
+func (o *OrthancAPI) RetrieveDICOMWebInstanceMetadata(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string, budget inputlimits.ReadBudget) ([]map[string]interface{}, error) {
 	endpoint, err := o.resourceURL("/dicom-web/studies/%s/series/%s/instances/%s/metadata", studyInstanceUID, seriesInstanceUID, sopInstanceUID)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -831,8 +851,13 @@ func (o *OrthancAPI) RetrieveDICOMWebInstanceMetadata(ctx context.Context, study
 		return nil, errors.New(apiError.OrthancError)
 	}
 
+	body, err := inputlimits.ReadAll(resp.Body, resp.Header.Get("Content-Length"), budget)
+	if err != nil {
+		return nil, err
+	}
+
 	var instanceMetadata []map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&instanceMetadata); err != nil {
+	if err := json.Unmarshal(body, &instanceMetadata); err != nil {
 		log.Println("Error:", err)
 		return nil, err
 	}

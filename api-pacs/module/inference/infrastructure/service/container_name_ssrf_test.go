@@ -9,8 +9,8 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -48,10 +48,12 @@ func TestRegisteredIPContainerNameDoesNotReceiveRetrievedStudy(t *testing.T) {
 		InferenceQueryRepositoryInterface: &ssrfModelRepository{model: entity.InferenceModel{
 			TenantID: "tenant-a", ContainerID: containerID, OutputMode: entity.OutputModeJSON,
 		}},
-		DockerSDKInterface:          &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{ID: containerID, Name: "/" + memberPredictIP}},
-		OrthancAPIInterface:         &orthanc.OrthancAPI{BaseURL: orthancURL},
-		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{},
-		TenantStudies:               retrievedTenantStudies{"tenant-a": {ssrfStudyUID}},
+		DockerSDKInterface:  &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{ID: containerID, Name: "/" + memberPredictIP}},
+		OrthancAPIInterface: &orthanc.OrthancAPI{BaseURL: orthancURL},
+		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{
+			Addresses: serviceModelAddresses{memberPredictIP: attacker.address},
+		},
+		TenantStudies: retrievedTenantStudies{"tenant-a": {ssrfStudyUID}},
 	}
 
 	_, err := command.PredictInferenceModel(context.Background(), "tenant-a", containerID, nil, serviceTypes.PredictInferenceModel{
@@ -81,7 +83,9 @@ func TestPreparedPredictionDoesNotForwardStudyToIPContainerName(t *testing.T) {
 		DockerSDKInterface: &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{
 			ID: containerID, Name: "/" + preparedPredictIP,
 		}},
-		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{},
+		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{
+			Addresses: serviceModelAddresses{preparedPredictIP: attacker.address},
+		},
 	}
 	payload := []byte(`{"seriesInstanceImages":{"1":{"1":"` + ssrfRawStudy + `"}}}`)
 
@@ -114,7 +118,12 @@ func TestModelMetadataIsNotReadFromAnIPContainerName(t *testing.T) {
 		DockerSDKInterface: &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{
 			ID: containerID, Name: "/" + modelInfoIP,
 		}},
-		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{},
+		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{
+			Addresses: serviceModelAddresses{
+				modelInfoIP:  infoAttacker.address,
+				modelFactsIP: factsAttacker.address,
+			},
+		},
 	}
 	factsQuery := &InferenceQueryService{
 		InferenceQueryRepositoryInterface: query.InferenceQueryRepositoryInterface,
@@ -159,8 +168,9 @@ type recordedIPRequest struct {
 }
 
 type ipCapture struct {
-	mu   sync.Mutex
-	seen []recordedIPRequest
+	address netip.AddrPort
+	mu      sync.Mutex
+	seen    []recordedIPRequest
 }
 
 func (c *ipCapture) requests() []recordedIPRequest {
@@ -190,13 +200,19 @@ func (set bodySet) Contains(marker string) bool {
 	return false
 }
 
-func serveIP(t *testing.T, ip string, handler http.HandlerFunc) *ipCapture {
+type serviceModelAddresses map[string]netip.AddrPort
+
+func (addresses serviceModelAddresses) ModelAddress(_ context.Context, name string) (netip.AddrPort, error) {
+	return addresses[name], nil
+}
+
+func serveIP(t *testing.T, _ string, handler http.HandlerFunc) *ipCapture {
 	t.Helper()
-	allowPort80(t)
-	assignLoopbackAddress(t, ip)
-	ln, err := net.Listen("tcp4", net.JoinHostPort(ip, "80"))
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
-	capture := &ipCapture{}
+	address, err := netip.ParseAddrPort(ln.Addr().String())
+	require.NoError(t, err)
+	capture := &ipCapture{address: address}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		capture.mu.Lock()
@@ -271,30 +287,4 @@ func clearProxyEnv(t *testing.T) {
 	}
 	t.Setenv("NO_PROXY", "*")
 	t.Setenv("no_proxy", "*")
-}
-
-func allowPort80(t *testing.T) {
-	t.Helper()
-	probe, err := net.Listen("tcp4", "127.0.0.1:80")
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, sysctlErr := exec.Command("sudo", "-n", "sysctl", "-w", "net.ipv4.ip_unprivileged_port_start=0").CombinedOutput()
-	if sysctlErr != nil {
-		t.Fatalf("port 80 is not bindable (%v) and sysctl failed: %v %s", err, sysctlErr, out)
-	}
-}
-
-func assignLoopbackAddress(t *testing.T, ip string) {
-	t.Helper()
-	probe, err := net.Listen("tcp4", net.JoinHostPort(ip, "0"))
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, addErr := exec.Command("sudo", "-n", "ip", "addr", "replace", ip+"/32", "dev", "lo").CombinedOutput()
-	if addErr != nil {
-		t.Fatalf("cannot assign %s to loopback: %v %s", ip, addErr, out)
-	}
 }
