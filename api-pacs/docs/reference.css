@@ -1,0 +1,116 @@
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+.reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 32px;
+  padding: 0 clamp(16px, 3vw, 48px);
+  color: #f4f7f2;
+  background: #151815;
+}
+
+.reference strong, .reference a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  white-space: nowrap;
+}
+
+.reference strong {
+  font-size: 17px;
+  letter-spacing: -0.025em;
+}
+
+.reference strong::before {
+  content: "";
+  width: 16px;
+  height: 12px;
+  transform: skew(-18deg);
+  background: repeating-linear-gradient(to bottom, #c8f469 0 2px, transparent 2px 5px);
+}
+
+.reference nav {
+  display: flex;
+  gap: 24px;
+}
+
+.reference a {
+  color: #c2cbc0;
+  text-decoration: none;
+  font-weight: 500;
+  min-height: 56px;
+}
+
+.reference a:hover, .reference a:focus-visible {
+  color: white;
+}
+
+.reference a:focus-visible {
+  outline: 2px solid #c8f469;
+  outline-offset: -2px;
+}
+
+.reference [aria-current] {
+  color: #c8f469;
+  box-shadow: inset 0 -3px #c8f469;
+}
+
+.reference .spec {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+main {
+  min-width: 0;
+  overflow: auto;
+}
+
+elements-api {
+  display: block;
+  height: 100%;
+}
+
+@media (max-width: 800px) {
+  .reference nav {
+    order: 1;
+    width: 100%;
+  }
+
+  .reference a {
+    min-height: 44px;
+  }
+
+  elements-api {
+    height: auto;
+    margin: 20px 16px;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Stoplight 9 keeps the request form beside the prose in stacked mode. */
+@media (max-width: 800px) {
+  .reference + main .HttpOperation > .sl-flex:has(> .sl-w-0) {
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .reference + main .HttpOperation > .sl-flex:has(> .sl-w-0) > * {
+    width: 100%;
+    min-width: 0;
+    margin-inline: 0;
+  }
+
+  .HttpOperation :is(input, select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

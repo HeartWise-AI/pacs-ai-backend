@@ -22,6 +22,9 @@ func (d *DockerInferenceAPI) modelURL(ctx context.Context, containerName, path s
 	if !modelContainerName.MatchString(containerName) || d.Addresses == nil {
 		return "", fmt.Errorf("invalid inference container hostname")
 	}
+	if _, err := netip.ParseAddr(containerName); err == nil {
+		return "", fmt.Errorf("invalid inference container hostname")
+	}
 	address, err := d.Addresses.ModelAddress(ctx, containerName)
 	if err != nil {
 		return "", fmt.Errorf("resolve inference container: %w", err)

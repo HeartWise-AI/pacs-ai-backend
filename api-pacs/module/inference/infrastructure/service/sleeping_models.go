@@ -125,6 +125,7 @@ func (service *InferenceQueryService) modelInfoFromImage(ctx context.Context, co
 		ApproveFeedbackQuestionnaires: info.ApproveFeedbackQuestionnaires,
 		RejectFeedbackQuestionnaires:  info.RejectFeedbackQuestionnaires,
 		OnboardingModelQuestionnaires: info.OnboardingModelQuestionnaires,
+		UpstreamInputs:                info.UpstreamInputs,
 	}
 	if facts, err := readFirstContainerFile(ctx, reader, containerID, sleepingModelFactsPaths); err == nil {
 		var parsed struct {

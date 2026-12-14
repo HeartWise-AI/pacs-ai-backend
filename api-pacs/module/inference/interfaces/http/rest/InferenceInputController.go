@@ -40,6 +40,24 @@ func writeInferenceInputError(writer http.ResponseWriter, err error) bool {
 		}
 		response.JSON(writer)
 		return true
+	case apiError.InferenceInputTooLarge:
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusRequestEntityTooLarge,
+			Success:   false,
+			Message:   "Selected series exceed the configured download limits.",
+			ErrorCode: apiError.InferenceInputTooLarge,
+		}
+		response.JSON(writer)
+		return true
+	case apiError.InferenceInputCapacityExceeded:
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   "Too many predictions are loading images. Retry shortly.",
+			ErrorCode: apiError.InferenceInputCapacityExceeded,
+		}
+		response.JSON(writer)
+		return true
 	case apiError.InferenceModelConfigurationInvalid:
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusServiceUnavailable,

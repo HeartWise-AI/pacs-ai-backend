@@ -144,3 +144,13 @@ type CreateViewerModelRunResult struct {
 	ModelName    string
 	ModelVersion string
 }
+
+// DeriveUpstreamInputs previews the form values a model computes from the
+// stored results of the runs the user picked (docs/upstream-model-inputs.md).
+type DeriveUpstreamInputs struct {
+	TenantID         string
+	StudyInstanceUID string
+	ModelRef         string
+	UpstreamRuns     map[string]string
+	AllowModel       func(modelID string) bool
+}

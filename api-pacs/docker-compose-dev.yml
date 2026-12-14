@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     networks:
       - pacs-net
+      - redis-internal
     ports:
       - ${API_URL_REST_PORT}:${API_URL_REST_PORT}
     volumes:
@@ -24,3 +25,5 @@ services:
 networks:
   pacs-net:
     external: true
+  redis-internal:
+    internal: true

@@ -105,7 +105,11 @@ func RowOf(raw []byte) (Row, error) {
 	if value, ok := d.X["x-source"].(string); ok {
 		row.Source = value
 	}
-	if value, ok := d.X["x-run_trigger"].(string); ok {
+	// A viewer request can now carry a more precise origin, e.g. upload-autorun.
+	// Older events have only the job trigger and must remain readable.
+	if d.Trigger != nil && d.Trigger.Code != "" {
+		row.Trigger = d.Trigger.Code
+	} else if value, ok := d.X["x-run_trigger"].(string); ok {
 		row.Trigger = value
 	}
 	return row, nil

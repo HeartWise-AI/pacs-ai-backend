@@ -6,7 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os/exec"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -26,9 +26,7 @@ func TestContainerBackendDoesNotPredictAtAnIPName(t *testing.T) {
 	t.Setenv("NO_PROXY", "*")
 	t.Setenv("no_proxy", "*")
 
-	allowManagerPort80(t)
-	assignManagerLoopback(t, managerPredictIP)
-	ln, err := net.Listen("tcp4", net.JoinHostPort(managerPredictIP, "80"))
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	var mu sync.Mutex
 	var seen []string
@@ -43,7 +41,11 @@ func TestContainerBackendDoesNotPredictAtAnIPName(t *testing.T) {
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
 
-	backend := &ContainerBackend{API: &dockerinference.DockerInferenceAPI{}}
+	address, err := netip.ParseAddrPort(ln.Addr().String())
+	require.NoError(t, err)
+	backend := &ContainerBackend{API: &dockerinference.DockerInferenceAPI{
+		Addresses: managerAddresses{managerPredictIP: address},
+	}}
 	marker := "synthetic-managed-study-marker"
 	_, err = backend.Predict(context.Background(), Model{Name: managerPredictIP}, api.PredictRequest{
 		SeriesInstanceImages: map[int]map[int]string{1: {1: marker}},
@@ -59,28 +61,8 @@ func TestContainerBackendDoesNotPredictAtAnIPName(t *testing.T) {
 	}
 }
 
-func allowManagerPort80(t *testing.T) {
-	t.Helper()
-	probe, err := net.Listen("tcp4", "127.0.0.1:80")
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, sysctlErr := exec.Command("sudo", "-n", "sysctl", "-w", "net.ipv4.ip_unprivileged_port_start=0").CombinedOutput()
-	if sysctlErr != nil {
-		t.Fatalf("port 80 is not bindable (%v) and sysctl failed: %v %s", err, sysctlErr, out)
-	}
-}
+type managerAddresses map[string]netip.AddrPort
 
-func assignManagerLoopback(t *testing.T, ip string) {
-	t.Helper()
-	probe, err := net.Listen("tcp4", net.JoinHostPort(ip, "0"))
-	if err == nil {
-		_ = probe.Close()
-		return
-	}
-	out, addErr := exec.Command("sudo", "-n", "ip", "addr", "replace", ip+"/32", "dev", "lo").CombinedOutput()
-	if addErr != nil {
-		t.Fatalf("cannot assign %s to loopback: %v %s", ip, addErr, out)
-	}
+func (addresses managerAddresses) ModelAddress(_ context.Context, name string) (netip.AddrPort, error) {
+	return addresses[name], nil
 }

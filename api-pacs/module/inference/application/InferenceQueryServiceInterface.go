@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	"api-pacs/module/inference/domain/entity"
@@ -44,6 +45,7 @@ type InferenceQueryServiceInterface interface {
 	GetStudyJobReport(ctx context.Context, data types.GetStudyJobReport) (types.ModelReport, error)
 	// GetStudyJobResult returns the stored result JSON of one completed study-service job.
 	GetStudyJobResult(ctx context.Context, data types.GetStudyJobResult) (types.StudyJobResult, error)
+	DeriveUpstreamInputs(ctx context.Context, data types.DeriveUpstreamInputs) (json.RawMessage, error)
 	// Run labels (PACS-447): free-text labels on one run (study-service job) of a study.
 	GetStudyRunLabels(ctx context.Context, data types.GetRunLabels) (types.RunLabels, error)
 	AddStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, bool, error)

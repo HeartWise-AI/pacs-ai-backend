@@ -74,13 +74,19 @@ type InferenceCommandService struct {
 	// AllowedImageNamespace limits the images AddInferenceModel may run: a
 	// comma-separated list of registry namespaces (MODEL_ALLOWED_IMAGE_NAMESPACES).
 	// Empty means modelupgrade.DefaultAllowedImageNamespace.
-	AllowedImageNamespace                   string
+	AllowedImageNamespace string
+	// PredictDownloadLimits bound the DICOM a prediction downloads; a zero
+	// limit applies the minimal one.
+	PredictDownloadLimits                   PredictDownloadLimits
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
 	// MedLog records direct /predict executions and internal gateway calls in
 	// the AI usage log. Jobs are logged by the database trigger of migration
 	// 000019. Nil skips it.
 	MedLog MedLogRecorder
+	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
+	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
+	UpstreamResults UpstreamResultResolver
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -3275,6 +3281,12 @@ func (service *InferenceCommandService) tenantRetrievedStudy(ctx context.Context
 
 // GenerateInferenceModelPredictRequest generates a predict request for inference model
 func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx context.Context, tenantID, containerID string, data types.PredictInferenceModel) (dockerInferenceTypes.PredictRequest, string, error) {
+	payload := service.newPredictPayloadBudget()
+	defer payload.close()
+	return service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
+}
+
+func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx context.Context, tenantID, containerID string, data types.PredictInferenceModel, payload *predictPayloadBudget) (dockerInferenceTypes.PredictRequest, string, error) {
 	if err := validateBoundedPredictInput(data, configuredInferenceInputLimits()); err != nil {
 		ObserveInferenceInputRejection("invalid_input")
 		log.Printf("[security] event=inference_input_rejected reason=invalid_input tenant_id=%s container_id=%s series_count=%d", tenantID, containerID, len(data.SeriesInstanceUIDs))
@@ -3320,108 +3332,53 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 		return dockerInferenceTypes.PredictRequest{}, "", err
 	}
 
+	instances, err := service.listPredictInstances(ctx, data.StudyInstanceUID, data.SeriesInstanceUIDs, payload.limits.MaxInstancesPerSeries)
+	if err != nil {
+		return dockerInferenceTypes.PredictRequest{}, "", service.rejectPredictDownload(tenantID, containerID, err)
+	}
+
 	seriesInstanceImages := map[int]map[int]string{}
 	seriesInstanceMetadata := map[int]map[int]interface{}{}
+
+	var m sync.Mutex
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(payload.limits.MaxParallelDownloads)
 
 	// check payload type
 	// if supportedDicomTags = ["*"]
 	if len(modelInfo.Data.SupportedDicomTags) == 1 && modelInfo.Data.SupportedDicomTags[0] == "*" {
 		/// ---------------------- for DICOM images
-		// purposely re-implementing the series ininstances loop because of potential refactors and differences vs metadata
-
-		// get series instances
-		var m = sync.Mutex{}
-		eg, egCtx := errgroup.WithContext(ctx)
-
-		// set limit
-		eg.SetLimit(len(data.SeriesInstanceUIDs))
-
-		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
-			func(seriesInstanceUID string) {
-				eg.Go(func() (err error) {
-					defer recoverPredictWorkerPanic(&err)
-					m.Lock()
-					defer m.Unlock()
-
-					// get instances
-					instances, err := service.OrthancAPIInterface.GetDICOMWebSeriesInstances(egCtx, data.StudyInstanceUID, seriesInstanceUID)
-					if err != nil {
-						return err
-					}
-
-					var mInstance = sync.Mutex{}
-					egInstance, egInstanceCtx := errgroup.WithContext(egCtx)
-
-					// set limit
-					egInstance.SetLimit(len(instances))
-
-					for _, instance := range instances {
-						func(instance map[string]interface{}) {
-							egInstance.Go(func() (err error) {
-								defer recoverPredictWorkerPanic(&err)
-
-								tags, err := parsePredictInstanceTags(instance)
-								if err != nil {
-									return err
-								}
-								seriesNumber := tags.seriesNumber
-
-								// assign by series number if doesnt exist yet
-								mInstance.Lock()
-								if _, ok := seriesInstanceImages[seriesNumber]; !ok {
-									seriesInstanceImages[seriesNumber] = make(map[int]string)
-								}
-								mInstance.Unlock()
-
-								var sopInstanceNumber int
-
-								// check for RTSTRUCT
-								if tags.isRTStruct {
-									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
-								} else {
-									instanceNumber, ok, err := predictInstanceNumber(instance)
-									if err != nil {
-										return err
-									}
-									// if a study got series but no instance, skip it
-									if !ok {
-										log.Println("[dicom-web] skipping because 00200013 is missing")
-										return nil
-									}
-
-									sopInstanceNumber = instanceNumber
-								}
-
-								// get instance file
-								instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, tags.sopInstanceUID)
-								if err != nil {
-									return err
-								}
-
-								mInstance.Lock()
-								seriesInstanceImages[seriesNumber][sopInstanceNumber] = base64.StdEncoding.EncodeToString(instanceFile) // convert to base64
-								defer mInstance.Unlock()
-
-								return nil
-							})
-						}(instance)
-					}
-
-					// wait for all goroutines to finish
-					if err := egInstance.Wait(); err != nil {
-						return err
-					}
-
-					return nil
-				})
-			}(seriesInstanceUID)
+		for _, instance := range instances {
+			// assign by series number if doesnt exist yet
+			if _, ok := seriesInstanceImages[instance.seriesNumber]; !ok {
+				seriesInstanceImages[instance.seriesNumber] = make(map[int]string)
+			}
 		}
 
-		// wait for all goroutines to finish
-		if err := eg.Wait(); err != nil {
-			return dockerInferenceTypes.PredictRequest{}, "", err
-		}
+		for _, instance := range instances {
+			if instance.skip {
+				continue
+			}
 
+			eg.Go(func() (err error) {
+				defer recoverPredictWorkerPanic(&err)
+				download, err := payload.reserve(egCtx)
+				if err != nil {
+					return err
+				}
+				instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egCtx, data.StudyInstanceUID, instance.seriesInstanceUID, instance.sopInstanceUID, download)
+				download.finish(err == nil)
+				if err != nil {
+					return err
+				}
+
+				encoded := base64.StdEncoding.EncodeToString(instanceFile) // convert to base64
+				m.Lock()
+				defer m.Unlock()
+				seriesInstanceImages[instance.seriesNumber][instance.sopInstanceNumber] = encoded
+				return nil
+			})
+		}
 	} else {
 		/// ---------------------- for DICOM metadata
 		// get allowed dicom tags
@@ -3441,136 +3398,86 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 			}
 		}
 
-		// get series instances
-		var m = sync.Mutex{}
-		eg, egCtx := errgroup.WithContext(ctx)
+		for _, instance := range instances {
+			// assign by series number if doesnt exist yet
+			if _, ok := seriesInstanceMetadata[instance.seriesNumber]; !ok {
+				seriesInstanceMetadata[instance.seriesNumber] = make(map[int]interface{})
+			}
+		}
 
-		// set limit
-		eg.SetLimit(len(data.SeriesInstanceUIDs))
+		for _, instance := range instances {
+			if instance.skip {
+				continue
+			}
 
-		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
-			func(seriesInstanceUID string) {
-				eg.Go(func() (err error) {
-					defer recoverPredictWorkerPanic(&err)
-					m.Lock()
-					defer m.Unlock()
+			// assign reserved tags, in RTSTRUCT those required for RTSTRUCT
+			reservedTags := []string{"7FE00010"}
+			if instance.rtstruct {
+				reservedTags = []string{"30060020", "30060039", "30060080", "300E0002"}
+			}
+			instanceDICOMTags := slices.Clone(allowedDICOMTags)
+			for _, tag := range reservedTags {
+				if !slices.Contains(instanceDICOMTags, tag) {
+					instanceDICOMTags = append(instanceDICOMTags, tag)
+				}
+			}
 
-					// get instances
-					instances, err := service.OrthancAPIInterface.GetDICOMWebSeriesInstances(egCtx, data.StudyInstanceUID, seriesInstanceUID)
-					if err != nil {
-						return err
+			eg.Go(func() (err error) {
+				defer recoverPredictWorkerPanic(&err)
+				// get instance metadata
+				download, err := payload.reserve(egCtx)
+				if err != nil {
+					return err
+				}
+				instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egCtx, data.StudyInstanceUID, instance.seriesInstanceUID, instance.sopInstanceUID, download)
+				download.finish(false)
+				if err != nil {
+					return err
+				}
+
+				// prepare allowed instance metadata
+				allowedInstanceMetadata := map[string]interface{}{}
+
+				for _, instanceMetadataMap := range instanceMetadata {
+					for _, allowedDICOMTag := range instanceDICOMTags {
+						if _, ok := instanceMetadataMap[allowedDICOMTag]; ok {
+							allowedInstanceMetadata[allowedDICOMTag] = instanceMetadataMap[allowedDICOMTag]
+						}
 					}
 
-					var mInstance = sync.Mutex{}
-					egInstance, egInstanceCtx := errgroup.WithContext(egCtx)
-
-					// set limit
-					egInstance.SetLimit(len(instances))
-
-					for _, instance := range instances {
-						func(instance map[string]interface{}) {
-							egInstance.Go(func() (err error) {
-								defer recoverPredictWorkerPanic(&err)
-								mInstance.Lock()
-								defer mInstance.Unlock()
-
-								tags, err := parsePredictInstanceTags(instance)
+					// iterate all tags and convert BulkDataURI to InlineBinary
+					for key := range allowedInstanceMetadata {
+						if metadata, ok := allowedInstanceMetadata[key].(map[string]interface{}); ok {
+							if bulkDataURI, hasBulkData := metadata["BulkDataURI"].(string); hasBulkData {
+								// convert bulk data URI to inline binary
+								download, err := payload.reserve(egCtx)
 								if err != nil {
 									return err
 								}
-								seriesNumber := tags.seriesNumber
-
-								// assign by series number if doesnt exist yet
-								if _, ok := seriesInstanceMetadata[seriesNumber]; !ok {
-									seriesInstanceMetadata[seriesNumber] = make(map[int]interface{})
-								}
-
-								var sopInstanceNumber int
-								var reservedTags []string
-
-								// check for RTSTRUCT
-								if tags.isRTStruct {
-									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
-
-									// assign reserved tags required for RTSTRUCT
-									reservedTags = []string{"30060020", "30060039", "30060080", "300E0002"}
-								} else {
-									instanceNumber, ok, err := predictInstanceNumber(instance)
-									if err != nil {
-										return err
-									}
-									// if a study got series but no instance, skip it
-									if !ok {
-										log.Println("[dicom-web] skipping because 00200013 is missing")
-										return nil
-									}
-
-									sopInstanceNumber = instanceNumber
-
-									// assign reserved tags
-									reservedTags = []string{"7FE00010"}
-								}
-
-								// filter already added reserved tags (avoid duplicates)
-								for _, tag := range reservedTags {
-									if !slices.Contains(allowedDICOMTags, tag) {
-										allowedDICOMTags = append(allowedDICOMTags, tag)
-									}
-								}
-
-								// get instance metadata
-								instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, tags.sopInstanceUID)
+								inlineBinary, err := dicomUtils.ConvertBulkDataURIToInlineBinary(egCtx, bulkDataURI, download)
+								download.finish(err == nil)
 								if err != nil {
 									return err
 								}
 
-								// prepare allowed instance metadata
-								allowedInstanceMetadata := map[string]interface{}{}
-
-								for _, instanceMetadataMap := range instanceMetadata {
-									for _, allowedDICOMTag := range allowedDICOMTags {
-										if _, ok := instanceMetadataMap[allowedDICOMTag]; ok {
-											allowedInstanceMetadata[allowedDICOMTag] = instanceMetadataMap[allowedDICOMTag]
-										}
-									}
-
-									// iterate all tags and convert BulkDataURI to InlineBinary
-									for key := range allowedInstanceMetadata {
-										if metadata, ok := allowedInstanceMetadata[key].(map[string]interface{}); ok {
-											if bulkDataURI, hasBulkData := metadata["BulkDataURI"].(string); hasBulkData {
-												// convert bulk data URI to inline binary
-												inlineBinary, err := dicomUtils.ConvertBulkDataURIToInlineBinary(bulkDataURI)
-												if err != nil {
-													return err
-												}
-
-												metadata["InlineBinary"] = inlineBinary
-												delete(metadata, "BulkDataURI")
-											}
-										}
-									}
-								}
-
-								seriesInstanceMetadata[seriesNumber][sopInstanceNumber] = allowedInstanceMetadata
-								return nil
-							})
-						}(instance)
+								metadata["InlineBinary"] = inlineBinary
+								delete(metadata, "BulkDataURI")
+							}
+						}
 					}
+				}
 
-					// wait for all goroutines to finish
-					if err := egInstance.Wait(); err != nil {
-						return err
-					}
-
-					return nil
-				})
-			}(seriesInstanceUID)
+				m.Lock()
+				defer m.Unlock()
+				seriesInstanceMetadata[instance.seriesNumber][instance.sopInstanceNumber] = allowedInstanceMetadata
+				return nil
+			})
 		}
+	}
 
-		// wait for all goroutines to finish
-		if err := eg.Wait(); err != nil {
-			return dockerInferenceTypes.PredictRequest{}, "", err
-		}
+	// wait for all goroutines to finish
+	if err := eg.Wait(); err != nil {
+		return dockerInferenceTypes.PredictRequest{}, "", service.rejectPredictDownload(tenantID, containerID, err)
 	}
 
 	actualSeriesCount := nonEmptySeriesCount(seriesInstanceImages)
@@ -3589,6 +3496,20 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 		SeriesInstanceMetadata: seriesInstanceMetadata,
 		AdditionalMetadata:     declaredAdditionalMetadata(modelInfo.Data.SupportedAdditionalMetadata, data.SeriesInstanceUIDs, data.AdditionalMetadata),
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
+	}
+
+	// The model reads other models' stored results: api-pacs resolves the runs
+	// the user picked. A client-sent upstreamResults never gets here (not declared).
+	if modelInfo.Data.UpstreamInputs != nil && service.UpstreamResults != nil {
+		if runs := UpstreamRunsFromMetadata(data.AdditionalMetadata); len(runs) > 0 {
+			results := service.UpstreamResults.ResolveUpstreamResults(ctx, tenantID, data.StudyInstanceUID, modelInfo.Data.UpstreamInputs, runs, data.AllowModel)
+			if len(results) > 0 {
+				if predictRequest.AdditionalMetadata == nil {
+					predictRequest.AdditionalMetadata = map[string]interface{}{}
+				}
+				predictRequest.AdditionalMetadata[UpstreamResultsMetadataKey] = results
+			}
+		}
 	}
 
 	// override OutputMode to JSON if ForceJSON is true
@@ -3614,7 +3535,9 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	// TODO: remove this
 	predictionStartTime := time.Now()
 
-	predictRequest, containerName, err := service.GenerateInferenceModelPredictRequest(ctx, tenantID, containerID, data)
+	payload := service.newPredictPayloadBudget()
+	defer payload.close()
+	predictRequest, containerName, err := service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err
 	}

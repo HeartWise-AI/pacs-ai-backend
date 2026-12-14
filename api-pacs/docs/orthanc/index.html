@@ -1,36 +1,28 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, shrink-to-fit=no"
-    />
-
-    <title>PACS.AI Orthanc API Documentation</title>
-
-    <!-- Embed elements Elements via Web Component -->
-    <script src="https://unpkg.com/@stoplight/elements/web-components.min.js"></script>
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/@stoplight/elements/styles.min.css"
-    />
-
-    <style>
-      body {
-        font-family: ui-sans-serif, sans-serif;
-        font-size: 12px;
-        height: 100vh;
-      }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Orthanc API reference | PACS-AI</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stoplight/elements@9.0.30/styles.min.css" />
+    <link rel="stylesheet" href="../reference.css" />
+    <script defer src="../reference.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@stoplight/elements@9.0.30/web-components.min.js"></script>
   </head>
   <body>
-    <!-- https://github.com/stoplightio/elements/blob/main/docs/getting-started/elements/html.md -->
-    <!-- https://github.com/stoplightio/elements/blob/main/docs/getting-started/elements/elements-options.md -->
-    <elements-api
-      apiDescriptionUrl="./openapi.json"
-      router="hash"
-      layout="sidebar"
-    />
+    <header class="reference">
+      <strong>PACS-AI</strong>
+      <nav aria-label="API reference">
+        <a href="../">Platform API</a>
+        <a href="../orthanc/" aria-current="page">Orthanc API</a>
+      </nav>
+      <a class="spec" href="./openapi.json" download="orthanc-openapi.json">
+        OpenAPI JSON <span aria-hidden="true">↓</span>
+      </a>
+    </header>
+    <main>
+      <elements-api apiDescriptionUrl="./openapi.json" router="hash" layout="sidebar"></elements-api>
+      <noscript>Enable JavaScript to browse endpoints or download the OpenAPI JSON above.</noscript>
+    </main>
   </body>
 </html>

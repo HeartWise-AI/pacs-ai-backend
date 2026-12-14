@@ -70,8 +70,8 @@
     "/ecs/logs": {
       "get": {
         "tags": ["elasticsearch"],
-        "summary": "Search Elasticsearch Logs",
-        "description": "Search elasticsearch logs",
+        "summary": "Search audit and AI usage logs",
+        "description": "Choose medlog_events for AI Usage (MedLog). The search returns up to 1,000 events for the caller's tenant, newest first. Narrow the date range if you reach the limit. Set export to true to download the same results as CSV.",
         "security": [
           {
             "bearerAuth": []
@@ -81,7 +81,7 @@
           {
             "name": "index",
             "in": "query",
-            "description": "Index of document",
+            "description": "Log to search",
             "required": true,
             "schema": {
               "type": "string",
@@ -92,14 +92,16 @@
                 "find_modality_studies",
                 "predict_inference_models",
                 "retrieved_studies",
-                "signed_consents"
+                "signed_consents",
+                "stored_custom_series",
+                "medlog_events"
               ]
             }
           },
           {
             "name": "query",
             "in": "query",
-            "description": "Target query",
+            "description": "For MedLog, enter an exact model name, status, event type, run ID or event ID. Use your tenant ID for all events in the date range.",
             "required": true,
             "schema": {
               "type": "string"
