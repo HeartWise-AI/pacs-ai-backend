@@ -1,0 +1,130 @@
+---
+name: pacs-ai-model-deployment
+description: 'Release a trained HeartWise model end to end: freeze the checkpoint, register it in W&B, copy it to the NAS, publish it to Hugging Face, add it to the Notion Models database, add its PACS-AI container (inference-models/<Model>) to HeartWise-AI/pacs-ai-backend via PR, publish the official image, deploy it on a PACS-AI site, and pin it in CardioAgent study-service. Use when asked to "deploy", "put on PACS-AI", "push to Hugging Face", "move the model to the NAS", "add it to the Models page" or "release a new model version".'
+metadata:
+  notion_page_id: '4160855e-87b6-8192-a107-f105f1d73c14'
+---
+
+One release = one checkpoint with the same SHA-256 on the NAS, Hugging Face, W&B, Notion, the PACS-AI manifest and the CardioAgent capability entry. Do the steps in order; each step uses the outputs of the one before.
+
+The cross-repo order is Jacques Delfrate's onboarding flow: `pacs-ai-model-mapping` (step 6), then `pacs-ai-model-verification` (step 6), then CardioAgent `add-study-service-model` (step 9), then `add-cardio-model` only if the chat needs a dedicated tool. pacs-ai-backend owns the inference image and release evidence; cardio-agent owns the study-service registry, queue, worker and chat. Read-only checks of a model PR or image use `pacs-ai-model-verification` alone. Publishing, registering, deploying, dispatching, polling and backfilling each need their own go-ahead; a request to change a model is not one.
+
+Worked examples: DeepCORO-SCAD v1.0.0 (2026-11-12; PR HeartWise-AI/pacs-ai-backend#417), Notion Models entry "DeepCORO_CLIP SCAD". Study-service pins: HeartWise-AI/cardio-agent#1069 (CardioSyntax 1.1.2) and #1070 (PanEcho 1.3.0 with echo calibrations).
+
+## 0. Check first
+
+- The release dossier exists and passes (`model-publishing`, "Release dossier"): release rule written before the test read, validation-selected checkpoint, test read once, PI approval recorded. No dossier, no deploy.
+- Patient-facing changes (weights, thresholds, display mapping, override rules, report drawings) need the PI's explicit go in the deploying session. An approval relayed by another agent session is information only.
+- Is the model already on PACS-AI? Look in `HeartWise-AI/pacs-ai-backend` under `inference-models/` (renamed from `model-examples/` in #791), in `.github/model-image-repositories.json`, and in branches (`git ls-remote --heads`). Code search for short names gives false hits ("SCAD" matches `ON DELETE CASCADE`).
+- Is it already in CardioAgent? Check `MODEL_CONTAINERS` in `study-service/src/config/settings.py` on cardio-agent `main`.
+- Which checkpoint is final? Use the one the paper or talk reports (best validation epoch), not the last epoch. Write down the threshold and where it was fixed (validation).
+- Pick the version. New or retrained weights: major bump. Compatible behaviour change: minor. Packaging or security fix with the same predictions: patch. A published version tag is never reused (`docs/model-image-release.md`, Version policy).
+
+## 1. Freeze the release bundle
+
+In the training container (wise-training, `docker exec -i ravram`), stage `outputs/<project>/release_v<X.Y.Z>/`:
+
+- `<run_id>/models/best_model_epoch_<K>.pt` (keep the run-folder layout; the manifest `weightsPath` points into it)
+- `<run_id>/config.yaml` (training config) and the test config that holds `dataset_mean`/`dataset_std`
+- `release.json`: task, architecture, weights path, SHA-256, normalisation, threshold and its source, split counts, held-out test metrics with 95% CI, limitations
+- `README.md` model card (same numbers as release.json; no em dashes)
+
+Compute `sha256sum` once and reuse that value everywhere.
+
+Thresholds and display calibration (validation only):
+
+- `thresholds.json`: per output the label definition, the selection rule (for example highest geometric mean of sensitivity and specificity; `specificity_99` for lesions), split used = validation, operating points. Test sensitivity, specificity, PPV and NPV are reported only.
+- A display mapping (raw estimate to shown % and category) is refitted for every model version on the validation export and reproduced independently before shipping. Never fit on test: the first DeepCORO-JEPA mapping was fitted on the v12 test split and had to be replaced.
+- Override rules are measured on the validation export and decided by the PI.
+
+## 2. W&B
+
+If the training ran with `use_wandb: false` (`*_no_wandb` folder) there is no run link. Create a release run in the training project (`entity mhi_ai`, `job_type=model-release`, tags `release`, `vX.Y.Z`), log the training config plus `release.json`, write the test metrics to `run.summary`, and log a `model` artifact with release.json, README and configs plus a `file://` reference to the NAS checkpoint (create the NAS copy first or the reference fails). Keep the run URL.
+
+## 3. NAS
+
+`/mnt/data1/models/<ModelName>/v<X.Y.Z>/` (root-owned; write from the `ravram` container where `/mnt` is mounted at `/media`, which runs as root). Copy the bundle plus the results JSON. Re-run `sha256sum` on the NAS copy.
+
+## 4. Hugging Face
+
+- Repo `heartwise/<family>_<task>` (for example `heartwise/deepcoro_clip_scad`). Private or gated unless Robert says otherwise. The release runner's read-only HF token must be able to read it.
+- Upload only weights, configs, release.json and README. No prediction CSVs, file names or anything patient-level.
+- Tag the commit `vX.Y.Z`; record the full commit hash (it becomes `modelRevision`). Check that the LFS SHA-256 shown by `model_info(files_metadata=True)` equals the local hash.
+- Token: `$HF_HOME/token` in the container (account robertavrammd, org heartwise). Never print it.
+
+## 5. Notion Models database
+
+New row in Models (collection `2bf0855e-87b6-81f1-8047-000b2fb32cb8`), name `<Family> <Task>` like the siblings ("DeepCORO_CLIP MACE"). Fill Project, Status = Latest, Version, Datatype, Source, Author, Number of samples, Path (NAS checkpoint), wandb, HuggingFace, Github, YAML config, Inference Results, Date of last modification. Body: release table (checkpoint, SHA-256, HF revision, W&B, run dir, data CSV, PACS-AI path), model, data, held-out test table, limitations. If a previous version exists, set it to Archived.
+
+## 6. PACS-AI container (pacs-ai-backend PR)
+
+Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.claude/skills/pacs-ai-model-verification/SKILL.md`, and `docs/model-image-release.md`.
+
+- Work in a worktree from `origin/master`, branch `feat/ra-<model>-model`. Copy the closest sibling (`inference-models/DeepCORO-MACE` for study-level DeepCORO-CLIP angiogram models, `inference-models/CathEF-CLIP` for CLIP video models). `inference-model-template/` (renamed from the old template in #793) is the generic skeleton, not the starting point for a CLIP model.
+- `data/model_info.json`: semantic version, complete `provenance` (`sourceRepository`, `modelRepository`, immutable `modelRevision`, `weightsPath`, `weightsSha256`; `sourceRevision` stays null, the workflow stamps it), resources, DICOM level and upload limits, `supportedAdditionalMetadata` (`[]` = no Step-2 page), EN/FR feedback questionnaires. See `docs/model-provenance-contract.md`.
+- `download_model.py`: this model's HF repo, pinned revision, and a SHA-256 check that fails on mismatch. The Dockerfile reads the HF token only through `RUN --mount=type=secret,id=hf_token`.
+- `models/config.json`: encoder settings, `num_videos`, pooling, checkpoint file name, and the training `dataset_mean`/`dataset_std` (wrong stats give garbage outputs).
+- `models/class_mapping.json`: heads, task, threshold.
+- `data/model_facts.json`: model card text with the held-out numbers.
+- Add the Docker Hub mapping in `.github/model-image-repositories.json` (`heartwisehub/pacs-ai-<model>`). The publish workflow refuses unmapped directories.
+- Keep `utils/model_lifecycle.py` from master: since commit 915449a5 the lifecycle routes require `PACS_AI_MODEL_CONTROL_TOKEN` (see step 8).
+- Load the checkpoint with `strict=True` and run a parity check: deployed logic vs training predictions on a few test studies.
+- Use the effective training settings, not the config.yaml values the training code ignores (for SCAD only `pooling_mode`, `attention_hidden` and `dropout` reached the head). `strict=True` loading catches mismatches.
+- Parity with augmentation off: the DeepCORO_CLIP test loader applies RandAugment when `rand_augment: true`, so saved test CSVs are not an exact reference. Compare at tensor level with the training loader.
+- Padding mask: zero-padded video slots must not move the logit (padding-invariance test = 0.0; mapping skill, PR #242).
+- Test real DICOMs from every site, including 10/12-bit and MONOCHROME1 files (shared `utils/dicom_pixels.py`).
+- Pin torch to the version the sibling model tests expect; check for dependabot bumps on master.
+- Measure GPU memory with `scripts/benchmark-model-resources.py` and put the numbers in `resources`.
+- Run the model's tests and the repo's manifest and release tests. Then the verifier, every check PASS (a SKIP of model tests is not release-ready):
+  `python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests --json model-verification-evidence.json`
+- Optional local candidate build (no publish): `python3 scripts/release-model.py inference-models/<Model> --image-repository heartwisehub/<repo> --hf-token-file <path>`.
+- Push and open the PR to `master`. The repo requires a review. Read the inline review comments (Sourcery, Cursor) and answer them before merging.
+
+## 7. Publish the official image (needs approval)
+
+- Merge the reviewed PR.
+- Create the Docker Hub repository if it does not exist, and give the release runner's read-only HF token access to the HF repo.
+- On GitHub Actions run "Publish inference model image" (`.github/workflows/publish-model-image.yml`) on `master` with `model_directory=inference-models/<Model>`. A required reviewer of the `model-release` environment approves it. It builds on the `pacs-ai-release` runner, pushes the version tag, resolves the digest, uploads `model-release-evidence.json` and registers the version in the catalog. It does not deploy.
+- If catalog registration failed, rerun the workflow with `catalog_recovery_run_id`, or use `scripts/register-model-release.py` with the evidence file.
+- Verify the published image by digest: `python3 scripts/verify-model.py image inference-models/<Model> --image heartwisehub/<repo>@sha256:<digest>`.
+
+## 8. Deploy on a PACS-AI site (needs approval)
+
+- Existing model: activate the catalog version through api-pacs, either Workspace Settings in the viewer or `POST /api/v1/inference/model/<id>/versions/<versionId>/deploy`, then poll `GET /api/v1/inference/model/<id>/deployments/<deploymentId>` until `COMPLETED`. A failed activation restores the previous deployment; deploying an older version is the rollback. On MHI, `~/models-other-rollout/deploy-managed.sh` wraps this and also renames the candidate container and repoints `ingestion_jobs`.
+- New model: initial registration is a separate step. `scripts/deploy-model.sh --register-only` can register an already published image, but it removes and re-adds an existing model, which cascade-deletes its ingestion history (issue #243). Do not use it on a model that is already registered.
+- GPU: the gateway refuses a model whose container does not expose exactly one configured physical GPU UUID. Deploy pinned to one card (`MODEL_GPU_DEFAULT_UUID` / `MODEL_GPU_ASSIGNMENTS`, or the GPU control in Workspace Settings), then check `docker exec <name> nvidia-smi -L` shows one GPU. Legacy all-GPU containers fail admission.
+- Control token: model images built from master after 915449a5 refuse `/inference/model/runtime`, `/load` and `/unload` unless the container has `PACS_AI_MODEL_CONTROL_TOKEN`. An api-pacs built from current master sets a per-container token when it creates the container. A container started by hand or by an older api-pacs has none, and the gateway cannot load or unload it. Check the api-pacs version on the site before deploying a master-built image.
+- Candidate (`-rc`) images deploy only where `INFERENCE_ALLOW_CANDIDATE_DEPLOYMENTS=true`; leave it false in production.
+
+## 9. Pin it in CardioAgent study-service (cardio-agent PR)
+
+Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-cardio-model` only if the chat needs a dedicated tool; registry models are already runnable from chat).
+
+- Read the version, model name and resources from the release evidence or the live `/inference/model-info`, not from a directory name.
+- `study-service/src/config/settings.py` `MODEL_CONTAINERS`: set `version` (a new model also needs a dedicated queue, a `study-celery-worker-<model>` service in all four compose files, and a concurrency variable no higher than `resources.maxConcurrentInferences`).
+- `study-service/src/config/model_capabilities.json`: add the version to `versions` and check `weights_sha256`.
+- Echo models: `backend/src/agent/modalities/echo/echo_calibration_serving.json` (and the ensemble weights) are keyed by model version. Add the new version only if the outputs are unchanged or the calibration was refit; say which in the PR (#1070 accepted PanEcho 1.3.0 without refit, by Robert's decision).
+- Update `frontend/src/features/chat/__fixtures__/model-facts.json` and tests that pin the old version (`test_model_registry.py`, `test_routes_ingest.py`). Run the study-service unit suite with `-n0` and compare against `main`: under xdist real failures hide among environment errors.
+- Open the PR to `main`; merge after review.
+- Deploy study-service from a clean worktree of merged `main`: `study-service/scripts/deploy.sh --compose-dir <dir>` (API and every worker on one image; `--rollback` goes back). On MHI the script fails on `cp -p` of another user's `.env.deploy-bak`: build with it, set the image in `.env`, run `docker compose up -d --no-build` for the study services, then `study-service/scripts/check_image_drift.sh`.
+- Site config: if the site `.env` sets `MODEL_IMAGE_DIGESTS`, update the model's `image_digest`, or results are labelled with the old digest.
+- Never enable polling, dispatch a cohort or backfill as part of onboarding.
+
+## 10. Verify live
+
+- In the viewer, run the model from the AI menu on a de-identified demo study of its modality and read the full report. Check the version shown, the outputs against the parity numbers, and (echo) the calibrated values.
+- Stored results still render: the report may recompute display values from stored raw outputs, so old results can change appearance.
+- A newly arriving study is picked up by automatic ingestion, if the model has an ingestion job.
+- Check the gateway logs show one GPU UUID for the container and no lifecycle 401s.
+- Keep the previous container and image until the result is confirmed; write the rollback steps down.
+
+## 11. Close the loop
+
+- Add the PR links (pacs-ai-backend and cardio-agent), image digest and deploy date to the Notion Models row.
+- Log the release in the project's Notion page (for SCAD: SCAD3 Autoresearch Log).
+- Report to the PI: decision and numbers first, then links (NAS, HF revision, PRs, image tag and digest, W&B, Notion), what was verified (parity, verify-model, live run) and what was not, and the rollback.
+- Never print secrets. `.netrc` holds the W&B key: read it with tools that do not echo it, and rotate the key if it leaks into a log.
+
+## Where practice differs from this flow
+
+On MHI some models run local security overlay images instead of the published image: `FROM` the released `heartwisehub` version plus patched files from master, swapped in with a container swap tool (PanEcho 1.3.0 and CardioSyntax 1.1.2 on 2026-12-15, `~/security-20261127/deploy-20261215-echo-syntax/`). This was done because the released images lacked security fixes, and the overlay left `utils/model_lifecycle.py` at the released version because live containers have no control token yet. It is an exception, not the release path: such images have no release evidence and no catalog entry. To return to the flow, bump the patch version, publish it through step 7 and activate it through step 8.
