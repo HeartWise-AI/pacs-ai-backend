@@ -1,0 +1,132 @@
+"""Angiogram AI values computed from stored upstream results (CathEF-CLIP, DeepRV-CLIP, DeepCORO-JEPA)."""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import logic  # noqa: E402
+import upstream  # noqa: E402
+from ventricai_validate import spec  # noqa: E402
+from test_predict_and_report import FakeModel, client, form, served, _predict  # noqa: E402,F401
+
+pytestmark = pytest.mark.skipif(logic.STAGE != "pre", reason="angiogram model only")
+
+
+def jepa_result(prob=0.01, calcif=0.002, cto=(), thrombus=(), n_videos=6, drop=None):
+    segs = {}
+    for s in spec.VESSELS:
+        segs[s] = {"prob_significant": prob, "calcif_prob": calcif, "cto": s in cto, "thrombus": s in thrombus,
+                   "occluded": False}
+    if drop:
+        segs.pop(drop)
+    return {"diagnosis": "x", "predictions": {"n_videos": n_videos, "segments": segs}}
+
+
+def upstream_results(**over):
+    res = {
+        "cathef": {"modelId": "CathEF_CLIP", "modelVersion": "1.0.4", "jobId": "job-c",
+                   "completedAt": "2026-12-14T07:56:22-05:00",
+                   "result": {"predictions": {"LVEF": {"value": 54.2, "unit": "%"}}}},
+        "deeprv": {"modelId": "DeepRV_CLIP", "modelVersion": "1.0.3", "jobId": "job-r",
+                   "completedAt": "2026-12-14T07:56:19-05:00",
+                   "result": {"predictions": {"abnormalRV": {"probability": 0.058}}}},
+        "jepa": {"modelId": "DeepCORO_JEPA", "modelVersion": "2.2.6", "jobId": "job-j",
+                 "completedAt": "2026-12-14T07:58:15-05:00", "result": jepa_result()},
+    }
+    res.update(over)
+    return res
+
+
+def test_model_info_declares_the_whitelist():
+    info = json.loads((ROOT / "data" / "model_info.json").read_text())
+    assert info["upstreamInputs"] == upstream.model_info_entry()
+    ids = {m for r in info["upstreamInputs"]["roles"] for m in r["modelIds"]}
+    assert ids == {"CathEF_CLIP", "DeepRV_CLIP", "DeepCORO_JEPA"}
+    fields = {f for r in info["upstreamInputs"]["roles"] for f in r["fields"]}
+    assert fields == {f for f in logic.form_fields() if f.startswith("ai_")}
+
+
+def test_values_follow_the_v11_definitions():
+    cols, sources, warnings = upstream.derive(upstream_results(
+        jepa={**upstream_results()["jepa"], "result": jepa_result(cto=("om1",), thrombus=("dist_rca",))}))
+    assert warnings == []
+    assert cols["ai_lvef_pct_aki"] == cols["ai_lvef_pct_macehf"] == 54.2
+    assert cols["ai_rv_abnormal_prob"] == 0.058
+    assert cols["ai_stenosis_burden"] == pytest.approx(17 * 0.01)            # lvp excluded
+    assert cols["ai_calcif_burden_aki"] == pytest.approx(15 * 0.002)         # thresholds_v8 heads
+    assert cols["ai_calcif_burden_macehf"] == pytest.approx(13 * 0.002)      # thresholds_v7 heads
+    # om1 is an occlusion head and dist_rca a thrombus head of the AKI rules only (thresholds_v8 vs v7)
+    assert (cols["ai_occlusion_any_aki"], cols["ai_occlusion_any_macehf"]) == (1.0, 0.0)
+    assert (cols["ai_thrombus_any_aki"], cols["ai_thrombus_any_macehf"]) == (1.0, 0.0)
+    assert sources["jepa"]["jobId"] == "job-j"
+
+
+def test_a_run_without_video_or_segment_gives_missing_not_zero():
+    cols, _, _ = upstream.derive({"jepa": {**upstream_results()["jepa"], "result": jepa_result(n_videos=0)}})
+    assert math.isnan(cols["ai_stenosis_burden"]) and math.isnan(cols["ai_calcif_burden_aki"])
+    cols, _, _ = upstream.derive({"jepa": {**upstream_results()["jepa"], "result": jepa_result(drop="mid_lad")}})
+    assert math.isnan(cols["ai_stenosis_burden"]) and math.isnan(cols["ai_calcif_burden_aki"])
+
+
+@pytest.mark.parametrize("bad", [
+    {"cathef": {**upstream_results()["cathef"], "modelId": "CATH_EF"}},                       # not whitelisted
+    {"deeprv": {**upstream_results()["deeprv"], "result": {"predictions": {"abnormalRV": {"probability": 3}}}}},
+    {"cathef": {**upstream_results()["cathef"], "result": {"predictions": {}}}},
+    {"unknown": {}},
+])
+def test_unusable_results_are_reported_and_left_missing(bad):
+    cols, sources, warnings = upstream.derive(bad)
+    assert warnings and not sources
+    assert all(math.isnan(v) for v in cols.values())
+
+
+def test_predict_uses_computed_values_for_blank_ai_fields(client, served):
+    data = _predict(client, "JSON", {**form(), "upstreamResults": upstream_results()})
+    ai = data["predictions"]["aiInputs"]
+    assert ai["values"]["ai_lvef_pct_aki"] == 54.2 and ai["sources"]["deeprv"]["jobId"] == "job-r"
+    rows = served[logic.MODEL_NAMES[0]].rows[-1][0]
+    inputs = spec.inputs(logic.MODEL_NAMES[0])
+    assert rows[inputs.index("ai_lvef_pct_aki")] == 54.2
+    for entry in data["predictions"]["outcomes"]:
+        assert "ai_lvef_pct" not in entry["missingInputs"]
+
+
+def test_a_value_typed_on_the_form_overrides_the_computed_one(client, served):
+    _predict(client, "JSON", {**form(ai_lvef_pct="35"), "upstreamResults": upstream_results()})
+    rows = served[logic.MODEL_NAMES[0]].rows[-1][0]
+    assert rows[spec.inputs(logic.MODEL_NAMES[0]).index("ai_lvef_pct_aki")] == 35.0
+
+
+def test_report_names_the_source_runs_and_render_report_agrees(client, served):
+    meta = {**form(), "upstreamResults": upstream_results()}
+    stored = _predict(client, "JSON", meta)
+    html = base64.b64decode(_predict(client, "HTML", meta)["htmlBase64"]).decode()
+    assert "54.2 % · CathEF-CLIP 1.0.4, 2026-12-14" in html
+    assert "DeepCORO-JEPA 2.2.6" in html
+    rendered = client.post("/inference/render-report", json={"result": stored})
+    assert rendered.status_code == 200, rendered.text
+    page = rendered.json()["data"]
+    page = base64.b64decode(page["htmlBase64"]).decode() if isinstance(page, dict) else page
+    assert page == html
+    edited = copy.deepcopy(stored)
+    edited["predictions"]["aiInputs"]["values"]["ai_lvef_pct_aki"] = 500
+    assert client.post("/inference/render-report", json={"result": edited}).status_code != 200
+
+
+def test_derive_inputs_preview(client):
+    r = client.post("/inference/derive-inputs", json={"upstreamResults": upstream_results()})
+    assert r.status_code == 200, r.text
+    fields = r.json()["data"]["fields"]
+    assert fields["ai_lvef_pct"] == {"value": 54.2, "columns": {"ai_lvef_pct_aki": 54.2, "ai_lvef_pct_macehf": 54.2},
+                                     "source": "cathef", "sameForAllModels": True}
+    assert fields["ai_calcif_burden"]["sameForAllModels"] is False
+    assert client.post("/inference/derive-inputs", json={"other": 1}).status_code == 422
