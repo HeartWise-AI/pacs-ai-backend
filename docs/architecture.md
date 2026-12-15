@@ -20,7 +20,7 @@ High-level map of the services that make up the PACS-AI backend and how they int
 | **redis** | [redis/](../redis/) | Celery broker + cache | image |
 | **elasticsearch** | [elasticsearch/](../elasticsearch/) | Study/log indexing | image |
 | **ollama** | [ollama/](../ollama/) | Local LLM runtime (optional, GPU) | image |
-| **model-template / model-examples** | [model-template/](../model-template/), [model-examples/](../model-examples/) | Inference container scaffolds | per-model Dockerfiles |
+| **model-template / inference-models** | [model-template/](../model-template/), [inference-models/](../inference-models/) | Inference container scaffolds | per-model Dockerfiles |
 
 > [cardio-agent-backup/](../cardio-agent-backup/) is a stale snapshot — ignore.
 
@@ -108,7 +108,7 @@ flowchart TB
         StudySvc["study-service<br/>FastAPI<br/>:8600"]
         CeleryWorker["Celery worker<br/>(process_study)"]
         subgraph MODELS["Model containers"]
-            ModelTpl["model-template /<br/>model-examples<br/>(per-modality inference)"]
+            ModelTpl["model-template /<br/>inference-models<br/>(per-modality inference)"]
         end
         AgentBackend["cardio-agent backend<br/>(LangGraph, interactive)"]
     end
@@ -284,7 +284,7 @@ digraph pacs_ai_backend {
         color="#5a189a";
         StudySvc      [label="study-service\nFastAPI\n:8600", fillcolor="#fff"];
         CeleryWorker  [label="Celery worker\n(process_study)", fillcolor="#fff"];
-        ModelTpl      [label="Model containers\nmodel-template /\nmodel-examples", fillcolor="#fff"];
+        ModelTpl      [label="Model containers\nmodel-template /\ninference-models", fillcolor="#fff"];
         AgentBackend  [label="cardio-agent backend\nLangGraph (interactive)", fillcolor="#fff", style="rounded,filled,dashed"];
     }
 

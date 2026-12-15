@@ -1,11 +1,11 @@
 ---
 name: pacs-ai-model-mapping
-description: Map a trained model (esp. a DeepCORO/CLIP-family video model) onto the PACS-AI backend model-examples architecture — the files to author, the config/class_mapping/model_info schemas, the VideoMILWrapper padding-mask contract, the HuggingFace checkpoint wiring, deployment, and how to reproduce a prediction locally. Use when adding/porting/debugging a PACS-AI inference model, when a model asks for the wrong Step-2 variables page, or when a deployed prediction needs to be reproduced.
+description: Map a trained model (esp. a DeepCORO/CLIP-family video model) onto the PACS-AI backend inference-models architecture — the files to author, the config/class_mapping/model_info schemas, the VideoMILWrapper padding-mask contract, the HuggingFace checkpoint wiring, deployment, and how to reproduce a prediction locally. Use when adding/porting/debugging a PACS-AI inference model, when a model asks for the wrong Step-2 variables page, or when a deployed prediction needs to be reproduced.
 ---
 
 # PACS-AI model mapping
 
-Each PACS-AI model is a **self-contained FastAPI container** under `model-examples/<ModelName>/`.
+Each PACS-AI model is a **self-contained FastAPI container** under `inference-models/<ModelName>/`.
 The backend (`api-pacs`, Go) ingests DICOMs, calls the model's `/predict`, and renders the result.
 You author a small, fixed set of files; shared plumbing lives in `utils/genericLogic.py`
 (`BasePredictionService`).
@@ -24,7 +24,7 @@ does not authorize CardioAgent deployment, study dispatch, polling, or backfill.
 
 ## Directory layout (copy an existing CLIP model, e.g. `CathEF-CLIP`, as the template)
 ```
-model-examples/<ModelName>/
+inference-models/<ModelName>/
   logic.py            # CustomPredictionService(BasePredictionService) — YOU write (model-specific)
   main.py             # FastAPI entrypoint — copy verbatim
   config.json         # {"modelDirectory":"models","models":{}} — copy verbatim
@@ -158,13 +158,13 @@ zero-padding content must shift the logit by **exactly 0.0**.
   expected SHA-256. Fail when the selected file is absent or its bytes differ.
 - Dockerfile: consume the standard `PACS_AI_*` release arguments and read credentials from
   `RUN --mount=type=secret,id=hf_token`; never put a token in `ARG`, `ENV`, or a command argument.
-- Local candidate build: `python3 scripts/release-model.py model-examples/<ModelName>
+- Local candidate build: `python3 scripts/release-model.py inference-models/<ModelName>
   --image-repository heartwisehub/<repository> --hf-token-file /secure/path/hf_token`.
 - Gated repos 401 for anonymous API/search — they will NOT show in a public HF org listing.
 
 ## Reproduce a deployed prediction locally (verification recipe)
 1. `snapshot_download("<this-model-repo>", token=HF_TOKEN, local_dir=ckpt/)`.
-2. Copy `models/*.py` + `config.json` + `class_mapping.json` from `model-examples/<ModelName>/models/`.
+2. Copy `models/*.py` + `config.json` + `class_mapping.json` from `inference-models/<ModelName>/models/`.
 3. Rebuild `VideoEncoder`+`MultiInstanceLinearProbing`+`VideoMILWrapper`, load `["linear_probing"]` (strip `module.`) — expect **0 missing / 0 unexpected** keys.
 4. Select videos the same way production does:
    - Sort by **SeriesTime in `logic.py`**, take the first `dicomUploadMax`.
@@ -189,7 +189,7 @@ zero-padding content must shift the logit by **exactly 0.0**.
 
 ## Build and publish the image
 ```bash
-python3 scripts/release-model.py model-examples/<ModelName> \
+python3 scripts/release-model.py inference-models/<ModelName> \
   --image-repository heartwisehub/<repository> \
   --hf-token-file /secure/path/hf_token
 ```

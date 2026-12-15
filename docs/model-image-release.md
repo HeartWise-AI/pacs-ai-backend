@@ -64,7 +64,7 @@ Use the same release command without `--publish` to build and verify a candidate
 
 ```bash
 python3 scripts/release-model.py \
-  model-examples/DeepCORO-SYNTAX \
+  inference-models/DeepCORO-SYNTAX \
   --image-repository heartwisehub/pacs-ai-deepcoro-syntax \
   --hf-token-file /secure/path/hf_token \
   --evidence release-evidence.json
@@ -98,7 +98,7 @@ A local-only tree keeps the usual source checks (`manifest`, helpers, OpenAPI, a
 
 From the GitHub Actions page, select `Publish inference model image` on `master` and provide:
 
-- the model directory under `model-examples/`;
+- the model directory under `inference-models/`;
 - whether to publish the optional `latest` alias.
 
 The workflow obtains the Docker repository from `.github/model-image-repositories.json`. An unmapped model is rejected before authentication or build work begins.
@@ -119,7 +119,7 @@ Candidate publication requires explicit branch, pull-request, and workflow-run i
 
 ```bash
 python3 scripts/release-model.py \
-  model-examples/DeepCORO-SYNTAX \
+  inference-models/DeepCORO-SYNTAX \
   --channel candidate \
   --source-branch issue-365-transactional-model-upgrades \
   --pull-request 366 \

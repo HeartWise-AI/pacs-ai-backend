@@ -13,7 +13,7 @@ from unittest import mock
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPOSITORY_ROOT / "scripts" / "release-model.py"
 WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "publish-model-image.yml"
-DEEPCORO_SYNTAX_PATH = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SYNTAX"
+DEEPCORO_SYNTAX_PATH = REPOSITORY_ROOT / "inference-models" / "DeepCORO-SYNTAX"
 
 
 def load_release_module():
@@ -37,7 +37,7 @@ class ReleaseModelTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
-        self.model_dir = self.root / "model-examples" / "Example"
+        self.model_dir = self.root / "inference-models" / "Example"
         (self.model_dir / "data").mkdir(parents=True)
         self.repository_map = self.root / "model-image-repositories.json"
         self.repository_map.write_text(
@@ -45,7 +45,7 @@ class ReleaseModelTests(unittest.TestCase):
                 {
                     "schemaVersion": 1,
                     "repositories": {
-                        "model-examples/Example": "heartwisehub/pacs-ai-example"
+                        "inference-models/Example": "heartwisehub/pacs-ai-example"
                     },
                 }
             ),
@@ -136,7 +136,7 @@ class ReleaseModelTests(unittest.TestCase):
     def test_every_provenance_aware_model_adopts_the_release_contract(self):
         provenance_models = []
         for manifest_path in sorted(
-            (REPOSITORY_ROOT / "model-examples").glob("**/data/model_info.json")
+            (REPOSITORY_ROOT / "inference-models").glob("**/data/model_info.json")
         ):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if "provenance" not in manifest:
@@ -153,7 +153,7 @@ class ReleaseModelTests(unittest.TestCase):
     def test_dirty_worktree_is_rejected_before_source_stamping(self):
         with (
             mock.patch.object(
-                RELEASE, "git_output", return_value=" M model-examples/Example/logic.py"
+                RELEASE, "git_output", return_value=" M inference-models/Example/logic.py"
             ),
             self.assertRaisesRegex(RELEASE.ReleaseError, "dirty Git worktree"),
         ):

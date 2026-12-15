@@ -8,9 +8,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "deploy-model.sh"
-MODEL_PATH = REPO_ROOT / "model-examples" / "CathEF-CLIP"
-LEGACY_MODEL_PATH = REPO_ROOT / "model-examples" / "DeepRV"
-DEEPCORO_SYNTAX_PATH = REPO_ROOT / "model-examples" / "DeepCORO-SYNTAX"
+MODEL_PATH = REPO_ROOT / "inference-models" / "CathEF-CLIP"
+LEGACY_MODEL_PATH = REPO_ROOT / "inference-models" / "DeepRV"
+DEEPCORO_SYNTAX_PATH = REPO_ROOT / "inference-models" / "DeepCORO-SYNTAX"
 
 
 FAKE_CURL = r"""

@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-MODEL_EXAMPLES = REPOSITORY_ROOT / "model-examples"
+MODEL_EXAMPLES = REPOSITORY_ROOT / "inference-models"
 SECRET_PLACEHOLDER = "placeholder-hf-token"
 EXECUTED_PREFIX = "pacs-installer-executed:"
 

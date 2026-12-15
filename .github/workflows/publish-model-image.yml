@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       model_directory:
-        description: Model directory under model-examples/
+        description: Model directory under inference-models/
         required: true
         type: string
       publish_latest:

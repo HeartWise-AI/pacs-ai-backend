@@ -3,20 +3,20 @@
 # deploy-model.sh — build, push, and (re)register PACS.AI inference model containers.
 #
 # Phases (per model):
-#   1. Build the Docker image from a model directory (model-examples/<MODEL>)
+#   1. Build the Docker image from a model directory (inference-models/<MODEL>)
 #   2. Push it to Docker Hub
 #   3. Replace the model in the backend via the api-pacs REST API:
 #      login -> snapshot existing model + ingestion jobs -> remove -> add -> recreate jobs
 #
 # Usage:
 #   ./scripts/deploy-model.sh <model-dir> [version] [options]   # deploy one model
-#   ./scripts/deploy-model.sh --all [options]                   # deploy every model in model-examples/
+#   ./scripts/deploy-model.sh --all [options]                   # deploy every model in inference-models/
 #
 #   <model-dir>   Path to the model directory (must contain Dockerfile and data/model_info.json)
 #   [version]     Image tag override; defaults to .version from data/model_info.json
 #
 # Options:
-#   --all            Deploy all model directories under model-examples/ one by one
+#   --all            Deploy all model directories under inference-models/ one by one
 #                    (directories without a Dockerfile + data/model_info.json are skipped;
 #                    failures don't stop the batch — a summary is printed at the end)
 #   --name <name>    Model name in the backend; defaults to .modelName from data/model_info.json
@@ -36,7 +36,7 @@
 #
 # Configuration is read from scripts/.env.deploy (see scripts/.env.deploy.example),
 # overridable via DEPLOY_ENV_FILE. With --all, the models root can be overridden
-# via MODELS_ROOT (default: <repo>/model-examples).
+# via MODELS_ROOT (default: <repo>/inference-models).
 #
 # WARNING (issue #243): removing a model cascade-deletes its ingestion jobs,
 # candidates, and processing history in Postgres. This script snapshots the job
@@ -121,7 +121,7 @@ fi
 IMAGE_PREFIX="${IMAGE_PREFIX:-pacs-ai}"
 DEFAULT_OUTPUT_MODE="${DEFAULT_OUTPUT_MODE:-JSON}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-300}"
-MODELS_ROOT="${MODELS_ROOT:-$SCRIPT_DIR/../model-examples}"
+MODELS_ROOT="${MODELS_ROOT:-$SCRIPT_DIR/../inference-models}"
 
 API="${API_BASE_URL:-}"
 API="${API%/}"

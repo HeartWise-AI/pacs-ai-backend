@@ -450,8 +450,8 @@ Per-job `recent_window_minutes` still overrides this value when present.
 
 ## Adding an inference model
 
-Each model is a self-contained FastAPI container under [`model-examples/`](model-examples/). To add,
-port, or debug one, see **[`model-examples/README.md`](model-examples/README.md)** — it covers the file
+Each model is a self-contained FastAPI container under [`inference-models/`](inference-models/). To add,
+port, or debug one, see **[`inference-models/README.md`](inference-models/README.md)** — it covers the file
 layout, the model-specific files to edit (`config.json` / `class_mapping.json` / `model_info.json` /
 `logic.py` / `download_model.py`), the zero-padding attention-mask contract (PR #242), the
 `supportedAdditionalMetadata` → Step-2 variables page, HuggingFace-gated checkpoint wiring,

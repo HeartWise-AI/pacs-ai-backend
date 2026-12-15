@@ -78,7 +78,7 @@ class VerifyModelTests(unittest.TestCase):
                 VERIFY.validate_image_reference(image)
 
     def test_invalid_image_reference_never_runs_docker(self):
-        model = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SCAD"
+        model = REPOSITORY_ROOT / "inference-models" / "DeepCORO-SCAD"
         with (
             mock.patch.object(VERIFY, "git_revision", return_value="a" * 40),
             mock.patch.object(VERIFY, "run_command") as run_command,
@@ -109,14 +109,14 @@ class VerifyModelTests(unittest.TestCase):
                 check({"en": {}, "automaticRunLabels": bad})
 
     def test_angiogram_models_label_automatic_runs_diagnostic(self):
-        for facts_path in sorted((REPOSITORY_ROOT / "model-examples").glob("**/data/model_facts.json")):
+        for facts_path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/data/model_facts.json")):
             facts = json.loads(facts_path.read_text(encoding="utf-8"))
             modalities = facts.get("en", {}).get("Mechanism", {}).get("Supported_DICOM_modalities")
             if modalities == "XA":
                 self.assertEqual(["DIAGNOSTIC"], facts.get("automaticRunLabels"), str(facts_path))
 
     def test_current_scad_source_contract_has_no_failures(self):
-        model = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SCAD"
+        model = REPOSITORY_ROOT / "inference-models" / "DeepCORO-SCAD"
         result = VERIFY.source_model_result(model, VERIFY.git_revision(), False)
         self.assertNotEqual("FAIL", result["overall"])
         self.assertNotIn("FAIL", {check["status"] for check in result["checks"]})
@@ -124,7 +124,7 @@ class VerifyModelTests(unittest.TestCase):
     def test_nested_changed_path_resolves_nearest_model_contract(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            model = root / "model-examples" / "Family" / "variant"
+            model = root / "inference-models" / "Family" / "variant"
             (model / "data").mkdir(parents=True)
             (model / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
             (model / "data" / "model_info.json").write_text("{}\n", encoding="utf-8")
@@ -132,20 +132,20 @@ class VerifyModelTests(unittest.TestCase):
             source.parent.mkdir()
             source.write_text("", encoding="utf-8")
             resolved = VERIFY.model_directory_for_changed_path(
-                "model-examples/Family/variant/models/encoder.py", root
+                "inference-models/Family/variant/models/encoder.py", root
             )
         self.assertEqual(model.resolve(), resolved)
 
     def test_deleted_contract_file_still_selects_its_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            model = root / "model-examples" / "Deleted"
+            model = root / "inference-models" / "Deleted"
             (model / "data").mkdir(parents=True)
             (model / "data" / "model_info.json").write_text("{}\n", encoding="utf-8")
             # Dockerfile and logic.py were deleted by the change under review.
             for deleted in ("Dockerfile", "logic.py"):
                 resolved = VERIFY.model_directory_for_changed_path(
-                    f"model-examples/Deleted/{deleted}", root
+                    f"inference-models/Deleted/{deleted}", root
                 )
                 self.assertEqual(model.resolve(), resolved)
 
@@ -175,7 +175,7 @@ class VerifyModelTests(unittest.TestCase):
         )
 
     def _write_local_only_tree(self, root: Path, *, mapping: dict | None = None):
-        model = root / "model-examples" / "LocalOnly"
+        model = root / "inference-models" / "LocalOnly"
         for relative in (
             "data",
             "docs",
@@ -214,7 +214,7 @@ class VerifyModelTests(unittest.TestCase):
                 {
                     "schemaVersion": 1,
                     "repositories": mapping
-                    or {"model-examples/Other": "heartwisehub/pacs-ai-other"},
+                    or {"inference-models/Other": "heartwisehub/pacs-ai-other"},
                 }
             ),
             encoding="utf-8",
@@ -267,7 +267,7 @@ class VerifyModelTests(unittest.TestCase):
             root = Path(directory)
             model, mapping_path = self._write_local_only_tree(
                 root,
-                mapping={"model-examples/LocalOnly": "heartwisehub/pacs-ai-local-only"},
+                mapping={"inference-models/LocalOnly": "heartwisehub/pacs-ai-local-only"},
             )
             with (
                 mock.patch.object(VERIFY, "REPOSITORY_ROOT", root),
@@ -281,19 +281,19 @@ class VerifyModelTests(unittest.TestCase):
     def test_local_only_changed_path_resolves_with_dockerfile_local(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            model = root / "model-examples" / "Family" / "local-variant"
+            model = root / "inference-models" / "Family" / "local-variant"
             (model / "data").mkdir(parents=True)
             (model / "Dockerfile.local").write_text("FROM scratch\n", encoding="utf-8")
             (model / "data" / "model_info.json").write_text("{}\n", encoding="utf-8")
             source = model / "logic.py"
             source.write_text("", encoding="utf-8")
             resolved = VERIFY.model_directory_for_changed_path(
-                "model-examples/Family/local-variant/logic.py", root
+                "inference-models/Family/local-variant/logic.py", root
             )
         self.assertEqual(model.resolve(), resolved)
 
     def test_normal_model_source_contract_unchanged(self):
-        model = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SCAD"
+        model = REPOSITORY_ROOT / "inference-models" / "DeepCORO-SCAD"
         result = VERIFY.source_model_result(model, VERIFY.git_revision(), False)
         statuses = {check["name"]: check["status"] for check in result["checks"]}
         self.assertNotEqual("FAIL", result["overall"])

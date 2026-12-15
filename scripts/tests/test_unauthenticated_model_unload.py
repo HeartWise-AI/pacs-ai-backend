@@ -42,7 +42,7 @@ FOREIGN_PID = 1
 
 
 def lifecycle_modules() -> list[Path]:
-    modules = sorted(REPOSITORY_ROOT.glob("model-examples/**/utils/model_lifecycle.py"))
+    modules = sorted(REPOSITORY_ROOT.glob("inference-models/**/utils/model_lifecycle.py"))
     template = REPOSITORY_ROOT / "model-template" / "utils" / "model_lifecycle.py"
     if template.is_file():
         modules.append(template)
@@ -50,7 +50,7 @@ def lifecycle_modules() -> list[Path]:
 
 
 def nginx_configs() -> list[Path]:
-    configs = sorted(REPOSITORY_ROOT.glob("model-examples/**/nginx.conf"))
+    configs = sorted(REPOSITORY_ROOT.glob("inference-models/**/nginx.conf"))
     template = REPOSITORY_ROOT / "model-template" / "nginx.conf"
     if template.is_file():
         configs.append(template)
@@ -58,7 +58,7 @@ def nginx_configs() -> list[Path]:
 
 
 def supervisord_configs() -> list[Path]:
-    configs = sorted(REPOSITORY_ROOT.glob("model-examples/**/supervisord.conf"))
+    configs = sorted(REPOSITORY_ROOT.glob("inference-models/**/supervisord.conf"))
     template = REPOSITORY_ROOT / "model-template" / "supervisord.conf"
     if template.is_file():
         configs.append(template)
@@ -403,7 +403,7 @@ class SupervisordRestartTests(unittest.TestCase):
 
     def test_anonymous_unload_does_not_restart_supervised_process(self):
         supervisor = _supervisor_binary()
-        config = REPOSITORY_ROOT / "model-examples" / "CATH-EF" / "supervisord.conf"
+        config = REPOSITORY_ROOT / "inference-models" / "CATH-EF" / "supervisord.conf"
         module = _cath_ef_module()
         port = _upstream_port_from_supervisor(config)
         prefix = Path(tempfile.mkdtemp(prefix="model-supervisor-"))
@@ -484,7 +484,7 @@ class SupervisordRestartTests(unittest.TestCase):
 
 
 def _cath_ef_module() -> Path:
-    return REPOSITORY_ROOT / "model-examples" / "CATH-EF" / "utils" / "model_lifecycle.py"
+    return REPOSITORY_ROOT / "inference-models" / "CATH-EF" / "utils" / "model_lifecycle.py"
 
 
 def _nginx_binary() -> str:

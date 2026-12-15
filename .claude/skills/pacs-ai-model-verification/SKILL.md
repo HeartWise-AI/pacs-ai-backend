@@ -27,7 +27,7 @@ not authorize deployment, study dispatch, polling, or backfill.
 For an explicit model:
 
 ```bash
-python3 scripts/verify-model.py source model-examples/<ModelName> \
+python3 scripts/verify-model.py source inference-models/<ModelName> \
   --json model-verification-evidence.json
 ```
 
@@ -47,7 +47,7 @@ The verifier checks the manifest and resource contract, approved image mapping, 
 Require an immutable digest. Do not accept `latest` or another mutable tag as release identity.
 
 ```bash
-python3 scripts/verify-model.py image model-examples/<ModelName> \
+python3 scripts/verify-model.py image inference-models/<ModelName> \
   --image heartwisehub/<repository>@sha256:<digest> \
   --json model-verification-evidence.json
 ```

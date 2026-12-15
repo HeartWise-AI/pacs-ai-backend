@@ -4,10 +4,10 @@ Guidance for AI coding agents (Claude Code, Codex, Cursor, etc.) working in this
 
 ## Repo shape
 - `api-pacs/` — Go backend (DICOM ingestion, model orchestration, REST).
-- `model-examples/<ModelName>/` — self-contained FastAPI inference containers, one per model.
+- `inference-models/<ModelName>/` — self-contained FastAPI inference containers, one per model.
 
 ## Adding / porting / debugging an inference model
-Follow **`model-examples/README.md`** (human guide) and the machine-readable skill at
+Follow **`inference-models/README.md`** (human guide) and the machine-readable skill at
 **`.claude/skills/pacs-ai-model-mapping/SKILL.md`** (Claude Code auto-loads it; other agents should
 read it directly). It documents the full model→PACS-AI mapping. The essentials:
 

@@ -15,8 +15,8 @@ version: 2
 updates:
   - package-ecosystem: "pip"
     directories:
-      - "/model-examples/*"
-      - "/model-examples/*/*"
+      - "/inference-models/*"
+      - "/inference-models/*/*"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0

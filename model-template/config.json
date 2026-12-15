@@ -1,5 +1,5 @@
 {
-  "workingDirectory": "/home/denis/Documents/GitHub/pacs-ai-backend/model-examples/CATH-EF",
+  "workingDirectory": "/home/denis/Documents/GitHub/pacs-ai-backend/inference-models/CATH-EF",
   "modelDirectory": "models",
   "models": {
       "X3D_1": {

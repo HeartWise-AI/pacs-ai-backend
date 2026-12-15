@@ -82,7 +82,7 @@ acceptance evidence across this chain.
 
 ## Optional MedGemma upgrade prerequisite
 
-Current source `model-examples/med_gemma_1.5` declares version `1.5.1`, resource
+Current source `inference-models/med_gemma_1.5` declares version `1.5.1`, resource
 requirements and lifecycle routes. The published `1.5.1` tag was absent when
 checked; it must not be treated as a deployable artifact. Source verification
 passed static manifest/helper/OpenAPI checks, but skipped the legacy provenance

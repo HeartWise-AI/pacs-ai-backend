@@ -40,7 +40,7 @@ class ValidateCatalogRecoveryTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.root = Path(self.temp_dir.name)
-        self.model_directory = self.root / "model-examples" / "DeepRV-CLIP"
+        self.model_directory = self.root / "inference-models" / "DeepRV-CLIP"
         (self.model_directory / "data").mkdir(parents=True)
         (self.root / ".github").mkdir()
         self.mapping_path = self.root / ".github" / "model-image-repositories.json"
@@ -49,7 +49,7 @@ class ValidateCatalogRecoveryTests(unittest.TestCase):
                 {
                     "schemaVersion": 1,
                     "repositories": {
-                        "model-examples/DeepRV-CLIP": "heartwisehub/deeprv-clip"
+                        "inference-models/DeepRV-CLIP": "heartwisehub/deeprv-clip"
                     },
                 }
             ),
