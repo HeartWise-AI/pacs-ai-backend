@@ -3,7 +3,7 @@ name: Model verification
 on:
   pull_request:
     paths:
-      - "model-examples/**"
+      - "inference-models/**"
       - "model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
@@ -16,7 +16,7 @@ on:
   push:
     branches: [master]
     paths:
-      - "model-examples/**"
+      - "inference-models/**"
       - "model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
@@ -37,7 +37,7 @@ on:
           - source
           - image
       model_directory:
-        description: Model directory under model-examples/
+        description: Model directory under inference-models/
         required: true
         type: string
       image_reference:

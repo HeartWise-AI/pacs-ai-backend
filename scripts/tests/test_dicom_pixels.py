@@ -107,19 +107,19 @@ class DicomPixelCopiesTest(unittest.TestCase):
         canonical = CANONICAL.read_text(encoding="utf-8")
         for model in CONVERTING_MODELS:
             with self.subTest(model=model):
-                copy = REPOSITORY_ROOT / "model-examples" / model / "utils" / "dicom_pixels.py"
+                copy = REPOSITORY_ROOT / "inference-models" / model / "utils" / "dicom_pixels.py"
                 self.assertTrue(copy.is_file())
                 self.assertEqual(canonical, copy.read_text(encoding="utf-8"))
 
     def test_every_helper_copy_belongs_to_a_listed_container(self):
-        copies = sorted((REPOSITORY_ROOT / "model-examples").glob("**/utils/dicom_pixels.py"))
-        models = {str(path.parent.parent.relative_to(REPOSITORY_ROOT / "model-examples")) for path in copies}
+        copies = sorted((REPOSITORY_ROOT / "inference-models").glob("**/utils/dicom_pixels.py"))
+        models = {str(path.parent.parent.relative_to(REPOSITORY_ROOT / "inference-models")) for path in copies}
         self.assertEqual(models, set(CONVERTING_MODELS))
 
     def test_pixel_data_is_decoded_only_through_the_helper(self):
         pattern = re.compile(r"\.pixel_array\b|\biter_pixels\b|\bpixel_array_options\b")
-        for path in sorted((REPOSITORY_ROOT / "model-examples").glob("**/*.py")):
-            relative = str(path.relative_to(REPOSITORY_ROOT / "model-examples"))
+        for path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/*.py")):
+            relative = str(path.relative_to(REPOSITORY_ROOT / "inference-models"))
             if "/tests/" in relative or relative.endswith("utils/dicom_pixels.py"):
                 continue
             if relative in EXEMPT_PIXEL_DECODERS:

@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - "model-template/**"
-      - "model-examples/**"
+      - "inference-models/**"
       - "scripts/tests/test_model_resource_contract.py"
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"
@@ -33,7 +33,7 @@ on:
     branches: [master]
     paths:
       - "model-template/**"
-      - "model-examples/**"
+      - "inference-models/**"
       - "scripts/tests/test_model_resource_contract.py"
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"

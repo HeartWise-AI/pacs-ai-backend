@@ -61,7 +61,7 @@ class ModelService:
 def model_roots():
     roots = sorted(
         path.parents[1]
-        for path in (REPOSITORY_ROOT / "model-examples").glob("**/utils/model_lifecycle.py")
+        for path in (REPOSITORY_ROOT / "inference-models").glob("**/utils/model_lifecycle.py")
     )
     template = REPOSITORY_ROOT / "model-template"
     if (template / "utils" / "model_lifecycle.py").is_file():

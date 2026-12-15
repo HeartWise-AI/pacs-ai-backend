@@ -28,7 +28,7 @@ RESOURCE_CONFIG = load_resource_module()
 
 
 def discover_model_manifests() -> list[Path]:
-    manifests = sorted((REPOSITORY_ROOT / "model-examples").glob("**/data/model_info.json"))
+    manifests = sorted((REPOSITORY_ROOT / "inference-models").glob("**/data/model_info.json"))
     return [TEMPLATE_ROOT / "data" / "model_info.json", *manifests]
 
 
@@ -439,7 +439,7 @@ class ModelResourceContractTests(unittest.TestCase):
                 self.assertIn("/inference/model/unload", openapi["paths"])
 
         self.assertIn(
-            "model-examples/DeepCORO-SYNTAX/data/model_info.json",
+            "inference-models/DeepCORO-SYNTAX/data/model_info.json",
             provenance_manifests,
         )
 
@@ -475,7 +475,7 @@ class ModelResourceContractTests(unittest.TestCase):
                 self.assertEqual(["80"], active_nginx_listeners(nginx_config))
 
     def test_braingpt_dockerfile_exposes_backend_proxy_port(self):
-        dockerfile = REPOSITORY_ROOT / "model-examples" / "BrainGPT_v1" / "Dockerfile"
+        dockerfile = REPOSITORY_ROOT / "inference-models" / "BrainGPT_v1" / "Dockerfile"
         self.assertEqual(["80"], exposed_docker_ports(dockerfile.read_text(encoding="utf-8")))
 
     def test_port_directive_parsers_ignore_comments_and_detect_conflicts(self):

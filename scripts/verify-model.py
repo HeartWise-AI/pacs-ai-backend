@@ -32,7 +32,7 @@ except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, t
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-MODEL_ROOT = REPOSITORY_ROOT / "model-examples"
+MODEL_ROOT = REPOSITORY_ROOT / "inference-models"
 TEMPLATE_ROOT = REPOSITORY_ROOT / "model-template"
 RELEASE_SCRIPT = REPOSITORY_ROOT / "scripts" / "release-model.py"
 IMMUTABLE_IMAGE_PATTERN = re.compile(
@@ -146,14 +146,14 @@ def model_directory(path: str | Path) -> Path:
     try:
         candidate.relative_to(MODEL_ROOT)
     except ValueError as exc:
-        raise VerificationError("Model directory must be under model-examples/") from exc
+        raise VerificationError("Model directory must be under inference-models/") from exc
     require(candidate.is_dir(), f"Model directory does not exist: {candidate}")
     return candidate
 
 
 def model_directory_for_changed_path(path: str, root: Path = REPOSITORY_ROOT) -> Path | None:
     candidate = (root / path).resolve()
-    model_root = (root / "model-examples").resolve()
+    model_root = (root / "inference-models").resolve()
     try:
         candidate.relative_to(model_root)
     except ValueError:
@@ -596,7 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 directories.update(changed_model_directories(args.changed_since))
             # Explicit model directories must exist (checked above). A
             # --changed-since selection may legitimately be empty, e.g. a
-            # documentation-only change under model-examples/: that is a
+            # documentation-only change under inference-models/: that is a
             # successful no-op, recorded as such in the evidence.
             require(
                 bool(directories) or not args.model_directories,

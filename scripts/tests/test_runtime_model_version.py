@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-MODEL_ROOT = REPOSITORY_ROOT / "model-examples"
+MODEL_ROOT = REPOSITORY_ROOT / "inference-models"
 
 
 def stamped_model_directories():

@@ -754,9 +754,9 @@ def write_evidence(path: Path, evidence: dict[str, Any]) -> None:
 def release(args: argparse.Namespace) -> dict[str, Any]:
     model_dir = Path(args.model_dir).resolve()
     try:
-        model_dir.relative_to(REPOSITORY_ROOT / "model-examples")
+        model_dir.relative_to(REPOSITORY_ROOT / "inference-models")
     except ValueError as exc:
-        raise ReleaseError("Model directory must be inside model-examples/") from exc
+        raise ReleaseError("Model directory must be inside inference-models/") from exc
 
     require_clean_worktree()
     source_revision = resolve_source_revision()
@@ -862,7 +862,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Build and optionally publish an immutable, provenance-aware PACS-AI model image"
         )
     )
-    parser.add_argument("model_dir", help="Model directory under model-examples/")
+    parser.add_argument("model_dir", help="Model directory under inference-models/")
     parser.add_argument(
         "--channel",
         choices=(RELEASE_CHANNEL, CANDIDATE_CHANNEL),
