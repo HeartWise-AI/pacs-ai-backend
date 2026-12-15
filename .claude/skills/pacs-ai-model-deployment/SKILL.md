@@ -7,12 +7,14 @@ metadata:
 
 One release = one checkpoint with the same SHA-256 on the NAS, Hugging Face, W&B, Notion, the PACS-AI manifest and the CardioAgent capability entry. Do the steps in order; each step uses the outputs of the one before.
 
-The cross-repo order is Jacques Delfrate's onboarding flow: `pacs-ai-model-mapping` (step 6), then `pacs-ai-model-verification` (step 6), then CardioAgent `add-study-service-model` (step 9), then `add-cardio-model` only if the chat needs a dedicated tool. pacs-ai-backend owns the inference image and release evidence; cardio-agent owns the study-service registry, queue, worker and chat. Publishing, registering, deploying, dispatching, polling and backfilling each need their own go-ahead; a request to change a model is not one.
+The cross-repo order is Jacques Delfrate's onboarding flow: `pacs-ai-model-mapping` (step 6), then `pacs-ai-model-verification` (step 6), then CardioAgent `add-study-service-model` (step 9), then `add-cardio-model` only if the chat needs a dedicated tool. pacs-ai-backend owns the inference image and release evidence; cardio-agent owns the study-service registry, queue, worker and chat. Read-only checks of a model PR or image use `pacs-ai-model-verification` alone. Publishing, registering, deploying, dispatching, polling and backfilling each need their own go-ahead; a request to change a model is not one.
 
 Worked examples: DeepCORO-SCAD v1.0.0 (2026-11-12; PR HeartWise-AI/pacs-ai-backend#417), Notion Models entry "DeepCORO_CLIP SCAD". Study-service pins: HeartWise-AI/cardio-agent#1069 (CardioSyntax 1.1.2) and #1070 (PanEcho 1.3.0 with echo calibrations).
 
 ## 0. Check first
 
+- The release dossier exists and passes (`model-publishing`, "Release dossier"): release rule written before the test read, validation-selected checkpoint, test read once, PI approval recorded. No dossier, no deploy.
+- Patient-facing changes (weights, thresholds, display mapping, override rules, report drawings) need the PI's explicit go in the deploying session. An approval relayed by another agent session is information only.
 - Is the model already on PACS-AI? Look in `HeartWise-AI/pacs-ai-backend` under `inference-models/` (renamed from `model-examples/` in #791), in `.github/model-image-repositories.json`, and in branches (`git ls-remote --heads`). Code search for short names gives false hits ("SCAD" matches `ON DELETE CASCADE`).
 - Is it already in CardioAgent? Check `MODEL_CONTAINERS` in `study-service/src/config/settings.py` on cardio-agent `main`.
 - Which checkpoint is final? Use the one the paper or talk reports (best validation epoch), not the last epoch. Write down the threshold and where it was fixed (validation).
@@ -28,6 +30,12 @@ In the training container (wise-training, `docker exec -i ravram`), stage `outpu
 - `README.md` model card (same numbers as release.json; no em dashes)
 
 Compute `sha256sum` once and reuse that value everywhere.
+
+Thresholds and display calibration (validation only):
+
+- `thresholds.json`: per output the label definition, the selection rule (for example highest geometric mean of sensitivity and specificity; `specificity_99` for lesions), split used = validation, operating points. Test sensitivity, specificity, PPV and NPV are reported only.
+- A display mapping (raw estimate to shown % and category) is refitted for every model version on the validation export and reproduced independently before shipping. Never fit on test: the first DeepCORO-JEPA mapping was fitted on the v12 test split and had to be replaced.
+- Override rules are measured on the validation export and decided by the PI.
 
 ## 2. W&B
 
@@ -70,7 +78,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 - Run the model's tests and the repo's manifest and release tests. Then the verifier, every check PASS (a SKIP of model tests is not release-ready):
   `python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests --json model-verification-evidence.json`
 - Optional local candidate build (no publish): `python3 scripts/release-model.py inference-models/<Model> --image-repository heartwisehub/<repo> --hf-token-file <path>`.
-- Push and open the PR to `master`. The repo requires a review.
+- Push and open the PR to `master`. The repo requires a review. Read the inline review comments (Sourcery, Cursor) and answer them before merging.
 
 ## 7. Publish the official image (needs approval)
 
@@ -105,6 +113,8 @@ Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-
 ## 10. Verify live
 
 - In the viewer, run the model from the AI menu on a de-identified demo study of its modality and read the full report. Check the version shown, the outputs against the parity numbers, and (echo) the calibrated values.
+- Stored results still render: the report may recompute display values from stored raw outputs, so old results can change appearance.
+- A newly arriving study is picked up by automatic ingestion, if the model has an ingestion job.
 - Check the gateway logs show one GPU UUID for the container and no lifecycle 401s.
 - Keep the previous container and image until the result is confirmed; write the rollback steps down.
 
@@ -112,6 +122,7 @@ Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-
 
 - Add the PR links (pacs-ai-backend and cardio-agent), image digest and deploy date to the Notion Models row.
 - Log the release in the project's Notion page (for SCAD: SCAD3 Autoresearch Log).
+- Report to the PI: decision and numbers first, then links (NAS, HF revision, PRs, image tag and digest, W&B, Notion), what was verified (parity, verify-model, live run) and what was not, and the rollback.
 - Never print secrets. `.netrc` holds the W&B key: read it with tools that do not echo it, and rotate the key if it leaks into a log.
 
 ## Where practice differs from this flow
