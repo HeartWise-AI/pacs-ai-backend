@@ -227,6 +227,7 @@ type coordinatorRegistrations struct {
 type coordinatorIngestionJobs struct {
 	events      *[]string
 	plan        *IngestionJobPropagationPlan
+	request     IngestionJobPropagationRequest
 	prepareErr  error
 	activateErr error
 	restoreErr  error
@@ -238,6 +239,7 @@ func (fake *coordinatorIngestionJobs) PrepareAndDrain(
 	request IngestionJobPropagationRequest,
 ) (*IngestionJobPropagationPlan, error) {
 	*fake.events = append(*fake.events, "ingestion.prepare")
+	fake.request = request
 	if fake.prepareErr != nil {
 		return nil, fake.prepareErr
 	}

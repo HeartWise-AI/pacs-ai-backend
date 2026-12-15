@@ -483,10 +483,21 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	}
 	drainCtx, cancelDrain := context.WithTimeout(ctx, coordinator.config.DrainTimeout)
 	var ingestionPlan *IngestionJobPropagationPlan
-	if coordinator.ingestionJobs != nil && !request.KeepRunningImage {
+	if coordinator.ingestionJobs != nil {
+		// Moves keep the same image/version but still create a new container_id.
+		// Linked jobs must be re-pointed or they keep routing to the drained one.
+		previous := registered.Deployment
+		if previous == nil || strings.TrimSpace(previous.ContainerID) == "" {
+			snapshot := entity.InferenceModelDeployment{ContainerID: registered.ContainerID}
+			if previous != nil {
+				snapshot = *previous
+				snapshot.ContainerID = registered.ContainerID
+			}
+			previous = &snapshot
+		}
 		ingestionPlan, err = coordinator.ingestionJobs.PrepareAndDrain(drainCtx, IngestionJobPropagationRequest{
 			TenantID: request.TenantID, RegistrationID: request.ModelID,
-			Previous: registered.Deployment, Target: deployment,
+			Previous: previous, Target: deployment,
 		})
 		if err != nil {
 			cancelDrain()

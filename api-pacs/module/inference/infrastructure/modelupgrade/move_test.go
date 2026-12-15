@@ -62,6 +62,79 @@ func (fixture coordinatorFixture) move(automatic bool) (UpgradeResult, error) {
 	})
 }
 
+func TestMovePropagatesLinkedIngestionJobsToNewContainer(t *testing.T) {
+	f := moveFixture(t)
+	ingestionJobs := &coordinatorIngestionJobs{events: f.events, updated: 2}
+	f.coordinator.ingestionJobs = ingestionJobs
+
+	result, err := f.move(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*f.events, "ingestion.prepare") || !slices.Contains(*f.events, "ingestion.activate") {
+		t.Fatalf("move did not propagate linked ingestion jobs: %v", *f.events)
+	}
+	if result.UpdatedIngestionJobs != 2 {
+		t.Fatalf("updated ingestion jobs = %d want 2", result.UpdatedIngestionJobs)
+	}
+	if ingestionJobs.request.Previous == nil ||
+		ingestionJobs.request.Previous.ContainerID != testActiveContainerID {
+		t.Fatalf("move previous routing = %+v want container %s", ingestionJobs.request.Previous, testActiveContainerID)
+	}
+	if ingestionJobs.request.Target.ContainerID != testCandidateID ||
+		ingestionJobs.request.Target.ModelVersion != "1.0.1" {
+		t.Fatalf("move propagation target = %+v", ingestionJobs.request.Target)
+	}
+	if ingestionJobs.request.Target.ModelVersion != ingestionJobs.request.Previous.ModelVersion {
+		t.Fatalf("a move must keep the model version; previous=%q target=%q",
+			ingestionJobs.request.Previous.ModelVersion, ingestionJobs.request.Target.ModelVersion)
+	}
+}
+
+func TestMoveRestoresIngestionJobsWhenActivationFails(t *testing.T) {
+	f := moveFixture(t)
+	propagationErr := errors.New("ingestion propagation conflict")
+	f.coordinator.ingestionJobs = &coordinatorIngestionJobs{
+		events: f.events, activateErr: propagationErr,
+	}
+
+	_, err := f.move(false)
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStageActivate)
+	if !errors.Is(upgradeErr.Err, propagationErr) {
+		t.Fatalf("move error = %v want propagation error", upgradeErr)
+	}
+	assertEventsEndWith(t, *f.events,
+		"ingestion.activate",
+		"manager.drain:"+testCandidateID,
+		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
+		"manager.prepare:"+testActiveContainerID,
+		"registration.restore",
+		"manager.unblock:"+testActiveContainerID,
+		"docker.remove:"+testCandidateID,
+		"ingestion.restore",
+	)
+}
+
+func TestMoveRestoresIngestionJobsWhenDrainFails(t *testing.T) {
+	f := moveFixture(t)
+	drainErr := errors.New("drain timed out")
+	f.manager.fail["drain:"+testActiveContainerID] = drainErr
+	f.coordinator.ingestionJobs = &coordinatorIngestionJobs{events: f.events}
+
+	_, err := f.move(false)
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStageDrain)
+	if !errors.Is(upgradeErr.Err, drainErr) {
+		t.Fatalf("move error = %v want drain error", upgradeErr)
+	}
+	assertEventsEndWith(t, *f.events,
+		"ingestion.prepare",
+		"manager.drain:"+testActiveContainerID,
+		"manager.unblock:"+testActiveContainerID,
+		"docker.remove:"+testCandidateID,
+		"ingestion.restore",
+	)
+}
+
 func TestMoveRecreatesTheContainerFromTheImageItRuns(t *testing.T) {
 	f := moveFixture(t)
 	result, err := f.move(false)
