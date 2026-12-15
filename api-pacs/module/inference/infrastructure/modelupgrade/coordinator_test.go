@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,6 +225,71 @@ type coordinatorRegistrations struct {
 	restored   repositoryTypes.RestoreInferenceModelRegistration
 }
 
+type coordinatorIngestionJobs struct {
+	events        *[]string
+	plan          *IngestionJobPropagationPlan
+	request       IngestionJobPropagationRequest
+	activatedPlan *IngestionJobPropagationPlan
+	restoredPlan  *IngestionJobPropagationPlan
+	prepareErr    error
+	activateErr   error
+	restoreErr    error
+	updated       int
+}
+
+func (fake *coordinatorIngestionJobs) PrepareAndDrain(
+	_ context.Context,
+	request IngestionJobPropagationRequest,
+) (*IngestionJobPropagationPlan, error) {
+	*fake.events = append(*fake.events, "ingestion.prepare")
+	fake.request = request
+	if fake.prepareErr != nil {
+		return nil, fake.prepareErr
+	}
+	if fake.plan == nil {
+		jobs := []ingestionJobPropagationSnapshot{}
+		if request.Previous != nil && strings.TrimSpace(request.Previous.ContainerID) != "" {
+			jobs = append(jobs, ingestionJobPropagationSnapshot{
+				ID: "job-linked", TenantID: request.TenantID,
+				ContainerID: request.Previous.ContainerID, ModelID: request.RegistrationID,
+				ModelVersion: request.Previous.ModelVersion, Status: entity.InferenceIngestionJobStatusRunning,
+			})
+		}
+		fake.plan = &IngestionJobPropagationPlan{
+			TenantID: request.TenantID, RegistrationID: request.RegistrationID,
+			Target: request.Target, Jobs: jobs,
+		}
+	}
+	return fake.plan, nil
+}
+
+func (fake *coordinatorIngestionJobs) Activate(
+	_ context.Context,
+	plan *IngestionJobPropagationPlan,
+) (int, error) {
+	*fake.events = append(*fake.events, "ingestion.activate")
+	fake.activatedPlan = plan
+	if fake.activateErr != nil {
+		return 0, fake.activateErr
+	}
+	if plan == nil || strings.TrimSpace(plan.Target.ContainerID) == "" {
+		return 0, errors.New("activation requires a propagation target container")
+	}
+	if fake.updated != 0 {
+		return fake.updated, nil
+	}
+	return len(plan.Jobs), nil
+}
+
+func (fake *coordinatorIngestionJobs) Restore(
+	_ context.Context,
+	plan *IngestionJobPropagationPlan,
+) error {
+	*fake.events = append(*fake.events, "ingestion.restore")
+	fake.restoredPlan = plan
+	return fake.restoreErr
+}
+
 func (fake *coordinatorRegistrations) ReplaceInferenceModelRegistration(
 	_ context.Context,
 	request repositoryTypes.ReplaceInferenceModelRegistration,
@@ -364,6 +430,77 @@ func TestUpgradeCoordinatorActivatesValidatedCandidate(t *testing.T) {
 	if result.Active.ContainerID != testCandidateID || result.Previous.ContainerID != testActiveContainerID {
 		t.Fatalf("unexpected upgrade result: %+v", result)
 	}
+}
+
+func TestUpgradeCoordinatorPropagatesActivatedVersionToLinkedIngestionJobs(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	ingestionJobs := &coordinatorIngestionJobs{events: fixture.events, updated: 3}
+	fixture.coordinator.ingestionJobs = ingestionJobs
+
+	result, err := fixture.upgrade(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := []string{
+		"models.select", "docker.active", "api.active-model-info", "versions.select", "validator.reference",
+		"docker.pull", "validator.resolve", "docker.create", "validator.container",
+		"ingestion.prepare", "manager.drain:" + testActiveContainerID,
+		"manager.replace:" + testActiveContainerID + ":" + testCandidateID,
+		"manager.prepare:" + testCandidateID, "api.candidate-runtime", "registration.replace",
+		"manager.unblock:" + testCandidateID, "ingestion.activate",
+	}
+	if !reflect.DeepEqual(*fixture.events, wantEvents) {
+		t.Fatalf("events:\n got: %v\nwant: %v", *fixture.events, wantEvents)
+	}
+	if result.UpdatedIngestionJobs != 3 {
+		t.Fatalf("updated ingestion jobs = %d want 3", result.UpdatedIngestionJobs)
+	}
+	if ingestionJobs.plan.Target.ContainerID != testCandidateID ||
+		ingestionJobs.plan.Target.ModelVersion != fixture.versions.version.Version {
+		t.Fatalf("propagation target = %+v", ingestionJobs.plan.Target)
+	}
+}
+
+func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	propagationErr := errors.New("ingestion propagation conflict")
+	fixture.coordinator.ingestionJobs = &coordinatorIngestionJobs{
+		events: fixture.events, activateErr: propagationErr,
+	}
+
+	_, err := fixture.upgrade(t)
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStageActivate)
+	if !errors.Is(upgradeErr.Err, propagationErr) {
+		t.Fatalf("upgrade error = %v want propagation error", upgradeErr)
+	}
+	assertEventsEndWith(t, *fixture.events,
+		"ingestion.activate",
+		"manager.drain:"+testCandidateID,
+		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
+		"manager.prepare:"+testActiveContainerID,
+		"registration.restore",
+		"manager.unblock:"+testActiveContainerID,
+		"docker.remove:"+testCandidateID,
+		"ingestion.restore",
+	)
+}
+
+func TestUpgradeCoordinatorRestoresIngestionJobsWhenAutomaticUpgradeIsUnavailable(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.coordinator.ingestionJobs = &coordinatorIngestionJobs{events: fixture.events}
+
+	_, err := fixture.coordinator.Upgrade(context.Background(), UpgradeRequest{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version-2", Automatic: true,
+	})
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStageDrain)
+	if upgradeErr.Err.Error() != apiError.InferenceUpgradeUnavailable {
+		t.Fatalf("automatic upgrade error = %v want unavailable", upgradeErr)
+	}
+	assertEventsEndWith(t, *fixture.events,
+		"ingestion.prepare",
+		"docker.remove:"+testCandidateID,
+		"ingestion.restore",
+	)
 }
 
 func TestUpgradeCoordinatorBootstrapsMissingLegacyContainer(t *testing.T) {

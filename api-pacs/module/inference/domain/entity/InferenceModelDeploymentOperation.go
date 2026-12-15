@@ -46,21 +46,22 @@ type InferenceModelDeploymentOperation struct {
 	Automatic        bool `firestore:"automatic,omitempty" json:"automatic,omitempty"`
 	// ImageSource is set when a move completes: "running" when the running
 	// image was kept, "registered" when the catalog version was deployed.
-	ImageSource   string                                  `firestore:"image_source,omitempty" json:"imageSource,omitempty"`
-	ImageDrift    bool                                    `firestore:"image_drift,omitempty" json:"imageDrift,omitempty"`
-	Source        InferenceModelDeployment                `firestore:"source" json:"source"`
-	Active        *InferenceModelDeployment               `firestore:"active,omitempty" json:"active,omitempty"`
-	ContainerName string                                  `firestore:"container_name,omitempty" json:"containerName,omitempty"`
-	Status        InferenceModelDeploymentOperationStatus `firestore:"status" json:"status"`
-	Stage         InferenceModelDeploymentOperationStage  `firestore:"stage" json:"stage"`
-	Sequence      int64                                   `firestore:"sequence" json:"sequence"`
-	ErrorCode     string                                  `firestore:"error_code,omitempty" json:"errorCode,omitempty"`
-	ErrorMessage  string                                  `firestore:"error_message,omitempty" json:"errorMessage,omitempty"`
-	RollbackError string                                  `firestore:"rollback_error,omitempty" json:"rollbackError,omitempty"`
-	CreatedAt     int64                                   `firestore:"created_at" json:"createdAt"`
-	StartedAt     int64                                   `firestore:"started_at,omitempty" json:"startedAt,omitempty"`
-	UpdatedAt     int64                                   `firestore:"updated_at" json:"updatedAt"`
-	FinishedAt    int64                                   `firestore:"finished_at,omitempty" json:"finishedAt,omitempty"`
+	ImageSource          string                                  `firestore:"image_source,omitempty" json:"imageSource,omitempty"`
+	ImageDrift           bool                                    `firestore:"image_drift,omitempty" json:"imageDrift,omitempty"`
+	Source               InferenceModelDeployment                `firestore:"source" json:"source"`
+	Active               *InferenceModelDeployment               `firestore:"active,omitempty" json:"active,omitempty"`
+	ContainerName        string                                  `firestore:"container_name,omitempty" json:"containerName,omitempty"`
+	UpdatedIngestionJobs int                                     `firestore:"updated_ingestion_jobs,omitempty" json:"updatedIngestionJobs,omitempty"`
+	Status               InferenceModelDeploymentOperationStatus `firestore:"status" json:"status"`
+	Stage                InferenceModelDeploymentOperationStage  `firestore:"stage" json:"stage"`
+	Sequence             int64                                   `firestore:"sequence" json:"sequence"`
+	ErrorCode            string                                  `firestore:"error_code,omitempty" json:"errorCode,omitempty"`
+	ErrorMessage         string                                  `firestore:"error_message,omitempty" json:"errorMessage,omitempty"`
+	RollbackError        string                                  `firestore:"rollback_error,omitempty" json:"rollbackError,omitempty"`
+	CreatedAt            int64                                   `firestore:"created_at" json:"createdAt"`
+	StartedAt            int64                                   `firestore:"started_at,omitempty" json:"startedAt,omitempty"`
+	UpdatedAt            int64                                   `firestore:"updated_at" json:"updatedAt"`
+	FinishedAt           int64                                   `firestore:"finished_at,omitempty" json:"finishedAt,omitempty"`
 }
 
 func (*InferenceModelDeploymentOperation) GetModelName() string {
