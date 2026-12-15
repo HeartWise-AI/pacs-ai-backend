@@ -175,7 +175,7 @@ class VerifyModelTests(unittest.TestCase):
         )
 
     def _write_local_only_tree(self, root: Path, *, mapping: dict | None = None):
-        model = root / "model-examples" / "LocalOnly"
+        model = root / "inference-models" / "LocalOnly"
         for relative in (
             "data",
             "docs",
@@ -214,7 +214,7 @@ class VerifyModelTests(unittest.TestCase):
                 {
                     "schemaVersion": 1,
                     "repositories": mapping
-                    or {"model-examples/Other": "heartwisehub/pacs-ai-other"},
+                    or {"inference-models/Other": "heartwisehub/pacs-ai-other"},
                 }
             ),
             encoding="utf-8",
@@ -267,7 +267,7 @@ class VerifyModelTests(unittest.TestCase):
             root = Path(directory)
             model, mapping_path = self._write_local_only_tree(
                 root,
-                mapping={"model-examples/LocalOnly": "heartwisehub/pacs-ai-local-only"},
+                mapping={"inference-models/LocalOnly": "heartwisehub/pacs-ai-local-only"},
             )
             with (
                 mock.patch.object(VERIFY, "REPOSITORY_ROOT", root),
@@ -281,19 +281,19 @@ class VerifyModelTests(unittest.TestCase):
     def test_local_only_changed_path_resolves_with_dockerfile_local(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            model = root / "model-examples" / "Family" / "local-variant"
+            model = root / "inference-models" / "Family" / "local-variant"
             (model / "data").mkdir(parents=True)
             (model / "Dockerfile.local").write_text("FROM scratch\n", encoding="utf-8")
             (model / "data" / "model_info.json").write_text("{}\n", encoding="utf-8")
             source = model / "logic.py"
             source.write_text("", encoding="utf-8")
             resolved = VERIFY.model_directory_for_changed_path(
-                "model-examples/Family/local-variant/logic.py", root
+                "inference-models/Family/local-variant/logic.py", root
             )
         self.assertEqual(model.resolve(), resolved)
 
     def test_normal_model_source_contract_unchanged(self):
-        model = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SCAD"
+        model = REPOSITORY_ROOT / "inference-models" / "DeepCORO-SCAD"
         result = VERIFY.source_model_result(model, VERIFY.git_revision(), False)
         statuses = {check["name"]: check["status"] for check in result["checks"]}
         self.assertNotEqual("FAIL", result["overall"])
