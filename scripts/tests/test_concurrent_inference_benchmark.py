@@ -20,7 +20,7 @@ from scripts import benchmark_concurrent_inference as benchmark
 
 
 def load_request_tester():
-    model_template = benchmark.REPOSITORY_ROOT / "model-template"
+    model_template = benchmark.REPOSITORY_ROOT / "inference-model-template"
     path = model_template / "request_tester.py"
     spec = importlib.util.spec_from_file_location("request_tester_under_test", path)
     if spec is None or spec.loader is None:

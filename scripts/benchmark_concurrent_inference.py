@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-PAYLOAD_MODULE_PATH = REPOSITORY_ROOT / "model-template" / "request_payload.py"
+PAYLOAD_MODULE_PATH = REPOSITORY_ROOT / "inference-model-template" / "request_payload.py"
 RESULT_FIELDS = (
     "run_id",
     "phase",

@@ -35,7 +35,7 @@ except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, t
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = REPOSITORY_ROOT / "inference-models"
-TEMPLATE_ROOT = REPOSITORY_ROOT / "model-template"
+TEMPLATE_ROOT = REPOSITORY_ROOT / "inference-model-template"
 RELEASE_SCRIPT = REPOSITORY_ROOT / "scripts" / "release-model.py"
 IMMUTABLE_IMAGE_PATTERN = re.compile(
     r"^(?P<repository>[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+)"
@@ -196,7 +196,7 @@ def changed_model_directories(base_revision: str) -> list[Path]:
     )
     changed_paths = [line for line in result.stdout.splitlines() if line]
     shared_changed = any(
-        path in SHARED_CONTRACT_PATHS or path.startswith("model-template/")
+        path in SHARED_CONTRACT_PATHS or path.startswith("inference-model-template/")
         for path in changed_paths
     )
     if shared_changed:

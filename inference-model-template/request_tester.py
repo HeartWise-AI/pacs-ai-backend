@@ -112,7 +112,7 @@ def main():
 
     parser.add_argument(
         "dicom_paths",
-        default=["/home/pacs-ai/pacs-ai-backend/model-template/sample_data/US_Study"],
+        default=["/home/pacs-ai/pacs-ai-backend/inference-model-template/sample_data/US_Study"],
         nargs="*",
         help="Path(s) to DICOM file(s) or directories containing DICOM files.",
     )

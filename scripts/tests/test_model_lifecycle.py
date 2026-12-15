@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE_ROOT = REPOSITORY_ROOT / "model-template"
+TEMPLATE_ROOT = REPOSITORY_ROOT / "inference-model-template"
 LIFECYCLE_MODULE_PATH = TEMPLATE_ROOT / "utils" / "model_lifecycle.py"
 
 

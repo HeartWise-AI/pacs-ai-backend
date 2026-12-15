@@ -43,7 +43,7 @@ FOREIGN_PID = 1
 
 def lifecycle_modules() -> list[Path]:
     modules = sorted(REPOSITORY_ROOT.glob("inference-models/**/utils/model_lifecycle.py"))
-    template = REPOSITORY_ROOT / "model-template" / "utils" / "model_lifecycle.py"
+    template = REPOSITORY_ROOT / "inference-model-template" / "utils" / "model_lifecycle.py"
     if template.is_file():
         modules.append(template)
     return modules
@@ -51,7 +51,7 @@ def lifecycle_modules() -> list[Path]:
 
 def nginx_configs() -> list[Path]:
     configs = sorted(REPOSITORY_ROOT.glob("inference-models/**/nginx.conf"))
-    template = REPOSITORY_ROOT / "model-template" / "nginx.conf"
+    template = REPOSITORY_ROOT / "inference-model-template" / "nginx.conf"
     if template.is_file():
         configs.append(template)
     return configs
@@ -59,7 +59,7 @@ def nginx_configs() -> list[Path]:
 
 def supervisord_configs() -> list[Path]:
     configs = sorted(REPOSITORY_ROOT.glob("inference-models/**/supervisord.conf"))
-    template = REPOSITORY_ROOT / "model-template" / "supervisord.conf"
+    template = REPOSITORY_ROOT / "inference-model-template" / "supervisord.conf"
     if template.is_file():
         configs.append(template)
     return configs
