@@ -60,7 +60,7 @@ func TestCandidateContainerConfigsPreserveRuntimeWithoutIdentityConflicts(t *tes
 	if containerConfig.Image != "heartwise/model:2.0.0" {
 		t.Fatalf("candidate image = %q", containerConfig.Image)
 	}
-	if !slices.Equal(containerConfig.Env, []string{"REGISTRATION_SETTING=current"}) {
+	if env, token := splitModelControlToken(t, containerConfig.Env); !slices.Equal(env, []string{"REGISTRATION_SETTING=current"}) || token == "" {
 		t.Fatalf("candidate environment = %v", containerConfig.Env)
 	}
 	if _, ok := containerConfig.ExposedPorts[network.MustParsePort("80/tcp")]; !ok {
@@ -161,7 +161,7 @@ func TestCreateCandidateContainerUsesActiveContainerAsTemplate(t *testing.T) {
 	if id != "candidate-id" || createdName != "active-model-candidate-upgrade-123" {
 		t.Fatalf("candidate id=%q name=%q", id, createdName)
 	}
-	if request.Image != "heartwise/model:2.0.0" || !slices.Equal(request.Env, []string{"SETTING=current"}) {
+	if env, token := splitModelControlToken(t, request.Env); request.Image != "heartwise/model:2.0.0" || !slices.Equal(env, []string{"SETTING=current"}) || token == "" {
 		t.Fatalf("candidate create request = %+v", request.Config)
 	}
 	if request.HostConfig == nil || request.HostConfig.ShmSize != 4096 {
@@ -265,6 +265,101 @@ func TestRemoveContainerIsIdempotentWhenCandidateIsAlreadyGone(t *testing.T) {
 
 var _ dockertypes.CandidateDockerSDKInterface = (*DockerSDK)(nil)
 
+func splitModelControlToken(t *testing.T, env []string) ([]string, string) {
+	t.Helper()
+	var kept []string
+	var tokens []string
+	for _, entry := range env {
+		if token, ok := strings.CutPrefix(entry, ModelControlTokenEnv+"="); ok {
+			tokens = append(tokens, token)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(tokens) != 1 {
+		t.Fatalf("expected exactly one model control token, got %d in %v", len(tokens), env)
+	}
+	return kept, tokens[0]
+}
+
+func TestCreateContainerIssuesItsOwnModelControlToken(t *testing.T) {
+	var created []container.CreateRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			json.NewEncoder(w).Encode(map[string]any{"Runtimes": map[string]any{}})
+		case strings.HasSuffix(r.URL.Path, "/containers/create"):
+			var request container.CreateRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Fatal(err)
+			}
+			created = append(created, request)
+			json.NewEncoder(w).Encode(map[string]any{"Id": "created-id"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := client.NewClientWithOpts(client.WithHost(server.URL), client.WithVersion("1.47"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	sdk := &DockerSDK{Client: client, Network: "pacs-net"}
+	for _, name := range []string{"first-model", "second-model"} {
+		if _, err := sdk.CreateContainer(context.Background(), dockertypes.CreateContainer{
+			Name: name, Image: "heartwise/model:2.0.0",
+			Envs: []string{"SETTING=current", ModelControlTokenEnv + "=registration-placeholder"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(created) != 2 {
+		t.Fatalf("created %d containers", len(created))
+	}
+	firstEnv, first := splitModelControlToken(t, created[0].Env)
+	_, second := splitModelControlToken(t, created[1].Env)
+	if !slices.Equal(firstEnv, []string{"SETTING=current"}) || first == "registration-placeholder" || first == second {
+		t.Fatalf("each container needs its own issued token: %v / %v", created[0].Env, created[1].Env)
+	}
+}
+
+func TestModelControlTokenReadsTheNamedContainer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/issued-model/json"):
+			json.NewEncoder(w).Encode(map[string]any{"Id": "issued", "Config": map[string]any{"Env": []string{"PATH=/usr/bin", ModelControlTokenEnv + "=issued-placeholder"}}})
+		case strings.HasSuffix(r.URL.Path, "/containers/legacy-model/json"):
+			json.NewEncoder(w).Encode(map[string]any{"Id": "legacy", "Config": map[string]any{"Env": []string{"PATH=/usr/bin"}}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{"message": "No such container"})
+		}
+	}))
+	defer server.Close()
+
+	client, err := client.NewClientWithOpts(client.WithHost(server.URL), client.WithVersion("1.47"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	sdk := &DockerSDK{Client: client}
+	if token, err := sdk.ModelControlToken(context.Background(), "issued-model"); err != nil || token != "issued-placeholder" {
+		t.Fatalf("issued token = %q, %v", token, err)
+	}
+	if token, err := sdk.ModelControlToken(context.Background(), "legacy-model"); err != nil || token != "" {
+		t.Fatalf("legacy token = %q, %v", token, err)
+	}
+	if _, err := sdk.ModelControlToken(context.Background(), "missing-model"); err == nil {
+		t.Fatal("a missing container must not yield a token")
+	}
+}
+
 func TestMovedContainerKeepsEverythingButItsGPU(t *testing.T) {
 	const otherGPU = "GPU-22222222-2222-2222-2222-222222222222"
 	activeID := strings.Repeat("ab", 32)
@@ -285,7 +380,7 @@ func TestMovedContainerKeepsEverythingButItsGPU(t *testing.T) {
 		Config: &container.Config{
 			Image:        "deeprv-clip-local:1.0.1-render-report-1",
 			Hostname:     activeID[:12],
-			Env:          []string{"PATH=/usr/bin", "MODEL_SETTING=local"},
+			Env:          []string{"PATH=/usr/bin", "MODEL_SETTING=local", ModelControlTokenEnv + "=active-placeholder"},
 			Cmd:          []string{"/usr/bin/supervisord", "-c", "/etc/supervisord.conf"},
 			Entrypoint:   []string{"/entry.sh"},
 			WorkingDir:   "/app",
@@ -308,8 +403,8 @@ func TestMovedContainerKeepsEverythingButItsGPU(t *testing.T) {
 	if containerConfig.Image != "deeprv-clip-local:1.0.1-render-report-1" {
 		t.Fatalf("image = %q", containerConfig.Image)
 	}
-	if !slices.Equal(containerConfig.Env, active.Config.Env) {
-		t.Fatalf("environment was not kept: %v", containerConfig.Env)
+	if env, token := splitModelControlToken(t, containerConfig.Env); !slices.Equal(env, active.Config.Env[:2]) || token == "" || token == "active-placeholder" {
+		t.Fatalf("environment was not kept with a fresh control token: %v", containerConfig.Env)
 	}
 	if !slices.Equal(containerConfig.Cmd, active.Config.Cmd) || !slices.Equal(containerConfig.Entrypoint, active.Config.Entrypoint) ||
 		containerConfig.WorkingDir != "/app" || containerConfig.User != "model" {

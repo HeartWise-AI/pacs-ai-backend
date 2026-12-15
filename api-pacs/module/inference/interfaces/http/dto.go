@@ -296,10 +296,13 @@ type GetInferenceAvailableModelResponse struct {
 	SupportedDicomModalities      []string                              `json:"supportedDicomModalities"`
 	SupportedDicomTags            []string                              `json:"supportedDicomTags"`
 	SupportedAdditionalMetadata   []interface{}                         `json:"supportedAdditionalMetadata"`
+	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs  `json:"upstreamInputs,omitempty"`
 	ApproveFeedbackQuestionnaires []interface{}                         `json:"approveFeedbackQuestionnaires"`
 	RejectFeedbackQuestionnaires  []interface{}                         `json:"rejectFeedbackQuestionnaires"`
 	OnboardingModelQuestionnaires []interface{}                         `json:"onboardingModelQuestionnaires"`
 	OutputMode                    entity.OutputMode                     `json:"outputMode"`
+	// State: "running", "sleeping" or "waking"; only with includeSleeping=true.
+	State string `json:"state,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {

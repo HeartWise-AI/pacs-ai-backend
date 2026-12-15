@@ -46,8 +46,10 @@ type cachedAccess struct {
 // whenever a role of the tenant or the user's assignment changes.
 type AccessService struct {
 	Repository domainRepository.RoleRepositoryInterface
-	TTL        time.Duration
-	Now        func() time.Time
+	// Settings holds the workspace switches; nil applies none (baseline only).
+	Settings domainRepository.TenantAccessSettingsRepositoryInterface
+	TTL      time.Duration
+	Now      func() time.Time
 
 	mu    sync.Mutex
 	cache map[string]cachedAccess
@@ -71,14 +73,14 @@ func cacheKey(tenantID, userID, role string) string {
 	return tenantID + "\x00" + userID + "\x00" + role
 }
 
-// Resolve returns the access of a signed-in user. OWNER and ADMIN need no
-// lookup. USER reads its custom role; a role that no longer exists (or
-// belongs to another tenant) leaves the baseline. Lookup errors are returned
-// so callers fail closed.
+// Resolve returns the access of a signed-in user from the role and custom
+// role stored on the user record. The role the session was issued with only
+// keys the cache: a member whose role changed since sign-in gets the access
+// of the stored role. Only USER access is cached, so a cached entry never
+// grants OWNER or ADMIN. A custom role that no longer exists (or belongs to
+// another tenant) leaves the baseline. Lookup errors are returned so callers
+// fail closed.
 func (service *AccessService) Resolve(ctx context.Context, tenantID, userID, role string) (entity.Access, error) {
-	if role != iamEntity.UserRole {
-		return entity.ForRole(role, nil), nil
-	}
 	key := cacheKey(tenantID, userID, role)
 	service.mu.Lock()
 	if cached, ok := service.cache[key]; ok && service.now().Before(cached.expires) {
@@ -93,6 +95,9 @@ func (service *AccessService) Resolve(ctx context.Context, tenantID, userID, rol
 	assignment, err := service.Repository.GetUserAssignment(ctx, tenantID, userID)
 	if err != nil {
 		return entity.Access{}, errors.New(apiError.AccessUnavailable)
+	}
+	if assignment.Role != iamEntity.UserRole {
+		return entity.ForRole(assignment.Role, nil), nil
 	}
 	var custom *entity.CustomRole
 	if roleID := strings.TrimSpace(assignment.CustomRoleID); roleID != "" {
@@ -109,9 +114,19 @@ func (service *AccessService) Resolve(ctx context.Context, tenantID, userID, rol
 			return entity.Access{}, errors.New(apiError.AccessUnavailable)
 		}
 	}
-	access := entity.ForRole(role, custom)
+	access := entity.ForRole(iamEntity.UserRole, custom)
 	if custom != nil && custom.Name == "" && custom.TenantID == "" {
 		access.CustomRole = nil
+	}
+	// Workspace switches (none without a settings store).
+	if service.Settings != nil {
+		settings, err := service.Settings.GetTenantAccessSettings(ctx, tenantID)
+		if err != nil {
+			return entity.Access{}, errors.New(apiError.AccessUnavailable)
+		}
+		if settings.UsersCanUpload {
+			access.Grant(entity.PermStudiesUpload)
+		}
 	}
 
 	service.mu.Lock()
@@ -121,6 +136,27 @@ func (service *AccessService) Resolve(ctx context.Context, tenantID, userID, rol
 	service.cache[key] = cachedAccess{access: access, expires: service.now().Add(service.ttl())}
 	service.mu.Unlock()
 	return access, nil
+}
+
+// GetTenantAccessSettings returns the workspace switches (defaults when unset).
+func (service *AccessService) GetTenantAccessSettings(ctx context.Context, tenantID string) (entity.TenantAccessSettings, error) {
+	if service.Settings == nil {
+		return entity.DefaultTenantAccessSettings(), nil
+	}
+	return service.Settings.GetTenantAccessSettings(ctx, tenantID)
+}
+
+// UpdateTenantAccessSettings stores the workspace switches; cached access of
+// the tenant is dropped so members get the change on their next request.
+func (service *AccessService) UpdateTenantAccessSettings(ctx context.Context, tenantID string, settings entity.TenantAccessSettings) (entity.TenantAccessSettings, error) {
+	if service.Settings == nil {
+		return entity.TenantAccessSettings{}, errors.New(apiError.AccessUnavailable)
+	}
+	if err := service.Settings.SetTenantAccessSettings(ctx, tenantID, settings); err != nil {
+		return entity.TenantAccessSettings{}, err
+	}
+	service.InvalidateTenant(tenantID)
+	return settings, nil
 }
 
 // InvalidateTenant drops every cached access of the tenant.

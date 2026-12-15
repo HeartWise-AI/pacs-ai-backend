@@ -17,14 +17,14 @@ func TestReadModelMetadataIsBoundedAndPreservesContract(t *testing.T) {
 			require.Equal(t, "/api/inference/model-facts", r.URL.Path)
 			fmt.Fprint(w, body)
 		}))
-		result, err := (&DockerInferenceAPI{}).ReadModelMetadata(context.Background(), strings.TrimPrefix(server.URL, "http://"), "model-facts")
+		result, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).ReadModelMetadata(context.Background(), testContainerName, "model-facts")
 		server.Close()
 		require.NoError(t, err)
 		require.JSONEq(t, body, string(result))
 	}
 	for _, body := range []string{`{"success":false,"data":{}}`, `{"data":null}`, `{"data":[]}`, `[]`, `invalid`, `{"data":{}} {}`, strings.Repeat("x", (4<<20)+1)} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
-		_, err := (&DockerInferenceAPI{}).ReadModelMetadata(context.Background(), strings.TrimPrefix(server.URL, "http://"), "model-info")
+		_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).ReadModelMetadata(context.Background(), testContainerName, "model-info")
 		server.Close()
 		require.Error(t, err)
 	}
@@ -40,7 +40,8 @@ func TestReadModelMetadataRejectsRedirectsTargetsAndCancellation(t *testing.T) {
 	require.Error(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/unexpected", 302) }))
 	defer server.Close()
-	name := strings.TrimPrefix(server.URL, "http://")
+	api = &DockerInferenceAPI{Addresses: serverAddresses(server)}
+	name := testContainerName
 	_, err = api.ReadModelMetadata(context.Background(), name, "model-info")
 	require.ErrorContains(t, err, "302")
 	_, err = api.GetModelInfo(context.Background(), name)
@@ -49,7 +50,7 @@ func TestReadModelMetadataRejectsRedirectsTargetsAndCancellation(t *testing.T) {
 	defer success.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = api.ReadModelMetadata(ctx, strings.TrimPrefix(success.URL, "http://"), "model-info")
+	_, err = (&DockerInferenceAPI{Addresses: serverAddresses(success)}).ReadModelMetadata(ctx, testContainerName, "model-info")
 	require.ErrorIs(t, err, context.Canceled)
 }
 

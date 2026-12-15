@@ -29,19 +29,18 @@ func (d *DockerInferenceAPI) RenderReport(
 	request types.RenderReportRequest,
 	maxResponseBytes int64,
 ) (types.RenderReportResponse, error) {
-	if !lifecycleHost.MatchString(containerName) {
-		return types.RenderReportResponse{}, fmt.Errorf("invalid inference container hostname")
-	}
 	if maxResponseBytes <= 0 {
 		return types.RenderReportResponse{}, fmt.Errorf("render-report response limit must be positive")
+	}
+	url, err := d.modelURL(ctx, containerName, "/api/inference/render-report")
+	if err != nil {
+		return types.RenderReportResponse{}, err
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
 		return types.RenderReportResponse{}, err
 	}
-	req, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, "http://"+containerName+"/api/inference/render-report", bytes.NewReader(body),
-	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return types.RenderReportResponse{}, err
 	}

@@ -32,8 +32,8 @@ def model_directory_key(model_directory: Path, repository_root: Path = REPOSITOR
     except ValueError as exc:
         raise ModelImageRepositoryError("Model directory must be inside the repository") from exc
     key = relative.as_posix()
-    if not key.startswith("model-examples/") or key == "model-examples":
-        raise ModelImageRepositoryError("Model directory must be under model-examples/")
+    if not key.startswith("inference-models/") or key == "inference-models":
+        raise ModelImageRepositoryError("Model directory must be under inference-models/")
     return key
 
 
@@ -63,7 +63,7 @@ def load_repository_mapping(mapping_path: Path = DEFAULT_MAPPING_PATH) -> dict[s
         model = PurePosixPath(raw_model)
         if (
             model.as_posix() != raw_model
-            or not raw_model.startswith("model-examples/")
+            or not raw_model.startswith("inference-models/")
             or ".." in model.parts
             or model.name in {"", "."}
         ):
@@ -101,7 +101,7 @@ def resolve_image_repository(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model_directory", help="Model directory under model-examples/")
+    parser.add_argument("model_directory", help="Model directory under inference-models/")
     parser.add_argument(
         "--mapping",
         default=str(DEFAULT_MAPPING_PATH),

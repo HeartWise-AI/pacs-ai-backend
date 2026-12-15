@@ -81,6 +81,51 @@ func validateBoundedPredictInput(data types.PredictInferenceModel, limits infere
 	return nil
 }
 
+// declaredAdditionalMetadata keeps only the caller metadata the model declares in
+// supportedAdditionalMetadata: top-level keys it names and, for each requested
+// series, the per-series fields it names. A model that declares none gets none.
+func declaredAdditionalMetadata(supported []interface{}, seriesInstanceUIDs []string, metadata map[string]interface{}) map[string]interface{} {
+	declared := map[string]struct{}{}
+	for _, entry := range supported {
+		switch value := entry.(type) {
+		case string:
+			declared[value] = struct{}{}
+		case map[string]interface{}:
+			if id, ok := value["id"].(string); ok {
+				declared[id] = struct{}{}
+			}
+		}
+	}
+	if len(declared) == 0 || len(metadata) == 0 {
+		return nil
+	}
+
+	result := map[string]interface{}{}
+	for key, value := range metadata {
+		if _, ok := declared[key]; ok {
+			result[key] = value
+			continue
+		}
+		fields, ok := value.(map[string]interface{})
+		if !ok || !slices.Contains(seriesInstanceUIDs, key) {
+			continue
+		}
+		kept := map[string]interface{}{}
+		for field, fieldValue := range fields {
+			if _, ok := declared[field]; ok {
+				kept[field] = fieldValue
+			}
+		}
+		if len(kept) > 0 {
+			result[key] = kept
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
 func validateModelSeriesBounds(modelInfo dockerInferenceTypes.GetModelInfoResponse, actual int) error {
 	minimum := modelInfo.Data.DicomUploadMin
 	maximum := modelInfo.Data.DicomUploadMax

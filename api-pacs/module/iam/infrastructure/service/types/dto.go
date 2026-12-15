@@ -10,6 +10,14 @@ type LoginTenantUser struct {
 	ClientIP       string
 }
 
+type VerifyTenantUserPassword struct {
+	TenantID string
+	UserID   string
+	Email    string
+	Password string
+	ClientIP string
+}
+
 type LoginAbuseSignals struct {
 	TenantID string
 	Email    string
@@ -19,9 +27,10 @@ type LoginAbuseSignals struct {
 type LoginProtectionDecision struct {
 	ChallengeRequired bool
 	RetryAfter        time.Duration
-	// ChallengeRetryAfter is how long until every counter that requires a
-	// challenge has expired (bounded to [30s, failure window]). Cooldown mode
-	// advertises it as Retry-After instead of asking for a challenge.
+	// ChallengeRetryAfter is the longest remaining escalating cooldown (30 s,
+	// then 1 min, then 2 min) among the scopes that require a challenge; zero
+	// when no wait is running. Cooldown mode refuses attempts while it is
+	// positive and advertises it as Retry-After.
 	ChallengeRetryAfter time.Duration
 }
 

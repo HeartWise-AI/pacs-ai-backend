@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -45,13 +46,55 @@ func TestLoginChallengeModeFromEnvironmentReadsProcessEnvironment(t *testing.T) 
 	require.Equal(t, LoginChallengeModeTurnstile, LoginChallengeModeFromEnvironment())
 }
 
-func TestLoginCooldownFromTTLIsBoundedByMinimumAndWindow(t *testing.T) {
-	window := 10 * time.Minute
-	require.Equal(t, 580*time.Second, loginCooldownFromTTL(580*time.Second, window))
-	require.Equal(t, 30*time.Second, loginCooldownFromTTL(4*time.Second, window))
-	require.Equal(t, window, loginCooldownFromTTL(0, window), "a counter without a TTL waits the full window")
-	require.Equal(t, window, loginCooldownFromTTL(time.Hour, window))
-	require.Equal(t, 20*time.Second, loginCooldownFromTTL(5*time.Second, 20*time.Second), "a window shorter than the minimum wins")
+func TestLoginCooldownEscalatesThirtySecondsOneMinuteTwoMinutes(t *testing.T) {
+	config := testLoginProtectionConfig()
+	redis := &loginProtectionRedis{}
+	protection := RedisLoginAbuseProtection{RedisDBHandlerInterface: redis, Config: config}
+	signals := serviceTypes.LoginAbuseSignals{TenantID: "tenant-a", Email: "user@example.com", ClientIP: "203.0.113.1"}
+	waitOut := func() {
+		// The cooldown keys expiring is what "waiting" means in Redis (the IP
+		// scope, same address, runs its own 30 s / 1 min / 2 min steps).
+		for key := range redis.ttls {
+			if strings.HasPrefix(key, "pacs-ai:login-cooldown:") {
+				delete(redis.counts, key)
+				delete(redis.ttls, key)
+			}
+		}
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		decision, err := protection.RecordLoginFailure(t.Context(), signals)
+		require.NoError(t, err)
+		require.False(t, decision.ChallengeRequired)
+		require.Zero(t, decision.ChallengeRetryAfter, "the first two wrong passwords do not wait")
+	}
+
+	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 2 * time.Minute} {
+		decision, err := protection.RecordLoginFailure(t.Context(), signals)
+		require.NoError(t, err)
+		require.True(t, decision.ChallengeRequired)
+		require.Equal(t, want, decision.ChallengeRetryAfter)
+
+		evaluated, err := protection.EvaluateLoginAttempt(t.Context(), signals)
+		require.NoError(t, err)
+		require.Equal(t, want, evaluated.ChallengeRetryAfter, "the wait is enforced before the next attempt")
+
+		denied, err := protection.RecordLoginFailure(t.Context(), signals)
+		require.NoError(t, err)
+		require.Equal(t, want, denied.ChallengeRetryAfter, "an attempt during the wait does not escalate it")
+
+		waitOut()
+		evaluated, err = protection.EvaluateLoginAttempt(t.Context(), signals)
+		require.NoError(t, err)
+		require.True(t, evaluated.ChallengeRequired)
+		require.Zero(t, evaluated.ChallengeRetryAfter, "after the wait one more attempt is allowed")
+	}
+
+	require.NoError(t, protection.ResetAccountFailures(t.Context(), signals))
+	signals.ClientIP = "203.0.113.2" // the first address keeps its own IP counter
+	decision, err := protection.RecordLoginFailure(t.Context(), signals)
+	require.NoError(t, err)
+	require.False(t, decision.ChallengeRequired, "a successful sign-in starts the account over")
 }
 
 func TestLoginProtectionReportsLongestChallengeTTL(t *testing.T) {
@@ -64,9 +107,12 @@ func TestLoginProtectionReportsLongestChallengeTTL(t *testing.T) {
 			loginFailureKey("tenant", signals.TenantID, signals.TenantID): 1,
 		},
 		ttls: map[string]time.Duration{
-			loginFailureKey("account", signals.TenantID, signals.Email):   580 * time.Second,
-			loginFailureKey("ip", signals.TenantID, signals.ClientIP):     120 * time.Second,
-			loginFailureKey("tenant", signals.TenantID, signals.TenantID): 599 * time.Second,
+			loginFailureKey("account", signals.TenantID, signals.Email):    580 * time.Second,
+			loginFailureKey("ip", signals.TenantID, signals.ClientIP):      120 * time.Second,
+			loginFailureKey("tenant", signals.TenantID, signals.TenantID):  599 * time.Second,
+			loginCooldownKey("account", signals.TenantID, signals.Email):   45 * time.Second,
+			loginCooldownKey("ip", signals.TenantID, signals.ClientIP):     100 * time.Second,
+			loginCooldownKey("tenant", signals.TenantID, signals.TenantID): 110 * time.Second,
 		},
 	}
 	protection := RedisLoginAbuseProtection{RedisDBHandlerInterface: redis, Config: config}
@@ -76,7 +122,7 @@ func TestLoginProtectionReportsLongestChallengeTTL(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, decision.ChallengeRequired)
 	require.Zero(t, decision.RetryAfter, "challenge thresholds are not hard limits")
-	require.Equal(t, 580*time.Second, decision.ChallengeRetryAfter, "the tenant counter is below its threshold and must not count")
+	require.Equal(t, 100*time.Second, decision.ChallengeRetryAfter, "the tenant counter is below its threshold and must not count")
 }
 
 func newCooldownLoginTestService() (*IAMCommandService, *loginTestProtection, *loginTestIdentityToolkit) {
@@ -134,8 +180,22 @@ func TestCooldownModeKeepsHardLimitRetryAfter(t *testing.T) {
 	require.Zero(t, protection.recordCalls)
 }
 
+func TestCooldownModeAllowsOneAttemptAfterTheWait(t *testing.T) {
+	service, protection, identityAPI := newCooldownLoginTestService()
+	identityAPI.err = identitytoolkit.ErrCredentialsRejected
+	protection.evaluateDecision.ChallengeRequired = true
+	protection.recordDecision = serviceTypes.LoginProtectionDecision{ChallengeRequired: true, ChallengeRetryAfter: time.Minute}
+
+	_, err := service.LoginTenantUser(t.Context(), testLoginInput())
+
+	loginError := requireLoginError(t, err, apiError.LoginRateLimited, true)
+	require.Equal(t, 1, identityAPI.calls, "with no wait running the password is checked")
+	require.Equal(t, 60, loginError.RetryAfterSeconds, "the wrong password starts the next, longer wait")
+}
+
 func TestCooldownModeUsesMinimumWhenDecisionHasNoTTL(t *testing.T) {
-	service, protection, _ := newCooldownLoginTestService()
+	service, protection, identityAPI := newCooldownLoginTestService()
+	identityAPI.err = identitytoolkit.ErrCredentialsRejected
 	protection.evaluateDecision.ChallengeRequired = true
 	protection.recordDecision.ChallengeRequired = true
 
@@ -201,7 +261,9 @@ func TestCooldownModeGivesUnknownAccountTheSameAnswers(t *testing.T) {
 	require.Equal(t, apiError.UnauthorizedAccess, known[0].Code)
 	require.Equal(t, apiError.UnauthorizedAccess, known[1].Code)
 	require.Equal(t, apiError.LoginRateLimited, known[2].Code, "the third failure starts the cooldown")
-	require.Equal(t, 600, known[2].RetryAfterSeconds, "fresh counter: the whole window remains")
+	require.Equal(t, 30, known[2].RetryAfterSeconds, "the first wait is 30 seconds")
 	require.Equal(t, apiError.LoginRateLimited, known[3].Code)
+	require.Equal(t, 30, known[3].RetryAfterSeconds, "retrying during the wait does not extend it")
 	require.Equal(t, apiError.LoginRateLimited, known[4].Code)
+	require.Equal(t, 30, known[4].RetryAfterSeconds)
 }

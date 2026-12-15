@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -26,7 +27,80 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
+
+	// modelContainerMemoryLimit caps a model container's host memory, so one
+	// request cannot exhaust the host and the other services on it. Docker
+	// applies no cgroup limit when Memory is 0.
+	modelContainerMemoryLimit int64 = 16 << 30
 )
+
+// ModelControlTokenEnv holds the credential a model's lifecycle routes require.
+// Every container gets its own value, so a model on the shared network that
+// reads its own environment still cannot drive another model's lifecycle.
+const ModelControlTokenEnv = "PACS_AI_MODEL_CONTROL_TOKEN"
+
+func withModelControlToken(envs []string) []string {
+	kept := make([]string, 0, len(envs)+1)
+	for _, env := range envs {
+		if env != ModelControlTokenEnv && !strings.HasPrefix(env, ModelControlTokenEnv+"=") {
+			kept = append(kept, env)
+		}
+	}
+	return append(kept, ModelControlTokenEnv+"="+rand.Text())
+}
+
+// ModelControlToken returns the lifecycle credential of the named container. It
+// is empty for a container created before credentials were issued.
+func (d *DockerSDK) ModelControlToken(ctx context.Context, containerName string) (string, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+	if err != nil {
+		return "", err
+	}
+	if inspected.Container.Config == nil {
+		return "", nil
+	}
+	for _, env := range inspected.Container.Config.Env {
+		if token, ok := strings.CutPrefix(env, ModelControlTokenEnv+"="); ok {
+			return token, nil
+		}
+	}
+	return "", nil
+}
+
+var shortContainerID = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// ModelAddress returns the address of the container with exactly this name or
+// verified short ID on the model network, where it serves HTTP on port 80.
+// Short IDs let pinned deployment reads survive a container rename without
+// allowing an arbitrary Docker reference to retarget the request.
+func (d *DockerSDK) ModelAddress(ctx context.Context, containerReference string) (netip.AddrPort, error) {
+	inspected, err := d.Client.ContainerInspect(ctx, containerReference, client.ContainerInspectOptions{})
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	exactName := inspected.Container.Name == "/"+containerReference
+	verifiedShortID := shortContainerID.MatchString(containerReference) &&
+		strings.HasPrefix(inspected.Container.ID, containerReference)
+	if !exactName && !verifiedShortID {
+		return netip.AddrPort{}, fmt.Errorf("no container matches verified reference %q", containerReference)
+	}
+	address, ok := d.modelNetworkAddress(inspected.Container)
+	if !ok {
+		return netip.AddrPort{}, fmt.Errorf("container %q has no address on network %q", containerReference, d.Network)
+	}
+	return address, nil
+}
+
+func (d *DockerSDK) modelNetworkAddress(inspected container.InspectResponse) (netip.AddrPort, bool) {
+	if d.Network == "" || inspected.NetworkSettings == nil {
+		return netip.AddrPort{}, false
+	}
+	endpoint := inspected.NetworkSettings.Networks[d.Network]
+	if endpoint == nil || !endpoint.IPAddress.IsValid() {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(endpoint.IPAddress, 80), true
+}
 
 // DockerSDK docker sdk
 type DockerSDK struct {
@@ -76,7 +150,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	// define container config
 	containerConfig := &container.Config{
 		Image:  config.Image,
-		Env:    config.Envs,
+		Env:    withModelControlToken(config.Envs),
 		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
@@ -87,6 +161,9 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	hostConfig := &container.HostConfig{
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
+	hostConfig.Memory = modelContainerMemoryLimit
+	// Swap is capped at the same value so the limit cannot spill into swap.
+	hostConfig.MemorySwap = modelContainerMemoryLimit
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -204,6 +281,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		containerConfig = &copied
 	}
+	containerConfig.Env = withModelControlToken(containerConfig.Env)
 	if active.Config != nil {
 		containerConfig.ExposedPorts = clonePortSet(active.Config.ExposedPorts)
 	}
@@ -230,6 +308,12 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		hostConfig = &copied
 	}
+	// Containers created before the limit existed run without one; a candidate
+	// replacing them must not inherit that.
+	if hostConfig.Memory <= 0 || hostConfig.Memory > modelContainerMemoryLimit {
+		hostConfig.Memory = modelContainerMemoryLimit
+	}
+	hostConfig.MemorySwap = hostConfig.Memory
 
 	// Apply the registration's stable placement policy across repeated upgrades.
 	// With no configured policy, preserve its existing devices.
@@ -354,7 +438,9 @@ func (d *DockerSDK) GetContainerInfo(ctx context.Context, containerID string) (t
 		placementName = containerJSON.Config.Labels[gpuPlacementNameLabel]
 		imageReference = containerJSON.Config.Image
 	}
+	address, _ := d.modelNetworkAddress(containerJSON)
 	return types.GetContainerInfoResult{
+		Address:        address,
 		PlacementName:  placementName,
 		GPUUUID:        singleGPUUUID(containerJSON.HostConfig),
 		ID:             containerJSON.ID,

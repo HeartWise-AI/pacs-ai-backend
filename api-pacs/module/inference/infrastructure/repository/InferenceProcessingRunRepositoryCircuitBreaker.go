@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/afex/hystrix-go/hystrix"
 
+	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/repository/types"
@@ -206,4 +208,16 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) MarkProcessing
 	return withProcessingRunCircuit("mark_processing_run_cancelled", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.MarkProcessingRunCancelled(ctx, data)
 	})
+}
+
+// SelectProcessingRunExecutionByStudyServiceJob delegates when the wrapped
+// repository supports the lookup.
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error) {
+	finder, ok := repository.InferenceProcessingRunRepositoryInterface.(interface {
+		SelectProcessingRunExecutionByStudyServiceJob(context.Context, string, string, string, string) (entity.InferenceIngestionProcessingJob, error)
+	})
+	if !ok {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
+	return finder.SelectProcessingRunExecutionByStudyServiceJob(ctx, tenantID, processingRunID, candidateID, studyServiceJobID)
 }

@@ -1,0 +1,14 @@
+{
+  "modelDirectory": "models",
+  "models": {
+    "medgemma": {
+      "model_path": "/app/models/",
+      "quantization": "bf16",
+      "perLayerEmbeddingsOnCpu": false,
+      "maxSoftTokens": 1120,
+      "maxNewTokens": 2000,
+      "sampling": false,
+      "splitAcrossGpus": false
+    }
+  }
+}

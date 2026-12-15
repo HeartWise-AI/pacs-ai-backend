@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"api-pacs/infrastructures/providers/api/dockerinference"
 	types "api-pacs/infrastructures/providers/api/dockerinference/types"
 )
 
@@ -60,12 +58,12 @@ func TestManagerReconcilesStoppedContainerThenColdPredictsThroughLifecycleAPI(t 
 	defer server.Close()
 
 	docker := &dockerFake{
-		name:    strings.TrimPrefix(server.URL, "http://"),
+		name:    testModelName,
 		running: false,
 		pid:     "10",
 	}
 	backend := &ContainerBackend{
-		Docker: docker, API: &dockerinference.DockerInferenceAPI{},
+		Docker: docker, API: modelAPI(server),
 		ReadinessTimeout: time.Second, PollInterval: time.Millisecond,
 	}
 	manager, err := New(Config{

@@ -198,7 +198,7 @@ def validate_evidence(
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", help="Downloaded model release evidence JSON")
-    parser.add_argument("model_directory", help="Selected model directory under model-examples/")
+    parser.add_argument("model_directory", help="Selected model directory under inference-models/")
     parser.add_argument("--repository", required=True, help="Expected GitHub owner/repository")
     parser.add_argument("--run-id", required=True, type=int, help="Source workflow run ID")
     parser.add_argument("--run-attempt", required=True, type=int, help="Source workflow attempt")

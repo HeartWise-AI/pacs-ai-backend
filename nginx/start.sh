@@ -11,7 +11,10 @@ set -eu
 # One address (or CIDR) allowed on /study-service/ (CardioAgent's study-service
 # reads from another host). The default keeps the route closed.
 : "${NGINX_STUDY_SERVICE_ALLOWED_IP:=127.0.0.1}"
-export SERVER_NAME NGINX_FRONTEND_MAX_BODY_SIZE NGINX_API_MAX_BODY_SIZE NGINX_DICOMWEB_MAX_BODY_SIZE NGINX_HANDOFF_ALLOWED_IP NGINX_STUDY_SERVICE_ALLOWED_IP
+# One address (or CIDR) allowed to push ECGs to study-service (the DeepECG-AI
+# host, POST /sources/deepecg/ecgs only). The default keeps the route closed.
+: "${NGINX_DEEPECG_PUSH_ALLOWED_IP:=127.0.0.1}"
+export SERVER_NAME NGINX_FRONTEND_MAX_BODY_SIZE NGINX_API_MAX_BODY_SIZE NGINX_DICOMWEB_MAX_BODY_SIZE NGINX_HANDOFF_ALLOWED_IP NGINX_STUDY_SERVICE_ALLOWED_IP NGINX_DEEPECG_PUSH_ALLOWED_IP
 
 validate_body_size() {
   name="$1"
@@ -80,18 +83,33 @@ esac
 case "$NGINX_STUDY_SERVICE_ALLOWED_IP" in
   *[!0-9./]*|'') echo "NGINX_STUDY_SERVICE_ALLOWED_IP must be an IPv4 address or CIDR" >&2; exit 1 ;;
 esac
+case "$NGINX_DEEPECG_PUSH_ALLOWED_IP" in
+  *[!0-9./]*|'') echo "NGINX_DEEPECG_PUSH_ALLOWED_IP must be an IPv4 address or CIDR" >&2; exit 1 ;;
+esac
 
 envsubst '${SERVER_NAME} ${NGINX_FRONTEND_MAX_BODY_SIZE} ${NGINX_API_MAX_BODY_SIZE} ${NGINX_DICOMWEB_MAX_BODY_SIZE} ${NGINX_HANDOFF_ALLOWED_IP} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < /etc/nginx/nginx.conf.template > /etc/nginx/conf.d/default.conf
 
 mkdir -p /etc/nginx/snippets
-envsubst '${NGINX_STUDY_SERVICE_ALLOWED_IP}' < /etc/nginx/study-service-location.conf.template > /etc/nginx/snippets/study-service-location.conf
+envsubst '${NGINX_STUDY_SERVICE_ALLOWED_IP} ${NGINX_DEEPECG_PUSH_ALLOWED_IP}' < /etc/nginx/study-service-location.conf.template > /etc/nginx/snippets/study-service-location.conf
 
 # The 8443 listener for remote machine callers exists only when its certificate
 # and key are mounted; without them nginx starts exactly as before.
 REMOTE_TLS_DIR=/etc/nginx/remote-tls
 if [ -s "$REMOTE_TLS_DIR/server.crt" ] && [ -s "$REMOTE_TLS_DIR/server.key" ]; then
-  envsubst '${SERVER_NAME}' < /etc/nginx/remote-study-service.conf.template > /etc/nginx/conf.d/remote-study-service.conf
-  echo "Remote study-service listener on 8443 enabled."
+  envsubst '${SERVER_NAME} ${NGINX_STUDY_SERVICE_ALLOWED_IP}' < /etc/nginx/remote-study-service.conf.template > /etc/nginx/conf.d/remote-study-service.conf
+  
+  # When a client CA certificate is mounted, require mTLS client certificates.
+  if [ -f "$REMOTE_TLS_DIR/client-ca.crt" ]; then
+    if [ ! -s "$REMOTE_TLS_DIR/client-ca.crt" ]; then
+      echo "Error: $REMOTE_TLS_DIR/client-ca.crt exists but is empty" >&2
+      exit 1
+    fi
+    sed -i 's|# MTLS_PLACEHOLDER|ssl_client_certificate /etc/nginx/remote-tls/client-ca.crt;\n    ssl_verify_client on;\n    ssl_verify_depth 2;|' /etc/nginx/conf.d/remote-study-service.conf
+    echo "Remote study-service listener on 8443 enabled with mTLS client certificate verification."
+  else
+    sed -i '/# MTLS_PLACEHOLDER/d' /etc/nginx/conf.d/remote-study-service.conf
+    echo "Remote study-service listener on 8443 enabled."
+  fi
 else
   rm -f /etc/nginx/conf.d/remote-study-service.conf
 fi

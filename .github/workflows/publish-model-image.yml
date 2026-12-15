@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       model_directory:
-        description: Model directory under model-examples/
+        description: Model directory under inference-models/
         required: true
         type: string
       publish_latest:
@@ -64,6 +64,33 @@ jobs:
             echo "DOCKER_CONFIG=$RUNNER_TEMP/pacs-ai-docker-config"
             echo "RELEASE_EVIDENCE=$RUNNER_TEMP/model-release-evidence.json"
           } >> "$GITHUB_ENV"
+
+      - name: Refuse local-only models
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          manifest_path = pathlib.Path(os.environ["MODEL_DIRECTORY"]) / "data" / "model_info.json"
+          try:
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          except (OSError, json.JSONDecodeError) as exc:
+              print(f"Unable to read model manifest: {exc}", file=sys.stderr)
+              raise SystemExit(1) from exc
+          if not isinstance(manifest, dict):
+              print("Model manifest must be a JSON object", file=sys.stderr)
+              raise SystemExit(1)
+          if manifest.get("releaseChannel") == "local":
+              print(
+                  'Local-only model (releaseChannel="local") cannot be published',
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          PY
 
       - name: Resolve approved image repository
         shell: bash

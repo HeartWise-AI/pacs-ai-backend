@@ -46,9 +46,9 @@ const (
 
 // OrchestratorService implements the orchestrator service
 type OrchestratorService struct {
-	OrchestratorAPIURL     string
-	OrchestratorClient     *http.Client
-	ThreadsByID            map[string]*entity.Thread
+	OrchestratorAPIURL string
+	OrchestratorClient *http.Client
+	ThreadsByID        map[string]*entity.Thread
 	// threadsMu guards ThreadsByID and every thread in it: one service
 	// instance serves all requests concurrently.
 	threadsMu sync.RWMutex
@@ -89,10 +89,10 @@ func (service *OrchestratorService) extractBearerTokenFromContext(ctx context.Co
 
 // User ID from context
 func (service *OrchestratorService) extractUserIDFromContext(ctx context.Context) string {
-    if userID := ctx.Value(iamTypes.UserIDCtx); userID != nil {
-        return userID.(string)
-    }
-    return ""
+	if userID := ctx.Value(iamTypes.UserIDCtx); userID != nil {
+		return userID.(string)
+	}
+	return ""
 }
 
 // Tenant ID from context
@@ -107,7 +107,7 @@ func (service *OrchestratorService) extractTenantIDFromContext(ctx context.Conte
 func (service *OrchestratorService) CreateThread(ctx context.Context, request types.CreateThreadRequest) (types.CreateThreadResponse, error) {
 	// Extract bearer token from context
 	bearerToken := service.extractBearerTokenFromContext(ctx)
-	
+
 	// Extract user ID from context
 	userID := service.extractUserIDFromContext(ctx)
 
@@ -134,12 +134,23 @@ func (service *OrchestratorService) CreateThread(ctx context.Context, request ty
 		return types.CreateThreadResponse{}, err
 	}
 
-	// Make HTTP request to external python orchestrator API
-	resp, err := service.OrchestratorClient.Post(
+	// The current chat backend authenticates the clinician from the standard
+	// Authorization header. Keep the legacy body field for compatibility with
+	// older backends, but forward the session token as a header as well.
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
 		fmt.Sprintf("%s/chat/init_chat", service.OrchestratorAPIURL),
-		"application/json",
 		bytes.NewBuffer(requestBytes),
 	)
+	if err != nil {
+		return types.CreateThreadResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	resp, err := service.OrchestratorClient.Do(req)
 	if err != nil {
 		return types.CreateThreadResponse{}, err
 	}
@@ -177,7 +188,7 @@ func (service *OrchestratorService) CreateThread(ctx context.Context, request ty
 func (service *OrchestratorService) CreateMessage(ctx context.Context, request types.CreateMessageRequest) (types.CreateMessageResponse, error) {
 	// Extract bearer token from context
 	bearerToken := service.extractBearerTokenFromContext(ctx)
-	
+
 	// Extract user ID from context
 	userID := service.extractUserIDFromContext(ctx)
 
@@ -186,26 +197,26 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 
 	// Create the request payload for the Python server including bearer token
 	requestPayload := struct {
-		Message           string `json:"message"`
-		ConversationID    string `json:"conversation_id"`
-		ImageData         string `json:"image_data,omitempty"`
-		ImageType         string `json:"image_type,omitempty"`
-		BearerToken       string `json:"bearer_token,omitempty"`
-		APIBaseURL        string `json:"api_base_url,omitempty"`
-		UserID            string `json:"user_id,omitempty"`
-		TenantID          string `json:"tenant_id,omitempty"`
+		Message        string `json:"message"`
+		ConversationID string `json:"conversation_id"`
+		ImageData      string `json:"image_data,omitempty"`
+		ImageType      string `json:"image_type,omitempty"`
+		BearerToken    string `json:"bearer_token,omitempty"`
+		APIBaseURL     string `json:"api_base_url,omitempty"`
+		UserID         string `json:"user_id,omitempty"`
+		TenantID       string `json:"tenant_id,omitempty"`
 		// Viewer context (open study: studyInstanceUID, modality, selectedSeries).
 		Metadata map[string]interface{} `json:"metadata,omitempty"`
 	}{
-		Message:           request.Content,
-		ConversationID:    request.ThreadID,
-		ImageData:         request.ImageData,
-		ImageType:         request.ImageType,
-		Metadata:          request.Metadata,
-		BearerToken:       bearerToken,
-		APIBaseURL:        os.Getenv("API_BASE_URL"),
-		UserID:      	   userID,
-		TenantID:          tenantID,
+		Message:        request.Content,
+		ConversationID: request.ThreadID,
+		ImageData:      request.ImageData,
+		ImageType:      request.ImageType,
+		Metadata:       request.Metadata,
+		BearerToken:    bearerToken,
+		APIBaseURL:     os.Getenv("API_BASE_URL"),
+		UserID:         userID,
+		TenantID:       tenantID,
 	}
 
 	requestBytes, err := json.Marshal(requestPayload)
@@ -213,12 +224,22 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 		return types.CreateMessageResponse{}, err
 	}
 
-	// Make HTTP request to external Python orchestrator API
-	resp, err := service.OrchestratorClient.Post(
+	// Forward the authenticated session in the standard header expected by the
+	// current chat backend; the JSON field remains for backward compatibility.
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
 		fmt.Sprintf("%s/chat/%s", service.OrchestratorAPIURL, request.ThreadID),
-		"application/json",
 		bytes.NewBuffer(requestBytes),
 	)
+	if err != nil {
+		return types.CreateMessageResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	resp, err := service.OrchestratorClient.Do(req)
 	if err != nil {
 		return types.CreateMessageResponse{}, err
 	}
@@ -314,11 +335,11 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 
 	// Prepare response in the new format
 	response := types.CreateMessageResponse{
-		ThreadID: pythonResponse.ThreadID,
-		Message:  pythonResponse.Message,
-		Status:   pythonResponse.Status,
-		Error:    pythonResponse.Error,
-		Activity: pythonResponse.Activity,
+		ThreadID:  pythonResponse.ThreadID,
+		Message:   pythonResponse.Message,
+		Status:    pythonResponse.Status,
+		Error:     pythonResponse.Error,
+		Activity:  pythonResponse.Activity,
 		Citations: pythonResponse.Citations,
 		// The stored id of the answer: chat feedback targets it.
 		AssistantMessageID: pythonResponse.MessageID,
@@ -339,7 +360,7 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 func (service *OrchestratorService) UploadDicomPayload(ctx context.Context, request types.DicomPayloadRequest) (any, error) {
 	// Extract bearer token from context
 	bearerToken := service.extractBearerTokenFromContext(ctx)
-	
+
 	// Extract user ID from context
 	userID := service.extractUserIDFromContext(ctx)
 
@@ -372,12 +393,21 @@ func (service *OrchestratorService) UploadDicomPayload(ctx context.Context, requ
 		threadID = *request.ThreadID
 	}
 
-	// Make HTTP request to external Python orchestrator API
-	resp, err := service.OrchestratorClient.Post(
+	// DICOM context attachment is an authenticated chat operation too.
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
 		fmt.Sprintf("%s/dicom/%s", service.OrchestratorAPIURL, threadID),
-		"application/json",
 		bytes.NewBuffer(requestBytes),
 	)
+	if err != nil {
+		return types.UploadDicomPayloadResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	resp, err := service.OrchestratorClient.Do(req)
 	if err != nil {
 		return types.UploadDicomPayloadResponse{}, err
 	}
@@ -449,16 +479,18 @@ func (service *OrchestratorService) GetThread(ctx context.Context, threadID stri
 
 	// Extract tenant ID from context
 	tenantID := service.extractTenantIDFromContext(ctx)
-	
-	// Create request with bearer token
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/threads/%s", service.OrchestratorAPIURL, threadID), nil)
+
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		fmt.Sprintf("%s/threads/%s", service.OrchestratorAPIURL, url.PathEscape(threadID)),
+		nil,
+	)
 	if err != nil {
 		return types.GetThreadResponse{}, err
 	}
 
-	// Add query parameters for authentication
 	q := req.URL.Query()
-	q.Add("bearer_token", bearerToken)
 	if apiBaseURL := os.Getenv("API_BASE_URL"); apiBaseURL != "" {
 		q.Add("api_base_url", apiBaseURL)
 	}
@@ -466,6 +498,8 @@ func (service *OrchestratorService) GetThread(ctx context.Context, threadID stri
 		q.Add("tenant_id", tenantID)
 	}
 	req.URL.RawQuery = q.Encode()
+	// The session token travels in a header, not in the URL, so it stays out of access logs.
+	req.Header.Set("Authorization", "Bearer "+bearerToken)
 
 	// Make HTTP request to external Python orchestrator API
 	resp, err := service.OrchestratorClient.Do(req)

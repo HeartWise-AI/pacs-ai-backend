@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-PAYLOAD_MODULE_PATH = REPOSITORY_ROOT / "model-template" / "request_payload.py"
+PAYLOAD_MODULE_PATH = REPOSITORY_ROOT / "inference-model-template" / "request_payload.py"
 RESULT_FIELDS = (
     "run_id",
     "phase",
@@ -118,6 +118,7 @@ class ModelConfig:
     group_series: bool = False
     metadata_only: bool = False
     lifecycle_url: str | None = None
+    lifecycle_token_env: str | None = None
 
 
 @dataclass(frozen=True)
@@ -394,6 +395,7 @@ def load_config(path: Path) -> BenchmarkConfig:
             group_series=bool(raw_model.get("groupSeries", False)),
             metadata_only=bool(raw_model.get("metadataOnly", False)),
             lifecycle_url=_optional_string(raw_model.get("lifecycleUrl")),
+            lifecycle_token_env=_optional_string(raw_model.get("lifecycleTokenEnv")),
         )
         for raw_model in raw.get("models", [])
     ]
@@ -514,7 +516,15 @@ async def verify_unloaded_runtime(client: httpx.AsyncClient, model: ModelConfig)
         return
     base_url = model.lifecycle_url.rstrip("/")
     runtime_url = f"{base_url}/model/runtime"
-    response = await client.get(runtime_url)
+    headers = {}
+    if model.lifecycle_token_env is not None:
+        token = os.environ.get(model.lifecycle_token_env)
+        if not token:
+            raise RuntimeError(
+                f"{model.lifecycle_token_env} must hold the {model.name} lifecycle token"
+            )
+        headers["Authorization"] = f"Bearer {token}"
+    response = await client.get(runtime_url, headers=headers)
     response.raise_for_status()
     runtime = response.json().get("data", {})
     if runtime.get("state") != "UNLOADED" or runtime.get("loaded") is not False:

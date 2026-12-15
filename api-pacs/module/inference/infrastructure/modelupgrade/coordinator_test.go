@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
+
 	api "api-pacs/infrastructures/providers/api/dockerinference/types"
 	docker "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
@@ -27,7 +29,9 @@ type coordinatorDocker struct {
 	removeErr    error
 	removed      []string
 	activeInfo   docker.GetContainerInfoResult
+	activeErr    error
 	candidateID  string
+	bootstrap    docker.CreateContainer
 	pullStarted  chan struct{}
 	continuePull chan struct{}
 	// images answers InspectImage by reference or ID; infos overrides
@@ -66,12 +70,21 @@ func (fake *coordinatorDocker) CreateCandidateContainer(
 	return fake.candidateID, fake.createErr
 }
 
+func (fake *coordinatorDocker) CreateContainer(
+	_ context.Context,
+	request docker.CreateContainer,
+) (string, error) {
+	fake.record("docker.create-bootstrap")
+	fake.bootstrap = request
+	return fake.candidateID, fake.createErr
+}
+
 func (fake *coordinatorDocker) GetContainerInfo(_ context.Context, id string) (docker.GetContainerInfoResult, error) {
 	if info, ok := fake.infos[id]; ok {
 		return info, nil
 	}
 	fake.record("docker.active")
-	return fake.activeInfo, nil
+	return fake.activeInfo, fake.activeErr
 }
 
 func (fake *coordinatorDocker) StartContainer(context.Context, string) error { return nil }
@@ -111,6 +124,7 @@ type coordinatorValidator struct {
 	validateErr error
 	modelInfo   api.ModelInfo
 	resolved    ResolvedCandidateImage
+	request     ValidateCandidateContainer
 }
 
 func (fake *coordinatorValidator) ValidateImageReference(reference, _ string) (string, error) {
@@ -131,6 +145,7 @@ func (fake *coordinatorValidator) ValidateContainer(
 	request ValidateCandidateContainer,
 ) (ValidatedCandidate, error) {
 	*fake.events = append(*fake.events, "validator.container")
+	fake.request = request
 	if fake.validateErr != nil {
 		return ValidatedCandidate{}, fake.validateErr
 	}
@@ -443,6 +458,117 @@ func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t
 		"docker.remove:"+testCandidateID,
 		"ingestion.restore",
 	)
+}
+
+func TestUpgradeCoordinatorRestoresIngestionJobsWhenAutomaticUpgradeIsUnavailable(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.coordinator.ingestionJobs = &coordinatorIngestionJobs{events: fixture.events}
+
+	_, err := fixture.coordinator.Upgrade(context.Background(), UpgradeRequest{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version-2", Automatic: true,
+	})
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStageDrain)
+	if upgradeErr.Err.Error() != apiError.InferenceUpgradeUnavailable {
+		t.Fatalf("automatic upgrade error = %v want unavailable", upgradeErr)
+	}
+	assertEventsEndWith(t, *fixture.events,
+		"ingestion.prepare",
+		"docker.remove:"+testCandidateID,
+		"ingestion.restore",
+	)
+}
+
+func TestUpgradeCoordinatorBootstrapsMissingLegacyContainer(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.docker.activeInfo = docker.GetContainerInfoResult{}
+	fixture.docker.activeErr = errdefs.ErrNotFound
+	fixture.registrations.previous = entity.InferenceModelDeployment{
+		ContainerID: testActiveContainerID, ImageReference: testOldImageReference,
+	}
+
+	result, err := fixture.upgrade(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := []string{
+		"models.select", "docker.active", "versions.select", "validator.reference",
+		"docker.pull", "validator.resolve", "docker.create-bootstrap", "validator.container",
+		"manager.drain:" + testActiveContainerID,
+		"manager.replace:" + testActiveContainerID + ":" + testCandidateID,
+		"manager.prepare:" + testCandidateID, "api.candidate-runtime", "registration.replace",
+		"manager.unblock:" + testCandidateID,
+	}
+	if !reflect.DeepEqual(*fixture.events, wantEvents) {
+		t.Fatalf("events:\n got: %v\nwant: %v", *fixture.events, wantEvents)
+	}
+	if fixture.docker.bootstrap.Name == "" || fixture.docker.bootstrap.Image != testImageID ||
+		!reflect.DeepEqual(fixture.docker.bootstrap.Envs, []string{"TOKEN=secret"}) {
+		t.Fatalf("bootstrap container did not use the selected image and registration settings: %+v", fixture.docker.bootstrap)
+	}
+	if fixture.validator.request.ActiveModelInfo.ModelID != fixture.versions.version.ModelID {
+		t.Fatalf("candidate was not bound to selected catalog identity: %+v", fixture.validator.request.ActiveModelInfo)
+	}
+	if result.Active.ContainerID != testCandidateID || result.Previous.ContainerID != testActiveContainerID {
+		t.Fatalf("unexpected bootstrap result: %+v", result)
+	}
+}
+
+func TestUpgradeCoordinatorDoesNotBootstrapMissingModernContainer(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.docker.activeErr = errdefs.ErrNotFound
+	fixture.coordinator.models.(*coordinatorModels).model.Deployment = &entity.InferenceModelDeployment{
+		ContainerID: testActiveContainerID, ImageReference: testOldImageReference,
+	}
+
+	_, err := fixture.upgrade(t)
+	var upgradeErr *UpgradeError
+	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStageResolveActive || !errors.Is(upgradeErr, errdefs.ErrNotFound) {
+		t.Fatalf("missing modern container error = %v", err)
+	}
+	if slices.Contains(*fixture.events, "docker.create-bootstrap") {
+		t.Fatalf("modern registration used legacy bootstrap: %v", *fixture.events)
+	}
+}
+
+func TestUpgradeCoordinatorRejectsMissingLegacyContainerForAnotherRepository(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.docker.activeErr = errdefs.ErrNotFound
+	fixture.versions.version.ImageReference = "heartwisehub/another-model:2.0.0"
+
+	_, err := fixture.upgrade(t)
+	var upgradeErr *UpgradeError
+	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStageResolveVersion ||
+		upgradeErr.Err.Error() != apiError.InvalidPayload {
+		t.Fatalf("cross-repository bootstrap error = %v", err)
+	}
+	if slices.Contains(*fixture.events, "docker.create-bootstrap") {
+		t.Fatalf("cross-repository bootstrap created a container: %v", *fixture.events)
+	}
+}
+
+func TestUpgradeCoordinatorRestoresMissingTombstoneWhenBootstrapPreparationFails(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.docker.activeErr = errdefs.ErrNotFound
+	prepareErr := errors.New("candidate preparation failed")
+	fixture.manager.fail["prepare:"+testCandidateID] = prepareErr
+
+	_, err := fixture.upgrade(t)
+	var upgradeErr *UpgradeError
+	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStagePrepare || !errors.Is(err, prepareErr) ||
+		!upgradeErr.RollbackAttempted || upgradeErr.RollbackErr != nil {
+		t.Fatalf("bootstrap preparation error = %v", err)
+	}
+	wantTail := []string{
+		"manager.drain:" + testCandidateID,
+		"manager.replace:" + testCandidateID + ":" + testActiveContainerID,
+		"docker.remove:" + testCandidateID,
+	}
+	if len(*fixture.events) < len(wantTail) || !reflect.DeepEqual((*fixture.events)[len(*fixture.events)-len(wantTail):], wantTail) {
+		t.Fatalf("rollback tail = %v want %v", *fixture.events, wantTail)
+	}
+	if fixture.registrations.replaced.ID != "" {
+		t.Fatalf("failed bootstrap changed registration: %+v", fixture.registrations.replaced)
+	}
 }
 
 func TestUpgradeCoordinatorReportsEveryStageInOrder(t *testing.T) {

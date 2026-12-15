@@ -84,6 +84,8 @@ type CreateStudyProcessingRun struct {
 	TenantID         string
 	StudyInstanceUID string
 	UserID           *string
+	// RunOrigin is recorded in the AI usage log (reprocess-batch).
+	RunOrigin string
 }
 
 type CreateStudyProcessingRunResult struct {
@@ -359,6 +361,9 @@ type GetInferenceAvailableModelResult struct {
 	ModelFacts     ModelFacts
 	Version        string
 	Provenance     *dockerInferenceTypes.ModelProvenance
+	// GPUMemoryMiB is the peak GPU memory the model declares (model-info
+	// resources); waking a sleeping model needs this much free.
+	GPUMemoryMiB int
 	// Capabilities is the optional-endpoint list of the last good model-info,
 	// so a busy or restarting container keeps its report capability.
 	Capabilities                  *dockerInferenceTypes.ModelCapabilities
@@ -371,7 +376,11 @@ type GetInferenceAvailableModelResult struct {
 	ApproveFeedbackQuestionnaires []interface{}
 	RejectFeedbackQuestionnaires  []interface{}
 	OnboardingModelQuestionnaires []interface{}
+	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs
 	OutputMode                    entity.OutputMode
+	// State is set only when sleeping models are listed: running, sleeping
+	// (registered, container stopped) or waking (container starting).
+	State string
 }
 
 type GetInferenceIngestionCandidates struct {
@@ -412,6 +421,9 @@ type PredictInferenceModel struct {
 	SeriesInstanceUIDs []string
 	AdditionalMetadata map[string]interface{}
 	ForceJSON          *bool
+	// AllowModel, when set, must accept the model of every upstream result
+	// the request names (custom-role model access).
+	AllowModel func(modelID string) bool
 }
 
 type RemoveModelFeedback struct {

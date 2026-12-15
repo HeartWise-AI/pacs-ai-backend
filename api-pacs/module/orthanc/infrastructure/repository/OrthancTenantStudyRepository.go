@@ -15,8 +15,8 @@ import (
 // DefaultTenantEnv names the tenant that owns the studies arriving in the
 // shared Orthanc with no tenant evidence (C-STORE pushes, direct uploads).
 // Set it on a single-tenant install. Left empty, such studies stay unassigned
-// and no tenant reads them until a retrieve, an ingestion record or an upload
-// through the gateway assigns them (fail closed).
+// and no tenant reads them until a retrieve or an ingestion record assigns
+// them (fail closed).
 const DefaultTenantEnv = "ORTHANC_DEFAULT_TENANT_ID"
 
 // DefaultTenantID returns the configured default tenant, or "".
@@ -79,6 +79,17 @@ func (repository *OrthancTenantStudyRepository) InsertTenantStudy(ctx context.Co
 	if err != nil {
 		log.Println(err)
 		return err
+	}
+
+	// The tenant owns the study now: a user's upload of it is no longer
+	// private. The study stays in Orthanc. A failure leaves a row that grants
+	// nothing (owned studies follow tenant rules) and that retention closes
+	// without deleting the study.
+	if _, dropErr := repository.PostgresSQLDBHandlerInterface.Execute(dropTenantUploadSQL, map[string]interface{}{
+		"tenant_id":          tenantID,
+		"study_instance_uid": studyInstanceUID,
+	}); dropErr != nil {
+		log.Printf("[orthanc-tenant-studies] cannot drop the upload record of a retrieved study: %v", dropErr)
 	}
 
 	return nil

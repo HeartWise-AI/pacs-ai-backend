@@ -235,11 +235,11 @@ func (controller *OrchestratorController) UploadDicomPayload(w http.ResponseWrit
 func (controller *OrchestratorController) GetThread(w http.ResponseWriter, r *http.Request) {
 	threadID := chi.URLParam(r, "threadID")
 
-	if threadID == "" {
+	if !orchestratorThreadIDPattern.MatchString(threadID) {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
 			Success:   false,
-			Message:   "Thread ID is required.",
+			Message:   "Thread ID is invalid.",
 			ErrorCode: apiError.InvalidRequestPayload,
 		}
 

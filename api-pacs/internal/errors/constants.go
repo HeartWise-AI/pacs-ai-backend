@@ -37,6 +37,8 @@ const (
 	AccountAccessTransitionInProgress string = "ACCOUNT_ACCESS_TRANSITION_IN_PROGRESS"
 	// RegistrationRateLimited is returned when public registration exceeds an anti-abuse limit.
 	RegistrationRateLimited string = "REGISTRATION_RATE_LIMITED"
+	// LeadRateLimited is returned when public newsletter or contact-form writes exceed an anti-abuse limit.
+	LeadRateLimited string = "LEAD_RATE_LIMITED"
 	// LoginChallengeRequired tells the client to obtain a fresh login Turnstile token.
 	LoginChallengeRequired string = "LOGIN_CHALLENGE_REQUIRED"
 	// LoginRateLimited is returned when adaptive login protection reaches a hard limit.
@@ -92,6 +94,10 @@ const (
 	InferenceModelInputOutOfRange string = "INFERENCE_MODEL_INPUT_OUT_OF_RANGE"
 	// InferenceInputInvalid is returned when inference UIDs or metadata violate bounded input rules.
 	InferenceInputInvalid string = "INFERENCE_INPUT_INVALID"
+	// InferenceInputTooLarge is returned when the selected series exceed the instance or byte limits of a prediction.
+	InferenceInputTooLarge string = "INFERENCE_INPUT_TOO_LARGE"
+	// InferenceInputCapacityExceeded is returned when the payloads of running predictions fill the process byte budget.
+	InferenceInputCapacityExceeded string = "INFERENCE_INPUT_CAPACITY_EXCEEDED"
 	// InferenceModelConfigurationInvalid is returned when a model publishes unsafe upload bounds.
 	InferenceModelConfigurationInvalid string = "INFERENCE_MODEL_CONFIGURATION_INVALID"
 	// InferenceExecutionResultNotAvailable is returned when an execution is not completed and result-ready.
@@ -116,6 +122,8 @@ const (
 	ReportRenderFailed string = "REPORT_RENDER_FAILED"
 	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
 	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
+	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.
 	InferenceModelUnavailable string = "INFERENCE_MODEL_UNAVAILABLE"
 	// InferenceUpgradeConflict rejects a stale or conflicting registration replacement.
@@ -130,6 +138,12 @@ const (
 	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
 	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
 	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
+	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
+	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.
+	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
+	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
+	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"

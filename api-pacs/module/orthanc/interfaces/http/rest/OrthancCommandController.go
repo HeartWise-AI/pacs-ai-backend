@@ -139,6 +139,9 @@ func (controller *OrthancCommandController) RetrieveModalityStudy(w http.Respons
 		case apiError.MissingRecord:
 			httpCode = http.StatusNotFound
 			errorMsg = "DICOM modality not found."
+		case apiError.ForbiddenAccess:
+			httpCode = http.StatusForbidden
+			errorMsg = "C-MOVE is not enabled for this modality."
 		case apiError.DuplicateRecord:
 			httpCode = http.StatusConflict
 			errorMsg = "Skipping retrieve."

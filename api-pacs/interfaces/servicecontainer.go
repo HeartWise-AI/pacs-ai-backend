@@ -40,9 +40,11 @@ import (
 	"api-pacs/infrastructures/providers/sdk/mailgun"
 	mailgunTypes "api-pacs/infrastructures/providers/sdk/mailgun/types"
 	"api-pacs/interfaces/http/rest/clientip"
+	"api-pacs/interfaces/http/rest/medlogintake"
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -92,6 +94,7 @@ type ServiceContainerInterface interface {
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
 	RegisterOrthancRESTQueryController() orthancREST.OrthancQueryController
+	RegisterOrthancUploadController() orthancREST.OrthancUploadController
 	RegisterTenantRESTCommandController() tenantREST.TenantCommandController
 	RegisterTenantRESTQueryController() tenantREST.TenantQueryController
 	RegisterUserRESTCommandController() userREST.UserCommandController
@@ -118,6 +121,8 @@ var (
 	dockerSDK                  *docker.DockerSDK
 	dockerInferenceAPI         *dockerinference.DockerInferenceAPI
 	autoGPUPlacementOnce       sync.Once
+	modelWakeOnce              sync.Once
+	modelWake                  *inferenceService.ModelWakeService
 	deploymentRegistryOnce     sync.Once
 	modelManager               *modelmanager.Manager
 	modelUpgradeCoordinator    *modelupgrade.UpgradeCoordinator
@@ -139,6 +144,9 @@ func (k *kernel) accessServiceContainer() *accessService.AccessService {
 			Repository: &accessRepository.RoleRepositoryCircuitBreaker{
 				RoleRepositoryInterface: &accessRepository.RoleRepository{FirebaseAdminSDK: firebaseAdminSDK},
 			},
+			Settings: &accessRepository.TenantAccessSettingsCircuitBreaker{
+				TenantAccessSettingsRepositoryInterface: &accessRepository.RoleRepository{FirebaseAdminSDK: firebaseAdminSDK},
+			},
 			TTL: accessService.DefaultAccessCacheTTL,
 		}
 	})
@@ -147,7 +155,8 @@ func (k *kernel) accessServiceContainer() *accessService.AccessService {
 
 // RegisterAccessRESTController wires /user/me/access and the role endpoints.
 func (k *kernel) RegisterAccessRESTController() accessREST.AccessController {
-	return accessREST.AccessController{Roles: k.accessServiceContainer()}
+	service := k.accessServiceContainer()
+	return accessREST.AccessController{Roles: service, Settings: service}
 }
 
 // ================================= REST ===================================
@@ -167,9 +176,14 @@ func (k *kernel) RegisterIAMRESTMiddleware() iamMiddleware.IAMMiddleware {
 // RegisterLeadRESTCommandController performs dependency injection to the RegisterLeadRESTCommandController
 func (k *kernel) RegisterLeadRESTCommandController() leadREST.LeadCommandController {
 	service := k.leadCommandServiceContainer()
+	trustedProxyCIDRs, err := clientip.ParseTrustedProxyCIDRs(os.Getenv("REGISTRATION_TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Printf("[security] event=lead_trusted_proxy_config_invalid err=%v", err)
+	}
 
 	controller := leadREST.LeadCommandController{
 		LeadCommandServiceInterface: service,
+		TrustedProxyCIDRs:           trustedProxyCIDRs,
 	}
 
 	return controller
@@ -184,7 +198,10 @@ func (k *kernel) RegisterDockerInferenceProxy() dockerInferenceProxy.DockerInfer
 // RegisterOrthancProxy performs dependency injection to the RegisterOrthancProxy
 func (k *kernel) RegisterOrthancProxy() orthancProxy.OrthancProxy {
 	return orthancProxy.OrthancProxy{
-		TenantStudies: orthancTenantStudyRepository(),
+		TenantStudies: orthancVisibleStudyRepository(),
+		Uploads:       orthancStudyUploadRepository(),
+		UploaderNames: k.userQueryServiceContainer(),
+		Audit:         orthancUploadAudit(),
 	}
 }
 
@@ -192,6 +209,61 @@ func orthancTenantStudyRepository() *orthancRepository.OrthancTenantStudyReposit
 	return &orthancRepository.OrthancTenantStudyRepository{
 		PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
 		DefaultTenantID:               orthancRepository.DefaultTenantID(),
+	}
+}
+
+func orthancStudyUploadRepository() *orthancRepository.OrthancStudyUploadRepository {
+	return &orthancRepository.OrthancStudyUploadRepository{
+		PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+	}
+}
+
+// orthancVisibleStudyRepository answers which studies a signed-in user may
+// read: the tenant's studies plus the user's own uploads.
+func orthancVisibleStudyRepository() *orthancRepository.UploadAwareTenantStudies {
+	return &orthancRepository.UploadAwareTenantStudies{
+		Owners:  orthancTenantStudyRepository(),
+		Uploads: orthancStudyUploadRepository(),
+		Intact:  orthancUploadIntegrity.Intact,
+	}
+}
+
+// orthancUploadIntegrity is shared so its short cache serves every reader.
+var orthancUploadIntegrity = &orthancService.UploadIntegrity{
+	OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") },
+}
+
+func orthancUploadAudit() *orthancService.ElasticsearchUploadAudit {
+	audit := &orthancService.ElasticsearchUploadAudit{}
+	if elasticsearchDBHandler != nil {
+		audit.Indexer = elasticsearchDBHandler
+	}
+	return audit
+}
+
+// RegisterOrthancUploadController performs dependency injection to the uploaded studies controller
+func (k *kernel) RegisterOrthancUploadController() orthancREST.OrthancUploadController {
+	return orthancREST.OrthancUploadController{
+		Uploads: orthancStudyUploadRepository(),
+		Modality: &orthancService.UploadModality{
+			Uploads:        orthancStudyUploadRepository(),
+			Owners:         orthancTenantStudyRepository(),
+			OrthancBaseURL: os.Getenv("ORTHANC_BASE_URL"),
+			Audit:          orthancUploadAudit(),
+		},
+	}
+}
+
+// OrthancUploadRetention deletes expired uploads from the shared Orthanc.
+func OrthancUploadRetention() *orthancService.UploadRetention {
+	m.Lock()
+	defer m.Unlock()
+
+	return &orthancService.UploadRetention{
+		Uploads:        orthancStudyUploadRepository(),
+		Owners:         orthancTenantStudyRepository(),
+		OrthancBaseURL: os.Getenv("ORTHANC_BASE_URL"),
+		Audit:          orthancUploadAudit(),
 	}
 }
 
@@ -214,6 +286,9 @@ func (k *kernel) RegisterElasticsearchRESTQueryController() elasticsearchREST.El
 
 	controller := elasticsearchREST.ElasticsearchQueryController{
 		ElasticsearchQueryServiceInterface: service,
+	}
+	if elasticsearchDBHandler != nil {
+		controller.MedLog = elasticsearchDBHandler
 	}
 
 	return controller
@@ -281,10 +356,23 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	}
 	// Returns at once unless MODEL_GPU_PLACEMENT=auto.
 	autoGPUPlacementOnce.Do(func() { go gpuAdministration.RunAutoPlacement(context.Background()) })
+	modelWakeOnce.Do(func() {
+		modelWake = inferenceService.NewModelWakeServiceFromEnv()
+		modelWake.Models = service.InferenceQueryRepositoryInterface
+		modelWake.Docker = dockerSDK
+		modelWake.GPUs = gpuAdministration
+		modelWake.RefuseLifecycle = service.RefuseLifecycleDuringDeployment
+		log.Printf("[model-wake] enabled: %s", modelWake)
+		go modelWake.RunIdleSleep(context.Background())
+	})
 	controller := inferenceREST.InferenceCommandController{
-		ModelArtifacts:                              k.inferenceQueryServiceContainer(),
-		GPUAdministration:                           gpuAdministration,
-		InferenceCommandServiceInterface:            service,
+		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
+		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
+		ViewerUploads:                    orthancStudyUploadRepository(),
+		ModelWake:                        modelWake,
+		SleepingModels:                   k.inferenceQueryServiceContainer(),
+		GPUAdministration:                gpuAdministration,
+		InferenceCommandServiceInterface: service,
 		ModelDeploymentOperationSubscriberInterface: modelDeploymentEventBroker,
 		ModelDeploymentEventHeartbeatInterval:       20 * time.Second,
 	}
@@ -471,11 +559,13 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		ProcessingReconciliationMetricsRecorder: &inferenceService.LoggingProcessingReconciliationMetricsRecorder{},
 		AutoRunExpireAfter:                      inferenceService.ConfiguredAutoRunExpireAfter(),
 		WorklistNotificationAudienceRepository:  processingRunRepository,
-		TenantStudies:                           orthancTenantStudyRepository(),
+		TenantStudies:                           orthancVisibleStudyRepository(),
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
+		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
+		MedLog:                                  medLogRecorder(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -489,9 +579,53 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 	return service
 }
 
+// medLogRecorder logs direct /predict executions in the AI usage log.
+func medLogRecorder() inferenceService.MedLogRecorder {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// medLogRuns resolves the execution of a study-service job for run labels.
+func medLogRuns() inferenceService.StudyServiceJobExecutionResolver {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
+}
+
+// MedLogIntakeHandler serves POST /v1/internal/medlog/events for other
+// services' AI usage events.
+func MedLogIntakeHandler() *medlogintake.Handler {
+	m.Lock()
+	defer m.Unlock()
+
+	handler := &medlogintake.Handler{Tokens: medlogintake.FromEnv()}
+	if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+		handler.Intake = &medlog.Intake{DB: postgresqlDBHanddler.Conn}
+	}
+	return handler
+}
+
+// MedLogWorker chains the AI usage log outbox and ships it to Elasticsearch.
+func MedLogWorker() *medlog.Worker {
+	m.Lock()
+	defer m.Unlock()
+
+	worker := &medlog.Worker{DB: postgresqlDBHanddler.Conn, Indexer: elasticsearchDBHandler}
+	if dir := strings.TrimSpace(os.Getenv("MEDLOG_ARCHIVE_DIR")); dir != "" {
+		worker.Archive = &medlog.Archive{Dir: dir}
+	}
+	return worker
+}
+
+// configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
+// It is on unless set to an explicit false: a job without a processing run is
+// logged without the run that says who or what started it.
 func configuredProcessingRunIDRequirement() bool {
 	required, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("INFERENCE_REQUIRE_PROCESSING_RUN_ID")))
-	return err == nil && required
+	return err != nil || required
 }
 
 func configuredStudyServiceDispatchConcurrency() int {
@@ -517,6 +651,7 @@ func OrthancTenantStudySync() *orthancService.TenantStudySync {
 
 	return &orthancService.TenantStudySync{
 		Store:           orthancTenantStudyRepository(),
+		Uploads:         orthancStudyUploadRepository(),
 		OrthancBaseURL:  os.Getenv("ORTHANC_BASE_URL"),
 		DefaultTenantID: orthancRepository.DefaultTenantID(),
 	}
@@ -539,7 +674,7 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 				FirebaseAdminSDK: firebaseAdminSDK,
 			},
 		},
-		OrthancTenantStudyRepositoryInterface: orthancTenantStudyRepository(),
+		OrthancTenantStudyRepositoryInterface: orthancVisibleStudyRepository(),
 		OrthancAPIInterface:                   orthancAPI,
 		TenantQueryServiceInterface:           k.tenantQueryServiceContainer(),
 		ElasticsearchCommandServiceInterface:  k.elasticsearchCommandServiceContainer(),
@@ -548,6 +683,10 @@ func OrthancCommandServiceDI() *orthancService.OrthancCommandService {
 			Results: k.inferenceQueryServiceContainer(),
 			Studies: orthancAPI,
 		},
+		LiveUploads: orthancStudyUploadRepository(),
+	}
+	if recorder, ok := medLogRecorder().(*medlog.Recorder); ok && recorder != nil {
+		service.MedLog = recorder
 	}
 
 	return service
@@ -634,7 +773,12 @@ func (k *kernel) iamQueryServiceContainer() *iamService.IAMQueryService {
 }
 
 func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceCommandService {
-	return InferenceCommandServiceDI()
+	service := InferenceCommandServiceDI()
+	if service.UpstreamResults == nil {
+		// Upstream model inputs read stored results through the query side.
+		service.UpstreamResults = k.inferenceQueryServiceContainer()
+	}
+	return service
 }
 
 func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQueryService {
@@ -669,7 +813,9 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunLabelProvider:                  studyResults,
+		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
+		UpstreamInputsDeriver:             dockerInferenceAPI,
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),
@@ -711,7 +857,7 @@ func (k *kernel) orthancQueryServiceContainer() *orthancService.OrthancQueryServ
 		OrthancQueryRepositoryInterface: &orthancRepository.OrthancQueryRepositoryCircuitBreaker{
 			OrthancQueryRepositoryInterface: repository,
 		},
-		OrthancTenantStudyRepositoryInterface: orthancTenantStudyRepository(),
+		OrthancTenantStudyRepositoryInterface: orthancVisibleStudyRepository(),
 		OrthancAPIInterface:                   orthancAPI,
 		TenantQueryServiceInterface:           k.tenantQueryServiceContainer(),
 		ElasticsearchCommandServiceInterface:  k.elasticsearchCommandServiceContainer(),
@@ -934,7 +1080,7 @@ func registerHandlers() {
 	}
 
 	// init docker inference api
-	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{}
+	dockerInferenceAPI = &dockerinference.DockerInferenceAPI{ControlTokens: dockerSDK, Addresses: dockerSDK}
 	managerConfig, managerErr := modelmanager.ConfigFromEnv(os.Getenv)
 	if managerErr != nil {
 		log.Fatalf("[SERVER] invalid model manager configuration: %v", managerErr)
@@ -1121,7 +1267,10 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunInferenceIngestionRetrievalWorkerHandler()
 			go RunInferenceIngestionReconciliationWorkerHandler()
 			go RunOrthancLocalStudiesCacheHandler()
+			go RunOrthancModalityRightsHandler()
 			go RunOrthancTenantStudySyncHandler()
+			go RunOrthancUploadRetentionHandler()
+			go RunMedLogWorkerHandler()
 		})
 	}
 	return k

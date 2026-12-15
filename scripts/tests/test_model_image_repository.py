@@ -33,7 +33,7 @@ class ModelImageRepositoryTests(unittest.TestCase):
 
     def test_repository_mapping_resolves_documented_model(self):
         repository = MAPPING.resolve_image_repository(
-            REPOSITORY_ROOT / "model-examples" / "DeepCORO-SYNTAX",
+            REPOSITORY_ROOT / "inference-models" / "DeepCORO-SYNTAX",
             mapping_path=MAPPING_PATH,
             repository_root=REPOSITORY_ROOT,
         )
@@ -54,7 +54,7 @@ class ModelImageRepositoryTests(unittest.TestCase):
             "not approved",
         ):
             MAPPING.resolve_image_repository(
-                REPOSITORY_ROOT / "model-examples" / "CIED-AI",
+                REPOSITORY_ROOT / "inference-models" / "CIED-AI",
                 mapping_path=MAPPING_PATH,
                 repository_root=REPOSITORY_ROOT,
             )
@@ -72,7 +72,7 @@ class ModelImageRepositoryTests(unittest.TestCase):
             cases = (
                 {
                     "schemaVersion": 2,
-                    "repositories": {"model-examples/A": "heartwisehub/a"},
+                    "repositories": {"inference-models/A": "heartwisehub/a"},
                 },
                 {
                     "schemaVersion": 1,
@@ -80,13 +80,13 @@ class ModelImageRepositoryTests(unittest.TestCase):
                 },
                 {
                     "schemaVersion": 1,
-                    "repositories": {"model-examples/A": "HeartWiseHub/A"},
+                    "repositories": {"inference-models/A": "HeartWiseHub/A"},
                 },
                 {
                     "schemaVersion": 1,
                     "repositories": {
-                        "model-examples/A": "heartwisehub/shared",
-                        "model-examples/B": "heartwisehub/shared",
+                        "inference-models/A": "heartwisehub/shared",
+                        "inference-models/B": "heartwisehub/shared",
                     },
                 },
             )
@@ -101,7 +101,7 @@ class ModelImageRepositoryTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             result = MAPPING.main(
                 [
-                    "model-examples/DeepCORO-SYNTAX",
+                    "inference-models/DeepCORO-SYNTAX",
                     "--mapping",
                     str(MAPPING_PATH),
                 ]

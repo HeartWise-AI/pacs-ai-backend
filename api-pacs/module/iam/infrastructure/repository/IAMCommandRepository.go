@@ -157,6 +157,7 @@ func (repository *IAMCommandRepository) SetTokenSession(data repositoryTypes.Set
 		Role:       data.Role,
 		Generation: entity.SessionGeneration,
 	}
+	session.Signature = signTokenSession(data.SessionID, session)
 
 	// convert to string
 	encodedStr, _ := json.Marshal(session)

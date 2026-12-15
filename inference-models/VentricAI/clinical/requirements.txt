@@ -1,0 +1,11 @@
+# The environment VentricAI's V11 models were exported in (VentricAI external_validation/pyproject.toml):
+# a .tabpfn_fit must be loaded with the tabpfn and scikit-learn versions that saved it, and the scores
+# equal VentricAI's only in this environment. torch==2.12.0 (CPU) is installed first in the Dockerfile.
+numpy==2.2.6
+pandas==2.3.3
+scikit-learn==1.7.2
+tabpfn==8.0.3
+huggingface_hub==1.33.0
+pydantic==2.14.4
+fastapi==0.115.6
+uvicorn==0.34.0

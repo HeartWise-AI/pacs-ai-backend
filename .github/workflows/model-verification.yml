@@ -3,8 +3,8 @@ name: Model verification
 on:
   pull_request:
     paths:
-      - "model-examples/**"
-      - "model-template/**"
+      - "inference-models/**"
+      - "inference-model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
       - ".claude/skills/pacs-ai-model-verification/**"
@@ -16,8 +16,8 @@ on:
   push:
     branches: [master]
     paths:
-      - "model-examples/**"
-      - "model-template/**"
+      - "inference-models/**"
+      - "inference-model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
       - ".claude/skills/pacs-ai-model-verification/**"
@@ -37,7 +37,7 @@ on:
           - source
           - image
       model_directory:
-        description: Model directory under model-examples/
+        description: Model directory under inference-models/
         required: true
         type: string
       image_reference:

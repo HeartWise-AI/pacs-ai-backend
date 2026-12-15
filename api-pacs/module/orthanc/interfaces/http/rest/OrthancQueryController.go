@@ -125,6 +125,9 @@ func (controller *OrthancQueryController) FindModalityStudies(w http.ResponseWri
 		case apiError.MissingRecord:
 			httpCode = http.StatusNotFound
 			errorMsg = "DICOM modality not found."
+		case apiError.ForbiddenAccess:
+			httpCode = http.StatusForbidden
+			errorMsg = "C-FIND is not enabled for this modality."
 		case apiError.OrthancError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Orthanc service encountered an error or timeout."

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -15,10 +14,24 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-type DockerInferenceAPI struct{}
+// ModelControlTokens resolves the lifecycle credential of a model container by
+// the name it answers to on the model network.
+type ModelControlTokens interface {
+	ModelControlToken(ctx context.Context, containerName string) (string, error)
+}
+
+type DockerInferenceAPI struct {
+	ControlTokens ModelControlTokens
+	Addresses     ModelAddresses
+}
 
 var metadataClient = newMetadataClient()
-var predictionClient = &http.Client{Timeout: 5 * time.Minute}
+var predictionClient = &http.Client{
+	Timeout: 5 * time.Minute,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // GetModelInfo gets the model info from the docker inference API
 func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName string) (types.GetModelInfoResponse, error) {
@@ -50,7 +63,12 @@ func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName str
 
 // GetModelFacts gets the model facts from the docker inference API
 func (d *DockerInferenceAPI) GetModelFacts(ctx context.Context, containerName string) (types.GetModelFactsResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/api/inference/model-facts", containerName), nil)
+	url, err := d.modelURL(ctx, containerName, "/api/inference/model-facts")
+	if err != nil {
+		log.Printf("Error: %v", err)
+		return types.GetModelFactsResponse{}, errors.New(apiError.DockerInferenceError)
+	}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		log.Printf("Error: %v", err)
 		return types.GetModelFactsResponse{}, errors.New(apiError.DockerInferenceError)
@@ -108,7 +126,12 @@ func (d *DockerInferenceAPI) Predict(ctx context.Context, containerName string, 
 		body = buf
 	}
 
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://%s/api/inference/predict", containerName), body)
+	url, err := d.modelURL(ctx, containerName, "/api/inference/predict")
+	if err != nil {
+		log.Println("Error:", err)
+		return types.PredictResponse{}, errors.New(apiError.DockerInferenceError)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, body)
 	if err != nil {
 		log.Println("Error:", err)
 		return types.PredictResponse{}, errors.New(apiError.DockerInferenceError)

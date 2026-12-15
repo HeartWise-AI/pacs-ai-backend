@@ -141,6 +141,7 @@ func TestGetProcessingRunDetailUsesPathRunAndAuthenticatedTenant(t *testing.T) {
 }
 
 func TestGetProcessingRunExecutionResultUsesAuthenticatedTenantAndBothPathIDs(t *testing.T) {
+	t.Setenv("PACS_RESEARCH_MODEL_IDS", "EchoAlign") // the mechanism; no model is research by default
 	service := &worklistQueryService{result: serviceTypes.ProcessingRunExecutionResult{
 		RunID: "run-7", ExecutionID: "execution-9", StudyInstanceUID: "1.2.3",
 		Result: json.RawMessage(`{"score":24.5}`),

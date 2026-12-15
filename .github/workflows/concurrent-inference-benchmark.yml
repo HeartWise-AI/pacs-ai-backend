@@ -6,8 +6,8 @@ on:
       - ".github/workflows/concurrent-inference-benchmark.yml"
       - ".gitignore"
       - "docs/concurrent-inference-benchmark.md"
-      - "model-template/request_payload.py"
-      - "model-template/request_tester.py"
+      - "inference-model-template/request_payload.py"
+      - "inference-model-template/request_tester.py"
       - "scripts/benchmark_concurrent_inference.py"
       - "scripts/concurrent-inference.example.json"
       - "scripts/requirements_concurrent_inference.txt"
@@ -16,8 +16,8 @@ on:
     branches: [master]
     paths:
       - ".github/workflows/concurrent-inference-benchmark.yml"
-      - "model-template/request_payload.py"
-      - "model-template/request_tester.py"
+      - "inference-model-template/request_payload.py"
+      - "inference-model-template/request_tester.py"
       - "scripts/benchmark_concurrent_inference.py"
       - "scripts/requirements_concurrent_inference.txt"
       - "scripts/tests/test_concurrent_inference_benchmark.py"
@@ -51,7 +51,7 @@ jobs:
       - name: Lint benchmark code
         run: >-
           ruff check
-          model-template/request_payload.py
+          inference-model-template/request_payload.py
           scripts/benchmark_concurrent_inference.py
           scripts/tests/test_concurrent_inference_benchmark.py
 

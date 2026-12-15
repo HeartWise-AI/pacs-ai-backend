@@ -131,6 +131,9 @@ type CreateViewerModelRun struct {
 	SeriesInstanceUIDs []string
 	// Modality is an optional DICOM modality (e.g. "XA") for multi-modality models.
 	Modality string
+	// Origin is what in the viewer started the run (viewer-request,
+	// upload-autorun, wake-run), recorded in the AI usage log.
+	Origin string
 }
 
 // CreateViewerModelRunResult describes the created run and its single execution.
@@ -140,4 +143,14 @@ type CreateViewerModelRunResult struct {
 	ModelID      string
 	ModelName    string
 	ModelVersion string
+}
+
+// DeriveUpstreamInputs previews the form values a model computes from the
+// stored results of the runs the user picked (docs/upstream-model-inputs.md).
+type DeriveUpstreamInputs struct {
+	TenantID         string
+	StudyInstanceUID string
+	ModelRef         string
+	UpstreamRuns     map[string]string
+	AllowModel       func(modelID string) bool
 }

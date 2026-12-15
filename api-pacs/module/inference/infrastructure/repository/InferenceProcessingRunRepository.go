@@ -728,6 +728,13 @@ func insertProcessingRunPlan(ctx context.Context, tx *sqlx.Tx, data types.Create
 	`, data.Run.ID, data.Run.TenantID, data.Run.StudyInstanceUID, runNumber, data.Run.RunTrigger, data.Run.Phase, data.Run.RequestedByUserID); err != nil {
 		return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 	}
+	// Before the executions: the AI usage log trigger reads the origin when
+	// each execution is inserted.
+	if origin := strings.TrimSpace(data.Run.RunOrigin); origin != "" {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO ingestion_processing_run_origins (run_id, origin) VALUES ($1, $2)`, run.ID, origin); err != nil {
+			return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
+		}
+	}
 
 	executions := make([]entity.InferenceIngestionProcessingJob, 0, len(data.Executions))
 	for _, expected := range data.Executions {
@@ -932,6 +939,27 @@ func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecution
 	`, map[string]interface{}{
 		"tenant_id": tenantID, "processing_run_id": processingRunID,
 		"candidate_id": candidateID, "model_name": modelName,
+	}, &execution)
+	return execution, processingRunError(err)
+}
+
+// SelectProcessingRunExecutionByStudyServiceJob finds a run's execution by the
+// study-service job that ran it: the callback of a model renamed in
+// study-service (EchoAlign) no longer carries the name the execution was
+// created with.
+func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error) {
+	var execution entity.InferenceIngestionProcessingJob
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(`
+		SELECT jobs.* FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
+		WHERE runs.tenant_id = :tenant_id
+		  AND jobs.tenant_id = :tenant_id
+		  AND runs.id = :processing_run_id
+		  AND jobs.candidate_id = :candidate_id
+		  AND jobs.study_service_job_id = :study_service_job_id
+	`, map[string]interface{}{
+		"tenant_id": tenantID, "processing_run_id": processingRunID,
+		"candidate_id": candidateID, "study_service_job_id": studyServiceJobID,
 	}, &execution)
 	return execution, processingRunError(err)
 }

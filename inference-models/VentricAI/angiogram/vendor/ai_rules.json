@@ -1,0 +1,92 @@
+{
+ "_doc": "AI-input rules of the V11 models, copied from AI_Features/thresholds_v8.json (AKI models) and thresholds_v7.json (MACE/HF models) on main: heads and thresholds chosen on the DeepCORO val split. Runner columns: {head}_pred. calcif = sum of the heads; occlusion / thrombus = 1 if the max of the heads >= threshold. Aggregates only.",
+ "versions": {
+  "aki": {
+   "source": "AI_Features/thresholds_v8.json",
+   "calcif_burden": {
+    "heads": [
+     "prox_rca_calcif_binary",
+     "mid_rca_calcif_binary",
+     "dist_rca_calcif_binary",
+     "pda_calcif_binary",
+     "posterolateral_calcif_binary",
+     "left_main_calcif_binary",
+     "prox_lad_calcif_binary",
+     "mid_lad_calcif_binary",
+     "D1_calcif_binary",
+     "D2_calcif_binary",
+     "prox_lcx_calcif_binary",
+     "mid_lcx_calcif_binary",
+     "om1_calcif_binary",
+     "om2_calcif_binary",
+     "bx_calcif_binary"
+    ]
+   },
+   "occlusion_any": {
+    "heads": [
+     "prox_rca_cto",
+     "mid_rca_cto",
+     "dist_rca_cto",
+     "prox_lad_cto",
+     "mid_lad_cto",
+     "D1_cto",
+     "D2_cto",
+     "prox_lcx_cto",
+     "mid_lcx_cto",
+     "om1_cto"
+    ],
+    "threshold": 0.3261147
+   },
+   "thrombus_any": {
+    "heads": [
+     "prox_rca_thrombus",
+     "mid_rca_thrombus",
+     "dist_rca_thrombus",
+     "prox_lad_thrombus",
+     "mid_lad_thrombus"
+    ],
+    "threshold": 0.24653733
+   }
+  },
+  "macehf": {
+   "source": "AI_Features/thresholds_v7.json",
+   "calcif_burden": {
+    "heads": [
+     "prox_rca_calcif_binary",
+     "mid_rca_calcif_binary",
+     "dist_rca_calcif_binary",
+     "pda_calcif_binary",
+     "left_main_calcif_binary",
+     "prox_lad_calcif_binary",
+     "mid_lad_calcif_binary",
+     "D1_calcif_binary",
+     "D2_calcif_binary",
+     "prox_lcx_calcif_binary",
+     "mid_lcx_calcif_binary",
+     "om2_calcif_binary",
+     "bx_calcif_binary"
+    ]
+   },
+   "occlusion_any": {
+    "heads": [
+     "prox_rca_cto",
+     "mid_rca_cto",
+     "dist_rca_cto",
+     "prox_lad_cto",
+     "mid_lad_cto",
+     "prox_lcx_cto"
+    ],
+    "threshold": 0.3261147
+   },
+   "thrombus_any": {
+    "heads": [
+     "prox_rca_thrombus",
+     "mid_rca_thrombus",
+     "prox_lad_thrombus",
+     "mid_lad_thrombus"
+    ],
+    "threshold": 0.25144282
+   }
+  }
+ }
+}

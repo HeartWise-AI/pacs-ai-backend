@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	inferenceApplication "api-pacs/module/inference/application"
@@ -72,9 +74,109 @@ type InferenceCommandService struct {
 	// AllowedImageNamespace limits the images AddInferenceModel may run: a
 	// comma-separated list of registry namespaces (MODEL_ALLOWED_IMAGE_NAMESPACES).
 	// Empty means modelupgrade.DefaultAllowedImageNamespace.
-	AllowedImageNamespace                   string
+	AllowedImageNamespace string
+	// PredictDownloadLimits bound the DICOM a prediction downloads; a zero
+	// limit applies the minimal one.
+	PredictDownloadLimits                   PredictDownloadLimits
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
+	// MedLog records direct /predict executions and internal gateway calls in
+	// the AI usage log. Jobs are logged by the database trigger of migration
+	// 000019. Nil skips it.
+	MedLog MedLogRecorder
+	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
+	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
+	UpstreamResults UpstreamResultResolver
+}
+
+// MedLogRecorder logs model executions in the AI usage log.
+type MedLogRecorder interface {
+	StartExecution(ctx context.Context, tenantID, runPrefix, parentEventID string, source medlog.Source, started time.Time) (medlog.Execution, error)
+	FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, finished time.Time) error
+	StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error)
+}
+
+// medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.
+const medLogWriteTimeout = 5 * time.Second
+
+// executionLog logs one model execution the service runs without a job: its
+// inference-start before the model is called, its human-output after. A
+// failed write is reported in the service log and never fails the prediction.
+type executionLog struct {
+	recorder  MedLogRecorder
+	tenantID  string
+	runPrefix string
+	parent    string
+	source    medlog.Source
+	execution medlog.Execution
+}
+
+// start logs the inference-start. Called once the call is admitted (quota
+// reserved, deployment pinned), right before the model call.
+func (l *executionLog) start(ctx context.Context) {
+	if l == nil || l.recorder == nil {
+		return
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	execution, err := l.recorder.StartExecution(logCtx, l.tenantID, l.runPrefix, l.parent, l.source, time.Now())
+	if err != nil {
+		log.Printf("[medlog] cannot log the start of a %s execution on %s: %v", l.source.Source, l.source.ContainerName, err)
+		return
+	}
+	l.execution = execution
+}
+
+// finish logs the human-output of a started execution: completed, or failed
+// when predictErr is set. An execution that never started logs nothing.
+func (l *executionLog) finish(ctx context.Context, predictErr error) {
+	if l == nil || l.recorder == nil || l.execution.RunID == "" {
+		return
+	}
+	source := l.source
+	source.Status = "completed"
+	if predictErr != nil {
+		source.Status = "failed"
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	if err := l.recorder.FinishExecution(logCtx, l.execution, source, time.Now()); err != nil {
+		log.Printf("[medlog] cannot log the output of %s: %v", l.execution.RunID, err)
+	}
+}
+
+// setLocal adds a local x- field to the execution's events.
+func (l *executionLog) setLocal(key, value string) {
+	if l.source.Local == nil {
+		l.source.Local = map[string]any{}
+	}
+	l.source.Local[key] = value
+}
+
+// runID is the execution's run_id in the log, empty when it was not logged.
+func (l *executionLog) runID() string {
+	if l == nil {
+		return ""
+	}
+	return l.execution.RunID
+}
+
+// directPredictionLog prepares the log of a direct /predict execution.
+func (service *InferenceCommandService) directPredictionLog(tenantID, containerName string, userID *string, data types.PredictInferenceModel) *executionLog {
+	if service.MedLog == nil {
+		return nil
+	}
+	source := medlog.Source{
+		Source:             medlog.SourceDirectPredict,
+		ModelName:          containerName,
+		ContainerName:      containerName,
+		StudyInstanceUID:   data.StudyInstanceUID,
+		SeriesInstanceUIDs: data.SeriesInstanceUIDs,
+	}
+	if userID != nil {
+		source.UserID = *userID
+	}
+	return &executionLog{recorder: service.MedLog, tenantID: tenantID, runPrefix: medlog.RunPrefixDirectPredict, source: source}
 }
 
 // ManagedPredictor is the admission boundary shared by user and internal inference.
@@ -379,6 +481,7 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 			RunTrigger:        trigger,
 			Phase:             entity.InferenceIngestionProcessingRunPhaseQueued,
 			RequestedByUserID: requestedByUserID,
+			RunOrigin:         data.RunOrigin,
 		},
 		Executions: expected,
 	})
@@ -520,6 +623,20 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		existing, err = service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
 			ctx, candidate.TenantID, processingRunID, candidate.ID, modelName,
 		)
+		// A model renamed in study-service (EchoAlign) calls back with its new
+		// name: find the execution by the study-service job that ran it and
+		// keep the name the execution was created with.
+		if err != nil && err.Error() == apiError.MissingRecord && studyServiceJobID != nil {
+			if finder, ok := service.InferenceProcessingRunRepositoryInterface.(executionByStudyServiceJobFinder); ok {
+				byJob, findErr := finder.SelectProcessingRunExecutionByStudyServiceJob(
+					ctx, candidate.TenantID, processingRunID, candidate.ID, *studyServiceJobID,
+				)
+				if findErr == nil {
+					log.Printf("[Ingestion callback] execution matched by study-service job: callback model name differs from %q", byJob.ModelName)
+					existing, err, modelName = byJob, nil, strings.TrimSpace(byJob.ModelName)
+				}
+			}
+		}
 	} else {
 		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
 	}
@@ -745,6 +862,12 @@ func callbackPointerMismatch(incoming string, expected *string) bool {
 	return strings.TrimSpace(incoming) != strings.TrimSpace(*expected)
 }
 
+// executionByStudyServiceJobFinder finds a run's execution by its
+// study-service job.
+type executionByStudyServiceJobFinder interface {
+	SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error)
+}
+
 func processingCallbackMatchesExecution(
 	execution entity.InferenceIngestionProcessingJob,
 	candidate entity.InferenceIngestionCandidate,
@@ -802,8 +925,22 @@ func normalizeRegistrationImage(dockerImage, namespaces string) (string, error) 
 	return "", lastErr
 }
 
+var registrationContainerName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$`)
+
+// inet_aton reads a lone decimal or hexadecimal number as an IPv4 address.
+var numericAddressName = regexp.MustCompile(`^(?:[0-9]+|0[xX][0-9A-Fa-f]*)$`)
+
+// validRegistrationContainerName accepts one DNS label that no resolver reads
+// as an IP address, since the name becomes the model's container hostname.
+func validRegistrationContainerName(name string) bool {
+	return registrationContainerName.MatchString(name) && !numericAddressName.MatchString(name)
+}
+
 // AddInferenceModel adds an inference model
 func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
+	if !validRegistrationContainerName(data.Name) {
+		return errors.New(apiError.InvalidPayload)
+	}
 	image, err := normalizeRegistrationImage(data.DockerImage, service.AllowedImageNamespace)
 	if err != nil {
 		return errors.New(apiError.InvalidPayload)
@@ -3144,6 +3281,12 @@ func (service *InferenceCommandService) tenantRetrievedStudy(ctx context.Context
 
 // GenerateInferenceModelPredictRequest generates a predict request for inference model
 func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx context.Context, tenantID, containerID string, data types.PredictInferenceModel) (dockerInferenceTypes.PredictRequest, string, error) {
+	payload := service.newPredictPayloadBudget()
+	defer payload.close()
+	return service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
+}
+
+func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx context.Context, tenantID, containerID string, data types.PredictInferenceModel, payload *predictPayloadBudget) (dockerInferenceTypes.PredictRequest, string, error) {
 	if err := validateBoundedPredictInput(data, configuredInferenceInputLimits()); err != nil {
 		ObserveInferenceInputRejection("invalid_input")
 		log.Printf("[security] event=inference_input_rejected reason=invalid_input tenant_id=%s container_id=%s series_count=%d", tenantID, containerID, len(data.SeriesInstanceUIDs))
@@ -3189,96 +3332,53 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 		return dockerInferenceTypes.PredictRequest{}, "", err
 	}
 
+	instances, err := service.listPredictInstances(ctx, data.StudyInstanceUID, data.SeriesInstanceUIDs, payload.limits.MaxInstancesPerSeries)
+	if err != nil {
+		return dockerInferenceTypes.PredictRequest{}, "", service.rejectPredictDownload(tenantID, containerID, err)
+	}
+
 	seriesInstanceImages := map[int]map[int]string{}
 	seriesInstanceMetadata := map[int]map[int]interface{}{}
+
+	var m sync.Mutex
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(payload.limits.MaxParallelDownloads)
 
 	// check payload type
 	// if supportedDicomTags = ["*"]
 	if len(modelInfo.Data.SupportedDicomTags) == 1 && modelInfo.Data.SupportedDicomTags[0] == "*" {
 		/// ---------------------- for DICOM images
-		// purposely re-implementing the series ininstances loop because of potential refactors and differences vs metadata
-
-		// get series instances
-		var m = sync.Mutex{}
-		eg, egCtx := errgroup.WithContext(ctx)
-
-		// set limit
-		eg.SetLimit(len(data.SeriesInstanceUIDs))
-
-		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
-			func(seriesInstanceUID string) {
-				eg.Go(func() error {
-					m.Lock()
-					defer m.Unlock()
-
-					// get instances
-					instances, err := service.OrthancAPIInterface.GetDICOMWebSeriesInstances(egCtx, data.StudyInstanceUID, seriesInstanceUID)
-					if err != nil {
-						return err
-					}
-
-					var mInstance = sync.Mutex{}
-					egInstance, egInstanceCtx := errgroup.WithContext(egCtx)
-
-					// set limit
-					egInstance.SetLimit(len(instances))
-
-					for _, instance := range instances {
-						func(instance map[string]interface{}) {
-							egInstance.Go(func() error {
-								seriesNumber := int(instance["00200011"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-								sopInstanceUID := instance["00080018"].(map[string]interface{})["Value"].([]interface{})[0].(string)
-
-								// assign by series number if doesnt exist yet
-								if _, ok := seriesInstanceImages[seriesNumber]; !ok {
-									seriesInstanceImages[seriesNumber] = make(map[int]string)
-								}
-
-								var sopInstanceNumber int
-
-								// check for RTSTRUCT
-								if instance["00080016"].(map[string]interface{})["Value"].([]interface{})[0].(string) == "1.2.840.10008.5.1.4.1.1.481.3" {
-									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
-								} else {
-									// if a study got series but no instance, skip it
-									if _, ok := instance["00200013"]; !ok {
-										log.Println("[dicom-web] skipping because 00200013 is missing")
-										return nil
-									}
-
-									sopInstanceNumber = int(instance["00200013"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-								}
-
-								// get instance file
-								instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, sopInstanceUID)
-								if err != nil {
-									return err
-								}
-
-								mInstance.Lock()
-								seriesInstanceImages[seriesNumber][sopInstanceNumber] = base64.StdEncoding.EncodeToString(instanceFile) // convert to base64
-								defer mInstance.Unlock()
-
-								return nil
-							})
-						}(instance)
-					}
-
-					// wait for all goroutines to finish
-					if err := egInstance.Wait(); err != nil {
-						return err
-					}
-
-					return nil
-				})
-			}(seriesInstanceUID)
+		for _, instance := range instances {
+			// assign by series number if doesnt exist yet
+			if _, ok := seriesInstanceImages[instance.seriesNumber]; !ok {
+				seriesInstanceImages[instance.seriesNumber] = make(map[int]string)
+			}
 		}
 
-		// wait for all goroutines to finish
-		if err := eg.Wait(); err != nil {
-			return dockerInferenceTypes.PredictRequest{}, "", err
-		}
+		for _, instance := range instances {
+			if instance.skip {
+				continue
+			}
 
+			eg.Go(func() (err error) {
+				defer recoverPredictWorkerPanic(&err)
+				download, err := payload.reserve(egCtx)
+				if err != nil {
+					return err
+				}
+				instanceFile, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceFile(egCtx, data.StudyInstanceUID, instance.seriesInstanceUID, instance.sopInstanceUID, download)
+				download.finish(err == nil)
+				if err != nil {
+					return err
+				}
+
+				encoded := base64.StdEncoding.EncodeToString(instanceFile) // convert to base64
+				m.Lock()
+				defer m.Unlock()
+				seriesInstanceImages[instance.seriesNumber][instance.sopInstanceNumber] = encoded
+				return nil
+			})
+		}
 	} else {
 		/// ---------------------- for DICOM metadata
 		// get allowed dicom tags
@@ -3298,127 +3398,86 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 			}
 		}
 
-		// get series instances
-		var m = sync.Mutex{}
-		eg, egCtx := errgroup.WithContext(ctx)
+		for _, instance := range instances {
+			// assign by series number if doesnt exist yet
+			if _, ok := seriesInstanceMetadata[instance.seriesNumber]; !ok {
+				seriesInstanceMetadata[instance.seriesNumber] = make(map[int]interface{})
+			}
+		}
 
-		// set limit
-		eg.SetLimit(len(data.SeriesInstanceUIDs))
+		for _, instance := range instances {
+			if instance.skip {
+				continue
+			}
 
-		for _, seriesInstanceUID := range data.SeriesInstanceUIDs {
-			func(seriesInstanceUID string) {
-				eg.Go(func() error {
-					m.Lock()
-					defer m.Unlock()
+			// assign reserved tags, in RTSTRUCT those required for RTSTRUCT
+			reservedTags := []string{"7FE00010"}
+			if instance.rtstruct {
+				reservedTags = []string{"30060020", "30060039", "30060080", "300E0002"}
+			}
+			instanceDICOMTags := slices.Clone(allowedDICOMTags)
+			for _, tag := range reservedTags {
+				if !slices.Contains(instanceDICOMTags, tag) {
+					instanceDICOMTags = append(instanceDICOMTags, tag)
+				}
+			}
 
-					// get instances
-					instances, err := service.OrthancAPIInterface.GetDICOMWebSeriesInstances(egCtx, data.StudyInstanceUID, seriesInstanceUID)
-					if err != nil {
-						return err
+			eg.Go(func() (err error) {
+				defer recoverPredictWorkerPanic(&err)
+				// get instance metadata
+				download, err := payload.reserve(egCtx)
+				if err != nil {
+					return err
+				}
+				instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egCtx, data.StudyInstanceUID, instance.seriesInstanceUID, instance.sopInstanceUID, download)
+				download.finish(false)
+				if err != nil {
+					return err
+				}
+
+				// prepare allowed instance metadata
+				allowedInstanceMetadata := map[string]interface{}{}
+
+				for _, instanceMetadataMap := range instanceMetadata {
+					for _, allowedDICOMTag := range instanceDICOMTags {
+						if _, ok := instanceMetadataMap[allowedDICOMTag]; ok {
+							allowedInstanceMetadata[allowedDICOMTag] = instanceMetadataMap[allowedDICOMTag]
+						}
 					}
 
-					var mInstance = sync.Mutex{}
-					egInstance, egInstanceCtx := errgroup.WithContext(egCtx)
-
-					// set limit
-					egInstance.SetLimit(len(instances))
-
-					for _, instance := range instances {
-						func(instance map[string]interface{}) {
-							egInstance.Go(func() error {
-								mInstance.Lock()
-								defer mInstance.Unlock()
-
-								seriesNumber := int(instance["00200011"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-								sopInstanceUID := instance["00080018"].(map[string]interface{})["Value"].([]interface{})[0].(string)
-
-								// assign by series number if doesnt exist yet
-								if _, ok := seriesInstanceMetadata[seriesNumber]; !ok {
-									seriesInstanceMetadata[seriesNumber] = make(map[int]interface{})
+					// iterate all tags and convert BulkDataURI to InlineBinary
+					for key := range allowedInstanceMetadata {
+						if metadata, ok := allowedInstanceMetadata[key].(map[string]interface{}); ok {
+							if bulkDataURI, hasBulkData := metadata["BulkDataURI"].(string); hasBulkData {
+								// convert bulk data URI to inline binary
+								download, err := payload.reserve(egCtx)
+								if err != nil {
+									return err
 								}
-
-								var sopInstanceNumber int
-								var reservedTags []string
-
-								// check for RTSTRUCT
-								if instance["00080016"].(map[string]interface{})["Value"].([]interface{})[0].(string) == "1.2.840.10008.5.1.4.1.1.481.3" {
-									sopInstanceNumber = seriesNumber // in RTSTRUCT, sopInstanceUID = seriesInstanceUID
-
-									// assign reserved tags required for RTSTRUCT
-									reservedTags = []string{"30060020", "30060039", "30060080", "300E0002"}
-								} else {
-									// if a study got series but no instance, skip it
-									if _, ok := instance["00200013"]; !ok {
-										log.Println("[dicom-web] skipping because 00200013 is missing")
-										return nil
-									}
-
-									sopInstanceNumber = int(instance["00200013"].(map[string]interface{})["Value"].([]interface{})[0].(float64))
-
-									// assign reserved tags
-									reservedTags = []string{"7FE00010"}
-								}
-
-								// filter already added reserved tags (avoid duplicates)
-								for _, tag := range reservedTags {
-									if !slices.Contains(allowedDICOMTags, tag) {
-										allowedDICOMTags = append(allowedDICOMTags, tag)
-									}
-								}
-
-								// get instance metadata
-								instanceMetadata, err := service.OrthancAPIInterface.RetrieveDICOMWebInstanceMetadata(egInstanceCtx, data.StudyInstanceUID, seriesInstanceUID, sopInstanceUID)
+								inlineBinary, err := dicomUtils.ConvertBulkDataURIToInlineBinary(egCtx, bulkDataURI, download)
+								download.finish(err == nil)
 								if err != nil {
 									return err
 								}
 
-								// prepare allowed instance metadata
-								allowedInstanceMetadata := map[string]interface{}{}
-
-								for _, instanceMetadataMap := range instanceMetadata {
-									for _, allowedDICOMTag := range allowedDICOMTags {
-										if _, ok := instanceMetadataMap[allowedDICOMTag]; ok {
-											allowedInstanceMetadata[allowedDICOMTag] = instanceMetadataMap[allowedDICOMTag]
-										}
-									}
-
-									// iterate all tags and convert BulkDataURI to InlineBinary
-									for key := range allowedInstanceMetadata {
-										if metadata, ok := allowedInstanceMetadata[key].(map[string]interface{}); ok {
-											if bulkDataURI, hasBulkData := metadata["BulkDataURI"].(string); hasBulkData {
-												// convert bulk data URI to inline binary
-												inlineBinary, err := dicomUtils.ConvertBulkDataURIToInlineBinary(bulkDataURI)
-												if err != nil {
-													return err
-												}
-
-												metadata["InlineBinary"] = inlineBinary
-												delete(metadata, "BulkDataURI")
-											}
-										}
-									}
-								}
-
-								seriesInstanceMetadata[seriesNumber][sopInstanceNumber] = allowedInstanceMetadata
-								return nil
-							})
-						}(instance)
+								metadata["InlineBinary"] = inlineBinary
+								delete(metadata, "BulkDataURI")
+							}
+						}
 					}
+				}
 
-					// wait for all goroutines to finish
-					if err := egInstance.Wait(); err != nil {
-						return err
-					}
-
-					return nil
-				})
-			}(seriesInstanceUID)
+				m.Lock()
+				defer m.Unlock()
+				seriesInstanceMetadata[instance.seriesNumber][instance.sopInstanceNumber] = allowedInstanceMetadata
+				return nil
+			})
 		}
+	}
 
-		// wait for all goroutines to finish
-		if err := eg.Wait(); err != nil {
-			return dockerInferenceTypes.PredictRequest{}, "", err
-		}
+	// wait for all goroutines to finish
+	if err := eg.Wait(); err != nil {
+		return dockerInferenceTypes.PredictRequest{}, "", service.rejectPredictDownload(tenantID, containerID, err)
 	}
 
 	actualSeriesCount := nonEmptySeriesCount(seriesInstanceImages)
@@ -3435,8 +3494,22 @@ func (service *InferenceCommandService) GenerateInferenceModelPredictRequest(ctx
 	predictRequest := dockerInferenceTypes.PredictRequest{
 		SeriesInstanceImages:   seriesInstanceImages,
 		SeriesInstanceMetadata: seriesInstanceMetadata,
-		AdditionalMetadata:     data.AdditionalMetadata,
+		AdditionalMetadata:     declaredAdditionalMetadata(modelInfo.Data.SupportedAdditionalMetadata, data.SeriesInstanceUIDs, data.AdditionalMetadata),
 		OutputMode:             dockerInferenceTypes.OutputMode(inferenceModel.OutputMode),
+	}
+
+	// The model reads other models' stored results: api-pacs resolves the runs
+	// the user picked. A client-sent upstreamResults never gets here (not declared).
+	if modelInfo.Data.UpstreamInputs != nil && service.UpstreamResults != nil {
+		if runs := UpstreamRunsFromMetadata(data.AdditionalMetadata); len(runs) > 0 {
+			results := service.UpstreamResults.ResolveUpstreamResults(ctx, tenantID, data.StudyInstanceUID, modelInfo.Data.UpstreamInputs, runs, data.AllowModel)
+			if len(results) > 0 {
+				if predictRequest.AdditionalMetadata == nil {
+					predictRequest.AdditionalMetadata = map[string]interface{}{}
+				}
+				predictRequest.AdditionalMetadata[UpstreamResultsMetadataKey] = results
+			}
+		}
 	}
 
 	// override OutputMode to JSON if ForceJSON is true
@@ -3462,12 +3535,14 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	// TODO: remove this
 	predictionStartTime := time.Now()
 
-	predictRequest, containerName, err := service.GenerateInferenceModelPredictRequest(ctx, tenantID, containerID, data)
+	payload := service.newPredictPayloadBudget()
+	defer payload.close()
+	predictRequest, containerName, err := service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err
 	}
 
-	predictionResult, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest)
+	predictionResult, err := service.runDirectPrediction(ctx, tenantID, containerID, containerName, userID, data, predictRequest)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err
 	}
@@ -3541,6 +3616,27 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	return predictionResult, nil
 }
 
+// runDirectPrediction runs a direct /predict call under the user's quota and
+// logs it: the inference-start once the quota admits the call, before the
+// model runs, the human-output after. A call the quota rejects never ran and
+// is not logged. The result names the logged run (MedLogRunID).
+func (service *InferenceCommandService) runDirectPrediction(
+	ctx context.Context,
+	tenantID, containerID, containerName string,
+	userID *string,
+	data types.PredictInferenceModel,
+	predictRequest dockerInferenceTypes.PredictRequest,
+) (dockerInferenceTypes.PredictResponse, error) {
+	execution := service.directPredictionLog(tenantID, containerName, userID, data)
+	result, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest, execution.start)
+	execution.finish(ctx, err)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	result.MedLogRunID = execution.runID()
+	return result, nil
+}
+
 func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	ctx context.Context,
 	tenantID string,
@@ -3548,6 +3644,7 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	containerName string,
 	userID *string,
 	predictRequest dockerInferenceTypes.PredictRequest,
+	admitted func(context.Context),
 ) (dockerInferenceTypes.PredictResponse, error) {
 	var quotaReservation *types.InferenceQuotaReservation
 	if userID != nil {
@@ -3565,6 +3662,9 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 		}
 	}
 
+	if admitted != nil {
+		admitted(ctx)
+	}
 	predictionResult, err := service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
 	if err != nil {
 		service.finishInferenceQuotaReservation(quotaReservation, true)
@@ -3587,9 +3687,17 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	if tenantID == "" || containerRef == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.InvalidPayload)
 	}
+	execution := service.gatewayCallLog(ctx, tenantID, containerRef)
 	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
 		pinned, err := service.PinPreparedDeployment(ctx, tenantID, deployment)
 		if err != nil {
+			if execution != nil && err.Error() == apiError.InferenceUpgradeConflict {
+				// The caller asked for a deployment that is no longer active:
+				// its job fails here, so the log says so.
+				execution.setLocal("x-error_code", "inference-upgrade-conflict")
+				execution.start(ctx)
+				execution.finish(ctx, err)
+			}
 			return dockerInferenceTypes.PredictResponse{}, err
 		}
 		containerRef = pinned
@@ -3605,7 +3713,60 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
 	}
 
-	return service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
+	if execution != nil {
+		execution.source.ContainerName = containerName
+		if execution.source.ModelName == "" {
+			execution.source.ModelName = containerName
+		}
+	}
+	execution.start(ctx)
+	result, err := service.predictPreparedInferenceModel(ctx, containerID, containerName, predictRequest)
+	execution.finish(ctx, err)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	result.MedLogRunID = execution.runID()
+	return result, nil
+}
+
+// gatewayCallLog prepares the log of a call through the internal inference
+// gateway. The call serves a run another service logs (study-service's
+// ss:<job>, or the api-pacs execution that dispatched the job): it is logged
+// as that run's child, trigger gateway-call, under its own run_id gw-<uuid>,
+// so it is never counted as a run of its own. The parent is found when the
+// caller names its job (X-PACS-Study-Service-Job) and that job's start is
+// already in the log; x-parent_run names the run either way.
+func (service *InferenceCommandService) gatewayCallLog(ctx context.Context, tenantID, containerRef string) *executionLog {
+	if service.MedLog == nil {
+		return nil
+	}
+	source := medlog.Source{
+		Source:        medlog.SourceInferenceGateway,
+		RunOrigin:     medlog.OriginGatewayCall,
+		Producer:      medlog.ProducerAPIPacs,
+		ContainerName: containerRef,
+	}
+	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
+		source.ModelName, source.ModelVersion = deployment.ModelName, deployment.ModelVersion
+	}
+	execution := &executionLog{recorder: service.MedLog, tenantID: tenantID, runPrefix: medlog.RunPrefixGateway, source: source}
+	job, ok := entity.StudyServiceJobFromContext(ctx)
+	if !ok {
+		return execution
+	}
+	execution.source.StudyServiceJobID = job
+	parentRun := "ss:" + job
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), medLogWriteTimeout)
+	defer cancel()
+	runID, startID, err := service.MedLog.StudyServiceRun(logCtx, tenantID, job)
+	if err != nil {
+		log.Printf("[medlog] cannot find the run of a gateway call: %v", err)
+	}
+	if runID != "" {
+		parentRun, execution.parent = runID, startID
+	}
+	execution.setLocal("x-parent_run", parentRun)
+	return execution
 }
 
 func (service *InferenceCommandService) predictPreparedInferenceModel(
@@ -3707,6 +3868,11 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 	if err != nil {
 		return err
 	}
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
+		StudyServiceJobID: modelFeedback.StudyServiceJobID, ModelID: data.ModelID,
+		UserID: data.UserID, Rating: "none", Action: "withdrawn",
+	}, data.TenantID)
 
 	// get model feedback answers
 	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, modelFeedback.ID)
@@ -3753,6 +3919,12 @@ type activeDeploymentChecker interface {
 // the old container meanwhile could finalize an upgrade onto a stopped
 // container or leave GPU residency the model manager does not know about.
 // Fails closed when the deployment state cannot be read.
+// RefuseLifecycleDuringDeployment refuses container lifecycle changes while a
+// model deployment runs (used by the wake service).
+func (service *InferenceCommandService) RefuseLifecycleDuringDeployment(ctx context.Context) error {
+	return service.refuseLifecycleDuringDeployment(ctx)
+}
+
 func (service *InferenceCommandService) refuseLifecycleDuringDeployment(ctx context.Context) error {
 	checker, ok := service.ModelDeploymentOperations.(activeDeploymentChecker)
 	if !ok || checker == nil {
@@ -3887,6 +4059,9 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	if err != nil && !missing {
 		return err
 	}
+	// The log says "set" for a vote record created now and "changed" for one
+	// that existed, whatever other votes the user has on the model.
+	newVote := false
 
 	if modelFeedbackID != nil {
 		if missing {
@@ -3904,6 +4079,7 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	} else {
 		modelFeedbackIDStr := generateID()
 		modelFeedbackID = &modelFeedbackIDStr
+		newVote = true
 	}
 
 	err = service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
@@ -3950,6 +4126,18 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 			return err
 		}
 	}
+
+	action := "changed"
+	if newVote {
+		action = "set"
+	}
+	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: *modelFeedbackID, ExecutionID: data.ExecutionID, ProcessingRunID: data.RunID,
+		StudyServiceJobID: data.StudyServiceJobID, ModelID: data.ModelID,
+		UserID: data.UserID, Rating: feedbackRating(data.FeedbackType), Action: action,
+		ReasonCodes: reasons, HasComment: hasComment,
+	}, data.TenantID)
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
@@ -13,6 +14,7 @@ import (
 	hashUtils "api-pacs/internal/hash"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	repositoryTypes "api-pacs/module/orthanc/infrastructure/repository/types"
 	"api-pacs/module/orthanc/infrastructure/service/types"
@@ -32,6 +34,18 @@ type OrthancCommandService struct {
 	// StoreBackReports looks up the model-run report a store-back may send.
 	// Nil refuses every store-back.
 	StoreBackReports StoreBackReportSource
+	// LiveUploads names the studies users uploaded that are still kept: the
+	// local cache purge leaves them to the upload retention job. Nil skips
+	// the purge, so an upload is never deleted early.
+	LiveUploads LiveUploadSource
+	// MedLog logs a Write to Study as the user's acceptance of the result in
+	// the AI usage log. Nil logs nothing.
+	MedLog StoreBackAcceptanceRecorder
+}
+
+// LiveUploadSource returns the live uploads of the studies, any tenant.
+type LiveUploadSource interface {
+	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
 const (
@@ -39,12 +53,40 @@ const (
 	customSOPInstanceUIDHashFormat    string = "%s:%s"    // <tenant_id>:<derived_series_instance_uid>
 )
 
+// modalityWrites serializes writes to Orthanc's modality table so that
+// RestrictDICOMModalityRights never rewrites a modality from a stale listing.
+var modalityWrites sync.Mutex
+
+// inboundDICOMModality is what a remote PACS may do on Orthanc's DICOM port:
+// C-STORE studies into it and C-ECHO it. C-FIND and C-MOVE that Orthanc
+// issues to the PACS do not depend on these flags.
+func inboundDICOMModality(aet, host string, port uint, useDicomTLS bool) orthancAPITypes.UpdateDICOMModalityRequest {
+	return orthancAPITypes.UpdateDICOMModalityRequest{
+		AET:                    aet,
+		AllowEcho:              true,
+		AllowFind:              false,
+		AllowFindWorklist:      false,
+		AllowGet:               false,
+		AllowMove:              false,
+		AllowStorageCommitment: false,
+		AllowStore:             true,
+		AllowTranscoding:       true,
+		Host:                   host,
+		Port:                   port,
+		UseDicomTLS:            useDicomTLS,
+	}
+}
+
 // ClearLocalStudiesCache clear local studies cache
 func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context) error {
 	// get all local studies
+	if service.LiveUploads == nil {
+		return errors.New("local studies cache purge has no upload source")
+	}
 	localResources, err := service.OrthancAPIInterface.FindLocalResources(ctx, orthancAPITypes.QueryLocalResourceRequest{
-		Level:  "Study",
-		Expand: true,
+		Level:         "Study",
+		Expand:        true,
+		RequestedTags: []string{"StudyInstanceUID"},
 	})
 	if err != nil {
 		log.Println(err)
@@ -61,7 +103,29 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 		localCacheExpiration = 24
 	}
 
+	// Uploads are kept UPLOAD_RETENTION_DAYS by the upload retention job,
+	// not the cache expiration: they have no PACS to be retrieved from again.
+	studyInstanceUIDs := make([]string, 0, len(localResources))
 	for _, resource := range localResources {
+		if uid := resource.RequestedTags["StudyInstanceUID"]; uid != "" {
+			studyInstanceUIDs = append(studyInstanceUIDs, uid)
+		}
+	}
+	liveUploads, err := service.LiveUploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	if err != nil {
+		log.Println(err)
+		return err
+	}
+	uploaded := make(map[string]bool, len(liveUploads))
+	for _, upload := range liveUploads {
+		uploaded[upload.StudyInstanceUID] = true
+	}
+
+	for _, resource := range localResources {
+		uid := resource.RequestedTags["StudyInstanceUID"]
+		if uid == "" || uploaded[uid] {
+			continue
+		}
 		lastUpdateTime, err := time.Parse("20060102T150405", resource.LastUpdate)
 		if err != nil {
 			log.Println(err)
@@ -92,6 +156,34 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 	return nil
 }
 
+// RestrictDICOMModalityRights rewrites every modality registered in Orthanc
+// that still allows more than inbound C-STORE and C-ECHO, such as those saved
+// before UpdateDICOMModality narrowed its rights.
+func (service *OrthancCommandService) RestrictDICOMModalityRights(ctx context.Context) error {
+	modalityWrites.Lock()
+	defer modalityWrites.Unlock()
+
+	modalities, err := service.OrthancAPIInterface.ListDICOMModalities(ctx)
+	if err != nil {
+		return err
+	}
+
+	for modalityID, modality := range modalities {
+		if !modality.AllowFind && !modality.AllowFindWorklist && !modality.AllowGet && !modality.AllowMove &&
+			!modality.AllowNAction && !modality.AllowEventReport {
+			continue
+		}
+
+		err := service.OrthancAPIInterface.UpdateDICOMModality(ctx, modalityID, inboundDICOMModality(modality.AET, modality.Host, modality.Port, modality.UseDicomTLS))
+		if err != nil {
+			return err
+		}
+		log.Println("[Modalities] restricted to inbound C-STORE and C-ECHO:", modalityID)
+	}
+
+	return nil
+}
+
 // RemoveDICOMModality remove dicom modality
 func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, tenantID string, modalityID string) error {
 	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, tenantID, modalityID)
@@ -99,7 +191,9 @@ func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, t
 		return err
 	}
 
+	modalityWrites.Lock()
 	err = service.OrthancAPIInterface.DeleteDICOMModality(ctx, dicomModality.ModalityID)
+	modalityWrites.Unlock()
 	if err != nil {
 		log.Println(err)
 		return err
@@ -129,6 +223,9 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 	if err != nil {
 		return nil, err
 	}
+	if !dicomModality.CMoveEnabled {
+		return nil, errors.New(apiError.ForbiddenAccess)
+	}
 	data.ModalityID = dicomModality.ModalityID
 
 	res, err := service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.UserID != nil)
@@ -137,9 +234,9 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 		return nil, err
 	}
 
-	// The modality has the study. Retrieved through a modality the tenant
-	// moves from, the tenant may read it from the shared Orthanc.
-	if dicomModality.CMoveEnabled && service.OrthancTenantStudyRepositoryInterface != nil {
+	// The modality has the study and the tenant moves from it, so the tenant
+	// may read it from the shared Orthanc.
+	if service.OrthancTenantStudyRepositoryInterface != nil {
 		if recordErr := service.OrthancTenantStudyRepositoryInterface.InsertTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); recordErr != nil {
 			return nil, errors.New(apiError.DatabaseError)
 		}
@@ -207,20 +304,9 @@ func (service *OrthancCommandService) UpdateDICOMModality(ctx context.Context, d
 	data.TenantID = dicomModality.TenantID
 	data.ModalityID = dicomModality.ModalityID
 
-	err = service.OrthancAPIInterface.UpdateDICOMModality(ctx, data.ModalityID, orthancAPITypes.UpdateDICOMModalityRequest{
-		AET:                    data.AET,
-		AllowEcho:              true,
-		AllowFind:              true,
-		AllowFindWorklist:      true,
-		AllowGet:               true,
-		AllowMove:              true,
-		AllowStorageCommitment: true,
-		AllowStore:             true,
-		AllowTranscoding:       true,
-		Host:                   data.Host,
-		Port:                   data.Port,
-		UseDicomTLS:            data.UseDicomTLS,
-	})
+	modalityWrites.Lock()
+	err = service.OrthancAPIInterface.UpdateDICOMModality(ctx, data.ModalityID, inboundDICOMModality(data.AET, data.Host, data.Port, data.UseDicomTLS))
+	modalityWrites.Unlock()
 	if err != nil {
 		log.Println(err)
 		return err

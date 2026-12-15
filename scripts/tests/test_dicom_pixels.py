@@ -8,13 +8,17 @@ from pathlib import Path
 import numpy as np
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-CANONICAL = REPOSITORY_ROOT / "model-template" / "utils" / "dicom_pixels.py"
+CANONICAL = REPOSITORY_ROOT / "inference-model-template" / "utils" / "dicom_pixels.py"
 
 # Containers that decode DICOM pixel data themselves and must use the shared helper.
 CONVERTING_MODELS = [
+    "BrainGPT_v1",
     "CATH-EF",
     "CathEF-CLIP",
     "DeepCORO-CTO",
+    # JEPA decodes with the helper but keeps its own training conversion (min-max for
+    # high-bit input, raw palette indices). Do not substitute percentile windowing.
+    "DeepCORO-JEPA",
     "DeepCORO-MACE",
     "DeepCORO-SCAD",
     "DeepCORO-SYNTAX",
@@ -27,21 +31,22 @@ CONVERTING_MODELS = [
     "DeepRV-CLIP",
     "ECHO-PRIME/generic",
     "ECHO-PRIME/view_classifier",
+    "Hemorrhage",
     "PanEcho",
+    "TotalSegmentator",
     "med_gemma_1.5",
+    "med_gemma_2_26b",
+    "med_gemma_2_4b",
 ]
 
-# Files that read ``pixel_array`` without the helper, and why that is correct.
-EXEMPT_PIXEL_READERS = {
-    # JEPA preserves its own training conversion, including min-max for high-bit
-    # input and raw palette indices. Do not substitute percentile windowing.
-    "DeepCORO-JEPA/logic.py",
-    # CT volume: per-slice min-max of the float stored values; already high-bit safe.
-    "BrainGPT_v1/pipeline_script.py",
-    # Reads pixel_array only to return the raw buffer; the caller decodes it again.
-    "ECHO-PRIME/generic/utils/video_utils.py",
-    "ECHO-PRIME/view_classifier/models/utils.py",
-    "PanEcho/models/view_classifier_utils.py",
+# Files that decode without the helper because they bound the decode themselves.
+EXEMPT_PIXEL_DECODERS = {
+    # Angiogram decode bounds checked by utils/dicom_bounds.within_decode_bounds first.
+    "DeepCoro_CLIP/generic/utils/dicom_bounds.py",
+    # CT series: header bounds and a request-wide decoded-byte budget before decode,
+    # then pixel_array_options(allow_excess_frames=False).
+    "Hemorrhage/utils/genericLogic.py",
+    "TotalSegmentator/utils/genericLogic.py",
 }
 
 spec = importlib.util.spec_from_file_location("dicom_pixels", CANONICAL)
@@ -102,26 +107,25 @@ class DicomPixelCopiesTest(unittest.TestCase):
         canonical = CANONICAL.read_text(encoding="utf-8")
         for model in CONVERTING_MODELS:
             with self.subTest(model=model):
-                copy = REPOSITORY_ROOT / "model-examples" / model / "utils" / "dicom_pixels.py"
+                copy = REPOSITORY_ROOT / "inference-models" / model / "utils" / "dicom_pixels.py"
                 self.assertTrue(copy.is_file())
                 self.assertEqual(canonical, copy.read_text(encoding="utf-8"))
 
     def test_every_helper_copy_belongs_to_a_listed_container(self):
-        copies = sorted((REPOSITORY_ROOT / "model-examples").glob("**/utils/dicom_pixels.py"))
-        models = {str(path.parent.parent.relative_to(REPOSITORY_ROOT / "model-examples")) for path in copies}
+        copies = sorted((REPOSITORY_ROOT / "inference-models").glob("**/utils/dicom_pixels.py"))
+        models = {str(path.parent.parent.relative_to(REPOSITORY_ROOT / "inference-models")) for path in copies}
         self.assertEqual(models, set(CONVERTING_MODELS))
 
-    def test_pixel_array_readers_use_the_helper_or_are_exempt(self):
-        pattern = re.compile(r"\.pixel_array\b")
-        for path in sorted((REPOSITORY_ROOT / "model-examples").glob("**/*.py")):
-            relative = str(path.relative_to(REPOSITORY_ROOT / "model-examples"))
+    def test_pixel_data_is_decoded_only_through_the_helper(self):
+        pattern = re.compile(r"\.pixel_array\b|\biter_pixels\b|\bpixel_array_options\b")
+        for path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/*.py")):
+            relative = str(path.relative_to(REPOSITORY_ROOT / "inference-models"))
             if "/tests/" in relative or relative.endswith("utils/dicom_pixels.py"):
                 continue
-            source = path.read_text(encoding="utf-8")
-            if not pattern.search(source) or relative in EXEMPT_PIXEL_READERS:
+            if relative in EXEMPT_PIXEL_DECODERS:
                 continue
             with self.subTest(file=relative):
-                self.assertIn("utils.dicom_pixels", source)
+                self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

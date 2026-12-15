@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -104,7 +105,15 @@ func (service *streamTestService) PredictPreparedInferenceModel(
 			return dockerInferenceTypes.PredictResponse{}, err
 		}
 	}
-	return (&dockerinference.DockerInferenceAPI{}).Predict(ctx, service.host, request)
+	api := &dockerinference.DockerInferenceAPI{Addresses: streamTestAddress(service.host)}
+	return api.Predict(ctx, "model", request)
+}
+
+// streamTestAddress resolves the model container to the test model server.
+type streamTestAddress string
+
+func (address streamTestAddress) ModelAddress(context.Context, string) (netip.AddrPort, error) {
+	return netip.ParseAddrPort(string(address))
 }
 
 func newStreamTestGateway(t testing.TB, service application.InferenceCommandServiceInterface) *httptest.Server {

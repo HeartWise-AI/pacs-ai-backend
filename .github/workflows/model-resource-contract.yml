@@ -3,8 +3,8 @@ name: Model runtime contract
 on:
   pull_request:
     paths:
-      - "model-template/**"
-      - "model-examples/**"
+      - "inference-model-template/**"
+      - "inference-models/**"
       - "scripts/tests/test_model_resource_contract.py"
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"
@@ -32,8 +32,8 @@ on:
   push:
     branches: [master]
     paths:
-      - "model-template/**"
-      - "model-examples/**"
+      - "inference-model-template/**"
+      - "inference-models/**"
       - "scripts/tests/test_model_resource_contract.py"
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"
@@ -71,7 +71,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: model-template/requirements.txt
+          cache-dependency-path: inference-model-template/requirements.txt
       - run: python -m pip install fastapi==0.115.5 pydantic==2.9.2 pydicom==3.0.1 numpy
       - run: >-
           python -m unittest
@@ -100,6 +100,8 @@ jobs:
         with:
           go-version-file: api-pacs/go.mod
           cache-dependency-path: api-pacs/go.sum
+      - name: Install Redis test dependency
+        run: sudo apt-get update && sudo apt-get install --yes redis-server
       - run: >-
           go test -race
           ./infrastructures/providers/api/dockerinference/...

@@ -23,16 +23,16 @@ type MailchimpAPI struct {
 	ListID  string
 }
 
-type mailchimpContactRequest struct {
+// ensureMemberRequest only carries fields that Mailchimp applies when the
+// address is new, so an existing member's status and merge fields are untouched.
+type ensureMemberRequest struct {
 	EmailAddress string                `json:"email_address"`
-	Status       types.MailchimpStatus `json:"status"`
-	MergeFields  mergeField            `json:"merge_fields"`
-	Tags         []string              `json:"tags"`
+	StatusIfNew  types.MailchimpStatus `json:"status_if_new"`
 }
 
-type mergeField struct {
-	Name    string `json:"NAME"`
-	Message string `json:"MESSAGE"`
+type memberEventRequest struct {
+	Name       string            `json:"name"`
+	Properties map[string]string `json:"properties"`
 }
 
 var (
@@ -48,28 +48,37 @@ func Init(config types.Config) *MailchimpAPI {
 	}
 }
 
-// AddContactForm adds a contact form to the mailchimp list
+// AddContactForm records a contact form submission as an event on the list member.
+// The submitter is unauthenticated, so it must never change an existing member's
+// status or merge fields, and a new address is created as transactional only.
 func (m *MailchimpAPI) AddContactForm(ctx context.Context, request types.AddContactFormRequest) error {
-	payload := mailchimpContactRequest{
+	memberURL := fmt.Sprintf("%s/lists/%s/members/%x", m.BaseURL, m.ListID, md5.Sum([]byte(strings.ToLower(request.Email))))
+
+	err := m.send(ctx, http.MethodPut, memberURL, ensureMemberRequest{
 		EmailAddress: request.Email,
-		Status:       types.SubscribedStatus,
-		MergeFields: mergeField{
-			Name:    request.Name,
-			Message: request.Message,
-		},
-		Tags: []string{"contact-form"},
+		StatusIfNew:  types.TransactionalStatus,
+	})
+	if err != nil {
+		return err
 	}
 
+	return m.send(ctx, http.MethodPost, memberURL+"/events", memberEventRequest{
+		Name: "contact_form",
+		Properties: map[string]string{
+			"name":    request.Name,
+			"message": request.Message,
+		},
+	})
+}
+
+func (m *MailchimpAPI) send(ctx context.Context, method, url string, payload any) error {
 	buf := new(bytes.Buffer)
 	err := json.NewEncoder(buf).Encode(payload)
 	if err != nil {
 		return err
 	}
 
-	// use PUT instead of POST - it will update if email exists or create if doesn't
-	memberHash := fmt.Sprintf("%x", md5.Sum([]byte(strings.ToLower(request.Email))))
-
-	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("%s/lists/%s/members/%s", m.BaseURL, m.ListID, memberHash), buf)
+	req, err := http.NewRequest(method, url, buf)
 	if err != nil {
 		return err
 	}
@@ -98,12 +107,14 @@ func (m *MailchimpAPI) AddContactForm(ctx context.Context, request types.AddCont
 	return nil
 }
 
-// Subscribe subscribes an email to the list
+// Subscribe adds an email to the list as pending: Mailchimp sends the double
+// opt-in confirmation and the address joins the audience only once its owner
+// confirms.
 func (m *MailchimpAPI) Subscribe(ctx context.Context, email string) error {
 	buf := new(bytes.Buffer)
 	err := json.NewEncoder(buf).Encode(map[string]interface{}{
 		"email_address": email,
-		"status":        types.SubscribedStatus,
+		"status":        types.PendingStatus,
 		"tags":          []string{"newsletter"},
 	})
 	if err != nil {

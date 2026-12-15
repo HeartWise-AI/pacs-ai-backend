@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -21,7 +22,11 @@ import (
 	types "api-pacs/module/inference/interfaces/http"
 )
 
-const defaultManagedInferenceMaxRequestBodyBytes int64 = 2 * 1024 * 1024 * 1024
+// studyServiceJobHeader names the study-service job a gateway call serves, so
+// the AI usage log links the call to that job's run.
+const studyServiceJobHeader = "X-PACS-Study-Service-Job"
+
+var studyServiceJobPattern = regexp.MustCompile(`^[A-Za-z0-9_.:\-]{1,120}$`)
 
 // PredictPreparedInferenceModel is the authenticated study-service gateway for
 // already prepared DICOM payloads. The service resolves and authorizes the
@@ -38,12 +43,19 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 		}
 		r = r.WithContext(entity.WithExpectedDeployment(r.Context(), deployment))
 	}
+	if raw := strings.TrimSpace(r.Header.Get(studyServiceJobHeader)); raw != "" {
+		if !studyServiceJobPattern.MatchString(raw) {
+			writeManagedInferenceResponse(w, http.StatusBadRequest, "Invalid study-service job.", apiError.InvalidPayload)
+			return
+		}
+		r = r.WithContext(entity.WithStudyServiceJob(r.Context(), raw))
+	}
 
 	// The model request stays encoded: it is forwarded untouched (see PredictRequest.Raw).
 	var request managedPredictEnvelope
 	maxBytes := requestbody.PositiveInt64FromEnvironment(
 		"INTERNAL_INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES",
-		defaultManagedInferenceMaxRequestBodyBytes,
+		requestbody.DefaultInternalInferenceMaxBytes,
 	)
 	if r.ContentLength > maxBytes {
 		requestbody.ObserveRejection(r, maxBytes, "internal_inference")
@@ -94,6 +106,12 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 		return
 	}
 
+	endModelUse, admitted := controller.beginModelUse(request.ContainerRef)
+	defer endModelUse()
+	if !admitted {
+		writeManagedInferenceResponse(w, http.StatusServiceUnavailable, modelGoingToSleepMessage, apiError.ModelGoingToSleep)
+		return
+	}
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), request.TenantID, request.ContainerRef, dockerInferenceTypes.PredictRequest{Raw: request.Request},
 	)

@@ -64,7 +64,7 @@ Use the same release command without `--publish` to build and verify a candidate
 
 ```bash
 python3 scripts/release-model.py \
-  model-examples/DeepCORO-SYNTAX \
+  inference-models/DeepCORO-SYNTAX \
   --image-repository heartwisehub/pacs-ai-deepcoro-syntax \
   --hf-token-file /secure/path/hf_token \
   --evidence release-evidence.json
@@ -82,11 +82,23 @@ This operation:
 
 `Dockerfile.local` is a development-only path for weights already present on disk. It must verify those bytes before use, carry the `ai.heartwise.release.channel=local` label, and use a visibly local tag. It is never accepted by `release-model.py` and must not publish an official version.
 
+### Local-only source trees
+
+Some model directories are intentionally not publishable yet (for example private development fits). Mark them in `data/model_info.json` with:
+
+```json
+{
+  "releaseChannel": "local"
+}
+```
+
+A local-only tree keeps the usual source checks (`manifest`, helpers, OpenAPI, artifacts, model tests) and must ship `Dockerfile.local` instead of an official `Dockerfile`. Source verification **skips** the image-repository approval and the official release Dockerfile contract with an explicit skip reason. It is an error for a local-only tree to declare `provenance`, appear in `.github/model-image-repositories.json`, or be accepted by `scripts/release-model.py` / the publish workflow. Omit `releaseChannel` for normal release candidates.
+
 ## Official publication
 
 From the GitHub Actions page, select `Publish inference model image` on `master` and provide:
 
-- the model directory under `model-examples/`;
+- the model directory under `inference-models/`;
 - whether to publish the optional `latest` alias.
 
 The workflow obtains the Docker repository from `.github/model-image-repositories.json`. An unmapped model is rejected before authentication or build work begins.
@@ -107,7 +119,7 @@ Candidate publication requires explicit branch, pull-request, and workflow-run i
 
 ```bash
 python3 scripts/release-model.py \
-  model-examples/DeepCORO-SYNTAX \
+  inference-models/DeepCORO-SYNTAX \
   --channel candidate \
   --source-branch issue-365-transactional-model-upgrades \
   --pull-request 366 \

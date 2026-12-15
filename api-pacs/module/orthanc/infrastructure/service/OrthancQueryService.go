@@ -84,6 +84,9 @@ func (service *OrthancQueryService) FindModalityStudies(ctx context.Context, dat
 	if err != nil {
 		return nil, "", err
 	}
+	if !dicomModality.CFindEnabled {
+		return nil, "", errors.New(apiError.ForbiddenAccess)
+	}
 	data.ModalityID = dicomModality.ModalityID
 
 	if wantsRecentStudies(data) {

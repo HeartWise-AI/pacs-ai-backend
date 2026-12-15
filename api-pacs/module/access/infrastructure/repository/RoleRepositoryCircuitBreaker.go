@@ -100,3 +100,23 @@ func (repository *RoleRepositoryCircuitBreaker) SetUserCustomRole(ctx context.Co
 	})
 	return err
 }
+
+// TenantAccessSettingsCircuitBreaker decorates the settings repository with hystrix.
+type TenantAccessSettingsCircuitBreaker struct {
+	domainRepository.TenantAccessSettingsRepositoryInterface
+}
+
+// GetTenantAccessSettings is a decorator for GetTenantAccessSettings.
+func (repository *TenantAccessSettingsCircuitBreaker) GetTenantAccessSettings(ctx context.Context, tenantID string) (entity.TenantAccessSettings, error) {
+	return guarded("access_get_tenant_settings", func() (entity.TenantAccessSettings, error) {
+		return repository.TenantAccessSettingsRepositoryInterface.GetTenantAccessSettings(ctx, tenantID)
+	})
+}
+
+// SetTenantAccessSettings is a decorator for SetTenantAccessSettings.
+func (repository *TenantAccessSettingsCircuitBreaker) SetTenantAccessSettings(ctx context.Context, tenantID string, settings entity.TenantAccessSettings) error {
+	_, err := guarded("access_set_tenant_settings", func() (struct{}, error) {
+		return struct{}{}, repository.TenantAccessSettingsRepositoryInterface.SetTenantAccessSettings(ctx, tenantID, settings)
+	})
+	return err
+}

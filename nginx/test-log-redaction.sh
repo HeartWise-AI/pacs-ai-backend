@@ -14,7 +14,7 @@ cat >> "$tmp/t.conf" <<'CONF'
 server { listen 8099; access_log /dev/stdout redacted; location / { default_type text/plain; return 200 "$redacted_uri\n"; } }
 CONF
 chmod 644 "$tmp/t.conf"
-docker run -d --name "$name" --network none -v "$tmp/t.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.26-alpine3.20-perl >/dev/null
+docker run -d --name "$name" --network none -v "$tmp/t.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.30.8-alpine3.24-perl >/dev/null
 docker exec "$name" nginx -t >/dev/null 2>&1
 
 # Synthetic identifiers only.

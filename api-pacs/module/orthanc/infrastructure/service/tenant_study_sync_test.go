@@ -150,16 +150,16 @@ func TestBackfillAssignsEveryCachedStudyByTheRule(t *testing.T) {
 		return store
 	}
 
-	t.Run("multi-tenant install: evidence and labels only, the rest stays unassigned", func(t *testing.T) {
+	t.Run("multi-tenant install: evidence only, the rest stays unassigned whatever its labels", func(t *testing.T) {
 		store := newStore()
 		sync := &TenantStudySync{Store: store, OrthancBaseURL: server.URL, PageSize: 2}
 		report, err := sync.Backfill(context.Background())
 		require.NoError(t, err)
-		require.Equal(t, TenantStudySyncReport{Studies: 5, AlreadyAssigned: 1, ByEvidence: 2, ByLabel: 1, Unassigned: 1, UnassignedOrthancIDs: []string{"o-pushed"}}, report)
+		require.Equal(t, TenantStudySyncReport{Studies: 5, AlreadyAssigned: 1, ByEvidence: 2, Unassigned: 2, UnassignedOrthancIDs: []string{"o-labelled", "o-pushed"}}, report)
 		require.ElementsMatch(t, []string{"tenant-b"}, store.ownersOf("1.2.3.1"))
 		require.ElementsMatch(t, []string{"tenant-a"}, store.ownersOf("1.2.3.2"))
 		require.ElementsMatch(t, []string{"tenant-a", "tenant-b"}, store.ownersOf("1.2.3.3"))
-		require.ElementsMatch(t, []string{"tenant-c"}, store.ownersOf("1.2.3.4"))
+		require.Empty(t, store.ownersOf("1.2.3.4"))
 		require.Empty(t, store.ownersOf("1.2.3.5"))
 	})
 
@@ -168,8 +168,9 @@ func TestBackfillAssignsEveryCachedStudyByTheRule(t *testing.T) {
 		sync := &TenantStudySync{Store: store, OrthancBaseURL: server.URL, DefaultTenantID: "tenant-a", PageSize: 2}
 		report, err := sync.Backfill(context.Background())
 		require.NoError(t, err)
-		require.Equal(t, 1, report.ByDefault)
+		require.Equal(t, 2, report.ByDefault)
 		require.Zero(t, report.Unassigned)
+		require.ElementsMatch(t, []string{"tenant-a"}, store.ownersOf("1.2.3.4"))
 		require.ElementsMatch(t, []string{"tenant-a"}, store.ownersOf("1.2.3.5"))
 		// the retrieved study keeps its owner; nothing is guessed on top
 		require.ElementsMatch(t, []string{"tenant-b"}, store.ownersOf("1.2.3.1"))
@@ -187,7 +188,7 @@ func TestBackfillAssignsEveryCachedStudyByTheRule(t *testing.T) {
 		sync := &TenantStudySync{Store: store, OrthancBaseURL: server.URL, DefaultTenantID: "tenant-a", DryRun: true}
 		report, err := sync.Backfill(context.Background())
 		require.NoError(t, err)
-		require.Equal(t, 1, report.ByDefault)
+		require.Equal(t, 2, report.ByDefault)
 		require.Equal(t, before, store.inserts)
 	})
 }

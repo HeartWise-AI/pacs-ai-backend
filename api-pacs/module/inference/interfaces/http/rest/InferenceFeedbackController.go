@@ -163,7 +163,7 @@ func (controller *InferenceCommandController) RemoveModelFeedback(w http.Respons
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.RemoveModelFeedback(context.TODO(), serviceTypes.RemoveModelFeedback{
+	err := controller.InferenceCommandServiceInterface.RemoveModelFeedback(r.Context(), serviceTypes.RemoveModelFeedback{
 		TenantID:    tenantID,
 		UserID:      userID,
 		ModelID:     modelID,
@@ -322,7 +322,7 @@ func (controller *InferenceQueryController) ListModelFeedback(w http.ResponseWri
 		writeModelFeedbackListError(w, apiError.UnauthorizedAccess)
 		return
 	}
-	role, _ := r.Context().Value(iamTypes.RoleCtx).(string)
+	role := accessctx.Role(r.Context())
 
 	values := r.URL.Query()
 	from, err := parsePredictionsTime(values.Get("from"))

@@ -25,14 +25,10 @@ func NewMailgun(config types.Config) (*MailgunSDK, error) {
 	}, nil
 }
 
-// SendEmail sends an email using mailgun
+// SendEmail sends a plain-text email using mailgun. Bodies carry user-supplied
+// names and addresses, so no HTML part is ever sent.
 func (m *MailgunSDK) SendEmail(ctx context.Context, data types.MailgunSendEmailRequest) error {
-	if len(data.HTMLBody) == 0 {
-		data.HTMLBody = data.PlainTextBody
-	}
-
-	message := m.MailgunImpl.NewMessage(os.Getenv("MAILGUN_SENDER_EMAIL"), data.Subject, "", data.Recipient)
-	message.SetHtml(data.HTMLBody)
+	message := m.MailgunImpl.NewMessage(os.Getenv("MAILGUN_SENDER_EMAIL"), data.Subject, data.PlainTextBody, data.Recipient)
 
 	ctx, cancel := context.WithTimeout(ctx, time.Second*30)
 	defer cancel()

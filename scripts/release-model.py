@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -53,6 +53,7 @@ SOURCE_BRANCH_PATTERN = re.compile(
 
 RELEASE_CHANNEL = "release"
 CANDIDATE_CHANNEL = "candidate"
+LOCAL_CHANNEL = "local"
 
 PROVENANCE_FIELDS = {
     "sourceRepository",
@@ -239,6 +240,17 @@ def valid_weights_path(value: str) -> bool:
     )
 
 
+def refuse_local_only_manifest(manifest: Mapping[str, Any]) -> None:
+    channel = manifest.get("releaseChannel")
+    if channel == LOCAL_CHANNEL:
+        raise ReleaseError(
+            'Local-only model (releaseChannel="local") cannot be built or published '
+            "with release-model.py"
+        )
+    if channel is not None:
+        raise ReleaseError('releaseChannel must be "local" when set')
+
+
 def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetadata:
     manifest_path = model_dir / "data" / "model_info.json"
     try:
@@ -247,6 +259,10 @@ def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetad
         raise ReleaseError(f"Model manifest not found: {manifest_path}") from exc
     except json.JSONDecodeError as exc:
         raise ReleaseError(f"Invalid JSON in {manifest_path}: {exc}") from exc
+
+    if not isinstance(manifest, dict):
+        raise ReleaseError(f"Expected a JSON object in {manifest_path}")
+    refuse_local_only_manifest(manifest)
 
     model_id = require_string(manifest.get("modelId"), "modelId")
     model_name = require_string(manifest.get("modelName"), "modelName")
@@ -754,9 +770,9 @@ def write_evidence(path: Path, evidence: dict[str, Any]) -> None:
 def release(args: argparse.Namespace) -> dict[str, Any]:
     model_dir = Path(args.model_dir).resolve()
     try:
-        model_dir.relative_to(REPOSITORY_ROOT / "model-examples")
+        model_dir.relative_to(REPOSITORY_ROOT / "inference-models")
     except ValueError as exc:
-        raise ReleaseError("Model directory must be inside model-examples/") from exc
+        raise ReleaseError("Model directory must be inside inference-models/") from exc
 
     require_clean_worktree()
     source_revision = resolve_source_revision()
@@ -862,7 +878,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Build and optionally publish an immutable, provenance-aware PACS-AI model image"
         )
     )
-    parser.add_argument("model_dir", help="Model directory under model-examples/")
+    parser.add_argument("model_dir", help="Model directory under inference-models/")
     parser.add_argument(
         "--channel",
         choices=(RELEASE_CHANNEL, CANDIDATE_CHANNEL),

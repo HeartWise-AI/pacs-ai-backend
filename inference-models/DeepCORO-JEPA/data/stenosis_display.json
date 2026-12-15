@@ -1,0 +1,89 @@
+{
+  "version": "cal2",
+  "model_version": "v19",
+  "description": "Display-only mapping of segments.<segment>.stenosis_pct to the % shown in the report (display_pct) and its category (display_category), for model v19. stenosis_pct, prob_significant and every flag are unchanged. One mapping for every displayed segment; from cal2 (container 2.2.2) the shown % is anchored to the significant-lesion flag (see anchor). A segment with occluded = true (P(occluded) above the display threshold, epicardial segments) is shown 100% (occluded) instead; the CTO flag alone no longer shows 100% in v19. The mappings of v15 and v13 are kept only to redraw stored results of those models.",
+  "zero_below_pct": 10.5,
+  "knots": {
+    "estimate_pct": [
+      10.5,
+      23.5,
+      33.5,
+      42.5,
+      100
+    ],
+    "display_pct": [
+      20,
+      30,
+      50,
+      70,
+      100
+    ]
+  },
+  "rounding": "down",
+  "cto_flag_shown_occluded": false,
+  "rules": [
+    "stenosis_pct < zero_below_pct: shown 0% (normal)",
+    "otherwise: linear interpolation through the knots, rounded down to an integer (the fitted category boundaries are exactly 23.5, 33.5 and 42.5)",
+    "occluded (P(occluded) > 0.50, epicardial segments): shown 100% (occluded), tagged CTO or acute/other; takes precedence over the mapping and the flag rule",
+    "cto flag alone: not shown as 100% in v19 (it is a lesion flag and the occlusion tag)",
+    "cal2: shown >= 70% (left main >= 50%) only when prob_significant > the segment's severe display threshold (null: never), scaled to 99 at P 0.99 in logit space and never below the mapped value",
+    "cal2: below the severe threshold, the mapped value and category, at most 69% (left main 49%); a flagged segment is never shown as normal",
+    "cal1 (2.2.0, 2.2.1, or 2.2.2 with Display.severe_anchor off; stored results keep the values they were returned with): no anchor"
+  ],
+  "categories": {
+    "normal": "0%",
+    "mild": "1-29%",
+    "moderate": "30-49%",
+    "intermediate": "50-69%",
+    "severe": "70-100%",
+    "occluded": "occluded flag (P(occluded) above its display threshold)"
+  },
+  "provenance": {
+    "date": "2026-11-20",
+    "model": "DeepCORO-JEPA v19 (epoch 2, the served weights; point release v19.2)",
+    "source": "display_mapping.json and thresholds/display_mapping_fit.json of the v19 release dossier (also in the Hugging Face revision v19.2); script evaluation/fit_display_mapping.py, cross-checked by evaluation/fit_exact_v19.py",
+    "dataset_short": "the MHI validation split of model v19 (78,999 segment readings of 17 segments; posterior LV branch excluded from the fit)",
+    "dataset": "MHI validation split only, no test data: 78,999 segment readings of the served v19 weights (same rows as v16 and v15: all validation segments except LVP, including segments labelled 100%), with the angiography report stenosis. The model estimate was clipped to 0-100 as the container does.",
+    "label_categories": "report 0 -> normal, below 30 -> mild, 30-49, 50-69, >=70",
+    "method": "cal1 refitted on v19 (as for v13 and v15). T0 10.5 and knots 23.5 / 33.5 / 42.5 on all validation rows; 5-fold cross-validation grouped by patient, 3 seeds: T0 10.5 to 11 and knots 23-23.5 / 32.5-34.5 / 42.5-45.5 across folds.",
+    "validation_metrics_full_fit": {
+      "n": 78999,
+      "exact": 0.663,
+      "weighted_kappa": 0.5911,
+      "report_ge70_shown_normal": 0.1245,
+      "report0_shown_normal": 0.7644
+    },
+    "validation_metrics_cross_validated": {
+      "n": 78999,
+      "folds": "5 folds grouped by patient, 3 seeds",
+      "exact": 0.6621,
+      "weighted_kappa": 0.59
+    },
+    "validation_metrics_with_flag_rule": {
+      "n": 78999,
+      "exact": 0.617,
+      "weighted_kappa": 0.5844,
+      "report_ge70_shown_normal": 0.0844,
+      "report0_shown_normal": 0.7003,
+      "rows_changed_by_the_rule": 4421
+    },
+    "validation_metrics_raw_display": {
+      "n": 78999,
+      "exact": 0.1877,
+      "weighted_kappa": 0.3662,
+      "report_ge70_shown_normal": 0.0038,
+      "report0_shown_normal": 0.1015
+    },
+    "not_in_the_metrics": "The occluded display (P(occluded) > 0.50) is applied after the mapping; the agreement figures above are those of the mapping and the flag rule only."
+  },
+  "anchor": {
+    "replaces": "cal1",
+    "anchor_pct": 70,
+    "left_main_anchor_pct": 50,
+    "max_pct": 99,
+    "p_max": 0.99,
+    "severe_thresholds": "severe_display_thresholds.json",
+    "rule": "With models/config.json Display.severe_anchor on: a segment is shown A to 99 (A = 70, left main 50) only when prob_significant is above its severe display threshold (severe_display_thresholds.json; null: never): A + round((99 - A) * s), s = (logit(p) - logit(t_severe)) / (logit(0.99) - logit(t_severe)) clipped to [0, 1], at least the regression-mapped value, at most 99. Otherwise the regression-mapped value and its category (normal 0, mild 1-29, moderate 30-49, intermediate 50-69), at most A - 1 (69; left main 49); a segment flagged significant is still never shown as normal (first knot, 20%). Occluded keeps precedence (100%).",
+    "decision": "2026-11-29, principal investigator: '>=70%' is shown only above a per-segment threshold set so that at least half of such displays were >=70% on validation (the significant flag at its balanced threshold has PPV 0.26 and would show >=70% wrongly about 3 times in 4). Display only: stenosis_pct, prob_significant, prob_threshold and every flag are unchanged. Knots as cal1."
+  }
+}

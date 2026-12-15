@@ -1,0 +1,106 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	"api-pacs/module/inference/domain/entity"
+)
+
+// fileDockerSDK serves metadata files of stopped containers.
+type fileDockerSDK struct {
+	*inferenceModelsDockerSDK
+	files map[string]string
+	reads int
+}
+
+func (sdk *fileDockerSDK) ReadContainerFile(_ context.Context, containerID, filePath string) ([]byte, error) {
+	sdk.reads++
+	if body, ok := sdk.files[containerID+filePath]; ok {
+		return []byte(body), nil
+	}
+	return nil, errors.New("no such file")
+}
+
+func newSleepingFixture() (*InferenceQueryService, *fileDockerSDK) {
+	models := []entity.InferenceModel{
+		{ID: "run", TenantID: "t1", ContainerID: "container-run", Name: "panecho", OutputMode: entity.OutputModeHTML},
+		{ID: "mg", TenantID: "t1", ContainerID: "container-mg", Name: "med-gemma", OutputMode: entity.OutputModeHTML},
+		{ID: "gone", TenantID: "t1", ContainerID: "container-gone", Name: "gone"},
+		{ID: "other", TenantID: "t2", ContainerID: "container-other", Name: "other"},
+	}
+	sdk := &fileDockerSDK{
+		inferenceModelsDockerSDK: &inferenceModelsDockerSDK{
+			infos: map[string]dockerTypes.GetContainerInfoResult{
+				"container-run":   {ID: "container-run", Name: "/panecho", Lifecycle: dockerTypes.LifecycleRunning},
+				"container-mg":    {ID: "container-mg", Name: "/med-gemma", Lifecycle: dockerTypes.LifecycleStopped},
+				"container-other": {ID: "container-other", Name: "/other", Lifecycle: dockerTypes.LifecycleStopped},
+			},
+			errors: map[string]error{"container-gone": errors.New("no such container")},
+		},
+		files: map[string]string{
+			"container-mg/app/data/model_info.json":  `{"modelId":"MedGemma_1.5","modelName":"MedGemma_1.5","version":"1.5.2","supportedDicomModalities":["DX","CR"],"dicomTargetLevel":"SERIES","resources":{"gpuRequired":true,"residentMemoryMiB":9712,"peakMemoryMiB":9712,"maxConcurrentInferences":1,"idleTimeoutSeconds":600}}`,
+			"container-mg/app/data/model_facts.json": `{"en":{"summary":"chest x-ray"}}`,
+		},
+	}
+	service := &InferenceQueryService{
+		InferenceQueryRepositoryInterface: &inferenceModelsQueryRepository{models: models},
+		DockerSDKInterface:                sdk,
+	}
+	return service, sdk
+}
+
+func TestSleepingModelsComeFromTheStoppedContainersMetadata(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Len(t, sleeping, 1, "running, missing and other-tenant containers are not sleeping models")
+	mg := sleeping[0]
+	require.Equal(t, ModelStateSleeping, mg.State)
+	require.Equal(t, "mg", mg.RegistrationID)
+	require.Equal(t, "MedGemma_1.5", mg.ModelID)
+	require.Equal(t, []string{"DX", "CR"}, mg.SupportedDicomModalities)
+	require.Equal(t, "med-gemma", mg.ContainerName)
+	require.Equal(t, entity.OutputModeHTML, mg.OutputMode)
+	require.Equal(t, "chest x-ray", mg.ModelFacts.En["summary"])
+
+	// Remembered: the image is not read again on the next list.
+	reads := sdk.reads
+	_, err = service.GetInferenceSleepingModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Equal(t, reads, sdk.reads)
+}
+
+func TestStartingContainerIsReportedAsWaking(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	info := sdk.infos["container-mg"]
+	info.Lifecycle = dockerTypes.LifecycleStarting
+	sdk.infos["container-mg"] = info
+	sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Len(t, sleeping, 1)
+	require.Equal(t, ModelStateWaking, sleeping[0].State)
+}
+
+func TestSleepingModelWithoutMetadataIsSkipped(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	sdk.files = map[string]string{}
+	sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Empty(t, sleeping, "a model whose modalities are unknown cannot be offered")
+}
+
+// A model image older than the resource contract (no "resources" in its
+// model-info, e.g. MedGemma 1.0) cannot be listed: the gateway would refuse
+// its model-info once it runs, so offering to wake it would only fail later.
+func TestLegacyModelInfoWithoutResourcesIsNotOffered(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	sdk.files["container-mg/app/data/model_info.json"] = `{"modelId":"MedGemma_1.5","modelName":"MedGemma_1.5","version":"1.5.0","supportedDicomModalities":["DX","CR"]}`
+	sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Empty(t, sleeping)
+}

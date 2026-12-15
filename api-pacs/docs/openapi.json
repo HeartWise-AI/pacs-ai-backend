@@ -8,7 +8,7 @@
       "name": "HeartWise AI",
       "email": "hello@heartwise.ai"
     },
-    "version": "0.28.0-beta"
+    "version": "1.0.0"
   },
   "servers": [
     {
@@ -70,8 +70,8 @@
     "/ecs/logs": {
       "get": {
         "tags": ["elasticsearch"],
-        "summary": "Search Elasticsearch Logs",
-        "description": "Search elasticsearch logs",
+        "summary": "Search audit and AI usage logs",
+        "description": "Choose medlog_events for AI Usage (MedLog). The search returns up to 1,000 events for the caller's tenant, newest first. Narrow the date range if you reach the limit. Set export to true to download the same results as CSV.",
         "security": [
           {
             "bearerAuth": []
@@ -81,7 +81,7 @@
           {
             "name": "index",
             "in": "query",
-            "description": "Index of document",
+            "description": "Log to search",
             "required": true,
             "schema": {
               "type": "string",
@@ -92,14 +92,16 @@
                 "find_modality_studies",
                 "predict_inference_models",
                 "retrieved_studies",
-                "signed_consents"
+                "signed_consents",
+                "stored_custom_series",
+                "medlog_events"
               ]
             }
           },
           {
             "name": "query",
             "in": "query",
-            "description": "Target query",
+            "description": "For MedLog, enter an exact model name, status, event type, run ID or event ID. Use your tenant ID for all events in the date range.",
             "required": true,
             "schema": {
               "type": "string"
@@ -2427,7 +2429,9 @@
                         "models.manage",
                         "dicom.manage",
                         "logs.view",
-                        "workspace.manage"
+                        "workspace.manage",
+                        "studies.upload",
+                        "uploads.view_all"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
@@ -2581,7 +2585,9 @@
                         "models.manage",
                         "dicom.manage",
                         "logs.view",
-                        "workspace.manage"
+                        "workspace.manage",
+                        "studies.upload",
+                        "uploads.view_all"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
@@ -2872,7 +2878,7 @@
       "put": {
         "tags": ["user"],
         "summary": "Update Tenant User Password",
-        "description": "Update tenant user password.",
+        "description": "Change the signed-in user's password. The current password is checked with the same rate limits as sign-in. On success every session of the user is revoked and data.sessionToken holds a fresh session for the caller.",
         "security": [
           {
             "bearerAuth": []
@@ -5518,7 +5524,7 @@
           "additionalMetadata": {
             "type": "object",
             "nullable": true,
-            "description": "Bounded by encoded size, nesting depth, and entry count."
+            "description": "Bounded by encoded size, nesting depth, and entry count. Only the fields the selected model declares in supportedAdditionalMetadata are forwarded to it; a model that declares none receives none."
           }
         }
       },
@@ -5810,11 +5816,12 @@
         }
       },
       "UpdateTenantUserPasswordRequest": {
-        "required": ["id", "newPassword"],
+        "required": ["currentPassword", "newPassword"],
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string"
+          "currentPassword": {
+            "type": "string",
+            "maxLength": 4096
           },
           "newPassword": {
             "type": "string"

@@ -132,6 +132,10 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 		}
 		jobs = append(jobs, job)
 	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, errors.New(apiError.DatabaseError)
+	}
 	if err = rows.Close(); err != nil {
 		return nil, errors.New(apiError.DatabaseError)
 	}
@@ -240,7 +244,9 @@ func (propagator *IngestionJobPropagator) Restore(
 		result, updateErr := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
 			SET container_id = :container_id, model_id = :model_id, model_version = :model_version,
 				status = :original_status, updated_at = CURRENT_TIMESTAMP
-			WHERE id = :id AND tenant_id = :tenant_id AND status = :stopped_status`, map[string]interface{}{
+			WHERE id = :id AND tenant_id = :tenant_id
+				AND container_id = :container_id AND model_id = :model_id AND model_version = :model_version
+				AND status = :stopped_status`, map[string]interface{}{
 			"id": job.ID, "tenant_id": job.TenantID, "container_id": job.ContainerID,
 			"model_id": job.ModelID, "model_version": job.ModelVersion,
 			"original_status": job.Status, "stopped_status": entity.InferenceIngestionJobStatusStopped,
@@ -322,6 +328,9 @@ func lockAndVerifyPropagationJobs(ctx context.Context, tx *sqlx.Tx, plan *Ingest
 			return errors.New(apiError.DatabaseError)
 		}
 		current[job.ID] = job
+	}
+	if err = rows.Err(); err != nil {
+		return errors.New(apiError.DatabaseError)
 	}
 	if len(current) != len(plan.Jobs) {
 		return errors.New(apiError.InferenceIngestionJobUpgradeConflict)

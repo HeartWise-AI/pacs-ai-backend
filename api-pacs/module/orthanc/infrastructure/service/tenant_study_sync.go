@@ -13,13 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 )
 
-// TenantLabelPrefix marks a study in Orthanc as uploaded for a tenant: an
-// uploader that writes to Orthanc directly (the SCAD intake or a smoke test
-// with upload_dicoms.py) adds the label "pacs-ai-tenant-<tenantID>" to the
-// study. Orthanc labels allow letters, digits, '_' and '-'.
+// TenantLabelPrefix is the "pacs-ai-tenant-<tenantID>" Orthanc study label
+// that direct uploaders used to name a tenant. Anyone who can reach Orthanc's
+// REST API can set a label, so it never assigns a study; the sync only logs
+// that it ignored one.
 const TenantLabelPrefix = "pacs-ai-tenant-"
 
 // TenantStudySync assigns the studies of the shared Orthanc to tenants.
@@ -28,17 +29,24 @@ const TenantLabelPrefix = "pacs-ai-tenant-"
 // in order:
 //  1. the tenants the gateway's ingestion records tie to it (candidates and
 //     processing runs, written when the tenant's own PACS listed the study);
-//  2. the tenants named by a "pacs-ai-tenant-<id>" label on the study;
-//  3. the install's default tenant (ORTHANC_DEFAULT_TENANT_ID), for a
+//  2. the install's default tenant (ORTHANC_DEFAULT_TENANT_ID), for a
 //     single-tenant install;
-//  4. none: the study stays unassigned, is logged, and no tenant reads it.
+//  3. none: the study stays unassigned, is logged, and no tenant reads it.
 //
-// Nothing is guessed: with several tenants and no evidence the study waits
-// for a retrieve, an ingestion record, a label or an upload through the
-// gateway. Retrieves (/orthanc/modality/retrieve) and STOW-RS through the
-// gateway record their tenant themselves.
+// Nothing is guessed and nothing Orthanc stores about the study (labels,
+// metadata) names a tenant: with several tenants and no evidence the study
+// waits for a retrieve or an ingestion record. Retrieves
+// (/orthanc/modality/retrieve) record their tenant themselves; STOW-RS through
+// the gateway create private upload records instead (tenant_study_uploads).
+//
+// A study with a live upload record is never given to the default tenant nor
+// to the uploading tenant (whose own model runs leave ingestion records): it
+// stays private to its uploader. Only ingestion records of another tenant
+// assign it, which ends the upload's visibility.
 type TenantStudySync struct {
-	Store           repository.OrthancTenantStudyOwnershipInterface
+	Store repository.OrthancTenantStudyOwnershipInterface
+	// Uploads, when set, names the studies uploaded through the gateway.
+	Uploads         StudyUploadLookup
 	OrthancBaseURL  string
 	DefaultTenantID string
 	Client          *http.Client
@@ -53,9 +61,13 @@ type TenantStudySyncReport struct {
 	Studies         int `json:"studies"`
 	AlreadyAssigned int `json:"alreadyAssigned"`
 	ByEvidence      int `json:"assignedByIngestionRecords"`
-	ByLabel         int `json:"assignedByLabel"`
-	ByDefault       int `json:"assignedToDefaultTenant"`
-	Unassigned      int `json:"unassigned"`
+	// ByLabel is always 0: labels do not assign studies. It keeps the
+	// report's JSON shape for the backfill command's readers.
+	ByLabel    int `json:"assignedByLabel"`
+	ByDefault  int `json:"assignedToDefaultTenant"`
+	Unassigned int `json:"unassigned"`
+	// Uploads counts the studies left private to their uploader.
+	Uploads int `json:"skippedUploads"`
 	// UnassignedOrthancIDs lists Orthanc's resource IDs (not DICOM UIDs) of the
 	// studies left unassigned, at most 50.
 	UnassignedOrthancIDs []string `json:"unassignedOrthancIds,omitempty"`
@@ -68,6 +80,7 @@ func (report *TenantStudySyncReport) add(other TenantStudySyncReport) {
 	report.ByLabel += other.ByLabel
 	report.ByDefault += other.ByDefault
 	report.Unassigned += other.Unassigned
+	report.Uploads += other.Uploads
 	for _, id := range other.UnassignedOrthancIDs {
 		if len(report.UnassignedOrthancIDs) < 50 {
 			report.UnassignedOrthancIDs = append(report.UnassignedOrthancIDs, id)
@@ -181,8 +194,22 @@ func (sync *TenantStudySync) assign(ctx context.Context, studies []orthancStudy)
 	if err != nil {
 		return report, err
 	}
+	uploaders, err := sync.uploadingTenants(ctx, unowned)
+	if err != nil {
+		return report, err
+	}
 	for _, uid := range unowned {
-		tenants, source := sync.tenantsOf(uid, byUID[uid], evidence)
+		tenants, source := sync.tenantsOf(uid, evidence)
+		if uploading, uploaded := uploaders[uid]; uploaded {
+			tenants, source = otherTenants(evidence[uid], uploading), "evidence"
+			if len(tenants) == 0 {
+				report.Uploads++
+				continue
+			}
+		}
+		if source != "evidence" && hasTenantLabel(byUID[uid]) {
+			log.Printf("[orthanc-tenant-studies] ignored a %s label: labels do not assign studies orthanc_id=%s", TenantLabelPrefix, byUID[uid].ID)
+		}
 		if len(tenants) == 0 {
 			report.Unassigned++
 			if len(report.UnassignedOrthancIDs) < 50 {
@@ -198,35 +225,70 @@ func (sync *TenantStudySync) assign(ctx context.Context, studies []orthancStudy)
 				}
 			}
 		}
-		switch source {
-		case "evidence":
+		if source == "evidence" {
 			report.ByEvidence++
-		case "label":
-			report.ByLabel++
-		default:
+		} else {
 			report.ByDefault++
 		}
 	}
 	return report, nil
 }
 
-func (sync *TenantStudySync) tenantsOf(uid string, study orthancStudy, evidence map[string][]string) ([]string, string) {
+func (sync *TenantStudySync) tenantsOf(uid string, evidence map[string][]string) ([]string, string) {
 	if tenants := uniqueSorted(evidence[uid]); len(tenants) > 0 {
 		return tenants, "evidence"
-	}
-	var labelled []string
-	for _, label := range study.Labels {
-		if tenantID := strings.TrimPrefix(label, TenantLabelPrefix); tenantID != label && tenantID != "" {
-			labelled = append(labelled, tenantID)
-		}
-	}
-	if tenants := uniqueSorted(labelled); len(tenants) > 0 {
-		return tenants, "label"
 	}
 	if sync.DefaultTenantID != "" {
 		return []string{sync.DefaultTenantID}, "default"
 	}
 	return nil, ""
+}
+
+// StudyUploadLookup returns the live uploads of studies.
+type StudyUploadLookup interface {
+	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+}
+
+// uploadingTenants returns, per uploaded study, the tenants of its live uploads.
+func (sync *TenantStudySync) uploadingTenants(ctx context.Context, uids []string) (map[string][]string, error) {
+	tenants := map[string][]string{}
+	if sync.Uploads == nil || len(uids) == 0 {
+		return tenants, nil
+	}
+	uploads, err := sync.Uploads.SelectLiveUploads(ctx, uids)
+	if err != nil {
+		return nil, err
+	}
+	for _, upload := range uploads {
+		tenants[upload.StudyInstanceUID] = append(tenants[upload.StudyInstanceUID], upload.TenantID)
+	}
+	return tenants, nil
+}
+
+// otherTenants returns the evidence tenants that did not upload the study.
+func otherTenants(evidence, uploading []string) []string {
+	var out []string
+	for _, tenantID := range uniqueSorted(evidence) {
+		mine := false
+		for _, uploader := range uploading {
+			if uploader == tenantID {
+				mine = true
+			}
+		}
+		if !mine {
+			out = append(out, tenantID)
+		}
+	}
+	return out
+}
+
+func hasTenantLabel(study orthancStudy) bool {
+	for _, label := range study.Labels {
+		if strings.HasPrefix(label, TenantLabelPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func uniqueSorted(values []string) []string {
@@ -338,8 +400,8 @@ func (sync *TenantStudySync) Run(ctx context.Context, interval time.Duration) {
 				log.Printf("[orthanc-tenant-studies] backfill failed, retrying: %v", err)
 			} else {
 				backfilled = true
-				log.Printf("[orthanc-tenant-studies] backfill studies=%d already=%d ingestion=%d label=%d default=%d unassigned=%d",
-					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByLabel, report.ByDefault, report.Unassigned)
+				log.Printf("[orthanc-tenant-studies] backfill studies=%d already=%d ingestion=%d default=%d unassigned=%d uploads=%d",
+					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByDefault, report.Unassigned, report.Uploads)
 			}
 		}
 		if cursor >= 0 && backfilled {
@@ -349,8 +411,8 @@ func (sync *TenantStudySync) Run(ctx context.Context, interval time.Duration) {
 			}
 			cursor = next
 			if report.Studies > report.AlreadyAssigned || report.Unassigned > 0 {
-				log.Printf("[orthanc-tenant-studies] new studies=%d already=%d ingestion=%d label=%d default=%d unassigned=%d",
-					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByLabel, report.ByDefault, report.Unassigned)
+				log.Printf("[orthanc-tenant-studies] new studies=%d already=%d ingestion=%d default=%d unassigned=%d",
+					report.Studies, report.AlreadyAssigned, report.ByEvidence, report.ByDefault, report.Unassigned)
 			}
 		}
 		select {

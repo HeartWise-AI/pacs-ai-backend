@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
@@ -149,9 +150,19 @@ func modelUpgradeHTTPError(err error) (int, string, string) {
 // InferenceCommandController request controller for inference command
 type InferenceCommandController struct {
 	GPUAdministration GPUAdministration
+	// ModelWake starts sleeping models from the viewer; nil disables waking.
+	ModelWake ModelWaker
+	// SleepingModels lists models for the wake access check.
+	SleepingModels SleepingModelLister
 	// ModelArtifacts maps model references to model-info modelIds for
 	// custom-role model access. Nil denies users restricted to some models.
 	ModelArtifacts ModelArtifactResolver
+	// UpstreamInputs previews the values a model computes from other models'
+	// stored results (derive-inputs). Nil answers that route with unavailable.
+	UpstreamInputs UpstreamInputsPreviewer
+	// ViewerUploads checks a viewer's upload-autorun claim for the AI usage
+	// log; nil logs every such claim as client-claimed.
+	ViewerUploads ViewerUploadChecker
 	application.InferenceCommandServiceInterface
 	application.ModelDeploymentOperationSubscriberInterface
 	ModelDeploymentEventHeartbeatInterval time.Duration
@@ -263,6 +274,18 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 	userID := r.Context().Value(iamTypes.UserIDCtx).(string)
 
 	containerID := chi.URLParam(r, "containerID")
+	endModelUse, admitted := controller.beginModelUse(containerID)
+	defer endModelUse()
+	if !admitted {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   modelGoingToSleepMessage,
+			ErrorCode: apiError.ModelGoingToSleep,
+		}
+		response.JSON(w)
+		return
+	}
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
@@ -342,11 +365,18 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		return
 	}
 
+	// Upstream results the request names are read with the caller's model access.
+	allowModel, accessErr := resultModelFilter(r)
+	if accessErr != "" {
+		writeModelAccessError(w, accessErr)
+		return
+	}
 	predictionResult, err := controller.InferenceCommandServiceInterface.PredictInferenceModel(r.Context(), tenantID, containerID, &userID, serviceTypes.PredictInferenceModel{
 		StudyInstanceUID:   request.StudyInstanceUID,
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		AdditionalMetadata: request.AdditionalMetadata,
 		ForceJSON:          request.ForceJSON,
+		AllowModel:         allowModel,
 	})
 	if err != nil {
 		if writeInferenceManagerError(w, err) {
@@ -390,14 +420,30 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		return
 	}
 
-	response := viewmodels.HTTPResponseVM{
-		Status:  http.StatusOK,
-		Success: true,
-		Message: "Successfully applied prediction to inference model.",
-		Data:    predictionResult.Data,
-	}
+	writePredictResponse(w, predictionResult)
+}
 
-	response.JSON(w)
+// predictResponseVM is a direct prediction's answer. medlogRunId is the run
+// the execution is logged under in the AI usage log, so a vote on the shown
+// report names it (as executionId), as the result drawer's votes do.
+type predictResponseVM struct {
+	Success     bool        `json:"success"`
+	Message     string      `json:"message"`
+	Data        interface{} `json:"data"`
+	MedLogRunID string      `json:"medlogRunId,omitempty"`
+}
+
+func writePredictResponse(w http.ResponseWriter, result dockerInferenceTypes.PredictResponse) {
+	var data interface{} = result.Data
+	if result.Data == nil {
+		data = map[string]interface{}{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(predictResponseVM{
+		Success: true, Message: "Successfully applied prediction to inference model.",
+		Data: data, MedLogRunID: result.MedLogRunID,
+	})
 }
 
 // RemoveInferenceModel deletes an inference model

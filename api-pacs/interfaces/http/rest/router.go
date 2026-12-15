@@ -56,6 +56,7 @@ type inferenceWorklistHandlers struct {
 	getStudyJobReport  http.HandlerFunc
 	getStudyJobResult  http.HandlerFunc
 	runStudyModel      http.HandlerFunc
+	deriveInputs       http.HandlerFunc
 	getStudyMedia      http.HandlerFunc
 	getStudyMediaFile  http.HandlerFunc
 	// Cancelling the waiting models of a run is open to the same users as
@@ -177,6 +178,7 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/report", handlers.getStudyJobReport)
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/result", handlers.getStudyJobResult)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/run", handlers.runStudyModel)
+		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
 		r.Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
@@ -230,7 +232,7 @@ type userMemberHandlers struct {
 	listUsers, policyStatus, update, suspend, reactivate http.HandlerFunc
 	remove                                               http.HandlerFunc
 	myAccess, listRoles, createRole, updateRole          http.HandlerFunc
-	deleteRole, assignRole                               http.HandlerFunc
+	deleteRole, assignRole, accessSettings               http.HandlerFunc
 }
 
 // mountUserMemberRoutes exposes member and role management. Invitations need
@@ -266,6 +268,9 @@ func mountUserMemberRoutes(r chi.Router, guards userMemberGuards, handlers userM
 		r.Put("/roles/{roleID}", handlers.updateRole)
 		r.Delete("/roles/{roleID}", handlers.deleteRole)
 		r.Put("/{ID}/custom-role", handlers.assignRole)
+		if handlers.accessSettings != nil {
+			r.Put("/access-settings", handlers.accessSettings)
+		}
 	})
 }
 
@@ -283,6 +288,7 @@ func (router *router) InitRouter() *chi.Mux {
 	iamMiddleware := interfaces.ServiceContainer().RegisterIAMRESTMiddleware()
 	iamCommandController := interfaces.ServiceContainer().RegisterIAMRESTCommandController()
 	iamHandoffController := interfaces.ServiceContainer().RegisterIAMHandoffController()
+	medLogIntakeHandler := interfaces.MedLogIntakeHandler()
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
@@ -296,6 +302,7 @@ func (router *router) InitRouter() *chi.Mux {
 	userCommandController := interfaces.ServiceContainer().RegisterUserRESTCommandController()
 	userQueryController := interfaces.ServiceContainer().RegisterUserRESTQueryController()
 	accessController := interfaces.ServiceContainer().RegisterAccessRESTController()
+	orthancUploadController := interfaces.ServiceContainer().RegisterOrthancUploadController()
 
 	// create router
 	r := chi.NewRouter()
@@ -317,7 +324,7 @@ func (router *router) InitRouter() *chi.Mux {
 			Success: true,
 			Message: "alive",
 			Data: map[string]interface{}{
-				"version": "v0.27.0-beta",
+				"version": "v1.0.0",
 			},
 		}
 
@@ -325,20 +332,7 @@ func (router *router) InitRouter() *chi.Mux {
 	})
 
 	// docs routes
-	r.Group(func(r chi.Router) {
-		r.Use(middleware.BasicAuth(os.Getenv("API_NAME"), map[string]string{
-			"sudo": os.Getenv("OPENAPI_DOCS_PASSWORD"),
-		}))
-
-		workDir, _ := os.Getwd()
-		docsDir := http.Dir(filepath.Join(workDir, "docs"))
-		FileServer(r, "/docs", docsDir)
-		r.Handle("/debug/vars", expvar.Handler())
-
-		// orthanc openapi
-		orthancDocsDir := http.Dir(filepath.Join(workDir, "docs", "orthanc"))
-		FileServer(r, "/docs/orthanc", orthancDocsDir)
-	})
+	mountDocsRoutes(r, os.Getenv("OPENAPI_DOCS_PASSWORD"))
 
 	// API routes
 	r.Group(func(r chi.Router) {
@@ -349,7 +343,7 @@ func (router *router) InitRouter() *chi.Mux {
 			)) * time.Second))
 			r.Use(requestbody.LimitWithScope(requestbody.PositiveInt64FromEnvironment(
 				"INTERNAL_INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES",
-				2*1024*1024*1024,
+				requestbody.DefaultInternalInferenceMaxBytes,
 			), "internal_inference"))
 			r.Post("/predict", inferenceCommandController.PredictPreparedInferenceModel)
 			r.Get("/deployments", inferenceCommandController.GetActiveDeployments)
@@ -455,6 +449,8 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Get("/container/{containerID}/info", inferenceQueryController.GetInferenceModelInfo)
 							r.Get("/container/{containerID}/facts", inferenceQueryController.GetInferenceModelFacts)
 							r.Get("/available", inferenceQueryController.GetInferenceAvailableModels)
+							// Starts a sleeping (stopped) registered model the user may run.
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/{ID}/wake", inferenceCommandController.WakeInferenceModel)
 						})
 					})
 
@@ -502,6 +498,7 @@ func (router *router) InitRouter() *chi.Mux {
 						getStudyJobReport:  inferenceQueryController.GetStudyJobReport,
 						getStudyJobResult:  inferenceQueryController.GetStudyJobResult,
 						runStudyModel:      inferenceCommandController.RunStudyModel,
+						deriveInputs:       inferenceCommandController.DeriveUpstreamInputs,
 						getStudyMedia:      inferenceQueryController.GetStudyMedia,
 						getStudyMediaFile:  inferenceQueryController.GetStudyMediaFile,
 						cancelRun:          inferenceCommandController.CancelProcessingRun,
@@ -528,6 +525,9 @@ func (router *router) InitRouter() *chi.Mux {
 				// Sign-in handoff minted by CardioAgent's backend (service token,
 				// internal network only).
 				r.Post("/auth/handoff", iamHandoffController.MintHandoff)
+				// AI usage events from cardio-agent and study-service (service
+				// tokens in MEDLOG_SERVICE_TOKENS; internal network only).
+				r.Method(http.MethodPost, "/medlog/events", medLogIntakeHandler)
 				r.Route("/inference", func(r chi.Router) {
 					r.Post("/ingestion/candidates/{candidate_id}/processing", inferenceCommandController.StudyServiceProcessingCallback)
 				})
@@ -593,6 +593,12 @@ func (router *router) InitRouter() *chi.Mux {
 				})
 			})
 
+			// studies uploaded through DICOMweb STOW-RS: the caller's, or the
+			// tenant's with uploads.view_all (checked by the handler)
+			r.With(iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard).Get("/uploads", orthancUploadController.ListUploads)
+			// exam type of an uploaded study (owner, or uploads.view_all; checked by the handler)
+			r.With(iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard).Put("/uploads/{studyInstanceUID}/modality", orthancUploadController.ChangeUploadModality)
+
 			// tenant module
 			r.Route("/tenant", func(r chi.Router) {
 				r.Get("/public", tenantQueryController.GetPublicTenantByID)
@@ -642,23 +648,24 @@ func (router *router) InitRouter() *chi.Mux {
 						manage:       iamMiddleware.RequirePermission(accessEntity.PermMembersManage),
 						ownerOrAdmin: iamMiddleware.RBACOwnerOrAdminGuard,
 					}, userMemberHandlers{
-						add:          userCommandController.CreateTenantUser,
-						invite:       userCommandController.SendTenantEmailInvite,
-						resendInvite: userCommandController.ResendTenantEmailInvite,
-						listInvites:  userQueryController.GetTenantUserEmailInvites,
-						removeInvite: userCommandController.RemoveTenantUserEmailInvite,
-						listUsers:    userQueryController.GetTenantUsers,
-						policyStatus: userQueryController.GetTenantUserPolicyStatus,
-						update:       userCommandController.UpdateTenantUser,
-						suspend:      userCommandController.SuspendTenantUser,
-						reactivate:   userCommandController.ReactivateTenantUser,
-						remove:       userCommandController.DeleteTenantUser,
-						myAccess:     accessController.GetMyAccess,
-						listRoles:    accessController.ListRoles,
-						createRole:   accessController.CreateRole,
-						updateRole:   accessController.UpdateRole,
-						deleteRole:   accessController.DeleteRole,
-						assignRole:   accessController.AssignCustomRole,
+						add:            userCommandController.CreateTenantUser,
+						invite:         userCommandController.SendTenantEmailInvite,
+						resendInvite:   userCommandController.ResendTenantEmailInvite,
+						listInvites:    userQueryController.GetTenantUserEmailInvites,
+						removeInvite:   userCommandController.RemoveTenantUserEmailInvite,
+						listUsers:      userQueryController.GetTenantUsers,
+						policyStatus:   userQueryController.GetTenantUserPolicyStatus,
+						update:         userCommandController.UpdateTenantUser,
+						suspend:        userCommandController.SuspendTenantUser,
+						reactivate:     userCommandController.ReactivateTenantUser,
+						remove:         userCommandController.DeleteTenantUser,
+						myAccess:       accessController.GetMyAccess,
+						listRoles:      accessController.ListRoles,
+						createRole:     accessController.CreateRole,
+						updateRole:     accessController.UpdateRole,
+						deleteRole:     accessController.DeleteRole,
+						assignRole:     accessController.AssignCustomRole,
+						accessSettings: accessController.UpdateAccessSettings,
 					})
 				})
 			})
@@ -687,6 +694,31 @@ func (router *router) InitRouter() *chi.Mux {
 	})
 
 	return r
+}
+
+// mountDocsRoutes serves /docs and /debug/vars behind basic auth. chi's
+// BasicAuth accepts an empty password when the configured one is empty, so a
+// blank password leaves the routes unmounted instead of open.
+func mountDocsRoutes(r chi.Router, password string) {
+	if strings.TrimSpace(password) == "" {
+		log.Printf("[SERVER] OPENAPI_DOCS_PASSWORD is not set; /docs and /debug/vars are disabled")
+		return
+	}
+
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.BasicAuth(os.Getenv("API_NAME"), map[string]string{
+			"sudo": password,
+		}))
+
+		workDir, _ := os.Getwd()
+		docsDir := http.Dir(filepath.Join(workDir, "docs"))
+		FileServer(r, "/docs", docsDir)
+		r.Handle("/debug/vars", expvar.Handler())
+
+		// orthanc openapi
+		orthancDocsDir := http.Dir(filepath.Join(workDir, "docs", "orthanc"))
+		FileServer(r, "/docs/orthanc", orthancDocsDir)
+	})
 }
 
 // FileServer conveniently sets up a http.FileServer handler to serve

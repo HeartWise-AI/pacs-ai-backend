@@ -17,12 +17,16 @@ func newMetadataClient() *http.Client {
 }
 
 // ReadModelMetadata preserves all metadata fields and languages. The caller
-// supplies a Docker-inspected hostname, never a URL from the HTTP request.
+// supplies a Docker-inspected container name, never a URL from the HTTP request.
 func (d *DockerInferenceAPI) ReadModelMetadata(ctx context.Context, name, endpoint string) (json.RawMessage, error) {
-	if !lifecycleHost.MatchString(name) || (endpoint != "model-info" && endpoint != "model-facts") {
+	if endpoint != "model-info" && endpoint != "model-facts" {
 		return nil, fmt.Errorf("invalid model metadata target")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+name+"/api/inference/"+endpoint, nil)
+	url, err := d.modelURL(ctx, name, "/api/inference/"+endpoint)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -22,8 +22,8 @@ func TestPredictForwardsRawRequestUnchanged(t *testing.T) {
 	}))
 	defer server.Close()
 
-	api := &DockerInferenceAPI{}
-	if _, err := api.Predict(context.Background(), strings.TrimPrefix(server.URL, "http://"), types.PredictRequest{Raw: json.RawMessage(raw)}); err != nil {
+	api := &DockerInferenceAPI{Addresses: serverAddresses(server)}
+	if _, err := api.Predict(context.Background(), testContainerName, types.PredictRequest{Raw: json.RawMessage(raw)}); err != nil {
 		t.Fatal(err)
 	}
 	if got != raw {
@@ -43,8 +43,8 @@ func TestPredictStreamsRequestWithExactContentLength(t *testing.T) {
 	}))
 	defer server.Close()
 
-	api := &DockerInferenceAPI{}
-	host := strings.TrimPrefix(server.URL, "http://")
+	api := &DockerInferenceAPI{Addresses: serverAddresses(server)}
+	host := testContainerName
 	// iotest-style reader: no length the HTTP client could discover by itself.
 	request := types.PredictRequest{Stream: io.MultiReader(strings.NewReader(raw)), StreamLength: int64(len(raw))}
 	if _, err := api.Predict(context.Background(), host, request); err != nil {
