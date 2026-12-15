@@ -411,7 +411,7 @@ def _load_module(path: Path, name: str):
 def test_every_dicom_display_pixels_copy_rejects_before_allocation():
     dataset = mismatched_rle(512, 512, 4)
     copies = sorted(EXAMPLES.glob("**/utils/dicom_pixels.py"))
-    copies.append(REPO / "model-template" / "utils" / "dicom_pixels.py")
+    copies.append(REPO / "inference-model-template" / "utils" / "dicom_pixels.py")
     assert copies
     for path in copies:
         module = _load_module(path, "dicom_pixels_" + path.parent.parent.name)

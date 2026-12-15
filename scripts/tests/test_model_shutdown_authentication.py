@@ -8,7 +8,7 @@ signals the process.
 
 Not covered here, because they are not this shutdown path: POST /inference/predict,
 the inactivity watchdog in each model's main.py, and the Go server in
-model-template (it does not register these routes). model-template's Python
+inference-model-template (it does not register these routes). inference-model-template's Python
 module is covered because the example images run that module.
 """
 
@@ -63,7 +63,7 @@ def model_roots():
         path.parents[1]
         for path in (REPOSITORY_ROOT / "inference-models").glob("**/utils/model_lifecycle.py")
     )
-    template = REPOSITORY_ROOT / "model-template"
+    template = REPOSITORY_ROOT / "inference-model-template"
     if (template / "utils" / "model_lifecycle.py").is_file():
         roots.append(template)
     return roots

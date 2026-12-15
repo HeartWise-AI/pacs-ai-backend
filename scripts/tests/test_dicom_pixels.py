@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-CANONICAL = REPOSITORY_ROOT / "model-template" / "utils" / "dicom_pixels.py"
+CANONICAL = REPOSITORY_ROOT / "inference-model-template" / "utils" / "dicom_pixels.py"
 
 # Containers that decode DICOM pixel data themselves and must use the shared helper.
 CONVERTING_MODELS = [

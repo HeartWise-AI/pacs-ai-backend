@@ -1,6 +1,6 @@
 """Shared DICOM pixel decoding and conversion of decoded pixel data to 8-bit display values.
 
-Canonical copy: ``model-template/utils/dicom_pixels.py``. Each inference container keeps an
+Canonical copy: ``inference-model-template/utils/dicom_pixels.py``. Each inference container keeps an
 identical copy in its own ``utils/`` directory (containers are self-contained);
 ``scripts/tests/test_dicom_pixels.py`` fails if a copy drifts.
 

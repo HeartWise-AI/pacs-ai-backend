@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATE_ROOT = REPOSITORY_ROOT / "model-template"
+TEMPLATE_ROOT = REPOSITORY_ROOT / "inference-model-template"
 RESOURCE_MODULE_PATH = TEMPLATE_ROOT / "utils" / "resource_config.py"
 
 
@@ -56,7 +56,7 @@ def load_template_main():
         "pacs_ai_model_template_main", TEMPLATE_ROOT / "main.py"
     )
     if spec is None or spec.loader is None:
-        raise RuntimeError("Unable to load model-template/main.py")
+        raise RuntimeError("Unable to load inference-model-template/main.py")
     module = importlib.util.module_from_spec(spec)
     previous_directory = Path.cwd()
     sys.path.insert(0, str(TEMPLATE_ROOT))

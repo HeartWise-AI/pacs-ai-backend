@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - "inference-models/**"
-      - "model-template/**"
+      - "inference-model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
       - ".claude/skills/pacs-ai-model-verification/**"
@@ -17,7 +17,7 @@ on:
     branches: [master]
     paths:
       - "inference-models/**"
-      - "model-template/**"
+      - "inference-model-template/**"
       - ".github/model-image-repositories.json"
       - ".github/workflows/model-verification.yml"
       - ".claude/skills/pacs-ai-model-verification/**"
