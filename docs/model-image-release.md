@@ -82,6 +82,18 @@ This operation:
 
 `Dockerfile.local` is a development-only path for weights already present on disk. It must verify those bytes before use, carry the `ai.heartwise.release.channel=local` label, and use a visibly local tag. It is never accepted by `release-model.py` and must not publish an official version.
 
+### Local-only source trees
+
+Some model directories are intentionally not publishable yet (for example private development fits). Mark them in `data/model_info.json` with:
+
+```json
+{
+  "releaseChannel": "local"
+}
+```
+
+A local-only tree keeps the usual source checks (`manifest`, helpers, OpenAPI, artifacts, model tests) and must ship `Dockerfile.local` instead of an official `Dockerfile`. Source verification **skips** the image-repository approval and the official release Dockerfile contract with an explicit skip reason. It is an error for a local-only tree to declare `provenance`, appear in `.github/model-image-repositories.json`, or be accepted by `scripts/release-model.py` / the publish workflow. Omit `releaseChannel` for normal release candidates.
+
 ## Official publication
 
 From the GitHub Actions page, select `Publish inference model image` on `master` and provide:
