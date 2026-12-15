@@ -1,15 +1,28 @@
 package types
 
-type CreateAdminMemberLog struct {
+type CreateAdminInviteLog struct {
 	TenantID   string
 	TenantName string
-	UserID     string
 	Email      string
-	Name       string
-	Role       string
-	LicenseNo  string
-	Specialty  string
-	Action     string
+}
+
+type CreateAdminMemberLog struct {
+	TenantID      string
+	TenantName    string
+	UserID        string
+	Email         string
+	Name          string
+	Role          string
+	LicenseNo     string
+	Specialty     string
+	Action        string
+	ActorUserID   string
+	ActorRole     string
+	PreviousState string
+	NewState      string
+	Reason        string
+	Outcome       string
+	FailureReason string
 }
 
 type CreateLoginLog struct {
@@ -58,6 +71,13 @@ type CreateRetrieveStudyLog struct {
 	Email            string
 	Name             string
 	StudyInstanceUID string
+}
+
+type CreateSignedConsentLog struct {
+	TenantID   string
+	TenantName string
+	UserID     string
+	Email      string
 }
 
 type CreateStoredCustomSeriesLog struct {

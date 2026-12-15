@@ -1,23 +1,33 @@
 services:
   api-pacs:
     env_file: .env
+    environment:
+      APP_TIMEZONE: ${APP_TIMEZONE:-America/Toronto}
+      TZ: ${APP_TIMEZONE:-America/Toronto}
     build: .
     image: pacs-ai-backend-api-pacs:latest
     container_name: api-pacs
     restart: unless-stopped
     networks:
-      - default
       - pacs-net
+      - redis-internal
     expose:
       - ${API_URL_REST_PORT}
     ports:
-      - ${API_URL_REST_PORT}:${API_URL_REST_PORT}
+      # Keep direct host access loopback-only; public traffic must terminate TLS at Nginx.
+      - 127.0.0.1:${API_URL_REST_PORT}:${API_URL_REST_PORT}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
-      - redis
-      - elasticsearch
+      redis:
+        condition: service_started
+      elasticsearch-setup:
+        condition: service_completed_successfully
+      postgresql:
+        condition: service_started
 
 networks:
   pacs-net:
     external: true
+  redis-internal:
+    internal: true

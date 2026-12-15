@@ -3,7 +3,10 @@ package types
 type MailchimpStatus string
 
 const (
-	SubscribedStatus MailchimpStatus = "subscribed"
+	// PendingStatus makes Mailchimp send the double opt-in confirmation; the
+	// address is not on the audience until its owner confirms.
+	PendingStatus       MailchimpStatus = "pending"
+	TransactionalStatus MailchimpStatus = "transactional"
 )
 
 type AddContactFormRequest struct {

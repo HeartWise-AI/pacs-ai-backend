@@ -1,0 +1,84 @@
+{
+  "modelId": "MedGemma_1.5",
+  "modelName": "MedGemma_1.5",
+  "domainName": "Chest X-Ray",
+  "stage": "ai_inference",
+  "modality": "Chest X-Ray",
+  "version": "1.5.3",
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 9712,
+    "peakMemoryMiB": 9712,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 99,
+  "supportedDicomModalities": ["DX", "CR"],
+  "supportedDicomTags": ["*"],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": ["HTML", "JSON"],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the model's prediction?",
+      "questionFr": "À quel point êtes-vous confiant dans la prédiction du modèle ?",
+      "answerOptionsEn": [
+        { "id": "very", "answer": "Very confident" },
+        { "id": "somewhat", "answer": "Somewhat confident" },
+        { "id": "neutral", "answer": "Neutral" }
+      ],
+      "answerOptionsFr": [
+        { "id": "very", "answer": "Très confiant" },
+        { "id": "somewhat", "answer": "Assez confiant" },
+        { "id": "neutral", "answer": "Neutre" }
+      ]
+    },
+    {
+      "id": "comments",
+      "type": "TEXT",
+      "questionEn": "Any additional comments?",
+      "questionFr": "Des commentaires supplémentaires ?",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the prediction?",
+      "questionFr": "Pourquoi n'êtes-vous pas d'accord avec la prédiction ?",
+      "answerOptionsEn": [
+        { "id": "incorrect", "answer": "Incorrect diagnosis" },
+        { "id": "quality", "answer": "Poor image quality" },
+        { "id": "clinical", "answer": "Doesn't match clinical findings" },
+        { "id": "other", "answer": "Other" }
+      ],
+      "answerOptionsFr": [
+        { "id": "incorrect", "answer": "Diagnostic incorrect" },
+        { "id": "quality", "answer": "Mauvaise qualité d'image" },
+        { "id": "clinical", "answer": "Ne correspond pas aux résultats cliniques" },
+        { "id": "other", "answer": "Autre" }
+      ]
+    },
+    {
+      "id": "details",
+      "type": "TEXT",
+      "questionEn": "Please describe what was incorrect:",
+      "questionFr": "Veuillez décrire ce qui était incorrect :",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "google/medgemma-1.5-4b-it",
+    "modelRevision": "91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b",
+    "weightsPath": "model-00001-of-00002.safetensors",
+    "weightsSha256": "5e4c75b0ef1fb009caee567ab244f9e354e915fda748d1b76179cc453a39b4b5"
+  }
+}

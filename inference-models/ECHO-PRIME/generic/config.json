@@ -1,0 +1,17 @@
+{
+  "modelDirectory": "models",
+  "models": {
+      "echo_encoder": {
+          "architectureFile": "",
+          "weightsFile": "model_data/weights/echo_prime_encoder.pt",
+          "workers": 1,
+          "batchSize": 16
+      },
+      "view_classifier": {
+          "architectureFile": "",
+          "weightsFile": "model_data/weights/view_classifier.pt",
+          "workers": 1,
+          "batchSize": 16
+      }
+  }
+}

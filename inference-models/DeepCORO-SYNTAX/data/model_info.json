@@ -1,0 +1,84 @@
+{
+  "modelId": "DeepCORO_SYNTAX",
+  "modelName": "DeepCORO-SYNTAX",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Angiogram",
+  "version": "6.0.3",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/deepcoro_clip_cardiosyntax",
+    "modelRevision": "1ffb38cfc10fa10c4b60f44746063feb860eeba0",
+    "weightsPath": "v6_20260929-203527/models/best_model_epoch_19.pt",
+    "weightsSha256": "856f5d6523c25a45c62886bf6cd1d351297821f60c3465a20b962aa46fa08ec0"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 5746,
+    "peakMemoryMiB": 6490,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "capabilities": {
+    "renderReport": true
+  },
+  "dicomTargetLevel": "STUDY",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 10,
+  "supportedDicomModalities": [
+    "XA"
+  ],
+  "supportedDicomTags": [
+    "*"
+  ],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": [
+    "HTML",
+    "JSON"
+  ],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the model's SYNTAX estimate?",
+      "questionFr": "Quelle confiance accordez-vous \u00e0 l'estimation SYNTAX du mod\u00e8le ?",
+      "answerOptionsEn": [
+        {
+          "id": "very",
+          "answer": "Very confident"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Somewhat confident"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutral"
+        },
+        {
+          "id": "not",
+          "answer": "Not confident"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "very",
+          "answer": "Tr\u00e8s confiant"
+        },
+        {
+          "id": "somewhat",
+          "answer": "Assez confiant"
+        },
+        {
+          "id": "neutral",
+          "answer": "Neutre"
+        },
+        {
+          "id": "not",
+          "answer": "Peu confiant"
+        }
+      ]
+    }
+  ]
+}

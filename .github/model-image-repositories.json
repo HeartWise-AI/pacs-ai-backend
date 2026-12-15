@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "repositories": {
+    "inference-models/BrainGPT_v1": "heartwisehub/brain_gpt",
+    "inference-models/CATH-EF": "heartwisehub/cath-ef",
+    "inference-models/CathEF-CLIP": "heartwisehub/cathef-clip",
+    "inference-models/DeepCORO-CTO": "heartwisehub/deepcoro-cto",
+    "inference-models/DeepCORO-JEPA": "heartwisehub/deepcoro-jepa",
+    "inference-models/DeepCORO-MACE": "heartwisehub/pacs-ai-deepcoro-mace",
+    "inference-models/DeepCORO-SCAD": "heartwisehub/pacs-ai-deepcoro-scad",
+    "inference-models/DeepCORO-SYNTAX": "heartwisehub/pacs-ai-deepcoro-syntax",
+    "inference-models/DeepCoro_CLIP/cardio_syntax": "heartwisehub/pacs-ai-deepcoro-clip_cardiosyntax",
+    "inference-models/DeepCoro_CLIP/generic": "heartwisehub/pacs-ai-deepcoro-clip-generic",
+    "inference-models/DeepCoro_CLIP/procedure_view_classifier": "heartwisehub/pacs-ai-procedure_view-classifier",
+    "inference-models/DeepECG-CLIP-DINOv3": "heartwisehub/pacs-ai-deepecg-clip-dinov3",
+    "inference-models/DeepRV": "heartwisehub/pacs-ai-deeprv",
+    "inference-models/DeepRV-CLIP": "heartwisehub/deeprv-clip",
+    "inference-models/ECHO-PRIME/generic": "heartwisehub/echo-prime-generic",
+    "inference-models/ECHO-PRIME/view_classifier": "heartwisehub/echo-prime_view-classifier",
+    "inference-models/EchoAlign": "heartwisehub/pacs-ai-echoalign-research",
+    "inference-models/Hemorrhage": "heartwisehub/hemorrhage",
+    "inference-models/PanEcho": "heartwisehub/pacs-ai-pan-echo",
+    "inference-models/TotalSegmentator": "heartwisehub/pacs-ai-segmentation",
+    "inference-models/med_gemma_1.5": "heartwisehub/medgemma_1.5",
+    "inference-models/med_gemma_2_26b": "heartwisehub/medgemma_2_26b",
+    "inference-models/med_gemma_2_4b": "heartwisehub/medgemma_2_4b"
+  }
+}

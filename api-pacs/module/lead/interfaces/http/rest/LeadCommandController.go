@@ -3,10 +3,14 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
+	"net"
 	"net/http"
+	"strconv"
 
 	"github.com/go-playground/validator/v10"
 
+	"api-pacs/interfaces/http/rest/clientip"
 	viewmodels "api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
@@ -18,6 +22,7 @@ import (
 // LeadCommandController request controller for lead command
 type LeadCommandController struct {
 	application.LeadCommandServiceInterface
+	TrustedProxyCIDRs []*net.IPNet
 }
 
 // AddContactForm request handler to add contact form
@@ -64,10 +69,11 @@ func (controller *LeadCommandController) AddContactForm(w http.ResponseWriter, r
 	}
 
 	err = controller.LeadCommandServiceInterface.AddContactForm(context.TODO(), serviceTypes.AddContactForm{
-		Token:   request.Token,
-		Name:    request.Name,
-		Email:   request.Email,
-		Message: request.Message,
+		Token:    request.Token,
+		ClientIP: clientip.Resolve(r, controller.TrustedProxyCIDRs),
+		Name:     request.Name,
+		Email:    request.Email,
+		Message:  request.Message,
 	})
 	if err != nil {
 		var httpCode int
@@ -77,6 +83,13 @@ func (controller *LeadCommandController) AddContactForm(w http.ResponseWriter, r
 		case errors.UnauthorizedAccess:
 			httpCode = http.StatusUnauthorized
 			errorMsg = "Unauthorized access."
+		case errors.LeadRateLimited:
+			httpCode = http.StatusTooManyRequests
+			errorMsg = "Too many requests. Please try again later."
+			var rateLimitError *apiError.LeadRateLimitError
+			if stderrors.As(err, &rateLimitError) {
+				w.Header().Set("Retry-After", strconv.Itoa(rateLimitError.RetryAfterSeconds))
+			}
 		case errors.CloudflareAPIError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Cloudflare API error."
@@ -152,8 +165,9 @@ func (controller *LeadCommandController) Subscribe(w http.ResponseWriter, r *htt
 	}
 
 	err = controller.LeadCommandServiceInterface.Subscribe(context.TODO(), serviceTypes.Subscribe{
-		Email: request.Email,
-		Token: request.Token,
+		Email:    request.Email,
+		Token:    request.Token,
+		ClientIP: clientip.Resolve(r, controller.TrustedProxyCIDRs),
 	})
 	if err != nil {
 		var httpCode int
@@ -163,6 +177,13 @@ func (controller *LeadCommandController) Subscribe(w http.ResponseWriter, r *htt
 		case errors.UnauthorizedAccess:
 			httpCode = http.StatusUnauthorized
 			errorMsg = "Unauthorized access."
+		case errors.LeadRateLimited:
+			httpCode = http.StatusTooManyRequests
+			errorMsg = "Too many requests. Please try again later."
+			var rateLimitError *apiError.LeadRateLimitError
+			if stderrors.As(err, &rateLimitError) {
+				w.Header().Set("Retry-After", strconv.Itoa(rateLimitError.RetryAfterSeconds))
+			}
 		case errors.CloudflareAPIError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Cloudflare API error."

@@ -1,5 +1,15 @@
 package types
 
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"strings"
+)
+
 type Gender string
 type OutputMode string
 
@@ -23,26 +33,311 @@ type PredictRequest struct {
 	SeriesInstanceMetadata map[int]map[int]interface{} `json:"seriesInstanceMetadata,omitempty"`
 	AdditionalMetadata     map[string]interface{}      `json:"additionalMetadata,omitempty"`
 	OutputMode             OutputMode                  `json:"outputMode"`
+	// Raw, when set, is the already-encoded JSON request object and is sent to
+	// the model as is. A prepared study payload can be gigabytes of base64;
+	// decoding it into the fields above and encoding it again costs tens of
+	// seconds and several copies, and the gateway never reads its content.
+	Raw json.RawMessage `json:"-"`
+	// Stream, when set, is the encoded JSON request object read from its
+	// source as it is sent to the model, StreamLength bytes exactly. It is
+	// never held in memory and it can be sent only once: a caller that sets it
+	// accepts that the prediction is not retried.
+	Stream       io.Reader `json:"-"`
+	StreamLength int64     `json:"-"`
 }
 
-type GetModelInfoResponse struct {
+type ModelResources struct {
+	GPURequired             bool `json:"gpuRequired"`
+	ResidentMemoryMiB       int  `json:"residentMemoryMiB"`
+	PeakMemoryMiB           int  `json:"peakMemoryMiB"`
+	MaxConcurrentInferences int  `json:"maxConcurrentInferences"`
+	IdleTimeoutSeconds      int  `json:"idleTimeoutSeconds"`
+}
+
+type ModelProvenance struct {
+	SourceRepository string  `json:"sourceRepository"`
+	SourceRevision   *string `json:"sourceRevision"`
+	ModelRepository  string  `json:"modelRepository"`
+	ModelRevision    string  `json:"modelRevision"`
+	WeightsPath      string  `json:"weightsPath"`
+	WeightsSHA256    string  `json:"weightsSha256"`
+}
+
+var (
+	gitRevisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	repositoryPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	sha256Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+func (provenance *ModelProvenance) UnmarshalJSON(data []byte) error {
+	type modelProvenanceAlias ModelProvenance
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+
+	requiredFields := []string{
+		"sourceRepository",
+		"sourceRevision",
+		"modelRepository",
+		"modelRevision",
+		"weightsPath",
+		"weightsSha256",
+	}
+	allowedFields := make(map[string]struct{}, len(requiredFields))
+	for _, field := range requiredFields {
+		allowedFields[field] = struct{}{}
+		rawValue, present := fields[field]
+		if !present {
+			return fmt.Errorf("provenance.%s is required", field)
+		}
+		if field != "sourceRevision" && bytes.Equal(bytes.TrimSpace(rawValue), []byte("null")) {
+			return fmt.Errorf("provenance.%s cannot be null", field)
+		}
+	}
+	for field := range fields {
+		if _, allowed := allowedFields[field]; !allowed {
+			return fmt.Errorf("provenance.%s is not supported", field)
+		}
+	}
+
+	var decoded modelProvenanceAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*provenance = ModelProvenance(decoded)
+	return provenance.Validate()
+}
+
+func (provenance ModelProvenance) Validate() error {
+	if !repositoryPattern.MatchString(provenance.SourceRepository) {
+		return fmt.Errorf("provenance.sourceRepository must use the owner/repository format")
+	}
+	if provenance.SourceRevision != nil && !gitRevisionPattern.MatchString(*provenance.SourceRevision) {
+		return fmt.Errorf("provenance.sourceRevision must be a 40-character lowercase Git SHA")
+	}
+	if !repositoryPattern.MatchString(provenance.ModelRepository) {
+		return fmt.Errorf("provenance.modelRepository must use the owner/repository format")
+	}
+	if !gitRevisionPattern.MatchString(provenance.ModelRevision) {
+		return fmt.Errorf("provenance.modelRevision must be a 40-character lowercase Git SHA")
+	}
+	if !validWeightsPath(provenance.WeightsPath) {
+		return fmt.Errorf("provenance.weightsPath must be a normalized repository-relative POSIX path")
+	}
+	if !sha256Pattern.MatchString(provenance.WeightsSHA256) {
+		return fmt.Errorf("provenance.weightsSha256 must be a 64-character lowercase SHA-256")
+	}
+	return nil
+}
+
+func validWeightsPath(value string) bool {
+	if value == "" || strings.Contains(value, `\`) || path.IsAbs(value) || path.Clean(value) != value {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func (resources *ModelResources) UnmarshalJSON(data []byte) error {
+	type modelResourcesAlias ModelResources
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+
+	for _, field := range []string{
+		"gpuRequired",
+		"residentMemoryMiB",
+		"peakMemoryMiB",
+		"maxConcurrentInferences",
+		"idleTimeoutSeconds",
+	} {
+		rawValue, present := fields[field]
+		if !present {
+			return fmt.Errorf("resources.%s is required", field)
+		}
+		if bytes.Equal(bytes.TrimSpace(rawValue), []byte("null")) {
+			return fmt.Errorf("resources.%s cannot be null", field)
+		}
+	}
+
+	var decoded modelResourcesAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*resources = ModelResources(decoded)
+	return resources.Validate()
+}
+
+func (resources ModelResources) Validate() error {
+	if resources.MaxConcurrentInferences != 1 {
+		return fmt.Errorf("resources.maxConcurrentInferences must equal 1 in V1")
+	}
+	if resources.IdleTimeoutSeconds <= 0 {
+		return fmt.Errorf("resources.idleTimeoutSeconds must be greater than 0")
+	}
+
+	if resources.GPURequired {
+		if resources.ResidentMemoryMiB <= 0 {
+			return fmt.Errorf("resources.residentMemoryMiB must be greater than 0 when GPU is required")
+		}
+		if resources.PeakMemoryMiB <= 0 {
+			return fmt.Errorf("resources.peakMemoryMiB must be greater than 0 when GPU is required")
+		}
+		if resources.PeakMemoryMiB < resources.ResidentMemoryMiB {
+			return fmt.Errorf("resources.peakMemoryMiB must be at least resources.residentMemoryMiB")
+		}
+		return nil
+	}
+
+	if resources.ResidentMemoryMiB != 0 || resources.PeakMemoryMiB != 0 {
+		return fmt.Errorf("GPU memory fields must equal 0 when resources.gpuRequired is false")
+	}
+	return nil
+}
+
+type ModelInfo struct {
+	ModelID                       string           `json:"modelId"`
+	ModelName                     string           `json:"modelName"`
+	Version                       string           `json:"version"`
+	DicomTargetLevel              string           `json:"dicomTargetLevel"`
+	DicomUploadMin                int              `json:"dicomUploadMin"`
+	DicomUploadMax                int              `json:"dicomUploadMax"`
+	SupportedDicomModalities      []string         `json:"supportedDicomModalities"`
+	SupportedDicomTags            []string         `json:"supportedDicomTags"`
+	SupportedAdditionalMetadata   []interface{}    `json:"supportedAdditionalMetadata"`
+	SupportedOutputModes          []string         `json:"supportedOutputModes"`
+	ApproveFeedbackQuestionnaires []interface{}    `json:"approveFeedbackQuestionnaires"`
+	RejectFeedbackQuestionnaires  []interface{}    `json:"rejectFeedbackQuestionnaires"`
+	OnboardingModelQuestionnaires []interface{}    `json:"onboardingModelQuestionnaires"`
+	Resources                     ModelResources   `json:"resources"`
+	Provenance                    *ModelProvenance `json:"provenance,omitempty"`
+	// Capabilities advertises optional model endpoints. Absent means none.
+	Capabilities *ModelCapabilities `json:"capabilities,omitempty"`
+	// UpstreamInputs names the stored results of other models this model reads
+	// (docs/upstream-model-inputs.md). Absent means none.
+	UpstreamInputs *UpstreamInputs `json:"upstreamInputs,omitempty"`
+}
+
+// UpstreamInputs lists, per role, the models whose stored results of the same
+// study this model may read, and the form fields their values fill.
+type UpstreamInputs struct {
+	Modality string         `json:"modality"`
+	Roles    []UpstreamRole `json:"roles"`
+}
+
+// UpstreamRole is one input: accepted model-info modelIds (the whitelist).
+type UpstreamRole struct {
+	Role     string   `json:"role"`
+	ModelIDs []string `json:"modelIds"`
+	Label    string   `json:"label"`
+	Fields   []string `json:"fields"`
+}
+
+// Role returns the declared role, or nil.
+func (inputs *UpstreamInputs) Role(role string) *UpstreamRole {
+	if inputs == nil {
+		return nil
+	}
+	for index := range inputs.Roles {
+		if inputs.Roles[index].Role == role {
+			return &inputs.Roles[index]
+		}
+	}
+	return nil
+}
+
+// Accepts reports whether modelID is on the role's whitelist.
+func (role UpstreamRole) Accepts(modelID string) bool {
+	for _, accepted := range role.ModelIDs {
+		if accepted != "" && accepted == modelID {
+			return true
+		}
+	}
+	return false
+}
+
+// UpstreamResult is one resolved input handed to the model container.
+type UpstreamResult struct {
+	ModelID      string          `json:"modelId"`
+	ModelVersion string          `json:"modelVersion,omitempty"`
+	JobID        string          `json:"jobId"`
+	CompletedAt  string          `json:"completedAt,omitempty"`
+	Result       json.RawMessage `json:"result"`
+}
+
+// DeriveInputsRequest is the body of POST /api/inference/derive-inputs.
+type DeriveInputsRequest struct {
+	UpstreamResults map[string]UpstreamResult `json:"upstreamResults"`
+}
+
+// DeriveInputsResponse is the container answer; Data is passed through.
+type DeriveInputsResponse struct {
+	Success bool            `json:"success"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// ModelCapabilities lists optional endpoints a model container implements.
+type ModelCapabilities struct {
+	// RenderReport means POST /inference/render-report re-renders the HTML
+	// report from a stored JSON-mode result without a model forward pass.
+	RenderReport bool `json:"renderReport"`
+}
+
+// SupportsReportRendering reports whether the container advertises render-report.
+func (modelInfo ModelInfo) SupportsReportRendering() bool {
+	return modelInfo.Capabilities != nil && modelInfo.Capabilities.RenderReport
+}
+
+// RenderReportRequest carries the stored JSON-mode result data object.
+type RenderReportRequest struct {
+	Result json.RawMessage `json:"result"`
+}
+
+// RenderReportResponse is the model container render-report envelope.
+type RenderReportResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message"`
 	Data    struct {
-		ModelID                       string        `json:"modelId"`
-		ModelName                     string        `json:"modelName"`
-		Version                       string        `json:"version"`
-		DicomTargetLevel              string        `json:"dicomTargetLevel"`
-		DicomUploadMin                int           `json:"dicomUploadMin"`
-		DicomUploadMax                int           `json:"dicomUploadMax"`
-		SupportedDicomModalities      []string      `json:"supportedDicomModalities"`
-		SupportedDicomTags            []string      `json:"supportedDicomTags"`
-		SupportedAdditionalMetadata   []interface{} `json:"supportedAdditionalMetadata"`
-		SupportedOutputModes          []string      `json:"supportedOutputModes"`
-		ApproveFeedbackQuestionnaires []interface{} `json:"approveFeedbackQuestionnaires"`
-		RejectFeedbackQuestionnaires  []interface{} `json:"rejectFeedbackQuestionnaires"`
-		OnboardingModelQuestionnaires []interface{} `json:"onboardingModelQuestionnaires"`
+		HTMLBase64   string `json:"htmlBase64"`
+		ModelVersion string `json:"modelVersion"`
 	} `json:"data"`
+}
+
+func (modelInfo *ModelInfo) UnmarshalJSON(data []byte) error {
+	type modelInfoAlias ModelInfo
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["resources"]; !present {
+		return fmt.Errorf("resources is required")
+	}
+	if rawProvenance, present := fields["provenance"]; present && bytes.Equal(bytes.TrimSpace(rawProvenance), []byte("null")) {
+		return fmt.Errorf("provenance must be omitted or contain a complete object")
+	}
+
+	var decoded modelInfoAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*modelInfo = ModelInfo(decoded)
+	return nil
+}
+
+type GetModelInfoResponse struct {
+	Success bool      `json:"success"`
+	Message string    `json:"message"`
+	Data    ModelInfo `json:"data"`
 }
 
 type GetModelFactsResponse struct {
@@ -57,4 +352,7 @@ type PredictResponse struct {
 	Success bool                   `json:"success"`
 	Message string                 `json:"message"`
 	Data    map[string]interface{} `json:"data"`
+	// MedLogRunID is the run_id api-pacs logged the execution under in the
+	// AI usage log; never read from or sent to a model.
+	MedLogRunID string `json:"-"`
 }

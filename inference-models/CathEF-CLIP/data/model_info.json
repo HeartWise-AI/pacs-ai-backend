@@ -1,0 +1,73 @@
+{
+  "modelId": "CathEF_CLIP",
+  "modelName": "CathEF-CLIP",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Angiogram",
+  "version": "1.0.5",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/CathEF_CLIP",
+    "modelRevision": "df9165e77566dd2419981ac6b8ca9dffc077f391",
+    "weightsPath": "best_model_epoch_43.pt",
+    "weightsSha256": "006b03dd912a56d15648d58c089f9d891a6b64341ca90b44314f159d4ba85c19"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 2576,
+    "peakMemoryMiB": 3320,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "capabilities": {
+    "renderReport": true
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 4,
+  "supportedDicomModalities": ["XA"],
+  "supportedDicomTags": ["*"],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": ["HTML", "JSON"],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the model's LVEF prediction?",
+      "questionFr": "À quel point êtes-vous confiant dans la prédiction LVEF ?",
+      "answerOptionsEn": [
+        { "id": "very", "answer": "Very confident" },
+        { "id": "somewhat", "answer": "Somewhat confident" },
+        { "id": "neutral", "answer": "Neutral" }
+      ],
+      "answerOptionsFr": [
+        { "id": "very", "answer": "Très confiant" },
+        { "id": "somewhat", "answer": "Assez confiant" },
+        { "id": "neutral", "answer": "Neutre" }
+      ]
+    },
+    { "id": "comments", "type": "TEXT", "questionEn": "Any additional comments?", "questionFr": "Des commentaires supplémentaires ?", "answerOptionsEn": null, "answerOptionsFr": null }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the prediction?",
+      "questionFr": "Pourquoi n'êtes-vous pas d'accord ?",
+      "answerOptionsEn": [
+        { "id": "incorrect", "answer": "LVEF estimate incorrect" },
+        { "id": "quality", "answer": "Poor image quality" },
+        { "id": "clinical", "answer": "Doesn't match clinical findings" },
+        { "id": "other", "answer": "Other" }
+      ],
+      "answerOptionsFr": [
+        { "id": "incorrect", "answer": "Estimation LVEF incorrecte" },
+        { "id": "quality", "answer": "Mauvaise qualité d'image" },
+        { "id": "clinical", "answer": "Ne correspond pas aux résultats cliniques" },
+        { "id": "other", "answer": "Autre" }
+      ]
+    },
+    { "id": "details", "type": "TEXT", "questionEn": "Please describe what was incorrect:", "questionFr": "Veuillez décrire ce qui était incorrect :", "answerOptionsEn": null, "answerOptionsFr": null }
+  ]
+}

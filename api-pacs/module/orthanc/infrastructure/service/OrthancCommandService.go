@@ -3,20 +3,18 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
-	"api-pacs/internal/assert"
-	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
 	hashUtils "api-pacs/internal/hash"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	repositoryTypes "api-pacs/module/orthanc/infrastructure/repository/types"
 	"api-pacs/module/orthanc/infrastructure/service/types"
@@ -27,10 +25,27 @@ import (
 // OrthancCommandService handles the Orthanc command service logic
 type OrthancCommandService struct {
 	repository.OrthancCommandRepositoryInterface
+	repository.OrthancQueryRepositoryInterface
+	repository.OrthancTenantStudyRepositoryInterface
 	orthancAPITypes.OrthancAPIInterface
 	tenantApplication.TenantQueryServiceInterface
 	elasticsearchApplication.ElasticsearchCommandServiceInterface
 	userApplication.UserQueryServiceInterface
+	// StoreBackReports looks up the model-run report a store-back may send.
+	// Nil refuses every store-back.
+	StoreBackReports StoreBackReportSource
+	// LiveUploads names the studies users uploaded that are still kept: the
+	// local cache purge leaves them to the upload retention job. Nil skips
+	// the purge, so an upload is never deleted early.
+	LiveUploads LiveUploadSource
+	// MedLog logs a Write to Study as the user's acceptance of the result in
+	// the AI usage log. Nil logs nothing.
+	MedLog StoreBackAcceptanceRecorder
+}
+
+// LiveUploadSource returns the live uploads of the studies, any tenant.
+type LiveUploadSource interface {
+	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
 const (
@@ -38,12 +53,40 @@ const (
 	customSOPInstanceUIDHashFormat    string = "%s:%s"    // <tenant_id>:<derived_series_instance_uid>
 )
 
+// modalityWrites serializes writes to Orthanc's modality table so that
+// RestrictDICOMModalityRights never rewrites a modality from a stale listing.
+var modalityWrites sync.Mutex
+
+// inboundDICOMModality is what a remote PACS may do on Orthanc's DICOM port:
+// C-STORE studies into it and C-ECHO it. C-FIND and C-MOVE that Orthanc
+// issues to the PACS do not depend on these flags.
+func inboundDICOMModality(aet, host string, port uint, useDicomTLS bool) orthancAPITypes.UpdateDICOMModalityRequest {
+	return orthancAPITypes.UpdateDICOMModalityRequest{
+		AET:                    aet,
+		AllowEcho:              true,
+		AllowFind:              false,
+		AllowFindWorklist:      false,
+		AllowGet:               false,
+		AllowMove:              false,
+		AllowStorageCommitment: false,
+		AllowStore:             true,
+		AllowTranscoding:       true,
+		Host:                   host,
+		Port:                   port,
+		UseDicomTLS:            useDicomTLS,
+	}
+}
+
 // ClearLocalStudiesCache clear local studies cache
 func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context) error {
 	// get all local studies
+	if service.LiveUploads == nil {
+		return errors.New("local studies cache purge has no upload source")
+	}
 	localResources, err := service.OrthancAPIInterface.FindLocalResources(ctx, orthancAPITypes.QueryLocalResourceRequest{
-		Level:  "Study",
-		Expand: true,
+		Level:         "Study",
+		Expand:        true,
+		RequestedTags: []string{"StudyInstanceUID"},
 	})
 	if err != nil {
 		log.Println(err)
@@ -60,7 +103,29 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 		localCacheExpiration = 24
 	}
 
+	// Uploads are kept UPLOAD_RETENTION_DAYS by the upload retention job,
+	// not the cache expiration: they have no PACS to be retrieved from again.
+	studyInstanceUIDs := make([]string, 0, len(localResources))
 	for _, resource := range localResources {
+		if uid := resource.RequestedTags["StudyInstanceUID"]; uid != "" {
+			studyInstanceUIDs = append(studyInstanceUIDs, uid)
+		}
+	}
+	liveUploads, err := service.LiveUploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	if err != nil {
+		log.Println(err)
+		return err
+	}
+	uploaded := make(map[string]bool, len(liveUploads))
+	for _, upload := range liveUploads {
+		uploaded[upload.StudyInstanceUID] = true
+	}
+
+	for _, resource := range localResources {
+		uid := resource.RequestedTags["StudyInstanceUID"]
+		if uid == "" || uploaded[uid] {
+			continue
+		}
 		lastUpdateTime, err := time.Parse("20060102T150405", resource.LastUpdate)
 		if err != nil {
 			log.Println(err)
@@ -91,16 +156,51 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 	return nil
 }
 
+// RestrictDICOMModalityRights rewrites every modality registered in Orthanc
+// that still allows more than inbound C-STORE and C-ECHO, such as those saved
+// before UpdateDICOMModality narrowed its rights.
+func (service *OrthancCommandService) RestrictDICOMModalityRights(ctx context.Context) error {
+	modalityWrites.Lock()
+	defer modalityWrites.Unlock()
+
+	modalities, err := service.OrthancAPIInterface.ListDICOMModalities(ctx)
+	if err != nil {
+		return err
+	}
+
+	for modalityID, modality := range modalities {
+		if !modality.AllowFind && !modality.AllowFindWorklist && !modality.AllowGet && !modality.AllowMove &&
+			!modality.AllowNAction && !modality.AllowEventReport {
+			continue
+		}
+
+		err := service.OrthancAPIInterface.UpdateDICOMModality(ctx, modalityID, inboundDICOMModality(modality.AET, modality.Host, modality.Port, modality.UseDicomTLS))
+		if err != nil {
+			return err
+		}
+		log.Println("[Modalities] restricted to inbound C-STORE and C-ECHO:", modalityID)
+	}
+
+	return nil
+}
+
 // RemoveDICOMModality remove dicom modality
 func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, tenantID string, modalityID string) error {
-	err := service.OrthancAPIInterface.DeleteDICOMModality(ctx, modalityID)
+	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, tenantID, modalityID)
+	if err != nil {
+		return err
+	}
+
+	modalityWrites.Lock()
+	err = service.OrthancAPIInterface.DeleteDICOMModality(ctx, dicomModality.ModalityID)
+	modalityWrites.Unlock()
 	if err != nil {
 		log.Println(err)
 		return err
 	}
 
 	// delete dicom modality in database
-	err = service.OrthancCommandRepositoryInterface.DeleteDICOMModality(ctx, tenantID, modalityID)
+	err = service.OrthancCommandRepositoryInterface.DeleteDICOMModality(ctx, dicomModality.TenantID, dicomModality.ModalityID)
 	if err != nil {
 		log.Println(err)
 		return err
@@ -111,251 +211,82 @@ func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, t
 
 // RetrieveModalityStudyBySeries retrieve modality study by series
 func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.Context, data types.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error) {
-	// check if study already exist in local
-	resources, err := service.OrthancAPIInterface.FindLocalResources(ctx, orthancAPITypes.QueryLocalResourceRequest{
-		Level: "Series",
-		Query: orthancAPITypes.QueryLocalResource{
-			StudyInstanceUID: data.StudyInstanceUID,
-		},
-		Expand: true,
-	})
-	if err != nil && err.Error() != apiError.MissingRecord {
+	// Only what the local store lacks is moved: series that are not stored,
+	// and the missing images of partly stored ones. Nothing missing answers
+	// DuplicateRecord, as an up-to-date local copy did before.
+	// Every modality, ultrasound included, is retrieved series by series:
+	// one C-MOVE per series, first series first, a few at a time. Ultrasound
+	// used one C-MOVE per image, which opened up to one association per image
+	// against the PACS and got refused under load.
+	// Someone waiting in the viewer (a user ID) goes before automatic ingestion.
+	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, data.TenantID, data.ModalityID)
+	if err != nil {
+		return nil, err
+	}
+	if !dicomModality.CMoveEnabled {
+		return nil, errors.New(apiError.ForbiddenAccess)
+	}
+	data.ModalityID = dicomModality.ModalityID
+
+	res, err := service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.UserID != nil)
+	if err != nil && err.Error() != apiError.DuplicateRecord {
 		log.Println(err)
 		return nil, err
 	}
 
-	if len(resources) > 0 {
-		// check if local resource series matches with modality series
-		// FIXME: ideal is to check it using last update time but modality query doesnt return time related
-		// FIXME: code will detect series changes but not study related changes like change name, etc.
-		var localSeries []string
-		for _, resource := range resources {
-			localSeries = append(localSeries, resource.MainDICOMTags.SeriesInstanceUID)
-		}
-
-		modalitySeriesResponse, err := service.OrthancAPIInterface.FindModalitySeriesByStudy(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID)
-		if err != nil {
-			log.Println(err)
-			return nil, err
-		}
-
-		var modalitySeries []string
-		for _, modality := range modalitySeriesResponse {
-			modalitySeries = append(modalitySeries, modality.SeriesInstanceUID)
-		}
-
-		// if matches (meaning no changes), skip retrieving/download
-		if assert.ElementsMatch(localSeries, modalitySeries) {
-			return nil, errors.New(apiError.DuplicateRecord) // halt and proceed
+	// The modality has the study and the tenant moves from it, so the tenant
+	// may read it from the shared Orthanc.
+	if service.OrthancTenantStudyRepositoryInterface != nil {
+		if recordErr := service.OrthancTenantStudyRepositoryInterface.InsertTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); recordErr != nil {
+			return nil, errors.New(apiError.DatabaseError)
 		}
 	}
-
-	var res []orthancAPITypes.QueryModalityResponse
-	var err2 error
-
-	// Get modality type from study information
-	var modalityType string
-	if data.ModalityType != "" {
-		// If modality type is explicitly provided, use it
-		modalityType = data.ModalityType
-	} else {
-		// Otherwise, query for study details to get ModalitiesInStudy
-		studyResults, _, err := service.OrthancAPIInterface.FindModalityStudies(ctx, data.ModalityID, orthancAPITypes.QueryModalitiesRequest{
-			Level:     "Study",
-			LocalAET:  os.Getenv("ORTHANC_AET"),
-			Normalize: true,
-			Query: orthancAPITypes.QueryStudy{
-				StudyInstanceUID: data.StudyInstanceUID,
-			},
-			Timeout: 0,
-		})
-		if err != nil {
-			log.Println("Error getting study information:", err)
-			// Default to non-US modality type if study info can't be retrieved
-			modalityType = "other"
-		} else if len(studyResults) > 0 {
-			// Extract modality type from ModalitiesInStudy field
-			modalitiesInStudy := studyResults[0].ModalitiesInStudy
-			log.Println("ModalitiesInStudy:", modalitiesInStudy)
-
-			// Check if US is in the modalities
-			if strings.Contains(modalitiesInStudy, "US") {
-				modalityType = "US"
-			} else {
-				modalityType = "other"
-			}
-		} else {
-			// Default to non-US modality type if no study info found
-			modalityType = "other"
-		}
-	}
-
-	log.Println("Using modality type:", modalityType)
-
-	// Choose retrieval method based on modality type
-	if modalityType == "US" {
-		log.Println("Using instance-based retrieval for US modality")
-		res, err2 = service.OrthancAPIInterface.RetrieveModalityStudyByInstances(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID)
-	} else {
-		log.Println("Using series-based retrieval for non-US modality")
-		res, err2 = service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID)
-	}
-
-	if err2 != nil {
-		log.Println(err2)
-		return nil, err2
+	if err != nil {
+		return nil, err // halt and proceed: the local copy is complete
 	}
 
 	// logs to elasticsearch
-	go func() {
-		user, err := service.UserQueryServiceInterface.GetTenantUserByID(ctx, data.TenantID, data.UserID)
-		if err != nil {
-			log.Println(err)
-			return
-		}
+	if data.UserID != nil {
+		go func() {
+			user, err := service.UserQueryServiceInterface.GetTenantUserByID(ctx, data.TenantID, *data.UserID)
+			if err != nil {
+				log.Println(err)
+				return
+			}
 
-		tenant, err := service.TenantQueryServiceInterface.GetTenantByID(ctx, data.TenantID)
-		if err != nil {
-			log.Println(err)
-			return
-		}
+			tenant, err := service.TenantQueryServiceInterface.GetTenantByID(ctx, data.TenantID)
+			if err != nil {
+				log.Println(err)
+				return
+			}
 
-		_, err = service.ElasticsearchCommandServiceInterface.CreateRetrieveStudyLog(ctx, elasticsearchTypes.CreateRetrieveStudyLog{
-			TenantID:         data.TenantID,
-			TenantName:       tenant.Name,
-			ModalityID:       data.ModalityID,
-			UserID:           data.UserID,
-			Email:            user.Email,
-			Name:             user.Name,
-			StudyInstanceUID: data.StudyInstanceUID,
-		})
-		if err != nil {
-			log.Println(err)
-			return
-		}
-	}()
+			_, err = service.ElasticsearchCommandServiceInterface.CreateRetrieveStudyLog(ctx, elasticsearchTypes.CreateRetrieveStudyLog{
+				TenantID:         data.TenantID,
+				TenantName:       tenant.Name,
+				ModalityID:       data.ModalityID,
+				UserID:           *data.UserID,
+				Email:            user.Email,
+				Name:             user.Name,
+				StudyInstanceUID: data.StudyInstanceUID,
+			})
+			if err != nil {
+				log.Println(err)
+				return
+			}
+		}()
+	}
 
 	return res, nil
 }
 
-// StoreStudyCustomSeries store study custom series
-func (service *OrthancCommandService) StoreStudyCustomSeries(ctx context.Context, data types.StoreStudyCustomSeries) error {
-	// TODO: handle direct dicom image
-	var customSeriesInstanceUID string
-	var customSOPInstanceUID string
-
-	/// check mime type
-	if data.FileMimeType == "application/pdf" {
-		// convert pdf to dicom
-		// form the series instance uids. It should already be in ascending order (timestamp)
-		var orderedSeriesInstanceUIDsFormat string
-		if len(data.SeriesInstanceUIDs) == 1 {
-			orderedSeriesInstanceUIDsFormat = data.SeriesInstanceUIDs[0]
-		} else {
-			orderedSeriesInstanceUIDsFormat = strings.Join(data.SeriesInstanceUIDs, ":")
-		}
-
-		// first: use standard prefix: 1.2.826.0.1.3680043.10.511.
-		// second: crc32 digit hash of <tenant_id>:<orderedSeriesInstanceUIDsFormat>:<model_name>_<model_version>
-		uniqueSeriesID := hashUtils.GetCRC32DigitHash(fmt.Sprintf(customSeriesInstanceUIDHashFormat, data.TenantID, orderedSeriesInstanceUIDsFormat, strings.ToLower(data.ModelName+"_"+data.ModelVersion)))
-		customSeriesInstanceUID = fmt.Sprintf("1.2.826.0.1.3680043.10.511.%s", uniqueSeriesID)
-
-		// first: use standard prefix: 1.2.826.0.1.3680043.10.511.
-		// second: crc32 digit hash of <tenant_id>:<custom_series_instance_uid>
-		uniqueInstanceID := hashUtils.GetCRC32DigitHash(fmt.Sprintf(customSOPInstanceUIDHashFormat, data.TenantID, customSeriesInstanceUID))
-		customSOPInstanceUID = fmt.Sprintf("1.2.826.0.1.3680043.10.511.%s", uniqueInstanceID)
-
-		// e.g: cathef-v1.0.0 Report
-		seriesDescription := fmt.Sprintf("%s-%s Report", data.ModelName, data.ModelVersion)
-
-		log.Println("customSeriesInstanceUIDHash:", customSeriesInstanceUID)
-		log.Println("customSOPInstanceUID:", customSOPInstanceUID)
-		log.Println("seriesDescription:", seriesDescription)
-
-		dicomInstancesBytes, err := dicomUtils.ConvertPDFToDICOM(data.FileBody, data.StudyInstanceUID, customSeriesInstanceUID, customSOPInstanceUID, seriesDescription, data.PatientID, data.PatientName)
-		if err != nil {
-			log.Println("[dicom] error converting pdf to dicom:", err)
-			return errors.New(apiError.DICOMParseError)
-		}
-
-		data.FileBody = dicomInstancesBytes
-	}
-
-	/// upload to local orthanc
-	uploadDICOMInstancesResponse, err := service.OrthancAPIInterface.UploadDICOMInstances(ctx, data.FileBody)
-	if err != nil {
-		log.Println("[orthanc] error uploading DICOM instances:", err)
-		return errors.New(apiError.OrthancError)
-	}
-
-	if uploadDICOMInstancesResponse.Status != orthancAPITypes.UploadDICOMStatusSuccess && uploadDICOMInstancesResponse.Status != orthancAPITypes.UploadDICOMStatusAlreadyStored {
-		log.Println("[orthanc] error uploading DICOM instances:", uploadDICOMInstancesResponse.Status)
-		return errors.New(apiError.OrthancError)
-	}
-
-	// if already exist, return duplicate error
-	if uploadDICOMInstancesResponse.Status == orthancAPITypes.UploadDICOMStatusAlreadyStored {
-		return errors.New(apiError.DuplicateRecord)
-	}
-
-	/// forward to target dicom modality
-	storeRes, err := service.OrthancAPIInterface.StraightDICOMStoreSCU(ctx, data.ModalityID, data.FileBody)
-	if err != nil {
-		log.Println("[orthanc] error straight DICOM store SCU:", err)
-
-		// delete already uploaded local resource
-		err = service.OrthancAPIInterface.DeleteLocalResources(ctx, orthancAPITypes.DeleteLocalResourcesRequest{
-			Resources: []string{uploadDICOMInstancesResponse.ID},
-		})
-		if err != nil {
-			log.Println("[orthanc] error deleting local resource:", err)
-		}
-
-		return errors.New(apiError.OrthancError)
-	}
-
-	log.Println("store SOPClassUID:", storeRes.SOPClassUID)
-	log.Println("store SOPInstanceUID:", storeRes.SOPInstanceUID)
-
-	// log to elasticsearch
-	go func() {
-		user, err := service.UserQueryServiceInterface.GetTenantUserByID(ctx, data.TenantID, data.UserID)
-		if err != nil {
-			return
-		}
-
-		tenant, err := service.TenantQueryServiceInterface.GetTenantByID(ctx, data.TenantID)
-		if err != nil {
-			return
-		}
-
-		_, err = service.ElasticsearchCommandServiceInterface.CreateStoredCustomSeriesLog(ctx, elasticsearchTypes.CreateStoredCustomSeriesLog{
-			TenantID:                data.TenantID,
-			TenantName:              tenant.Name,
-			ModalityID:              data.ModalityID,
-			UserID:                  data.UserID,
-			Email:                   user.Email,
-			Name:                    user.Name,
-			StudyInstanceUID:        data.StudyInstanceUID,
-			SeriesInstanceUIDs:      data.SeriesInstanceUIDs,
-			PatientID:               data.PatientID,
-			ModelName:               data.ModelName,
-			ModelVersion:            data.ModelVersion,
-			CustomSeriesInstanceUID: customSeriesInstanceUID,
-			CustomSOPInstanceUID:    customSOPInstanceUID,
-		})
-		if err != nil {
-			log.Println(err)
-			return
-		}
-	}()
-
-	return nil
-}
-
 // TriggerDICOMEchoSCU trigger dicom echo scu
-func (service *OrthancCommandService) TriggerDICOMEchoSCU(ctx context.Context, modalityID string) error {
-	err := service.OrthancAPIInterface.TriggerDICOMEchoSCU(ctx, modalityID)
+func (service *OrthancCommandService) TriggerDICOMEchoSCU(ctx context.Context, tenantID, modalityID string) error {
+	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, tenantID, modalityID)
+	if err != nil {
+		return err
+	}
+
+	err = service.OrthancAPIInterface.TriggerDICOMEchoSCU(ctx, dicomModality.ModalityID)
 	if err != nil {
 		log.Println(err)
 		return err
@@ -366,20 +297,16 @@ func (service *OrthancCommandService) TriggerDICOMEchoSCU(ctx context.Context, m
 
 // UpdateDICOMModality update dicom modality
 func (service *OrthancCommandService) UpdateDICOMModality(ctx context.Context, data types.UpdateDICOMModality) error {
-	err := service.OrthancAPIInterface.UpdateDICOMModality(ctx, data.ModalityID, orthancAPITypes.UpdateDICOMModalityRequest{
-		AET:                    data.AET,
-		AllowEcho:              true,
-		AllowFind:              true,
-		AllowFindWorklist:      true,
-		AllowGet:               true,
-		AllowMove:              true,
-		AllowStorageCommitment: true,
-		AllowStore:             true,
-		AllowTranscoding:       true,
-		Host:                   data.Host,
-		Port:                   data.Port,
-		UseDicomTLS:            data.UseDicomTLS,
-	})
+	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, data.TenantID, data.ModalityID)
+	if err != nil {
+		return err
+	}
+	data.TenantID = dicomModality.TenantID
+	data.ModalityID = dicomModality.ModalityID
+
+	modalityWrites.Lock()
+	err = service.OrthancAPIInterface.UpdateDICOMModality(ctx, data.ModalityID, inboundDICOMModality(data.AET, data.Host, data.Port, data.UseDicomTLS))
+	modalityWrites.Unlock()
 	if err != nil {
 		log.Println(err)
 		return err

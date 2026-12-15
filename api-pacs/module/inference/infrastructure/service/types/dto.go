@@ -1,8 +1,11 @@
 package types
 
 import (
+	"encoding/json"
+	"strings"
 	"time"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	"api-pacs/module/inference/domain/entity"
 )
@@ -11,8 +14,41 @@ type AddInferenceModel struct {
 	TenantID    string
 	Name        string
 	DockerImage string
-	Envs        []string
 	OutputMode  entity.OutputMode
+}
+
+type DeployInferenceModelVersion struct {
+	TargetGPUUUID       string
+	ExpectedContainerID string
+	TenantID            string
+	ModelID             string
+	VersionID           string
+	ActorUserID         string
+	// KeepRunningImage recreates the container from the image it runs (a GPU
+	// move) instead of deploying VersionID. Automatic marks a move started by
+	// the placement loop: it is refused rather than disturb a model in use.
+	KeepRunningImage bool
+	Automatic        bool
+}
+
+type DeployInferenceModelVersionResult struct {
+	Operation entity.InferenceModelDeploymentOperation
+}
+
+type GetInferenceModelDeploymentOperation struct {
+	TenantID     string
+	ModelID      string
+	DeploymentID string
+}
+
+type GetInferenceModelVersions struct {
+	TenantID string
+	ModelID  string
+}
+
+type GetInferenceModelVersionResult struct {
+	Version entity.InferenceModelVersion
+	Active  bool
 }
 
 type AddOnboardingModelQuestionnaireAnswer struct {
@@ -23,16 +59,285 @@ type AddOnboardingModelQuestionnaireAnswer struct {
 	OnboardingModelQuestionnaireAnswers []OnboardingModelQuestionnaireAnswer
 }
 
-type GetContainerInfoResult struct {
-	ID              string
-	Name            string
-	Status          dockerTypes.Status
-	Running         bool
-	StartedAt       time.Time
-	FinishedAt      time.Time
-	CPUPercentUsage float64 // in percent
-	MemoryInBytes   uint64  // in bytes
+type CreateInferenceIngestionJob struct {
+	TenantID               string
+	DICOMModality          string
+	ContainerID            string
+	ModelID                string
+	ModelName              string
+	ModelVersion           string
+	Modalities             []string
+	StabilityMinutes       uint
+	RecentWindowMinutes    uint
+	MissingPollsThreshold  uint
+	StudyTimeStart         string
+	StudyTimeEnd           string
+	ScheduleStartTimestamp uint64
+	ScheduleEndTimestamp   uint64
+	// CreatedByUserID is the authenticated user creating the job.
+	CreatedByUserID string
+	// NotificationsEnabled nil means on.
+	NotificationsEnabled *bool
 }
+
+type CreateStudyProcessingRun struct {
+	TenantID         string
+	StudyInstanceUID string
+	UserID           *string
+	// RunOrigin is recorded in the AI usage log (reprocess-batch).
+	RunOrigin string
+}
+
+type CreateStudyProcessingRunResult struct {
+	Run        entity.InferenceIngestionProcessingRun
+	Executions []entity.InferenceIngestionProcessingJob
+	Created    bool
+}
+
+type RecalculateStudyProcessingRun struct {
+	TenantID                     string
+	ProcessingRunID              string
+	WholeRunCancelled            bool
+	AttentionReasonsToAdd        entity.InferenceIngestionProcessingRunAttentionReasons
+	AttentionReasonCodesToRemove []string
+}
+
+type RecalculateStudyProcessingRunResult struct {
+	Run    entity.InferenceIngestionProcessingRun
+	Counts entity.InferenceIngestionProcessingRunExecutionCounts
+}
+
+type DispatchStudyIntent string
+
+const (
+	DispatchStudyIntentAutomatic       DispatchStudyIntent = "automatic"
+	DispatchStudyIntentManualReprocess DispatchStudyIntent = "manual_reprocess"
+)
+
+type BuildStudyServiceDispatchRequestInput struct {
+	IngestionJob          entity.InferenceIngestionJob
+	Candidate             entity.InferenceIngestionCandidate
+	OrthancStudyID        *string
+	RetrievalAttemptID    *string
+	ProcessingRunID       *string
+	ProcessingExecutionID *string
+	DispatchIntent        DispatchStudyIntent
+	RequestID             *string
+	// SeriesInstanceUIDs is the caller-selected series of a viewer run; empty
+	// lets study-service use every series of the modality.
+	SeriesInstanceUIDs []string
+}
+
+type DispatchStudyRequest struct {
+	Deployment            *entity.ActiveDeployment `json:"deployment,omitempty"`
+	XRequestID            string                   `json:"-"`
+	TenantID              *string                  `json:"tenant_id"`
+	IngestionJobID        *string                  `json:"ingestion_job_id"`
+	CandidateID           *string                  `json:"candidate_id"`
+	RetrievalAttemptID    *string                  `json:"retrieval_attempt_id"`
+	ProcessingRunID       *string                  `json:"processing_run_id,omitempty"`
+	ProcessingExecutionID *string                  `json:"processing_execution_id,omitempty"`
+	DispatchIntent        DispatchStudyIntent      `json:"dispatch_intent,omitempty"`
+	StudyInstanceUID      string                   `json:"study_instance_uid"`
+	OrthancStudyID        string                   `json:"orthanc_study_id"`
+	Modality              string                   `json:"modality"`
+	ModelName             string                   `json:"model_name"`
+	ModelVersion          string                   `json:"model_version"`
+	// SeriesInstanceUIDs restricts the job to these series. It is omitted for
+	// automatic and study-wide manual dispatches.
+	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
+}
+
+type DispatchStudyResponse struct {
+	JobID                 string  `json:"job_id"`
+	AlreadyPresent        bool    `json:"already_present"`
+	ProcessingRunID       *string `json:"processing_run_id"`
+	ProcessingExecutionID *string `json:"processing_execution_id"`
+	RerunOf               *string `json:"rerun_of"`
+	StatusCode            int     `json:"-"`
+}
+
+type StudyServiceJob struct {
+	JobID                 string     `json:"job_id"`
+	StudyInstanceUID      string     `json:"study_instance_uid"`
+	PatientID             string     `json:"patient_id"`
+	TenantID              *string    `json:"tenant_id"`
+	IngestionJobID        *string    `json:"ingestion_job_id"`
+	CandidateID           *string    `json:"candidate_id"`
+	RetrievalAttemptID    *string    `json:"retrieval_attempt_id"`
+	ProcessingRunID       *string    `json:"processing_run_id"`
+	ProcessingExecutionID *string    `json:"processing_execution_id"`
+	Modality              string     `json:"modality"`
+	ModelName             string     `json:"model_name"`
+	ModelVersion          *string    `json:"model_version"`
+	Status                string     `json:"status"`
+	ErrorMessage          *string    `json:"error_message"`
+	CreatedAt             *time.Time `json:"created_at"`
+	StartedAt             *time.Time `json:"started_at"`
+	CompletedAt           *time.Time `json:"completed_at"`
+}
+
+// StudyServiceJobResult is used only by the user-triggered result lookup so
+// reconciliation and list paths continue discarding detailed model payloads.
+type StudyServiceJobResult struct {
+	StudyServiceJob
+	ResultJSON json.RawMessage `json:"result_json"`
+	// SelectedViews is study-service's top-level selection audit. It stays
+	// opaque; absent or null means the run did not record its selection.
+	SelectedViews json.RawMessage `json:"selectedViews"`
+}
+
+// StudyServiceLatestResult is one latest completed study-service job per
+// (model, modality) from GET /jobs/by-study/{uid}/latest-results. Modality uses
+// study-service values (for example "angiogram"), as dispatch does.
+type StudyServiceLatestResult struct {
+	JobID                 string          `json:"jobId"`
+	ModelName             string          `json:"modelName"`
+	ModelVersion          *string         `json:"modelVersion"`
+	Modality              string          `json:"modality"`
+	Status                string          `json:"status"`
+	CreatedAt             *string         `json:"createdAt"`
+	CompletedAt           *string         `json:"completedAt"`
+	RerunOf               *string         `json:"rerunOf"`
+	ProcessingRunID       *string         `json:"processingRunId"`
+	ProcessingExecutionID *string         `json:"processingExecutionId"`
+	SelectedViews         json.RawMessage `json:"selectedViews"`
+	// DispatchSeriesInstanceUIDs is the series list the run was dispatched
+	// with: null when study-service recorded none (the run used every series
+	// of the modality), and absent from a study-service that predates the field.
+	DispatchSeriesInstanceUIDs json.RawMessage `json:"dispatchSeriesInstanceUIDs,omitempty"`
+	// InputVideoCount and EligibleVideoCount are the videos the run was given
+	// and the ones it could use; nil when the run recorded none.
+	InputVideoCount    *int `json:"inputVideoCount"`
+	EligibleVideoCount *int `json:"eligibleVideoCount"`
+	// Runs lists the model's completed runs for the study (newest first), the
+	// reported one included; absent from a study-service that predates it. A
+	// listed run carries no model name, modality or status of its own: it
+	// shares the result's.
+	Runs []StudyServiceLatestResult `json:"runs,omitempty"`
+	// Best marks, inside Runs, the run study-service reports as the result.
+	Best bool `json:"best,omitempty"`
+	// Labels of the run (PACS-447); absent from an older study-service.
+	Labels []string `json:"labels,omitempty"`
+}
+
+// StudyServiceLatestResults is the study-service latest-results envelope.
+type StudyServiceLatestResults struct {
+	StudyInstanceUID string                     `json:"studyInstanceUID"`
+	Results          []StudyServiceLatestResult `json:"results"`
+}
+
+type StudyServiceJobsResponse struct {
+	Jobs     []StudyServiceJob `json:"jobs"`
+	Page     int               `json:"page"`
+	PageSize int               `json:"page_size"`
+}
+
+type StudyServiceCallbackDeadLetterPayload struct {
+	CandidateID     string `json:"candidate_id"`
+	ProcessingRunID string `json:"processing_run_id"`
+	ModelName       string `json:"model_name"`
+}
+
+type StudyServiceCallbackDeadLetter struct {
+	DeadLetterID string                                `json:"dead_letter_id"`
+	JobID        string                                `json:"job_id"`
+	CandidateID  *string                               `json:"candidate_id"`
+	JobStatus    string                                `json:"job_status"`
+	Payload      StudyServiceCallbackDeadLetterPayload `json:"payload_json"`
+	Attempts     int                                   `json:"attempts"`
+	LastError    string                                `json:"last_error"`
+}
+
+type StudyServiceCallbackDeadLettersResponse struct {
+	DeadLetters []StudyServiceCallbackDeadLetter `json:"dead_letters"`
+}
+
+type HandleStudyServiceProcessingCallback struct {
+	CandidateID           string
+	RequestID             string
+	EventID               string
+	Sequence              *int64
+	OccurredAt            *time.Time
+	TenantID              string
+	IngestionJobID        string
+	PayloadCandidateID    string
+	RetrievalAttemptID    string
+	ProcessingRunID       string
+	ProcessingExecutionID string
+	StudyInstanceUID      string
+	ModelName             string
+	ModelVersion          string
+	Modality              string
+	Status                string
+	SkipReason            *entity.InferenceIngestionProcessingJobSkipReason
+	ErrorMessage          *string
+	StudyServiceJobID     string
+	StartedAt             *time.Time
+	CompletedAt           *time.Time
+}
+
+type HandleStudyServiceProcessingCallbackResult struct {
+	Outcome string
+}
+
+const WorklistNotificationTypeStudyStatusUpdated = "study_status.updated"
+
+// WorklistNotification is the versioned aggregate published after a processing
+// run change commits. TenantID is routing metadata for the broker and must
+// never be exposed to the browser.
+type WorklistNotification struct {
+	Type              string                                                 `json:"type"`
+	TenantID          string                                                 `json:"-"`
+	StudyInstanceUID  string                                                 `json:"studyInstanceUID"`
+	RunID             string                                                 `json:"runId"`
+	RunNumber         int                                                    `json:"runNumber"`
+	Trigger           entity.InferenceIngestionProcessingRunTrigger          `json:"trigger"`
+	Phase             entity.InferenceIngestionProcessingRunPhase            `json:"phase"`
+	Outcome           *entity.InferenceIngestionProcessingRunOutcome         `json:"outcome"`
+	AttentionRequired bool                                                   `json:"attentionRequired"`
+	AttentionReasons  entity.InferenceIngestionProcessingRunAttentionReasons `json:"attentionReasons"`
+	ExpectedModels    int                                                    `json:"expectedModels"`
+	PendingModels     int                                                    `json:"pendingModels"`
+	QueuedModels      int                                                    `json:"queuedModels"`
+	RunningModels     int                                                    `json:"runningModels"`
+	CompletedModels   int                                                    `json:"completedModels"`
+	FailedModels      int                                                    `json:"failedModels"`
+	SkippedModels     int                                                    `json:"skippedModels"`
+	CancelledModels   int                                                    `json:"cancelledModels"`
+	ActiveModels      int                                                    `json:"activeModels"`
+	Version           int64                                                  `json:"version"`
+	StartedAt         *time.Time                                             `json:"startedAt"`
+	CompletedAt       *time.Time                                             `json:"completedAt"`
+	UpdatedAt         time.Time                                              `json:"updatedAt"`
+	// Optional execution context of the transition that produced this event.
+	ExecutionID string                                       `json:"executionId,omitempty"`
+	ModelName   string                                       `json:"modelName,omitempty"`
+	Status      entity.InferenceIngestionProcessingJobStatus `json:"status,omitempty"`
+	// Audience is server-only routing metadata. It travels between gateway
+	// instances inside the Redis envelope and is never serialised to browsers.
+	Audience WorklistNotificationAudience `json:"-"`
+}
+
+type GetContainerInfoResult struct {
+	ID         string
+	Name       string
+	Lifecycle  InferenceModelLifecycle
+	StartedAt  time.Time
+	FinishedAt time.Time
+}
+
+type InferenceModelLifecycle = dockerTypes.Lifecycle
+
+const (
+	InferenceModelLifecycleStarting = dockerTypes.LifecycleStarting
+	InferenceModelLifecycleRunning  = dockerTypes.LifecycleRunning
+	InferenceModelLifecyclePaused   = dockerTypes.LifecyclePaused
+	InferenceModelLifecycleStopping = dockerTypes.LifecycleStopping
+	InferenceModelLifecycleStopped  = dockerTypes.LifecycleStopped
+	InferenceModelLifecycleDegraded = dockerTypes.LifecycleDegraded
+	InferenceModelLifecycleUnknown  = dockerTypes.LifecycleUnknown
+)
 
 type GetInferenceModelResult struct {
 	ID                  string
@@ -48,12 +353,20 @@ type GetInferenceModelResult struct {
 }
 
 type GetInferenceAvailableModelResult struct {
-	ContainerID                   string
-	ContainerName                 string
-	ModelID                       string
-	ModelName                     string
-	ModelFacts                    ModelFacts
-	Version                       string
+	ContainerID    string
+	ContainerName  string
+	RegistrationID string
+	ModelID        string
+	ModelName      string
+	ModelFacts     ModelFacts
+	Version        string
+	Provenance     *dockerInferenceTypes.ModelProvenance
+	// GPUMemoryMiB is the peak GPU memory the model declares (model-info
+	// resources); waking a sleeping model needs this much free.
+	GPUMemoryMiB int
+	// Capabilities is the optional-endpoint list of the last good model-info,
+	// so a busy or restarting container keeps its report capability.
+	Capabilities                  *dockerInferenceTypes.ModelCapabilities
 	DicomTargetLevel              string
 	DicomUploadMin                int
 	DicomUploadMax                int
@@ -63,13 +376,28 @@ type GetInferenceAvailableModelResult struct {
 	ApproveFeedbackQuestionnaires []interface{}
 	RejectFeedbackQuestionnaires  []interface{}
 	OnboardingModelQuestionnaires []interface{}
+	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs
 	OutputMode                    entity.OutputMode
+	// State is set only when sleeping models are listed: running, sleeping
+	// (registered, container stopped) or waking (container starting).
+	State string
+}
+
+type GetInferenceIngestionCandidates struct {
+	TenantID          string
+	IngestionJobID    *string
+	StudyInstanceUID  *string
+	Status            *string
+	RetrievalFailures bool
 }
 
 type GetModelFeedbackByUser struct {
 	TenantID string
 	UserID   string
 	ModelID  string
+	// ExecutionID scopes the vote to one report; empty keeps the votes
+	// stored without a report.
+	ExecutionID string
 }
 
 type GetOnboardingModelQuestionnaireAnswer struct {
@@ -93,18 +421,44 @@ type PredictInferenceModel struct {
 	SeriesInstanceUIDs []string
 	AdditionalMetadata map[string]interface{}
 	ForceJSON          *bool
+	// AllowModel, when set, must accept the model of every upstream result
+	// the request names (custom-role model access).
+	AllowModel func(modelID string) bool
 }
 
 type RemoveModelFeedback struct {
 	TenantID string
 	UserID   string
 	ModelID  string
+	// ExecutionID scopes the vote to one report; empty keeps the votes
+	// stored without a report.
+	ExecutionID string
 }
 
 type UpdateInferenceModel struct {
 	ID                  string
 	DisallowedDICOMTags []string
 	OutputMode          entity.OutputMode
+}
+
+type UpdateInferenceIngestionJob struct {
+	ID                     string
+	Modalities             []string
+	StabilityMinutes       uint
+	RecentWindowMinutes    uint
+	MissingPollsThreshold  uint
+	StudyTimeStart         string
+	StudyTimeEnd           string
+	ScheduleStartTimestamp uint64
+	ScheduleEndTimestamp   uint64
+	// NotificationsEnabled nil leaves the stored value unchanged.
+	NotificationsEnabled *bool
+}
+
+type UpgradeInferenceIngestionJob struct {
+	ID                   string
+	TenantID             string
+	ExpectedModelVersion string
 }
 
 type UpdateModelFeedback struct {
@@ -115,6 +469,9 @@ type UpdateModelFeedback struct {
 	ModelID              string
 	FeedbackType         entity.FeedbackType
 	ModelFeedbackAnswers []ModelFeedbackAnswer
+	RunID                string
+	ExecutionID          string
+	StudyServiceJobID    string
 }
 
 type ModelFacts struct {
@@ -144,4 +501,79 @@ type OnboardingModelQuestionnaireAnswer struct {
 	QuestionnaireQuestion  string
 	QuestionnaireAnswerIDs []string
 	QuestionnaireAnswers   []string
+}
+
+// WorklistNotificationAudience says who should be notified (bell + toast)
+// about a worklist event. The status event itself reaches every tenant
+// subscriber regardless; only the notification is filtered.
+type WorklistNotificationAudience struct {
+	// Resolved is false when the publisher could not determine the jobs behind
+	// an automatic run (or the envelope came from an older gateway). Automatic
+	// runs then notify workspace admins only.
+	Resolved bool `json:"resolved"`
+	// RequestedByUserID launched a manual or viewer run.
+	RequestedByUserID string `json:"requestedByUserId,omitempty"`
+	// CancelledByUserID cancelled the run's waiting executions, if anyone did.
+	CancelledByUserID string `json:"cancelledByUserId,omitempty"`
+	// AnyJobNotificationsEnabled is true when at least one automatic ingestion
+	// job behind the run has notifications on.
+	AnyJobNotificationsEnabled bool `json:"anyJobNotificationsEnabled"`
+	// NotifyJobOwnerUserIDs are the creators of the jobs with notifications on.
+	NotifyJobOwnerUserIDs []string `json:"notifyJobOwnerUserIds,omitempty"`
+}
+
+// WorklistNotificationViewer is one connected worklist client.
+type WorklistNotificationViewer struct {
+	UserID string
+	// IsAdmin is true for workspace roles ADMIN and OWNER.
+	IsAdmin bool
+	// AutomaticRunsMuted is the user's personal opt-out of automatic-run notifications.
+	AutomaticRunsMuted bool
+}
+
+// IsAutomaticWorklistTrigger reports whether a run was started by an
+// automatic ingestion job rather than by a person.
+func IsAutomaticWorklistTrigger(trigger entity.InferenceIngestionProcessingRunTrigger) bool {
+	return trigger == entity.InferenceIngestionProcessingRunTriggerAuto ||
+		trigger == entity.InferenceIngestionProcessingRunTriggerLegacyImport
+}
+
+// ShouldNotify applies the notification audience policy for one viewer:
+//   - automatic runs notify the creators of the jobs behind the run that have
+//     notifications on, plus workspace admins, unless every job has
+//     notifications off, and never a viewer who muted automatic runs;
+//   - every other run notifies only the user who launched it.
+func (notification WorklistNotification) ShouldNotify(viewer WorklistNotificationViewer) bool {
+	audience := notification.Audience
+	userID := strings.TrimSpace(viewer.UserID)
+	if IsAutomaticWorklistTrigger(notification.Trigger) {
+		if viewer.AutomaticRunsMuted {
+			return false
+		}
+		if !audience.Resolved {
+			return viewer.IsAdmin
+		}
+		if !audience.AnyJobNotificationsEnabled {
+			return false
+		}
+		if viewer.IsAdmin {
+			return true
+		}
+		if userID == "" {
+			return false
+		}
+		for _, ownerID := range audience.NotifyJobOwnerUserIDs {
+			if ownerID == userID {
+				return true
+			}
+		}
+		return false
+	}
+	return userID != "" && audience.RequestedByUserID == userID
+}
+
+// CancelledByViewer reports whether this viewer cancelled the run.
+func (notification WorklistNotification) CancelledByViewer(viewer WorklistNotificationViewer) bool {
+	userID := strings.TrimSpace(viewer.UserID)
+	return userID != "" && notification.Audience.CancelledByUserID == userID
 }

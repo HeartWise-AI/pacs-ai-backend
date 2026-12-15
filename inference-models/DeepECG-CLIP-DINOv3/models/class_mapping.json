@@ -1,0 +1,10 @@
+{
+  "aco": {
+    "head_dim": 1,
+    "task": "binary_classification",
+    "name": "Acute coronary occlusion (ACO)",
+    "description": "Acute coronary occlusion (complete or incomplete) vs no occlusion on the catheterization that followed the ECG (ACS cohort v6). Fine-tuned DINOv3, top 2 blocks.",
+    "group": "acs",
+    "threshold": 0.05062838
+  }
+}

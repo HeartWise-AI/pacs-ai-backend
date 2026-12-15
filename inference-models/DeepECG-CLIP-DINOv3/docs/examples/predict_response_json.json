@@ -1,0 +1,34 @@
+{
+  "diagnosis": "DeepECG-CLIP-DINOv3: occlusion suspected (ACO probability 0.421, threshold 0.0506); input: waveform | research use only, not a clinical diagnosis",
+  "predictions": {
+    "heads": [
+      {
+        "id": "aco",
+        "head": "aco",
+        "label": "Acute coronary occlusion (ACO)",
+        "description": "Acute coronary occlusion (complete or incomplete) vs no occlusion on the catheterization that followed the ECG (ACS cohort v6). Fine-tuned DINOv3, top 2 blocks.",
+        "task": "binary",
+        "kind": "fine-tuned",
+        "probability": 0.4213,
+        "threshold": 0.05062838,
+        "positive": true,
+        "applicable": true,
+        "applicableWhen": null,
+        "called": null,
+        "possibleThreshold": null,
+        "thresholdSet": null,
+        "calibration": null
+      }
+    ],
+    "input": {
+      "source": "waveform",
+      "description": "DICOM 12-lead waveform, drawn with the training renderer"
+    },
+    "notes": "Probabilities are model outputs, not calibrated risks. Each threshold is the Youden point of its validation set; an output without a threshold gives a probability only (positive is null). An output with applicableWhen is only interpreted when that output is positive. The 77 ECG patterns are called with the threshold set named in thresholdSet: present at or above threshold (F1-max), possible at or above possibleThreshold (sensitivity 0.90 with a floor; only for the patterns listed in the threshold set, otherwise null), otherwise not called; a pattern with too few validation positives to calibrate stays probability only."
+  },
+  "modelRecommendations": {
+    "en": "<strong>Acute coronary occlusion suspected (probability 0.421).</strong> The model output is above the research threshold. Correlate with symptoms, serial ECGs and troponin. Research use only: do not change management on the basis of this output.",
+    "fr": "<strong>Occlusion coronarienne aiguë suspectée (probabilité 0.421).</strong> La sortie du modèle dépasse le seuil de recherche. Corréler avec les symptômes, les ECG sériés et la troponine. Usage en recherche seulement : ne pas modifier la prise en charge sur la base de ce résultat.",
+    "presentable": true
+  }
+}

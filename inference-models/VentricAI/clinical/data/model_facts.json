@@ -1,0 +1,45 @@
+{
+  "en": {
+    "Summary": {
+      "Name": "VENTRIC-AI clinical",
+      "Description": "VENTRIC-AI V11 risk model, before the procedure, from clinical values only. Predicts acute kidney injury (AKI), major adverse cardiovascular events (MACE) and heart-failure hospitalisation (HF).",
+      "Developed_by": "HeartWise.AI / MHI (VENTRIC-AI team)",
+      "Version": "1.0.2"
+    },
+    "Mechanism": {
+      "Outcome": "Probability of AKI, MACE and HF, each with a risk category (low / intermediate / high)",
+      "Output": "Probability per outcome; low below the rule-out threshold (90% sensitivity), high at or above the rule-in threshold (90% specificity)",
+      "Target_population": "Adults undergoing coronary angiography at MHI",
+      "Input_data_source": "Clinical values and ECG values typed in the pre-inference form",
+      "Input_data_type": "tabular (form values); the selected XA series is not read",
+      "Model_type": "TabPFN 8.0.3 tabular foundation model, fitted on MHI development data; missing values allowed",
+      "Supported_DICOM_modalities": "XA"
+    },
+    "Uses_and_directions": {
+      "General_use": "Research test only.",
+      "Before_using_this_model": "Developed and validated on MHI data only; not externally validated. A blank field is treated as missing."
+    },
+    "Warnings_and_limitations": {
+      "Research_only": "No regulatory approval. Not for clinical decisions.",
+      "Inputs": "Values must use SI units as labelled on the form; out-of-range values are refused."
+    }
+  },
+  "fr": {
+    "Résumé": {
+      "Nom": "VENTRIC-AI clinical",
+      "Description": "Modèle de risque VENTRIC-AI V11, avant l'intervention, à partir des valeurs cliniques seulement. Prédit l'insuffisance rénale aiguë (IRA), les événements cardiovasculaires majeurs (ECIM) et l'hospitalisation pour insuffisance cardiaque (IC).",
+      "Version": "1.0.2"
+    },
+    "Mécanisme": {
+      "Entrées": "Valeurs cliniques et ECG saisies dans le formulaire avant l'inférence",
+      "Type_de_modèle": "TabPFN 8.0.3, ajusté sur les données de développement de l'ICM"
+    },
+    "Avertissements": {
+      "Recherche_uniquement": "Aucune autorisation réglementaire. Ne pas utiliser pour une décision clinique.",
+      "Validation": "Développé et validé sur des données de l'ICM seulement ; pas de validation externe."
+    }
+  },
+  "automaticRunLabels": [
+    "DIAGNOSTIC"
+  ]
+}

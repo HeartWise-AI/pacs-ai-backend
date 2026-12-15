@@ -1,0 +1,23 @@
+# CUDA 12.8 build, as DeepCORO-JEPA 2.x: the only build that runs both on Blackwell GPUs (sm_120) and on
+# hosts whose NVIDIA driver stops at CUDA 12.8 (driver 570, the MHI production server). The index, torch
+# and torchvision must name the same build.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+# Gemma 4 needs transformers >= 5.10.1; 5.16.1 is the version that wrote the checkpoint config.json.
+transformers==5.16.1
+tokenizers==0.23.3
+huggingface_hub==1.33.0
+safetensors==0.8.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+jinja2==3.1.6
+numpy==2.5.5
+pillow==13.0.0
+pydicom==3.0.2
+pylibjpeg==2.1.0
+pylibjpeg-libjpeg==2.5.0
+python-gdcm==3.2.6
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.14.4

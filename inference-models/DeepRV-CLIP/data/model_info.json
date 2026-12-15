@@ -1,0 +1,73 @@
+{
+  "modelId": "DeepRV_CLIP",
+  "modelName": "DeepRV-CLIP",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Angiogram",
+  "version": "1.0.4",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/DeepRV_CLIP",
+    "modelRevision": "2d9a4847982bac5bdd140bcc552cf9fbec465552",
+    "weightsPath": "best_model_epoch_4.pt",
+    "weightsSha256": "9e0c9dc43b0554b16483de2968c43be5e6954b3142cb9d28e397e524cd4d373d"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 3502,
+    "peakMemoryMiB": 4246,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "capabilities": {
+    "renderReport": true
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 6,
+  "supportedDicomModalities": ["XA"],
+  "supportedDicomTags": ["*"],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": ["HTML", "JSON"],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the RV function prediction?",
+      "questionFr": "À quel point êtes-vous confiant dans la prédiction de la fonction VD ?",
+      "answerOptionsEn": [
+        { "id": "very", "answer": "Very confident" },
+        { "id": "somewhat", "answer": "Somewhat confident" },
+        { "id": "neutral", "answer": "Neutral" }
+      ],
+      "answerOptionsFr": [
+        { "id": "very", "answer": "Très confiant" },
+        { "id": "somewhat", "answer": "Assez confiant" },
+        { "id": "neutral", "answer": "Neutre" }
+      ]
+    },
+    { "id": "comments", "type": "TEXT", "questionEn": "Any additional comments?", "questionFr": "Des commentaires supplémentaires ?", "answerOptionsEn": null, "answerOptionsFr": null }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the prediction?",
+      "questionFr": "Pourquoi n'êtes-vous pas d'accord ?",
+      "answerOptionsEn": [
+        { "id": "incorrect", "answer": "RV diagnosis incorrect" },
+        { "id": "quality", "answer": "Poor image quality" },
+        { "id": "clinical", "answer": "Doesn't match clinical findings" },
+        { "id": "other", "answer": "Other" }
+      ],
+      "answerOptionsFr": [
+        { "id": "incorrect", "answer": "Diagnostic VD incorrect" },
+        { "id": "quality", "answer": "Mauvaise qualité d'image" },
+        { "id": "clinical", "answer": "Ne correspond pas aux résultats cliniques" },
+        { "id": "other", "answer": "Autre" }
+      ]
+    },
+    { "id": "details", "type": "TEXT", "questionEn": "Please describe what was incorrect:", "questionFr": "Veuillez décrire ce qui était incorrect :", "answerOptionsEn": null, "answerOptionsFr": null }
+  ]
+}

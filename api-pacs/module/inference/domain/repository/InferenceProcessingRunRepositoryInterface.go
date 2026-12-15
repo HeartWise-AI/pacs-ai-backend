@@ -1,0 +1,64 @@
+package repository
+
+import (
+	"context"
+
+	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/infrastructure/repository/types"
+)
+
+// InferenceProcessingRunRepositoryInterface owns transactional processing-run persistence.
+type InferenceProcessingRunRepositoryInterface interface {
+	// ApplyProcessingRunExecutionTransition atomically applies one execution event and recalculates its run.
+	ApplyProcessingRunExecutionTransition(ctx context.Context, data types.ApplyInferenceIngestionProcessingTransition) (types.ApplyInferenceIngestionProcessingTransitionResult, error)
+	// FailPendingProcessingRunExecution atomically fails an execution only while it remains pending.
+	FailPendingProcessingRunExecution(ctx context.Context, data types.FailPendingInferenceIngestionProcessingJob) (bool, error)
+	// CreateProcessingRun atomically allocates the next study-local run number and inserts the run.
+	CreateProcessingRun(ctx context.Context, data types.CreateInferenceIngestionProcessingRun) (entity.InferenceIngestionProcessingRun, error)
+	// CreateProcessingRunPlan atomically freezes a run and its expected executions.
+	// Automatic requests reuse the active plan; manual requests conflict while a run is active.
+	CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error)
+	// SelectActiveProcessingRun returns the tenant-scoped non-terminal run for a study.
+	SelectActiveProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
+	// SelectProcessingRun returns one tenant-scoped processing run by ID.
+	SelectProcessingRun(ctx context.Context, tenantID, processingRunID string) (entity.InferenceIngestionProcessingRun, error)
+	// SelectLatestProcessingRun returns the newest tenant-scoped run for a study.
+	SelectLatestProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
+	// SelectLatestStudyWideProcessingRun returns the newest tenant-scoped run for a study, single-model viewer runs excluded.
+	SelectLatestStudyWideProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
+	// MarkProcessingRunCancelled records who cancelled an active run and when; the first cancellation wins.
+	MarkProcessingRunCancelled(ctx context.Context, data types.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error)
+	// ListProcessingRunHistory returns tenant-scoped runs ordered newest first.
+	ListProcessingRunHistory(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) ([]entity.InferenceIngestionProcessingRun, error)
+	// ListProcessingRunHistoryPage returns bounded tenant-scoped history with has-more information.
+	ListProcessingRunHistoryPage(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) (types.InferenceIngestionProcessingRunHistoryPage, error)
+	// ListProcessingRunsForReconciliation returns bounded active stale or attention-required work.
+	// Terminal history is never continuously polled.
+	ListProcessingRunsForReconciliation(ctx context.Context, data types.ListInferenceIngestionProcessingRunsForReconciliation) ([]entity.InferenceIngestionProcessingRun, error)
+	// ListNeverRanAutomaticProcessingRuns returns a bounded batch of old
+	// automatic runs that are not finished and whose executions all never ran.
+	ListNeverRanAutomaticProcessingRuns(ctx context.Context, data types.ListNeverRanAutomaticProcessingRuns) ([]entity.InferenceIngestionProcessingRun, error)
+	// ExpireNeverRanProcessingRun atomically re-checks and closes one such run.
+	// No row is deleted.
+	ExpireNeverRanProcessingRun(ctx context.Context, data types.ExpireNeverRanProcessingRun) (types.ExpireNeverRanProcessingRunResult, error)
+	// ListLegacyProcessingRunBackfillRows returns only run-less execution metadata needed by the read-only dry run.
+	ListLegacyProcessingRunBackfillRows(ctx context.Context) ([]types.LegacyProcessingRunBackfillRow, error)
+	// LoadLegacyProcessingRunVerificationSnapshot reads runs, executions, and orphans at one point in time.
+	LoadLegacyProcessingRunVerificationSnapshot(ctx context.Context) (types.LegacyProcessingRunVerificationSnapshot, error)
+	// ImportLegacyProcessingRun atomically creates and links one preflight-approved LEGACY_IMPORT study.
+	ImportLegacyProcessingRun(ctx context.Context, data types.ImportLegacyProcessingRun) (types.ImportLegacyProcessingRunResult, error)
+	// RollbackLegacyProcessingRun atomically unlinks executions before deleting one LEGACY_IMPORT run.
+	RollbackLegacyProcessingRun(ctx context.Context, data types.RollbackLegacyProcessingRun) (types.RollbackLegacyProcessingRunResult, error)
+	// RecordProcessingRunReconciliationAttempt atomically increments failures or resets them after success.
+	RecordProcessingRunReconciliationAttempt(ctx context.Context, data types.RecordInferenceIngestionProcessingRunReconciliationAttempt) (entity.InferenceIngestionProcessingRun, error)
+	// ListProcessingRunExecutions returns the expected model executions for a tenant-scoped run.
+	ListProcessingRunExecutions(ctx context.Context, tenantID, processingRunID string) ([]entity.InferenceIngestionProcessingJob, error)
+	// ListProcessingRunExecutionsByRunIDs loads executions for a bounded tenant-scoped history page.
+	ListProcessingRunExecutionsByRunIDs(ctx context.Context, data types.ListInferenceIngestionProcessingRunExecutions) ([]entity.InferenceIngestionProcessingJob, error)
+	// SelectProcessingRunExecution returns one exact tenant/run/candidate/model execution.
+	SelectProcessingRunExecution(ctx context.Context, tenantID, processingRunID, candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error)
+	// SelectProcessingRunExecutionByID returns one exact tenant/run/execution match.
+	SelectProcessingRunExecutionByID(ctx context.Context, tenantID, processingRunID, executionID string) (entity.InferenceIngestionProcessingJob, error)
+	// UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.
+	UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error)
+}

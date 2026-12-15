@@ -1,0 +1,493 @@
+{
+ "_doc": "Export the nine VENTRIC-AI V11 FINAL models as fitted TabPFN files for the Docker.",
+ "tabpfn_version": "8.0.3",
+ "torch_version": "2.12.0+cu130",
+ "source": "Pipeline (Final_v11_hba1c, Manuscript_v12)",
+ "models": {
+  "aki_noai": {
+   "file": "aki_noai.tabpfn_fit",
+   "sha256": "fa057556de6a0d8132518ae600356fb6a07763dcded4fdad18d63d687c08b06e",
+   "source": "Final_v11_hba1c/aki_noai",
+   "features": [
+    "Softlab_DFGE4_PRE",
+    "urgency_Urgent",
+    "Softlab_DVE1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_CREI2_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_VentricularRate",
+    "Softlab_LEU1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "Softlab_HB1_PRE",
+    "diabetes"
+   ],
+   "site_columns": [
+    "egfr",
+    "urgent",
+    "rdw_pct",
+    "hematocrit_pre",
+    "creatinine_pre",
+    "ventricular_rate_bpm",
+    "wbc_pre",
+    "qtc_ms",
+    "hemoglobin_pre",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.01565673016011715,
+    "sp90_rule_in": 0.1046556681394577,
+    "youden": 0.047023847699165344
+   },
+   "n_dev": 5818,
+   "events_dev": 346,
+   "check": {
+    "n_test": 1455,
+    "max_abs_diff": 0.00866633653640747,
+    "test_auroc": 0.7501260334744908,
+    "test_auroc_published": 0.7503865026551053,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Final_v11_hba1c/aki_noai",
+    "test_auroc": 0.75,
+    "test_auroc_published": 0.7504,
+    "max_abs_diff": 0.0232
+   }
+  },
+  "aki_pre": {
+   "file": "aki_pre.tabpfn_fit",
+   "sha256": "0131f8bbbf5deac4c31093c37434cca70552284f16742f619d9f5a5dafce8611",
+   "source": "Rerun_v11_v16release/aki_pre_v16",
+   "features": [
+    "Softlab_DFGE4_PRE",
+    "urgency_Urgent",
+    "Softlab_DVE1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_CREI2_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_VentricularRate",
+    "Softlab_LEU1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "Softlab_HB1_PRE",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any",
+    "AI_calcif_prob_sum",
+    "AI_acute_thrombus_any",
+    "diabetes"
+   ],
+   "site_columns": [
+    "egfr",
+    "urgent",
+    "rdw_pct",
+    "hematocrit_pre",
+    "creatinine_pre",
+    "ventricular_rate_bpm",
+    "wbc_pre",
+    "qtc_ms",
+    "hemoglobin_pre",
+    "ai_lvef_pct_aki",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_aki",
+    "ai_calcif_burden_aki",
+    "ai_thrombus_any_aki",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.016237255185842514,
+    "sp90_rule_in": 0.10059066116809845,
+    "youden": 0.05483318120241165
+   },
+   "n_dev": 5818,
+   "events_dev": 346,
+   "check": {
+    "n_test": 1455,
+    "max_abs_diff": 0.021917134523391724,
+    "test_auroc": 0.7614186327888688,
+    "test_auroc_published": 0.7618807555286684,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Manuscript_v12/models/aki_pre_v16",
+    "test_auroc": 0.7619,
+    "test_auroc_published": 0.7619,
+    "max_abs_diff": 0.0175
+   }
+  },
+  "aki_post": {
+   "file": "aki_post.tabpfn_fit",
+   "sha256": "17d4544393316f181e18bf7191497e18cf158cba0b9ab10bc85a32bc067fbe25",
+   "source": "Rerun_v11_v16release/aki_post_v16",
+   "features": [
+    "Softlab_DFGE4_PRE",
+    "urgency_Urgent",
+    "Softlab_DVE1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_CREI2_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_VentricularRate",
+    "Softlab_LEU1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "Softlab_HB1_PRE",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any",
+    "AI_calcif_prob_sum",
+    "AI_acute_thrombus_any",
+    "contrast_dose_ml",
+    "AI_PCI_done",
+    "AI_PCI_territories",
+    "diabetes",
+    "sbp",
+    "dbp"
+   ],
+   "site_columns": [
+    "egfr",
+    "urgent",
+    "rdw_pct",
+    "hematocrit_pre",
+    "creatinine_pre",
+    "ventricular_rate_bpm",
+    "wbc_pre",
+    "qtc_ms",
+    "hemoglobin_pre",
+    "ai_lvef_pct_aki",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_aki",
+    "ai_calcif_burden_aki",
+    "ai_thrombus_any_aki",
+    "contrast_ml",
+    "ai_pci_done",
+    "ai_pci_territories",
+    "diabetes",
+    "sbp_mmhg",
+    "dbp_mmhg"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.014873748645186424,
+    "sp90_rule_in": 0.1049693375825882,
+    "youden": 0.040529508143663406
+   },
+   "n_dev": 5818,
+   "events_dev": 346,
+   "check": {
+    "n_test": 1455,
+    "max_abs_diff": 0.027458876371383667,
+    "test_auroc": 0.7660482624184983,
+    "test_auroc_published": 0.7660482624184983,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Manuscript_v12/models/aki_post_v16",
+    "test_auroc": 0.7664,
+    "test_auroc_published": 0.766,
+    "max_abs_diff": 0.0302
+   }
+  },
+  "mace_noai": {
+   "file": "mace_noai.tabpfn_fit",
+   "sha256": "1d17f90bc98adfa433b7fee081789c2c35b0896567e7b8e4188b6ecf0515a2f5",
+   "source": "Manuscript_v12/models_allcause/mace_noai",
+   "features": [
+    "Softlab_HB1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_DFGE4_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "diabetes"
+   ],
+   "site_columns": [
+    "hemoglobin_pre",
+    "hematocrit_pre",
+    "egfr",
+    "qtc_ms",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.029290786013007164,
+    "sp90_rule_in": 0.15823018550872803,
+    "youden": 0.06932345777750015
+   },
+   "n_dev": 6373,
+   "events_dev": 582,
+   "check": {
+    "n_test": 1600,
+    "max_abs_diff": 0.009377360343933105,
+    "test_auroc": 0.7471400691959286,
+    "test_auroc_published": 0.7471766324343347,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   }
+  },
+  "mace_pre": {
+   "file": "mace_pre.tabpfn_fit",
+   "sha256": "425ff62a8e6038539aceb719345f535ae65617679805821fdde78b0c01aa9b24",
+   "source": "Manuscript_v12/models_allcause/mace_pre_v16",
+   "features": [
+    "Softlab_HB1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_DFGE4_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob_v7",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any_v7",
+    "AI_calcif_prob_sum_v7",
+    "AI_acute_thrombus_any_v7",
+    "diabetes"
+   ],
+   "site_columns": [
+    "hemoglobin_pre",
+    "hematocrit_pre",
+    "egfr",
+    "qtc_ms",
+    "ai_lvef_pct_macehf",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_macehf",
+    "ai_calcif_burden_macehf",
+    "ai_thrombus_any_macehf",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.02447468787431717,
+    "sp90_rule_in": 0.1570422202348709,
+    "youden": 0.08153665065765381
+   },
+   "n_dev": 6373,
+   "events_dev": 582,
+   "check": {
+    "n_test": 1600,
+    "max_abs_diff": 0.011380597949028015,
+    "test_auroc": 0.7797773298781073,
+    "test_auroc_published": 0.7795602356500715,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   }
+  },
+  "mace_post": {
+   "file": "mace_post.tabpfn_fit",
+   "sha256": "d2e3f950292ba576e9a7992326a481bbf202ccf48b444e4ba0d600eb89f0f8c2",
+   "source": "Manuscript_v12/models_allcause/mace_post_v16",
+   "features": [
+    "Softlab_HB1_PRE",
+    "Softlab_HT1_PRE",
+    "Softlab_DFGE4_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob_v7",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any_v7",
+    "AI_calcif_prob_sum_v7",
+    "AI_acute_thrombus_any_v7",
+    "AI_PCI_done",
+    "AI_PCI_territories",
+    "diabetes",
+    "sbp",
+    "dbp"
+   ],
+   "site_columns": [
+    "hemoglobin_pre",
+    "hematocrit_pre",
+    "egfr",
+    "qtc_ms",
+    "ai_lvef_pct_macehf",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_macehf",
+    "ai_calcif_burden_macehf",
+    "ai_thrombus_any_macehf",
+    "ai_pci_done",
+    "ai_pci_territories",
+    "diabetes",
+    "sbp_mmhg",
+    "dbp_mmhg"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.026205528527498245,
+    "sp90_rule_in": 0.16155466437339783,
+    "youden": 0.08691567927598953
+   },
+   "n_dev": 6373,
+   "events_dev": 582,
+   "check": {
+    "n_test": 1600,
+    "max_abs_diff": 0.006181120872497559,
+    "test_auroc": 0.7840986476172194,
+    "test_auroc_published": 0.7842174781420391,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   }
+  },
+  "hf_noai": {
+   "file": "hf_noai.tabpfn_fit",
+   "sha256": "f5851efcd064dab5a479286c6b0cf9b917de69bf83f1daed6dbaddcef1cbd447",
+   "source": "Final_v11_hba1c/hf_noai",
+   "features": [
+    "Softlab_DVE1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "age",
+    "diabetes"
+   ],
+   "site_columns": [
+    "rdw_pct",
+    "qtc_ms",
+    "age",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.02092450112104416,
+    "sp90_rule_in": 0.09577246010303497,
+    "youden": 0.04580048471689224
+   },
+   "n_dev": 6051,
+   "events_dev": 339,
+   "check": {
+    "n_test": 1513,
+    "max_abs_diff": 0.002363249659538269,
+    "test_auroc": 0.7272450156533201,
+    "test_auroc_published": 0.7273768330861757,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Final_v11_hba1c/hf_noai",
+    "test_auroc": 0.7267,
+    "test_auroc_published": 0.7274,
+    "max_abs_diff": 0.0107
+   }
+  },
+  "hf_pre": {
+   "file": "hf_pre.tabpfn_fit",
+   "sha256": "57257f5858235cd876932a35268a3b539d5f5355b25054a7b6865885ca7f0224",
+   "source": "Rerun_v11_v16release/hf_pre_v16",
+   "features": [
+    "Softlab_DVE1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "age",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob_v7",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any_v7",
+    "AI_calcif_prob_sum_v7",
+    "AI_acute_thrombus_any_v7",
+    "diabetes"
+   ],
+   "site_columns": [
+    "rdw_pct",
+    "qtc_ms",
+    "age",
+    "ai_lvef_pct_macehf",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_macehf",
+    "ai_calcif_burden_macehf",
+    "ai_thrombus_any_macehf",
+    "diabetes"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.016722382977604866,
+    "sp90_rule_in": 0.11048668622970581,
+    "youden": 0.03467194736003876
+   },
+   "n_dev": 6051,
+   "events_dev": 339,
+   "check": {
+    "n_test": 1513,
+    "max_abs_diff": 0.006566107273101807,
+    "test_auroc": 0.7534190146646894,
+    "test_auroc_published": 0.753517877739331,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Manuscript_v12/models/hf_pre_v16",
+    "test_auroc": 0.7536,
+    "test_auroc_published": 0.7535,
+    "max_abs_diff": 0.0076
+   }
+  },
+  "hf_post": {
+   "file": "hf_post.tabpfn_fit",
+   "sha256": "e4c88a59eca5a861d482ed39df992599b45536123220c20b845cc788760ee344",
+   "source": "Rerun_v11_v16release/hf_post_v16",
+   "features": [
+    "Softlab_DVE1_PRE",
+    "ecg_last__RestingECG_RestingECGMeasurements_QTCorrected",
+    "age",
+    "AI_LVEF_pct",
+    "AI_RV_abnormal_prob_v7",
+    "AIS_sten70_prob_sum",
+    "AI_total_occlusion_any_v7",
+    "AI_calcif_prob_sum_v7",
+    "AI_acute_thrombus_any_v7",
+    "AI_PCI_done",
+    "AI_PCI_territories",
+    "diabetes",
+    "sbp",
+    "dbp"
+   ],
+   "site_columns": [
+    "rdw_pct",
+    "qtc_ms",
+    "age",
+    "ai_lvef_pct_macehf",
+    "ai_rv_abnormal_prob",
+    "ai_stenosis_burden",
+    "ai_occlusion_any_macehf",
+    "ai_calcif_burden_macehf",
+    "ai_thrombus_any_macehf",
+    "ai_pci_done",
+    "ai_pci_territories",
+    "diabetes",
+    "sbp_mmhg",
+    "dbp_mmhg"
+   ],
+   "thresholds": {
+    "se90_rule_out": 0.018163854256272316,
+    "sp90_rule_in": 0.11057493090629578,
+    "youden": 0.04836675524711609
+   },
+   "n_dev": 6051,
+   "events_dev": 339,
+   "check": {
+    "n_test": 1513,
+    "max_abs_diff": 0.0026786327362060547,
+    "test_auroc": 0.7727797001153403,
+    "test_auroc_published": 0.7728291316526611,
+    "fit_device": "cpu",
+    "score_device": "cpu",
+    "pass": true
+   },
+   "check_manuscript_v12": {
+    "note": "unchanged file (AKI/HF labels unchanged), scored on CPU vs Manuscript_v12 published test predictions, 2026-12-08",
+    "source": "Manuscript_v12/models/hf_post_v16",
+    "test_auroc": 0.7721,
+    "test_auroc_published": 0.7728,
+    "max_abs_diff": 0.0105
+   }
+  }
+ },
+ "tabpfn_checkpoint": {
+  "hf_repo": "Prior-Labs/tabpfn_3",
+  "file": "tabpfn-v3-classifier-v3_default.ckpt",
+  "sha256": "d0d865d54dfbc524f5703104be90620182dca7e5fb2c16de72e9959ea18f3988"
+ },
+ "mace_label": "MI, stroke or all-cause death within 365 d (Manuscript_v12/allcause.py, 2026-12-08)"
+}

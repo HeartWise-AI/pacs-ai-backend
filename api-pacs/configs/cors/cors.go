@@ -14,6 +14,7 @@ func (c *Config) AllowedHeaders() []string {
 		"Accept",
 		"Authorization",
 		"Content-Type",
+		"Last-Event-ID",
 		"X-CSRF-Token",
 		"X-FB-SUDO-KEY",
 	}
@@ -38,7 +39,10 @@ func (c *Config) AllowedMethods() []string {
 
 // ExposedHeaders returns list of exposed headers
 func (c *Config) ExposedHeaders() []string {
-	return []string{"Link"}
+	return []string{
+		"Link",
+		"Retry-After",
+	}
 }
 
 // MaxAge returns the maximum number of age in browser in seconds

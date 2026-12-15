@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
+	"slices"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -22,79 +25,108 @@ import (
 // OrthancQueryService handles the Orthanc query service logic
 type OrthancQueryService struct {
 	repository.OrthancQueryRepositoryInterface
+	repository.OrthancTenantStudyRepositoryInterface
 	orthancAPITypes.OrthancAPIInterface
 	tenantApplication.TenantQueryServiceInterface
 	elasticsearchApplication.ElasticsearchCommandServiceInterface
 	userApplication.UserQueryServiceInterface
 }
 
-// FindLocalSOPInstance find local SOP instance
-func (service *OrthancQueryService) FindLocalSOPInstance(ctx context.Context, sopInstanceUID string) ([]string, error) {
-	queryIDs, err := service.OrthancAPIInterface.FindLocalSOPInstance(ctx, sopInstanceUID)
+// FindLocalSOPInstance find local SOP instance in the studies the tenant retrieved
+func (service *OrthancQueryService) FindLocalSOPInstance(ctx context.Context, tenantID, sopInstanceUID string) ([]string, error) {
+	instances, err := service.OrthancAPIInterface.FindLocalResources(ctx, orthancAPITypes.QueryLocalResourceRequest{
+		Level:         "Instance",
+		Query:         orthancAPITypes.QueryLocalResource{SOPInstanceUID: sopInstanceUID},
+		Expand:        true,
+		RequestedTags: []string{"StudyInstanceUID"},
+	})
 	if err != nil {
 		log.Println(err)
 		return nil, err
+	}
+
+	var studies []string
+	for _, instance := range instances {
+		studies = append(studies, instance.RequestedTags["StudyInstanceUID"])
+	}
+	retrieved, err := service.OrthancTenantStudyRepositoryInterface.SelectTenantStudies(ctx, tenantID, studies)
+	if err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+
+	var queryIDs []string
+	for _, instance := range instances {
+		if slices.Contains(retrieved, instance.RequestedTags["StudyInstanceUID"]) {
+			queryIDs = append(queryIDs, instance.ID)
+		}
+	}
+	if len(queryIDs) == 0 {
+		return nil, errors.New(apiError.MissingRecord)
 	}
 
 	return queryIDs, nil
 }
 
 // FindModalityStudies get modality studies
+//
+// A search without a study date and without a patient, accession or study
+// identifier returns the most recent studies first: DICOM C-FIND has no sort
+// order, and asked without dates the hospital PACS answers with its oldest
+// studies up to its own cap (5,000 studies from 2006-2020 on MHI). See
+// findRecentModalityStudies.
 func (service *OrthancQueryService) FindModalityStudies(ctx context.Context, data types.FindModalityStudies) ([]orthancAPITypes.QueryModalityStudyAnswersResponse, string, error) {
-	res, queryID, err := service.OrthancAPIInterface.FindModalityStudies(ctx, data.ModalityID, orthancAPITypes.QueryModalitiesRequest{
-		Level:     "Study",
-		LocalAET:  os.Getenv("ORTHANC_AET"),
-		Normalize: true,
-		Query: orthancAPITypes.QueryStudy{
-			AccessionNumber:            data.AccessionNumber,
-			InstitutionName:            data.InstitutionName,
-			ModalitiesInStudy:          data.ModalitiesInStudy,
-			NumberOfStudyRelatedSeries: data.NumberOfStudyRelatedSeries,
-			PatientBirthDate:           data.PatientBirthDate,
-			PatientID:                  data.PatientID,
-			PatientName:                data.PatientName,
-			PatientSex:                 data.PatientSex,
-			ReferringPhysicianName:     data.ReferringPhysicianName,
-			RequestingPhysician:        data.RequestingPhysician,
-			StudyDate:                  data.StudyDate,
-			StudyDescription:           data.StudyDescription,
-			StudyID:                    data.StudyID,
-			StudyInstanceUID:           data.StudyInstanceUID,
-			StudyTime:                  data.StudyTime,
-		},
-		Timeout: 0,
-	})
-	if err != nil && err.Error() != apiError.MissingRecord {
-		log.Println(err)
+	var (
+		res     []orthancAPITypes.QueryModalityStudyAnswersResponse
+		queryID string
+		err     error
+	)
+	dicomModality, err := authorizeDICOMModality(ctx, service.OrthancQueryRepositoryInterface, data.TenantID, data.ModalityID)
+	if err != nil {
 		return nil, "", err
 	}
+	if !dicomModality.CFindEnabled {
+		return nil, "", errors.New(apiError.ForbiddenAccess)
+	}
+	data.ModalityID = dicomModality.ModalityID
+
+	if wantsRecentStudies(data) {
+		res, queryID, err = service.findRecentModalityStudies(ctx, data, time.Now())
+	} else {
+		res, queryID, err = service.queryModalityStudies(ctx, data, data.StudyDate)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	res = sortStudiesNewestFirst(res)
 
 	// logs to elasticsearch
-	go func() {
-		user, err := service.UserQueryServiceInterface.GetTenantUserByID(ctx, data.TenantID, data.UserID)
-		if err != nil {
-			return
-		}
+	if data.UserID != nil {
+		go func() {
+			user, err := service.UserQueryServiceInterface.GetTenantUserByID(ctx, data.TenantID, *data.UserID)
+			if err != nil {
+				return
+			}
 
-		tenant, err := service.TenantQueryServiceInterface.GetTenantByID(ctx, data.TenantID)
-		if err != nil {
-			return
-		}
+			tenant, err := service.TenantQueryServiceInterface.GetTenantByID(ctx, data.TenantID)
+			if err != nil {
+				return
+			}
 
-		_, err = service.ElasticsearchCommandServiceInterface.CreateGetModalityStudyLog(ctx, elasticsearchTypes.CreateGetModalityStudyLog{
-			TenantID:   data.TenantID,
-			TenantName: tenant.Name,
-			ModalityID: data.ModalityID,
-			UserID:     data.UserID,
-			Email:      user.Email,
-			Name:       user.Name,
-			QueryID:    queryID,
-		})
-		if err != nil {
-			log.Println(err)
-			return
-		}
-	}()
+			_, err = service.ElasticsearchCommandServiceInterface.CreateGetModalityStudyLog(ctx, elasticsearchTypes.CreateGetModalityStudyLog{
+				TenantID:   data.TenantID,
+				TenantName: tenant.Name,
+				ModalityID: data.ModalityID,
+				UserID:     *data.UserID,
+				Email:      user.Email,
+				Name:       user.Name,
+				QueryID:    queryID,
+			})
+			if err != nil {
+				log.Println(err)
+				return
+			}
+		}()
+	}
 
 	return res, queryID, nil
 }
@@ -177,13 +209,13 @@ func (service *OrthancQueryService) ListDICOMModalities(ctx context.Context, ten
 				m.Lock()
 				defer m.Unlock()
 
-				// get dicom modality from database
-				dbDicomModality, err := service.OrthancQueryRepositoryInterface.SelectDICOMModalityByModalityID(egCtx, tenantID, dicomModalityID)
+				// only the tenant's own modalities are listed
+				dbDicomModality, err := authorizeDICOMModality(egCtx, service.OrthancQueryRepositoryInterface, tenantID, dicomModalityID)
 				if err != nil {
-					log.Println(err) // silently ignore error
+					return nil
 				}
 
-				results[dicomModalityID] = types.ListDICOMModalityResult{
+				results[dbDicomModality.ModalityID] = types.ListDICOMModalityResult{
 					AET:                 dicomModality.AET,
 					AllowEcho:           dicomModality.AllowEcho,
 					AllowFind:           dicomModality.AllowFind,
@@ -213,4 +245,38 @@ func (service *OrthancQueryService) ListDICOMModalities(ctx context.Context, ten
 	}
 
 	return results, nil
+}
+
+// queryModalityStudies runs one study-level C-FIND on the modality with the
+// given study date (DICOM date or range; empty for any date).
+func (service *OrthancQueryService) queryModalityStudies(ctx context.Context, data types.FindModalityStudies, studyDate string) ([]orthancAPITypes.QueryModalityStudyAnswersResponse, string, error) {
+	res, queryID, err := service.OrthancAPIInterface.FindModalityStudies(ctx, data.ModalityID, orthancAPITypes.QueryModalitiesRequest{
+		Level:     "Study",
+		LocalAET:  os.Getenv("ORTHANC_AET"),
+		Normalize: true,
+		Query: orthancAPITypes.QueryStudy{
+			AccessionNumber:               data.AccessionNumber,
+			InstitutionName:               data.InstitutionName,
+			ModalitiesInStudy:             data.ModalitiesInStudy,
+			NumberOfStudyRelatedSeries:    data.NumberOfStudyRelatedSeries,
+			NumberOfStudyRelatedInstances: data.NumberOfStudyRelatedInstances,
+			PatientBirthDate:              data.PatientBirthDate,
+			PatientID:                     data.PatientID,
+			PatientName:                   data.PatientName,
+			PatientSex:                    data.PatientSex,
+			ReferringPhysicianName:        data.ReferringPhysicianName,
+			RequestingPhysician:           data.RequestingPhysician,
+			StudyDate:                     studyDate,
+			StudyDescription:              data.StudyDescription,
+			StudyID:                       data.StudyID,
+			StudyInstanceUID:              data.StudyInstanceUID,
+			StudyTime:                     data.StudyTime,
+		},
+		Timeout: 0,
+	})
+	if err != nil && err.Error() != apiError.MissingRecord {
+		log.Println(err)
+		return nil, "", err
+	}
+	return res, queryID, nil
 }

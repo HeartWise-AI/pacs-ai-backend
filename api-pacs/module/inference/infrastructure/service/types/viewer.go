@@ -1,0 +1,156 @@
+package types
+
+import (
+	"encoding/json"
+	"time"
+
+	"api-pacs/module/inference/domain/entity"
+)
+
+// GetStudyLatestModelResults scopes the viewer's latest-results lookup to the
+// authenticated tenant.
+type GetStudyLatestModelResults struct {
+	TenantID         string
+	StudyInstanceUID string
+	// Modality optionally filters by study-service modality (e.g. "angiogram").
+	Modality string
+	// Label optionally keeps only runs carrying it (case-insensitive): per
+	// model, the best labelled run and the labelled runs.
+	Label string
+}
+
+// StudyLatestModelResult joins one study-service latest result with the
+// tenant's model registrations and processing runs.
+type StudyLatestModelResult struct {
+	ModelName    string  `json:"modelName"`
+	ModelVersion *string `json:"modelVersion"`
+	// Modality is study-service's stored value (e.g. "angiogram"), unchanged.
+	Modality string `json:"modality"`
+	// ModelID is the tenant's Firestore model registration ID when one matches.
+	ModelID *string `json:"modelId"`
+	// ArtifactModelID is the model-info modelId (what /model/proxy/available returns as ModelID).
+	ArtifactModelID   *string                                        `json:"artifactModelId"`
+	ContainerID       *string                                        `json:"containerId"`
+	RunID             *string                                        `json:"runId"`
+	ExecutionID       *string                                        `json:"executionId"`
+	StudyServiceJobID string                                         `json:"studyServiceJobId"`
+	CompletedAt       *string                                        `json:"completedAt"`
+	Trigger           *entity.InferenceIngestionProcessingRunTrigger `json:"trigger"`
+	SelectedViews     json.RawMessage                                `json:"selectedViews"`
+	ReportAvailable   bool                                           `json:"reportAvailable"`
+	// DispatchSeriesInstanceUIDs is study-service's value, unchanged: the
+	// series the run was dispatched with, or null when it recorded none (the
+	// run used every series of the modality). Omitted when study-service does
+	// not report it, so "unknown" stays distinct from "every series".
+	DispatchSeriesInstanceUIDs json.RawMessage `json:"dispatchSeriesInstanceUIDs,omitempty"`
+	// InputVideoCount and EligibleVideoCount are the videos the run was given
+	// and the ones it could use; omitted when the run recorded none.
+	InputVideoCount    *int `json:"inputVideoCount,omitempty"`
+	EligibleVideoCount *int `json:"eligibleVideoCount,omitempty"`
+	// Runs lists the model's completed runs for the study, newest first, the
+	// reported one included, so the viewer can show a run other than the
+	// default (for example the rerun the user has just requested). Omitted
+	// when study-service does not list runs. Listed runs have no Runs.
+	Runs []StudyLatestModelResult `json:"runs,omitempty"`
+	// BestRun is set on listed runs only: true for the run reported as the
+	// result (most eligible videos; the newest on a tie or unknown count).
+	BestRun *bool `json:"bestRun,omitempty"`
+	// Labels are the run's labels as typed, oldest first (PACS-447).
+	Labels []string `json:"labels"`
+}
+
+// StudyLatestModelResults is the viewer latest-results response.
+type StudyLatestModelResults struct {
+	StudyInstanceUID string                   `json:"studyInstanceUID"`
+	Results          []StudyLatestModelResult `json:"results"`
+	// Label is the label the results were restricted to; omitted without one.
+	Label *string `json:"label,omitempty"`
+}
+
+// GetProcessingRunExecutionReport scopes a report render to one tenant execution.
+type GetProcessingRunExecutionReport struct {
+	TenantID    string
+	RunID       string
+	ExecutionID string
+	// AllowModel, when set, must accept the result's model-info modelId
+	// (custom-role model access); otherwise the call is ForbiddenAccess.
+	AllowModel func(modelID string) bool
+}
+
+// GetStudyJobReport scopes a legacy report render (no run/execution IDs) to
+// one tenant study and study-service job.
+type GetStudyJobReport struct {
+	TenantID          string
+	StudyInstanceUID  string
+	StudyServiceJobID string
+	// AllowModel, when set, must accept the result's model-info modelId
+	// (custom-role model access); otherwise the call is ForbiddenAccess.
+	AllowModel func(modelID string) bool
+}
+
+// GetStudyJobResult scopes a stored-result read of one study-service job (no
+// run/execution IDs) to one tenant study.
+type GetStudyJobResult struct {
+	TenantID          string
+	StudyInstanceUID  string
+	StudyServiceJobID string
+	// AllowModel, when set, must accept the result's model-info modelId
+	// (custom-role model access); otherwise the call is ForbiddenAccess.
+	AllowModel func(modelID string) bool
+}
+
+// StudyJobResult is the stored result JSON of one completed study-service job.
+type StudyJobResult struct {
+	StudyServiceJobID string          `json:"studyServiceJobId"`
+	StudyInstanceUID  string          `json:"studyInstanceUID"`
+	ModelName         string          `json:"modelName"`
+	ModelVersion      *string         `json:"modelVersion"`
+	Status            string          `json:"status"`
+	CompletedAt       *time.Time      `json:"completedAt"`
+	Result            json.RawMessage `json:"result"`
+}
+
+// ModelReport is a re-rendered HTML report.
+type ModelReport struct {
+	HTMLBase64   string `json:"htmlBase64"`
+	ContentType  string `json:"contentType"`
+	ModelVersion string `json:"modelVersion,omitempty"`
+}
+
+// CreateViewerModelRun requests one single-model managed run from the viewer.
+type CreateViewerModelRun struct {
+	TenantID         string
+	UserID           string
+	StudyInstanceUID string
+	// ModelRef is the Firestore registration ID; the container ID or the
+	// model-info modelId are accepted as fallbacks.
+	ModelRef string
+	// SeriesInstanceUIDs is the series the user picked in the viewer. They are
+	// sent to study-service as series_instance_uids and the run uses exactly
+	// those; empty lets study-service use every series of the modality.
+	SeriesInstanceUIDs []string
+	// Modality is an optional DICOM modality (e.g. "XA") for multi-modality models.
+	Modality string
+	// Origin is what in the viewer started the run (viewer-request,
+	// upload-autorun, wake-run), recorded in the AI usage log.
+	Origin string
+}
+
+// CreateViewerModelRunResult describes the created run and its single execution.
+type CreateViewerModelRunResult struct {
+	Run          entity.InferenceIngestionProcessingRun
+	Execution    entity.InferenceIngestionProcessingJob
+	ModelID      string
+	ModelName    string
+	ModelVersion string
+}
+
+// DeriveUpstreamInputs previews the form values a model computes from the
+// stored results of the runs the user picked (docs/upstream-model-inputs.md).
+type DeriveUpstreamInputs struct {
+	TenantID         string
+	StudyInstanceUID string
+	ModelRef         string
+	UpstreamRuns     map[string]string
+	AllowModel       func(modelID string) bool
+}

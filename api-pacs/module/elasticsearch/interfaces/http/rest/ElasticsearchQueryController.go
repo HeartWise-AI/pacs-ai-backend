@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gocarina/gocsv"
@@ -12,16 +13,30 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/elasticsearch/application"
 	"api-pacs/module/elasticsearch/domain/entity"
 	serviceTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	types "api-pacs/module/elasticsearch/interfaces/http"
 )
 
+const maxSearchQueryLength = 128
+
 // ElasticsearchQueryController request controller for record query
 type ElasticsearchQueryController struct {
 	application.ElasticsearchQueryServiceInterface
+	// MedLog searches the AI usage log (index medlog_events in the view).
+	// Nil answers that index with no records.
+	MedLog MedLogSearcher
 }
+
+// MedLogSearcher runs a search on an Elasticsearch index.
+type MedLogSearcher interface {
+	SearchRaw(ctx context.Context, index string, body []byte) ([][]byte, error)
+}
+
+// maxMedLogRows bounds one admin view page of the AI usage log.
+const maxMedLogRows = 1000
 
 // SearchDocumentLogs search document logs from elasticsearch
 func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.ResponseWriter, r *http.Request) {
@@ -41,8 +56,8 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		return
 	}
 
-	query := r.URL.Query().Get("query")
-	if len(index) == 0 {
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	if len(query) == 0 || len(query) > maxSearchQueryLength {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
 			Success:   false,
@@ -90,10 +105,12 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 	isExport, _ := strconv.ParseBool(export)
 
 	var login entity.Login
+	var adminInvite entity.AdminInvite
 	var adminMember entity.AdminMember
 	var modalityStudy entity.ModalityStudy
 	var predictInferenceModel entity.PredictInferenceModel
 	var retrievedStudy entity.RetrievedStudy
+	var signedConsent entity.SignedConsent
 	var storedCustomSeries entity.StoredCustomSeries
 
 	searchDocument := serviceTypes.SearchDocument{
@@ -155,6 +172,46 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		logs = logins
 		message = "Successfully fetched search results for login logs."
 		indexName = login.GetModelName()
+	case adminInvite.GetModelName():
+		res, err := controller.ElasticsearchQueryServiceInterface.SearchAdminInviteLogs(context.TODO(), searchDocument)
+		if err != nil && err.Error() != errors.MissingRecord {
+			var httpCode int
+			var errorMsg string
+
+			switch err.Error() {
+			case errors.DatabaseError:
+				httpCode = http.StatusInternalServerError
+				errorMsg = "Database error."
+			default:
+				httpCode = http.StatusInternalServerError
+				errorMsg = "Database error."
+			}
+
+			response := viewmodels.HTTPResponseVM{
+				Status:    httpCode,
+				Success:   false,
+				Message:   errorMsg,
+				ErrorCode: err.Error(),
+			}
+
+			response.JSON(w)
+			return
+		}
+
+		adminInvites := []types.AdminInviteLogResponse{}
+
+		for _, adminInvite := range res {
+			adminInvites = append(adminInvites, types.AdminInviteLogResponse{
+				TenantID:   adminInvite.TenantID,
+				TenantName: adminInvite.TenantName,
+				Email:      adminInvite.Email,
+				Timestamp:  adminInvite.Timestamp,
+			})
+		}
+
+		logs = adminInvites
+		message = "Successfully fetched search results for admin invite logs."
+		indexName = adminInvite.GetModelName()
 	case adminMember.GetModelName():
 		res, err := controller.ElasticsearchQueryServiceInterface.SearchAdminMemberLogs(context.TODO(), searchDocument)
 		if err != nil && err.Error() != errors.MissingRecord {
@@ -185,16 +242,23 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 
 		for _, adminMember := range res {
 			adminMembers = append(adminMembers, types.AdminMemberLogResponse{
-				TenantID:   adminMember.TenantID,
-				TenantName: adminMember.TenantName,
-				UserID:     adminMember.UserID,
-				Email:      adminMember.Email,
-				Name:       adminMember.Name,
-				Role:       adminMember.Role,
-				LicenseNo:  adminMember.LicenseNo,
-				Specialty:  adminMember.Specialty,
-				Action:     adminMember.Action,
-				Timestamp:  adminMember.Timestamp,
+				TenantID:      adminMember.TenantID,
+				TenantName:    adminMember.TenantName,
+				UserID:        adminMember.UserID,
+				Email:         adminMember.Email,
+				Name:          adminMember.Name,
+				Role:          adminMember.Role,
+				LicenseNo:     adminMember.LicenseNo,
+				Specialty:     adminMember.Specialty,
+				Action:        adminMember.Action,
+				ActorUserID:   adminMember.ActorUserID,
+				ActorRole:     adminMember.ActorRole,
+				PreviousState: adminMember.PreviousState,
+				NewState:      adminMember.NewState,
+				Reason:        adminMember.Reason,
+				Outcome:       adminMember.Outcome,
+				FailureReason: adminMember.FailureReason,
+				Timestamp:     adminMember.Timestamp,
 			})
 
 		}
@@ -337,6 +401,47 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		logs = retrievedStudies
 		message = "Successfully fetched search results for retrieved study logs."
 		indexName = retrievedStudy.GetModelName()
+	case signedConsent.GetModelName():
+		res, err := controller.ElasticsearchQueryServiceInterface.SearchSignedConsentLogs(context.TODO(), searchDocument)
+		if err != nil && err.Error() != errors.MissingRecord {
+			var httpCode int
+			var errorMsg string
+
+			switch err.Error() {
+			case errors.DatabaseError:
+				httpCode = http.StatusInternalServerError
+				errorMsg = "Database error."
+			default:
+				httpCode = http.StatusInternalServerError
+				errorMsg = "Database error."
+			}
+
+			response := viewmodels.HTTPResponseVM{
+				Status:    httpCode,
+				Success:   false,
+				Message:   errorMsg,
+				ErrorCode: err.Error(),
+			}
+
+			response.JSON(w)
+			return
+		}
+
+		signedConsents := []types.SignedConsentLogResponse{}
+
+		for _, signedConsent := range res {
+			signedConsents = append(signedConsents, types.SignedConsentLogResponse{
+				TenantID:   signedConsent.TenantID,
+				TenantName: signedConsent.TenantName,
+				UserID:     signedConsent.UserID,
+				Email:      signedConsent.Email,
+				Timestamp:  signedConsent.Timestamp,
+			})
+		}
+
+		logs = signedConsents
+		message = "Successfully fetched search results for signed consent logs."
+		indexName = signedConsent.GetModelName()
 	case storedCustomSeries.GetModelName():
 		res, err := controller.ElasticsearchQueryServiceInterface.SearchStoredCustomSeriesLogs(context.TODO(), searchDocument)
 		if err != nil && err.Error() != errors.MissingRecord {
@@ -384,6 +489,30 @@ func (controller *ElasticsearchQueryController) SearchDocumentLogs(w http.Respon
 		logs = storedCustomSeriesLogs
 		message = "Successfully fetched search results for stored custom series logs."
 		indexName = storedCustomSeries.GetModelName()
+	case medlog.AdminIndex:
+		rows := []medlog.Row{}
+		if controller.MedLog != nil {
+			documents, err := controller.MedLog.SearchRaw(r.Context(), medlog.IndexName(tenantID),
+				medlog.SearchQuery(tenantID, query, startDate, endDate, maxMedLogRows))
+			if err != nil {
+				response := viewmodels.HTTPResponseVM{
+					Status:    http.StatusInternalServerError,
+					Success:   false,
+					Message:   "Database error.",
+					ErrorCode: errors.DatabaseError,
+				}
+				response.JSON(w)
+				return
+			}
+			for _, document := range documents {
+				if row, err := medlog.RowOf(document); err == nil {
+					rows = append(rows, row)
+				}
+			}
+		}
+		logs = rows
+		message = "Successfully fetched search results for AI usage logs."
+		indexName = medlog.AdminIndex
 	default:
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusNotFound,

@@ -2,6 +2,8 @@ package types
 
 import (
 	"context"
+
+	"api-pacs/internal/inputlimits"
 )
 
 // OrthancAPIInterface list of implementable methods for orthanc api
@@ -22,20 +24,19 @@ type OrthancAPIInterface interface {
 	FindModalityStudies(ctx context.Context, modalityID string, request QueryModalitiesRequest) ([]QueryModalityStudyAnswersResponse, string, error)
 	// GetJobInfo gets job info
 	GetJobInfo(ctx context.Context, jobID string) (GetJobResponse, error)
-	// GetDICOMWebSeriesInstances gets DICOM web series instances
-	GetDICOMWebSeriesInstances(ctx context.Context, studyInstanceUID, seriesInstanceUID string) ([]map[string]interface{}, error)
+	// GetDICOMWebSeriesInstances gets DICOM web series instances, refusing a series of more than maxInstances
+	GetDICOMWebSeriesInstances(ctx context.Context, studyInstanceUID, seriesInstanceUID string, maxInstances int) ([]map[string]interface{}, error)
 	// ListDICOMModalities lists DICOM modalities
 	ListDICOMModalities(ctx context.Context) (map[string]ListDICOMModalitiesResponse, error)
 	// RetrieveModalityStudy retrieves modality study
 	RetrieveModalityStudy(ctx context.Context, queryID string, answerIndex uint, request RetrieveQueryModalityAnswerRequest) (QueryModalityResponse, error)
-	// RetrieveModalityStudyBySeries retrieves modality study by series
-	RetrieveModalityStudyBySeries(ctx context.Context, modalityID, localAet, studyInstanceUID string) ([]QueryModalityResponse, error)
-	// RetrieveModalityStudyByInstances retrieves modality study by instances (for US modalities)
-	RetrieveModalityStudyByInstances(ctx context.Context, modalityID, localAet, studyInstanceUID string) ([]QueryModalityResponse, error)
-	// RetrieveDICOMWebInstanceFile retrieves DICOM web instance file
-	RetrieveDICOMWebInstanceFile(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string) ([]byte, error)
-	// RetrieveDICOMWebInstanceMetadata retrieves DICOM web instance metadata
-	RetrieveDICOMWebInstanceMetadata(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string) ([]map[string]interface{}, error)
+	// RetrieveModalityStudyBySeries retrieves a study with one C-MOVE per series,
+	// first series first; interactive when someone is waiting in the viewer
+	RetrieveModalityStudyBySeries(ctx context.Context, modalityID, localAet, studyInstanceUID string, interactive bool) ([]QueryModalityResponse, error)
+	// RetrieveDICOMWebInstanceFile retrieves DICOM web instance file within budget
+	RetrieveDICOMWebInstanceFile(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string, budget inputlimits.ReadBudget) ([]byte, error)
+	// RetrieveDICOMWebInstanceMetadata retrieves DICOM web instance metadata within budget
+	RetrieveDICOMWebInstanceMetadata(ctx context.Context, studyInstanceUID, seriesInstanceUID, sopInstanceUID string, budget inputlimits.ReadBudget) ([]map[string]interface{}, error)
 	// StraightDICOMStoreSCU straight DICOM store SCU
 	StraightDICOMStoreSCU(ctx context.Context, modalityID string, dicomInstances []byte) (StraightDICOMStoreSCUResponse, error)
 	// TriggerDICOMEchoSCU trigger dicom C-ECHO SCU
@@ -44,4 +45,6 @@ type OrthancAPIInterface interface {
 	UpdateDICOMModality(ctx context.Context, modalityID string, request UpdateDICOMModalityRequest) error
 	// UploadDICOMInstances uploads DICOM instances
 	UploadDICOMInstances(ctx context.Context, dicomInstances []byte) (UploadDICOMInstancesResponse, error)
+	// UploadDICOMInstanceToStudy uploads one DICOM instance that Orthanc stores only if it belongs to the study
+	UploadDICOMInstanceToStudy(ctx context.Context, studyInstanceUID string, dicomInstance []byte) (UploadDICOMInstancesResponse, error)
 }

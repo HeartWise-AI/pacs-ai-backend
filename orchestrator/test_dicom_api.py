@@ -172,14 +172,14 @@ def get_thread_info(thread_id, bearer_token=None, api_base_url=None):
     """Get information about a thread"""
     print(f"\n4. Getting thread info for {thread_id}...")
 
-    # Prepare query parameters
     params = {}
+    headers = {}
     if bearer_token:
-        params["bearer_token"] = bearer_token
+        headers["Authorization"] = f"Bearer {bearer_token}"
     if api_base_url:
         params["api_base_url"] = api_base_url
 
-    response = requests.get(f"{BASE_URL}/threads/{thread_id}", params=params, timeout=10)
+    response = requests.get(f"{BASE_URL}/threads/{thread_id}", params=params, headers=headers, timeout=10)
 
     return response.json() if response.status_code == 200 else None
 

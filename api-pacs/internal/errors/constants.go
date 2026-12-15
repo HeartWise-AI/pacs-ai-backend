@@ -5,6 +5,8 @@ const (
 	DatabaseError string = "DATABASE_ERROR"
 	// DuplicateRecord is the code for duplicate records
 	DuplicateRecord string = "DUPLICATE_RECORD"
+	// ForbiddenAccess is the code for accessing forbidden resources
+	ForbiddenAccess string = "FORBIDDEN_ACCESS"
 	// HystrixTimeout is the code for hystrix timeouts
 	HystrixTimeout string = "HYSTRIX_TIMEOUT"
 	// InvalidRequestPayload is the code for binding errors
@@ -29,6 +31,30 @@ const (
 	SystemScriptFailed string = "SYSTEM_SCRIPT_FAILED"
 	// UnauthorizedAccess is the code for accessing restricted routes
 	UnauthorizedAccess string = "UNAUTHORIZED_ACCESS"
+	// AccountSuspended is returned when an account is blocked from creating or using sessions.
+	AccountSuspended string = "ACCOUNT_SUSPENDED"
+	// AccountAccessTransitionInProgress is returned when another account access change holds the per-user lock.
+	AccountAccessTransitionInProgress string = "ACCOUNT_ACCESS_TRANSITION_IN_PROGRESS"
+	// RegistrationRateLimited is returned when public registration exceeds an anti-abuse limit.
+	RegistrationRateLimited string = "REGISTRATION_RATE_LIMITED"
+	// LeadRateLimited is returned when public newsletter or contact-form writes exceed an anti-abuse limit.
+	LeadRateLimited string = "LEAD_RATE_LIMITED"
+	// LoginChallengeRequired tells the client to obtain a fresh login Turnstile token.
+	LoginChallengeRequired string = "LOGIN_CHALLENGE_REQUIRED"
+	// LoginRateLimited is returned when adaptive login protection reaches a hard limit.
+	LoginRateLimited string = "LOGIN_RATE_LIMITED"
+	// LoginProtectionUnavailable is returned when adaptive login protection cannot make a safe decision.
+	LoginProtectionUnavailable string = "LOGIN_PROTECTION_UNAVAILABLE"
+	// RequestBodyTooLarge is returned when an HTTP request exceeds its configured body limit.
+	RequestBodyTooLarge string = "REQUEST_BODY_TOO_LARGE"
+	// RequestInputLimitExceeded is returned when a decoded variable-length field exceeds a safe bound.
+	RequestInputLimitExceeded string = "REQUEST_INPUT_LIMIT_EXCEEDED"
+	// PolicyAcceptanceRequired is returned when one or more current required policies were omitted.
+	PolicyAcceptanceRequired string = "POLICY_ACCEPTANCE_REQUIRED"
+	// PolicyVersionStale is returned when a client submits a policy version that is no longer current.
+	PolicyVersionStale string = "POLICY_VERSION_STALE"
+	// PolicyConfigurationUnavailable fails closed when current policy metadata is invalid.
+	PolicyConfigurationUnavailable string = "POLICY_CONFIGURATION_UNAVAILABLE"
 
 	// Firebase-related errors
 	FirebaseAuthError            string = "FIREBASE_AUTH_ERROR"
@@ -56,8 +82,73 @@ const (
 	DockerError          string = "DOCKER_ERROR"
 	DockerInferenceError string = "DOCKER_INFERENCE_ERROR"
 	InferenceError       string = "INFERENCE_ERROR"
-	TorchServeError      string = "TORCHSERVE_ERROR"
+	// InferenceQuotaExceeded is returned when the user's fixed-window allowance is exhausted.
+	InferenceQuotaExceeded string = "INFERENCE_QUOTA_EXCEEDED"
+	// InferenceConcurrencyExceeded is returned when the user's active reservation limit is reached.
+	InferenceConcurrencyExceeded string = "INFERENCE_CONCURRENCY_EXCEEDED"
+	// InferenceQueueLimitExceeded is returned when the user's active queued-run safety cap is reached.
+	InferenceQueueLimitExceeded string = "INFERENCE_QUEUE_LIMIT_EXCEEDED"
+	// InferenceQuotaUnavailable is returned when quota enforcement cannot make a safe decision.
+	InferenceQuotaUnavailable string = "INFERENCE_QUOTA_UNAVAILABLE"
+	// InferenceModelInputOutOfRange is returned when the selected series count is outside the model contract.
+	InferenceModelInputOutOfRange string = "INFERENCE_MODEL_INPUT_OUT_OF_RANGE"
+	// InferenceInputInvalid is returned when inference UIDs or metadata violate bounded input rules.
+	InferenceInputInvalid string = "INFERENCE_INPUT_INVALID"
+	// InferenceInputTooLarge is returned when the selected series exceed the instance or byte limits of a prediction.
+	InferenceInputTooLarge string = "INFERENCE_INPUT_TOO_LARGE"
+	// InferenceInputCapacityExceeded is returned when the payloads of running predictions fill the process byte budget.
+	InferenceInputCapacityExceeded string = "INFERENCE_INPUT_CAPACITY_EXCEEDED"
+	// InferenceModelConfigurationInvalid is returned when a model publishes unsafe upload bounds.
+	InferenceModelConfigurationInvalid string = "INFERENCE_MODEL_CONFIGURATION_INVALID"
+	// InferenceExecutionResultNotAvailable is returned when an execution is not completed and result-ready.
+	InferenceExecutionResultNotAvailable string = "INFERENCE_EXECUTION_RESULT_NOT_AVAILABLE"
+	// InferenceExecutionResultInvalid is returned when a completed execution has no valid authoritative JSON result.
+	InferenceExecutionResultInvalid string = "INFERENCE_EXECUTION_RESULT_INVALID"
+	// InferenceResultServiceUnavailable is returned when authoritative result retrieval is temporarily unavailable.
+	InferenceResultServiceUnavailable string = "INFERENCE_RESULT_SERVICE_UNAVAILABLE"
+	// InferenceAdmissionTimeout asks callers to retry after managed GPU admission times out.
+	InferenceAdmissionTimeout string = "INFERENCE_ADMISSION_TIMEOUT"
+	// InferenceAdmissionBlocked asks callers to retry after a deployment transition completes.
+	InferenceAdmissionBlocked string = "INFERENCE_ADMISSION_BLOCKED"
+	// RunAlreadyActive rejects a viewer run while the same model is already pending/queued/running for the study.
+	RunAlreadyActive string = "RUN_ALREADY_ACTIVE"
+	// ProcessingRunNotCancellable rejects a cancellation while every remaining model of the run is already computing.
+	ProcessingRunNotCancellable string = "PROCESSING_RUN_NOT_CANCELLABLE"
+	// ReportNotAvailable is returned when the result's model cannot re-render an HTML report.
+	ReportNotAvailable string = "REPORT_NOT_AVAILABLE"
+	// ReportRenderRejected is returned when the model refuses to render a stored result.
+	ReportRenderRejected string = "REPORT_RENDER_REJECTED"
+	// ReportRenderFailed is returned when report rendering times out, is too large, or fails upstream.
+	ReportRenderFailed string = "REPORT_RENDER_FAILED"
+	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
+	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
+	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
+	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.
+	InferenceModelUnavailable string = "INFERENCE_MODEL_UNAVAILABLE"
+	// InferenceUpgradeConflict rejects a stale or conflicting registration replacement.
+	InferenceUpgradeConflict string = "INFERENCE_UPGRADE_CONFLICT"
+	// InferenceUpgradeUnavailable indicates that managed deployment is disabled or not configured.
+	InferenceUpgradeUnavailable string = "INFERENCE_UPGRADE_UNAVAILABLE"
+	// InferenceIngestionJobUpgradeConflict rejects stale or unsafe ingestion-job retargeting.
+	InferenceIngestionJobUpgradeConflict string = "INFERENCE_INGESTION_JOB_UPGRADE_CONFLICT"
+	// InferenceCandidateDeploymentDisabled prevents development artifacts from running in protected environments.
+	InferenceCandidateDeploymentDisabled string = "INFERENCE_CANDIDATE_DEPLOYMENT_DISABLED"
+	// InferenceDeploymentFailed is the safe public code for an asynchronous deployment failure.
+	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
+	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
+	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
+	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
+	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.
+	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
+	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
+	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"
+	TurnstileInvalid   string = "TURNSTILE_INVALID"
+
+	// Docusign-related errors
+	DocusignError string = "DOCUSIGN_ERROR"
 )

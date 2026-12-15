@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from typing import Any
 
@@ -34,10 +35,6 @@ class StudiesInput(BaseModel):
     studies: list[dict[str, Any]] = Field(
         ...,
         description="List of studies data containing series instance metadata and other relevant data",
-    )
-    api_base_url: str | None = Field(
-        None,
-        description="Base URL for API requests",
     )
     bearer_token: str | None = Field(
         None,
@@ -87,16 +84,15 @@ class DynamicContainerTool(BaseTool):
     def _run(
         self,
         studies: list[dict[str, Any]],
-        api_base_url: str | None = None,
         bearer_token: str | None = None,
         run_manager: CallbackManagerForToolRun | None = None,
     ) -> dict[str, Any]:
         """
-        Execute the tool by sending a request to the container's API endpoint.
+        Execute the tool by sending a request to the container's API endpoint
+        under the configured API_BASE_URL.
 
         Args:
             studies (Dict[str, Any]): The studies data to analyze
-            api_base_url (Optional[str]): Base URL for API requests
             bearer_token (Optional[str]): Bearer token for authentication
             run_manager (Optional[CallbackManagerForToolRun]): Callback manager
 
@@ -125,13 +121,12 @@ class DynamicContainerTool(BaseTool):
 
         container_id = TOOL_CONTAINER_MAPPING[self.name]
 
-        # Use provided base URL or fall back to default
+        api_base_url = os.getenv("API_BASE_URL")
         if not api_base_url:
-            api_base_url = "http://localhost:8000"
-            logger.warning(f"No api_base_url provided for tool {self.name}, using default: {api_base_url}")
-        
+            return self._create_error_response("API_BASE_URL is not configured")
+
         # Construct URL using the new format with container ID
-        url = f"{api_base_url}/inference/model/proxy/container/{container_id}/predict"
+        url = f"{api_base_url.rstrip('/')}/inference/model/proxy/container/{container_id}/predict"
         
         # Log the request with sanitized data
         sanitized_studies = sanitize_for_logging(filtered_studies)
@@ -210,7 +205,6 @@ class DynamicContainerTool(BaseTool):
     async def _arun(
         self,
         studies: list[dict[str, Any]],
-        api_base_url: str | None = None,
         bearer_token: str | None = None,
         run_manager: AsyncCallbackManagerForToolRun | None = None,
     ) -> dict[str, Any]:
@@ -219,7 +213,6 @@ class DynamicContainerTool(BaseTool):
 
         Args:
             studies (List[Dict[str, Any]]): The studies data to analyze
-            api_base_url (Optional[str]): Base URL for API requests
             bearer_token (Optional[str]): Bearer token for authentication
             run_manager (Optional[AsyncCallbackManagerForToolRun]): Async callback manager
 
@@ -227,7 +220,7 @@ class DynamicContainerTool(BaseTool):
             Dict[str, Any]: The API response or error information
         """
         # This method simply calls the synchronous version for now
-        return self._run(studies, api_base_url, bearer_token)
+        return self._run(studies, bearer_token)
 
 
 def get_containers_on_network(network_name: str) -> list[dict[str, Any]]:

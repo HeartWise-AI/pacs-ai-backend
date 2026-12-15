@@ -1,0 +1,84 @@
+{
+  "modelId": "DeepCoro_CLIP_generic",
+  "modelName": "DeepCoro_CLIP_generic",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Angiogram",
+  "version": "1.1.3",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/DeepCoro_CLIP_generic",
+    "modelRevision": "bb3f5e4785eed5f493d20a5406feed40cace84cf",
+    "weightsPath": "zcb8cu0l_20260213-033432/best_model_epoch_11.pt",
+    "weightsSha256": "4eac7676bc24930466d84f04f813fcbc1b9e70b056232cad603f18c84d008267"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 5744,
+    "peakMemoryMiB": 6488,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 10,
+  "supportedDicomModalities": ["XA"],
+  "supportedDicomTags": ["*"],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": ["HTML", "JSON"],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the model's prediction?",
+      "questionFr": "À quel point êtes-vous confiant dans la prédiction du modèle ?",
+      "answerOptionsEn": [
+        { "id": "very", "answer": "Very confident" },
+        { "id": "somewhat", "answer": "Somewhat confident" },
+        { "id": "neutral", "answer": "Neutral" }
+      ],
+      "answerOptionsFr": [
+        { "id": "very", "answer": "Très confiant" },
+        { "id": "somewhat", "answer": "Assez confiant" },
+        { "id": "neutral", "answer": "Neutre" }
+      ]
+    },
+    {
+      "id": "comments",
+      "type": "TEXT",
+      "questionEn": "Any additional comments?",
+      "questionFr": "Des commentaires supplémentaires ?",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the prediction?",
+      "questionFr": "Pourquoi n'êtes-vous pas d'accord avec la prédiction ?",
+      "answerOptionsEn": [
+        { "id": "incorrect", "answer": "Incorrect diagnosis" },
+        { "id": "quality", "answer": "Poor image quality" },
+        { "id": "clinical", "answer": "Doesn't match clinical findings" },
+        { "id": "other", "answer": "Other" }
+      ],
+      "answerOptionsFr": [
+        { "id": "incorrect", "answer": "Diagnostic incorrect" },
+        { "id": "quality", "answer": "Mauvaise qualité d'image" },
+        { "id": "clinical", "answer": "Ne correspond pas aux résultats cliniques" },
+        { "id": "other", "answer": "Autre" }
+      ]
+    },
+    {
+      "id": "details",
+      "type": "TEXT",
+      "questionEn": "Please describe what was incorrect:",
+      "questionFr": "Veuillez décrire ce qui était incorrect :",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ]
+}

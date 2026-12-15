@@ -1,0 +1,16 @@
+{
+  "_doc": "Which VENTRIC-AI V11 models this PACS-AI model serves, and where its scoring code and model files come from. Fields and labels: models/fields.json.",
+  "stage": "noai",
+  "models": ["aki_noai", "mace_noai", "hf_noai"],
+  "source": {
+    "repository": "HeartWise-AI/VentricAI",
+    "revision": "39dfa452f880b274a43fa8724c5f2e5f61fac293",
+    "scoringCode": "external_validation/ventricai_validate",
+    "manifest": "external_validation/artifacts/manifest.json"
+  },
+  "outcomes": {
+    "aki": {"en": "Acute kidney injury within 48 h (KDIGO)", "fr": "Insuffisance rénale aiguë dans les 48 h (KDIGO)"},
+    "mace": {"en": "MACE within 1 year (death, myocardial infarction or stroke)", "fr": "ÉCIM dans l'année (décès, infarctus ou AVC)"},
+    "hf": {"en": "Heart-failure hospitalization within 1 year", "fr": "Hospitalisation pour insuffisance cardiaque dans l'année"}
+  }
+}

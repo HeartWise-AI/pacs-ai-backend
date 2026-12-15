@@ -1,0 +1,56 @@
+{
+  "en": {
+    "Summary": {
+      "Name": "DeepECG-CLIP-DINOv3",
+      "Description": "Research ECG model from one 12-lead ECG: acute coronary occlusion (ACO), from a DINOv3 ViT-B/16 encoder pretrained contrastively on MHI ECG images and reports, plus frozen linear-probe heads on the same encoder (77 ECG patterns, SHD, LVEF, AFib 5 y, HCM).",
+      "Developed_by": "HeartWise.AI / Montreal Heart Institute",
+      "Version": "1.5.2"
+    },
+    "Mechanism": {
+      "Outcome": "aco: acute coronary occlusion on the catheterization following the ECG (ACS cohort v6).",
+      "Output": "One entry per head: probability (sigmoid), validation Youden threshold, positive flag. The 77 ECG patterns are also called present (at or above their F1-max cutoff), possible (only for the patterns listed in the threshold set: at or above max(sensitivity-0.90 cutoff, floor)) or not called, with the threshold set named; patterns with too few validation positives stay probability only. Every available head is returned by default; additionalMetadata.heads selects a subset.",
+      "Target_population": "Adults with a 12-lead resting ECG in the MHI acute coronary syndrome cohort (development population).",
+      "Input_data_source": "One ECG per request, chosen from the study: DICOM 12-lead or general ECG waveform first, then an Encapsulated PDF holding a vector ECG (standard 3x4 + lead II rhythm layout), then a single-frame ECG image; earliest acquisition first.",
+      "Input_data_type": "dicom",
+      "Model_type": "Deep learning: DINOv3 ViT-B/16 (448x896 grayscale page, ImageNet normalisation); the fine-tuned head runs the frozen first 10 blocks, then its own top 2 blocks and linear head.",
+      "Supported_DICOM_modalities": "ECG (waveform), DOC (Encapsulated PDF), OT (secondary capture)"
+    },
+    "Performance": {
+      "Test_set": "MHI ACS v6 held-out test split: 9,021 ECGs of 4,371 patients, 589 occlusions.",
+      "aco": "AUROC 0.92 (95% CI 0.89-0.93), AUPRC 0.64, sensitivity 0.83, specificity 0.87, PPV 0.31, NPV 0.99 at threshold 0.0506 (clean renders); AUROC 0.90 on augmented renders.",
+      "Smartphone_photos": "300 photographs of test ECGs: any occlusion AUROC 0.89 (photo) vs 0.91 (native)."
+    },
+    "Uses_and_directions": {
+      "General_use": "Research on ECG-based detection of acute coronary occlusion.",
+      "Directions": "Send the ECG study (waveform preferred). Read each output as a model score against its threshold.",
+      "Not_intended_use": "Diagnosis, triage or catheterization decisions; ruling out an acute coronary syndrome."
+    },
+    "Warnings_and_limitations": {
+      "Research_only": "No regulatory clearance, no calibration analysis, no external validation.",
+      "Input_fidelity": "Waveforms sampled at a multiple of 250 Hz give the training pixels exactly (training renderer, MUSE-era style); about 30% of training pages came from a later render style, on which outputs differ slightly. PDFs are redrawn from their vector traces (close, not identical). Images are used as they are and were only seen through training augmentation.",
+      "Pretraining_overlap": "311 of 4,371 test patients have another ECG in the encoder's pretraining corpus; without them the aco AUROC is 0.90.",
+      "Thresholds": "ACO, SHD, LVEF and the other binary heads: Youden points of their validation split (unchanged since 1.1.0). 77 ECG patterns (since 1.5.2): F1-max cutoffs (present) and, for the patterns listed in the threshold set only, sensitivity-0.90 cutoffs with a floor (possible) fitted on an enriched sample of the DeepECG-PNG validation split rendered with the training renderer (models/ecg77_thresholds.json); the same set is applied to waveform, PDF and image inputs, so image inputs that do not look like training pages are less reliable. No clinical operating point chosen.",
+      "License": "Weights derive from Meta DINOv3 and are subject to the DINOv3 license."
+    },
+    "Artifact_provenance": {
+      "Repository": "heartwise/deepecg_clip_dinov3_acs (NAS: /mnt/data1/models/DeepECG-PNG/acs_ft20_dinov3_siglip2_epoch030)",
+      "Pinned_revision": "7d35c2e75b8013097c9bb4a578750434e9e10be2 (tag v1.3.0)",
+      "Checkpoints": "aco/best_model.pth (sha256 49db22c3...9026); pretraining base/epoch_030.pt used only by frozen probes",
+      "Training": "DeepECG-PNG commit 1f6fb84 (PR #224); pretraining W&B mhi_ai run zo59vdxk epoch 30; fine-tunes W&B project deepecg_dinov3_siglip2_finetune"
+    }
+  },
+  "fr": {
+    "Résumé": {
+      "Nom": "DeepECG-CLIP-DINOv3",
+      "Description": "Modèle ECG de recherche : occlusion coronarienne aiguë (OCA), à partir d'un ECG 12 dérivations, et têtes de sondage linéaire (77 anomalies ECG, cardiopathie structurelle, FEVG, FA à 5 ans, CMH).",
+      "Version": "1.5.2"
+    },
+    "Performance": {
+      "OCA": "ASC 0,92 (IC 95 % 0,89-0,93), sensibilité 0,83, spécificité 0,87 au seuil 0,0506 (test ICM, 9 021 ECG)."
+    },
+    "Avertissements": {
+      "Recherche": "Usage en recherche seulement ; aucune autorisation réglementaire, aucune validation externe.",
+      "Entrées": "Le tracé DICOM est l'entrée la plus fidèle ; le PDF vectoriel est redessiné ; l'image est utilisée telle quelle et est la moins validée."
+    }
+  }
+}

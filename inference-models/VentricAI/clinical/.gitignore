@@ -1,0 +1,5 @@
+# Fitted model files carry MHI development rows: never commit them.
+artifacts/*.tabpfn_fit
+tabpfn_cache/
+hf_token*
+__pycache__/

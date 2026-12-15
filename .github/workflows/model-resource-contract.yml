@@ -1,0 +1,112 @@
+name: Model runtime contract
+
+on:
+  pull_request:
+    paths:
+      - "inference-model-template/**"
+      - "inference-models/**"
+      - "scripts/tests/test_model_resource_contract.py"
+      - "scripts/tests/test_model_lifecycle.py"
+      - "scripts/tests/test_deploy_model.py"
+      - "scripts/tests/test_release_model.py"
+      - "scripts/tests/test_register_model_release.py"
+      - "scripts/tests/test_validate_catalog_recovery.py"
+      - "scripts/tests/test_dicom_pixels.py"
+      - "scripts/tests/test_ensure_release_disk_space.py"
+      - "scripts/ensure-release-disk-space.py"
+      - "scripts/deploy-model.sh"
+      - "scripts/release-model.py"
+      - "scripts/register-model-release.py"
+      - "scripts/validate_catalog_recovery.py"
+      - ".github/workflows/publish-model-image.yml"
+      - ".github/actionlint.yaml"
+      - "api-pacs/infrastructures/providers/api/dockerinference/**"
+      - "api-pacs/infrastructures/providers/sdk/docker/**"
+      - "api-pacs/module/inference/infrastructure/modelmanager/**"
+      - "api-pacs/module/inference/infrastructure/containerready/**"
+      - "api-pacs/module/inference/infrastructure/service/**"
+      - "api-pacs/interfaces/**"
+      - "api-pacs/go.mod"
+      - "api-pacs/go.sum"
+      - ".github/workflows/model-resource-contract.yml"
+  push:
+    branches: [master]
+    paths:
+      - "inference-model-template/**"
+      - "inference-models/**"
+      - "scripts/tests/test_model_resource_contract.py"
+      - "scripts/tests/test_model_lifecycle.py"
+      - "scripts/tests/test_deploy_model.py"
+      - "scripts/tests/test_release_model.py"
+      - "scripts/tests/test_register_model_release.py"
+      - "scripts/tests/test_validate_catalog_recovery.py"
+      - "scripts/tests/test_dicom_pixels.py"
+      - "scripts/tests/test_ensure_release_disk_space.py"
+      - "scripts/ensure-release-disk-space.py"
+      - "scripts/deploy-model.sh"
+      - "scripts/release-model.py"
+      - "scripts/register-model-release.py"
+      - "scripts/validate_catalog_recovery.py"
+      - ".github/workflows/publish-model-image.yml"
+      - ".github/actionlint.yaml"
+      - "api-pacs/infrastructures/providers/api/dockerinference/**"
+      - "api-pacs/infrastructures/providers/sdk/docker/**"
+      - "api-pacs/module/inference/infrastructure/modelmanager/**"
+      - "api-pacs/module/inference/infrastructure/containerready/**"
+      - "api-pacs/module/inference/infrastructure/service/**"
+      - "api-pacs/interfaces/**"
+      - "api-pacs/go.mod"
+      - "api-pacs/go.sum"
+      - ".github/workflows/model-resource-contract.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  python-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: inference-model-template/requirements.txt
+      - run: python -m pip install fastapi==0.115.5 pydantic==2.9.2 pydicom==3.0.1 numpy
+      - run: >-
+          python -m unittest
+          scripts.tests.test_model_resource_contract
+          scripts.tests.test_model_lifecycle
+          scripts.tests.test_benchmark_model_resources
+          scripts.tests.test_deploy_model
+          scripts.tests.test_model_image_repository
+          scripts.tests.test_release_model
+          scripts.tests.test_register_model_release
+          scripts.tests.test_validate_catalog_recovery
+          scripts.tests.test_dicom_pixels
+          scripts.tests.test_runtime_model_version
+          scripts.tests.test_ensure_release_disk_space
+          -v
+      - run: bash -n scripts/deploy-model.sh
+
+  go-contract:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api-pacs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api-pacs/go.mod
+          cache-dependency-path: api-pacs/go.sum
+      - name: Install Redis test dependency
+        run: sudo apt-get update && sudo apt-get install --yes redis-server
+      - run: >-
+          go test -race
+          ./infrastructures/providers/api/dockerinference/...
+          ./infrastructures/providers/sdk/docker/...
+          ./module/inference/infrastructure/modelmanager/...
+          ./module/inference/infrastructure/containerready/...
+          ./module/inference/infrastructure/service/...
+          ./interfaces/...

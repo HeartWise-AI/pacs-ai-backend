@@ -1,0 +1,243 @@
+{
+  "modelId": "EchoPrime",
+  "modelName": "EchoPrime",
+  "domainName": "Cardiology",
+  "stage": "ai_inference",
+  "modality": "Echocardiogram",
+  "version": "1.2.4",
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "echonet/EchoPrime",
+    "modelRevision": "a964d9c92fb1aff7e50b218b15e7ba53ee37676d",
+    "weightsPath": "model_data/weights/echo_prime_encoder.pt",
+    "weightsSha256": "7ca32e8bfde248bd6d8c7e46fdb7440385169af4dc2f416b5de840bdc2e64f3b"
+  },
+  "resources": {
+    "gpuRequired": true,
+    "residentMemoryMiB": 2266,
+    "peakMemoryMiB": 5154,
+    "maxConcurrentInferences": 1,
+    "idleTimeoutSeconds": 600
+  },
+  "dicomTargetLevel": "SERIES",
+  "dicomUploadMin": 1,
+  "dicomUploadMax": 99,
+  "supportedDicomModalities": ["US"],
+  "supportedDicomTags": ["00280008", "00280010", "00280011", "00280002"],
+  "supportedAdditionalMetadata": [],
+  "supportedOutputModes": ["HTML", "JSON"],
+  "approveFeedbackQuestionnaires": [
+    {
+      "id": "confidence",
+      "type": "RADIO",
+      "questionEn": "How confident are you in the model's prediction?",
+      "questionFr": "À quel point êtes-vous confiant dans la prédiction du modèle ?",
+      "answerOptionsEn": [
+        { "id": "very", "answer": "Very confident" },
+        { "id": "somewhat", "answer": "Somewhat confident" },
+        { "id": "neutral", "answer": "Neutral" }
+      ],
+      "answerOptionsFr": [
+        { "id": "very", "answer": "Très confiant" },
+        { "id": "somewhat", "answer": "Assez confiant" },
+        { "id": "neutral", "answer": "Neutre" }
+      ]
+    },
+    {
+      "id": "comments",
+      "type": "TEXT",
+      "questionEn": "Any additional comments?",
+      "questionFr": "Des commentaires supplémentaires ?",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "rejectFeedbackQuestionnaires": [
+    {
+      "id": "reason",
+      "type": "CHECKBOX",
+      "questionEn": "Why do you disagree with the prediction?",
+      "questionFr": "Pourquoi n'êtes-vous pas d'accord avec la prédiction ?",
+      "answerOptionsEn": [
+        { "id": "incorrect", "answer": "Incorrect diagnosis" },
+        { "id": "quality", "answer": "Poor image quality" },
+        { "id": "clinical", "answer": "Doesn't match clinical findings" },
+        { "id": "other", "answer": "Other" }
+      ],
+      "answerOptionsFr": [
+        { "id": "incorrect", "answer": "Diagnostic incorrect" },
+        { "id": "quality", "answer": "Mauvaise qualité d'image" },
+        { "id": "clinical", "answer": "Ne correspond pas aux résultats cliniques" },
+        { "id": "other", "answer": "Autre" }
+      ]
+    },
+    {
+      "id": "details",
+      "type": "TEXT",
+      "questionEn": "Please describe what was incorrect:",
+      "questionFr": "Veuillez décrire ce qui était incorrect :",
+      "answerOptionsEn": null,
+      "answerOptionsFr": null
+    }
+  ],
+  "onboardingModelQuestionnaires": [
+    {
+      "id": "echoprime_bias_sources",
+      "type": "CHECKBOX",
+      "questionEn": "What could introduce bias into EchoPrime's performance across diverse patient populations? (Select all that apply)",
+      "questionFr": "Quels éléments pourraient introduire un biais dans les performances d'EchoPrime auprès de populations de patients diversifiées ? (Sélectionnez toutes les réponses applicables)",
+      "answerOptionsEn": [
+        {
+          "id": "mostly_single_institution",
+          "answer": "The training data is mostly from a single institution"
+        },
+        {
+          "id": "large_training_dataset",
+          "answer": "It was trained on more than 12 million videos from more than 100,000 patients"
+        },
+        {
+          "id": "handheld_views_excluded",
+          "answer": "Echo views from handheld devices were excluded from training"
+        },
+        {
+          "id": "external_acquisition_shift",
+          "answer": "Acquisition protocols and vendors differ between the training site and external sites"
+        },
+        {
+          "id": "vision_language_interpretations",
+          "answer": "Interpretations are generated using a vision-language model"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "mostly_single_institution",
+          "answer": "Les données d'entraînement proviennent principalement d'un seul établissement"
+        },
+        {
+          "id": "large_training_dataset",
+          "answer": "Il a été entraîné sur plus de 12 millions de vidéos provenant de plus de 100 000 patients"
+        },
+        {
+          "id": "handheld_views_excluded",
+          "answer": "Les vues échocardiographiques acquises à l'aide d'appareils portatifs ont été exclues de l'entraînement"
+        },
+        {
+          "id": "external_acquisition_shift",
+          "answer": "Les protocoles d'acquisition et les fournisseurs diffèrent entre le centre d'entraînement et les centres externes"
+        },
+        {
+          "id": "vision_language_interpretations",
+          "answer": "Les interprétations sont générées à l'aide d'un modèle vision-langage"
+        }
+      ],
+      "correctAnswerIds": [
+        "mostly_single_institution",
+        "handheld_views_excluded",
+        "external_acquisition_shift"
+      ]
+    },
+    {
+      "id": "echoprime_bias_reduction",
+      "type": "RADIO",
+      "questionEn": "Which of the following reduces the risk of bias in EchoPrime?",
+      "questionFr": "Lequel des éléments suivants réduit le risque de biais dans EchoPrime ?",
+      "answerOptionsEn": [
+        {
+          "id": "not_evaluated_non_academic",
+          "answer": "The model has not been evaluated in non-academic hospitals"
+        },
+        {
+          "id": "diverse_annotators",
+          "answer": "Annotations were made by a diverse group of sonographers and cardiologists"
+        },
+        {
+          "id": "not_calibrated_low_resource",
+          "answer": "Output is not calibrated for low-resource settings"
+        },
+        {
+          "id": "encoder_architecture",
+          "answer": "The model uses mVIT and BioMedBERT encoders"
+        },
+        {
+          "id": "view_completeness_unchecked",
+          "answer": "Echo view completeness is not checked before inference"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "not_evaluated_non_academic",
+          "answer": "Le modèle n'a pas été évalué dans des hôpitaux non universitaires"
+        },
+        {
+          "id": "diverse_annotators",
+          "answer": "Les annotations ont été réalisées par un groupe diversifié d'échographistes et de cardiologues"
+        },
+        {
+          "id": "not_calibrated_low_resource",
+          "answer": "Les résultats ne sont pas étalonnés pour les milieux à faibles ressources"
+        },
+        {
+          "id": "encoder_architecture",
+          "answer": "Le modèle utilise des encodeurs mVIT et BioMedBERT"
+        },
+        {
+          "id": "view_completeness_unchecked",
+          "answer": "L'exhaustivité des vues échocardiographiques n'est pas vérifiée avant l'inférence"
+        }
+      ],
+      "correctAnswerIds": ["diverse_annotators"]
+    },
+    {
+      "id": "echoprime_fairness_blind_spot",
+      "type": "RADIO",
+      "questionEn": "Which scenario illustrates a fairness blind spot in EchoPrime?",
+      "questionFr": "Quel scénario illustre un angle mort en matière d'équité dans EchoPrime ?",
+      "answerOptionsEn": [
+        {
+          "id": "high_performance_all_vendors",
+          "answer": "Model performance is consistently high across all echo vendors"
+        },
+        {
+          "id": "preliminary_reporting_support",
+          "answer": "Model outputs are used to support preliminary reporting by clinicians"
+        },
+        {
+          "id": "poor_quality_older_patients",
+          "answer": "Echo studies with poor image quality are disproportionately from older patients"
+        },
+        {
+          "id": "similar_auc_across_sexes",
+          "answer": "Subgroup AUC for valve disease is similar across sexes"
+        },
+        {
+          "id": "version_locked",
+          "answer": "The model is version-locked and not updated automatically"
+        }
+      ],
+      "answerOptionsFr": [
+        {
+          "id": "high_performance_all_vendors",
+          "answer": "Les performances du modèle sont uniformément élevées pour tous les fournisseurs d'échographes"
+        },
+        {
+          "id": "preliminary_reporting_support",
+          "answer": "Les résultats du modèle sont utilisés pour appuyer les rapports préliminaires des cliniciens"
+        },
+        {
+          "id": "poor_quality_older_patients",
+          "answer": "Les examens échocardiographiques de mauvaise qualité proviennent de façon disproportionnée de patients plus âgés"
+        },
+        {
+          "id": "similar_auc_across_sexes",
+          "answer": "L'ASC par sous-groupe pour les valvulopathies est semblable chez les femmes et les hommes"
+        },
+        {
+          "id": "version_locked",
+          "answer": "La version du modèle est verrouillée et n'est pas mise à jour automatiquement"
+        }
+      ],
+      "correctAnswerIds": ["poor_quality_older_patients"]
+    }
+  ]
+}

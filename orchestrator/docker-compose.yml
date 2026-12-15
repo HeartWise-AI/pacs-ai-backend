@@ -9,12 +9,12 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./temp:/app/temp
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - HOST=0.0.0.0
       - PORT=8585
       - RELOAD=False
       - API_BASE_URL=http://api-pacs:8080/v1
+      - ORCHESTRATOR_SERVICE_CREDENTIAL
       # You can add other environment variables from .env file here
     networks:
       - pacs-net

@@ -10,6 +10,7 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
 	"api-pacs/module/orthanc/application"
 	serviceTypes "api-pacs/module/orthanc/infrastructure/service/types"
 	types "api-pacs/module/orthanc/interfaces/http"
@@ -22,8 +23,10 @@ type OrthancQueryController struct {
 
 // FindLocalSOPInstance find local SOP instance
 func (controller *OrthancQueryController) FindLocalSOPInstance(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
+
 	sopInstanceUID := chi.URLParam(r, "sopInstanceUID")
-	if len(sopInstanceUID) == 0 {
+	if !inputlimits.ValidDICOMUID(sopInstanceUID) {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
 			Success:   false,
@@ -35,12 +38,15 @@ func (controller *OrthancQueryController) FindLocalSOPInstance(w http.ResponseWr
 		return
 	}
 
-	queryIDs, err := controller.OrthancQueryServiceInterface.FindLocalSOPInstance(context.TODO(), sopInstanceUID)
+	queryIDs, err := controller.OrthancQueryServiceInterface.FindLocalSOPInstance(context.TODO(), tenantID, sopInstanceUID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "SOP instance not found."
 		case apiError.OrthancError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Orthanc service encountered an error or timeout."
@@ -94,7 +100,6 @@ func (controller *OrthancQueryController) FindModalityStudies(w http.ResponseWri
 	res, queryID, err := controller.OrthancQueryServiceInterface.FindModalityStudies(context.TODO(), serviceTypes.FindModalityStudies{
 		TenantID:                   tenantID,
 		ModalityID:                 request.ModalityID,
-		UserID:                     userID,
 		AccessionNumber:            request.AccessionNumber,
 		InstitutionName:            request.InstitutionName,
 		ModalitiesInStudy:          request.ModalitiesInStudy,
@@ -110,12 +115,19 @@ func (controller *OrthancQueryController) FindModalityStudies(w http.ResponseWri
 		StudyID:                    request.StudyID,
 		StudyInstanceUID:           request.StudyInstanceUID,
 		StudyTime:                  request.StudyTime,
+		UserID:                     &userID,
 	})
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "DICOM modality not found."
+		case apiError.ForbiddenAccess:
+			httpCode = http.StatusForbidden
+			errorMsg = "C-FIND is not enabled for this modality."
 		case apiError.OrthancError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Orthanc service encountered an error or timeout."
@@ -215,10 +227,19 @@ func (controller *OrthancQueryController) GetJobsInfo(w http.ResponseWriter, r *
 
 	for _, job := range res {
 		jobs = append(jobs, types.GetJobInfoResponse{
-			ID:       job.ID,
-			Priority: job.Priority,
-			Progress: job.Progress,
-			State:    job.State,
+			CompletionTime:   job.CompletionTime,
+			Content:          job.Content,
+			CreationTime:     job.CreationTime,
+			EffectiveRuntime: job.EffectiveRuntime,
+			ErrorCode:        job.ErrorCode,
+			ErrorDescription: job.ErrorDescription,
+			ErrorDetails:     job.ErrorDetails,
+			ID:               job.ID,
+			Priority:         job.Priority,
+			Progress:         job.Progress,
+			State:            job.State,
+			Timestamp:        job.Timestamp,
+			Type:             job.Type,
 		})
 	}
 

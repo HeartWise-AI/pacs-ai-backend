@@ -13,12 +13,14 @@ type OrthancCommandServiceInterface interface {
 	ClearLocalStudiesCache(ctx context.Context) error
 	// RemoveDICOMModality remove dicom modality
 	RemoveDICOMModality(ctx context.Context, tenantID string, modalityID string) error
+	// RestrictDICOMModalityRights restrict every Orthanc modality to inbound C-STORE and C-ECHO
+	RestrictDICOMModalityRights(ctx context.Context) error
 	// RetrieveModalityStudyBySeries retrieve modality study by series
 	RetrieveModalityStudyBySeries(ctx context.Context, data types.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error)
 	// StoreStudyCustomSeries store study custom series
 	StoreStudyCustomSeries(ctx context.Context, data types.StoreStudyCustomSeries) error
 	// TriggerDICOMEchoSCU trigger dicom echo scu
-	TriggerDICOMEchoSCU(ctx context.Context, modalityID string) error
+	TriggerDICOMEchoSCU(ctx context.Context, tenantID, modalityID string) error
 	// UpdateDICOMModality update dicom modality
 	UpdateDICOMModality(ctx context.Context, data types.UpdateDICOMModality) error
 }

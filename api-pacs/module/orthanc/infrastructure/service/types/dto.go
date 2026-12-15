@@ -1,24 +1,25 @@
 package types
 
 type FindModalityStudies struct {
-	TenantID                   string
-	ModalityID                 string
-	UserID                     string
-	AccessionNumber            string
-	InstitutionName            string
-	ModalitiesInStudy          string
-	NumberOfStudyRelatedSeries string
-	PatientBirthDate           string
-	PatientID                  string
-	PatientName                string
-	PatientSex                 string
-	ReferringPhysicianName     string
-	RequestingPhysician        string
-	StudyDate                  string
-	StudyDescription           string
-	StudyID                    string
-	StudyInstanceUID           string
-	StudyTime                  string
+	TenantID                      string
+	ModalityID                    string
+	AccessionNumber               string
+	InstitutionName               string
+	ModalitiesInStudy             string
+	NumberOfStudyRelatedSeries    string
+	NumberOfStudyRelatedInstances string
+	PatientBirthDate              string
+	PatientID                     string
+	PatientName                   string
+	PatientSex                    string
+	ReferringPhysicianName        string
+	RequestingPhysician           string
+	StudyDate                     string
+	StudyDescription              string
+	StudyID                       string
+	StudyInstanceUID              string
+	StudyTime                     string
+	UserID                       *string
 }
 
 type ListDICOMModalityResult struct {
@@ -41,24 +42,20 @@ type ListDICOMModalityResult struct {
 
 type RetrieveModalityStudyBySeries struct {
 	TenantID         string
-	UserID           string
 	ModalityID       string
 	StudyInstanceUID string
 	ModalityType     string
+	UserID           *string
 }
 
+// StoreStudyCustomSeries asks to C-STORE one registered model-run report.
+// Identity, study and PDF come from the report registered for ExecutionID,
+// never from the request.
 type StoreStudyCustomSeries struct {
-	TenantID           string
-	UserID             string
-	ModalityID         string
-	StudyInstanceUID   string
-	SeriesInstanceUIDs []string
-	PatientID          string
-	PatientName        string
-	ModelName          string
-	ModelVersion       string
-	FileBody           []byte
-	FileMimeType       string
+	TenantID    string
+	UserID      string
+	ModalityID  string
+	ExecutionID string
 }
 
 type UpdateDICOMModality struct {
