@@ -7,6 +7,8 @@ description: Verify new or updated PACS-AI inference model source and immutable 
 
 Use `scripts/verify-model.py` as the authoritative verifier. Do not replace executable checks with a manual checklist.
 
+Scope: verification checks the structure of a model container (the configuration files are present and the Docker service plugs into the rest of PACS-AI). It does not test the model's predictions. Prediction parity (deployed code against training predictions) belongs to the release flow in `../pacs-ai-model-deployment/SKILL.md` (step 6) and the reproduction recipe in `../pacs-ai-model-mapping/SKILL.md`.
+
 Read `../pacs-ai-model-mapping/SKILL.md` when a failure concerns model architecture, preprocessing, DICOM selection, output heads, or prediction parity.
 
 When verification passes and CardioAgent must execute the model, hand the exact
@@ -71,3 +73,11 @@ Report every check as `PASS`, `FAIL`, or `SKIP`.
 Distinguish regressions introduced by the change from inherited issues in existing containers. Do not call a model release-ready when any required check failed or when model-specific tests were skipped.
 
 Return the model name and version, source revision, image digest when applicable, overall result, failed or skipped checks, and the evidence path.
+
+## Also runs in CI
+
+The workflow `.github/workflows/model-verification.yml` ("Model verification") runs the same script on every pull request and every push to `master` that touches `inference-models/**`, `inference-model-template/**`, the image repository map, the release and verify scripts, `AGENTS.md` or this skill. It can also be started by hand with a mode (`source` or `image`), a model directory and, for `image`, an immutable digest reference.
+
+## Worked example (2026-11-12)
+
+DeepCORO-JEPA container 1.1.1, `source` mode with `--run-model-tests` at commit `cf09a93`: required-files, manifest, image-repository, release-contract, shared-helpers, openapi, source-artifacts and model-tests (18 passed) all PASS. `image` mode was not run because no image had been published yet, so there was no digest to verify.
