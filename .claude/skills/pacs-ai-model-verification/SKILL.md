@@ -40,7 +40,7 @@ python3 scripts/verify-model.py source --changed-since <base-revision> \
 
 Add `--run-model-tests` only when the model's Python dependencies are installed. A skipped model-test check means source verification is incomplete for release readiness, even when static verification passes.
 
-The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, and forbidden credentials or packaged weights.
+The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, and forbidden credentials or packaged weights. Models that set `"releaseChannel": "local"` in `data/model_info.json` are local-only: they require `Dockerfile.local` instead of an official Dockerfile, skip image-repository and release-Dockerfile checks with an explicit reason, and must not declare provenance or appear in the publication mapping.
 
 ## Image verification
 

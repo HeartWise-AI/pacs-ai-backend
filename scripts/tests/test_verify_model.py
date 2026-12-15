@@ -174,6 +174,133 @@ class VerifyModelTests(unittest.TestCase):
             "FAIL", VERIFY.overall_status([{"status": "SKIP"}, {"status": "FAIL"}])
         )
 
+    def _write_local_only_tree(self, root: Path, *, mapping: dict | None = None):
+        model = root / "model-examples" / "LocalOnly"
+        for relative in (
+            "data",
+            "docs",
+            "tests",
+            "utils",
+        ):
+            (model / relative).mkdir(parents=True)
+        manifest = self.valid_manifest()
+        manifest["releaseChannel"] = "local"
+        (model / "data" / "model_info.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+        (model / "data" / "model_facts.json").write_text(
+            json.dumps({"en": {}}), encoding="utf-8"
+        )
+        (model / "docs" / "openapi.json").write_text(
+            json.dumps({"paths": {path: {} for path in VERIFY.REQUIRED_OPENAPI_PATHS}}),
+            encoding="utf-8",
+        )
+        for relative in (
+            "Dockerfile.local",
+            "logic.py",
+            "main.py",
+            "requirements.txt",
+            "nginx.conf",
+            "supervisord.conf",
+        ):
+            (model / relative).write_text("", encoding="utf-8")
+        for relative in ("utils/model_lifecycle.py", "utils/resource_config.py"):
+            (model / relative).write_bytes(
+                (VERIFY.TEMPLATE_ROOT / relative).read_bytes()
+            )
+        mapping_path = root / "model-image-repositories.json"
+        mapping_path.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "repositories": mapping
+                    or {"model-examples/Other": "heartwisehub/pacs-ai-other"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return model, mapping_path
+
+    def test_local_only_folder_passes_with_skips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model, mapping_path = self._write_local_only_tree(root)
+            with (
+                mock.patch.object(VERIFY, "REPOSITORY_ROOT", root),
+                mock.patch.object(VERIFY, "DEFAULT_MAPPING_PATH", mapping_path),
+            ):
+                result = VERIFY.source_model_result(model, "a" * 40, False)
+        statuses = {check["name"]: check for check in result["checks"]}
+        self.assertEqual("PASS_WITH_SKIPS", result["overall"])
+        self.assertEqual("PASS", statuses["required-files"]["status"])
+        self.assertIn("Dockerfile.local", statuses["required-files"]["detail"])
+        self.assertEqual("SKIP", statuses["image-repository"]["status"])
+        self.assertIn('releaseChannel="local"', statuses["image-repository"]["detail"])
+        self.assertEqual("SKIP", statuses["release-contract"]["status"])
+        self.assertIn("official release Dockerfile", statuses["release-contract"]["detail"])
+        self.assertNotIn("FAIL", {check["status"] for check in result["checks"]})
+
+    def test_local_only_with_provenance_fails(self):
+        manifest = self.valid_manifest()
+        manifest["releaseChannel"] = "local"
+        manifest["provenance"] = {
+            "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+            "sourceRevision": None,
+            "modelRepository": "heartwise/example-model",
+            "modelRevision": "b" * 40,
+            "weightsPath": "models/model.pt",
+            "weightsSha256": "c" * 64,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").mkdir()
+            (root / "data" / "model_info.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(VERIFY.VerificationError, "must not declare provenance"):
+                VERIFY.validate_manifest(root)
+            with self.assertRaisesRegex(VERIFY.VerificationError, "must not declare provenance"):
+                VERIFY.validate_release_contract(root, "a" * 40)
+
+    def test_local_only_in_mapping_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model, mapping_path = self._write_local_only_tree(
+                root,
+                mapping={"model-examples/LocalOnly": "heartwisehub/pacs-ai-local-only"},
+            )
+            with (
+                mock.patch.object(VERIFY, "REPOSITORY_ROOT", root),
+                mock.patch.object(VERIFY, "DEFAULT_MAPPING_PATH", mapping_path),
+                self.assertRaisesRegex(
+                    VERIFY.VerificationError, "must not appear in the image publication mapping"
+                ),
+            ):
+                VERIFY.validate_repository_mapping(model)
+
+    def test_local_only_changed_path_resolves_with_dockerfile_local(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "model-examples" / "Family" / "local-variant"
+            (model / "data").mkdir(parents=True)
+            (model / "Dockerfile.local").write_text("FROM scratch\n", encoding="utf-8")
+            (model / "data" / "model_info.json").write_text("{}\n", encoding="utf-8")
+            source = model / "logic.py"
+            source.write_text("", encoding="utf-8")
+            resolved = VERIFY.model_directory_for_changed_path(
+                "model-examples/Family/local-variant/logic.py", root
+            )
+        self.assertEqual(model.resolve(), resolved)
+
+    def test_normal_model_source_contract_unchanged(self):
+        model = REPOSITORY_ROOT / "model-examples" / "DeepCORO-SCAD"
+        result = VERIFY.source_model_result(model, VERIFY.git_revision(), False)
+        statuses = {check["name"]: check["status"] for check in result["checks"]}
+        self.assertNotEqual("FAIL", result["overall"])
+        self.assertEqual("PASS", statuses["required-files"])
+        self.assertEqual("PASS", statuses["image-repository"])
+        self.assertNotEqual("FAIL", statuses["release-contract"])
+
 
 if __name__ == "__main__":
     unittest.main()

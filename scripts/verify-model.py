@@ -20,6 +20,7 @@ try:
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         load_repository_mapping,
+        model_directory_key,
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
@@ -27,6 +28,7 @@ except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, t
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         load_repository_mapping,
+        model_directory_key,
         resolve_image_repository,
     )
 
@@ -62,6 +64,7 @@ SHARED_CONTRACT_PATHS = frozenset(
     }
 )
 ALLOWED_OUTPUT_MODES = frozenset({"HTML", "JSON", "OHIF_ANNOTATIONS", "PDF", "WEB_APP"})
+LOCAL_RELEASE_CHANNEL = "local"
 
 
 class VerificationError(RuntimeError):
@@ -151,6 +154,10 @@ def model_directory(path: str | Path) -> Path:
     return candidate
 
 
+def has_model_dockerfile(directory: Path) -> bool:
+    return (directory / "Dockerfile").is_file() or (directory / "Dockerfile.local").is_file()
+
+
 def model_directory_for_changed_path(path: str, root: Path = REPOSITORY_ROOT) -> Path | None:
     candidate = (root / path).resolve()
     model_root = (root / "inference-models").resolve()
@@ -160,12 +167,13 @@ def model_directory_for_changed_path(path: str, root: Path = REPOSITORY_ROOT) ->
         return None
     current = candidate if candidate.is_dir() else candidate.parent
     # Prefer the nearest directory that still has the full contract. When a
-    # change deletes Dockerfile or data/model_info.json themselves, fall back
-    # to the nearest existing directory that keeps either file so that the
-    # deletion is still verified (required-files then reports what is missing).
+    # change deletes Dockerfile, Dockerfile.local, or data/model_info.json
+    # themselves, fall back to the nearest existing directory that keeps either
+    # file so that the deletion is still verified (required-files then reports
+    # what is missing).
     partial: Path | None = None
     while current != model_root:
-        has_dockerfile = (current / "Dockerfile").is_file()
+        has_dockerfile = has_model_dockerfile(current)
         has_manifest = (current / "data" / "model_info.json").is_file()
         if has_dockerfile and has_manifest:
             return current
@@ -173,6 +181,13 @@ def model_directory_for_changed_path(path: str, root: Path = REPOSITORY_ROOT) ->
             partial = current
         current = current.parent
     return partial
+
+
+def is_local_only_model(directory: Path) -> bool:
+    manifest_path = directory / "data" / "model_info.json"
+    if not manifest_path.is_file():
+        return False
+    return load_json_object(manifest_path).get("releaseChannel") == LOCAL_RELEASE_CHANNEL
 
 
 def changed_model_directories(base_revision: str) -> list[Path]:
@@ -208,8 +223,9 @@ def check_result(name: str, operation: Callable[[], str | None]) -> dict[str, st
 
 
 def validate_required_files(directory: Path) -> str:
+    dockerfile = "Dockerfile.local" if is_local_only_model(directory) else "Dockerfile"
     required = (
-        "Dockerfile",
+        dockerfile,
         "logic.py",
         "main.py",
         "requirements.txt",
@@ -223,7 +239,7 @@ def validate_required_files(directory: Path) -> str:
     )
     missing = [relative for relative in required if not (directory / relative).is_file()]
     require(not missing, "Missing required files: " + ", ".join(missing))
-    return f"Found {len(required)} required model files"
+    return f"Found {len(required)} required model files ({dockerfile})"
 
 
 def validate_manifest(directory: Path) -> str:
@@ -232,6 +248,17 @@ def validate_manifest(directory: Path) -> str:
         require(
             isinstance(manifest.get(field), str) and bool(manifest[field]),
             f"{field} must be a non-empty string",
+        )
+
+    channel = manifest.get("releaseChannel")
+    if channel is not None:
+        require(
+            channel == LOCAL_RELEASE_CHANNEL,
+            'releaseChannel must be "local" when set',
+        )
+        require(
+            "provenance" not in manifest,
+            'Local-only model (releaseChannel="local") must not declare provenance',
         )
 
     resources = manifest.get("resources")
@@ -293,12 +320,31 @@ def validate_manifest(directory: Path) -> str:
 
 
 def validate_repository_mapping(directory: Path) -> str:
+    if is_local_only_model(directory):
+        key = model_directory_key(directory, repository_root=REPOSITORY_ROOT)
+        mapping = load_repository_mapping(DEFAULT_MAPPING_PATH)
+        require(
+            key not in mapping,
+            "Local-only model must not appear in the image publication mapping: " + key,
+        )
+        raise SkipCheck(
+            'Local-only model (releaseChannel="local") is not eligible for image publication'
+        )
     repository = resolve_image_repository(directory)
     return f"Approved image repository: {repository}"
 
 
 def validate_release_contract(directory: Path, source_revision: str) -> str:
     manifest = load_json_object(directory / "data" / "model_info.json")
+    if is_local_only_model(directory):
+        require(
+            "provenance" not in manifest,
+            'Local-only model (releaseChannel="local") must not declare provenance',
+        )
+        raise SkipCheck(
+            'Local-only model (releaseChannel="local") skips the official release '
+            "Dockerfile contract"
+        )
     if "provenance" not in manifest:
         raise SkipCheck("Legacy model has no provenance contract")
     metadata = RELEASE.load_release_metadata(directory, source_revision)

@@ -195,6 +195,12 @@ class ReleaseModelTests(unittest.TestCase):
                 with self.assertRaises(RELEASE.ReleaseError):
                     self.metadata()
 
+    def test_local_only_manifest_is_refused_before_release(self):
+        self.manifest["releaseChannel"] = "local"
+        self.write_manifest()
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "Local-only model"):
+            self.metadata()
+
     def test_mutable_revisions_invalid_hashes_and_unsafe_paths_are_rejected(self):
         cases = {
             "mutable model revision": {"modelRevision": "main"},
@@ -689,6 +695,7 @@ class ReleaseModelTests(unittest.TestCase):
         self.assertIn("--password-stdin", workflow)
         self.assertIn("scripts/release-model.py", workflow)
         self.assertIn("scripts/model_image_repository.py", workflow)
+        self.assertIn('releaseChannel") == "local"', workflow)
         self.assertIn("scripts/register-model-release.py", workflow)
         self.assertIn("scripts/validate_catalog_recovery.py", workflow)
         self.assertIn("actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093", workflow)
