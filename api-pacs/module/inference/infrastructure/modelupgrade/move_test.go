@@ -64,6 +64,8 @@ func (fixture coordinatorFixture) move(automatic bool) (UpgradeResult, error) {
 
 func TestMovePropagatesLinkedIngestionJobsToNewContainer(t *testing.T) {
 	f := moveFixture(t)
+	model := &f.coordinator.models.(*coordinatorModels).model
+	model.Deployment.ContainerID = "stale-deployment-container"
 	ingestionJobs := &coordinatorIngestionJobs{events: f.events, updated: 2}
 	f.coordinator.ingestionJobs = ingestionJobs
 
@@ -79,7 +81,7 @@ func TestMovePropagatesLinkedIngestionJobsToNewContainer(t *testing.T) {
 	}
 	if ingestionJobs.request.Previous == nil ||
 		ingestionJobs.request.Previous.ContainerID != testActiveContainerID {
-		t.Fatalf("move previous routing = %+v want container %s", ingestionJobs.request.Previous, testActiveContainerID)
+		t.Fatalf("move previous routing = %+v want active container %s", ingestionJobs.request.Previous, testActiveContainerID)
 	}
 	if ingestionJobs.request.Target.ContainerID != testCandidateID ||
 		ingestionJobs.request.Target.ModelVersion != "1.0.1" {
@@ -88,6 +90,16 @@ func TestMovePropagatesLinkedIngestionJobsToNewContainer(t *testing.T) {
 	if ingestionJobs.request.Target.ModelVersion != ingestionJobs.request.Previous.ModelVersion {
 		t.Fatalf("a move must keep the model version; previous=%q target=%q",
 			ingestionJobs.request.Previous.ModelVersion, ingestionJobs.request.Target.ModelVersion)
+	}
+	if ingestionJobs.activatedPlan == nil || len(ingestionJobs.activatedPlan.Jobs) == 0 {
+		t.Fatal("activation did not receive linked jobs to re-point")
+	}
+	if job := ingestionJobs.activatedPlan.Jobs[0]; job.ContainerID != testActiveContainerID {
+		t.Fatalf("activation snapshot container = %q want %q", job.ContainerID, testActiveContainerID)
+	}
+	if ingestionJobs.activatedPlan.Target.ContainerID != testCandidateID {
+		t.Fatalf("activation target container = %q want %q",
+			ingestionJobs.activatedPlan.Target.ContainerID, testCandidateID)
 	}
 }
 
@@ -133,6 +145,14 @@ func TestMoveRestoresIngestionJobsWhenDrainFails(t *testing.T) {
 		"docker.remove:"+testCandidateID,
 		"ingestion.restore",
 	)
+	ingestionJobs := f.coordinator.ingestionJobs.(*coordinatorIngestionJobs)
+	if ingestionJobs.restoredPlan == nil || len(ingestionJobs.restoredPlan.Jobs) == 0 {
+		t.Fatal("restore did not receive the paused linked jobs")
+	}
+	if job := ingestionJobs.restoredPlan.Jobs[0]; job.ContainerID != testActiveContainerID ||
+		job.Status != entity.InferenceIngestionJobStatusRunning {
+		t.Fatalf("restore snapshot = %+v want previous container and running status", job)
+	}
 }
 
 func TestMoveRecreatesTheContainerFromTheImageItRuns(t *testing.T) {

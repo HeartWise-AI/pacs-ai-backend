@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,13 +226,15 @@ type coordinatorRegistrations struct {
 }
 
 type coordinatorIngestionJobs struct {
-	events      *[]string
-	plan        *IngestionJobPropagationPlan
-	request     IngestionJobPropagationRequest
-	prepareErr  error
-	activateErr error
-	restoreErr  error
-	updated     int
+	events        *[]string
+	plan          *IngestionJobPropagationPlan
+	request       IngestionJobPropagationRequest
+	activatedPlan *IngestionJobPropagationPlan
+	restoredPlan  *IngestionJobPropagationPlan
+	prepareErr    error
+	activateErr   error
+	restoreErr    error
+	updated       int
 }
 
 func (fake *coordinatorIngestionJobs) PrepareAndDrain(
@@ -244,8 +247,17 @@ func (fake *coordinatorIngestionJobs) PrepareAndDrain(
 		return nil, fake.prepareErr
 	}
 	if fake.plan == nil {
+		jobs := []ingestionJobPropagationSnapshot{}
+		if request.Previous != nil && strings.TrimSpace(request.Previous.ContainerID) != "" {
+			jobs = append(jobs, ingestionJobPropagationSnapshot{
+				ID: "job-linked", TenantID: request.TenantID,
+				ContainerID: request.Previous.ContainerID, ModelID: request.RegistrationID,
+				ModelVersion: request.Previous.ModelVersion, Status: entity.InferenceIngestionJobStatusRunning,
+			})
+		}
 		fake.plan = &IngestionJobPropagationPlan{
-			TenantID: request.TenantID, RegistrationID: request.RegistrationID, Target: request.Target,
+			TenantID: request.TenantID, RegistrationID: request.RegistrationID,
+			Target: request.Target, Jobs: jobs,
 		}
 	}
 	return fake.plan, nil
@@ -253,17 +265,28 @@ func (fake *coordinatorIngestionJobs) PrepareAndDrain(
 
 func (fake *coordinatorIngestionJobs) Activate(
 	_ context.Context,
-	_ *IngestionJobPropagationPlan,
+	plan *IngestionJobPropagationPlan,
 ) (int, error) {
 	*fake.events = append(*fake.events, "ingestion.activate")
-	return fake.updated, fake.activateErr
+	fake.activatedPlan = plan
+	if fake.activateErr != nil {
+		return 0, fake.activateErr
+	}
+	if plan == nil || strings.TrimSpace(plan.Target.ContainerID) == "" {
+		return 0, errors.New("activation requires a propagation target container")
+	}
+	if fake.updated != 0 {
+		return fake.updated, nil
+	}
+	return len(plan.Jobs), nil
 }
 
 func (fake *coordinatorIngestionJobs) Restore(
 	_ context.Context,
-	_ *IngestionJobPropagationPlan,
+	plan *IngestionJobPropagationPlan,
 ) error {
 	*fake.events = append(*fake.events, "ingestion.restore")
+	fake.restoredPlan = plan
 	return fake.restoreErr
 }
 

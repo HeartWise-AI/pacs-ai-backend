@@ -486,13 +486,12 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	if coordinator.ingestionJobs != nil {
 		// Moves keep the same image/version but still create a new container_id.
 		// Linked jobs must be re-pointed or they keep routing to the drained one.
-		previous := registered.Deployment
-		if previous == nil || strings.TrimSpace(previous.ContainerID) == "" {
-			snapshot := entity.InferenceModelDeployment{ContainerID: registered.ContainerID}
-			if previous != nil {
-				snapshot = *previous
-				snapshot.ContainerID = registered.ContainerID
-			}
+		// Match against the active registration container even if a stale
+		// deployment snapshot still names an older one.
+		previous := &entity.InferenceModelDeployment{ContainerID: registered.ContainerID}
+		if registered.Deployment != nil {
+			snapshot := *registered.Deployment
+			snapshot.ContainerID = registered.ContainerID
 			previous = &snapshot
 		}
 		ingestionPlan, err = coordinator.ingestionJobs.PrepareAndDrain(drainCtx, IngestionJobPropagationRequest{
