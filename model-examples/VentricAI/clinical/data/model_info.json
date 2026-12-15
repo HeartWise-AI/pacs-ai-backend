@@ -5,6 +5,7 @@
   "stage": "ai_inference",
   "modality": "Angiogram",
   "version": "1.0.2",
+  "releaseChannel": "local",
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 1200,

@@ -45,7 +45,9 @@ is rebuilt and released (`scripts/verify-model.py` checks the key).
 **`data/model_info.json`** — `modelId/modelName/modality`, upload bounds, `supportedOutputModes`, feedback
 questionnaires, **`supportedAdditionalMetadata`**, and immutable model provenance when the artifact has
 been pinned. See the [model provenance contract](../docs/model-provenance-contract.md); omit provenance for
-a legacy model instead of adding partial values or placeholders.
+a legacy model instead of adding partial values or placeholders. Set `"releaseChannel": "local"` only for
+intentionally unpublished trees that ship `Dockerfile.local` and must never enter the image allowlist or
+release workflow.
 
 **`logic.py`** — required. Owns head post-process, JSON/HTML reports, SeriesTime sort + truncate,
 padding `video_mask`, and optional metadata filters. Do not ship a copied sibling model's `logic.py`

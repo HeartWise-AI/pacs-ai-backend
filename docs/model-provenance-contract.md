@@ -33,6 +33,10 @@ The reproducible image build supplies `PACS_AI_SOURCE_REVISION`. The inference r
 
 Official inference images are built after merge with `scripts/release-model.py` and the protected GitHub Actions workflow described in [Reproducible model image releases](model-image-release.md). The release process verifies that the manifest, build inputs, OCI labels, runtime response, local image ID, and pushed registry digest describe the same artifact.
 
+## Local-only trees
+
+Set `"releaseChannel": "local"` in `data/model_info.json` for a model that must stay private and unmapped. Local-only manifests must omit `provenance`, must not appear in the image-repository allowlist, and are refused by `scripts/release-model.py` and the publish workflow. See [Reproducible model image releases](model-image-release.md).
+
 ## Migration behavior
 
 Provenance is optional while existing images are migrated. A legacy manifest that omits `provenance` remains valid and its API response omits the field. Explicit `null`, partial objects, placeholders, mutable branches, and invented fingerprints are not valid migration states.
