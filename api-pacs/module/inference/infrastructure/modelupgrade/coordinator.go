@@ -106,6 +106,8 @@ type CoordinatorConfig struct {
 	DrainTimeout              time.Duration
 	RollbackTimeout           time.Duration
 	AllowCandidateDeployments bool
+	// ConfirmDeployment checks study-service discovery before linked jobs resume.
+	ConfirmDeployment func(context.Context, entity.ActiveDeployment) error
 	// The offline GPU migration owns the stop, network changes and rollback.
 	ExternalPredecessorCleanup bool
 	// NameHandOverTimeout bounds the name hand-over that ends a move,
@@ -597,23 +599,29 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
-	if err = coordinator.manager.Unblock(candidateID); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollbackErr)
-	}
 	updatedIngestionJobs := 0
-	if ingestionPlan != nil {
-		updatedIngestionJobs, err = coordinator.ingestionJobs.Activate(ctx, ingestionPlan)
-		if err != nil {
-			rollbackErr := errors.Join(
-				coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing),
-				coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-			)
-			return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollbackErr)
+	err = coordinator.manager.Unblock(candidateID)
+	if err == nil && ingestionPlan != nil {
+		if confirm := coordinator.config.ConfirmDeployment; confirm != nil && len(ingestionPlan.Jobs) > 0 {
+			confirmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err = confirm(confirmCtx, entity.ActiveDeployment{
+				TenantID: request.TenantID, RegistrationID: request.ModelID, State: "READY",
+				ModelName: deployment.ModelName, ModelVersion: deployment.ModelVersion,
+				CatalogVersionID: deployment.CatalogVersionID, ImageDigest: deployment.ImageDigest,
+				ContainerID: deployment.ContainerID, LocalImageID: deployment.LocalImageID,
+			})
+			if err == nil {
+				err = confirmCtx.Err()
+			}
+			cancel()
 		}
+		if err == nil {
+			updatedIngestionJobs, err = coordinator.ingestionJobs.Activate(ctx, ingestionPlan)
+		}
+	}
+	if err != nil {
+		rollbackErr := coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing, ingestionPlan)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollbackErr)
 	}
 
 	result := UpgradeResult{
@@ -781,6 +789,7 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	candidate, previous entity.InferenceModelDeployment,
 	candidateID string,
 	bootstrapMissing bool,
+	ingestionPlan *IngestionJobPropagationPlan,
 ) error {
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
@@ -807,7 +816,12 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 			return err
 		}
 	}
-	return coordinator.removeCandidate(rollbackCtx, candidateID)
+	// Resume the original jobs only after the old registration is restored.
+	// An uncertain rollback must leave them paused for reconciliation.
+	return errors.Join(
+		coordinator.removeCandidate(rollbackCtx, candidateID),
+		coordinator.restoreIngestionJobs(ctx, ingestionPlan),
+	)
 }
 
 func (coordinator *UpgradeCoordinator) removeCandidate(ctx context.Context, candidateID string) error {

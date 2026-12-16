@@ -30,6 +30,22 @@ POSTs `/ingest/deployments/refresh` using `STUDY_SERVICE_BASE_URL` and
 notified revision. Study-service independently refreshes on startup/periodically,
 so either startup order and lost notifications recover without manual intervention.
 
+## Confirming deployment before resuming ingestion
+
+For upgrades and GPU moves with linked ingestion jobs, the API keeps jobs paused
+while study-service pulls the new registration. The refresh response must be HTTP
+200 with a JSON `revision` matching a fresh API registry read. The same snapshot
+must contain the exact `READY` identity for that tenant and registration, including
+the new container, model name and version, catalog version, digest and local image.
+The HTTP request has a 15-second timeout within a 30-second confirmation deadline.
+
+Stale or unavailable discovery triggers activation rollback. Jobs return to their
+original routing and run states after the previous registration is restored. If
+that restoration fails, jobs stay paused and the operation reports rollback failure.
+Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
+and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
+Deployments with no linked jobs continue to use periodic discovery.
+
 New dispatches include `deployment`. Study-service persists that identity with
 the job and returns it in `X-PACS-Deployment` on predictions. Both buffered and
 streaming handlers validate tenant, registration and exact active identity before
