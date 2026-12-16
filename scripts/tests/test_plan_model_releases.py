@@ -1,0 +1,421 @@
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT_PATH = REPOSITORY_ROOT / "scripts" / "plan_model_releases.py"
+PUBLISH_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "publish-model-image.yml"
+PLAN_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "plan-model-releases.yml"
+UNIT_TESTS_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "self-hosted-unit-tests.yml"
+UNIT_TESTS_PR_WORKFLOW = (
+    REPOSITORY_ROOT / ".github" / "workflows" / "self-hosted-unit-tests-pr.yml"
+)
+
+MODEL_REVISION = "b" * 40
+WEIGHTS_SHA256 = "c" * 64
+BASE_REVISION = "a" * 40
+HEAD_REVISION = "d" * 40
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("pacs_ai_plan_model_releases", SCRIPT_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load {SCRIPT_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+PLAN = load_module()
+
+
+def valid_manifest(version: str = "1.0.0", *, local: bool = False) -> dict:
+    payload = {
+        "modelId": "Example",
+        "modelName": "Example",
+        "version": version,
+        "provenance": {
+            "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+            "sourceRevision": None,
+            "modelRepository": "heartwise/example",
+            "modelRevision": MODEL_REVISION,
+            "weightsPath": "release/model.pt",
+            "weightsSha256": WEIGHTS_SHA256,
+        },
+    }
+    if local:
+        payload = {
+            "modelId": "Local",
+            "modelName": "Local",
+            "version": version,
+            "releaseChannel": "local",
+        }
+    return payload
+
+
+class PlanModelReleasesTests(unittest.TestCase):
+    def setUp(self):
+        self.mapping = {
+            "inference-models/Alpha": "heartwisehub/pacs-ai-alpha",
+            "inference-models/Beta": "heartwisehub/pacs-ai-beta",
+            "inference-models/Family/Child": "heartwisehub/pacs-ai-child",
+        }
+        self.base_files: dict[str, str] = {}
+        self.head_files: dict[str, str] = {}
+        for key, version in (
+            ("inference-models/Alpha", "1.0.0"),
+            ("inference-models/Beta", "2.0.0"),
+            ("inference-models/Family/Child", "3.0.0"),
+        ):
+            text = json.dumps(valid_manifest(version))
+            self.base_files[f"{key}/data/model_info.json"] = text
+            self.head_files[f"{key}/data/model_info.json"] = text
+            self.base_files[f"{key}/Dockerfile"] = "FROM python:3.12.1-slim\n"
+            self.head_files[f"{key}/Dockerfile"] = "FROM python:3.12.1-slim\n"
+
+    def read_base(self, path: str) -> str | None:
+        return self.base_files.get(path)
+
+    def read_head(self, path: str) -> str | None:
+        return self.head_files.get(path)
+
+    def plan(self, changed: list[PLAN.ChangedPath], *, auto_publish: bool = False):
+        return PLAN.build_release_plan(
+            changed,
+            base_revision=BASE_REVISION,
+            head_revision=HEAD_REVISION,
+            mapping=self.mapping,
+            read_base=self.read_base,
+            read_head=self.read_head,
+            auto_publish_enabled=auto_publish,
+        )
+
+    def bump(self, key: str, version: str) -> None:
+        payload = valid_manifest(version)
+        self.head_files[f"{key}/data/model_info.json"] = json.dumps(payload)
+
+    def test_docs_only_change_is_noop(self):
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("docs/model-image-release.md", "M"),
+                PLAN.ChangedPath("AGENTS.md", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/README.md", "M"),
+            ]
+        )
+        self.assertEqual("noop", plan["outcome"])
+        self.assertEqual([], plan["models"])
+        self.assertEqual([], plan["publishMatrix"])
+
+    def test_single_model_change_with_version_bump_is_review_ready(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        self.head_files["inference-models/Alpha/logic.py"] = "print('patched')\n"
+        plan = self.plan(
+            [PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+             PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M")]
+        )
+        self.assertEqual("review", plan["outcome"])
+        self.assertEqual(1, len(plan["models"]))
+        model = plan["models"][0]
+        self.assertEqual("review_ready", model["decision"])
+        self.assertEqual("1.0.1", model["headVersion"])
+        self.assertFalse(model["publish"])
+        self.assertEqual([], plan["publishMatrix"])
+        self.assertEqual("inference-models/Alpha", plan["reviewRequired"][0]["modelDirectory"])
+
+    def test_missing_version_bump_blocks_silent_publish(self):
+        self.head_files["inference-models/Alpha/logic.py"] = "print('patched')\n"
+        plan = self.plan([PLAN.ChangedPath("inference-models/Alpha/logic.py", "M")])
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual("needs_version_bump", plan["models"][0]["decision"])
+        self.assertEqual([], plan["publishMatrix"])
+        self.assertTrue(plan["blocked"])
+
+    def test_shared_template_fix_lists_all_mapped_models(self):
+        plan = self.plan(
+            [PLAN.ChangedPath("inference-model-template/utils/model_lifecycle.py", "M")]
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertTrue(plan["sharedImpact"])
+        directories = {model["modelDirectory"] for model in plan["models"]}
+        self.assertEqual(set(self.mapping), directories)
+        for model in plan["models"]:
+            self.assertEqual("needs_version_bump", model["decision"])
+            self.assertIn("shared_runtime_or_release_inputs", model["reasons"])
+
+    def test_shared_fix_with_bumps_becomes_review_list(self):
+        self.bump("inference-models/Alpha", "1.1.0")
+        self.bump("inference-models/Beta", "2.0.1")
+        self.bump("inference-models/Family/Child", "3.0.1")
+        plan = self.plan(
+            [PLAN.ChangedPath("inference-model-template/utils/resource_config.py", "M")]
+        )
+        self.assertEqual("review", plan["outcome"])
+        self.assertEqual(3, len(plan["reviewRequired"]))
+        self.assertTrue(
+            all(item["decision"] == "review_ready" for item in plan["reviewRequired"])
+        )
+
+    def test_several_models_changed(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        self.bump("inference-models/Beta", "2.1.0")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/requirements.txt", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+                PLAN.ChangedPath("inference-models/Beta/Dockerfile", "M"),
+                PLAN.ChangedPath("inference-models/Beta/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual("review", plan["outcome"])
+        self.assertEqual(
+            {"inference-models/Alpha", "inference-models/Beta"},
+            {model["modelDirectory"] for model in plan["models"]},
+        )
+
+    def test_local_only_model_is_excluded(self):
+        local_key = "inference-models/LocalOnly"
+        self.head_files[f"{local_key}/data/model_info.json"] = json.dumps(
+            valid_manifest("0.1.0", local=True)
+        )
+        self.head_files[f"{local_key}/Dockerfile.local"] = "FROM python:3.12.1-slim\n"
+        plan = self.plan([PLAN.ChangedPath(f"{local_key}/logic.py", "M")])
+        self.assertEqual(1, len(plan["models"]))
+        self.assertEqual("excluded_local", plan["models"][0]["decision"])
+        self.assertEqual([], plan["publishMatrix"])
+
+    def test_deleted_model_is_not_publishable(self):
+        del self.head_files["inference-models/Alpha/data/model_info.json"]
+        del self.head_files["inference-models/Alpha/Dockerfile"]
+        plan = self.plan(
+            [PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "D")]
+        )
+        self.assertEqual("removed", plan["models"][0]["decision"])
+        self.assertEqual([], plan["publishMatrix"])
+
+    def test_renamed_model_directory(self):
+        old = "inference-models/Alpha"
+        new = "inference-models/AlphaRenamed"
+        self.mapping[new] = "heartwisehub/pacs-ai-alpha"
+        del self.mapping[old]
+        self.head_files[f"{new}/data/model_info.json"] = json.dumps(valid_manifest("1.0.1"))
+        self.head_files[f"{new}/Dockerfile"] = "FROM python:3.12.1-slim\n"
+        del self.head_files[f"{old}/data/model_info.json"]
+        del self.head_files[f"{old}/Dockerfile"]
+        plan = self.plan(
+            [
+                PLAN.ChangedPath(
+                    f"{new}/data/model_info.json",
+                    "R",
+                    previous_path=f"{old}/data/model_info.json",
+                ),
+                PLAN.ChangedPath(
+                    f"{new}/Dockerfile",
+                    "R",
+                    previous_path=f"{old}/Dockerfile",
+                ),
+            ]
+        )
+        decisions = {model["modelDirectory"]: model["decision"] for model in plan["models"]}
+        self.assertEqual("removed", decisions[old])
+        self.assertEqual("review_ready", decisions[new])
+
+    def test_nested_family_model_is_selected(self):
+        self.bump("inference-models/Family/Child", "3.1.0")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Family/Child/utils/http_utils.py", "M"),
+                PLAN.ChangedPath("inference-models/Family/Child/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual(
+            ["inference-models/Family/Child"],
+            [model["modelDirectory"] for model in plan["models"]],
+        )
+        self.assertEqual("review_ready", plan["models"][0]["decision"])
+
+    def test_incomplete_provenance_blocks_publish(self):
+        payload = valid_manifest("1.0.1")
+        del payload["provenance"]["weightsSha256"]
+        self.head_files["inference-models/Alpha/data/model_info.json"] = json.dumps(payload)
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual("needs_immutable_inputs", plan["models"][0]["decision"])
+
+    def test_unknown_base_revision_fails_visibly(self):
+        with self.assertRaisesRegex(PLAN.PlanError, "absent"):
+            PLAN.build_release_plan(
+                [PLAN.ChangedPath("docs/readme.md", "M")],
+                base_revision="0" * 40,
+                head_revision=HEAD_REVISION,
+                mapping=self.mapping,
+                read_base=self.read_base,
+                read_head=self.read_head,
+            )
+
+    def test_auto_publish_remains_off_by_default(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ]
+        )
+        self.assertFalse(plan["autoPublishEnabled"])
+        self.assertEqual([], plan["publishMatrix"])
+
+    def test_allow_auto_publish_fills_matrix_with_pinned_revision(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ],
+            auto_publish=True,
+        )
+        self.assertEqual("publish", plan["outcome"])
+        self.assertEqual(
+            [
+                {
+                    "modelDirectory": "inference-models/Alpha",
+                    "imageRepository": "heartwisehub/pacs-ai-alpha",
+                    "version": "1.0.1",
+                    "sourceRevision": HEAD_REVISION,
+                }
+            ],
+            plan["publishMatrix"],
+        )
+
+    def test_plan_is_deterministic_for_identical_inputs(self):
+        self.bump("inference-models/Beta", "2.0.1")
+        self.bump("inference-models/Alpha", "1.0.1")
+        changed = [
+            PLAN.ChangedPath("inference-models/Beta/logic.py", "M"),
+            PLAN.ChangedPath("inference-models/Beta/data/model_info.json", "M"),
+            PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+            PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+        ]
+        first = self.plan(changed)
+        second = self.plan(list(reversed(changed)))
+        self.assertEqual(
+            json.dumps(first, sort_keys=True),
+            json.dumps(second, sort_keys=True),
+        )
+
+    def test_api_only_change_does_not_select_models(self):
+        plan = self.plan([PLAN.ChangedPath("api-pacs/main.go", "M")])
+        self.assertEqual("noop", plan["outcome"])
+        self.assertEqual([], plan["models"])
+
+    def test_parse_name_status_supports_renames(self):
+        changed = PLAN.parse_name_status_line(
+            "R100\tinference-models/Old/logic.py\tinference-models/New/logic.py"
+        )
+        self.assertEqual("R", changed.status)
+        self.assertEqual("inference-models/New/logic.py", changed.path)
+        self.assertEqual("inference-models/Old/logic.py", changed.previous_path)
+
+    def test_main_returns_blocked_status_for_missing_bump(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            plan_path = root / "plan.json"
+            with (
+                mock.patch.object(
+                    PLAN,
+                    "plan_from_git",
+                    return_value=self.plan(
+                        [PLAN.ChangedPath("inference-models/Alpha/logic.py", "M")]
+                    ),
+                ),
+                mock.patch.object(PLAN.sys, "stderr", new=mock.Mock()),
+            ):
+                status = PLAN.main(
+                    ["--base", BASE_REVISION, "--head", HEAD_REVISION, "--json", str(plan_path)]
+                )
+            self.assertEqual(1, status)
+            payload = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual("blocked", payload["outcome"])
+
+    def test_plan_workflow_is_credential_free_and_not_on_pull_request(self):
+        workflow = PLAN_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("push:", workflow)
+        self.assertIn("branches: [master]", workflow)
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("pacs-backend-approved", workflow)
+        self.assertIn("scripts/plan_model_releases.py", workflow)
+        self.assertNotIn("--allow-auto-publish", workflow)
+        self.assertNotIn("gh workflow run", workflow)
+        self.assertNotIn("secrets.", workflow)
+        self.assertIn("runs-on: ubuntu-latest", workflow)
+        self.assertNotIn("environment: model-release", workflow)
+        self.assertNotIn("group: pacs-model-release-approved", workflow)
+
+        action_references = [
+            line.strip().removeprefix("uses: ").split(" #", maxsplit=1)[0]
+            for line in workflow.splitlines()
+            if line.strip().startswith("uses:")
+        ]
+        self.assertGreaterEqual(len(action_references), 1)
+        for reference in action_references:
+            revision = reference.rsplit("@", maxsplit=1)[-1]
+            self.assertRegex(revision, r"^[0-9a-f]{40}$")
+
+    def test_publish_workflow_keeps_manual_recovery_and_mapping_resolution(self):
+        workflow = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("catalog_recovery_run_id:", workflow)
+        self.assertIn("group: pacs-model-release-approved", workflow)
+        self.assertIn("environment: model-release", workflow)
+        self.assertIn("scripts/model_image_repository.py", workflow)
+        self.assertIn("scripts/validate_catalog_recovery.py", workflow)
+        self.assertNotIn("image_repository:", workflow)
+        self.assertIn("github.ref == 'refs/heads/master'", workflow)
+
+    def test_unit_test_workflows_stay_on_separate_runner_group(self):
+        reusable = UNIT_TESTS_WORKFLOW.read_text(encoding="utf-8")
+        pr_entry = UNIT_TESTS_PR_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("group: pacs-backend-approved", reusable)
+        self.assertIn("environment: pacs-backend-self-hosted", reusable)
+        self.assertIn("pull_request:", pr_entry)
+        self.assertNotIn("pacs-model-release-approved", reusable)
+        self.assertNotIn("pacs-model-release-approved", pr_entry)
+        self.assertNotIn("model-release", reusable)
+
+    def test_render_summary_lists_review_and_blocks(self):
+        self.head_files["inference-models/Alpha/logic.py"] = "x\n"
+        plan = self.plan([PLAN.ChangedPath("inference-models/Alpha/logic.py", "M")])
+        summary = PLAN.render_summary(plan)
+        self.assertIn("Model release plan", summary)
+        self.assertIn("needs_version_bump", summary)
+        self.assertIn("inference-models/Alpha", summary)
+
+
+class PlanGitHelpersTests(unittest.TestCase):
+    def test_resolve_revision_rejects_all_zero_sha(self):
+        with self.assertRaisesRegex(PLAN.PlanError, "absent"):
+            PLAN.resolve_revision("0" * 40)
+
+    def test_plan_from_git_refuses_non_ancestor_base(self):
+        with mock.patch.object(PLAN, "resolve_revision", side_effect=lambda value, **_: value):
+            with mock.patch.object(
+                PLAN,
+                "run_git",
+                return_value=mock.Mock(returncode=1, stdout="", stderr=""),
+            ):
+                with self.assertRaisesRegex(PLAN.PlanError, "not an ancestor"):
+                    PLAN.plan_from_git(BASE_REVISION, HEAD_REVISION)
+
+
+if __name__ == "__main__":
+    unittest.main()

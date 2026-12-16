@@ -1,0 +1,175 @@
+name: Plan model releases
+
+# Credential-free planner for merges to master (issue #823 / B1).
+# Identifies affected publishable models and emits a review plan.
+# Does not publish images, touch catalog credentials, or use the
+# protected model-release runner/environment. Automatic publication
+# stays disabled until B2–B4. Manual recovery remains on
+# publish-model-image.yml.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exclusive base commit SHA (defaults to the push before SHA)
+        required: false
+        type: string
+      head_sha:
+        description: Inclusive head commit SHA (defaults to the push head SHA)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plan-model-releases-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve the exact commit range
+        id: range
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+          INPUT_BASE: ${{ inputs.base_sha }}
+          INPUT_HEAD: ${{ inputs.head_sha }}
+          FALLBACK_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            base_sha="${INPUT_BASE:-}"
+            head_sha="${INPUT_HEAD:-$FALLBACK_HEAD}"
+            if [[ -z "$base_sha" ]]; then
+              echo "workflow_dispatch requires base_sha so impact can be determined" >&2
+              exit 1
+            fi
+          else
+            base_sha="$PUSH_BEFORE"
+            head_sha="$PUSH_AFTER"
+          fi
+          if [[ -z "$base_sha" || -z "$head_sha" ]]; then
+            echo "Missing base or head revision for the release plan" >&2
+            exit 1
+          fi
+          if [[ "$base_sha" =~ ^0+$ ]]; then
+            echo "Base revision is absent (all-zero SHA); refusing to plan" >&2
+            exit 1
+          fi
+          if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ || ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Base and head must be full 40-character commit SHAs" >&2
+            exit 1
+          fi
+          {
+            echo "base_sha=$base_sha"
+            echo "head_sha=$head_sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the planned head revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.range.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recheck the selected head revision
+        shell: bash
+        env:
+          PLANNED_BASE: ${{ steps.range.outputs.base_sha }}
+          PLANNED_HEAD: ${{ steps.range.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          checked_out="$(git rev-parse HEAD)"
+          if [[ "$checked_out" != "$PLANNED_HEAD" ]]; then
+            echo "Checked-out commit $checked_out does not match planned head $PLANNED_HEAD" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$PLANNED_BASE" "$PLANNED_HEAD"; then
+            echo "Base revision is not an ancestor of the planned head; refusing obsolete range" >&2
+            exit 1
+          fi
+
+      - name: Run planner unit tests
+        run: python3 -m unittest scripts.tests.test_plan_model_releases -v
+
+      - name: Build the release plan
+        id: plan
+        shell: bash
+        env:
+          BASE_SHA: ${{ steps.range.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.range.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          plan_dir="$GITHUB_WORKSPACE/.model-release-plan"
+          mkdir -p "$plan_dir"
+          set +e
+          python3 scripts/plan_model_releases.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --mapping .github/model-image-repositories.json \
+            --json "$plan_dir/model-release-plan.json" \
+            --summary "$plan_dir/model-release-plan.md"
+          status=$?
+          set -e
+          {
+            echo "planner_exit=$status"
+            echo "plan_dir=$plan_dir"
+          } >> "$GITHUB_OUTPUT"
+          if [[ ! -f "$plan_dir/model-release-plan.json" ]]; then
+            echo "Planner did not write a plan file" >&2
+            exit 1
+          fi
+          outcome=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["outcome"])' \
+            "$plan_dir/model-release-plan.json")
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          # Keep the step green so the summary and artifact still upload; the
+          # final gate below fails the job when the plan is blocked.
+          exit 0
+
+      - name: Publish plan summary
+        if: always() && steps.plan.outputs.plan_dir != ''
+        shell: bash
+        env:
+          PLAN_DIR: ${{ steps.plan.outputs.plan_dir }}
+        run: |
+          set -euo pipefail
+          if [[ -f "$PLAN_DIR/model-release-plan.md" ]]; then
+            cat "$PLAN_DIR/model-release-plan.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo
+            echo "Automatic publication is disabled for B1. Use the protected \`Publish inference model image\` workflow for reviewed manual publication or catalog recovery."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release plan artifact
+        if: always() && steps.plan.outputs.plan_dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-release-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .model-release-plan/model-release-plan.json
+            .model-release-plan/model-release-plan.md
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Refuse silent publication paths
+        shell: bash
+        env:
+          PLANNER_EXIT: ${{ steps.plan.outputs.planner_exit }}
+          OUTCOME: ${{ steps.plan.outputs.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${PLANNER_EXIT:-1}" != "0" ]]; then
+            echo "Release plan failed or is blocked (outcome=${OUTCOME:-unknown})." >&2
+            exit 1
+          fi
+          echo "Plan completed with outcome=${OUTCOME}. No publication was triggered."
