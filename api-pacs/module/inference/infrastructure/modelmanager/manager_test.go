@@ -1098,10 +1098,14 @@ func TestManualDrainCannotReopenDeploymentGate(t *testing.T) {
 	b := newFake()
 	b.add(1, 30, 80)
 	m := manager(t, b, 100)
+	receive(t, request(m, 1))
 	if err := m.BlockAndDrain(t.Context(), id(1)); err != nil {
 		t.Fatal(err)
 	}
-	err := m.WithManualDrain(t.Context(), id(1), func() error { t.Fatal("unexpected action"); return nil })
+	err := m.WithManualDrain(t.Context(), id(1), func() error {
+		t.Fatal("unexpected action")
+		return nil
+	})
 	if !errors.Is(err, ErrModelBusy) || !m.Snapshot().Models[id(1)].Blocked {
 		t.Fatalf("lost deployment gate: %v", err)
 	}
