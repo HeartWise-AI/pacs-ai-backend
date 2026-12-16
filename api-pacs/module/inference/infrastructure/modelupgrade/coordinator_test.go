@@ -28,6 +28,9 @@ type coordinatorDocker struct {
 	created      docker.CreateCandidateContainer
 	createErr    error
 	removeErr    error
+	stopErr      error
+	stopped      []string
+	inspectOld   func() (docker.GetContainerInfoResult, error)
 	removed      []string
 	activeInfo   docker.GetContainerInfoResult
 	activeErr    error
@@ -84,12 +87,19 @@ func (fake *coordinatorDocker) GetContainerInfo(_ context.Context, id string) (d
 	if info, ok := fake.infos[id]; ok {
 		return info, nil
 	}
+	if id == testActiveContainerID && fake.created.ActiveContainerID != "" && fake.inspectOld != nil {
+		return fake.inspectOld()
+	}
 	fake.record("docker.active")
 	return fake.activeInfo, fake.activeErr
 }
 
 func (fake *coordinatorDocker) StartContainer(context.Context, string) error { return nil }
-func (fake *coordinatorDocker) StopContainer(context.Context, string) error  { return nil }
+func (fake *coordinatorDocker) StopContainer(_ context.Context, id string) error {
+	fake.record("docker.stop:" + id)
+	fake.stopped = append(fake.stopped, id)
+	return fake.stopErr
+}
 func (fake *coordinatorDocker) RenameContainer(context.Context, string, string) error {
 	return nil
 }
@@ -193,8 +203,15 @@ func (fake *coordinatorManager) operation(event string) error {
 }
 
 type coordinatorModels struct {
-	events *[]string
-	model  entity.InferenceModel
+	events        *[]string
+	model         entity.InferenceModel
+	registrations []entity.InferenceModel
+	listErr       error
+}
+
+func (fake *coordinatorModels) ListActiveModelRegistrations(context.Context) ([]entity.InferenceModel, error) {
+	*fake.events = append(*fake.events, "models.list")
+	return fake.registrations, fake.listErr
 }
 
 type coordinatorVersions struct {
@@ -325,8 +342,11 @@ func newCoordinatorFixture(t *testing.T) coordinatorFixture {
 	dockerFake := &coordinatorDocker{
 		events:      &events,
 		candidateID: testCandidateID,
+		infos: map[string]docker.GetContainerInfoResult{
+			testCandidateID: {ID: testCandidateID, Lifecycle: docker.LifecycleRunning, ImageID: testImageID},
+		},
 		activeInfo: docker.GetContainerInfoResult{
-			ID: testActiveContainerID, Name: "/active-model", ImageID: "sha256:old",
+			ID: testActiveContainerID, Name: "/active-model", ImageID: "sha256:old", Lifecycle: docker.LifecycleRunning,
 		},
 	}
 	apiFake := &coordinatorAPI{
@@ -344,6 +364,9 @@ func newCoordinatorFixture(t *testing.T) coordinatorFixture {
 		Envs:        []string{"TOKEN=secret"},
 		OutputMode:  entity.OutputModeHTML,
 	}}
+	modelsFake.registrations = []entity.InferenceModel{
+		{ID: modelsFake.model.ID, TenantID: modelsFake.model.TenantID, ContainerID: testCandidateID},
+	}
 	versionsFake := &coordinatorVersions{events: &events, version: validCoordinatorVersion()}
 	registrationsFake := &coordinatorRegistrations{
 		events: &events,
@@ -413,6 +436,7 @@ func TestUpgradeCoordinatorActivatesValidatedCandidate(t *testing.T) {
 		"manager.replace:" + testActiveContainerID + ":" + testCandidateID,
 		"manager.prepare:" + testCandidateID, "api.candidate-runtime", "registration.replace",
 		"manager.unblock:" + testCandidateID,
+		"docker.active", "models.list", "docker.stop:" + testActiveContainerID,
 	}
 	if !reflect.DeepEqual(*fixture.events, wantEvents) {
 		t.Fatalf("events:\n got: %v\nwant: %v", *fixture.events, wantEvents)
@@ -448,6 +472,7 @@ func TestUpgradeCoordinatorPropagatesActivatedVersionToLinkedIngestionJobs(t *te
 		"manager.replace:" + testActiveContainerID + ":" + testCandidateID,
 		"manager.prepare:" + testCandidateID, "api.candidate-runtime", "registration.replace",
 		"manager.unblock:" + testCandidateID, "ingestion.activate",
+		"docker.active", "models.list", "docker.stop:" + testActiveContainerID,
 	}
 	if !reflect.DeepEqual(*fixture.events, wantEvents) {
 		t.Fatalf("events:\n got: %v\nwant: %v", *fixture.events, wantEvents)
@@ -461,6 +486,82 @@ func TestUpgradeCoordinatorPropagatesActivatedVersionToLinkedIngestionJobs(t *te
 	}
 }
 
+func TestVersionCleanupPreservesCommittedDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*coordinatorDocker, *coordinatorModels)
+		warning   string
+		stop      bool
+	}{
+		{"stopped", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.activeInfo.Lifecycle = docker.LifecycleStopped
+		}, "", false},
+		{"gone after activation", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.inspectOld = func() (docker.GetContainerInfoResult, error) {
+				return docker.GetContainerInfoResult{}, errdefs.ErrNotFound
+			}
+		}, "", false},
+		{"inspect returns active ID", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.inspectOld = func() (docker.GetContainerInfoResult, error) {
+				return d.infos[testCandidateID], nil
+			}
+		}, "predecessor_unverified", false},
+		{"replacement failed", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.infos[testCandidateID] = docker.GetContainerInfoResult{ID: testCandidateID, Lifecycle: docker.LifecycleStopped, ImageID: testImageID}
+		}, "replacement_unverified", false},
+		{"replacement image drift", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.infos[testCandidateID] = docker.GetContainerInfoResult{ID: testCandidateID, Lifecycle: docker.LifecycleRunning, ImageID: "sha256:other"}
+		}, "replacement_unverified", false},
+		{"registration reverted", func(_ *coordinatorDocker, m *coordinatorModels) {
+			m.registrations[0].ContainerID = testActiveContainerID
+		}, "predecessor_registered", false},
+		{"referenced elsewhere", func(_ *coordinatorDocker, m *coordinatorModels) {
+			m.registrations = append(m.registrations, entity.InferenceModel{ID: "other", TenantID: "tenant-b", ContainerID: testActiveContainerID})
+		}, "predecessor_registered", false},
+		{"registration replaced again", func(_ *coordinatorDocker, m *coordinatorModels) {
+			m.registrations[0].ContainerID = strings.Repeat("f", 64)
+		}, "registration_changed", false},
+		{"registry unavailable", func(_ *coordinatorDocker, m *coordinatorModels) {
+			m.listErr = errors.New("offline")
+		}, "registry_unavailable", false},
+		{"stop failed", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.stopErr = errors.New("engine unavailable")
+		}, "stop_failed", true},
+		{"gone before stop", func(d *coordinatorDocker, _ *coordinatorModels) {
+			d.stopErr = errdefs.ErrNotFound
+		}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCoordinatorFixture(t)
+			f.coordinator.ingestionJobs = &coordinatorIngestionJobs{events: f.events, updated: 2}
+			tc.configure(f.docker, f.coordinator.models.(*coordinatorModels))
+			result, err := f.upgrade(t)
+			if err != nil || result.Active.ContainerID != testCandidateID || result.UpdatedIngestionJobs != 2 ||
+				result.CleanupWarning != tc.warning {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			var want []string
+			if tc.stop {
+				want = []string{testActiveContainerID}
+			}
+			if !slices.Equal(f.docker.stopped, want) || len(f.docker.removed) != 0 {
+				t.Fatalf("unexpected Docker actions: %+v", *f.events)
+			}
+			assertEventAbsent(t, *f.events, "registration.restore")
+			assertEventAbsent(t, *f.events, "ingestion.restore")
+		})
+	}
+}
+
+func TestMaintenanceMigrationOwnsPredecessorStop(t *testing.T) {
+	f := newCoordinatorFixture(t)
+	f.coordinator.config.ExternalPredecessorCleanup = true
+	if _, err := f.upgrade(t); err != nil {
+		t.Fatal(err)
+	}
+	assertEventAbsent(t, *f.events, "docker.stop:")
+}
+
 func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t *testing.T) {
 	fixture := newCoordinatorFixture(t)
 	propagationErr := errors.New("ingestion propagation conflict")
@@ -469,6 +570,7 @@ func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t
 	}
 
 	_, err := fixture.upgrade(t)
+	assertEventAbsent(t, *fixture.events, "docker.stop:")
 	upgradeErr := assertUpgradeStage(t, err, UpgradeStageActivate)
 	if !errors.Is(upgradeErr.Err, propagationErr) {
 		t.Fatalf("upgrade error = %v want propagation error", upgradeErr)

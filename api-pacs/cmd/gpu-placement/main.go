@@ -203,7 +203,9 @@ func run(directory, names string, apply bool, actor string) error {
 	if err != nil {
 		return err
 	}
-	coordinator, err := modelupgrade.NewUpgradeCoordinator(sdk, api, applyValidator, manager, m.models, m.versions, m.commands, modelupgrade.CoordinatorConfig{})
+	coordinator, err := modelupgrade.NewUpgradeCoordinator(sdk, api, applyValidator, manager, m.models, m.versions, m.commands, modelupgrade.CoordinatorConfig{
+		ExternalPredecessorCleanup: true, // stabilize owns the old container until migration commits
+	})
 	if err != nil {
 		return err
 	}
