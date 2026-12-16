@@ -177,7 +177,11 @@ func (f handOverFixture) assertNames(t *testing.T, old, created string) {
 }
 
 var handOverHappyCalls = []string{
-	"stop:aaaa", "hold:cand", "rename:aaaa:" + handOverBackup, "rename:cand:" + handOverName, "release:cand",
+	"stop:aaaa",
+	"hold:" + testCandidateID[:4],
+	"rename:aaaa:" + handOverBackup,
+	"rename:" + testCandidateID[:4] + ":" + handOverName,
+	"release:" + testCandidateID[:4],
 }
 
 func TestMoveHandsTheNameOverToTheNewContainer(t *testing.T) {
@@ -261,11 +265,13 @@ func TestNameHandOverFailureLeavesTheMoveCompleted(t *testing.T) {
 			name:    "old container cannot be renamed",
 			arrange: func(f handOverFixture) { f.engine.fail["rename:aaaa:"+handOverBackup] = refused },
 			step:    "rename_old", old: handOverName + "/stopped", created: handOverCandidate + "/running",
-			containerName: handOverCandidate, forbiddenCalls: []string{"rename:cand"},
+			containerName: handOverCandidate, forbiddenCalls: []string{"rename:" + testCandidateID[:4]},
 		},
 		{
-			name:    "new container cannot be renamed",
-			arrange: func(f handOverFixture) { f.engine.fail["rename:cand:"+handOverName] = refused },
+			name: "new container cannot be renamed",
+			arrange: func(f handOverFixture) {
+				f.engine.fail["rename:"+testCandidateID[:4]+":"+handOverName] = refused
+			},
 			step:    "rename_new", old: handOverName + "/stopped", created: handOverCandidate + "/running",
 			reverted: true, containerName: handOverCandidate,
 		},
@@ -279,7 +285,7 @@ func TestNameHandOverFailureLeavesTheMoveCompleted(t *testing.T) {
 			name: "renames cannot be undone",
 			arrange: func(f handOverFixture) {
 				f.api.deaf[handOverName] = true
-				f.engine.fail["rename:cand:"+handOverCandidate] = refused
+				f.engine.fail["rename:"+testCandidateID[:4]+":"+handOverCandidate] = refused
 			},
 			step: "verify_name", old: handOverBackup + "/stopped", created: handOverName + "/running",
 			containerName: handOverName,
@@ -445,7 +451,12 @@ func TestNameHandOverResumesFromEveryIntermediateState(t *testing.T) {
 				engine.containers[testActiveContainerID].Lifecycle = docker.LifecycleStopped
 				engine.containers[testActiveContainerID].Name = "/" + handOverBackup
 			},
-			calls: []string{"hold:cand", "rename:cand:" + handOverName, "release:cand"}, old: handOverBackup + "/stopped",
+			calls: []string{
+				"hold:" + testCandidateID[:4],
+				"rename:" + testCandidateID[:4] + ":" + handOverName,
+				"release:" + testCandidateID[:4],
+			},
+			old: handOverBackup + "/stopped",
 		},
 		{
 			name: "names handed over by an operator, old container left running",
@@ -460,7 +471,12 @@ func TestNameHandOverResumesFromEveryIntermediateState(t *testing.T) {
 			arrange: func(engine *handOverDocker) {
 				delete(engine.containers, testActiveContainerID)
 			},
-			calls: []string{"hold:cand", "rename:cand:" + handOverName, "release:cand"}, old: "",
+			calls: []string{
+				"hold:" + testCandidateID[:4],
+				"rename:" + testCandidateID[:4] + ":" + handOverName,
+				"release:" + testCandidateID[:4],
+			},
+			old: "",
 		},
 	}
 	for _, tc := range tests {
