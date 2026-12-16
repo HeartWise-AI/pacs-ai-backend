@@ -711,7 +711,7 @@ func (m *Manager) admit(ctx context.Context, id string) (*waiter, *entry, error)
 // admitted work to finish, and confirms that its model is unloaded. The gate
 // stays closed until the upgrade controller explicitly calls Unblock.
 func (m *Manager) BlockAndDrain(ctx context.Context, id string) (err error) {
-	return m.blockAndDrain(ctx, id, false)
+	return m.blockAndDrain(ctx, id, false, nil)
 }
 
 // BlockAndDrainIdle is BlockAndDrain for automatic placement: it refuses with
@@ -721,7 +721,7 @@ func (m *Manager) BlockAndDrain(ctx context.Context, id string) (err error) {
 // check and the gate are taken under one lock, so a request cannot slip in
 // between them.
 func (m *Manager) BlockAndDrainIdle(ctx context.Context, id string) error {
-	return m.blockAndDrain(ctx, id, true)
+	return m.blockAndDrain(ctx, id, true, nil)
 }
 
 // usedRecentlyLocked applies the automatic placement idle rule at the moment
@@ -731,7 +731,16 @@ func (m *Manager) usedRecentlyLocked(e *entry) bool {
 	return e.loaded && !e.lastUsed.IsZero() && time.Since(e.lastUsed) < max(m.config.PlacementMinIdle, m.config.MinResidency)
 }
 
-func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool) (err error) {
+// WithManualDrain owns admission until the Docker operation returns. It must
+// never take over a deployment's gate, including an old rollback slot.
+func (m *Manager) WithManualDrain(ctx context.Context, id string, action func() error) error {
+	if action == nil {
+		return errors.New("missing container action")
+	}
+	return m.blockAndDrain(ctx, id, false, action)
+}
+
+func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool, action func() error) (err error) {
 	if !m.config.Enabled {
 		return ErrDisabled
 	}
@@ -749,6 +758,10 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		m.mu.Unlock()
 		return errors.New("registered model is absent from the manager inventory")
 	}
+	if action != nil && (e.blocked || e.preparing) {
+		m.mu.Unlock()
+		return ErrModelBusy
+	}
 	if e.draining {
 		m.mu.Unlock()
 		return errors.New("model drain is already in progress")
@@ -760,6 +773,14 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 	}
 	e.blocked = true
 	e.draining = true
+	// Release only our own gate, even on cancellation. A failed unload
+	// quarantines the model just as it does during an upgrade.
+	finishDrain := func() {
+		e.draining = false
+		if action != nil && e.state != types.RuntimeError {
+			e.blocked = false
+		}
+	}
 	m.wakeLocked()
 
 	for e.active || m.hasQueuedLocked(id) {
@@ -768,7 +789,7 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
-			e.draining = false
+			finishDrain()
 			m.wakeLocked()
 			m.mu.Unlock()
 			return ctx.Err()
@@ -777,7 +798,7 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		m.mu.Lock()
 	}
 	if err = ctx.Err(); err != nil {
-		e.draining = false
+		finishDrain()
 		m.wakeLocked()
 		m.mu.Unlock()
 		return err
@@ -796,12 +817,12 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 	m.mu.Unlock()
 
 	started := time.Now()
+	unloaded := false
 	defer func() {
 		p := recover()
 		m.mu.Lock()
 		e.active = false
-		e.draining = false
-		if err == nil && p == nil {
+		if unloaded {
 			e.reserved = 0
 			e.leased = false
 			e.loaded = false
@@ -809,6 +830,7 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		} else {
 			e.state = types.RuntimeError
 		}
+		finishDrain()
 		m.wakeLocked()
 		m.mu.Unlock()
 		outcome := metricOutcome(err)
@@ -822,9 +844,18 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		}
 	}()
 	if needsUnload {
-		err = m.backend.Unload(ctx, model)
+		if err = m.backend.Unload(ctx, model); err != nil {
+			return err
+		}
 	}
-	return err
+	unloaded = true
+	if action != nil {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		return action()
+	}
+	return nil
 }
 
 func (m *Manager) hasQueuedLocked(id string) bool {

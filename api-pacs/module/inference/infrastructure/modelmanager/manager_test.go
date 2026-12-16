@@ -1052,3 +1052,57 @@ func TestBlockAndDrainIdleNeverClosesAdmissionOnAModelInUse(t *testing.T) {
 		t.Fatalf("unexpected drained state: %+v", snapshot)
 	}
 }
+
+func TestManualDrainHoldsGateThroughDockerFailure(t *testing.T) {
+	b := newFake()
+	b.add(1, 30, 80)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	b.predict = func(ctx context.Context, _ Model, _ types.PredictRequest) (types.PredictResponse, error) {
+		close(started)
+		<-release
+		return types.PredictResponse{Success: true}, nil
+	}
+	m := manager(t, b, 100)
+	active := request(m, 1)
+	<-started
+	called := make(chan struct{})
+	done := make(chan error, 1)
+	failure := errors.New("docker offline")
+	go func() {
+		done <- m.WithManualDrain(t.Context(), id(1), func() error {
+			close(called)
+			if _, err := m.Predict(t.Context(), id(1), types.PredictRequest{}); !errors.Is(err, ErrAdmissionBlocked) {
+				return fmt.Errorf("admission reopened during action: %v", err)
+			}
+			return failure
+		})
+	}()
+	until(t, func() bool { return m.Snapshot().Models[id(1)].Draining })
+	select {
+	case <-called:
+		t.Fatal("Docker called before prediction finished")
+	default:
+	}
+	close(release)
+	receive(t, active)
+	if err := <-done; !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if s := m.Snapshot().Models[id(1)]; s.Blocked || s.Draining || s.Loaded || s.ReservedMiB != 0 {
+		t.Fatalf("gate or reservation leaked: %+v", s)
+	}
+}
+
+func TestManualDrainCannotReopenDeploymentGate(t *testing.T) {
+	b := newFake()
+	b.add(1, 30, 80)
+	m := manager(t, b, 100)
+	if err := m.BlockAndDrain(t.Context(), id(1)); err != nil {
+		t.Fatal(err)
+	}
+	err := m.WithManualDrain(t.Context(), id(1), func() error { t.Fatal("unexpected action"); return nil })
+	if !errors.Is(err, ErrModelBusy) || !m.Snapshot().Models[id(1)].Blocked {
+		t.Fatalf("lost deployment gate: %v", err)
+	}
+}
