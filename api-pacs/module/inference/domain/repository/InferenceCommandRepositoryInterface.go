@@ -22,6 +22,10 @@ type InferenceCommandRepositoryInterface interface {
 	InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error
 	// InsertInferenceModel inserts an inference model
 	InsertInferenceModel(ctx context.Context, data types.AddInferenceModel) error
+	// ReserveInferenceModelRegistration claims a tenant+name identity before create.
+	ReserveInferenceModelRegistration(ctx context.Context, data types.ReserveInferenceModelRegistration) error
+	// ReleaseInferenceModelRegistration drops a reservation owned by a failed create.
+	ReleaseInferenceModelRegistration(ctx context.Context, data types.ReleaseInferenceModelRegistration) error
 	// InsertInferenceIngestionJob inserts a new inference ingestion job
 	InsertInferenceIngestionJob(data types.CreateInferenceIngestionJob) error
 	// DeleteInferenceIngestionJobByContainerID deletes inference ingestion jobs by container ID

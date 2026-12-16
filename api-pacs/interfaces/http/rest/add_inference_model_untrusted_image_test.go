@@ -314,6 +314,14 @@ func (repository *addModelRepository) InsertInferenceModel(_ context.Context, da
 	return nil
 }
 
+func (repository *addModelRepository) ReserveInferenceModelRegistration(context.Context, repositoryTypes.ReserveInferenceModelRegistration) error {
+	return nil
+}
+
+func (repository *addModelRepository) ReleaseInferenceModelRegistration(context.Context, repositoryTypes.ReleaseInferenceModelRegistration) error {
+	return nil
+}
+
 type engineCreate struct {
 	image    string
 	envs     []string

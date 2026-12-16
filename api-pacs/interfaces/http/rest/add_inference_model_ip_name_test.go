@@ -111,6 +111,14 @@ func (repository *ipNameRepository) InsertInferenceModel(_ context.Context, data
 	return nil
 }
 
+func (repository *ipNameRepository) ReserveInferenceModelRegistration(context.Context, repositoryTypes.ReserveInferenceModelRegistration) error {
+	return nil
+}
+
+func (repository *ipNameRepository) ReleaseInferenceModelRegistration(context.Context, repositoryTypes.ReleaseInferenceModelRegistration) error {
+	return nil
+}
+
 type ipNameEngine struct {
 	sdk     *dockerSDK.DockerSDK
 	mu      sync.Mutex

@@ -27,27 +27,49 @@ type InferenceCommandRepository struct {
 	postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
-// DeleteInferenceModel deletes an inference model
+// DeleteInferenceModel deletes an inference model and its create-only identity
+// key. Callers must already have passed decommission policy checks; this method
+// itself is not the public removal path.
 func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.Context, ID string) error {
-	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
-	// delete inference model
 	var model entity.InferenceModel
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
+	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(ID)
+	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
+		snapshot, getErr := transaction.Get(modelRef)
+		if status.Code(getErr) == codes.NotFound {
+			return errors.New(apiError.MissingRecord)
+		}
+		if getErr != nil {
+			return getErr
+		}
+		if decodeErr := snapshot.DataTo(&model); decodeErr != nil {
+			return decodeErr
+		}
+		model.ID = snapshot.Ref.ID
+		if keyErr := deleteRegistrationKeyInTransaction(
+			transaction, firestoreClient, model.TenantID, model.Name, model.ID,
+		); keyErr != nil {
+			return keyErr
+		}
+		return transaction.Delete(modelRef)
+	})
 	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		switch err.Error() {
+		case apiError.MissingRecord, apiError.InvalidPayload, apiError.InferenceUpgradeConflict:
+			return err
+		default:
+			if strings.HasPrefix(err.Error(), apiError.InferenceUpgradeConflict) {
+				return errors.New(apiError.InferenceUpgradeConflict)
+			}
+			log.Println(err)
+			return errors.New(apiError.FirestoreError)
+		}
 	}
-
 	return nil
 }
 
@@ -189,16 +211,25 @@ func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx cont
 	return nil
 }
 
-// InsertInferenceModel inserts a new inference model
+// InsertInferenceModel inserts a new inference model after a matching create-only
+// reservation. It never overwrites an existing registration document.
 func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
-	// firestore client
+	data.ID = strings.TrimSpace(data.ID)
+	data.TenantID = strings.TrimSpace(data.TenantID)
+	data.Name = strings.TrimSpace(data.Name)
+	data.ContainerID = strings.TrimSpace(data.ContainerID)
+	data.DockerImage = strings.TrimSpace(data.DockerImage)
+	keyID, err := registrationIdentityKey(data.TenantID, data.Name)
+	if err != nil || data.ID == "" || data.ContainerID == "" || data.DockerImage == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
-	// add inference model
 	model := entity.InferenceModel{
 		ID:                  data.ID,
 		TenantID:            data.TenantID,
@@ -211,16 +242,44 @@ func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.C
 		CreatedAt:           int(time.Now().Unix()),
 		UpdatedAt:           int(time.Now().Unix()),
 	}
+	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(data.ID)
+	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Create(ctx, model)
+	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
+		keySnapshot, keyErr := transaction.Get(keyRef)
+		if status.Code(keyErr) == codes.NotFound {
+			return errors.New(apiError.InvalidPayload)
+		}
+		if keyErr != nil {
+			return keyErr
+		}
+		var key inferenceModelRegistrationKey
+		if decodeErr := keySnapshot.DataTo(&key); decodeErr != nil {
+			return decodeErr
+		}
+		if strings.TrimSpace(key.ModelID) != data.ID || strings.TrimSpace(key.TenantID) != data.TenantID {
+			return errors.New(apiError.DuplicateRecord)
+		}
+		if conflict := existingRegistrationConflict(transaction, firestoreClient.Collection(model.GetModelName()), data.TenantID, data.Name, data.ID); conflict != nil {
+			return conflict
+		}
+		if _, getErr := transaction.Get(modelRef); status.Code(getErr) != codes.NotFound {
+			if getErr != nil {
+				return getErr
+			}
+			return errors.New(apiError.DuplicateRecord)
+		}
+		return transaction.Create(modelRef, model)
+	})
 	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		switch err.Error() {
+		case apiError.DuplicateRecord, apiError.InvalidPayload:
+			return err
+		default:
+			log.Println(err)
+			return errors.New(apiError.FirestoreError)
+		}
 	}
-
 	return nil
 }
 

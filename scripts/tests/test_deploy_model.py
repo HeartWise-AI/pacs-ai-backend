@@ -27,6 +27,7 @@ with log_path.open("a", encoding="utf-8") as handle:
     handle.write(json.dumps({"args": args, "body": body}) + "\n")
 
 url = args[-1]
+existing = os.environ.get("FAKE_EXISTING_MODEL", "")
 if url.endswith("/v1/iam/login"):
     print(os.environ.get("FAKE_LOGIN_RESPONSE", json.dumps({
         "success": True,
@@ -36,7 +37,9 @@ elif url.endswith("/v1/inference/model/list"):
     counter_path = Path(os.environ["FAKE_LIST_COUNTER"])
     count = int(counter_path.read_text(encoding="utf-8")) if counter_path.exists() else 0
     counter_path.write_text(str(count + 1), encoding="utf-8")
-    if count == 0:
+    if existing and count == 0:
+        print(existing)
+    elif count == 0:
         print(json.dumps({"success": True, "data": []}))
     else:
         print(json.dumps({
@@ -49,6 +52,8 @@ elif url.endswith("/v1/inference/model/list"):
         }))
 elif url.endswith("/v1/inference/model/add"):
     print(json.dumps({"success": True, "data": {}}))
+elif "/v1/inference/model/" in url and url.endswith("/remove"):
+    print(json.dumps({"success": True, "data": {}}))
 elif url.endswith("/v1/inference/model/proxy/container/container-id/info"):
     print(json.dumps({"success": True, "data": {"version": "1.0.0"}}))
 else:
@@ -57,7 +62,15 @@ else:
 
 
 class DeployModelAuthenticationTests(unittest.TestCase):
-    def run_script(self, *, api_base_url="http://127.0.0.1:8000", login_response=None):
+    def run_script(
+        self,
+        *,
+        api_base_url="http://127.0.0.1:8000",
+        login_response=None,
+        existing_model=None,
+        extra_args=None,
+        model_name=None,
+    ):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         root = Path(temp_dir.name)
@@ -100,9 +113,16 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         )
         if login_response is not None:
             environment["FAKE_LOGIN_RESPONSE"] = json.dumps(login_response)
+        if existing_model is not None:
+            environment["FAKE_EXISTING_MODEL"] = json.dumps(existing_model)
 
+        arguments = [str(SCRIPT_PATH), str(MODEL_PATH), "--register-only"]
+        if model_name:
+            arguments.extend(["--name", model_name])
+        if extra_args:
+            arguments.extend(extra_args)
         result = subprocess.run(
-            [str(SCRIPT_PATH), str(MODEL_PATH), "--register-only"],
+            arguments,
             cwd=REPO_ROOT,
             env=environment,
             text=True,
@@ -134,6 +154,48 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertNotIn("test-secret-password", result.stdout + result.stderr)
         self.assertIn("Authenticated.", result.stdout)
         self.assertIn("Model registered.", result.stdout)
+        self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
+
+    def test_duplicate_registration_refuses_without_delete(self):
+        result, calls = self.run_script(
+            existing_model={
+                "success": True,
+                "data": [{
+                    "id": "existing-id",
+                    "name": "CathEF-CLIP",
+                    "dockerImage": "heartwisehub/pacs-ai-cathef-clip:0.9.0",
+                    "container": {"id": "old-container"},
+                    "outputMode": "HTML",
+                }],
+            },
+            extra_args=["--yes"],
+        )
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("already registered", result.stderr)
+        self.assertIn("versions/", result.stderr)
+        self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
+        self.assertFalse(any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls))
+
+    def test_renamed_display_label_does_not_delete_existing(self):
+        result, calls = self.run_script(
+            existing_model={
+                "success": True,
+                "data": [{
+                    "id": "existing-id",
+                    "name": "cathef-clip",
+                    "dockerImage": "heartwisehub/pacs-ai-cathef-clip:0.9.0",
+                    "container": {"id": "old-container"},
+                }],
+            },
+            model_name="CathEF-CLIP",
+            extra_args=["--yes"],
+        )
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("already registered", result.stderr)
+        self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
+        self.assertFalse(any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls))
 
     def test_login_failure_reports_error_code_and_challenge_without_secret(self):
         result, _ = self.run_script(

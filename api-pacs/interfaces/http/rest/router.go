@@ -431,6 +431,8 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Post("/{ID}/gpu-placement", inferenceCommandController.MoveInferenceModelGPU)
 							r.Get("/{ID}/deployments/{deploymentID}", inferenceCommandController.GetInferenceModelDeploymentOperation)
 							r.Get("/{ID}/deployments/{deploymentID}/events", inferenceCommandController.StreamInferenceModelDeploymentEvents)
+							r.Get("/{ID}/decommission/preview", inferenceCommandController.PreviewInferenceModelDecommission)
+							r.Post("/{ID}/decommission", inferenceCommandController.DecommissionInferenceModel)
 							r.Delete("/{ID}/remove", inferenceCommandController.RemoveInferenceModel)
 							r.Put("/{ID}/update", inferenceCommandController.UpdateInferenceModel)
 

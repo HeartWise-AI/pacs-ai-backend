@@ -812,8 +812,8 @@ gh workflow run publish-model-image.yml --ref master -f model_directory=inferenc
 
 **5. Deploy.**
 - Model already registered in a workspace: an owner or administrator selects the published version in Workspace
-  Settings (see `docs/model-image-release.md`). Do not run `scripts/deploy-model.sh` again for it: the script removes
-  the existing model first, and that deletes its ingestion jobs and processing history.
+  Settings (see `docs/model-image-release.md`) or calls `POST /v1/inference/model/{id}/versions/{versionID}/deploy`.
+  Do not run `scripts/deploy-model.sh` again for it: registration is create-only and refuses duplicates without deleting history.
 - First registration only: `scripts/deploy-model.sh inference-models/DeepCORO-JEPA --register-only`.
 
 Notes:

@@ -109,8 +109,9 @@ Legacy images that do not yet declare provenance may still use the old build pat
 
 **`outputMode` note:** `supportedOutputModes` in `model_info.json` lists what the container can serve.
 The mode api-pacs actually calls is the registered model `outputMode`. `DEFAULT_OUTPUT_MODE` in
-`deploy-model.sh` applies only to **new** registrations; redeploying an existing model keeps its prior mode
-(update via admin UI or `PUT /v1/inference/model/{id}/update`).
+`deploy-model.sh` applies only to **new** registrations. An existing registration cannot be replaced by
+delete/re-add; upgrade through the version deploy API, and change `outputMode` via admin UI or
+`PUT /v1/inference/model/{id}/update`.
 
 ## Reproduce a deployed prediction locally
 `snapshot_download` the gated checkpoint, rebuild the model from `models/config.json` +

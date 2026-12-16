@@ -124,7 +124,8 @@ func TestManualDrainFailurePreventsAllDestructiveActions(t *testing.T) {
 	}
 	require.ErrorIs(t, s.StopInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
 	require.ErrorIs(t, s.RestartInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
-	require.ErrorIs(t, s.RemoveInferenceModel(t.Context(), "tenant-a", "model-a"), context.DeadlineExceeded)
+	// Legacy remove is create-only protected: it must refuse before drain or delete.
+	require.EqualError(t, s.RemoveInferenceModel(t.Context(), "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
 	require.Empty(t, docker.calls)
 }
 

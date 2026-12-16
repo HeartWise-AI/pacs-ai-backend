@@ -87,6 +87,9 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelDecommissionPolicy fails closed by default. A3/A5 own authorization
+	// and audit wiring; A2 only exposes preview and refuses destructive removal.
+	ModelDecommissionPolicy *ModelDecommissionPolicy
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -936,9 +939,13 @@ func validRegistrationContainerName(name string) bool {
 	return registrationContainerName.MatchString(name) && !numericAddressName.MatchString(name)
 }
 
-// AddInferenceModel adds an inference model
+// AddInferenceModel creates a new registration only. Duplicates and races return
+// DuplicateRecord without deleting models, jobs, candidates or processing history.
+// Upgrades must use DeployInferenceModelVersion.
 func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
-	if !validRegistrationContainerName(data.Name) {
+	data.TenantID = strings.TrimSpace(data.TenantID)
+	data.Name = strings.TrimSpace(data.Name)
+	if data.TenantID == "" || !validRegistrationContainerName(data.Name) {
 		return errors.New(apiError.InvalidPayload)
 	}
 	image, err := normalizeRegistrationImage(data.DockerImage, service.AllowedImageNamespace)
@@ -946,47 +953,55 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 		return errors.New(apiError.InvalidPayload)
 	}
 
-	// pull docker image
-	err = service.DockerSDKInterface.PullImage(ctx, image)
-	if err != nil {
+	modelID := generateID()
+	reserved := false
+	containerID := ""
+	defer func() {
+		if !reserved {
+			return
+		}
+		_ = service.InferenceCommandRepositoryInterface.ReleaseInferenceModelRegistration(ctx, repositoryTypes.ReleaseInferenceModelRegistration{
+			ModelID: modelID, TenantID: data.TenantID, Name: data.Name,
+		})
+		if containerID != "" {
+			_ = service.DockerSDKInterface.RemoveContainer(ctx, containerID)
+		}
+	}()
+	if err = service.InferenceCommandRepositoryInterface.ReserveInferenceModelRegistration(ctx, repositoryTypes.ReserveInferenceModelRegistration{
+		ModelID: modelID, TenantID: data.TenantID, Name: data.Name,
+	}); err != nil {
+		return err
+	}
+	reserved = true
+
+	if err = service.DockerSDKInterface.PullImage(ctx, image); err != nil {
 		return errors.New(apiError.DockerError)
 	}
-
-	// create container
-	containerID, err := service.DockerSDKInterface.CreateContainer(ctx, dockerTypes.CreateContainer{
+	containerID, err = service.DockerSDKInterface.CreateContainer(ctx, dockerTypes.CreateContainer{
 		Name:  data.Name,
 		Image: image,
 	})
 	if err != nil {
 		return errors.New(apiError.DockerError)
 	}
-
-	// start the new container (not a manual lifecycle control, so it does
-	// not wait for running deployments)
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
-	if err != nil {
+	if err = service.DockerSDKInterface.StartContainer(ctx, containerID); err != nil {
 		return errors.New(apiError.DockerError)
 	}
 
-	// TODO: check and compare output mode if supported
-
-	// generate ID
-	ID := generateID()
-
 	err = service.InferenceCommandRepositoryInterface.InsertInferenceModel(ctx, repositoryTypes.AddInferenceModel{
-		ID:                  ID,
+		ID:                  modelID,
 		TenantID:            data.TenantID,
 		ContainerID:         containerID,
 		Name:                data.Name,
 		DockerImage:         image,
 		Envs:                []string{},
-		DisallowedDICOMTags: []string{}, // initialize empty list
+		DisallowedDICOMTags: []string{},
 		OutputMode:          data.OutputMode,
 	})
 	if err != nil {
 		return err
 	}
-
+	reserved = false
 	return nil
 }
 
@@ -3803,37 +3818,23 @@ func (service *InferenceCommandService) finishInferenceQuotaReservation(reservat
 	}
 }
 
-// RemoveInferenceModel deletes an inference model
+// RemoveInferenceModel rejects legacy delete/re-add removal. Destructive removal
+// requires the explicit decommission procedure, which fails closed until
+// retention and independently authorized audit controls are available (A3/A5).
 func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context, tenantID, ID string) error {
-	// get inference model
+	tenantID = strings.TrimSpace(tenantID)
+	ID = strings.TrimSpace(ID)
+	if tenantID == "" || ID == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
 	inferenceModel, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, ID)
 	if err != nil {
 		return err
 	}
-	if tenantID == "" || inferenceModel.TenantID != tenantID {
+	if inferenceModel.TenantID != tenantID {
 		return errors.New(apiError.MissingRecord)
 	}
-
-	if !preparedCanonicalContainerID.MatchString(inferenceModel.ContainerID) {
-		return errors.New(apiError.MissingRecord)
-	}
-	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, service.DockerSDKInterface.RemoveContainer); err != nil {
-		return err
-	}
-
-	// delete inference model
-	err = service.InferenceCommandRepositoryInterface.DeleteInferenceModel(ctx, ID)
-	if err != nil {
-		return err
-	}
-
-	// delete inference ingestion jobs related
-	err = service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJobByContainerID(inferenceModel.TenantID, inferenceModel.ContainerID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return errors.New(apiError.InferenceModelDecommissionRequired)
 }
 
 // RemoveInferenceIngestionJob removes an inference ingestion job

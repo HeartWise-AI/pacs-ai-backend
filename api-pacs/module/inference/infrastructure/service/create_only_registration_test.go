@@ -1,0 +1,308 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/domain/repository"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
+	"api-pacs/module/inference/infrastructure/service/types"
+)
+
+type createOnlyCommandRepository struct {
+	repository.InferenceCommandRepositoryInterface
+	mu             sync.Mutex
+	reservations   map[string]string
+	models         map[string]repositoryTypes.AddInferenceModel
+	reserveCalls   int
+	releaseCalls   int
+	insertCalls    int
+	deleteCalls    int
+	deleteJobCalls int
+	failReserve    error
+	failInsert     error
+}
+
+func (repository *createOnlyCommandRepository) key(tenantID, name string) string {
+	return strings.ToLower(strings.TrimSpace(tenantID)) + "/" + strings.ToLower(strings.TrimSpace(name))
+}
+
+func (repository *createOnlyCommandRepository) ReserveInferenceModelRegistration(
+	_ context.Context,
+	data repositoryTypes.ReserveInferenceModelRegistration,
+) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	repository.reserveCalls++
+	if repository.failReserve != nil {
+		return repository.failReserve
+	}
+	if repository.reservations == nil {
+		repository.reservations = map[string]string{}
+	}
+	identity := repository.key(data.TenantID, data.Name)
+	if owner, exists := repository.reservations[identity]; exists && owner != data.ModelID {
+		return errors.New(apiError.DuplicateRecord)
+	}
+	for _, model := range repository.models {
+		if model.TenantID == data.TenantID && strings.EqualFold(model.Name, data.Name) && model.ID != data.ModelID {
+			return errors.New(apiError.DuplicateRecord)
+		}
+	}
+	repository.reservations[identity] = data.ModelID
+	return nil
+}
+
+func (repository *createOnlyCommandRepository) ReleaseInferenceModelRegistration(
+	_ context.Context,
+	data repositoryTypes.ReleaseInferenceModelRegistration,
+) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	repository.releaseCalls++
+	identity := repository.key(data.TenantID, data.Name)
+	if owner := repository.reservations[identity]; owner == data.ModelID {
+		delete(repository.reservations, identity)
+	}
+	return nil
+}
+
+func (repository *createOnlyCommandRepository) InsertInferenceModel(
+	_ context.Context,
+	data repositoryTypes.AddInferenceModel,
+) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	repository.insertCalls++
+	if repository.failInsert != nil {
+		return repository.failInsert
+	}
+	identity := repository.key(data.TenantID, data.Name)
+	if owner := repository.reservations[identity]; owner != data.ID {
+		return errors.New(apiError.DuplicateRecord)
+	}
+	if repository.models == nil {
+		repository.models = map[string]repositoryTypes.AddInferenceModel{}
+	}
+	repository.models[data.ID] = data
+	return nil
+}
+
+func (repository *createOnlyCommandRepository) DeleteInferenceModel(context.Context, string) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	repository.deleteCalls++
+	return nil
+}
+
+func (repository *createOnlyCommandRepository) DeleteInferenceIngestionJobByContainerID(string, string) error {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	repository.deleteJobCalls++
+	return nil
+}
+
+type createOnlyQueryRepository struct {
+	repository.InferenceQueryRepositoryInterface
+	model entity.InferenceModel
+	jobs  []entity.InferenceIngestionJob
+}
+
+func (repository *createOnlyQueryRepository) SelectInferenceModelByID(_ context.Context, id string) (entity.InferenceModel, error) {
+	if repository.model.ID != id {
+		return entity.InferenceModel{}, errors.New(apiError.MissingRecord)
+	}
+	return repository.model, nil
+}
+
+func (repository *createOnlyQueryRepository) SelectInferenceIngestionJobs(tenantID *string) ([]entity.InferenceIngestionJob, error) {
+	if tenantID == nil || *tenantID != repository.model.TenantID {
+		return nil, nil
+	}
+	return append([]entity.InferenceIngestionJob(nil), repository.jobs...), nil
+}
+
+type createOnlyDocker struct {
+	dockerTypes.DockerSDKInterface
+	mu         sync.Mutex
+	pulls      []string
+	creates    []dockerTypes.CreateContainer
+	starts     []string
+	removes    []string
+	failPull   bool
+	failCreate bool
+	failStart  bool
+	nextID     int
+}
+
+func (docker *createOnlyDocker) PullImage(_ context.Context, image string) error {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.pulls = append(docker.pulls, image)
+	if docker.failPull {
+		return errors.New("pull failed")
+	}
+	return nil
+}
+
+func (docker *createOnlyDocker) CreateContainer(_ context.Context, data dockerTypes.CreateContainer) (string, error) {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.creates = append(docker.creates, data)
+	if docker.failCreate {
+		return "", errors.New("create failed")
+	}
+	docker.nextID++
+	return strings.Repeat("a", 63) + strconv.Itoa(docker.nextID), nil
+}
+
+func (docker *createOnlyDocker) StartContainer(_ context.Context, id string) error {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.starts = append(docker.starts, id)
+	if docker.failStart {
+		return errors.New("start failed")
+	}
+	return nil
+}
+
+func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) error {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.removes = append(docker.removes, id)
+	return nil
+}
+
+func TestAddInferenceModelIsCreateOnlyAgainstDuplicateIdentity(t *testing.T) {
+	commands := &createOnlyCommandRepository{
+		models: map[string]repositoryTypes.AddInferenceModel{
+			"existing": {ID: "existing", TenantID: "tenant-a", Name: "CathEF-CLIP", ContainerID: "old"},
+		},
+		reservations: map[string]string{"tenant-a/cathef-clip": "existing"},
+	}
+	docker := &createOnlyDocker{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+
+	err := service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "cathef-clip", DockerImage: "heartwisehub/pacs-ai-cathef-clip:1.0.0", OutputMode: entity.OutputModeJSON,
+	})
+	require.EqualError(t, err, apiError.DuplicateRecord)
+	require.Zero(t, commands.insertCalls)
+	require.Zero(t, commands.deleteCalls)
+	require.Zero(t, commands.deleteJobCalls)
+	require.Empty(t, docker.pulls)
+	require.Empty(t, docker.creates)
+	require.Empty(t, docker.removes)
+}
+
+func TestAddInferenceModelCleansOnlyOwnedResourcesOnCandidateFailure(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDocker{failStart: true}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+
+	err := service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Fresh-Model", DockerImage: "heartwisehub/pacs-ai-fresh-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	})
+	require.EqualError(t, err, apiError.DockerError)
+	require.Equal(t, 1, commands.reserveCalls)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Zero(t, commands.insertCalls)
+	require.Zero(t, commands.deleteCalls)
+	require.Len(t, docker.creates, 1)
+	require.Len(t, docker.removes, 1)
+	require.Empty(t, commands.models)
+	require.Empty(t, commands.reservations)
+}
+
+func TestAddInferenceModelAllowsFreshRegistrationOnce(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDocker{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+
+	require.NoError(t, service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Fresh-Model", DockerImage: "heartwisehub/pacs-ai-fresh-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}))
+	require.Equal(t, 1, commands.insertCalls)
+	require.Zero(t, commands.releaseCalls)
+	require.Len(t, commands.models, 1)
+}
+
+func TestRacingAddInferenceModelOnlyOneReservationWins(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	serviceA := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  &createOnlyDocker{},
+	}
+	serviceB := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  &createOnlyDocker{},
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, svc := range []*InferenceCommandService{serviceA, serviceB} {
+		wg.Add(1)
+		go func(service *InferenceCommandService) {
+			defer wg.Done()
+			errs <- service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+				TenantID: "tenant-a", Name: "Race-Model", DockerImage: "heartwisehub/pacs-ai-race-model:1.0.0", OutputMode: entity.OutputModeJSON,
+			})
+		}(svc)
+	}
+	wg.Wait()
+	close(errs)
+
+	var success, duplicates int
+	for err := range errs {
+		switch {
+		case err == nil:
+			success++
+		case err.Error() == apiError.DuplicateRecord:
+			duplicates++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	require.Equal(t, 1, success)
+	require.Equal(t, 1, duplicates)
+	require.Equal(t, 1, commands.insertCalls)
+	require.Zero(t, commands.deleteCalls)
+	require.Len(t, commands.models, 1)
+}
+
+func TestRemoveInferenceModelNeverDeletesHistory(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	queries := &createOnlyQueryRepository{
+		model: entity.InferenceModel{
+			ID: "model-a", TenantID: "tenant-a", Name: "CathEF-CLIP",
+			ContainerID: strings.Repeat("c", 64),
+		},
+	}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		InferenceQueryRepositoryInterface:   queries,
+		DockerSDKInterface:                  &createOnlyDocker{},
+	}
+
+	require.EqualError(t, service.RemoveInferenceModel(context.Background(), "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
+	require.Zero(t, commands.deleteCalls)
+	require.Zero(t, commands.deleteJobCalls)
+}
