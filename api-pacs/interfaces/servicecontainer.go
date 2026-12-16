@@ -1156,6 +1156,11 @@ func registerHandlers() {
 		if propagationErr != nil {
 			log.Fatalf("[SERVER] cannot initialize ingestion job upgrade propagation: %v", propagationErr)
 		}
+		registry := &inferenceService.InferenceCommandService{
+			InferenceQueryRepositoryInterface: modelQueryRepository,
+			DockerSDKInterface:                dockerSDK,
+			DockerInferenceAPIInterface:       dockerInferenceAPI,
+		}
 		modelUpgradeCoordinator, validationErr = modelupgrade.NewUpgradeCoordinator(
 			dockerSDK,
 			dockerInferenceAPI,
@@ -1165,6 +1170,9 @@ func registerHandlers() {
 			modelVersionRepository,
 			modelCommandRepository,
 			modelupgrade.CoordinatorConfig{
+				ConfirmDeployment: registry.DeploymentConfirmation(
+					os.Getenv("STUDY_SERVICE_BASE_URL"), os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
+				),
 				DrainTimeout:              modelUpgradeDuration("MODEL_UPGRADE_DRAIN_TIMEOUT_SECONDS", 5*time.Minute),
 				RollbackTimeout:           modelUpgradeDuration("MODEL_UPGRADE_ROLLBACK_TIMEOUT_SECONDS", 5*time.Minute),
 				AllowCandidateDeployments: modelUpgradeBool("INFERENCE_ALLOW_CANDIDATE_DEPLOYMENTS", false),

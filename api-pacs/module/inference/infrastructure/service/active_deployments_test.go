@@ -80,8 +80,100 @@ func TestActiveRegistryLegacyLabelsAndMetadata(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestStudyServiceMustAcknowledgeReadyDeployment(t *testing.T) {
+	ctx := context.Background()
+	container := strings.Repeat("c", 64)
+	deployment := &entity.InferenceModelDeployment{
+		ContainerID: container, LocalImageID: "sha256:dummy", ModelName: "Dummy",
+		ModelVersion: "2.0.0", CatalogVersionID: "catalog-2", ImageDigest: "sha256:release",
+	}
+	repo := &activeRegistryRepository{models: []entity.InferenceModel{{
+		ID: "registration", TenantID: "tenant", ContainerID: container, Deployment: deployment,
+	}}}
+	svc := &InferenceCommandService{
+		InferenceQueryRepositoryInterface: repo,
+		DockerSDKInterface: &managedGatewayDockerSDK{info: dockerTypes.GetContainerInfoResult{
+			ID: container, ImageID: deployment.LocalImageID, Name: "/dummy",
+		}},
+	}
+	registry, err := svc.ActiveDeployments(ctx)
+	require.NoError(t, err)
+	target := registry.Models[0]
+	require.Equal(t, "READY", target.State)
+	require.Nil(t, svc.DeploymentConfirmation("", ""))
+	require.Error(t, svc.DeploymentConfirmation("http://study.invalid", "")(ctx, target))
+	require.Error(t, svc.DeploymentConfirmation("", "secret")(ctx, target))
+
+	ack := func(revision string) string { return `{"revision":"` + revision + `"}` }
+	ok := ack(registry.Revision)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"match", 200, ok, ""},
+		{"stale", 200, ack("old"), apiError.InferenceUpgradeConflict},
+		{"missing revision", 200, "{}", apiError.InferenceUpgradeUnavailable},
+		{"malformed", 200, ok + "garbage", apiError.InferenceUpgradeUnavailable},
+		{"oversized", 200, ok + strings.Repeat(" ", 8192), apiError.InferenceUpgradeUnavailable},
+		{"disabled", 409, ok, apiError.InferenceUpgradeUnavailable},
+		{"unavailable", 503, ok, apiError.InferenceUpgradeUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/ingest/deployments/refresh" ||
+					r.Header.Get("Authorization") != "Bearer secret" {
+					t.Error("incorrect registry refresh request")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			confirm := svc.DeploymentConfirmation(server.URL+"/", "secret")
+			err := confirm(ctx, target)
+			if tc.want != "" {
+				require.EqualError(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			// A current global revision alone cannot prove the selected identity.
+			for _, change := range []func(*entity.ActiveDeployment){
+				func(d *entity.ActiveDeployment) { d.TenantID = "other" },
+				func(d *entity.ActiveDeployment) { d.RegistrationID = "other" },
+				func(d *entity.ActiveDeployment) { d.ContainerID = strings.Repeat("d", 64) },
+				func(d *entity.ActiveDeployment) { d.ModelName = "other" },
+				func(d *entity.ActiveDeployment) { d.ModelVersion = "1.0.0" },
+				func(d *entity.ActiveDeployment) { d.LocalImageID = "sha256:other" },
+				func(d *entity.ActiveDeployment) { d.CatalogVersionID = "catalog-1" },
+				func(d *entity.ActiveDeployment) { d.ImageDigest = "sha256:other" },
+			} {
+				wrong := target
+				change(&wrong)
+				require.EqualError(t, confirm(ctx, wrong), apiError.InferenceUpgradeConflict)
+			}
+		})
+	}
+	// Even a matching revision is insufficient if Docker reports a different image.
+	deployment.LocalImageID = "sha256:unexpected"
+	unavailable, err := svc.ActiveDeployments(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "UNAVAILABLE", unavailable.Models[0].State)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(ack(unavailable.Revision)))
+	}))
+	defer server.Close()
+	confirm := svc.DeploymentConfirmation(server.URL, "secret")
+	require.EqualError(t, confirm(ctx, target), apiError.InferenceUpgradeConflict)
+	expired, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	require.EqualError(t, confirm(expired, target), apiError.InferenceUpgradeUnavailable)
+}
+
 func TestActiveRegistryNotificationRetriesAndStops(t *testing.T) {
 	svc := &InferenceCommandService{InferenceQueryRepositoryInterface: &activeRegistryRepository{}}
+	snapshot, err := svc.ActiveDeployments(context.Background())
+	require.NoError(t, err)
 	requests := make(chan string, 10)
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +181,9 @@ func TestActiveRegistryNotificationRetriesAndStops(t *testing.T) {
 		calls++
 		if calls == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
+		_, _ = w.Write([]byte(`{"revision":"` + snapshot.Revision + `"}`))
 	}))
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())

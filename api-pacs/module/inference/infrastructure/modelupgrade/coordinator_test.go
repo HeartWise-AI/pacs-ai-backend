@@ -562,6 +562,88 @@ func TestMaintenanceMigrationOwnsPredecessorStop(t *testing.T) {
 	assertEventAbsent(t, *f.events, "docker.stop:")
 }
 
+func TestLinkedJobsWaitForStudyService(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"confirmed", nil},
+		{"stale", errors.New(apiError.InferenceUpgradeConflict)},
+		{"unavailable", errors.New(apiError.InferenceUpgradeUnavailable)},
+		{"timeout", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCoordinatorFixture(t)
+			jobs := &coordinatorIngestionJobs{events: f.events}
+			f.coordinator.ingestionJobs = jobs
+			f.coordinator.config.ConfirmDeployment = func(ctx context.Context, target entity.ActiveDeployment) error {
+				*f.events = append(*f.events, "study.confirm")
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 30*time.Second {
+					t.Fatal("unbounded study-service refresh")
+				}
+				want := entity.ActiveDeployment{
+					TenantID: "tenant-1", RegistrationID: "registration-1", State: "READY",
+					ModelName: "Test model", ModelVersion: "2.0.0", CatalogVersionID: "catalog-version-2",
+					ContainerID: testCandidateID, ImageDigest: testDigest, LocalImageID: testImageID,
+				}
+				if target != want {
+					t.Fatalf("discovery target = %+v, want %+v", target, want)
+				}
+				return tc.err
+			}
+
+			result, err := f.upgrade(t)
+			if tc.err == nil {
+				if err != nil || result.UpdatedIngestionJobs != 1 {
+					t.Fatalf("result=%+v err=%v", result, err)
+				}
+				assertEventsEndWith(t, *f.events, "registration.replace", "manager.unblock:"+testCandidateID,
+					"study.confirm", "ingestion.activate", "docker.active", "models.list", "docker.stop:"+testActiveContainerID)
+				return
+			}
+			failure := assertUpgradeStage(t, err, UpgradeStageActivate)
+			if !errors.Is(err, tc.err) || !failure.RollbackAttempted || failure.RollbackErr != nil ||
+				jobs.activatedPlan != nil || jobs.restoredPlan != jobs.plan {
+				t.Fatalf("unexpected rollback: %v, events=%v", err, *f.events)
+			}
+			assertEventAbsent(t, *f.events, "docker.stop:")
+			assertEventsEndWith(t, *f.events, "study.confirm", "manager.drain:"+testCandidateID,
+				"manager.replace:"+testCandidateID+":"+testActiveContainerID, "manager.prepare:"+testActiveContainerID,
+				"registration.restore", "manager.unblock:"+testActiveContainerID, "docker.remove:"+testCandidateID, "ingestion.restore")
+		})
+	}
+}
+
+func TestNoLinkedJobsDoNotRequireStudyService(t *testing.T) {
+	f := newCoordinatorFixture(t)
+	f.coordinator.ingestionJobs = &coordinatorIngestionJobs{
+		events: f.events,
+		plan:   &IngestionJobPropagationPlan{Target: entity.InferenceModelDeployment{ContainerID: testCandidateID}},
+	}
+	f.coordinator.config.ConfirmDeployment = func(context.Context, entity.ActiveDeployment) error {
+		return errors.New("unexpected refresh")
+	}
+	if _, err := f.upgrade(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnconfirmedRegistrationRollbackKeepsLinkedJobsPaused(t *testing.T) {
+	f := newCoordinatorFixture(t)
+	f.coordinator.ingestionJobs = &coordinatorIngestionJobs{events: f.events}
+	f.coordinator.config.ConfirmDeployment = func(context.Context, entity.ActiveDeployment) error {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	f.registrations.restoreErr = errors.New("registration changed")
+	_, err := f.upgrade(t)
+	failure := assertUpgradeStage(t, err, UpgradeStageActivate)
+	if !errors.Is(failure.RollbackErr, f.registrations.restoreErr) {
+		t.Fatalf("missing registration rollback error: %v", err)
+	}
+	assertEventAbsent(t, *f.events, "ingestion.activate")
+	assertEventAbsent(t, *f.events, "ingestion.restore")
+}
+
 func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t *testing.T) {
 	fixture := newCoordinatorFixture(t)
 	propagationErr := errors.New("ingestion propagation conflict")
