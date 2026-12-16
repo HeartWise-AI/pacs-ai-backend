@@ -99,3 +99,50 @@ func TestContainerLifecycleControlsWaitForRunningDeployments(t *testing.T) {
 		})
 	}
 }
+
+func (lifecycleModels) SelectInferenceModelByID(context.Context, string) (entity.InferenceModel, error) {
+	return entity.InferenceModel{ID: "model-a", TenantID: "tenant-a", ContainerID: lifecycleContainerID}, nil
+}
+
+func (docker *lifecycleDocker) RemoveContainer(_ context.Context, id string) error {
+	docker.calls = append(docker.calls, "remove:"+id)
+	return nil
+}
+
+type refusingDrain struct{ ManagedPredictor }
+
+func (refusingDrain) WithManualDrain(context.Context, string, func() error) error {
+	return context.DeadlineExceeded
+}
+
+func TestManualDrainFailurePreventsAllDestructiveActions(t *testing.T) {
+	docker := &lifecycleDocker{}
+	s := &InferenceCommandService{
+		InferenceQueryRepositoryInterface: lifecycleModels{},
+		DockerSDKInterface:                docker,
+		ModelManager:                      refusingDrain{},
+	}
+	require.ErrorIs(t, s.StopInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
+	require.ErrorIs(t, s.RestartInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
+	require.ErrorIs(t, s.RemoveInferenceModel(t.Context(), "tenant-a", "model-a"), context.DeadlineExceeded)
+	require.Empty(t, docker.calls)
+}
+
+func TestDirectDrainCancellationLeavesPredictionAlone(t *testing.T) {
+	gate := directGate{entries: make(map[string]*directEntry)}
+	finish, err := gate.begin("a")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.EqualError(t, gate.drain(ctx, "a", func() error {
+		t.Fatal("Docker invoked during prediction")
+		return nil
+	}), apiError.InferenceUpgradeUnavailable)
+	finish()
+	require.NoError(t, gate.drain(t.Context(), "a", func() error {
+		_, err := gate.begin("a")
+		require.Error(t, err)
+		return nil
+	}))
+	require.Empty(t, gate.entries)
+}
