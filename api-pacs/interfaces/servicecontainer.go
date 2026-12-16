@@ -1161,6 +1161,21 @@ func registerHandlers() {
 			DockerSDKInterface:                dockerSDK,
 			DockerInferenceAPIInterface:       dockerInferenceAPI,
 		}
+		var retention *modelupgrade.PredecessorRetention
+		if modelUpgradeBool("MODEL_PREDECESSOR_CLEANUP_ENABLED", false) {
+			days := 30
+			if value := strings.TrimSpace(os.Getenv("MODEL_PREDECESSOR_RETENTION_DAYS")); value != "" {
+				days, _ = strconv.Atoi(value)
+			}
+			if days < 1 || days > 3650 {
+				log.Print("[SERVER] invalid predecessor retention days, cleanup disabled")
+			} else {
+				retention = &modelupgrade.PredecessorRetention{
+					DB: postgresqlDBHanddler.Conn, Models: modelQueryRepository, Docker: dockerSDK,
+					Age: time.Duration(days) * 24 * time.Hour,
+				}
+			}
+		}
 		modelUpgradeCoordinator, validationErr = modelupgrade.NewUpgradeCoordinator(
 			dockerSDK,
 			dockerInferenceAPI,
@@ -1170,6 +1185,7 @@ func registerHandlers() {
 			modelVersionRepository,
 			modelCommandRepository,
 			modelupgrade.CoordinatorConfig{
+				Retention: retention,
 				ConfirmDeployment: registry.DeploymentConfirmation(
 					os.Getenv("STUDY_SERVICE_BASE_URL"), os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
 				),
@@ -1206,6 +1222,10 @@ func registerHandlers() {
 		cancelDeploymentReconciliation()
 		if validationErr != nil {
 			log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+		}
+		if retention != nil {
+			retention.Busy = modelDeploymentOperations.HasActiveDeployment
+			go retention.Run(context.Background())
 		}
 	}
 
