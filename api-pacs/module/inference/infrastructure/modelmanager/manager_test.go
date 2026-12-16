@@ -1110,3 +1110,22 @@ func TestManualDrainCannotReopenDeploymentGate(t *testing.T) {
 		t.Fatalf("lost deployment gate: %v", err)
 	}
 }
+
+func TestManualDrainBeforeFirstPrediction(t *testing.T) {
+	b := newFake()
+	b.add(1, 30, 80)
+	m := manager(t, b, 100)
+	called := false
+	err := m.WithManualDrain(t.Context(), id(1), func() error {
+		called = true
+		_, err := m.Predict(t.Context(), id(1), types.PredictRequest{})
+		if !errors.Is(err, ErrAdmissionBlocked) {
+			t.Fatalf("cold prediction slipped through: %v", err)
+		}
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("cold lifecycle action called=%v err=%v", called, err)
+	}
+	receive(t, request(m, 1))
+}

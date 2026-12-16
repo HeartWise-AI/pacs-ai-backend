@@ -755,8 +755,15 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 	}
 	e, ok := m.models[id]
 	if !ok {
-		m.mu.Unlock()
-		return errors.New("registered model is absent from the manager inventory")
+		if action == nil {
+			m.mu.Unlock()
+			return errors.New("registered model is absent from the manager inventory")
+		}
+		// The service has verified a canonical registration. As in admit,
+		// a container added since reconciliation has no entry until first use.
+		// Create and block its slot under the same lock as prediction admission.
+		e = &entry{state: types.RuntimeUnloaded}
+		m.models[id] = e
 	}
 	if action != nil && (e.blocked || e.preparing) {
 		m.mu.Unlock()
