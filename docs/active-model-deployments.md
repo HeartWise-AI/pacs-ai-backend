@@ -55,6 +55,29 @@ gateway behavior for rollout compatibility. Existing ingestion jobs deliberately
 pinned to an old version still require an explicit update/new execution; this
 does not rewrite ingestion configuration or historical results.
 
+## Interrupted deployment recovery
+
+Apply PostgreSQL migration `000022` before upgrading the API. Each deployment
+with linked jobs writes its pause record and stops the jobs in one transaction.
+The record contains the target identity and each job's original routing and status.
+If the record cannot be written, the pause fails. Activation and rollback consume
+the record in the same transaction as the corresponding job changes.
+
+After a restart, the API keeps the deployment lock while checking the registration,
+Docker identity and configured study-service discovery. For an unchanged source
+it restores the original routing. For a verified target it finishes propagation.
+Only jobs that were running resume. Recovery leaves processing history intact
+and never replays Docker operations. The operation remains `INTERRUPTED` even
+when the jobs were recovered.
+
+If any job has changed since the pause or the active deployment cannot be verified,
+the operation requests operator review. Compare the registration and container
+with the snapshot in `model_deployment_ingestion_pauses` for the operation ID.
+Check the current jobs and outstanding processing before manually resolving
+the affected set. Retain unresolved records until that review is complete.
+Do not roll back the migration with outstanding pauses. Operations interrupted
+before this migration have no saved job state to recover.
+
 ## Pinned metadata
 
 `GET /internal/v1/inference/metadata` requires the same trusted gateway token,

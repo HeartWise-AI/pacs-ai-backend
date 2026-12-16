@@ -1190,6 +1190,7 @@ func registerHandlers() {
 			modelUpgradeCoordinator,
 			modelDeploymentEventBroker,
 			modelupgrade.OperationManagerConfig{
+				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
 			},

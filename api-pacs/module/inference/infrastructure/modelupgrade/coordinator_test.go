@@ -254,6 +254,10 @@ type coordinatorIngestionJobs struct {
 	updated       int
 }
 
+func (fake *coordinatorIngestionJobs) LoadPaused(context.Context, string) (*IngestionJobPropagationPlan, error) {
+	return fake.plan, nil
+}
+
 func (fake *coordinatorIngestionJobs) PrepareAndDrain(
 	_ context.Context,
 	request IngestionJobPropagationRequest,

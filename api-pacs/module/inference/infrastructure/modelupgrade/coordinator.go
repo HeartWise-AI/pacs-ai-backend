@@ -53,6 +53,7 @@ func (err *UpgradeError) Error() string {
 func (err *UpgradeError) Unwrap() error { return err.Err }
 
 type UpgradeRequest struct {
+	OperationID         string
 	TargetGPUUUID       string
 	ExpectedContainerID string
 	TenantID            string
@@ -157,6 +158,7 @@ type UpgradeRegistrationRepository interface {
 }
 
 type LinkedIngestionJobPropagator interface {
+	LoadPaused(context.Context, string) (*IngestionJobPropagationPlan, error)
 	PrepareAndDrain(context.Context, IngestionJobPropagationRequest) (*IngestionJobPropagationPlan, error)
 	Activate(context.Context, *IngestionJobPropagationPlan) (int, error)
 	Restore(context.Context, *IngestionJobPropagationPlan) error
@@ -499,6 +501,7 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			previous = &snapshot
 		}
 		ingestionPlan, err = coordinator.ingestionJobs.PrepareAndDrain(drainCtx, IngestionJobPropagationRequest{
+			OperationID: request.OperationID, RequireRefresh: coordinator.config.ConfirmDeployment != nil,
 			TenantID: request.TenantID, RegistrationID: request.ModelID,
 			Previous: previous, Target: deployment,
 		})
@@ -603,17 +606,7 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	err = coordinator.manager.Unblock(candidateID)
 	if err == nil && ingestionPlan != nil {
 		if confirm := coordinator.config.ConfirmDeployment; confirm != nil && len(ingestionPlan.Jobs) > 0 {
-			confirmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			err = confirm(confirmCtx, entity.ActiveDeployment{
-				TenantID: request.TenantID, RegistrationID: request.ModelID, State: "READY",
-				ModelName: deployment.ModelName, ModelVersion: deployment.ModelVersion,
-				CatalogVersionID: deployment.CatalogVersionID, ImageDigest: deployment.ImageDigest,
-				ContainerID: deployment.ContainerID, LocalImageID: deployment.LocalImageID,
-			})
-			if err == nil {
-				err = confirmCtx.Err()
-			}
-			cancel()
+			err = coordinator.confirmLinkedDeployment(ctx, request.TenantID, request.ModelID, deployment)
 		}
 		if err == nil {
 			updatedIngestionJobs, err = coordinator.ingestionJobs.Activate(ctx, ingestionPlan)
