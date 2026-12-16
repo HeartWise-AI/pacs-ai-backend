@@ -17,6 +17,8 @@ import (
 )
 
 type IngestionJobPropagationRequest struct {
+	OperationID    string
+	RequireRefresh bool
 	TenantID       string
 	RegistrationID string
 	Previous       *entity.InferenceModelDeployment
@@ -24,6 +26,7 @@ type IngestionJobPropagationRequest struct {
 }
 
 type ingestionJobPropagationSnapshot struct {
+	UpdatedAt    time.Time                          `db:"updated_at" json:"-"`
 	ID           string                             `db:"id"`
 	TenantID     string                             `db:"tenant_id"`
 	ContainerID  string                             `db:"container_id"`
@@ -33,6 +36,9 @@ type ingestionJobPropagationSnapshot struct {
 }
 
 type IngestionJobPropagationPlan struct {
+	OperationID    string
+	RequireRefresh bool
+	PausedAt       time.Time `json:"-"`
 	TenantID       string
 	RegistrationID string
 	Target         entity.InferenceModelDeployment
@@ -140,6 +146,7 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 		return nil, errors.New(apiError.DatabaseError)
 	}
 	plan := &IngestionJobPropagationPlan{
+		OperationID: request.OperationID, RequireRefresh: request.RequireRefresh,
 		TenantID: request.TenantID, RegistrationID: request.RegistrationID,
 		Target: request.Target, Jobs: jobs,
 	}
@@ -148,6 +155,9 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 			return nil, errors.New(apiError.DatabaseError)
 		}
 		return plan, nil
+	}
+	if err = savePause(ctx, tx, plan); err != nil {
+		return nil, err
 	}
 	jobIDs := propagationJobIDs(jobs)
 	result, err := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
@@ -194,6 +204,9 @@ func (propagator *IngestionJobPropagator) Activate(
 		return 0, errors.New(apiError.DatabaseError)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err = claimPause(ctx, tx, plan); err != nil {
+		return 0, err
+	}
 	if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
 		return 0, err
 	}
@@ -240,6 +253,14 @@ func (propagator *IngestionJobPropagator) Restore(
 		return errors.New(apiError.DatabaseError)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err = claimPause(ctx, tx, plan); err != nil {
+		return err
+	}
+	if !plan.PausedAt.IsZero() {
+		if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
+			return err
+		}
+	}
 	for _, job := range plan.Jobs {
 		result, updateErr := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
 			SET container_id = :container_id, model_id = :model_id, model_version = :model_version,
@@ -312,7 +333,7 @@ func (propagator *IngestionJobPropagator) hasActiveWork(jobIDs []string) (bool, 
 }
 
 func lockAndVerifyPropagationJobs(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPlan) error {
-	rows, err := sqlx.NamedQueryContext(ctx, tx, `SELECT id, tenant_id, container_id, model_id, model_version, status
+	rows, err := sqlx.NamedQueryContext(ctx, tx, `SELECT id, tenant_id, container_id, model_id, model_version, status, updated_at
 		FROM ingestion_jobs WHERE tenant_id = :tenant_id AND id = ANY(:job_ids)
 		ORDER BY id FOR UPDATE`, map[string]interface{}{
 		"tenant_id": plan.TenantID, "job_ids": pq.Array(propagationJobIDs(plan.Jobs)),
@@ -339,7 +360,8 @@ func lockAndVerifyPropagationJobs(ctx context.Context, tx *sqlx.Tx, plan *Ingest
 		actual := current[expected.ID]
 		if actual.TenantID != expected.TenantID || actual.ContainerID != expected.ContainerID ||
 			actual.ModelID != expected.ModelID || actual.ModelVersion != expected.ModelVersion ||
-			actual.Status != entity.InferenceIngestionJobStatusStopped {
+			actual.Status != entity.InferenceIngestionJobStatusStopped ||
+			(!plan.PausedAt.IsZero() && !actual.UpdatedAt.Equal(plan.PausedAt)) {
 			return errors.New(apiError.InferenceIngestionJobUpgradeConflict)
 		}
 	}

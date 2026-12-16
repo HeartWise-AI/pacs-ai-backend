@@ -38,6 +38,7 @@ type StartDeploymentOperation struct {
 }
 
 type OperationManagerConfig struct {
+	RecoverIngestion   func(context.Context, entity.InferenceModelDeploymentOperation) (int, error)
 	OperationTimeout   time.Duration
 	PersistenceTimeout time.Duration
 	// PublishTimeout bounds one progress publication. Publications run off
@@ -182,6 +183,13 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 	}
 	var reconciliationErrors []error
 	for _, operation := range operations {
+		// Capture only operations present at startup. A managed refresh pulls
+		// the registry back from this API, so it must not block HTTP startup.
+		if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
+			operation.Stage == UpgradeStagePrepare || operation.Stage == UpgradeStageActivate) {
+			manager.launch(func() { manager.recoverInterrupted(operation) })
+			continue
+		}
 		now := manager.now().UnixMilli()
 		operation.Status = entity.InferenceModelDeploymentOperationInterrupted
 		operation.ErrorCode = apiError.InferenceDeploymentInterrupted
@@ -202,6 +210,38 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 	return errors.Join(reconciliationErrors...)
 }
 
+func (manager *OperationManager) recoverInterrupted(operation entity.InferenceModelDeploymentOperation) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	count, err := manager.config.RecoverIngestion(ctx, operation)
+	// During startup study-service may be reachable before it can call
+	// back into our registry. Retry only unavailability, never a conflict.
+	for err != nil && err.Error() == apiError.InferenceUpgradeUnavailable && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(time.Second):
+			count, err = manager.config.RecoverIngestion(ctx, operation)
+		}
+	}
+	operation.Status = entity.InferenceModelDeploymentOperationInterrupted
+	operation.ErrorCode = apiError.InferenceDeploymentInterrupted
+	operation.ErrorMessage = "Deployment interrupted. Verify the active model before retrying."
+	if err != nil {
+		operation.ErrorMessage = "Deployment interrupted. Ingestion recovery requires operator review. Verify the active registration and paused jobs."
+	} else if count > 0 {
+		operation.UpdatedIngestionJobs = count
+		operation.ErrorMessage = "Deployment interrupted. Linked ingestion jobs were reconciled with the active model. Verify the deployment before retrying."
+	}
+	operation.Sequence++
+	operation.UpdatedAt = manager.now().UnixMilli()
+	operation.FinishedAt = operation.UpdatedAt
+	log.Printf("[model-deployment] event=interrupted deployment_id=%s jobs=%d operator_review=%t", operation.ID, count, err != nil)
+	if persistErr := manager.persistTerminal(operation); persistErr != nil {
+		log.Printf("[model-deployment] event=interrupted_persist_failed deployment_id=%s", operation.ID)
+	}
+}
+
 func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOperation) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -218,7 +258,8 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.OperationTimeout)
 	defer cancel()
 	result, err := manager.executor.Upgrade(ctx, UpgradeRequest{
-		TenantID: operation.TenantID, ModelID: operation.ModelID, VersionID: operation.CatalogVersionID,
+		OperationID: operation.ID,
+		TenantID:    operation.TenantID, ModelID: operation.ModelID, VersionID: operation.CatalogVersionID,
 		TargetGPUUUID: operation.TargetGPUUUID, ExpectedContainerID: operation.Source.ContainerID,
 		KeepRunningImage: operation.KeepRunningImage, Automatic: operation.Automatic,
 		OnStage: func(_ context.Context, stage UpgradeStage) error {
