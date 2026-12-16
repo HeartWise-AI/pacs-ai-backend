@@ -247,6 +247,7 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 	operation.Active = &result.Active
 	operation.ContainerName = result.ContainerName
 	operation.UpdatedIngestionJobs = result.UpdatedIngestionJobs
+	operation.CleanupWarning = result.CleanupWarning
 	if operation.KeepRunningImage {
 		operation.ImageSource = result.ImageSource
 		operation.ImageDrift = result.Image != nil && result.Image.Drift

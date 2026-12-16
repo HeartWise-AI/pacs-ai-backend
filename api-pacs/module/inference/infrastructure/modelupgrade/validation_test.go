@@ -18,7 +18,7 @@ const (
 	testSourceSHA   = "cccccccccccccccccccccccccccccccccccccccc"
 	testModelSHA    = "dddddddddddddddddddddddddddddddddddddddd"
 	testWeightsSHA  = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	testCandidateID = "candidate-container-id"
+	testCandidateID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
 type validationDocker struct {

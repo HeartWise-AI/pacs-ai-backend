@@ -203,7 +203,8 @@ func TestOperationManagerDetachesFromRequestAndPersistsEveryStage(t *testing.T) 
 			Active: entity.InferenceModelDeployment{
 				ContainerID: "new-container", ImageReference: "heartwisehub/model:2.0.0",
 			},
-			ContainerName: "model-candidate",
+			ContainerName:  "model-candidate",
+			CleanupWarning: "stop_failed",
 		}, nil
 	})
 	publisher := &recordingDeploymentOperationPublisher{}
@@ -221,7 +222,8 @@ func TestOperationManagerDetachesFromRequestAndPersistsEveryStage(t *testing.T) 
 
 	completed := repository.snapshot(operation.ID)
 	if completed.Status != entity.InferenceModelDeploymentOperationCompleted || completed.Stage != UpgradeStageActivate ||
-		completed.Sequence != 10 || completed.Active == nil || completed.Active.ContainerID != "new-container" {
+		completed.Sequence != 10 || completed.Active == nil || completed.Active.ContainerID != "new-container" ||
+		completed.CleanupWarning != "stop_failed" {
 		t.Fatalf("completed operation = %+v", completed)
 	}
 	expectedSequences := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}

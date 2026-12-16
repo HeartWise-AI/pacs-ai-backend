@@ -52,6 +52,7 @@ type InferenceModelDeploymentOperation struct {
 	Active               *InferenceModelDeployment               `firestore:"active,omitempty" json:"active,omitempty"`
 	ContainerName        string                                  `firestore:"container_name,omitempty" json:"containerName,omitempty"`
 	UpdatedIngestionJobs int                                     `firestore:"updated_ingestion_jobs,omitempty" json:"updatedIngestionJobs,omitempty"`
+	CleanupWarning       string                                  `firestore:"cleanup_warning,omitempty" json:"cleanupWarning,omitempty"`
 	Status               InferenceModelDeploymentOperationStatus `firestore:"status" json:"status"`
 	Stage                InferenceModelDeploymentOperationStage  `firestore:"stage" json:"stage"`
 	Sequence             int64                                   `firestore:"sequence" json:"sequence"`

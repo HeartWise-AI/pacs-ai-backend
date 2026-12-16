@@ -76,6 +76,7 @@ type UpgradeResult struct {
 	Active               entity.InferenceModelDeployment
 	ContainerName        string
 	UpdatedIngestionJobs int
+	CleanupWarning       string
 	// Image reports, for a move, which image the new container was created from.
 	Image *RunningImage
 	// ImageSource is "running" when a move kept the running container's image
@@ -105,6 +106,8 @@ type CoordinatorConfig struct {
 	DrainTimeout              time.Duration
 	RollbackTimeout           time.Duration
 	AllowCandidateDeployments bool
+	// The offline GPU migration owns the stop, network changes and rollback.
+	ExternalPredecessorCleanup bool
 	// NameHandOverTimeout bounds the name hand-over that ends a move,
 	// including the wait for the model's admitted request to finish.
 	NameHandOverTimeout time.Duration
@@ -136,6 +139,7 @@ type UpgradeManager interface {
 
 type UpgradeModelReader interface {
 	SelectInferenceModelByID(context.Context, string) (entity.InferenceModel, error)
+	ListActiveModelRegistrations(context.Context) ([]entity.InferenceModel, error)
 }
 
 type UpgradeVersionReader interface {
@@ -212,11 +216,9 @@ func NewUpgradeCoordinator(
 	}, nil
 }
 
-// Upgrade stages and validates a candidate before closing active admission. It
-// does not remove the old container after success; that rollback baseline is
-// intentionally retained for a later cleanup step. A move (KeepRunningImage)
-// ends by stopping the old container and handing its name to the new one; see
-// handOverContainerNames.
+// Upgrade stages and validates a candidate before closing active admission.
+// After the switch commits, stop the drained predecessor but keep it for
+// rollback. GPU moves manage their own stop and name hand-over.
 func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request UpgradeRequest) (UpgradeResult, error) {
 	request.TenantID = strings.TrimSpace(request.TenantID)
 	request.ModelID = strings.TrimSpace(request.ModelID)
@@ -638,6 +640,14 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		})
 		if handOver.NewName != "" {
 			result.ContainerName = handOver.NewName
+		}
+	} else if !bootstrapMissing && !coordinator.config.ExternalPredecessorCleanup {
+		// The registration and linked ingestion jobs have committed. Cleanup
+		// failure must never trigger a rollback of a now-live deployment.
+		result.CleanupWarning = coordinator.stopPredecessor(ctx, request, registered.ContainerID, result)
+		if result.CleanupWarning != "" {
+			log.Printf("[model-deployment] event=predecessor_stop_failed model_id=%s old=%.12s active=%.12s reason=%s",
+				request.ModelID, registered.ContainerID, candidateID, result.CleanupWarning)
 		}
 	}
 	return result, nil
