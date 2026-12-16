@@ -25,6 +25,24 @@ type DeploymentOperationPublisher interface {
 	PublishModelDeploymentOperation(context.Context, entity.InferenceModelDeploymentOperation) error
 }
 
+// DeploymentAuditRecorder appends tamper-evident deployment history (A5).
+// Local persistence failures block new mutations; sink delivery is separate.
+type DeploymentAuditRecorder interface {
+	RequireAvailable() error
+	RecordTransition(context.Context, entity.InferenceModelDeploymentOperation, DeploymentAuditAttribution) error
+}
+
+// DeploymentAuditAttribution is who requested, approved and executed a change.
+// Empty fields are recorded as unknown rather than invented.
+type DeploymentAuditAttribution struct {
+	RequestingHuman    string
+	AgentID            string
+	EffectivePrincipal string
+	ApproverID         string
+	DelegatedHuman     string
+	Origin             string
+}
+
 type StartDeploymentOperation struct {
 	TargetGPUUUID string
 	TenantID      string
@@ -35,6 +53,8 @@ type StartDeploymentOperation struct {
 	// KeepRunningImage and Automatic are described on UpgradeRequest.
 	KeepRunningImage bool
 	Automatic        bool
+	// Attribution is optional. When empty, ActorUserID and Automatic derive it.
+	Attribution DeploymentAuditAttribution
 }
 
 type OperationManagerConfig struct {
@@ -60,6 +80,7 @@ type OperationManager struct {
 	repository repository.InferenceModelDeploymentOperationRepositoryInterface
 	executor   DeploymentExecutor
 	publisher  DeploymentOperationPublisher
+	audit      DeploymentAuditRecorder
 	config     OperationManagerConfig
 	now        func() time.Time
 	newID      func() string
@@ -68,12 +89,24 @@ type OperationManager struct {
 
 	publications        chan entity.InferenceModelDeploymentOperation
 	pendingPublications sync.WaitGroup
+	attribution         sync.Map // operationID -> DeploymentAuditAttribution
 }
 
 func NewOperationManager(
 	repository repository.InferenceModelDeploymentOperationRepositoryInterface,
 	executor DeploymentExecutor,
 	publisher DeploymentOperationPublisher,
+	config OperationManagerConfig,
+) (*OperationManager, error) {
+	return NewOperationManagerWithAudit(repository, executor, publisher, nil, config)
+}
+
+// NewOperationManagerWithAudit wires the append-only deployment audit recorder.
+func NewOperationManagerWithAudit(
+	repository repository.InferenceModelDeploymentOperationRepositoryInterface,
+	executor DeploymentExecutor,
+	publisher DeploymentOperationPublisher,
+	audit DeploymentAuditRecorder,
 	config OperationManagerConfig,
 ) (*OperationManager, error) {
 	if repository == nil || executor == nil {
@@ -97,6 +130,7 @@ func NewOperationManager(
 		repository: repository,
 		executor:   executor,
 		publisher:  publisher,
+		audit:      audit,
 		config:     config,
 		now:        time.Now,
 		newID:      func() string { return ksuid.New().String() },
@@ -129,6 +163,11 @@ func (manager *OperationManager) Start(
 	request.ModelID = strings.TrimSpace(request.ModelID)
 	request.ActorUserID = strings.TrimSpace(request.ActorUserID)
 	request.Target.Normalize()
+	if manager.audit != nil {
+		if err := manager.audit.RequireAvailable(); err != nil {
+			return entity.InferenceModelDeploymentOperation{}, err
+		}
+	}
 	now := manager.now().UnixMilli()
 	operation := entity.InferenceModelDeploymentOperation{
 		TargetGPUUUID: request.TargetGPUUUID, ID: manager.newID(), TenantID: request.TenantID, ModelID: request.ModelID, ActorUserID: request.ActorUserID,
@@ -143,6 +182,19 @@ func (manager *OperationManager) Start(
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InvalidPayload)
 	}
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
+	manager.attribution.Store(operation.ID, request.Attribution)
+	if err := manager.recordAudit(ctx, operation, request.Attribution); err != nil {
+		now = manager.now().UnixMilli()
+		operation.Status = entity.InferenceModelDeploymentOperationFailed
+		operation.ErrorCode = apiError.InferenceDeploymentAuditUnavailable
+		operation.ErrorMessage = "Deployment audit could not be persisted."
+		operation.Sequence++
+		operation.UpdatedAt = now
+		operation.FinishedAt = now
+		_ = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+		manager.attribution.Delete(operation.ID)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	manager.publish(operation)
@@ -199,6 +251,10 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		operation.FinishedAt = now
 		if updateErr := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); updateErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
+			continue
+		}
+		if auditErr := manager.recordAudit(ctx, operation, DeploymentAuditAttribution{}); auditErr != nil {
+			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
 			continue
 		}
 		manager.publish(operation)
@@ -345,7 +401,33 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 	if err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); err != nil {
 		return err
 	}
+	attr, _ := manager.attribution.Load(operation.ID)
+	attribution, _ := attr.(DeploymentAuditAttribution)
+	if err := manager.recordAudit(ctx, operation, attribution); err != nil {
+		return err
+	}
+	if operation.Terminal() {
+		manager.attribution.Delete(operation.ID)
+	}
 	manager.publish(operation)
+	return nil
+}
+
+func (manager *OperationManager) recordAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+	attr DeploymentAuditAttribution,
+) error {
+	if manager.audit == nil {
+		return nil
+	}
+	if err := manager.audit.RecordTransition(ctx, operation, attr); err != nil {
+		log.Printf(
+			"[model-deployment] event=audit_persist_failed deployment_id=%s sequence=%d err=%v",
+			operation.ID, operation.Sequence, err,
+		)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	return nil
 }
 

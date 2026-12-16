@@ -44,6 +44,7 @@ import (
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	"api-pacs/internal/deploymentaudit"
 	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
@@ -54,6 +55,7 @@ import (
 	iamRepository "api-pacs/module/iam/infrastructure/repository"
 	iamService "api-pacs/module/iam/infrastructure/service"
 	iamREST "api-pacs/module/iam/interfaces/http/rest"
+	inferenceEntity "api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -90,6 +92,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTCommandController() inferenceREST.InferenceCommandController
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
+	RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -618,6 +621,66 @@ func MedLogWorker() *medlog.Worker {
 		worker.Archive = &medlog.Archive{Dir: dir}
 	}
 	return worker
+}
+
+// deploymentAuditRecorder persists append-only deployment history locally.
+func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return operationAuditBridge{recorder: &deploymentaudit.Recorder{
+		Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+		SiteID: deploymentaudit.SiteID(),
+	}}
+}
+
+type operationAuditBridge struct {
+	recorder *deploymentaudit.Recorder
+}
+
+func (bridge operationAuditBridge) RequireAvailable() error {
+	return bridge.recorder.RequireAvailable()
+}
+
+func (bridge operationAuditBridge) RecordTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordTransition(ctx, operation, deploymentaudit.Attribution{
+		RequestingHuman:    attr.RequestingHuman,
+		AgentID:            attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID:         attr.ApproverID,
+		DelegatedHuman:     attr.DelegatedHuman,
+		Origin:             attr.Origin,
+	})
+}
+
+// DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
+func DeploymentAuditWorker() *deploymentaudit.Worker {
+	m.Lock()
+	defer m.Unlock()
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
+		return nil
+	}
+	return &deploymentaudit.Worker{
+		Store:   &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+		Indexer: elasticsearchDBHandler,
+	}
+}
+
+// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events.
+func DeploymentAuditHistoryStore() deploymentaudit.Store {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+}
+
+// RegisterDeploymentAuditController serves GET .../model/deployment-audit.
+func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
+	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
 }
 
 // configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
@@ -1201,10 +1264,11 @@ func registerHandlers() {
 		deploymentOperationRepository := &inferenceRepository.InferenceModelDeploymentOperationRepository{
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
-		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManager(
+		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
 			modelDeploymentEventBroker,
+			deploymentAuditRecorder(),
 			modelupgrade.OperationManagerConfig{
 				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
@@ -1300,6 +1364,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunOrthancTenantStudySyncHandler()
 			go RunOrthancUploadRetentionHandler()
 			go RunMedLogWorkerHandler()
+			go RunDeploymentAuditWorkerHandler()
 		})
 	}
 	return k

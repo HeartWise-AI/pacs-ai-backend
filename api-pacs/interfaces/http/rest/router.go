@@ -292,6 +292,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
+	deploymentAuditController := interfaces.ServiceContainer().RegisterDeploymentAuditController()
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -426,6 +427,7 @@ func (router *router) InitRouter() *chi.Mux {
 							// inference model routes
 							r.Post("/add", inferenceCommandController.AddInferenceModel)
 							r.Get("/list", inferenceQueryController.GetInferenceModels)
+							r.Get("/deployment-audit", deploymentAuditController.ListDeploymentAudit)
 							r.Get("/{ID}/versions", inferenceQueryController.GetInferenceModelVersions)
 							r.Post("/{ID}/versions/{versionID}/deploy", inferenceCommandController.DeployInferenceModelVersion)
 							r.Post("/{ID}/gpu-placement", inferenceCommandController.MoveInferenceModelGPU)
