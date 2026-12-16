@@ -394,8 +394,6 @@ func (router *router) InitRouter() *chi.Mux {
 					r.Use(iamMiddleware.TokenSessionAuthGuard)
 					r.Use(iamMiddleware.PolicyAcceptanceGuard)
 					r.Get("/quota", inferenceQueryController.GetInferenceQuota)
-					r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsManage)).Get("/gpus", inferenceCommandController.GetGPUs)
-					r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsManage)).Get("/gpus/placement-plan", inferenceCommandController.GetGPUPlacementPlan)
 
 					r.Post("/onboarding-model-questionnaire-answers/add", inferenceCommandController.AddOnboardingModelQuestionnaireAnswers)
 					r.Get("/onboarding-model-questionnaire-answers", inferenceQueryController.GetOnboardingModelQuestionnaireAnswers)
@@ -418,29 +416,6 @@ func (router *router) InitRouter() *chi.Mux {
 						mountInferenceFeedbackAdminRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackView), inferenceFeedbackAdminHandlers{
 							list:         inferenceQueryController.ListModelFeedback,
 							reportCounts: inferencePredictionsController.ListFeedbackReportCounts,
-						})
-
-						r.Group(func(r chi.Router) {
-							r.Use(iamMiddleware.RequirePermission(accessEntity.PermModelsManage))
-
-							// inference model routes
-							r.Post("/add", inferenceCommandController.AddInferenceModel)
-							r.Get("/list", inferenceQueryController.GetInferenceModels)
-							r.Get("/{ID}/versions", inferenceQueryController.GetInferenceModelVersions)
-							r.Post("/{ID}/versions/{versionID}/deploy", inferenceCommandController.DeployInferenceModelVersion)
-							r.Post("/{ID}/gpu-placement", inferenceCommandController.MoveInferenceModelGPU)
-							r.Get("/{ID}/deployments/{deploymentID}", inferenceCommandController.GetInferenceModelDeploymentOperation)
-							r.Get("/{ID}/deployments/{deploymentID}/events", inferenceCommandController.StreamInferenceModelDeploymentEvents)
-							r.Delete("/{ID}/remove", inferenceCommandController.RemoveInferenceModel)
-							r.Put("/{ID}/update", inferenceCommandController.UpdateInferenceModel)
-
-							// container routes
-							r.Route("/container", func(r chi.Router) {
-								r.Post("/{containerID}/restart", inferenceCommandController.RestartInferenceModelContainer)
-								r.Post("/{containerID}/start", inferenceCommandController.StartInferenceModelContainer)
-								r.Post("/{containerID}/stop", inferenceCommandController.StopInferenceModelContainer)
-								r.Get("/{containerID}/info", inferenceQueryController.GetContainerInfo)
-							})
 						})
 
 						// proxy routes
@@ -475,7 +450,37 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Delete("/job/{ID}/remove", inferenceCommandController.RemoveInferenceIngestionJob)
 						})
 					})
+				})
 
+				// A3 model administration: session or per-site machine/delegated
+				// credentials. Fine-grained permissions; models.manage remains
+				// compatible for the pre-A3 action set.
+				r.Group(func(r chi.Router) {
+					r.Use(iamMiddleware.ModelAdminAuthGuard)
+					r.Use(iamMiddleware.PolicyAcceptanceGuard)
+					r.Use(iamMiddleware.BindSessionPrincipal)
+
+					r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/gpus", inferenceCommandController.GetGPUs)
+					r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/gpus/placement-plan", inferenceCommandController.GetGPUPlacementPlan)
+
+					r.Route("/model", func(r chi.Router) {
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRegister)).Post("/add", inferenceCommandController.AddInferenceModel)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/list", inferenceQueryController.GetInferenceModels)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", inferenceQueryController.GetInferenceModelVersions)
+						r.With(iamMiddleware.RequireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", inferenceCommandController.DeployInferenceModelVersion)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", inferenceCommandController.MoveInferenceModelGPU)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", inferenceCommandController.GetInferenceModelDeploymentOperation)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", inferenceCommandController.StreamInferenceModelDeploymentEvents)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsDecommission)).Delete("/{ID}/remove", inferenceCommandController.RemoveInferenceModel)
+						r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRegister)).Put("/{ID}/update", inferenceCommandController.UpdateInferenceModel)
+
+						r.Route("/container", func(r chi.Router) {
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/restart", inferenceCommandController.RestartInferenceModelContainer)
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/start", inferenceCommandController.StartInferenceModelContainer)
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/stop", inferenceCommandController.StopInferenceModelContainer)
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsRead)).Get("/{containerID}/info", inferenceQueryController.GetContainerInfo)
+						})
+					})
 				})
 
 				mountInferenceWorklistRoutes(

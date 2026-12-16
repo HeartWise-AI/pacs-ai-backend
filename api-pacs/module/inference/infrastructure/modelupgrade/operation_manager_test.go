@@ -463,3 +463,32 @@ func TestOperationManagerReportsActiveDeployment(t *testing.T) {
 		t.Fatalf("after start: %v, %v", active, err)
 	}
 }
+
+func TestOperationManagerReauthFailsWhenActorLosesPermission(t *testing.T) {
+	repository := newOperationTestRepository()
+	upgraded := false
+	manager, queued := newControlledOperationManager(t, repository, operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+		upgraded = true
+		return UpgradeResult{}, nil
+	}))
+	manager.config.AuthorizeActor = func(context.Context, entity.InferenceModelDeploymentOperation) error {
+		return errors.New(apiError.ForbiddenAccess)
+	}
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if queued == nil || *queued == nil {
+		t.Fatal("expected queued run")
+	}
+	(*queued)()
+	if upgraded {
+		t.Fatal("upgrade ran after authorization failure")
+	}
+	operation, err := repository.SelectInferenceModelDeploymentOperation(context.Background(), "operation-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.Status != entity.InferenceModelDeploymentOperationFailed {
+		t.Fatalf("status = %s, want failed", operation.Status)
+	}
+}

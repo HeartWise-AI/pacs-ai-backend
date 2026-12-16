@@ -150,14 +150,11 @@ func lifecycleRouter(command *InferenceCommandController, query *InferenceQueryC
 	middleware := &iamMiddleware.IAMMiddleware{}
 	router := chi.NewRouter()
 	router.Route("/v1/inference/model", func(r chi.Router) {
-		r.Group(func(r chi.Router) {
-			r.Use(middleware.RequirePermission(accessEntity.PermModelsManage))
-			r.Route("/container", func(r chi.Router) {
-				r.Post("/{containerID}/restart", command.RestartInferenceModelContainer)
-				r.Post("/{containerID}/start", command.StartInferenceModelContainer)
-				r.Post("/{containerID}/stop", command.StopInferenceModelContainer)
-				r.Get("/{containerID}/info", query.GetContainerInfo)
-			})
+		r.Route("/container", func(r chi.Router) {
+			r.With(middleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/restart", command.RestartInferenceModelContainer)
+			r.With(middleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/start", command.StartInferenceModelContainer)
+			r.With(middleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/stop", command.StopInferenceModelContainer)
+			r.With(middleware.RequirePermission(accessEntity.PermModelsRead)).Get("/{containerID}/info", query.GetContainerInfo)
 		})
 	})
 	return router
@@ -167,7 +164,7 @@ func lifecycleAccess(role string, manage bool) accessEntity.Access {
 	if role == iamEntity.UserRole && manage {
 		return accessEntity.ForRole(role, &accessEntity.CustomRole{
 			ID: "role-managers", Name: "Managers", AllModels: true,
-			Permissions: []string{accessEntity.PermModelsManage},
+			Permissions: []string{accessEntity.PermModelsLifecycle, accessEntity.PermModelsRead},
 		})
 	}
 	return accessEntity.ForRole(role, nil)
@@ -320,11 +317,11 @@ func TestContainerLifecycleDoesNotFollowAContainerIDThatChangesAfterAuthorizatio
 	}
 }
 
-func TestContainerLifecycleRequiresModelsManage(t *testing.T) {
+func TestContainerLifecycleRequiresModelsLifecycle(t *testing.T) {
 	models := &lifecycleModels{}
 	handler, engine := newLifecycleHarness(t, models)
 	access := lifecycleAccess(iamEntity.UserRole, false)
-	require.False(t, access.Has(accessEntity.PermModelsManage))
+	require.False(t, access.Has(accessEntity.PermModelsLifecycle))
 	for _, action := range []string{"stop", "start", "restart"} {
 		t.Run(action, func(t *testing.T) {
 			engine.reset()

@@ -44,7 +44,9 @@ import (
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+	accessEntity "api-pacs/module/access/domain/entity"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -54,6 +56,7 @@ import (
 	iamRepository "api-pacs/module/iam/infrastructure/repository"
 	iamService "api-pacs/module/iam/infrastructure/service"
 	iamREST "api-pacs/module/iam/interfaces/http/rest"
+	inferenceEntity "api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -1201,6 +1204,7 @@ func registerHandlers() {
 		deploymentOperationRepository := &inferenceRepository.InferenceModelDeploymentOperationRepository{
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
+		accessResolver := k.accessServiceContainer()
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManager(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1209,6 +1213,20 @@ func registerHandlers() {
 				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
+				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
+					access, err := accessResolver.Resolve(ctx, operation.TenantID, operation.ActorUserID, "")
+					if err != nil {
+						return err
+					}
+					permission := accessEntity.PermModelsDeploy
+					if operation.KeepRunningImage && strings.TrimSpace(operation.TargetGPUUUID) != "" {
+						permission = accessEntity.PermModelsMove
+					}
+					if !access.Has(permission) {
+						return fmt.Errorf("%s", apiError.ForbiddenAccess)
+					}
+					return nil
+				},
 			},
 		)
 		if validationErr != nil {

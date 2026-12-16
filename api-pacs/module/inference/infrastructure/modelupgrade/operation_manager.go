@@ -48,6 +48,11 @@ type OperationManagerConfig struct {
 	// terminal state. The terminal write also releases the per-model lock,
 	// so a transient failure must not leave the operation RUNNING.
 	TerminalRetryDelays []time.Duration
+	// AuthorizeActor re-checks that the recorded actor still holds the
+	// permission required for this operation before irreversible execution.
+	// A changed or revoked role fails the operation. Nil skips the check
+	// (tests and hosts that have not wired access resolution).
+	AuthorizeActor func(ctx context.Context, operation entity.InferenceModelDeploymentOperation) error
 }
 
 // publicationQueueSize bounds the progress events waiting for the auxiliary
@@ -257,6 +262,14 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.OperationTimeout)
 	defer cancel()
+	if manager.config.AuthorizeActor != nil {
+		if authErr := manager.config.AuthorizeActor(ctx, operation); authErr != nil {
+			manager.finishFailure(&operation, &UpgradeError{
+				Stage: operation.Stage, Err: authErr,
+			})
+			return
+		}
+	}
 	result, err := manager.executor.Upgrade(ctx, UpgradeRequest{
 		OperationID: operation.ID,
 		TenantID:    operation.TenantID, ModelID: operation.ModelID, VersionID: operation.CatalogVersionID,

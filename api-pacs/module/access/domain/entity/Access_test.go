@@ -64,7 +64,33 @@ func TestCatalogPartitions(t *testing.T) {
 	for _, permission := range GrantablePermissions {
 		require.True(t, IsGrantablePermission(permission))
 	}
-	require.Len(t, AllPermissions(), 13)
+	require.Len(t, AllPermissions(), 24)
+}
+
+func TestModelsManageCompatibilityImpliesPreA3ActionsOnly(t *testing.T) {
+	access := ForRole(iamEntity.UserRole, &CustomRole{
+		Permissions: []string{PermModelsManage}, AllModels: true,
+	})
+	for _, permission := range ModelsManageCompatPermissions {
+		require.True(t, access.Has(permission), permission)
+	}
+	require.True(t, access.Has(PermModelsManage))
+	require.False(t, access.Has(PermModelsPlan))
+	require.False(t, access.Has(PermModelsApprove))
+	require.False(t, access.Has(PermModelsPublish))
+	require.False(t, access.Has(PermModelsRevoke))
+}
+
+func TestDeployAloneDoesNotGrantDestructiveOrPublishActions(t *testing.T) {
+	access := ForRole(iamEntity.UserRole, &CustomRole{
+		Permissions: []string{PermModelsDeploy}, AllModels: true,
+	})
+	require.True(t, access.Has(PermModelsDeploy))
+	require.False(t, access.Has(PermModelsPublish))
+	require.False(t, access.Has(PermModelsDecommission))
+	require.False(t, access.Has(PermModelsMove))
+	require.False(t, access.Has(PermModelsLifecycle))
+	require.False(t, access.Has(PermModelsApprove))
 }
 
 func TestResearchModelsAreOutsideEveryModelAccessOfUsers(t *testing.T) {
