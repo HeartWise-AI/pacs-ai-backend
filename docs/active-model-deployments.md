@@ -78,6 +78,26 @@ the affected set. Retain unresolved records until that review is complete.
 Do not roll back the migration with outstanding pauses. Operations interrupted
 before this migration have no saved job state to recover.
 
+## Retiring stopped predecessors
+
+Cleanup defaults to off. Apply PostgreSQL migration `000023` before setting
+`MODEL_PREDECESSOR_CLEANUP_ENABLED=true`. The retention period defaults to
+30 days. Set `MODEL_PREDECESSOR_RETENTION_DAYS` to an integer from 1 to 3650.
+An invalid value disables cleanup.
+
+Only version upgrades performed with cleanup enabled can add a record. After
+the switch the API records the full ID, image and exact Docker exit timestamp
+of a predecessor it stopped. It does not enroll historical containers,
+already-stopped containers or GPU moves.
+
+On startup and hourly, the API protects the newest recorded rollback container
+for each tenant and registration, regardless of age. Older records require a
+verified rollback container and a matching live successor. The API checks
+registrations across tenants, ingestion jobs, outstanding pause records and
+active operations. It skips changed containers and retries failures on the
+next pass. Docker removal uses the full ID without force or volume removal.
+The API never prunes images, networks or other Docker objects.
+
 ## Pinned metadata
 
 `GET /internal/v1/inference/metadata` requires the same trusted gateway token,

@@ -66,8 +66,24 @@ func (coordinator *UpgradeCoordinator) stopPredecessor(ctx context.Context, requ
 	if !confirmed {
 		return "registration_changed"
 	}
-	if err := coordinator.docker.StopContainer(ctx, drainedID); err != nil && !errdefs.IsNotFound(err) {
+	if err := coordinator.docker.StopContainer(ctx, drainedID); err != nil {
+		if errdefs.IsNotFound(err) {
+			return ""
+		}
 		return "stop_failed"
+	}
+	if retention := coordinator.config.Retention; retention != nil && retention.Age > 0 {
+		stopped, err := coordinator.docker.GetContainerInfo(ctx, drainedID)
+		if errdefs.IsNotFound(err) {
+			return ""
+		}
+		if err != nil || stopped.ID != drainedID || old.ImageID == "" || stopped.ImageID != old.ImageID ||
+			stopped.Lifecycle != docker.LifecycleStopped || stopped.FinishedAt.IsZero() {
+			return "retention_unverified"
+		}
+		if err := retention.record(ctx, request, stopped, active); err != nil {
+			return "retention_record_failed"
+		}
 	}
 	return ""
 }
