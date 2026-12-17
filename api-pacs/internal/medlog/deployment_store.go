@@ -428,6 +428,13 @@ func (store *MemoryDeploymentStore) OutboxDocuments() []Document {
 	return out
 }
 
+// IntentCount returns how many intents are retained (tests).
+func (store *MemoryDeploymentStore) IntentCount() int {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return len(store.intents)
+}
+
 // PostgresDeploymentStore persists intents and deployment outbox rows.
 type PostgresDeploymentStore struct {
 	DB *sqlx.DB

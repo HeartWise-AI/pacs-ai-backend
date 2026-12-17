@@ -2,6 +2,7 @@ package modelupgrade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -615,6 +616,229 @@ func TestOperationManagerMedLogStartLeavesSeqOneOnAuditFailure(t *testing.T) {
 	}
 }
 
+func TestOperationManagerMedLogAuthorizationChangeDeniesQueuedActor(t *testing.T) {
+	logredact.SetKeyForTest("test-key-a7-2-authz")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return "aaaaaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("a", 11) + string(rune('0'+ids%10))
+		},
+	}
+	bridge := medlogIntentBridge{writer: writer}
+	repo := newOperationTestRepository()
+	dockerCalls := 0
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls++
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+			AuthorizeActor: func(context.Context, entity.InferenceModelDeploymentOperation) error {
+				return errors.New(apiError.ForbiddenAccess)
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-authz-deny" }
+	var queued func()
+	manager.launch = func(run func()) { queued = run }
+	manager.sleep = func(time.Duration) {}
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "trusted-user", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued == nil {
+		t.Fatal("expected queued run")
+	}
+	queued()
+
+	if dockerCalls != 0 {
+		t.Fatalf("docker calls=%d want 0", dockerCalls)
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationFailed {
+		t.Fatalf("status=%s want FAILED", snap.Status)
+	}
+
+	var denial *medlog.Document
+	for i := range store.OutboxDocuments() {
+		doc := store.OutboxDocuments()[i]
+		if doc.Deployment == nil {
+			continue
+		}
+		if doc.Deployment.Action == medlog.ActionDenied && doc.Deployment.FactKind == medlog.FactRejected {
+			denial = &doc
+			break
+		}
+	}
+	if denial == nil {
+		t.Fatal("expected RecordDenied MedLog fact")
+	}
+	if denial.TenantID != "tenant-1" {
+		t.Fatalf("denial tenant=%s", denial.TenantID)
+	}
+	if denial.Deployment.RegistrationID != "registration-1" {
+		t.Fatalf("registration=%s", denial.Deployment.RegistrationID)
+	}
+	if denial.Deployment.ReasonCode != apiError.ForbiddenAccess {
+		t.Fatalf("reason=%s", denial.Deployment.ReasonCode)
+	}
+	if denial.Deployment.Outcome != "DENIED" {
+		t.Fatalf("outcome=%s", denial.Deployment.Outcome)
+	}
+	raw := string(mustMarshalMedlogDoc(t, denial))
+	for _, marker := range []string{"password=", "Bearer ", "token="} {
+		if strings.Contains(raw, marker) {
+			t.Fatalf("sensitive marker in denial fact")
+		}
+	}
+
+	for _, doc := range store.OutboxDocuments() {
+		if doc.Deployment == nil {
+			continue
+		}
+		switch doc.Deployment.Outcome {
+		case "RUNNING", "COMPLETED":
+			t.Fatalf("activation/running fact written after deny: %+v", doc.Deployment)
+		}
+	}
+
+	if _, err := manager.Get(ctx, "tenant-other", op.ModelID, op.ID); err == nil || err.Error() != apiError.MissingRecord {
+		t.Fatalf("cross-tenant Get err=%v", err)
+	}
+	got, err := manager.Get(ctx, op.TenantID, op.ModelID, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != op.ID || got.TenantID != "tenant-1" {
+		t.Fatalf("same-tenant Get = %+v", got)
+	}
+}
+
+func TestOperationManagerMedLogSSEReconnectReadOnlyNoDuplicateFacts(t *testing.T) {
+	logredact.SetKeyForTest("test-key-a7-2-sse")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return "bbbbbbbb-bbbb-4ccc-8ddd-" + strings.Repeat("b", 11) + string(rune('0'+ids%10))
+		},
+	}
+	bridge := medlogIntentBridge{writer: writer}
+	repo := newOperationTestRepository()
+	publisher := &recordingDeploymentOperationPublisher{}
+	dockerCalls := 0
+	firestoreUpdatesBeforeReconnect := 0
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls++
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		publisher,
+		bridge,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			PublishTimeout: time.Second, TerminalRetryDelays: []time.Duration{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-sse-reconnect" }
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+	manager.sleep = func(time.Duration) {}
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "trusted-user", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deployment")
+	}
+	manager.waitForPublications()
+	if dockerCalls == 0 {
+		t.Fatal("expected docker during initial deployment")
+	}
+	initialDocker := dockerCalls
+	firestoreUpdatesBeforeReconnect = repo.updateCountFor(op.ID)
+	outboxBefore := len(store.OutboxDocuments())
+	intentsBefore := store.IntentCount()
+	if outboxBefore == 0 || intentsBefore == 0 {
+		t.Fatalf("expected durable medlog state before reconnect outbox=%d intents=%d", outboxBefore, intentsBefore)
+	}
+	publishedBefore := len(publisher.sequences())
+
+	// Simulate SSE client disconnect + reconnect/replay: re-publish durable
+	// snapshots and re-read status. This path is read-only for MedLog/Docker.
+	completed := repo.snapshot(op.ID)
+	manager.publish(completed)
+	manager.publish(completed)
+	manager.waitForPublications()
+
+	got, err := manager.Get(ctx, op.TenantID, op.ModelID, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != op.ID || got.Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatalf("status read after reconnect = %+v", got)
+	}
+	if _, err := manager.Get(ctx, "tenant-other", op.ModelID, op.ID); err == nil || err.Error() != apiError.MissingRecord {
+		t.Fatalf("cross-tenant status read err=%v", err)
+	}
+
+	if len(store.OutboxDocuments()) != outboxBefore {
+		t.Fatalf("outbox grew after SSE reconnect: before=%d after=%d", outboxBefore, len(store.OutboxDocuments()))
+	}
+	if store.IntentCount() != intentsBefore {
+		t.Fatalf("intents grew after SSE reconnect: before=%d after=%d", intentsBefore, store.IntentCount())
+	}
+	if dockerCalls != initialDocker {
+		t.Fatalf("docker calls after reconnect=%d want %d", dockerCalls, initialDocker)
+	}
+	if repo.updateCountFor(op.ID) != firestoreUpdatesBeforeReconnect {
+		t.Fatalf("firestore writes after reconnect=%d want %d", repo.updateCountFor(op.ID), firestoreUpdatesBeforeReconnect)
+	}
+	if len(publisher.sequences()) <= publishedBefore {
+		t.Fatalf("expected reconnect replay publications before=%d after=%d", publishedBefore, len(publisher.sequences()))
+	}
+}
+
 func docsForSeq(store *medlog.MemoryDeploymentStore, operationID string, seq int64) []medlog.Document {
 	var out []medlog.Document
 	for _, doc := range store.OutboxDocuments() {
@@ -623,6 +847,15 @@ func docsForSeq(store *medlog.MemoryDeploymentStore, operationID string, seq int
 		}
 	}
 	return out
+}
+
+func mustMarshalMedlogDoc(t *testing.T, doc *medlog.Document) []byte {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 type medlogIntentBridge struct {
