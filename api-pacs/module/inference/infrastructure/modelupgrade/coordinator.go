@@ -421,33 +421,48 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		if referenceErr != nil {
 			return UpgradeResult{}, upgradeFailure(UpgradeStagePull, referenceErr, nil)
 		}
+		pullReference := normalizedImage
 		if coordinator.config.RequireReleaseEvidenceVerification {
 			sourceRevision := ""
-			if version.Provenance != nil && version.Provenance.SourceRevision != nil {
-				sourceRevision = strings.TrimSpace(*version.Provenance.SourceRevision)
+			packagedWeights := ""
+			if version.Provenance != nil {
+				if version.Provenance.SourceRevision != nil {
+					sourceRevision = strings.TrimSpace(*version.Provenance.SourceRevision)
+				}
+				packagedWeights = strings.TrimSpace(version.Provenance.WeightsSHA256)
 			}
-			// B4 attaches the signed bundle the verifier loads by digest.
-			// Require stays off until sites have trust roots and catalog evidence.
+			// The verifier loads the signed bundle by digest. Require stays off
+			// until sites have trust roots and catalog evidence (B4).
 			if err = VerifyReleaseEvidenceBeforeUse(
 				ctx,
 				coordinator.config.ReleaseEvidenceVerifier,
 				true,
 				ReleaseEvidenceVerificationRequest{
-					Mode:           ReleaseEvidenceModeSiteCandidate,
-					ImageReference: version.ImageReference,
-					RegistryDigest: version.ImageDigest,
-					SourceRevision: sourceRevision,
-					BundlePresent:  true,
-					VerifierReady:  coordinator.config.ReleaseEvidenceVerifier != nil,
+					Mode:            ReleaseEvidenceModeSiteCandidate,
+					ImageReference:  version.ImageReference,
+					RegistryDigest:  version.ImageDigest,
+					ModelID:         version.ModelID,
+					ModelVersion:    version.Version,
+					SourceRevision:  sourceRevision,
+					Platform:        "linux/amd64",
+					PackagedWeights: packagedWeights,
 				},
 			); err != nil {
 				return UpgradeResult{}, upgradeFailure(UpgradeStagePull, err, nil)
 			}
+			immutablePull, pullErr := ImmutableDigestPullReference(version.ImageReference, version.ImageDigest)
+			if pullErr != nil {
+				return UpgradeResult{}, upgradeFailure(UpgradeStagePull, pullErr, nil)
+			}
+			pullReference, referenceErr = coordinator.validator.ValidateImageReference(immutablePull, version.ImageDigest)
+			if referenceErr != nil {
+				return UpgradeResult{}, upgradeFailure(UpgradeStagePull, referenceErr, nil)
+			}
 		}
-		if err = coordinator.docker.PullImage(ctx, normalizedImage); err != nil {
+		if err = coordinator.docker.PullImage(ctx, pullReference); err != nil {
 			return UpgradeResult{}, upgradeFailure(UpgradeStagePull, err, nil)
 		}
-		resolvedImage, err = coordinator.validator.ResolveImage(ctx, normalizedImage, version.ImageDigest)
+		resolvedImage, err = coordinator.validator.ResolveImage(ctx, pullReference, version.ImageDigest)
 		if err != nil {
 			return UpgradeResult{}, upgradeFailure(UpgradeStagePull, err, nil)
 		}

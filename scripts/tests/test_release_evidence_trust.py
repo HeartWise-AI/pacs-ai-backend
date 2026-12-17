@@ -249,6 +249,10 @@ class ReleaseEvidenceTrustTests(unittest.TestCase):
         with self.assertRaisesRegex(TRUST.ReleaseEvidenceTrustError, "model version"):
             self.verify(expected_model_version="9.9.9")
 
+    def test_version_downgrade_fails(self):
+        with self.assertRaisesRegex(TRUST.ReleaseEvidenceTrustError, "model version"):
+            self.verify(expected_model_version="2.0.0")
+
     def test_expired_exception_fails(self):
         expired = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat().replace(
             "+00:00", "Z"
