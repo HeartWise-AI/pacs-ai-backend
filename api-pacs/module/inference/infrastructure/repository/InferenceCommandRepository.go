@@ -207,8 +207,7 @@ func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.C
 	data.Name = strings.TrimSpace(data.Name)
 	data.ContainerID = strings.TrimSpace(data.ContainerID)
 	data.DockerImage = strings.TrimSpace(data.DockerImage)
-	keyID, err := registrationIdentityKey(data.TenantID, data.Name)
-	if err != nil || data.ID == "" || data.ContainerID == "" || data.DockerImage == "" {
+	if data.ID == "" || data.ContainerID == "" || data.DockerImage == "" {
 		return errors.New(apiError.InvalidPayload)
 	}
 
@@ -231,7 +230,10 @@ func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.C
 		UpdatedAt:           int(time.Now().Unix()),
 	}
 	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(data.ID)
-	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
+	keyRef, err := registrationIdentityDocRef(firestoreClient, data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
 		existingKey, keyErr := loadRegistrationKey(transaction, keyRef)

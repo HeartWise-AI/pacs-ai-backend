@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"unicode"
@@ -8,9 +10,11 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-// RegistrationIdentityKey is the durable create-only document ID for one tenant
-// registration name. Display-label case does not create a second slot. The
-// tenant segment is trimmed but not case-folded, matching the Firestore key.
+// RegistrationIdentityKey is the durable create-only Firestore document ID for
+// one tenant registration name. It is a single path segment (hex SHA-256) so it
+// is safe for Collection(...).Doc(...). Display-label case does not create a
+// second slot; the tenant input is trimmed but not case-folded. Readable
+// tenant_id and name stay on the key document fields.
 func RegistrationIdentityKey(tenantID, name string) (string, error) {
 	return registrationIdentityKey(tenantID, name)
 }
@@ -26,7 +30,8 @@ func registrationIdentityKey(tenantID, name string) (string, error) {
 	for _, r := range name {
 		normalized.WriteRune(unicode.ToLower(r))
 	}
-	return tenantID + "/" + normalized.String(), nil
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + normalized.String()))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 type registrationNameClaim struct {

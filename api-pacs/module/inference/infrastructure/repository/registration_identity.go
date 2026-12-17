@@ -35,8 +35,7 @@ func (repository *InferenceCommandRepository) ReserveInferenceModelRegistration(
 	data.ModelID = strings.TrimSpace(data.ModelID)
 	data.TenantID = strings.TrimSpace(data.TenantID)
 	data.Name = strings.TrimSpace(data.Name)
-	keyID, err := registrationIdentityKey(data.TenantID, data.Name)
-	if err != nil || data.ModelID == "" {
+	if data.ModelID == "" {
 		return errors.New(apiError.InvalidPayload)
 	}
 
@@ -46,8 +45,11 @@ func (repository *InferenceCommandRepository) ReserveInferenceModelRegistration(
 		return errors.New(apiError.FirestoreError)
 	}
 
+	keyRef, err := registrationIdentityDocRef(firestoreClient, data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 	var model entity.InferenceModel
-	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 	models := firestoreClient.Collection(model.GetModelName())
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
 		legacy, legacyErr := loadLegacyRegistrationClaims(transaction, models, data.TenantID)
@@ -81,8 +83,7 @@ func (repository *InferenceCommandRepository) ReleaseInferenceModelRegistration(
 	data.ModelID = strings.TrimSpace(data.ModelID)
 	data.TenantID = strings.TrimSpace(data.TenantID)
 	data.Name = strings.TrimSpace(data.Name)
-	keyID, err := registrationIdentityKey(data.TenantID, data.Name)
-	if err != nil || data.ModelID == "" {
+	if data.ModelID == "" {
 		return errors.New(apiError.InvalidPayload)
 	}
 
@@ -92,7 +93,10 @@ func (repository *InferenceCommandRepository) ReleaseInferenceModelRegistration(
 		return errors.New(apiError.FirestoreError)
 	}
 
-	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
+	keyRef, err := registrationIdentityDocRef(firestoreClient, data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
 		existing, existingErr := loadRegistrationKey(transaction, keyRef)
 		if existingErr != nil {
@@ -153,11 +157,10 @@ func deleteRegistrationKeyInTransaction(
 	client *firestore.Client,
 	tenantID, name, modelID string,
 ) error {
-	keyID, err := registrationIdentityKey(tenantID, name)
+	keyRef, err := registrationIdentityDocRef(client, tenantID, name)
 	if err != nil {
 		return err
 	}
-	keyRef := client.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 	existing, existingErr := loadRegistrationKey(transaction, keyRef)
 	if existingErr != nil {
 		return existingErr
@@ -170,6 +173,16 @@ func deleteRegistrationKeyInTransaction(
 		return nil
 	}
 	return transaction.Delete(keyRef)
+}
+
+// registrationIdentityDocRef resolves the single-segment Firestore document for
+// a tenant registration name. All reserve/release/insert/delete paths use this.
+func registrationIdentityDocRef(client *firestore.Client, tenantID, name string) (*firestore.DocumentRef, error) {
+	keyID, err := registrationIdentityKey(tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	return client.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID), nil
 }
 
 func mapRegistrationIdentityError(err error) error {

@@ -1,6 +1,12 @@
 package repository
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -13,19 +19,119 @@ import (
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 )
 
-func TestRegistrationIdentityKeyNormalizesDisplayLabelCaseOnly(t *testing.T) {
+func TestRegistrationIdentityKeyIsValidFirestoreDocumentID(t *testing.T) {
 	first, err := RegistrationIdentityKey("tenant-a", "CathEF-CLIP")
 	require.NoError(t, err)
 	second, err := RegistrationIdentityKey(" tenant-a ", "cathef-clip")
 	require.NoError(t, err)
-	require.Equal(t, "tenant-a/cathef-clip", first)
-	require.Equal(t, first, second)
+	require.Equal(t, first, second, "display-label case must not create a second slot")
+	require.NotContains(t, first, "/")
+	require.Regexp(t, regexp.MustCompile(`^[0-9a-f]{64}$`), first)
+	require.NotEqual(t, ".", first)
+	require.NotEqual(t, "..", first)
+	require.LessOrEqual(t, len(first), 1500)
 
 	left, err := RegistrationIdentityKey("Tenant-A", "Model")
 	require.NoError(t, err)
 	right, err := RegistrationIdentityKey("tenant-a", "Model")
 	require.NoError(t, err)
-	require.NotEqual(t, left, right, "tenant segment must not be case-folded")
+	require.NotEqual(t, left, right, "tenant input must not be case-folded")
+}
+
+func TestRegistrationIdentityKeySeparatesSlashContainingSegments(t *testing.T) {
+	abC, err := RegistrationIdentityKey("a/b", "c")
+	require.NoError(t, err)
+	aBc, err := RegistrationIdentityKey("a", "b/c")
+	require.NoError(t, err)
+	require.NotEqual(t, abC, aBc, "slash in tenant vs name must not collide under concatenation")
+	require.NotContains(t, abC, "/")
+	require.NotContains(t, aBc, "/")
+
+	withSlashName, err := RegistrationIdentityKey("tenant-a", "foo/bar")
+	require.NoError(t, err)
+	plain, err := RegistrationIdentityKey("tenant-a", "foobar")
+	require.NoError(t, err)
+	require.NotEqual(t, withSlashName, plain)
+}
+
+func TestRegistrationIdentityCallSitesUseDocRefHelper(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	dir := filepath.Dir(thisFile)
+	fset := token.NewFileSet()
+
+	callSites := map[string]bool{
+		"ReserveInferenceModelRegistration":  false,
+		"ReleaseInferenceModelRegistration":  false,
+		"InsertInferenceModel":               false,
+		"deleteRegistrationKeyInTransaction": false,
+	}
+	var helperBuildsDoc bool
+	for _, name := range []string{"registration_identity.go", "InferenceCommandRepository.go"} {
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(node ast.Node) bool {
+			fn, ok := node.(*ast.FuncDecl)
+			if !ok || fn.Name == nil || fn.Body == nil {
+				return true
+			}
+			fnName := fn.Name.Name
+			if fnName == "registrationIdentityDocRef" {
+				ast.Inspect(fn.Body, func(inner ast.Node) bool {
+					if callUsesRegistrationKeyCollectionDoc(inner) {
+						helperBuildsDoc = true
+					}
+					return true
+				})
+				return false
+			}
+			if _, wanted := callSites[fnName]; !wanted {
+				return true
+			}
+			ast.Inspect(fn.Body, func(inner ast.Node) bool {
+				require.False(t, callUsesRegistrationKeyCollectionDoc(inner),
+					"%s must not call Collection(inferenceModelRegistrationKeyCollection).Doc directly", fnName)
+				call, ok := inner.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := call.Fun.(*ast.Ident)
+				if ok && ident.Name == "registrationIdentityDocRef" {
+					callSites[fnName] = true
+				}
+				return true
+			})
+			return false
+		})
+	}
+	require.True(t, helperBuildsDoc, "registrationIdentityDocRef must build the Collection(...).Doc path")
+	for name, used := range callSites {
+		require.True(t, used, "%s must call registrationIdentityDocRef", name)
+	}
+}
+
+func callUsesRegistrationKeyCollectionDoc(node ast.Node) bool {
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel == nil || sel.Sel.Name != "Doc" {
+		return false
+	}
+	outer, ok := sel.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	outerSel, ok := outer.Fun.(*ast.SelectorExpr)
+	if !ok || outerSel.Sel == nil || outerSel.Sel.Name != "Collection" {
+		return false
+	}
+	if len(outer.Args) != 1 {
+		return false
+	}
+	ident, ok := outer.Args[0].(*ast.Ident)
+	return ok && ident.Name == "inferenceModelRegistrationKeyCollection"
 }
 
 func TestDecideRegistrationReserveDuplicateAndCaseRename(t *testing.T) {
@@ -168,4 +274,7 @@ func TestRegistrationIdentityLedgerConcurrentReservesExactlyOneWins(t *testing.T
 	require.Equal(t, int64(1), successes.Load())
 	require.Equal(t, int64(goroutines-1), duplicates.Load())
 	require.Len(t, ledger.keys, 1)
+	for keyID := range ledger.keys {
+		require.NotContains(t, keyID, "/", "ledger must store Firestore-safe document IDs")
+	}
 }
