@@ -28,8 +28,9 @@ import (
 	"api-pacs/internal/logredact"
 )
 
-// SchemaVersion names the document format written now. Version 1 documents
-// (written before triggers, feedback and model kinds were fields) stay valid.
+// SchemaVersion names the clinical document format written now. Version 1
+// documents (written before triggers, feedback and model kinds were fields)
+// stay valid. Deployment documents use SchemaVersion3.
 const SchemaVersion = "pacs-ai-medlog/2"
 
 // SchemaVersion1 is the first format, still accepted on read and verify.
@@ -51,6 +52,11 @@ const (
 
 var eventTypes = map[string]bool{
 	InferenceStart: true, InternalArtifact: true, HumanOutput: true, UserFeedback: true, Outcome: true, Annotation: true,
+	Deployment: true,
+}
+
+func acceptedSchemaVersion(version string) bool {
+	return version == SchemaVersion || version == SchemaVersion1 || version == SchemaVersion3
 }
 
 // Code systems of the coded values.
@@ -144,27 +150,28 @@ type Chain struct {
 
 // Document is one event as stored in Elasticsearch.
 type Document struct {
-	Timestamp     string         `json:"@timestamp"`
-	SchemaVersion string         `json:"schema_version"`
-	EventID       string         `json:"event_id"`
-	EventType     string         `json:"event_type"`
-	RunID         string         `json:"run_id"`
-	ParentEventID string         `json:"parent_event_id,omitempty"`
-	EventTime     string         `json:"event_time"`
-	ReceivedTime  string         `json:"received_time"`
-	TenantID      string         `json:"tenant_id"`
-	Producer      string         `json:"producer,omitempty"`
-	Trigger       *Code          `json:"trigger,omitempty"`
-	Actor         Actor          `json:"actor"`
-	Model         *Model         `json:"model,omitempty"`
-	Target        *Target        `json:"target,omitempty"`
-	Modality      string         `json:"modality,omitempty"`
-	Status        *Code          `json:"status,omitempty"`
-	Reason        *Code          `json:"reason,omitempty"`
-	OutputRef     *Ref           `json:"output_ref,omitempty"`
-	Feedback      *Feedback      `json:"feedback,omitempty"`
-	X             map[string]any `json:"x,omitempty"`
-	Chain         Chain          `json:"chain"`
+	Timestamp     string             `json:"@timestamp"`
+	SchemaVersion string             `json:"schema_version"`
+	EventID       string             `json:"event_id"`
+	EventType     string             `json:"event_type"`
+	RunID         string             `json:"run_id"`
+	ParentEventID string             `json:"parent_event_id,omitempty"`
+	EventTime     string             `json:"event_time"`
+	ReceivedTime  string             `json:"received_time"`
+	TenantID      string             `json:"tenant_id"`
+	Producer      string             `json:"producer,omitempty"`
+	Trigger       *Code              `json:"trigger,omitempty"`
+	Actor         Actor              `json:"actor"`
+	Model         *Model             `json:"model,omitempty"`
+	Target        *Target            `json:"target,omitempty"`
+	Modality      string             `json:"modality,omitempty"`
+	Status        *Code              `json:"status,omitempty"`
+	Reason        *Code              `json:"reason,omitempty"`
+	OutputRef     *Ref               `json:"output_ref,omitempty"`
+	Feedback      *Feedback          `json:"feedback,omitempty"`
+	Deployment    *DeploymentPayload `json:"deployment,omitempty"`
+	X             map[string]any     `json:"x,omitempty"`
+	Chain         Chain              `json:"chain"`
 }
 
 var (
@@ -191,17 +198,29 @@ func invalid(format string, args ...any) error {
 // check the chain fields (see VerifyChain) nor that the parent exists, which
 // the outbox's foreign key enforces.
 func (d *Document) Validate(now time.Time) error {
-	if d.SchemaVersion != SchemaVersion && d.SchemaVersion != SchemaVersion1 {
-		return invalid("schema_version %q", d.SchemaVersion)
+	if !acceptedSchemaVersion(d.SchemaVersion) {
+		return invalid("schema_version is not accepted")
 	}
 	if !uuidPattern.MatchString(d.EventID) {
 		return invalid("event_id must be a lower-case UUID")
 	}
 	if !eventTypes[d.EventType] {
-		return invalid("event_type %q", d.EventType)
+		return invalid("event_type is not accepted")
 	}
 	if strings.TrimSpace(d.RunID) == "" || len(d.RunID) > 128 {
 		return invalid("run_id is required")
+	}
+	if d.EventType == Deployment {
+		return d.validateDeployment(now)
+	}
+	if d.SchemaVersion == SchemaVersion3 {
+		return invalid("schema_version %s is reserved for deployment events", SchemaVersion3)
+	}
+	if d.Deployment != nil {
+		return invalid("deployment payload is only allowed on deployment events")
+	}
+	if strings.HasPrefix(d.RunID, "deploy:") {
+		return invalid("deploy: run_id is reserved for deployment events")
 	}
 	switch {
 	case d.ParentEventID != "" && !uuidPattern.MatchString(d.ParentEventID):
@@ -317,6 +336,99 @@ func (d *Document) Validate(now time.Time) error {
 		if !localPattern.MatchString(key) {
 			return invalid("local field %q must be x-<name>", key)
 		}
+	}
+	return nil
+}
+
+// validateDeployment enforces the A7.1 deployment contract: no clinical
+// parent/target/feedback, bounded deploy: run_id, and a typed payload.
+func (d *Document) validateDeployment(now time.Time) error {
+	if d.SchemaVersion != SchemaVersion3 {
+		return invalid("deployment events require schema_version %s", SchemaVersion3)
+	}
+	if d.Deployment == nil {
+		return invalid("deployment events need a deployment payload")
+	}
+	if len(d.X) > 0 {
+		return invalid("deployment events must not set x fields")
+	}
+	if d.ParentEventID != "" {
+		return invalid("deployment events must not set parent_event_id")
+	}
+	if d.Target != nil {
+		return invalid("deployment events must not set a clinical target")
+	}
+	if d.Feedback != nil {
+		return invalid("deployment events must not set feedback")
+	}
+	if d.OutputRef != nil {
+		return invalid("deployment events must not set output_ref")
+	}
+	if d.Modality != "" {
+		return invalid("deployment events must not set modality")
+	}
+	if d.Trigger != nil {
+		return invalid("deployment events must not set a clinical trigger")
+	}
+	if !strings.HasPrefix(d.RunID, RunIDPrefixOperation) && !strings.HasPrefix(d.RunID, RunIDPrefixCorrelation) {
+		return invalid("deployment run_id must use deploy:op: or deploy:corr:")
+	}
+	if strings.TrimSpace(d.TenantID) == "" {
+		return invalid("tenant_id is required")
+	}
+	eventTime, err := time.Parse(time.RFC3339Nano, d.EventTime)
+	if err != nil {
+		return invalid("event_time must be RFC 3339")
+	}
+	if eventTime.After(now.Add(maxClockSkew)) {
+		return invalid("event_time is in the future")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, d.ReceivedTime); err != nil {
+		return invalid("received_time must be RFC 3339")
+	}
+	if d.Timestamp != d.EventTime {
+		return invalid("@timestamp must equal event_time")
+	}
+	if err := validDeploymentCode("actor.type", &d.Actor.Type, SystemActorType); err != nil {
+		return err
+	}
+	if d.Actor.ID != "" && !logredact.IsPseudonym(d.Actor.ID) {
+		return invalid("actor.id must be a pseudonym")
+	}
+	if d.Model != nil && strings.TrimSpace(d.Model.Name) == "" {
+		return invalid("model.name is required")
+	}
+	if d.Model != nil && !modelKinds[d.Model.Kind] {
+		return invalid("model.kind is not an allowed code")
+	}
+	if d.Producer != "" && !codePattern.MatchString(d.Producer) {
+		return invalid("producer is invalid")
+	}
+	if d.Status != nil {
+		if err := validDeploymentCode("status", d.Status, ""); err != nil {
+			return err
+		}
+	}
+	if d.Reason != nil {
+		if err := validDeploymentCode("reason", d.Reason, ""); err != nil {
+			return err
+		}
+	}
+	if err := validateDeploymentPayload(d.Deployment); err != nil {
+		return err
+	}
+	return assertDeploymentEnvelopeConsistency(d)
+}
+
+func validDeploymentCode(field string, code *Code, system string) error {
+	if code.System == "" || !strings.HasPrefix(code.System, "https://") {
+		return invalid("%s.system must be a code system URL", field)
+	}
+	if system != "" && code.System != system {
+		return invalid("%s.system must be the expected code system", field)
+	}
+	if !codePattern.MatchString(code.Code) {
+		return invalid("%s.code is invalid", field)
 	}
 	return nil
 }

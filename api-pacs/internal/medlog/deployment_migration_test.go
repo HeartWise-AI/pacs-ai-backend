@@ -1,0 +1,115 @@
+package medlog
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/jmoiron/sqlx"
+)
+
+func migrationRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "infrastructures", "database", "postgresql", "migrations"))
+}
+
+func TestMigration000025IsAdditiveAndForwardCompatible(t *testing.T) {
+	root := migrationRoot(t)
+	up, err := os.ReadFile(filepath.Join(root, "000025_medlog_deployment_events.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile(filepath.Join(root, "000025_medlog_deployment_events.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(up)
+	for _, want := range []string{
+		"ADD COLUMN IF NOT EXISTS site_id",
+		"ADD COLUMN IF NOT EXISTS operation_id",
+		"ADD COLUMN IF NOT EXISTS operation_seq",
+		"ADD COLUMN IF NOT EXISTS fact_kind",
+		"ADD COLUMN IF NOT EXISTS deployment_payload_digest",
+		"'deployment'",
+		"medlog_outbox_deployment_dedupe_idx",
+		"site_id, tenant_id, operation_id, operation_seq, fact_kind",
+		"fact_kind IS NOT NULL AND fact_kind IN ('committed', 'rejected', 'uncertain')",
+		"run_id LIKE 'deploy:%'",
+		"NOT VALID",
+		"VALIDATE CONSTRAINT",
+		"medlog_outbox_deployment_tenant_operation_idx",
+		"AND fact_kind IS NOT NULL",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("up migration missing %q", want)
+		}
+	}
+	if strings.Contains(text, "medlog_outbox_deployment_registration_idx") {
+		t.Fatal("index name must match (tenant_id, operation_id) columns")
+	}
+	downText := string(down)
+	if !strings.Contains(downText, "Data-preserving") {
+		t.Fatal("down migration must document data-preserving downgrade")
+	}
+	if strings.Contains(downText, "DELETE FROM medlog_outbox") {
+		t.Fatal("down migration must not delete outbox rows")
+	}
+	if !strings.Contains(downText, "medlog_outbox_deployment_tenant_operation_idx") {
+		t.Fatal("down migration must drop tenant_operation_idx")
+	}
+}
+
+func TestDeploymentDedupeSQLSurvivesNamedQueryCompilation(t *testing.T) {
+	const statement = `
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			document, dedupe_key, request_digest
+		) VALUES (
+			CAST(:event_id AS uuid), :tenant_id, :event_type, :run_id, :event_time, :producer,
+			:site_id, :operation_id, :operation_seq, :fact_kind, :deployment_payload_digest,
+			CAST(:document AS jsonb), :dedupe_key, :request_digest
+		)
+		ON CONFLICT (event_id) DO NOTHING
+		RETURNING seq`
+	compiled, args, err := sqlx.Named(statement, map[string]interface{}{
+		"event_id":                  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		"tenant_id":                 "tenant-a",
+		"event_type":                Deployment,
+		"run_id":                    "deploy:op:operation-1",
+		"event_time":                testNow,
+		"producer":                  ProducerAPIPacs,
+		"site_id":                   "site-a",
+		"operation_id":              "operation-1",
+		"operation_seq":             int64(1),
+		"fact_kind":                 FactCommitted,
+		"deployment_payload_digest": strings.Repeat("a", 64),
+		"document":                  `{}`,
+		"dedupe_key":                "deploy:site-a:tenant-a:operation-1:1:committed",
+		"request_digest":            strings.Repeat("b", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(compiled, "::") {
+		t.Fatalf("named compilation left :: cast: %s", compiled)
+	}
+	if !strings.Contains(compiled, "CAST(? AS uuid)") || !strings.Contains(compiled, "CAST(? AS jsonb)") {
+		t.Fatalf("expected CAST placeholders, got %s", compiled)
+	}
+	if len(args) < 10 {
+		t.Fatalf("args=%d", len(args))
+	}
+}
+
+func TestDeploymentDatabaseConstraintCoverageSkippedWithoutHarness(t *testing.T) {
+	if os.Getenv("MEDLOG_IT_PG_DSN") == "" {
+		t.Skip("SKIPPED_DB_COVERAGE: set MEDLOG_IT_PG_DSN (via internal/medlog/integration.sh) to exercise migration 000025 constraints")
+	}
+}

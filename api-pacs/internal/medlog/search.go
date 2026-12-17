@@ -23,6 +23,11 @@ func SearchQuery(tenantID, text string, from, to time.Time, size int) []byte {
 		map[string]any{"range": map[string]any{"@timestamp": map[string]any{
 			"gte": FormatTime(from), "lte": FormatTime(to),
 		}}},
+		// Admin AI usage search/export is clinical totals only; deployment
+		// audit facts are excluded (IsClinicalEventType / ClinicalEventTypes).
+		map[string]any{"bool": map[string]any{"must_not": []any{
+			map[string]any{"term": map[string]any{"event_type": Deployment}},
+		}}},
 	}
 	text = strings.TrimSpace(text)
 	if text != "" && text != tenantID {
