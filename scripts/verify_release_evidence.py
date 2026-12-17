@@ -2,7 +2,10 @@
 """CLI: verify signed release evidence before use (issue #825 / B3).
 
 A4 site workers and registration must fail closed when verification fails or
-when the verifier/policy/trust root is unavailable.
+when the verifier/policy/trust root is unavailable. Catalog bindings
+(--expected-digest, --expected-model-id, --expected-model-version,
+--expected-source-revision) are required; site_candidate/mirror/offline_bundle
+also require --expected-platform and --packaged-weights-sha256.
 """
 
 from __future__ import annotations

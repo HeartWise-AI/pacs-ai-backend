@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Sign and verify immutable model-image release evidence (B3 / issue #825).
 
-Dry-run signing uses synthetic HMAC key material only. No cosign, KMS, or
-registry credentials are required or accepted. Production cosign/OIDC wiring
-stays disabled until a later authorized change.
+Dry-run signing uses synthetic HMAC-SHA256-DRY-RUN key material only. No cosign,
+KMS, or registry credentials are required or accepted. Signature identity fields
+are self-asserted for dry-run fixtures (not OIDC-proven). Production cosign/OIDC
+wiring stays disabled until a later authorized change.
 
 A4 (site worker) and registration paths must call verify_before_use and treat
 any error, including verifier/policy/trust-root unavailability, as a hard deny.
@@ -19,7 +20,7 @@ import json
 import re
 from collections.abc import Mapping, MutableMapping, Sequence
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +30,14 @@ KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 
 SCHEMA_VERSION = 1
-SIGNING_ALGORITHM = "HMAC-SHA256"
+SIGNING_ALGORITHM = "HMAC-SHA256-DRY-RUN"
 DEFAULT_PLATFORM = "linux/amd64"
 TRUSTED_WORKFLOW_PATH = ".github/workflows/publish-model-image.yml"
+ELIGIBILITY_WORKFLOW_PATH = ".github/workflows/evaluate-release-eligibility.yml"
 DEFAULT_ISSUER = "https://token.actions.githubusercontent.com"
+DEFAULT_SIGNATURE_VALIDITY_DAYS = 90
+DEFAULT_MAX_EXCEPTION_DAYS = 90
+ELIGIBILITY_KIND = "model-release-eligibility"
 
 # Modes A4 / registration / recovery must pass through verify_before_use.
 VERIFY_MODES = frozenset(
@@ -45,6 +50,9 @@ VERIFY_MODES = frozenset(
     }
 )
 
+# Modes that also require platform + packaged weights catalog bindings.
+STRICT_BINDING_MODES = frozenset({"site_candidate", "mirror", "offline_bundle"})
+
 
 class ReleaseEvidenceTrustError(RuntimeError):
     """Signed release evidence failed policy or cryptographic checks."""
@@ -52,6 +60,10 @@ class ReleaseEvidenceTrustError(RuntimeError):
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _format_time(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _parse_time(value: Any, field: str) -> datetime:
@@ -88,9 +100,21 @@ def require_digest(value: Any, field: str) -> str:
     return digest
 
 
+def _reject_duplicate_keys(pairs: Sequence[tuple[Any, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ReleaseEvidenceTrustError(f"duplicate JSON object key: {key}")
+        result[str(key)] = value
+    return result
+
+
 def load_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+        )
     except FileNotFoundError as exc:
         raise ReleaseEvidenceTrustError(f"{label} not found: {path}") from exc
     except json.JSONDecodeError as exc:
@@ -104,14 +128,19 @@ def write_json(path: Path, value: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
-        json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
     )
     temporary.replace(path)
 
 
 def canonical_json(value: Any) -> bytes:
     return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
     ).encode("utf-8")
 
 
@@ -168,6 +197,22 @@ def decode_key_material(value: str) -> bytes:
     return key
 
 
+def normalize_identity(identity: Mapping[str, Any], *, field: str = "identity") -> dict[str, Any]:
+    return {
+        "issuer": require_string(identity.get("issuer"), f"{field}.issuer"),
+        "repository": require_string(identity.get("repository"), f"{field}.repository"),
+        "workflowPath": require_string(
+            identity.get("workflowPath"), f"{field}.workflowPath"
+        ),
+        "workflowRef": require_string(identity.get("workflowRef"), f"{field}.workflowRef"),
+        "ref": require_string(identity.get("ref"), f"{field}.ref"),
+        "assertion": require_string(
+            identity.get("assertion", "self-asserted-dry-run"),
+            f"{field}.assertion",
+        ),
+    }
+
+
 def build_signing_payload(bundle: Mapping[str, Any]) -> dict[str, Any]:
     artifact = require_mapping(bundle.get("artifact"), "artifact")
     release = require_mapping(bundle.get("releaseEvidence"), "releaseEvidence")
@@ -175,12 +220,17 @@ def build_signing_payload(bundle: Mapping[str, Any]) -> dict[str, Any]:
     sbom = require_mapping(bundle.get("sbom"), "sbom")
     provenance = require_mapping(bundle.get("provenance"), "provenance")
     scan = require_mapping(bundle.get("scan"), "scan")
-    identity = require_mapping(
-        require_mapping(bundle.get("signature"), "signature").get("identity"),
-        "signature.identity",
+    publishing = require_mapping(bundle.get("publishing"), "publishing")
+    identity = normalize_identity(
+        require_mapping(bundle.get("identity"), "identity"),
+        field="identity",
     )
     return {
         "schemaVersion": SCHEMA_VERSION,
+        "status": require_string(bundle.get("status"), "status"),
+        "mode": require_string(bundle.get("mode"), "mode"),
+        "issuedAt": require_string(bundle.get("issuedAt"), "issuedAt"),
+        "notAfter": require_string(bundle.get("notAfter"), "notAfter"),
         "artifact": {
             "imageRepository": require_string(
                 artifact.get("imageRepository"), "artifact.imageRepository"
@@ -211,23 +261,25 @@ def build_signing_payload(bundle: Mapping[str, Any]) -> dict[str, Any]:
         "sbomDigest": require_digest(sbom.get("digest"), "sbom.digest"),
         "provenanceDigest": require_digest(provenance.get("digest"), "provenance.digest"),
         "scanDigest": sha256_digest(canonical_json(scan)),
-        "identity": {
-            "issuer": require_string(identity.get("issuer"), "signature.identity.issuer"),
-            "repository": require_string(
-                identity.get("repository"), "signature.identity.repository"
+        "publishing": {
+            "registrySignaturePublished": bool(
+                publishing.get("registrySignaturePublished", False)
             ),
-            "workflowPath": require_string(
-                identity.get("workflowPath"), "signature.identity.workflowPath"
-            ),
-            "workflowRef": require_string(
-                identity.get("workflowRef"), "signature.identity.workflowRef"
-            ),
-            "ref": require_string(identity.get("ref"), "signature.identity.ref"),
+            "cosignEnabled": bool(publishing.get("cosignEnabled", False)),
         },
+        "identity": identity,
     }
 
 
-def sign_payload(payload: Mapping[str, Any], *, key_id: str, key: bytes) -> dict[str, Any]:
+def sign_payload(
+    payload: Mapping[str, Any],
+    *,
+    key_id: str,
+    key: bytes,
+    identity: Mapping[str, Any],
+    issued_at: str,
+    not_after: str,
+) -> dict[str, Any]:
     if not KEY_ID_PATTERN.fullmatch(key_id):
         raise ReleaseEvidenceTrustError("signature.keyId is invalid")
     payload_bytes = canonical_json(payload)
@@ -238,7 +290,9 @@ def sign_payload(payload: Mapping[str, Any], *, key_id: str, key: bytes) -> dict
         "keyId": key_id,
         "payloadDigest": digest,
         "value": signature,
-        "signedAt": _utc_now().isoformat().replace("+00:00", "Z"),
+        "issuedAt": issued_at,
+        "notAfter": not_after,
+        "identity": normalize_identity(identity, field="signature.identity"),
     }
 
 
@@ -307,6 +361,15 @@ def load_verifier_policy(path: Path) -> dict[str, Any]:
     for severity in allowed_severities:
         if severity not in SEVERITIES:
             raise ReleaseEvidenceTrustError(f"unsupported block severity {severity}")
+    revoked_digests = policy.get("revokedDigests", [])
+    if not isinstance(revoked_digests, list):
+        raise ReleaseEvidenceTrustError("policy.revokedDigests must be a list")
+    accepted_retired = policy.get("acceptedRetiredDigests", [])
+    if not isinstance(accepted_retired, list):
+        raise ReleaseEvidenceTrustError("policy.acceptedRetiredDigests must be a list")
+    max_exception_days = scan.get("maxExceptionDays", DEFAULT_MAX_EXCEPTION_DAYS)
+    if not isinstance(max_exception_days, int) or max_exception_days <= 0:
+        raise ReleaseEvidenceTrustError("policy.scan.maxExceptionDays must be a positive integer")
     return {
         "schemaVersion": SCHEMA_VERSION,
         "requireSignature": bool(policy.get("requireSignature", True)),
@@ -329,8 +392,16 @@ def load_verifier_policy(path: Path) -> dict[str, Any]:
             "policyId": require_string(scan.get("policyId"), "policy.scan.policyId"),
             "blockSeverities": [str(item) for item in allowed_severities],
             "requireScannerEvidence": bool(scan.get("requireScannerEvidence", True)),
+            "maxExceptionDays": max_exception_days,
         },
         "rejectCandidateForStable": bool(policy.get("rejectCandidateForStable", True)),
+        "revokedDigests": [
+            require_digest(item, "policy.revokedDigests[]") for item in revoked_digests
+        ],
+        "acceptedRetiredDigests": [
+            require_digest(item, "policy.acceptedRetiredDigests[]")
+            for item in accepted_retired
+        ],
     }
 
 
@@ -370,22 +441,91 @@ def build_artifact_from_release_evidence(
     }
 
 
-def default_eligibility_placeholder(
+def fixture_eligible_evidence(
+    source_revision: str,
+    model_id: str,
+    model_version: str,
+    *,
+    repository: str = "HeartWise-AI/pacs-ai-backend",
+) -> dict[str, Any]:
+    """B2-shaped eligible evidence for tests/fixtures only (not a silent sign default)."""
+    revision = require_string(source_revision, "source_revision")
+    if not GIT_REVISION_PATTERN.fullmatch(revision):
+        raise ReleaseEvidenceTrustError("fixture eligibility source revision must be a full Git SHA")
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "kind": ELIGIBILITY_KIND,
+        "verdict": "eligible",
+        "source": {
+            "repository": repository,
+            "revision": revision,
+        },
+        "model": {
+            "id": require_string(model_id, "model_id"),
+            "version": require_string(model_version, "model_version"),
+        },
+        "producer": {
+            "eventName": "push",
+            "runId": "1",
+            "runAttempt": "1",
+            "workflowPath": ELIGIBILITY_WORKFLOW_PATH,
+            "workflowFile": ELIGIBILITY_WORKFLOW_PATH,
+            "ref": "refs/heads/master",
+        },
+    }
+
+
+def _eligibility_source_revision(eligibility: Mapping[str, Any]) -> str:
+    if "sourceRevision" in eligibility:
+        return require_string(eligibility.get("sourceRevision"), "eligibility.sourceRevision")
+    source = require_mapping(eligibility.get("source"), "eligibility.source")
+    return require_string(source.get("revision"), "eligibility.source.revision")
+
+
+def _eligibility_model_id(eligibility: Mapping[str, Any]) -> str:
+    if "modelId" in eligibility:
+        return require_string(eligibility.get("modelId"), "eligibility.modelId")
+    model = require_mapping(eligibility.get("model"), "eligibility.model")
+    return require_string(model.get("id"), "eligibility.model.id")
+
+
+def _eligibility_model_version(eligibility: Mapping[str, Any]) -> str:
+    if "modelVersion" in eligibility:
+        return require_string(eligibility.get("modelVersion"), "eligibility.modelVersion")
+    model = require_mapping(eligibility.get("model"), "eligibility.model")
+    return require_string(model.get("version"), "eligibility.model.version")
+
+
+def validate_eligibility(
+    eligibility: Mapping[str, Any],
     *,
     source_revision: str,
     model_id: str,
     model_version: str,
-) -> dict[str, Any]:
-    """B2 binds real Unit-tests evidence; B3 only requires a digestable object."""
-    return {
-        "schemaVersion": 1,
-        "verdict": "eligible",
-        "sourceRevision": source_revision,
-        "modelId": model_id,
-        "modelVersion": model_version,
-        "binding": "b2-placeholder",
-        "note": "Replace with B2 eligibility evidence before protected publication.",
-    }
+) -> None:
+    if eligibility.get("binding") == "b2-placeholder":
+        raise ReleaseEvidenceTrustError("b2-placeholder eligibility is rejected")
+    kind = require_string(eligibility.get("kind"), "eligibility.kind")
+    if kind != ELIGIBILITY_KIND:
+        raise ReleaseEvidenceTrustError(
+            f"eligibility.kind must be {ELIGIBILITY_KIND}"
+        )
+    verdict = require_string(eligibility.get("verdict"), "eligibility.verdict")
+    if verdict != "eligible":
+        raise ReleaseEvidenceTrustError(
+            f"eligibility verdict must be eligible (got {verdict})"
+        )
+    actual_revision = _eligibility_source_revision(eligibility)
+    if actual_revision != source_revision:
+        raise ReleaseEvidenceTrustError(
+            "eligibility source revision does not match artifact"
+        )
+    if _eligibility_model_id(eligibility) != model_id:
+        raise ReleaseEvidenceTrustError("eligibility model id does not match artifact")
+    if _eligibility_model_version(eligibility) != model_version:
+        raise ReleaseEvidenceTrustError(
+            "eligibility model version does not match artifact"
+        )
 
 
 def default_fixture_scan(
@@ -399,7 +539,7 @@ def default_fixture_scan(
         "scanner": "fixture-scanner",
         "policyId": policy_id,
         "status": status,
-        "completedAt": _utc_now().isoformat().replace("+00:00", "Z"),
+        "completedAt": _format_time(_utc_now()),
         "findings": [dict(item) for item in (findings or ())],
         "exceptions": [dict(item) for item in (exceptions or ())],
     }
@@ -409,6 +549,7 @@ def evaluate_scan_policy(
     scan: Mapping[str, Any],
     policy: Mapping[str, Any],
     *,
+    artifact_digest: str,
     now: datetime | None = None,
 ) -> None:
     scan_policy = require_mapping(policy.get("scan"), "policy.scan")
@@ -430,29 +571,48 @@ def evaluate_scan_policy(
     if not isinstance(exceptions, list):
         raise ReleaseEvidenceTrustError("scan.exceptions must be a list")
 
-    active_exceptions: dict[str, Mapping[str, Any]] = {}
+    max_days = int(scan_policy.get("maxExceptionDays") or DEFAULT_MAX_EXCEPTION_DAYS)
     clock = now or _utc_now()
+    active_exceptions: dict[tuple[str, str, str], Mapping[str, Any]] = {}
     for index, entry in enumerate(exceptions):
         mapping = require_mapping(entry, f"scan.exceptions[{index}]")
         cve = require_string(mapping.get("cve"), f"scan.exceptions[{index}].cve")
         owner = require_string(mapping.get("owner"), f"scan.exceptions[{index}].owner")
-        reason = require_string(mapping.get("reason"), f"scan.exceptions[{index}].reason")
+        require_string(mapping.get("reason"), f"scan.exceptions[{index}].reason")
+        severity = require_string(
+            mapping.get("severity"), f"scan.exceptions[{index}].severity"
+        ).upper()
+        exception_digest = require_digest(
+            mapping.get("digest"), f"scan.exceptions[{index}].digest"
+        )
+        if exception_digest != artifact_digest:
+            raise ReleaseEvidenceTrustError(
+                f"scan exception for {cve} digest does not match artifact registry digest"
+            )
         expires = _parse_time(mapping.get("expiresAt"), f"scan.exceptions[{index}].expiresAt")
         if expires <= clock:
             raise ReleaseEvidenceTrustError(
                 f"scan exception for {cve} expired (owner={owner})"
             )
-        if not reason:
-            raise ReleaseEvidenceTrustError(f"scan exception for {cve} lacks a reason")
-        active_exceptions[cve] = mapping
+        if "issuedAt" in mapping and mapping.get("issuedAt") is not None:
+            issued = _parse_time(mapping.get("issuedAt"), f"scan.exceptions[{index}].issuedAt")
+            lifetime = expires - issued
+        else:
+            lifetime = expires - clock
+        if lifetime > timedelta(days=max_days):
+            raise ReleaseEvidenceTrustError(
+                f"scan exception for {cve} exceeds maxExceptionDays={max_days}"
+            )
+        active_exceptions[(cve, exception_digest, severity)] = mapping
 
     blocked = set(scan_policy.get("blockSeverities") or ())
     for index, finding in enumerate(findings):
         mapping = require_mapping(finding, f"scan.findings[{index}]")
-        severity = require_string(mapping.get("severity"), f"scan.findings[{index}].severity")
-        severity = severity.upper()
+        severity = require_string(
+            mapping.get("severity"), f"scan.findings[{index}].severity"
+        ).upper()
         cve = require_string(mapping.get("cve"), f"scan.findings[{index}].cve")
-        if severity in blocked and cve not in active_exceptions:
+        if severity in blocked and (cve, artifact_digest, severity) not in active_exceptions:
             raise ReleaseEvidenceTrustError(
                 f"scan finding {cve} at severity {severity} is blocked by policy"
             )
@@ -469,46 +629,77 @@ def assert_identity_matches_policy(
                 f"signature.identity.{field} does not match verifier policy"
             )
     workflow_ref = require_string(identity.get("workflowRef"), "signature.identity.workflowRef")
-    expected_ref = (
-        f"{expected['workflowPath']}@{expected['ref']}"
-    )
+    expected_ref = f"{expected['workflowPath']}@{expected['ref']}"
     if workflow_ref != expected_ref:
         raise ReleaseEvidenceTrustError(
             "signature.identity.workflowRef does not match pinned workflow and ref"
         )
 
 
+def _normalize_signing_keys(
+    *,
+    key_id: str | None,
+    key: bytes | None,
+    keys: Sequence[Mapping[str, Any]] | None,
+) -> list[tuple[str, bytes]]:
+    normalized: list[tuple[str, bytes]] = []
+    if keys is not None:
+        if not keys:
+            raise ReleaseEvidenceTrustError("keys must include at least one signer")
+        for index, entry in enumerate(keys):
+            mapping = require_mapping(entry, f"keys[{index}]")
+            entry_id = require_string(mapping.get("keyId"), f"keys[{index}].keyId")
+            material = mapping.get("key")
+            if not isinstance(material, (bytes, bytearray)):
+                raise ReleaseEvidenceTrustError(f"keys[{index}].key must be bytes")
+            normalized.append((entry_id, bytes(material)))
+        return normalized
+    if key_id is None or key is None:
+        raise ReleaseEvidenceTrustError("key_id and key are required when keys is omitted")
+    return [(key_id, key)]
+
+
 def build_signed_bundle(
     *,
     release_evidence: Mapping[str, Any],
-    key_id: str,
-    key: bytes,
     identity: Mapping[str, Any],
-    eligibility: Mapping[str, Any] | None = None,
+    eligibility: Mapping[str, Any],
+    key_id: str | None = None,
+    key: bytes | None = None,
+    keys: Sequence[Mapping[str, Any]] | None = None,
     sbom_digest: str | None = None,
     provenance_digest: str | None = None,
     scan: Mapping[str, Any] | None = None,
     platform: str = DEFAULT_PLATFORM,
-    signing_enabled: bool = False,
+    validity_days: int = DEFAULT_SIGNATURE_VALIDITY_DAYS,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Assemble and optionally sign a release-evidence bundle.
+    """Assemble and dry-run sign a release-evidence bundle.
 
-    signing_enabled must stay False outside authorized production key material.
-    Dry-run still produces a signature over synthetic keys for fixture tests.
+    Always uses HMAC-SHA256-DRY-RUN synthetic material. Never enables cosign or
+    registry signature publication. eligibility is required (no placeholder).
     """
     if release_evidence.get("status") != "published":
         raise ReleaseEvidenceTrustError(
             "signing requires published release evidence with a registry digest"
         )
+    if eligibility is None:
+        raise ReleaseEvidenceTrustError("eligibility evidence is required")
+    eligibility_object = dict(require_mapping(eligibility, "eligibility"))
     artifact = build_artifact_from_release_evidence(release_evidence, platform=platform)
-    eligibility_object = dict(
-        eligibility
-        or default_eligibility_placeholder(
-            source_revision=artifact["sourceRevision"],
-            model_id=artifact["modelId"],
-            model_version=artifact["modelVersion"],
-        )
+    validate_eligibility(
+        eligibility_object,
+        source_revision=artifact["sourceRevision"],
+        model_id=artifact["modelId"],
+        model_version=artifact["modelVersion"],
     )
+    signer_keys = _normalize_signing_keys(key_id=key_id, key=key, keys=keys)
+    clock = now or _utc_now()
+    if validity_days <= 0:
+        raise ReleaseEvidenceTrustError("validity_days must be positive")
+    issued_at = _format_time(clock)
+    not_after = _format_time(clock + timedelta(days=validity_days))
+    normalized_identity = normalize_identity(identity)
     sbom = {
         "format": "cyclonedx-json",
         "digest": require_digest(
@@ -523,51 +714,79 @@ def build_signed_bundle(
             "provenance.digest",
         ),
     }
-    scan_object = dict(
-        scan
-        or default_fixture_scan(policy_id="default-v1")
-    )
+    scan_object = dict(scan or default_fixture_scan(policy_id="default-v1"))
+    publishing = {
+        "registrySignaturePublished": False,
+        "cosignEnabled": False,
+        "note": (
+            "Signing path is HMAC-SHA256-DRY-RUN only; identity is self-asserted; "
+            "no registry signature is published."
+        ),
+    }
     bundle: dict[str, Any] = {
         "schemaVersion": SCHEMA_VERSION,
-        "status": "signed" if signing_enabled or key else "unsigned",
+        "status": "signed",
         "mode": "dry-run",
+        "issuedAt": issued_at,
+        "notAfter": not_after,
         "artifact": artifact,
         "releaseEvidence": deepcopy(dict(release_evidence)),
         "eligibility": eligibility_object,
         "sbom": sbom,
         "provenance": provenance,
         "scan": scan_object,
-        "signature": {
-            "identity": {
-                "issuer": require_string(identity.get("issuer"), "identity.issuer"),
-                "repository": require_string(
-                    identity.get("repository"), "identity.repository"
-                ),
-                "workflowPath": require_string(
-                    identity.get("workflowPath"), "identity.workflowPath"
-                ),
-                "workflowRef": require_string(
-                    identity.get("workflowRef"), "identity.workflowRef"
-                ),
-                "ref": require_string(identity.get("ref"), "identity.ref"),
-            }
-        },
-        "publishing": {
-            "registrySignaturePublished": False,
-            "cosignEnabled": False,
-            "note": "Signing path is dry-run only; no registry signature is published.",
-        },
+        "identity": normalized_identity,
+        "publishing": publishing,
+        "signatures": [],
     }
     payload = build_signing_payload(bundle)
-    signed = sign_payload(payload, key_id=key_id, key=key)
-    bundle["signature"] = {
-        **signed,
-        "identity": bundle["signature"]["identity"],
-    }
-    bundle["status"] = "signed"
-    if not signing_enabled:
-        bundle["mode"] = "dry-run"
+    signatures: list[dict[str, Any]] = []
+    for signer_id, signer_key in signer_keys:
+        signatures.append(
+            sign_payload(
+                payload,
+                key_id=signer_id,
+                key=signer_key,
+                identity=normalized_identity,
+                issued_at=issued_at,
+                not_after=not_after,
+            )
+        )
+    bundle["signatures"] = signatures
     return bundle
+
+
+def _require_binding(value: Any, field: str) -> str:
+    if value is None:
+        raise ReleaseEvidenceTrustError(f"{field} is required")
+    return require_string(value, field)
+
+
+def _collect_signatures(bundle: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    signatures = bundle.get("signatures")
+    if not isinstance(signatures, list) or not signatures:
+        raise ReleaseEvidenceTrustError("missing evidence section: signatures")
+    return [require_mapping(entry, f"signatures[{index}]") for index, entry in enumerate(signatures)]
+
+
+def _signature_key_acceptable(
+    *,
+    key_status: str,
+    signature: Mapping[str, Any],
+    artifact_digest: str,
+    accepted_retired: Sequence[str],
+    now: datetime,
+) -> bool:
+    if key_status == "revoked":
+        return False
+    not_after = _parse_time(signature.get("notAfter"), "signature.notAfter")
+    if key_status == "active":
+        return now <= not_after
+    if key_status == "retired":
+        if now <= not_after:
+            return True
+        return artifact_digest in set(accepted_retired)
+    return False
 
 
 def verify_before_use(
@@ -577,8 +796,10 @@ def verify_before_use(
     policy: Mapping[str, Any] | None,
     trust_root: Mapping[str, Any] | None,
     expected_digest: str | None = None,
-    expected_reference: str | None = None,
+    expected_model_id: str | None = None,
+    expected_model_version: str | None = None,
     expected_source_revision: str | None = None,
+    expected_reference: str | None = None,
     expected_platform: str | None = None,
     packaged_weights_sha256: str | None = None,
     now: datetime | None = None,
@@ -612,31 +833,85 @@ def verify_before_use(
             "release evidence bundle is missing; refusing image use"
         )
 
+    required_digest = require_digest(
+        _require_binding(expected_digest, "expectedDigest"), "expectedDigest"
+    )
+    required_model_id = _require_binding(expected_model_id, "expectedModelId")
+    required_model_version = _require_binding(expected_model_version, "expectedModelVersion")
+    required_source_revision = _require_binding(
+        expected_source_revision, "expectedSourceRevision"
+    )
+    if mode in STRICT_BINDING_MODES:
+        required_platform = _require_binding(expected_platform, "expectedPlatform")
+        required_weights = _require_binding(
+            packaged_weights_sha256, "packagedWeightsSha256"
+        )
+    else:
+        required_platform = (
+            require_string(expected_platform, "expectedPlatform")
+            if expected_platform is not None
+            else None
+        )
+        required_weights = (
+            require_string(packaged_weights_sha256, "packagedWeightsSha256")
+            if packaged_weights_sha256 is not None
+            else None
+        )
+
     if bundle.get("schemaVersion") != SCHEMA_VERSION:
         raise ReleaseEvidenceTrustError("unsupported signed evidence schemaVersion")
+    if bundle.get("status") != "signed":
+        raise ReleaseEvidenceTrustError(
+            "release evidence bundle is ineligible; status must be signed"
+        )
+    recovery = bundle.get("recovery")
+    if isinstance(recovery, Mapping) and recovery.get("required") is True:
+        raise ReleaseEvidenceTrustError(
+            "release evidence requires recovery and cannot be used"
+        )
+
+    for required in ("eligibility", "sbom", "provenance", "scan", "signatures", "publishing"):
+        if required not in bundle:
+            raise ReleaseEvidenceTrustError(f"missing evidence section: {required}")
 
     artifact = require_mapping(bundle.get("artifact"), "artifact")
     digest = require_digest(artifact.get("registryDigest"), "artifact.registryDigest")
+    if digest != required_digest:
+        raise ReleaseEvidenceTrustError("conflicting registry digest")
+    if digest in set(policy.get("revokedDigests") or ()):
+        raise ReleaseEvidenceTrustError("artifact digest is revoked by policy")
+
     reference = require_string(artifact.get("imageReference"), "artifact.imageReference")
     reject_tag_only_reference(reference, digest)
-    if expected_digest and digest != require_digest(expected_digest, "expectedDigest"):
-        raise ReleaseEvidenceTrustError("conflicting registry digest")
-    if expected_reference and reference != require_string(
+    if expected_reference is not None and reference != require_string(
         expected_reference, "expectedReference"
     ):
         raise ReleaseEvidenceTrustError("substituted or conflicting image tag/reference")
+
     platform = require_string(artifact.get("platform"), "artifact.platform")
     allowed_platforms = policy.get("allowedPlatforms") or [DEFAULT_PLATFORM]
     if platform not in allowed_platforms:
         raise ReleaseEvidenceTrustError("unexpected image platform")
-    if expected_platform and platform != expected_platform:
+    if required_platform is not None and platform != required_platform:
         raise ReleaseEvidenceTrustError("platform does not match verification request")
 
     source_revision = require_string(
         artifact.get("sourceRevision"), "artifact.sourceRevision"
     )
-    if expected_source_revision and source_revision != expected_source_revision:
+    if source_revision != required_source_revision:
         raise ReleaseEvidenceTrustError("source revision does not match verification request")
+
+    model_id = require_string(artifact.get("modelId"), "artifact.modelId")
+    model_version = require_string(artifact.get("modelVersion"), "artifact.modelVersion")
+    if model_id != required_model_id:
+        raise ReleaseEvidenceTrustError("model id does not match verification request")
+    if model_version != required_model_version:
+        raise ReleaseEvidenceTrustError("model version does not match verification request")
+
+    image_repository = require_string(
+        artifact.get("imageRepository"), "artifact.imageRepository"
+    )
+    immutable_reference = f"{image_repository}@{digest}"
 
     release = require_mapping(bundle.get("releaseEvidence"), "releaseEvidence")
     if release.get("status") != "published":
@@ -646,14 +921,11 @@ def verify_before_use(
         raise ReleaseEvidenceTrustError(
             "release evidence digest conflicts with signed artifact digest"
         )
-    if packaged_weights_sha256 is not None:
-        expected_weights = require_string(
-            artifact.get("weightsSha256"), "artifact.weightsSha256"
+    weights = require_string(artifact.get("weightsSha256"), "artifact.weightsSha256")
+    if required_weights is not None and required_weights != weights:
+        raise ReleaseEvidenceTrustError(
+            "packaged weights fingerprint does not match signed evidence"
         )
-        if packaged_weights_sha256 != expected_weights:
-            raise ReleaseEvidenceTrustError(
-                "packaged weights fingerprint does not match signed evidence"
-            )
 
     release_channel = require_mapping(release.get("release"), "releaseEvidence.release")
     channel = require_string(release_channel.get("channel"), "releaseEvidence.release.channel")
@@ -666,32 +938,99 @@ def verify_before_use(
             "candidate credentials cannot promote a stable registration"
         )
 
-    for required in ("eligibility", "sbom", "provenance", "scan", "signature"):
-        if required not in bundle:
-            raise ReleaseEvidenceTrustError(f"missing evidence section: {required}")
+    eligibility = require_mapping(bundle.get("eligibility"), "eligibility")
+    validate_eligibility(
+        eligibility,
+        source_revision=source_revision,
+        model_id=model_id,
+        model_version=model_version,
+    )
 
-    evaluate_scan_policy(require_mapping(bundle.get("scan"), "scan"), policy, now=now)
+    clock = now or _utc_now()
+    evaluate_scan_policy(
+        require_mapping(bundle.get("scan"), "scan"),
+        policy,
+        artifact_digest=digest,
+        now=clock,
+    )
 
-    signature = require_mapping(bundle.get("signature"), "signature")
-    identity = require_mapping(signature.get("identity"), "signature.identity")
-    assert_identity_matches_policy(identity, policy)
-
-    key_id = require_string(signature.get("keyId"), "signature.keyId")
-    keys = require_mapping(trust_root.get("keys"), "trustRoot.keys")
-    key_entry = keys.get(key_id)
-    if not isinstance(key_entry, Mapping):
-        raise ReleaseEvidenceTrustError("unexpected signer keyId")
-    if key_entry.get("status") != "active":
-        raise ReleaseEvidenceTrustError("signer keyId is not active")
-    key = key_entry.get("keyMaterial")
-    if not isinstance(key, (bytes, bytearray)):
-        raise ReleaseEvidenceTrustError("trust root key material is unavailable")
+    bundle_identity = normalize_identity(
+        require_mapping(bundle.get("identity"), "identity"),
+        field="identity",
+    )
+    assert_identity_matches_policy(bundle_identity, policy)
 
     payload = build_signing_payload(bundle)
-    verify_hmac_signature(payload, signature, key=bytes(key))
+    keys = require_mapping(trust_root.get("keys"), "trustRoot.keys")
+    accepted_retired = [
+        require_digest(item, "policy.acceptedRetiredDigests[]")
+        for item in (policy.get("acceptedRetiredDigests") or ())
+    ]
+    accepted_key_id: str | None = None
+    signature_errors: list[str] = []
+    for index, signature in enumerate(_collect_signatures(bundle)):
+        key_id = require_string(signature.get("keyId"), f"signatures[{index}].keyId")
+        key_entry = keys.get(key_id)
+        if not isinstance(key_entry, Mapping):
+            signature_errors.append(f"{key_id}: unexpected signer keyId")
+            continue
+        key_status = require_string(
+            key_entry.get("status"), f"trustRoot.keys[{key_id}].status"
+        )
+        if key_status == "revoked":
+            signature_errors.append(f"{key_id}: signer keyId is revoked")
+            continue
+        if not _signature_key_acceptable(
+            key_status=key_status,
+            signature=signature,
+            artifact_digest=digest,
+            accepted_retired=accepted_retired,
+            now=clock,
+        ):
+            signature_errors.append(f"{key_id}: signer keyId is not acceptable")
+            continue
+        try:
+            sig_identity = normalize_identity(
+                require_mapping(signature.get("identity"), f"signatures[{index}].identity"),
+                field=f"signatures[{index}].identity",
+            )
+            assert_identity_matches_policy(sig_identity, policy)
+            if sig_identity != bundle_identity:
+                raise ReleaseEvidenceTrustError(
+                    "signature identity does not match bundle identity"
+                )
+            issued_at = require_string(
+                signature.get("issuedAt"), f"signatures[{index}].issuedAt"
+            )
+            not_after = require_string(
+                signature.get("notAfter"), f"signatures[{index}].notAfter"
+            )
+            if issued_at != require_string(bundle.get("issuedAt"), "issuedAt"):
+                raise ReleaseEvidenceTrustError(
+                    "signature.issuedAt does not match bundle issuedAt"
+                )
+            if not_after != require_string(bundle.get("notAfter"), "notAfter"):
+                raise ReleaseEvidenceTrustError(
+                    "signature.notAfter does not match bundle notAfter"
+                )
+            key = key_entry.get("keyMaterial")
+            if not isinstance(key, (bytes, bytearray)):
+                raise ReleaseEvidenceTrustError("trust root key material is unavailable")
+            verify_hmac_signature(payload, signature, key=bytes(key))
+        except ReleaseEvidenceTrustError as exc:
+            signature_errors.append(f"{key_id}: {exc}")
+            continue
+        accepted_key_id = key_id
+        break
 
-    publishing = bundle.get("publishing")
-    if bundle.get("mode") == "dry-run" and isinstance(publishing, Mapping):
+    if accepted_key_id is None:
+        detail = "; ".join(signature_errors) if signature_errors else "no signatures"
+        raise ReleaseEvidenceTrustError(
+            f"no acceptable release evidence signature ({detail})"
+        )
+
+    publishing = require_mapping(bundle.get("publishing"), "publishing")
+    if bundle.get("mode") == "dry-run":
         if publishing.get("registrySignaturePublished") or publishing.get("cosignEnabled"):
             raise ReleaseEvidenceTrustError(
                 "dry-run bundles must not claim registry signature publication"
@@ -702,8 +1041,11 @@ def verify_before_use(
         "mode": mode,
         "registryDigest": digest,
         "imageReference": reference,
-        "keyId": key_id,
+        "immutableReference": immutable_reference,
+        "keyId": accepted_key_id,
         "sourceRevision": source_revision,
+        "modelId": model_id,
+        "modelVersion": model_version,
         "platform": platform,
     }
 
@@ -723,6 +1065,8 @@ def catalog_recovery_inputs(bundle: Mapping[str, Any]) -> dict[str, Any]:
     release = require_mapping(bundle.get("releaseEvidence"), "releaseEvidence")
     automation = require_mapping(release.get("automation"), "releaseEvidence.automation")
     image = require_mapping(release.get("image"), "releaseEvidence.image")
+    signatures = _collect_signatures(bundle)
+    first = signatures[0]
     return {
         "releaseEvidence": deepcopy(dict(release)),
         "registryDigest": require_digest(
@@ -733,10 +1077,7 @@ def catalog_recovery_inputs(bundle: Mapping[str, Any]) -> dict[str, Any]:
             automation.get("runAttempt"), "releaseEvidence.automation.runAttempt"
         ),
         "rebuildAllowed": False,
-        "signatureKeyId": require_string(
-            require_mapping(bundle.get("signature"), "signature").get("keyId"),
-            "signature.keyId",
-        ),
+        "signatureKeyId": require_string(first.get("keyId"), "signatures[0].keyId"),
     }
 
 
@@ -779,6 +1120,7 @@ def default_identity(
         "workflowPath": workflow_path,
         "workflowRef": f"{workflow_path}@{ref}",
         "ref": ref,
+        "assertion": "self-asserted-dry-run",
     }
 
 
@@ -796,6 +1138,8 @@ def default_policy(
         "allowUnsignedLegacy": False,
         "allowedPlatforms": [DEFAULT_PLATFORM],
         "rejectCandidateForStable": True,
+        "revokedDigests": [],
+        "acceptedRetiredDigests": [],
         "identity": {
             "issuer": issuer,
             "repository": repository,
@@ -806,6 +1150,7 @@ def default_policy(
             "policyId": policy_id,
             "blockSeverities": ["CRITICAL", "HIGH"],
             "requireScannerEvidence": True,
+            "maxExceptionDays": DEFAULT_MAX_EXCEPTION_DAYS,
         },
     }
 
@@ -815,21 +1160,43 @@ def build_trust_root_document(
     key_id: str,
     key: bytes,
     status: str = "active",
+    extra_keys: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    entries: list[dict[str, Any]] = [
+        {
+            "keyId": key_id,
+            "status": status,
+            "algorithm": SIGNING_ALGORITHM,
+            "keyMaterial": encode_key_material(key),
+        }
+    ]
+    for index, entry in enumerate(extra_keys or ()):
+        mapping = require_mapping(entry, f"extra_keys[{index}]")
+        material = mapping.get("key")
+        if not isinstance(material, (bytes, bytearray)):
+            raise ReleaseEvidenceTrustError(f"extra_keys[{index}].key must be bytes")
+        entries.append(
+            {
+                "keyId": require_string(mapping.get("keyId"), f"extra_keys[{index}].keyId"),
+                "status": require_string(
+                    mapping.get("status", "active"), f"extra_keys[{index}].status"
+                ),
+                "algorithm": require_string(
+                    mapping.get("algorithm", SIGNING_ALGORITHM),
+                    f"extra_keys[{index}].algorithm",
+                ),
+                "keyMaterial": encode_key_material(bytes(material)),
+            }
+        )
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "keys": [
-            {
-                "keyId": key_id,
-                "status": status,
-                "algorithm": SIGNING_ALGORITHM,
-                "keyMaterial": encode_key_material(key),
-            }
-        ],
+        "keys": entries,
         "rotation": {
             "procedure": (
-                "Add a new active key, dual-sign during overlap, retire the old key, "
-                "then revoke it after all sites sync. Keep material in restricted storage."
+                "Add a new active key, dual-sign during overlap, retire the old key "
+                "(accepted within notAfter grace or acceptedRetiredDigests), then "
+                "revoke it after all sites sync. Revoked keys always fail. Keep "
+                "material in restricted storage."
             )
         },
     }
@@ -848,17 +1215,14 @@ def parse_sign_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Synthetic seed used to derive fixture HMAC key material",
     )
     parser.add_argument(
+        "--eligibility",
+        required=True,
+        help="B2 model-release-eligibility JSON (verdict=eligible required)",
+    )
+    parser.add_argument(
         "--policy-id",
         default="default-v1",
         help="Scan policy id recorded in fixture scanner evidence",
-    )
-    parser.add_argument(
-        "--enable-signing",
-        action="store_true",
-        help=(
-            "Reserved for future authorized production signing. "
-            "Still uses synthetic keys and never publishes registry signatures."
-        ),
     )
     return parser.parse_args(argv)
 
@@ -867,16 +1231,17 @@ def sign_main(argv: Sequence[str] | None = None) -> int:
     args = parse_sign_args(argv)
     try:
         evidence = load_json_object(Path(args.evidence), "Release evidence")
+        eligibility = load_json_object(Path(args.eligibility), "Eligibility evidence")
         key = synthesize_test_key(args.test_key_seed)
         bundle = build_signed_bundle(
             release_evidence=evidence,
             key_id=args.key_id,
             key=key,
             identity=default_identity(),
+            eligibility=eligibility,
             scan=default_fixture_scan(policy_id=args.policy_id),
-            signing_enabled=bool(args.enable_signing),
         )
-        write_json(Path(args.output), bundle)
+        write_json(Path(args.output), redact_secrets(bundle))
     except ReleaseEvidenceTrustError as exc:
         print(f"[release-evidence-sign] {exc}")
         return 1
@@ -897,13 +1262,38 @@ def parse_verify_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=sorted(VERIFY_MODES),
         help="Verification mode (A4 uses site_candidate)",
     )
-    parser.add_argument("--expected-digest", help="Expected registry digest")
-    parser.add_argument("--expected-reference", help="Expected versioned image reference")
-    parser.add_argument("--expected-source-revision", help="Expected source Git SHA")
-    parser.add_argument("--expected-platform", help="Expected OCI platform")
+    parser.add_argument(
+        "--expected-digest",
+        required=True,
+        help="Expected registry digest (required catalog binding)",
+    )
+    parser.add_argument(
+        "--expected-model-id",
+        required=True,
+        help="Expected model id (required catalog binding)",
+    )
+    parser.add_argument(
+        "--expected-model-version",
+        required=True,
+        help="Expected model version (required catalog binding)",
+    )
+    parser.add_argument(
+        "--expected-source-revision",
+        required=True,
+        help="Expected source Git SHA (required catalog binding)",
+    )
+    parser.add_argument(
+        "--expected-reference",
+        help="Expected versioned image reference (optional tag conflict check)",
+    )
+    parser.add_argument(
+        "--expected-platform",
+        help="Expected OCI platform (required for site_candidate/mirror/offline_bundle)",
+    )
     parser.add_argument(
         "--packaged-weights-sha256",
-        help="Independently measured packaged weights fingerprint",
+        help="Independently measured packaged weights fingerprint "
+        "(required for site_candidate/mirror/offline_bundle)",
     )
     parser.add_argument(
         "--verifier-unavailable",
@@ -922,6 +1312,10 @@ def verify_main(argv: Sequence[str] | None = None) -> int:
                 bundle=None,
                 policy=None,
                 trust_root=None,
+                expected_digest=args.expected_digest,
+                expected_model_id=args.expected_model_id,
+                expected_model_version=args.expected_model_version,
+                expected_source_revision=args.expected_source_revision,
                 verifier_available=False,
             )
         bundle = load_json_object(Path(args.bundle), "Signed bundle")
@@ -933,8 +1327,10 @@ def verify_main(argv: Sequence[str] | None = None) -> int:
             policy=policy,
             trust_root=trust_root,
             expected_digest=args.expected_digest,
-            expected_reference=args.expected_reference,
+            expected_model_id=args.expected_model_id,
+            expected_model_version=args.expected_model_version,
             expected_source_revision=args.expected_source_revision,
+            expected_reference=args.expected_reference,
             expected_platform=args.expected_platform,
             packaged_weights_sha256=args.packaged_weights_sha256,
         )
@@ -943,6 +1339,7 @@ def verify_main(argv: Sequence[str] | None = None) -> int:
         return 1
     print(
         "[release-evidence-verify] verified "
-        f"mode={result['mode']} digest={result['registryDigest']} keyId={result['keyId']}"
+        f"mode={result['mode']} digest={result['registryDigest']} "
+        f"immutableReference={result['immutableReference']} keyId={result['keyId']}"
     )
     return 0

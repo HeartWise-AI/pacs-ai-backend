@@ -169,26 +169,32 @@ After publication, B3 binds the exact registry digest to signed release evidence
 registration and A4 candidate creation must call the fail-closed verifier
 documented in [model-release-signing.md](model-release-signing.md).
 
-Dry-run only in this phase:
+Dry-run only in this phase (`HMAC-SHA256-DRY-RUN`, self-asserted identity):
 
 ```bash
 python3 scripts/sign_release_evidence.py model-release-evidence.json \
   --output signed-bundle.json \
   --key-id test-release-signer-1 \
-  --test-key-seed fixture-only
+  --test-key-seed fixture-only \
+  --eligibility eligibility.json
 python3 scripts/verify_release_evidence.py signed-bundle.json \
   --policy .github/release-trust-policy.example.json \
   --trust-root /restricted/trust-root.json \
   --mode site_candidate \
-  --expected-digest sha256:…
+  --expected-digest sha256:… \
+  --expected-model-id Example \
+  --expected-model-version 1.0.1 \
+  --expected-source-revision … \
+  --expected-platform linux/amd64 \
+  --packaged-weights-sha256 …
 ```
 
 No cosign/KMS credentials, OIDC tokens, or registry signature publication are
 wired. The credential-free
-`.github/workflows/verify-release-evidence.yml` workflow exercises synthetic
-fixtures on `workflow_dispatch` only. Catalog recovery continues to reuse the
-original evidence without rebuilding; signing failure after push leaves the
-artifact ineligible pending verified recovery.
+`.github/workflows/verify-release-evidence.yml` workflow runs path-filtered
+`pull_request` and `push` checks (contents: read only). Catalog recovery
+continues to reuse the original evidence without rebuilding; signing failure
+after push leaves the artifact ineligible pending verified recovery.
 
 ## Official publication
 

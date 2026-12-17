@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""CLI: dry-run sign published model release evidence (issue #825 / B3)."""
+"""CLI: dry-run sign published model release evidence (issue #825 / B3).
+
+Requires explicit B2 --eligibility evidence. Always HMAC-SHA256-DRY-RUN;
+identity is self-asserted and no registry signature is published.
+"""
 
 from __future__ import annotations
 

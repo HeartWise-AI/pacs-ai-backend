@@ -4,6 +4,8 @@
   "allowUnsignedLegacy": false,
   "allowedPlatforms": ["linux/amd64"],
   "rejectCandidateForStable": true,
+  "revokedDigests": [],
+  "acceptedRetiredDigests": [],
   "identity": {
     "issuer": "https://token.actions.githubusercontent.com",
     "repository": "HeartWise-AI/pacs-ai-backend",
@@ -13,6 +15,7 @@
   "scan": {
     "policyId": "default-v1",
     "blockSeverities": ["CRITICAL", "HIGH"],
-    "requireScannerEvidence": true
+    "requireScannerEvidence": true,
+    "maxExceptionDays": 90
   }
 }

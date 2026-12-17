@@ -22,6 +22,9 @@ scripts/.env.demo-xa
 /benchmark-results/
 /release-evidence*.json
 /signed-release-bundle*.json
+/signed-bundle.json
+/model-release-evidence.json
+/eligibility.json
 /.model-release-plan/
 /.release-evidence-trust/
 
