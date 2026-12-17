@@ -385,6 +385,18 @@ def version_increased(before: str | None, after: str | None) -> bool:
     return after_core > before_core
 
 
+def valid_weights_path(value: str) -> bool:
+    # Same rules as scripts/release-model.py valid_weights_path.
+    parts = value.split("/")
+    return not (
+        not value
+        or "\\" in value
+        or value.startswith("/")
+        or PurePosixPath(value).as_posix() != value
+        or any(part in {"", ".", ".."} for part in parts)
+    )
+
+
 def validate_immutable_provenance(provenance: Mapping[str, Any] | None) -> list[str]:
     if provenance is None:
         return ["missing provenance"]
@@ -412,9 +424,7 @@ def validate_immutable_provenance(provenance: Mapping[str, Any] | None) -> list[
         problems.append("provenance.modelRepository must be owner/repository")
     if not isinstance(model_revision, str) or not GIT_REVISION_PATTERN.fullmatch(model_revision):
         problems.append("provenance.modelRevision must be a 40-character lowercase Git SHA")
-    if not isinstance(weights_path, str) or not weights_path or "\\" in weights_path:
-        problems.append("provenance.weightsPath must be a normalized relative POSIX path")
-    elif PurePosixPath(weights_path).as_posix() != weights_path or weights_path.startswith("/"):
+    if not isinstance(weights_path, str) or not valid_weights_path(weights_path):
         problems.append("provenance.weightsPath must be a normalized relative POSIX path")
     if not isinstance(weights_sha256, str) or not SHA256_PATTERN.fullmatch(weights_sha256):
         problems.append("provenance.weightsSha256 must be a 64-character lowercase SHA-256")
@@ -569,6 +579,7 @@ def build_release_plan(
     per_model_inputs: dict[str, set[str]] = {}
     per_model_reasons: dict[str, set[str]] = {}
     removed_models: set[str] = set()
+    pending_cross_model_moves: dict[str, str] = {}
     renamed_from: dict[str, str] = {}
     saw_impactful_path = False
 
@@ -621,19 +632,17 @@ def build_release_plan(
 
         for candidate in candidates:
             per_model_inputs.setdefault(candidate, set()).add(change.path)
-            if (
-                change.status == "R"
-                and previous_key
-                and path_key
-                and previous_key != path_key
-                and candidate == path_key
-            ):
-                removed_models.add(previous_key)
-                renamed_from[path_key] = previous_key
-                per_model_reasons.setdefault(path_key, set()).add("renamed")
-                per_model_reasons.setdefault(previous_key, set()).add("renamed_away")
-            else:
-                per_model_reasons.setdefault(candidate, set()).add("model_inputs_changed")
+            per_model_reasons.setdefault(candidate, set()).add("model_inputs_changed")
+
+        if (
+            change.status == "R"
+            and previous_key
+            and path_key
+            and previous_key != path_key
+        ):
+            # Defer whole-model rename classification until source contract files
+            # are confirmed gone; a helper move must not mark the source removed.
+            pending_cross_model_moves[path_key] = previous_key
 
     if unknown_paths:
         unique_unknown = sorted(set(unknown_paths))
@@ -675,6 +684,12 @@ def build_release_plan(
             and head_local_dockerfile is None
         ):
             removed_models.add(key)
+
+    for destination, source in pending_cross_model_moves.items():
+        if source in removed_models:
+            renamed_from[destination] = source
+            per_model_reasons.setdefault(destination, set()).add("renamed")
+            per_model_reasons.setdefault(source, set()).add("renamed_away")
 
     models: list[dict[str, Any]] = []
     for key in sorted(affected_keys | removed_models):

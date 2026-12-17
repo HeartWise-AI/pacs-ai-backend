@@ -231,6 +231,27 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertEqual("removed", decisions[old])
         self.assertEqual("review_ready", decisions[new])
 
+    def test_helper_move_between_models_keeps_source_subject_to_gates(self):
+        self.bump("inference-models/Beta", "2.0.1")
+        self.head_files["inference-models/Beta/utils/helper.py"] = "def helper():\n    return 1\n"
+        plan = self.plan(
+            [
+                PLAN.ChangedPath(
+                    "inference-models/Beta/utils/helper.py",
+                    "R",
+                    previous_path="inference-models/Alpha/utils/helper.py",
+                ),
+                PLAN.ChangedPath("inference-models/Beta/data/model_info.json", "M"),
+            ]
+        )
+        by_dir = {model["modelDirectory"]: model for model in plan["models"]}
+        self.assertEqual("needs_version_bump", by_dir["inference-models/Alpha"]["decision"])
+        self.assertEqual("review_ready", by_dir["inference-models/Beta"]["decision"])
+        self.assertNotIn("renamed", by_dir["inference-models/Beta"]["reasons"])
+        self.assertNotIn("renamed_away", by_dir["inference-models/Alpha"]["reasons"])
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual([], plan["publishMatrix"])
+
     def test_nested_family_model_is_selected(self):
         self.bump("inference-models/Family/Child", "3.1.0")
         plan = self.plan(
@@ -257,6 +278,26 @@ class PlanModelReleasesTests(unittest.TestCase):
         )
         self.assertEqual("blocked", plan["outcome"])
         self.assertEqual("needs_immutable_inputs", plan["models"][0]["decision"])
+
+    def test_parent_directory_weights_path_blocks_publish(self):
+        payload = valid_manifest("1.0.1")
+        payload["provenance"]["weightsPath"] = "../model.pt"
+        self.head_files["inference-models/Alpha/data/model_info.json"] = json.dumps(payload)
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual("needs_immutable_inputs", plan["models"][0]["decision"])
+        self.assertTrue(
+            any(
+                "weightsPath" in issue
+                for issue in plan["models"][0]["blockingIssues"]
+            )
+        )
+        self.assertEqual([], plan["publishMatrix"])
 
     def test_unknown_base_revision_fails_visibly(self):
         with self.assertRaisesRegex(PLAN.PlanError, "absent"):
