@@ -407,6 +407,9 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 	if draft.TenantID == "" {
 		return nil, invalid("tenant_id is required")
 	}
+	if draft.LegacyImport != (draft.Legacy != nil) {
+		return nil, invalid("LegacyImport and Legacy must both be set or both empty")
+	}
 	if err := bindPrincipalScope(draft.TenantID, draft.SiteID, principal); err != nil {
 		return nil, err
 	}
@@ -549,10 +552,19 @@ func namespaceCorrelationOperation(draft *DeploymentDraft) error {
 }
 
 func bindPrincipalScope(tenantID, siteID string, principal identity.Principal) error {
-	if principal.TenantID != "" && strings.TrimSpace(principal.TenantID) != tenantID {
+	// Any subject/service identity must be bound to the draft tenant and site.
+	// An empty principal (unknown origin) may omit both; a partial principal
+	// with identity but empty TenantID/SiteID must not write into any tenant.
+	hasIdentity := strings.TrimSpace(principal.Subject) != "" ||
+		strings.TrimSpace(principal.ServiceID) != "" ||
+		strings.TrimSpace(principal.OnBehalfOf) != ""
+	if !hasIdentity {
+		return nil
+	}
+	if strings.TrimSpace(principal.TenantID) != tenantID {
 		return invalid("principal tenant does not match draft tenant")
 	}
-	if principal.SiteID != "" && strings.TrimSpace(principal.SiteID) != siteID {
+	if strings.TrimSpace(principal.SiteID) != siteID {
 		return invalid("principal site does not match draft site")
 	}
 	return nil
@@ -572,6 +584,11 @@ func attributionFromImport(tenantID string, imported ImportedAttribution) (Deplo
 	}
 	if !deploymentOrigins[origin] {
 		return DeploymentAttribution{}, invalid("imported attribution origin %q", origin)
+	}
+	// Imported/unverified A5 evidence is never origin_authenticated; claiming
+	// "authenticated" would contradict that.
+	if origin == DeploymentOriginAuthenticated {
+		return DeploymentAttribution{}, invalid("imported attribution cannot use origin %q", origin)
 	}
 	attr := DeploymentAttribution{
 		Origin:              origin,

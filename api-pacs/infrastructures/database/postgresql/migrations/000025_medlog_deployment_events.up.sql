@@ -5,8 +5,10 @@
 --
 -- CHECK constraints are added NOT VALID then VALIDATE CONSTRAINT so the
 -- initial lock is brief (table rewrite avoided on add); VALIDATE takes a
--- SHARE ONLY lock. Operators applying this on a busy site should schedule
--- VALIDATE during a quiet window if concurrent writers are saturated.
+-- SHARE UPDATE EXCLUSIVE lock. Operators applying this on a busy site should
+-- schedule VALIDATE during a quiet window if concurrent writers are saturated.
+-- If migrations run in a single transaction, NOT VALID provides limited lock
+-- relief because VALIDATE still runs before commit.
 
 ALTER TABLE medlog_outbox
     ADD COLUMN IF NOT EXISTS site_id varchar(128) NULL,

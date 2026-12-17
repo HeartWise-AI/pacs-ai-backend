@@ -344,6 +344,8 @@ CHECK constraints are added `NOT VALID` then `VALIDATE CONSTRAINT` so the
 initial `ALTER` avoids a full table rewrite; `VALIDATE` takes a
 `SHARE UPDATE EXCLUSIVE` lock. Operators on a busy site should schedule
 `VALIDATE` during a quiet window if concurrent writers are saturated.
+If migrations run in a single transaction, `NOT VALID` provides limited
+lock relief because `VALIDATE` still runs before commit.
 Integration coverage for these constraints lives in
 `internal/medlog/integration.sh` (`//go:build integration`); unit CI skips
 live Postgres with `SKIPPED_DB_COVERAGE` when `MEDLOG_IT_PG_DSN` is unset.

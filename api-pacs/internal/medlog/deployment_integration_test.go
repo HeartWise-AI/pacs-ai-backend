@@ -85,3 +85,62 @@ func TestMedLogDeploymentMigration025Constraints(t *testing.T) {
 		t.Fatalf("successor sequence insert: %v", err)
 	}
 }
+
+// TestMedLogJobCoverageExcludesEarlyDeploymentSinceWindow proves the production
+// jobCoverageQuery (used by Verify) ignores deployment rows when computing
+// since, so an early deployment cannot widen JobsWithoutStart.
+func TestMedLogJobCoverageExcludesEarlyDeploymentSinceWindow(t *testing.T) {
+	db := itDB(t)
+	tenant := "it-coverage-tenant"
+	site := "it-site"
+	digest := strings.Repeat("c", 64)
+	now := time.Now().UTC()
+	deployAt := now.Add(-2 * time.Hour)
+	jobAt := now.Add(-90 * time.Minute)
+	clinicalAt := now.Add(-time.Hour)
+
+	_, err := db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer, created_at,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest
+		) VALUES ($1, $2, 'deployment', $3, $4, 'api-pacs', $4, $5, $6, 1, 'committed', $7)`,
+		uuid.NewString(), tenant, "deploy:op:coverage-op", deployAt, site, "coverage-op", digest)
+	if err != nil {
+		t.Fatalf("early deployment: %v", err)
+	}
+
+	seedJob(t, db, "coverage-job-1", "pending")
+	if _, err := db.Exec(`UPDATE ingestion_processing_jobs SET tenant_id = $1, created_at = $2 WHERE id = 'coverage-job-1'`,
+		tenant, jobAt); err != nil {
+		t.Fatalf("backdate job: %v", err)
+	}
+
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer, created_at
+		) VALUES ($1, $2, 'inference-start', 'other-run', $3, 'api-pacs', $3)`,
+		uuid.NewString(), tenant, clinicalAt)
+	if err != nil {
+		t.Fatalf("clinical start: %v", err)
+	}
+
+	var withoutStart, withoutOutput int
+	if err := db.QueryRowx(jobCoverageQuery, tenant).Scan(&withoutStart, &withoutOutput); err != nil {
+		t.Fatalf("jobCoverageQuery: %v", err)
+	}
+	if withoutStart != 0 {
+		t.Fatalf("JobsWithoutStart=%d: early deployment widened the since window", withoutStart)
+	}
+
+	// Control: move clinical before the job so the job enters the window.
+	if _, err := db.Exec(`UPDATE medlog_outbox SET created_at = $1 WHERE tenant_id = $2 AND event_type = 'inference-start'`,
+		jobAt.Add(-time.Minute), tenant); err != nil {
+		t.Fatalf("move clinical earlier: %v", err)
+	}
+	if err := db.QueryRowx(jobCoverageQuery, tenant).Scan(&withoutStart, &withoutOutput); err != nil {
+		t.Fatalf("jobCoverageQuery control: %v", err)
+	}
+	if withoutStart != 1 {
+		t.Fatalf("control JobsWithoutStart=%d want 1", withoutStart)
+	}
+}

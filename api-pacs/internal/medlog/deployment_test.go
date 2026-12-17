@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,14 @@ func TestBuildDeploymentRejectsNegativeFixtures(t *testing.T) {
 		},
 		"missing occurrence time": func(d *DeploymentDraft) { d.OccurredAt = time.Time{} },
 		"missing site":            func(d *DeploymentDraft) { d.SiteID = "" },
+		"legacy import without legacy": func(d *DeploymentDraft) {
+			d.LegacyImport = true
+			d.Legacy = nil
+		},
+		"legacy without legacy import": func(d *DeploymentDraft) {
+			d.LegacyImport = false
+			d.Legacy = &LegacyProvenance{OriginalTime: FormatTime(testNow)}
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -180,6 +189,22 @@ func TestBuildDeploymentRejectsNegativeFixtures(t *testing.T) {
 			}
 		})
 	}
+	t.Run("overlong site_id", func(t *testing.T) {
+		draft := a5Draft(A5KindTransition)
+		draft.SiteID = strings.Repeat("s", maxDeploymentSiteID+1)
+		principal := userPrincipal()
+		principal.SiteID = draft.SiteID
+		if _, err := BuildDeployment(draft, principal, testNow); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted: %v", err)
+		}
+	})
+	t.Run("overlong operation_id", func(t *testing.T) {
+		draft := a5Draft(A5KindTransition)
+		draft.OperationID = strings.Repeat("o", maxDeploymentOperation+1)
+		if _, err := BuildDeployment(draft, userPrincipal(), testNow); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("accepted: %v", err)
+		}
+	})
 }
 
 func TestBuildDeploymentRejectsCrossTenantPrincipal(t *testing.T) {
@@ -193,6 +218,41 @@ func TestBuildDeploymentRejectsCrossTenantPrincipal(t *testing.T) {
 	principal.SiteID = "other-site"
 	if _, err := BuildDeployment(a5Draft(A5KindTransition), principal, testNow); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("cross-site accepted: %v", err)
+	}
+}
+
+func TestBuildDeploymentRejectsAuthenticatedPrincipalMissingScope(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	emptyTenant := userPrincipal()
+	emptyTenant.TenantID = ""
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), emptyTenant, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty principal tenant accepted: %v", err)
+	}
+	emptySite := userPrincipal()
+	emptySite.SiteID = ""
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), emptySite, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty principal site accepted: %v", err)
+	}
+	machine := identity.Principal{
+		Subject: "svc-1", Kind: identity.KindMachine, ServiceID: "deployer",
+		TenantID: "tenant-a", SiteID: "",
+	}
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), machine, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("machine with empty site accepted: %v", err)
+	}
+	legacy := a5Draft(A5KindTransition)
+	legacy.LegacyImport = true
+	legacy.Legacy = &LegacyProvenance{OriginalTime: FormatTime(testNow.Add(-time.Hour))}
+	legacy.ImportedAttribution = ImportedAttribution{RequestingHuman: "legacy-user", Origin: DeploymentOriginImported}
+	if _, err := BuildDeployment(legacy, emptyTenant, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("legacy import with empty principal tenant accepted: %v", err)
+	}
+}
+
+func TestDeploymentDedupeKeyRejectsOverlong(t *testing.T) {
+	_, err := DeploymentDedupeKey(strings.Repeat("s", 80), strings.Repeat("t", 80), strings.Repeat("o", 80), 1, FactCommitted)
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overlong dedupe key accepted: %v", err)
 	}
 }
 
@@ -312,6 +372,18 @@ func TestBuildDeploymentLegacyImportAttribution(t *testing.T) {
 	bad.Legacy = &LegacyProvenance{OriginalTime: "not-a-time"}
 	if _, err := BuildDeployment(bad, operator, testNow); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad legacy time accepted: %v", err)
+	}
+	authOrigin := a5Draft(A5KindTransition)
+	authOrigin.LegacyImport = true
+	authOrigin.Legacy = &LegacyProvenance{OriginalTime: FormatTime(testNow.Add(-time.Hour))}
+	authOrigin.ImportedAttribution = ImportedAttribution{
+		RequestingHuman: "legacy-user", Origin: DeploymentOriginAuthenticated,
+	}
+	if _, err := BuildDeployment(authOrigin, operator, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("imported authenticated origin accepted: %v", err)
+	}
+	if doc.Deployment.Attribution.OriginAuthenticated {
+		t.Fatal("imported attribution marked origin_authenticated")
 	}
 }
 
@@ -439,21 +511,16 @@ func TestClinicalProducersStillValidate(t *testing.T) {
 }
 
 func TestJobCoverageQueryExcludesDeploymentFromSinceWindow(t *testing.T) {
-	if ClinicalOutboxSincePredicate != `tenant_id = $1 AND event_type <> 'deployment'` {
-		t.Fatalf("ClinicalOutboxSincePredicate=%q", ClinicalOutboxSincePredicate)
-	}
+	// jobCoverageQuery is the SQL Verify executes; it must be built from
+	// ClinicalOutboxSincePredicate (not a duplicate hard-coded filter).
 	if !strings.Contains(jobCoverageQuery, ClinicalOutboxSincePredicate) {
-		t.Fatalf("jobCoverageQuery missing clinical since predicate: %s", jobCoverageQuery)
+		t.Fatalf("Verify jobCoverageQuery missing ClinicalOutboxSincePredicate: %s", jobCoverageQuery)
+	}
+	if !strings.Contains(jobCoverageQuery, "event_type <> 'deployment'") {
+		t.Fatal("production coverage query does not exclude deployment from since")
 	}
 	if strings.Contains(jobCoverageQuery, "::") {
 		t.Fatal("jobCoverageQuery still uses :: casts")
-	}
-	// Holding a synthetic deployment created_at earlier than clinical rows must
-	// not move the since window once the filter is applied.
-	clinicalMin := testNow
-	deployEarlier := testNow.Add(-time.Hour)
-	if !deployEarlier.Before(clinicalMin) {
-		t.Fatal("fixture times invalid")
 	}
 	if IsClinicalEventType(Deployment) {
 		t.Fatal("deployment counted as clinical")
@@ -566,31 +633,125 @@ func TestElasticsearchDeploymentMappingMatchesPayloadTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(script)
-	payload := DeploymentPayload{}
-	raw, _ := json.Marshal(payload)
-	var fields map[string]any
-	_ = json.Unmarshal(raw, &fields)
-	// Required keys always present even when empty after marshal of zero struct.
-	required := []string{
-		"site_id", "operation_id", "operation_seq", "action", "fact_kind", "attribution",
+	props := deploymentMappingProperties(t, string(script))
+	assertESMappingCoversType(t, props, reflect.TypeOf(DeploymentPayload{}), "deployment")
+}
+
+func deploymentMappingProperties(t *testing.T, script string) map[string]any {
+	t.Helper()
+	script = strings.ReplaceAll(script, "__MEDLOG_TRIGGER_OVERRIDES__", "{}")
+	marker := `"index_patterns": ["medlog-events-*"]`
+	at := strings.Index(script, marker)
+	if at < 0 {
+		t.Fatal("medlog-events index template not found in setup-security.sh")
 	}
-	for _, key := range required {
-		needle := `"` + key + `"`
-		if !strings.Contains(text, needle) {
-			t.Fatalf("ES mapping missing deployment field %s", key)
+	start := strings.LastIndex(script[:at], "{")
+	if start < 0 {
+		t.Fatal("template JSON start not found")
+	}
+	raw, err := extractJSONObject(script[start:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template map[string]any
+	if err := json.Unmarshal(raw, &template); err != nil {
+		t.Fatalf("parse template: %v", err)
+	}
+	deployment, err := digMap(template, "template", "mappings", "properties", "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dyn, _ := deployment["dynamic"].(string); dyn != "strict" {
+		t.Fatalf("deployment.dynamic=%v want strict", deployment["dynamic"])
+	}
+	props, ok := deployment["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("deployment.properties missing")
+	}
+	return props
+}
+
+func extractJSONObject(s string) ([]byte, error) {
+	depth := 0
+	inString := false
+	escape := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escape {
+				escape = false
+				continue
+			}
+			if c == '\\' {
+				escape = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return []byte(s[:i+1]), nil
+			}
 		}
 	}
-	for _, key := range []string{
-		"activation_id", "correlation_id", "registration_id", "reason_code",
-		"requesting_human", "agent_id", "effective_actor", "catalog_version_id",
-		"image_digest", "legacy_event_id", "original_time",
-	} {
-		if !strings.Contains(text, `"`+key+`"`) {
-			t.Fatalf("ES mapping missing optional deployment field %s", key)
+	return nil, errors.New("unbalanced JSON object")
+}
+
+func digMap(root map[string]any, path ...string) (map[string]any, error) {
+	cur := root
+	for _, key := range path {
+		next, ok := cur[key].(map[string]any)
+		if !ok {
+			return nil, errors.New("missing path " + strings.Join(path, "."))
 		}
+		cur = next
 	}
-	if !strings.Contains(text, `"deployment"`) || !strings.Contains(text, `"dynamic": "strict"`) {
-		t.Fatal("deployment object or strict mapping missing")
+	return cur, nil
+}
+
+func assertESMappingCoversType(t *testing.T, props map[string]any, typ reflect.Type, path string) {
+	t.Helper()
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct {
+		t.Fatalf("%s is not a struct", path)
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		tag := field.Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		entry, ok := props[name]
+		if !ok {
+			t.Fatalf("ES mapping missing %s.%s", path, name)
+		}
+		ft := field.Type
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() != reflect.Struct {
+			continue
+		}
+		obj, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("%s.%s is not an object mapping", path, name)
+		}
+		nested, ok := obj["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s.%s.properties missing", path, name)
+		}
+		assertESMappingCoversType(t, nested, ft, path+"."+name)
 	}
 }
