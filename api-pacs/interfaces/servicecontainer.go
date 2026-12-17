@@ -11,6 +11,7 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -44,6 +45,8 @@ import (
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
+	"api-pacs/internal/deploymentaudit"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
@@ -54,6 +57,7 @@ import (
 	iamRepository "api-pacs/module/iam/infrastructure/repository"
 	iamService "api-pacs/module/iam/infrastructure/service"
 	iamREST "api-pacs/module/iam/interfaces/http/rest"
+	inferenceEntity "api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -90,6 +94,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTCommandController() inferenceREST.InferenceCommandController
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
+	RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -618,6 +623,123 @@ func MedLogWorker() *medlog.Worker {
 		worker.Archive = &medlog.Archive{Dir: dir}
 	}
 	return worker
+}
+
+// deploymentAuditRecorder persists append-only deployment history locally.
+// Without Postgres it still returns a recorder that refuses mutations so
+// deployments cannot run unaudited (#822).
+func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return unavailableAuditRecorder{}
+	}
+	return operationAuditBridge{recorder: &deploymentaudit.Recorder{
+		Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+		SiteID: deploymentaudit.SiteID(),
+	}}
+}
+
+// unavailableAuditRecorder fails closed when the local audit outbox cannot be
+// opened (no Postgres). Mutations must not proceed without durable evidence.
+type unavailableAuditRecorder struct{}
+
+func (unavailableAuditRecorder) RequireAvailable() error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (unavailableAuditRecorder) RecordTransition(
+	context.Context,
+	inferenceEntity.InferenceModelDeploymentOperation,
+	modelupgrade.DeploymentAuditAttribution,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (unavailableAuditRecorder) RecordDenied(
+	context.Context, string, string, string, modelupgrade.DeploymentAuditAttribution,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (unavailableAuditRecorder) RecordUnknownHostChange(
+	context.Context, string, string, string, inferenceEntity.InferenceModelDeployment,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+type operationAuditBridge struct {
+	recorder *deploymentaudit.Recorder
+}
+
+func (bridge operationAuditBridge) RequireAvailable() error {
+	return bridge.recorder.RequireAvailable()
+}
+
+func bridgeAttribution(attr modelupgrade.DeploymentAuditAttribution) deploymentaudit.Attribution {
+	return deploymentaudit.Attribution{
+		RequestingHuman:    attr.RequestingHuman,
+		AgentID:            attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID:         attr.ApproverID,
+		DelegatedHuman:     attr.DelegatedHuman,
+		Origin:             attr.Origin,
+	}
+}
+
+func (bridge operationAuditBridge) RecordTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordTransition(ctx, operation, bridgeAttribution(attr))
+}
+
+func (bridge operationAuditBridge) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordDenied(ctx, tenantID, registrationID, reasonCode, bridgeAttribution(attr))
+}
+
+func (bridge operationAuditBridge) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed inferenceEntity.InferenceModelDeployment,
+) error {
+	return bridge.recorder.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, deploymentaudit.ArtifactIdentity{
+		CatalogVersionID: observed.CatalogVersionID,
+		ImageReference:   observed.ImageReference,
+		ImageDigest:      observed.ImageDigest,
+		LocalImageID:     observed.LocalImageID,
+		ContainerID:      observed.ContainerID,
+		ModelVersion:     observed.ModelVersion,
+	})
+}
+
+// DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
+func DeploymentAuditWorker() *deploymentaudit.Worker {
+	m.Lock()
+	defer m.Unlock()
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
+		return nil
+	}
+	return &deploymentaudit.Worker{
+		Store:   &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+		Indexer: elasticsearchDBHandler,
+	}
+}
+
+// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events.
+func DeploymentAuditHistoryStore() deploymentaudit.Store {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+}
+
+// RegisterDeploymentAuditController serves GET .../model/deployment-audit.
+func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
+	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
 }
 
 // configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
@@ -1201,14 +1323,19 @@ func registerHandlers() {
 		deploymentOperationRepository := &inferenceRepository.InferenceModelDeploymentOperationRepository{
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
-		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManager(
+		accessResolver := k.accessServiceContainer()
+		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
 			modelDeploymentEventBroker,
+			deploymentAuditRecorder(),
 			modelupgrade.OperationManagerConfig{
 				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
+				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
+					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
+				},
 			},
 		)
 		if validationErr != nil {
@@ -1300,6 +1427,7 @@ func ServiceContainer() ServiceContainerInterface {
 			go RunOrthancTenantStudySyncHandler()
 			go RunOrthancUploadRetentionHandler()
 			go RunMedLogWorkerHandler()
+			go RunDeploymentAuditWorkerHandler()
 		})
 	}
 	return k

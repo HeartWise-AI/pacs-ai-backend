@@ -147,11 +147,15 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 // CreateContainer creates a new container
 func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateContainer) (string, error) {
 	gpuUUID := d.gpuForContainer(config.Name)
+	labels := map[string]string{gpuPlacementNameLabel: config.Name}
+	for key, value := range config.Labels {
+		labels[key] = value
+	}
 	// define container config
 	containerConfig := &container.Config{
 		Image:  config.Image,
 		Env:    withModelControlToken(config.Envs),
-		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
+		Labels: labels,
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
 		},
@@ -168,11 +172,11 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
 	if err != nil {
-		return "", err
+		return "", &types.CreatePreflightError{Err: err}
 	}
 
 	if gpuUUID != "" && !isNvidiaSupported {
-		return "", fmt.Errorf("configured GPU placement requires NVIDIA runtime")
+		return "", &types.CreatePreflightError{Err: fmt.Errorf("configured GPU placement requires NVIDIA runtime")}
 	}
 	if isNvidiaSupported {
 		hostConfig.Runtime = "nvidia"
@@ -434,9 +438,16 @@ func (d *DockerSDK) GetContainerInfo(ctx context.Context, containerID string) (t
 	}
 
 	placementName, imageReference := "", ""
+	var labels map[string]string
 	if containerJSON.Config != nil {
 		placementName = containerJSON.Config.Labels[gpuPlacementNameLabel]
 		imageReference = containerJSON.Config.Image
+		if len(containerJSON.Config.Labels) > 0 {
+			labels = make(map[string]string, len(containerJSON.Config.Labels))
+			for key, value := range containerJSON.Config.Labels {
+				labels[key] = value
+			}
+		}
 	}
 	address, _ := d.modelNetworkAddress(containerJSON)
 	return types.GetContainerInfoResult{
@@ -447,6 +458,7 @@ func (d *DockerSDK) GetContainerInfo(ctx context.Context, containerID string) (t
 		ImageID:        containerJSON.Image,
 		ImageReference: imageReference,
 		Name:           containerJSON.Name,
+		Labels:         labels,
 		Lifecycle:      types.LifecycleFromStatus(types.Status(containerJSON.State.Status)),
 		StartedAt:      startedAtTime,
 		FinishedAt:     finishedAtTime,

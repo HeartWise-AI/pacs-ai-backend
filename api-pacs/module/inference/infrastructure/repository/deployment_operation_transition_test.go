@@ -42,6 +42,7 @@ func TestValidateDeploymentOperationUpdateRejectsConflicts(t *testing.T) {
 	}{
 		{name: "identity mutation", change: func(next *entity.InferenceModelDeploymentOperation) { next.CatalogVersionID = "other" }},
 		{name: "sequence gap", change: func(next *entity.InferenceModelDeploymentOperation) { next.Sequence += 2 }},
+		{name: "attribution mutation", change: func(next *entity.InferenceModelDeploymentOperation) { next.ApproverID = "other" }},
 		{name: "stage regression", change: func(next *entity.InferenceModelDeploymentOperation) {
 			next.Stage = entity.InferenceModelDeploymentStageResolveActive
 		}},

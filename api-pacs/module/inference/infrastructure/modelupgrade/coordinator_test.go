@@ -34,6 +34,7 @@ type coordinatorDocker struct {
 	removed      []string
 	activeInfo   docker.GetContainerInfoResult
 	activeErr    error
+	pullErr      error
 	candidateID  string
 	bootstrap    docker.CreateContainer
 	pullStarted  chan struct{}
@@ -52,7 +53,7 @@ func (fake *coordinatorDocker) PullImage(context.Context, string) error {
 	if fake.continuePull != nil {
 		<-fake.continuePull
 	}
-	return nil
+	return fake.pullErr
 }
 
 func (fake *coordinatorDocker) InspectImage(_ context.Context, reference string) (docker.InspectImageResult, error) {
@@ -735,11 +736,29 @@ func TestUpgradeCoordinatorDoesNotBootstrapMissingModernContainer(t *testing.T) 
 
 	_, err := fixture.upgrade(t)
 	var upgradeErr *UpgradeError
-	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStageResolveActive || !errors.Is(upgradeErr, errdefs.ErrNotFound) {
+	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStageResolveActive ||
+		!errors.Is(upgradeErr, ErrActiveContainerMissing) || !errors.Is(upgradeErr, errdefs.ErrNotFound) {
 		t.Fatalf("missing modern container error = %v", err)
 	}
 	if slices.Contains(*fixture.events, "docker.create-bootstrap") {
 		t.Fatalf("modern registration used legacy bootstrap: %v", *fixture.events)
+	}
+}
+
+func TestUpgradeCoordinatorPullImageNotFoundIsNotActiveContainerMissing(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.docker.pullErr = errdefs.ErrNotFound
+
+	_, err := fixture.upgrade(t)
+	var upgradeErr *UpgradeError
+	if !errors.As(err, &upgradeErr) || upgradeErr.Stage != UpgradeStagePull {
+		t.Fatalf("pull not-found error = %v", err)
+	}
+	if errors.Is(err, ErrActiveContainerMissing) {
+		t.Fatal("PullImage not-found must not wrap ErrActiveContainerMissing")
+	}
+	if !errors.Is(err, errdefs.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
 

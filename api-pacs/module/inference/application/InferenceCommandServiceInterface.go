@@ -50,8 +50,12 @@ type InferenceCommandServiceInterface interface {
 	PredictInferenceModel(ctx context.Context, tenantID, containerID string, userID *string, data types.PredictInferenceModel) (dockerInferenceTypes.PredictResponse, error)
 	// PredictPreparedInferenceModel authorizes and executes a prepared internal prediction request.
 	PredictPreparedInferenceModel(ctx context.Context, tenantID, containerRef string, request dockerInferenceTypes.PredictRequest) (dockerInferenceTypes.PredictResponse, error)
-	// RemoveInferenceModel deletes an inference model
+	// RemoveInferenceModel rejects legacy delete/re-add; use decommission.
 	RemoveInferenceModel(ctx context.Context, tenantID, ID string) error
+	// PreviewInferenceModelDecommission returns removal impact without deleting.
+	PreviewInferenceModelDecommission(ctx context.Context, data types.PreviewInferenceModelDecommission) (types.InferenceModelDecommissionImpact, error)
+	// DecommissionInferenceModel performs explicit removal when policy allows.
+	DecommissionInferenceModel(ctx context.Context, data types.DecommissionInferenceModel) error
 	// RemoveInferenceIngestionJob removes an inference ingestion job
 	RemoveInferenceIngestionJob(ctx context.Context, ID string) error
 	// RemoveModelFeedback removes model feedback

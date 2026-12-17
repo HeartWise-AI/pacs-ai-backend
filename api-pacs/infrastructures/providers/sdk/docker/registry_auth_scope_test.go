@@ -399,6 +399,14 @@ func (insertOnlyRepository) InsertInferenceModel(context.Context, repotypes.AddI
 	return nil
 }
 
+func (insertOnlyRepository) ReserveInferenceModelRegistration(context.Context, repotypes.ReserveInferenceModelRegistration) error {
+	return nil
+}
+
+func (insertOnlyRepository) ReleaseInferenceModelRegistration(context.Context, repotypes.ReleaseInferenceModelRegistration) error {
+	return nil
+}
+
 func TestPullImageRefusesHubPrefixedForeignRegistry(t *testing.T) {
 	client := &sdk.DockerSDK{AuthStr: "hub-credentials-placeholder"}
 	for _, ref := range []string{"docker.io/evil.example/model:1.0.0", "docker.io/localhost:5000/model:1.0.0"} {

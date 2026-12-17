@@ -12,6 +12,7 @@ import (
 
 	"github.com/segmentio/ksuid"
 
+	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
@@ -25,13 +26,44 @@ type DeploymentOperationPublisher interface {
 	PublishModelDeploymentOperation(context.Context, entity.InferenceModelDeploymentOperation) error
 }
 
+// DeploymentAuditRecorder appends tamper-evident deployment history (A5).
+// Local persistence failures block new mutations; sink delivery is separate.
+type DeploymentAuditRecorder interface {
+	RequireAvailable() error
+	RecordTransition(context.Context, entity.InferenceModelDeploymentOperation, DeploymentAuditAttribution) error
+	RecordDenied(ctx context.Context, tenantID, registrationID, reasonCode string, attr DeploymentAuditAttribution) error
+	RecordUnknownHostChange(ctx context.Context, tenantID, registrationID, reasonCode string, observed entity.InferenceModelDeployment) error
+}
+
+// DeploymentAuditAttribution is who requested, approved and executed a change.
+// Empty fields are recorded as unknown rather than invented.
+type DeploymentAuditAttribution struct {
+	RequestingHuman    string
+	AgentID            string
+	EffectivePrincipal string
+	ApproverID         string
+	DelegatedHuman     string
+	Origin             string
+}
+
 type StartDeploymentOperation struct {
 	TargetGPUUUID string
 	TenantID      string
 	ModelID       string
 	ActorUserID   string
-	Source        entity.InferenceModelDeployment
-	Target        entity.InferenceModelVersion
+	// Actor* fields capture the trusted principal for machine/delegated
+	// reauthorization at execution time.
+	ActorKind            string
+	ActorSubject         string
+	ActorScopes          []string
+	ActorSiteID          string
+	ActorServiceID       string
+	ActorOnBehalfOf      string
+	ActorRegistrationIDs []string
+	ActorExpiresAt       int64
+	AuthorizedAction     string
+	Source               entity.InferenceModelDeployment
+	Target               entity.InferenceModelVersion
 	// KeepRunningImage and Automatic are described on UpgradeRequest.
 	KeepRunningImage bool
 	Automatic        bool
@@ -48,6 +80,11 @@ type OperationManagerConfig struct {
 	// terminal state. The terminal write also releases the per-model lock,
 	// so a transient failure must not leave the operation RUNNING.
 	TerminalRetryDelays []time.Duration
+	// AuthorizeActor re-checks that the recorded actor still holds the
+	// permission required for this operation before irreversible execution.
+	// A changed or revoked role fails the operation. Nil skips the check
+	// (tests and hosts that have not wired access resolution).
+	AuthorizeActor func(ctx context.Context, operation entity.InferenceModelDeploymentOperation) error
 }
 
 // publicationQueueSize bounds the progress events waiting for the auxiliary
@@ -60,6 +97,7 @@ type OperationManager struct {
 	repository repository.InferenceModelDeploymentOperationRepositoryInterface
 	executor   DeploymentExecutor
 	publisher  DeploymentOperationPublisher
+	audit      DeploymentAuditRecorder
 	config     OperationManagerConfig
 	now        func() time.Time
 	newID      func() string
@@ -74,6 +112,17 @@ func NewOperationManager(
 	repository repository.InferenceModelDeploymentOperationRepositoryInterface,
 	executor DeploymentExecutor,
 	publisher DeploymentOperationPublisher,
+	config OperationManagerConfig,
+) (*OperationManager, error) {
+	return NewOperationManagerWithAudit(repository, executor, publisher, nil, config)
+}
+
+// NewOperationManagerWithAudit wires the append-only deployment audit recorder.
+func NewOperationManagerWithAudit(
+	repository repository.InferenceModelDeploymentOperationRepositoryInterface,
+	executor DeploymentExecutor,
+	publisher DeploymentOperationPublisher,
+	audit DeploymentAuditRecorder,
 	config OperationManagerConfig,
 ) (*OperationManager, error) {
 	if repository == nil || executor == nil {
@@ -97,6 +146,7 @@ func NewOperationManager(
 		repository: repository,
 		executor:   executor,
 		publisher:  publisher,
+		audit:      audit,
 		config:     config,
 		now:        time.Now,
 		newID:      func() string { return ksuid.New().String() },
@@ -129,9 +179,19 @@ func (manager *OperationManager) Start(
 	request.ModelID = strings.TrimSpace(request.ModelID)
 	request.ActorUserID = strings.TrimSpace(request.ActorUserID)
 	request.Target.Normalize()
+	if err := manager.requireAudit(); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
+	attr := AttributionFromContext(ctx, request.ActorUserID, request.Automatic)
 	now := manager.now().UnixMilli()
 	operation := entity.InferenceModelDeploymentOperation{
 		TargetGPUUUID: request.TargetGPUUUID, ID: manager.newID(), TenantID: request.TenantID, ModelID: request.ModelID, ActorUserID: request.ActorUserID,
+		ActorKind: request.ActorKind, ActorSubject: request.ActorSubject, ActorScopes: append([]string(nil), request.ActorScopes...),
+		ActorSiteID: request.ActorSiteID, ActorServiceID: request.ActorServiceID, ActorOnBehalfOf: request.ActorOnBehalfOf,
+		ActorRegistrationIDs: append([]string(nil), request.ActorRegistrationIDs...), ActorExpiresAt: request.ActorExpiresAt,
+		AuthorizedAction: strings.TrimSpace(request.AuthorizedAction),
+		RequestingHuman:  attr.RequestingHuman, AgentID: attr.AgentID, EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID: attr.ApproverID, DelegatedHuman: attr.DelegatedHuman, AttributionOrigin: attr.Origin,
 		CatalogVersionID: request.Target.ID, RequestedVersion: request.Target.Version,
 		RequestedImage: request.Target.ImageReference, RequestedImageDigest: request.Target.ImageDigest,
 		KeepRunningImage: request.KeepRunningImage, Automatic: request.Automatic,
@@ -143,6 +203,17 @@ func (manager *OperationManager) Start(
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InvalidPayload)
 	}
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
+	if err := manager.recordAudit(ctx, operation); err != nil {
+		now = manager.now().UnixMilli()
+		operation.Status = entity.InferenceModelDeploymentOperationFailed
+		operation.ErrorCode = apiError.InferenceDeploymentAuditUnavailable
+		operation.ErrorMessage = "Deployment audit could not be persisted."
+		operation.Sequence++
+		operation.UpdatedAt = now
+		operation.FinishedAt = now
+		_ = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	manager.publish(operation)
@@ -197,8 +268,12 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		operation.Sequence++
 		operation.UpdatedAt = now
 		operation.FinishedAt = now
-		if updateErr := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); updateErr != nil {
+		if updateErr := manager.updateOnce(operation); updateErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
+			continue
+		}
+		if auditErr := manager.recordAuditWithRetry(operation); auditErr != nil {
+			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
 			continue
 		}
 		manager.publish(operation)
@@ -257,6 +332,19 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.OperationTimeout)
 	defer cancel()
+	if manager.config.AuthorizeActor != nil {
+		if authErr := manager.config.AuthorizeActor(ctx, operation); authErr != nil {
+			_ = manager.recordDenied(
+				ctx, operation.TenantID, operation.ModelID,
+				deploymentaudit.ReasonCode(authErr.Error()),
+				attributionFromOperation(operation),
+			)
+			manager.finishFailure(&operation, &UpgradeError{
+				Stage: operation.Stage, Err: authErr,
+			})
+			return
+		}
+	}
 	result, err := manager.executor.Upgrade(ctx, UpgradeRequest{
 		OperationID: operation.ID,
 		TenantID:    operation.TenantID, ModelID: operation.ModelID, VersionID: operation.CatalogVersionID,
@@ -328,6 +416,11 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	operation.Sequence++
 	operation.UpdatedAt = now
 	operation.FinishedAt = now
+	if isUnknownHostFailure(err) {
+		ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		_ = manager.ObserveUnknownHostChange(ctx, operation.TenantID, operation.ModelID, operation.ErrorCode, operation.Source)
+		cancel()
+	}
 	if persistErr := manager.persistTerminal(*operation); persistErr != nil {
 		log.Printf("[model-deployment] event=failure_persist_failed deployment_id=%s err=%v", operation.ID, persistErr)
 		return
@@ -339,34 +432,169 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	)
 }
 
+func isUnknownHostFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var upgradeErr *UpgradeError
+	if errors.As(err, &upgradeErr) {
+		return upgradeErr.Stage == UpgradeStageResolveActive && errors.Is(upgradeErr.Err, ErrActiveContainerMissing)
+	}
+	return errors.Is(err, ErrActiveContainerMissing)
+}
+
 func (manager *OperationManager) persist(operation entity.InferenceModelDeploymentOperation) error {
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
 	defer cancel()
 	if err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); err != nil {
 		return err
 	}
+	if err := manager.recordAudit(ctx, operation); err != nil {
+		return err
+	}
 	manager.publish(operation)
 	return nil
 }
 
-// persistTerminal retries the terminal write. That write also deletes the
-// per-model lock, so giving up after one transient Firestore error would
-// leave the operation RUNNING and refuse every later deployment of the model
-// until the API restarts.
-func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
-	err := manager.persist(operation)
+func (manager *OperationManager) persistUpdate(operation entity.InferenceModelDeploymentOperation) error {
+	err := manager.updateOnce(operation)
 	for attempt, delay := range manager.config.TerminalRetryDelays {
 		if err == nil {
 			return nil
 		}
 		log.Printf(
-			"[model-deployment] event=terminal_persist_retry deployment_id=%s attempt=%d err=%v",
+			"[model-deployment] event=terminal_update_retry deployment_id=%s attempt=%d err=%v",
 			operation.ID, attempt+1, err,
 		)
 		manager.sleep(delay)
-		err = manager.persist(operation)
+		err = manager.updateOnce(operation)
 	}
 	return err
+}
+
+func (manager *OperationManager) updateOnce(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	defer cancel()
+	return manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+}
+
+func (manager *OperationManager) requireAudit() error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return manager.audit.RequireAvailable()
+}
+
+func attributionFromOperation(operation entity.InferenceModelDeploymentOperation) DeploymentAuditAttribution {
+	return DeploymentAuditAttribution{
+		RequestingHuman:    operation.RequestingHuman,
+		AgentID:            operation.AgentID,
+		EffectivePrincipal: operation.EffectivePrincipal,
+		ApproverID:         operation.ApproverID,
+		DelegatedHuman:     operation.DelegatedHuman,
+		Origin:             operation.AttributionOrigin,
+	}
+}
+
+// RecordDenied appends an authorization denial before a durable operation exists.
+func (manager *OperationManager) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+) error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	attr := AttributionFromContext(ctx, "", false)
+	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+// ObserveUnknownHostChange records an unattributed host observation.
+func (manager *OperationManager) ObserveUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed entity.InferenceModelDeployment,
+) error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := manager.audit.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) recordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr DeploymentAuditAttribution,
+) error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
+		log.Printf("[model-deployment] event=audit_denied_failed tenant_id=%s model_id=%s err=%v", tenantID, registrationID, err)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) recordAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	attr := attributionFromOperation(operation)
+	if err := manager.audit.RecordTransition(ctx, operation, attr); err != nil {
+		log.Printf(
+			"[model-deployment] event=audit_persist_failed deployment_id=%s sequence=%d err=%v",
+			operation.ID, operation.Sequence, err,
+		)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) recordAuditWithRetry(operation entity.InferenceModelDeploymentOperation) error {
+	err := manager.recordAuditOnce(operation)
+	for attempt, delay := range manager.config.TerminalRetryDelays {
+		if err == nil {
+			return nil
+		}
+		log.Printf(
+			"[model-deployment] event=audit_persist_retry deployment_id=%s sequence=%d attempt=%d err=%v",
+			operation.ID, operation.Sequence, attempt+1, err,
+		)
+		manager.sleep(delay)
+		err = manager.recordAuditOnce(operation)
+	}
+	return err
+}
+
+func (manager *OperationManager) recordAuditOnce(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	defer cancel()
+	return manager.recordAudit(ctx, operation)
+}
+
+// persistTerminal writes the terminal Firestore snapshot once (with retries),
+// then retries only the audit append. Replaying Update with the same Sequence
+// would conflict; append is idempotent on (operation_id, operation_seq).
+// Each attempt gets its own PersistenceTimeout context so sleep between retries
+// cannot exhaust a shared deadline.
+func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
+	if err := manager.persistUpdate(operation); err != nil {
+		return err
+	}
+	if err := manager.recordAuditWithRetry(operation); err != nil {
+		return err
+	}
+	manager.publish(operation)
+	return nil
 }
 
 // publish queues a progress event for the SSE transport. It never blocks the

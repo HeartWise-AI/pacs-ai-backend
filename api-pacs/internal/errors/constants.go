@@ -130,6 +130,12 @@ const (
 	InferenceUpgradeConflict string = "INFERENCE_UPGRADE_CONFLICT"
 	// InferenceUpgradeUnavailable indicates that managed deployment is disabled or not configured.
 	InferenceUpgradeUnavailable string = "INFERENCE_UPGRADE_UNAVAILABLE"
+	// InferenceModelDecommissionRequired rejects legacy delete/re-add removal.
+	InferenceModelDecommissionRequired string = "INFERENCE_MODEL_DECOMMISSION_REQUIRED"
+	// InferenceModelDecommissionUnavailable fails closed until retention and audit policy are resolved.
+	InferenceModelDecommissionUnavailable string = "INFERENCE_MODEL_DECOMMISSION_UNAVAILABLE"
+	// InferenceModelDecommissionConflict rejects a stale decommission preview after linked state changed.
+	InferenceModelDecommissionConflict string = "INFERENCE_MODEL_DECOMMISSION_CONFLICT"
 	// InferenceIngestionJobUpgradeConflict rejects stale or unsafe ingestion-job retargeting.
 	InferenceIngestionJobUpgradeConflict string = "INFERENCE_INGESTION_JOB_UPGRADE_CONFLICT"
 	// InferenceCandidateDeploymentDisabled prevents development artifacts from running in protected environments.
@@ -138,6 +144,9 @@ const (
 	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
 	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
 	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// InferenceDeploymentAuditUnavailable blocks mutations when the append-only
+	// deployment audit outbox cannot be written locally.
+	InferenceDeploymentAuditUnavailable string = "INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE"
 	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
 	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
 	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.

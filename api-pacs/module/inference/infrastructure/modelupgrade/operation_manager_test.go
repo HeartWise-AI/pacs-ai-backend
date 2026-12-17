@@ -16,15 +16,17 @@ type operationTestRepository struct {
 	// failUpdates makes the next n updates fail as a transient Firestore error.
 	failUpdates int
 
-	mu     sync.Mutex
-	items  map[string]entity.InferenceModelDeploymentOperation
-	active map[string]string
+	mu           sync.Mutex
+	items        map[string]entity.InferenceModelDeploymentOperation
+	active       map[string]string
+	updateCounts map[string]int
 }
 
 func newOperationTestRepository() *operationTestRepository {
 	return &operationTestRepository{
-		items:  make(map[string]entity.InferenceModelDeploymentOperation),
-		active: make(map[string]string),
+		items:        make(map[string]entity.InferenceModelDeploymentOperation),
+		active:       make(map[string]string),
+		updateCounts: make(map[string]int),
 	}
 }
 
@@ -63,10 +65,17 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}
 	repository.items[operation.ID] = operation
+	repository.updateCounts[operation.ID]++
 	if operation.Terminal() {
 		delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
 	}
 	return nil
+}
+
+func (repository *operationTestRepository) updateCountFor(id string) int {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	return repository.updateCounts[id]
 }
 
 func (repository *operationTestRepository) SelectInferenceModelDeploymentOperation(
@@ -138,6 +147,28 @@ func newControlledOperationManager(
 	return newControlledOperationManagerWithPublisher(t, repository, executor, nil)
 }
 
+type availableTestAudit struct{}
+
+func (availableTestAudit) RequireAvailable() error { return nil }
+
+func (availableTestAudit) RecordTransition(
+	context.Context,
+	entity.InferenceModelDeploymentOperation,
+	DeploymentAuditAttribution,
+) error {
+	return nil
+}
+
+func (availableTestAudit) RecordDenied(context.Context, string, string, string, DeploymentAuditAttribution) error {
+	return nil
+}
+
+func (availableTestAudit) RecordUnknownHostChange(
+	context.Context, string, string, string, entity.InferenceModelDeployment,
+) error {
+	return nil
+}
+
 func newControlledOperationManagerWithPublisher(
 	t *testing.T,
 	repository *operationTestRepository,
@@ -145,7 +176,7 @@ func newControlledOperationManagerWithPublisher(
 	publisher DeploymentOperationPublisher,
 ) (*OperationManager, *func()) {
 	t.Helper()
-	manager, err := NewOperationManager(repository, executor, publisher, OperationManagerConfig{
+	manager, err := NewOperationManagerWithAudit(repository, executor, publisher, availableTestAudit{}, OperationManagerConfig{
 		OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
 	})
 	if err != nil {
@@ -461,5 +492,34 @@ func TestOperationManagerReportsActiveDeployment(t *testing.T) {
 	}
 	if active, err := manager.HasActiveDeployment(context.Background()); err != nil || !active {
 		t.Fatalf("after start: %v, %v", active, err)
+	}
+}
+
+func TestOperationManagerReauthFailsWhenActorLosesPermission(t *testing.T) {
+	repository := newOperationTestRepository()
+	upgraded := false
+	manager, queued := newControlledOperationManager(t, repository, operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+		upgraded = true
+		return UpgradeResult{}, nil
+	}))
+	manager.config.AuthorizeActor = func(context.Context, entity.InferenceModelDeploymentOperation) error {
+		return errors.New(apiError.ForbiddenAccess)
+	}
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if queued == nil || *queued == nil {
+		t.Fatal("expected queued run")
+	}
+	(*queued)()
+	if upgraded {
+		t.Fatal("upgrade ran after authorization failure")
+	}
+	operation, err := repository.SelectInferenceModelDeploymentOperation(context.Background(), "operation-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.Status != entity.InferenceModelDeploymentOperationFailed {
+		t.Fatalf("status = %s, want failed", operation.Status)
 	}
 }

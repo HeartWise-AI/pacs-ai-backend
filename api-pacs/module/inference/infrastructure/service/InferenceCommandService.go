@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,11 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	"api-pacs/internal/deploymentaudit"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+	"api-pacs/module/access/identity"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	inferenceApplication "api-pacs/module/inference/application"
@@ -87,6 +90,9 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelDecommissionPolicy fails closed by default. A3/A5 own authorization
+	// and audit wiring; A2 only exposes preview and refuses destructive removal.
+	ModelDecommissionPolicy *ModelDecommissionPolicy
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -98,6 +104,18 @@ type MedLogRecorder interface {
 
 // medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.
 const medLogWriteTimeout = 5 * time.Second
+
+// registrationCleanupTimeout bounds deferred cleanup after a failed create-only
+// registration so a stalled Docker remove cannot hang the request forever.
+const registrationCleanupTimeout = 30 * time.Second
+
+// Labels stamped on a create-only registration container so cleanup can prove
+// ownership before removing by name (Docker names are host-global).
+const (
+	registrationAttemptLabel = "ai.heartwise.pacs.registration.attempt"
+	registrationTenantLabel  = "ai.heartwise.pacs.registration.tenant"
+	registrationNameLabel    = "ai.heartwise.pacs.registration.name"
+)
 
 // executionLog logs one model execution the service runs without a job: its
 // inference-start before the model is called, its human-output after. A
@@ -187,6 +205,7 @@ type ManagedPredictor interface {
 type ModelDeploymentOperationManager interface {
 	Start(context.Context, modelupgrade.StartDeploymentOperation) (entity.InferenceModelDeploymentOperation, error)
 	Get(context.Context, string, string, string) (entity.InferenceModelDeploymentOperation, error)
+	RecordDenied(ctx context.Context, tenantID, registrationID, reasonCode string) error
 }
 
 const inferenceIngestionRetrievalTimeout = 3 * time.Minute
@@ -936,9 +955,21 @@ func validRegistrationContainerName(name string) bool {
 	return registrationContainerName.MatchString(name) && !numericAddressName.MatchString(name)
 }
 
-// AddInferenceModel adds an inference model
+// AddInferenceModel creates a new registration only. Duplicates and races return
+// DuplicateRecord without deleting models, jobs, candidates or processing history.
+// Upgrades must use DeployInferenceModelVersion.
 func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
-	if !validRegistrationContainerName(data.Name) {
+	data.TenantID = strings.TrimSpace(data.TenantID)
+	data.Name = strings.TrimSpace(data.Name)
+	if principal, ok := identity.FromContext(ctx); ok && len(principal.RegistrationIDs) > 0 {
+		// Scoped credentials cannot create registrations outside their allowlist;
+		// a new ID is never on that list.
+		return errors.New(apiError.ForbiddenAccess)
+	}
+	if err := authorizeModelAction(ctx, identity.ActionRegister, data.TenantID, "", ""); err != nil {
+		return err
+	}
+	if data.TenantID == "" || !validRegistrationContainerName(data.Name) {
 		return errors.New(apiError.InvalidPayload)
 	}
 	image, err := normalizeRegistrationImage(data.DockerImage, service.AllowedImageNamespace)
@@ -946,56 +977,162 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 		return errors.New(apiError.InvalidPayload)
 	}
 
-	// pull docker image
-	err = service.DockerSDKInterface.PullImage(ctx, image)
-	if err != nil {
+	modelID := generateID()
+	attemptToken := generateID()
+	reserved := false
+	containerID := ""
+	createReachedDocker := false
+	createNameConflict := false
+	defer func() {
+		if !reserved {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationCleanupTimeout)
+		defer cancel()
+		removeTarget := strings.TrimSpace(containerID)
+		if removeTarget == "" && createReachedDocker && !createNameConflict {
+			if ownedID, owned := service.registrationContainerOwnedByAttempt(cleanupCtx, data.Name, data.TenantID, attemptToken); owned {
+				removeTarget = ownedID
+			}
+		}
+		// Remove the container before releasing the key so a concurrent retry
+		// cannot acquire the name while an orphaned container still holds it.
+		if removeTarget != "" {
+			if removeErr := service.DockerSDKInterface.RemoveContainer(cleanupCtx, removeTarget); removeErr != nil {
+				log.Printf("[security] event=registration_cleanup_failed op=remove_container tenant_id=%s name=%s container_id=%s err=%v",
+					data.TenantID, data.Name, removeTarget, removeErr)
+			}
+		}
+		if releaseErr := service.InferenceCommandRepositoryInterface.ReleaseInferenceModelRegistration(cleanupCtx, repositoryTypes.ReleaseInferenceModelRegistration{
+			ModelID: modelID, TenantID: data.TenantID, Name: data.Name,
+		}); releaseErr != nil {
+			log.Printf("[security] event=registration_cleanup_failed op=release_reservation tenant_id=%s name=%s model_id=%s err=%v",
+				data.TenantID, data.Name, modelID, releaseErr)
+		}
+	}()
+	if err = service.InferenceCommandRepositoryInterface.ReserveInferenceModelRegistration(ctx, repositoryTypes.ReserveInferenceModelRegistration{
+		ModelID: modelID, TenantID: data.TenantID, Name: data.Name,
+	}); err != nil {
+		return err
+	}
+	reserved = true
+
+	if err = service.DockerSDKInterface.PullImage(ctx, image); err != nil {
 		return errors.New(apiError.DockerError)
 	}
-
-	// create container
-	containerID, err := service.DockerSDKInterface.CreateContainer(ctx, dockerTypes.CreateContainer{
+	containerID, err = service.DockerSDKInterface.CreateContainer(ctx, dockerTypes.CreateContainer{
 		Name:  data.Name,
 		Image: image,
+		Labels: map[string]string{
+			registrationAttemptLabel: attemptToken,
+			registrationTenantLabel:  data.TenantID,
+			registrationNameLabel:    data.Name,
+		},
 	})
 	if err != nil {
+		createNameConflict = dockerTypes.IsContainerNameConflict(err)
+		createReachedDocker = !dockerTypes.IsCreatePreflight(err)
 		return errors.New(apiError.DockerError)
 	}
-
-	// start the new container (not a manual lifecycle control, so it does
-	// not wait for running deployments)
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
-	if err != nil {
+	if err = service.DockerSDKInterface.StartContainer(ctx, containerID); err != nil {
 		return errors.New(apiError.DockerError)
 	}
-
-	// TODO: check and compare output mode if supported
-
-	// generate ID
-	ID := generateID()
 
 	err = service.InferenceCommandRepositoryInterface.InsertInferenceModel(ctx, repositoryTypes.AddInferenceModel{
-		ID:                  ID,
+		ID:                  modelID,
 		TenantID:            data.TenantID,
 		ContainerID:         containerID,
 		Name:                data.Name,
 		DockerImage:         image,
 		Envs:                []string{},
-		DisallowedDICOMTags: []string{}, // initialize empty list
+		DisallowedDICOMTags: []string{},
 		OutputMode:          data.OutputMode,
 	})
 	if err != nil {
+		verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationCleanupTimeout)
+		committed, checkErr := service.registrationInsertCommitted(verifyCtx, modelID, data.TenantID, data.Name, containerID)
+		cancel()
+		if checkErr != nil {
+			// Indeterminate: do not destroy a possibly-live registration.
+			reserved = false
+			log.Printf("[security] event=registration_insert_indeterminate tenant_id=%s name=%s model_id=%s container_id=%s insert_err=%v check_err=%v",
+				data.TenantID, data.Name, modelID, containerID, err, checkErr)
+			return err
+		}
+		if committed {
+			reserved = false
+			return nil
+		}
 		return err
 	}
-
+	reserved = false
 	return nil
+}
+
+// registrationInsertCommitted reports whether InsertInferenceModel persisted
+// this create-only attempt despite returning an error to the caller.
+func (service *InferenceCommandService) registrationInsertCommitted(
+	ctx context.Context,
+	modelID, tenantID, name, containerID string,
+) (bool, error) {
+	if service.InferenceQueryRepositoryInterface == nil {
+		return false, errors.New(apiError.MissingConfiguration)
+	}
+	model, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, modelID)
+	if err != nil {
+		if err.Error() == apiError.MissingRecord {
+			return false, nil
+		}
+		return false, err
+	}
+	return model.TenantID == tenantID &&
+		strings.EqualFold(strings.TrimSpace(model.Name), strings.TrimSpace(name)) &&
+		model.ContainerID == containerID, nil
+}
+
+// registrationContainerOwnedByAttempt inspects a container by name and returns
+// its ID only when the create-only attempt labels match this registration.
+func (service *InferenceCommandService) registrationContainerOwnedByAttempt(
+	ctx context.Context,
+	name, tenantID, attemptToken string,
+) (string, bool) {
+	if service.DockerSDKInterface == nil || strings.TrimSpace(attemptToken) == "" {
+		return "", false
+	}
+	info, err := service.DockerSDKInterface.GetContainerInfo(ctx, name)
+	if err != nil {
+		log.Printf("[security] event=registration_cleanup_skip op=inspect_name tenant_id=%s name=%s err=%v",
+			tenantID, name, err)
+		return "", false
+	}
+	labels := info.Labels
+	if labels[registrationAttemptLabel] != attemptToken ||
+		labels[registrationTenantLabel] != tenantID ||
+		!strings.EqualFold(strings.TrimSpace(labels[registrationNameLabel]), strings.TrimSpace(name)) {
+		log.Printf("[security] event=registration_cleanup_skip op=foreign_or_unlabeled tenant_id=%s name=%s container_id=%s",
+			tenantID, name, info.ID)
+		return "", false
+	}
+	return info.ID, true
 }
 
 // PublishInferenceModelVersion adds a digest-pinned artifact to the global
 // catalog. The repository makes retries idempotent and rejects mutations.
+// When a principal is bound it must hold models.publish; the Firebase
+// superuser route remains valid without a principal for CI compatibility.
 func (service *InferenceCommandService) PublishInferenceModelVersion(
 	ctx context.Context,
 	version entity.InferenceModelVersion,
 ) (entity.InferenceModelVersion, error) {
+	if principal, ok := identity.FromContext(ctx); ok {
+		if err := identity.Authorize(principal, identity.Request{
+			Action:   identity.ActionPublish,
+			TenantID: principal.TenantID,
+			SiteID:   identity.SiteID(),
+		}); err != nil {
+			return entity.InferenceModelVersion{}, err
+		}
+	}
 	if service.InferenceModelVersionRepositoryInterface == nil {
 		return entity.InferenceModelVersion{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
@@ -1013,16 +1150,20 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 	ctx context.Context,
 	data types.DeployInferenceModelVersion,
 ) (types.DeployInferenceModelVersionResult, error) {
-	if service.ModelDeploymentOperations == nil || service.InferenceModelVersionRepositoryInterface == nil ||
-		service.InferenceQueryRepositoryInterface == nil {
-		return types.DeployInferenceModelVersionResult{}, errors.New(apiError.InferenceUpgradeUnavailable)
-	}
 	data.TenantID = strings.TrimSpace(data.TenantID)
 	data.ModelID = strings.TrimSpace(data.ModelID)
 	data.VersionID = strings.TrimSpace(data.VersionID)
-	data.ActorUserID = strings.TrimSpace(data.ActorUserID)
+	actor, err := rejectForgedActor(ctx, data.ActorUserID)
+	if err != nil {
+		return types.DeployInferenceModelVersionResult{}, err
+	}
+	data.ActorUserID = actor
 	if data.TenantID == "" || data.ModelID == "" || data.VersionID == "" || data.ActorUserID == "" {
 		return types.DeployInferenceModelVersionResult{}, errors.New(apiError.InvalidPayload)
+	}
+	if service.ModelDeploymentOperations == nil || service.InferenceModelVersionRepositoryInterface == nil ||
+		service.InferenceQueryRepositoryInterface == nil {
+		return types.DeployInferenceModelVersionResult{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
 	registered, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, data.ModelID)
 	if err != nil {
@@ -1055,21 +1196,128 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 	if strings.TrimSpace(source.ImageReference) == "" {
 		source.ImageReference = strings.TrimSpace(registered.DockerImage)
 	}
-	operation, err := service.ModelDeploymentOperations.Start(ctx, modelupgrade.StartDeploymentOperation{
+	action, err := service.deploymentAction(ctx, data, source, version)
+	if err != nil {
+		return types.DeployInferenceModelVersionResult{}, err
+	}
+	if err := authorizeModelAction(ctx, action, data.TenantID, data.ModelID, ""); err != nil {
+		_ = service.ModelDeploymentOperations.RecordDenied(ctx, data.TenantID, data.ModelID, deploymentaudit.ReasonCode(err.Error()))
+		return types.DeployInferenceModelVersionResult{}, err
+	}
+	start := modelupgrade.StartDeploymentOperation{
 		TenantID: data.TenantID, ModelID: data.ModelID, ActorUserID: data.ActorUserID,
 		Source: source, Target: version, TargetGPUUUID: data.TargetGPUUUID,
 		KeepRunningImage: data.KeepRunningImage, Automatic: data.Automatic,
-	})
+		AuthorizedAction: string(action),
+	}
+	if principal, ok := identity.FromContext(ctx); ok {
+		start.ActorKind = principal.Kind
+		start.ActorSubject = principal.Subject
+		start.ActorScopes = append([]string(nil), principal.Scopes...)
+		start.ActorSiteID = principal.SiteID
+		start.ActorServiceID = principal.ServiceID
+		start.ActorOnBehalfOf = principal.OnBehalfOf
+		start.ActorRegistrationIDs = append([]string(nil), principal.RegistrationIDs...)
+		if !principal.ExpiresAt.IsZero() {
+			start.ActorExpiresAt = principal.ExpiresAt.Unix()
+		}
+	}
+	operation, err := service.ModelDeploymentOperations.Start(ctx, start)
 	if err != nil {
 		return types.DeployInferenceModelVersionResult{}, err
 	}
 	return types.DeployInferenceModelVersionResult{Operation: operation}, nil
 }
 
+// deploymentAction chooses deploy, rollback, or move for the selected target.
+func (service *InferenceCommandService) deploymentAction(
+	ctx context.Context,
+	data types.DeployInferenceModelVersion,
+	source entity.InferenceModelDeployment,
+	target entity.InferenceModelVersion,
+) (identity.Action, error) {
+	if data.KeepRunningImage && strings.TrimSpace(data.TargetGPUUUID) != "" {
+		return identity.ActionMove, nil
+	}
+	activeID := strings.TrimSpace(source.CatalogVersionID)
+	if activeID == "" || activeID == target.ID {
+		return identity.ActionDeploy, nil
+	}
+	active, err := service.InferenceModelVersionRepositoryInterface.SelectInferenceModelVersion(ctx, activeID)
+	if err != nil {
+		// Without the active catalog row, treat the request as a forward deploy.
+		return identity.ActionDeploy, nil
+	}
+	active.Normalize()
+	if target.PublishedAt > 0 && active.PublishedAt > 0 && target.PublishedAt < active.PublishedAt {
+		return identity.ActionRollback, nil
+	}
+	if target.PublishedAt == 0 || active.PublishedAt == 0 {
+		if cmp := compareSemanticVersions(target.Version, active.Version); cmp < 0 {
+			return identity.ActionRollback, nil
+		}
+	}
+	return identity.ActionDeploy, nil
+}
+
+// compareSemanticVersions compares Docker-safe major.minor.patch[-prerelease]
+// strings. Returns -1 when left is older, 1 when newer, 0 when equal or either
+// side is not comparable.
+func compareSemanticVersions(left, right string) int {
+	leftCore, leftPre, leftOK := splitSemanticVersion(left)
+	rightCore, rightPre, rightOK := splitSemanticVersion(right)
+	if !leftOK || !rightOK {
+		return 0
+	}
+	for i := 0; i < 3; i++ {
+		if leftCore[i] < rightCore[i] {
+			return -1
+		}
+		if leftCore[i] > rightCore[i] {
+			return 1
+		}
+	}
+	switch {
+	case leftPre == "" && rightPre == "":
+		return 0
+	case leftPre == "":
+		return 1
+	case rightPre == "":
+		return -1
+	case leftPre < rightPre:
+		return -1
+	case leftPre > rightPre:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func splitSemanticVersion(value string) ([3]int, string, bool) {
+	value = strings.TrimSpace(value)
+	core, pre, _ := strings.Cut(value, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return [3]int{}, "", false
+	}
+	var numbers [3]int
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return [3]int{}, "", false
+		}
+		numbers[i] = n
+	}
+	return numbers, pre, true
+}
+
 func (service *InferenceCommandService) GetInferenceModelDeploymentOperation(
 	ctx context.Context,
 	data types.GetInferenceModelDeploymentOperation,
 ) (entity.InferenceModelDeploymentOperation, error) {
+	if err := authorizeModelAction(ctx, identity.ActionRead, data.TenantID, data.ModelID, ""); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
 	if service.ModelDeploymentOperations == nil {
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
@@ -3803,37 +4051,26 @@ func (service *InferenceCommandService) finishInferenceQuotaReservation(reservat
 	}
 }
 
-// RemoveInferenceModel deletes an inference model
+// RemoveInferenceModel rejects legacy delete/re-add removal. Destructive removal
+// requires the explicit decommission procedure, which fails closed until
+// retention and independently authorized audit controls are available (A3/A5).
 func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context, tenantID, ID string) error {
-	// get inference model
+	tenantID = strings.TrimSpace(tenantID)
+	ID = strings.TrimSpace(ID)
+	if tenantID == "" || ID == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	if err := authorizeModelAction(ctx, identity.ActionDecommission, tenantID, ID, ""); err != nil {
+		return err
+	}
 	inferenceModel, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, ID)
 	if err != nil {
 		return err
 	}
-	if tenantID == "" || inferenceModel.TenantID != tenantID {
+	if inferenceModel.TenantID != tenantID {
 		return errors.New(apiError.MissingRecord)
 	}
-
-	if !preparedCanonicalContainerID.MatchString(inferenceModel.ContainerID) {
-		return errors.New(apiError.MissingRecord)
-	}
-	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, service.DockerSDKInterface.RemoveContainer); err != nil {
-		return err
-	}
-
-	// delete inference model
-	err = service.InferenceCommandRepositoryInterface.DeleteInferenceModel(ctx, ID)
-	if err != nil {
-		return err
-	}
-
-	// delete inference ingestion jobs related
-	err = service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJobByContainerID(inferenceModel.TenantID, inferenceModel.ContainerID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return errors.New(apiError.InferenceModelDecommissionRequired)
 }
 
 // RemoveInferenceIngestionJob removes an inference ingestion job
@@ -3899,11 +4136,11 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 
 // RestartInferenceModelContainer restarts an inference model container
 func (service *InferenceCommandService) RestartInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.RestartContainer)
+	return service.withDrainedContainer(ctx, model.ContainerID, service.DockerSDKInterface.RestartContainer)
 }
 
 // activeDeploymentChecker is implemented by the deployment operation manager.
@@ -3940,14 +4177,14 @@ func (service *InferenceCommandService) refuseLifecycleDuringDeployment(ctx cont
 
 // StartInferenceModelContainer starts an inference model container
 func (service *InferenceCommandService) StartInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
 	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
 		return err
 	}
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
+	err = service.DockerSDKInterface.StartContainer(ctx, model.ContainerID)
 	if err != nil {
 		return errors.New(apiError.DockerError)
 	}
@@ -3967,11 +4204,11 @@ func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.C
 
 // StopInferenceModelContainer stops an inference model container
 func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
+	return service.withDrainedContainer(ctx, model.ContainerID, service.DockerSDKInterface.StopContainer)
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job
@@ -3986,9 +4223,29 @@ func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Co
 
 // UpdateInferenceModel updates an inference model
 func (service *InferenceCommandService) UpdateInferenceModel(ctx context.Context, data types.UpdateInferenceModel) error {
+	tenantID := ""
+	if principal, ok := identity.FromContext(ctx); ok {
+		tenantID = principal.TenantID
+	}
+	if tenantID == "" || strings.TrimSpace(data.ID) == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	if service.InferenceQueryRepositoryInterface == nil {
+		return errors.New(apiError.UnauthorizedAccess)
+	}
+	registered, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, data.ID)
+	if err != nil {
+		return err
+	}
+	if registered.TenantID != tenantID {
+		return errors.New(apiError.MissingRecord)
+	}
+	if err := authorizeModelAction(ctx, identity.ActionRegister, tenantID, registered.ID, ""); err != nil {
+		return err
+	}
 	// TODO: check and compare output mode if supported
 
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceModel(ctx, repositoryTypes.UpdateInferenceModel{
+	err = service.InferenceCommandRepositoryInterface.UpdateInferenceModel(ctx, repositoryTypes.UpdateInferenceModel{
 		ID:                  data.ID,
 		DisallowedDICOMTags: data.DisallowedDICOMTags,
 		OutputMode:          data.OutputMode,

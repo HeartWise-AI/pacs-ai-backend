@@ -17,6 +17,22 @@ type AddInferenceModel struct {
 	OutputMode          entity.OutputMode
 }
 
+// ReserveInferenceModelRegistration claims a tenant-scoped registration identity
+// before Docker work. ModelID must match the later InsertInferenceModel call.
+type ReserveInferenceModelRegistration struct {
+	ModelID  string
+	TenantID string
+	Name     string
+}
+
+// ReleaseInferenceModelRegistration drops a reservation owned by ModelID after a
+// failed create attempt. It never deletes another registration's key.
+type ReleaseInferenceModelRegistration struct {
+	ModelID  string
+	TenantID string
+	Name     string
+}
+
 type AddModelFeedbackAnswer struct {
 	ID                     string
 	ModelFeedbackID        string

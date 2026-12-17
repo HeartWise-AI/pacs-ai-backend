@@ -9,6 +9,7 @@ import (
 
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
@@ -60,6 +61,10 @@ func (deployments *lifecycleDeployments) Get(context.Context, string, string, st
 	return entity.InferenceModelDeploymentOperation{}, nil
 }
 
+func (deployments *lifecycleDeployments) RecordDenied(context.Context, string, string, string) error {
+	return nil
+}
+
 func (deployments *lifecycleDeployments) HasActiveDeployment(context.Context) (bool, error) {
 	return deployments.active, deployments.err
 }
@@ -67,15 +72,16 @@ func (deployments *lifecycleDeployments) HasActiveDeployment(context.Context) (b
 // Manual start, stop and restart must not run during a deployment, which
 // swaps containers on the same host (Codex review on #366).
 func TestContainerLifecycleControlsWaitForRunningDeployments(t *testing.T) {
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsLifecycle)
 	controls := map[string]func(*InferenceCommandService) error{
 		"start": func(service *InferenceCommandService) error {
-			return service.StartInferenceModelContainer(context.Background(), "tenant-a", lifecycleContainerID)
+			return service.StartInferenceModelContainer(ctx, "tenant-a", lifecycleContainerID)
 		},
 		"stop": func(service *InferenceCommandService) error {
-			return service.StopInferenceModelContainer(context.Background(), "tenant-a", lifecycleContainerID)
+			return service.StopInferenceModelContainer(ctx, "tenant-a", lifecycleContainerID)
 		},
 		"restart": func(service *InferenceCommandService) error {
-			return service.RestartInferenceModelContainer(context.Background(), "tenant-a", lifecycleContainerID)
+			return service.RestartInferenceModelContainer(ctx, "tenant-a", lifecycleContainerID)
 		},
 	}
 	for name, control := range controls {
@@ -122,9 +128,11 @@ func TestManualDrainFailurePreventsAllDestructiveActions(t *testing.T) {
 		DockerSDKInterface:                docker,
 		ModelManager:                      refusingDrain{},
 	}
-	require.ErrorIs(t, s.StopInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
-	require.ErrorIs(t, s.RestartInferenceModelContainer(t.Context(), "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
-	require.ErrorIs(t, s.RemoveInferenceModel(t.Context(), "tenant-a", "model-a"), context.DeadlineExceeded)
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsLifecycle, accessEntity.PermModelsDecommission)
+	require.ErrorIs(t, s.StopInferenceModelContainer(ctx, "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
+	require.ErrorIs(t, s.RestartInferenceModelContainer(ctx, "tenant-a", lifecycleContainerID), context.DeadlineExceeded)
+	// Legacy remove is create-only protected: it must refuse before drain or delete.
+	require.EqualError(t, s.RemoveInferenceModel(ctx, "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
 	require.Empty(t, docker.calls)
 }
 
