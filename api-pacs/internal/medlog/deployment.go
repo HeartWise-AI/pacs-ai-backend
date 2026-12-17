@@ -118,6 +118,7 @@ var (
 		"DENIED":                                      true,
 		apiError.ForbiddenAccess:                      true,
 		apiError.UnauthorizedAccess:                   true,
+		apiError.AccessUnavailable:                    true,
 		apiError.InvalidPayload:                       true,
 		apiError.MissingRecord:                        true,
 		apiError.InferenceUpgradeConflict:             true,

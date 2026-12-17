@@ -199,13 +199,13 @@ func invalid(format string, args ...any) error {
 // the outbox's foreign key enforces.
 func (d *Document) Validate(now time.Time) error {
 	if !acceptedSchemaVersion(d.SchemaVersion) {
-		return invalid("schema_version %q", d.SchemaVersion)
+		return invalid("schema_version is not accepted")
 	}
 	if !uuidPattern.MatchString(d.EventID) {
 		return invalid("event_id must be a lower-case UUID")
 	}
 	if !eventTypes[d.EventType] {
-		return invalid("event_type %q", d.EventType)
+		return invalid("event_type is not accepted")
 	}
 	if strings.TrimSpace(d.RunID) == "" || len(d.RunID) > 128 {
 		return invalid("run_id is required")
@@ -389,7 +389,7 @@ func (d *Document) validateDeployment(now time.Time) error {
 	if d.Timestamp != d.EventTime {
 		return invalid("@timestamp must equal event_time")
 	}
-	if err := validCode("actor.type", &d.Actor.Type, SystemActorType); err != nil {
+	if err := validDeploymentCode("actor.type", &d.Actor.Type, SystemActorType); err != nil {
 		return err
 	}
 	if d.Actor.ID != "" && !logredact.IsPseudonym(d.Actor.ID) {
@@ -405,12 +405,12 @@ func (d *Document) validateDeployment(now time.Time) error {
 		return invalid("producer is invalid")
 	}
 	if d.Status != nil {
-		if err := validDeploymentCode("status", d.Status); err != nil {
+		if err := validDeploymentCode("status", d.Status, ""); err != nil {
 			return err
 		}
 	}
 	if d.Reason != nil {
-		if err := validDeploymentCode("reason", d.Reason); err != nil {
+		if err := validDeploymentCode("reason", d.Reason, ""); err != nil {
 			return err
 		}
 	}
@@ -420,9 +420,12 @@ func (d *Document) validateDeployment(now time.Time) error {
 	return assertDeploymentEnvelopeConsistency(d)
 }
 
-func validDeploymentCode(field string, code *Code) error {
+func validDeploymentCode(field string, code *Code, system string) error {
 	if code.System == "" || !strings.HasPrefix(code.System, "https://") {
 		return invalid("%s.system must be a code system URL", field)
+	}
+	if system != "" && code.System != system {
+		return invalid("%s.system must be the expected code system", field)
 	}
 	if !codePattern.MatchString(code.Code) {
 		return invalid("%s.code is invalid", field)

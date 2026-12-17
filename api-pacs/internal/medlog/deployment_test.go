@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
 	"api-pacs/module/access/identity"
@@ -804,6 +805,35 @@ func TestBuildDeploymentAcceptsA5ProducerReasonCodes(t *testing.T) {
 	}
 }
 
+func TestBuildDeploymentAcceptsAuthDenialReasonCodesFromA5(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	// Real authorize_actor / identity.Authorize / RecordDenied producers.
+	for _, raw := range []string{
+		apiError.AccessUnavailable,
+		apiError.ForbiddenAccess,
+		apiError.UnauthorizedAccess,
+		apiError.MissingRecord,
+		apiError.InvalidPayload,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			reason := deploymentaudit.ReasonCode(raw)
+			draft := a5Draft(A5KindDenied)
+			draft.OperationID = ""
+			draft.CorrelationID = "corr-auth-" + strings.ToLower(raw)
+			draft.Stage = ""
+			draft.Outcome = "DENIED"
+			draft.ReasonCode = reason
+			doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc.Deployment.ReasonCode != reason {
+				t.Fatalf("reason=%s want %s", doc.Deployment.ReasonCode, reason)
+			}
+		})
+	}
+}
+
 func TestBuildDeploymentDelegatedAttributionParity(t *testing.T) {
 	logredact.SetKeyForTest("test-key")
 	principal := identity.Principal{
@@ -865,6 +895,62 @@ func TestBuildDeploymentValidationErrorsOmitSensitiveInput(t *testing.T) {
 				t.Fatalf("case %d leaked %q in %q", i, marker, msg)
 			}
 		}
+	}
+
+	doc, err := BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parseCases := []struct {
+		name string
+		mut  func(*Document)
+	}{
+		{"actor.type", func(d *Document) {
+			// Invalid code shape (fails codePattern) that still embeds the marker.
+			d.Actor.Type.Code = markers[0] + "!"
+		}},
+		{"schema_version", func(d *Document) {
+			d.SchemaVersion = markers[1]
+		}},
+		{"event_type", func(d *Document) {
+			d.EventType = markers[0]
+		}},
+	}
+	for _, tc := range parseCases {
+		t.Run("validate_"+tc.name, func(t *testing.T) {
+			clone := *doc
+			payload := *doc.Deployment
+			clone.Deployment = &payload
+			tc.mut(&clone)
+			err := clone.Validate(testNow)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, marker := range markers {
+				if strings.Contains(err.Error(), marker) {
+					t.Fatalf("Validate leaked %q in %q", marker, err.Error())
+				}
+			}
+		})
+		t.Run("parse_"+tc.name, func(t *testing.T) {
+			clone := *doc
+			payload := *doc.Deployment
+			clone.Deployment = &payload
+			tc.mut(&clone)
+			raw, err := json.Marshal(&clone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Parse(raw, testNow)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, marker := range markers {
+				if strings.Contains(err.Error(), marker) {
+					t.Fatalf("Parse leaked %q in %q", marker, err.Error())
+				}
+			}
+		})
 	}
 }
 
