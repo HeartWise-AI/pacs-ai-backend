@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "siteId": "site-a",
+  "registry": {
+    "schemaVersion": 1,
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "models": [
+      {
+        "tenantId": "team",
+        "registrationId": "reg",
+        "modelName": "Demo",
+        "modelVersion": "1.0.0",
+        "catalogVersionId": "demo-v1",
+        "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "localImageId": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "containerId": "3333333333333333333333333333333333333333333333333333333333333333",
+        "state": "READY"
+      }
+    ]
+  },
+  "acknowledgedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "evidence": [
+    {
+      "tenantId": "team",
+      "registrationId": "reg",
+      "expected": {
+        "modelName": "Demo",
+        "modelVersion": "1.0.0",
+        "catalogVersionId": "demo-v1",
+        "imageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "localImageId": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "containerId": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "signatureVerified": true,
+      "localOverlay": false,
+      "docker": {
+        "containerId": "3333333333333333333333333333333333333333333333333333333333333333",
+        "localImageId": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "state": "running"
+      },
+      "fallback": "verified"
+    }
+  ],
+  "database": {
+    "jobs": [
+      {
+        "tenantId": "team",
+        "modelId": "reg",
+        "modelVersion": "1.0.0",
+        "containerId": "3333333333333333333333333333333333333333333333333333333333333333",
+        "status": "RUNNING",
+        "count": 1,
+        "modelName": "Demo"
+      }
+    ],
+    "pauses": []
+  }
+}
