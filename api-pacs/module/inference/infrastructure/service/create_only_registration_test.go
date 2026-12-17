@@ -14,6 +14,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
+	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
@@ -32,10 +33,6 @@ type createOnlyCommandRepository struct {
 	failInsert     error
 }
 
-func (repository *createOnlyCommandRepository) key(tenantID, name string) string {
-	return strings.ToLower(strings.TrimSpace(tenantID)) + "/" + strings.ToLower(strings.TrimSpace(name))
-}
-
 func (repository *createOnlyCommandRepository) ReserveInferenceModelRegistration(
 	_ context.Context,
 	data repositoryTypes.ReserveInferenceModelRegistration,
@@ -49,7 +46,10 @@ func (repository *createOnlyCommandRepository) ReserveInferenceModelRegistration
 	if repository.reservations == nil {
 		repository.reservations = map[string]string{}
 	}
-	identity := repository.key(data.TenantID, data.Name)
+	identity, err := inferenceRepository.RegistrationIdentityKey(data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 	if owner, exists := repository.reservations[identity]; exists && owner != data.ModelID {
 		return errors.New(apiError.DuplicateRecord)
 	}
@@ -69,7 +69,10 @@ func (repository *createOnlyCommandRepository) ReleaseInferenceModelRegistration
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
 	repository.releaseCalls++
-	identity := repository.key(data.TenantID, data.Name)
+	identity, err := inferenceRepository.RegistrationIdentityKey(data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 	if owner := repository.reservations[identity]; owner == data.ModelID {
 		delete(repository.reservations, identity)
 	}
@@ -86,7 +89,10 @@ func (repository *createOnlyCommandRepository) InsertInferenceModel(
 	if repository.failInsert != nil {
 		return repository.failInsert
 	}
-	identity := repository.key(data.TenantID, data.Name)
+	identity, err := inferenceRepository.RegistrationIdentityKey(data.TenantID, data.Name)
+	if err != nil {
+		return err
+	}
 	if owner := repository.reservations[identity]; owner != data.ID {
 		return errors.New(apiError.DuplicateRecord)
 	}
@@ -183,11 +189,13 @@ func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) er
 }
 
 func TestAddInferenceModelIsCreateOnlyAgainstDuplicateIdentity(t *testing.T) {
+	identity, err := inferenceRepository.RegistrationIdentityKey("tenant-a", "CathEF-CLIP")
+	require.NoError(t, err)
 	commands := &createOnlyCommandRepository{
 		models: map[string]repositoryTypes.AddInferenceModel{
 			"existing": {ID: "existing", TenantID: "tenant-a", Name: "CathEF-CLIP", ContainerID: "old"},
 		},
-		reservations: map[string]string{"tenant-a/cathef-clip": "existing"},
+		reservations: map[string]string{identity: "existing"},
 	}
 	docker := &createOnlyDocker{}
 	service := &InferenceCommandService{
@@ -195,7 +203,7 @@ func TestAddInferenceModelIsCreateOnlyAgainstDuplicateIdentity(t *testing.T) {
 		DockerSDKInterface:                  docker,
 	}
 
-	err := service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+	err = service.AddInferenceModel(context.Background(), types.AddInferenceModel{
 		TenantID: "tenant-a", Name: "cathef-clip", DockerImage: "heartwisehub/pacs-ai-cathef-clip:1.0.0", OutputMode: entity.OutputModeJSON,
 	})
 	require.EqualError(t, err, apiError.DuplicateRecord)

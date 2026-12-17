@@ -3,11 +3,9 @@ package repository
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"strings"
 	"time"
-	"unicode"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/grpc/codes"
@@ -25,22 +23,6 @@ type inferenceModelRegistrationKey struct {
 	TenantID  string `firestore:"tenant_id"`
 	Name      string `firestore:"name"`
 	CreatedAt int64  `firestore:"created_at"`
-}
-
-// registrationIdentityKey is the durable create-only identity for one tenant
-// registration name. Display-label case does not create a second slot.
-func registrationIdentityKey(tenantID, name string) (string, error) {
-	tenantID = strings.TrimSpace(tenantID)
-	name = strings.TrimSpace(name)
-	if tenantID == "" || name == "" {
-		return "", errors.New(apiError.InvalidPayload)
-	}
-	var normalized strings.Builder
-	normalized.Grow(len(name))
-	for _, r := range name {
-		normalized.WriteRune(unicode.ToLower(r))
-	}
-	return tenantID + "/" + normalized.String(), nil
 }
 
 // ReserveInferenceModelRegistration creates the durable tenant+name key before
@@ -68,38 +50,26 @@ func (repository *InferenceCommandRepository) ReserveInferenceModelRegistration(
 	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 	models := firestoreClient.Collection(model.GetModelName())
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
-		if conflict := existingRegistrationConflict(transaction, models, data.TenantID, data.Name, data.ModelID); conflict != nil {
-			return conflict
+		legacy, legacyErr := loadLegacyRegistrationClaims(transaction, models, data.TenantID)
+		if legacyErr != nil {
+			return legacyErr
 		}
-		snapshot, getErr := transaction.Get(keyRef)
-		if status.Code(getErr) == codes.NotFound {
-			return transaction.Create(keyRef, inferenceModelRegistrationKey{
-				ModelID: data.ModelID, TenantID: data.TenantID, Name: data.Name, CreatedAt: time.Now().Unix(),
-			})
+		existing, existingErr := loadRegistrationKey(transaction, keyRef)
+		if existingErr != nil {
+			return existingErr
 		}
-		if getErr != nil {
-			return getErr
+		createKey, decideErr := decideRegistrationReserve(data.ModelID, data.TenantID, data.Name, existing, legacy)
+		if decideErr != nil {
+			return decideErr
 		}
-		var existing inferenceModelRegistrationKey
-		if decodeErr := snapshot.DataTo(&existing); decodeErr != nil {
-			return decodeErr
-		}
-		if strings.TrimSpace(existing.ModelID) == data.ModelID &&
-			strings.TrimSpace(existing.TenantID) == data.TenantID {
+		if !createKey {
 			return nil
 		}
-		return errors.New(apiError.DuplicateRecord)
+		return transaction.Create(keyRef, inferenceModelRegistrationKey{
+			ModelID: data.ModelID, TenantID: data.TenantID, Name: data.Name, CreatedAt: time.Now().Unix(),
+		})
 	})
-	if err != nil {
-		switch err.Error() {
-		case apiError.DuplicateRecord, apiError.InvalidPayload:
-			return err
-		default:
-			log.Println(err)
-			return errors.New(apiError.FirestoreError)
-		}
-	}
-	return nil
+	return mapRegistrationIdentityError(err)
 }
 
 // ReleaseInferenceModelRegistration removes a reservation owned by this create
@@ -124,59 +94,58 @@ func (repository *InferenceCommandRepository) ReleaseInferenceModelRegistration(
 
 	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
-		snapshot, getErr := transaction.Get(keyRef)
-		if status.Code(getErr) == codes.NotFound {
+		existing, existingErr := loadRegistrationKey(transaction, keyRef)
+		if existingErr != nil {
+			return existingErr
+		}
+		deleteKey, decideErr := decideRegistrationRelease(data.ModelID, data.TenantID, existing)
+		if decideErr != nil {
+			return decideErr
+		}
+		if !deleteKey {
 			return nil
-		}
-		if getErr != nil {
-			return getErr
-		}
-		var existing inferenceModelRegistrationKey
-		if decodeErr := snapshot.DataTo(&existing); decodeErr != nil {
-			return decodeErr
-		}
-		if strings.TrimSpace(existing.ModelID) != data.ModelID ||
-			strings.TrimSpace(existing.TenantID) != data.TenantID {
-			return errors.New(apiError.InferenceUpgradeConflict)
 		}
 		return transaction.Delete(keyRef)
 	})
-	if err != nil {
-		switch err.Error() {
-		case apiError.InferenceUpgradeConflict, apiError.InvalidPayload:
-			return err
-		default:
-			log.Println(err)
-			return errors.New(apiError.FirestoreError)
-		}
-	}
-	return nil
+	return mapRegistrationIdentityError(err)
 }
 
-func existingRegistrationConflict(
+func loadRegistrationKey(
+	transaction *firestore.Transaction,
+	keyRef *firestore.DocumentRef,
+) (*inferenceModelRegistrationKey, error) {
+	snapshot, getErr := transaction.Get(keyRef)
+	if status.Code(getErr) == codes.NotFound {
+		return nil, nil
+	}
+	if getErr != nil {
+		return nil, getErr
+	}
+	var existing inferenceModelRegistrationKey
+	if decodeErr := snapshot.DataTo(&existing); decodeErr != nil {
+		return nil, decodeErr
+	}
+	return &existing, nil
+}
+
+func loadLegacyRegistrationClaims(
 	transaction *firestore.Transaction,
 	models *firestore.CollectionRef,
-	tenantID, name, modelID string,
-) error {
+	tenantID string,
+) ([]registrationNameClaim, error) {
 	documents, err := transaction.Documents(models.Where("tenant_id", "==", tenantID)).GetAll()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	claims := make([]registrationNameClaim, 0, len(documents))
 	for _, document := range documents {
 		var existing entity.InferenceModel
 		if decodeErr := document.DataTo(&existing); decodeErr != nil {
-			return decodeErr
+			return nil, decodeErr
 		}
-		existing.ID = document.Ref.ID
-		if !strings.EqualFold(strings.TrimSpace(existing.Name), name) {
-			continue
-		}
-		if existing.ID == modelID {
-			continue
-		}
-		return errors.New(apiError.DuplicateRecord)
+		claims = append(claims, registrationNameClaim{ModelID: document.Ref.ID, Name: existing.Name})
 	}
-	return nil
+	return claims, nil
 }
 
 func deleteRegistrationKeyInTransaction(
@@ -189,19 +158,32 @@ func deleteRegistrationKeyInTransaction(
 		return err
 	}
 	keyRef := client.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
-	snapshot, getErr := transaction.Get(keyRef)
-	if status.Code(getErr) == codes.NotFound {
+	existing, existingErr := loadRegistrationKey(transaction, keyRef)
+	if existingErr != nil {
+		return existingErr
+	}
+	deleteKey, decideErr := decideRegistrationKeyDelete(modelID, tenantID, existing)
+	if decideErr != nil {
+		return decideErr
+	}
+	if !deleteKey {
 		return nil
 	}
-	if getErr != nil {
-		return getErr
-	}
-	var existing inferenceModelRegistrationKey
-	if decodeErr := snapshot.DataTo(&existing); decodeErr != nil {
-		return decodeErr
-	}
-	if strings.TrimSpace(existing.ModelID) != modelID || strings.TrimSpace(existing.TenantID) != tenantID {
-		return fmt.Errorf("%s: registration key owned by another model", apiError.InferenceUpgradeConflict)
-	}
 	return transaction.Delete(keyRef)
+}
+
+func mapRegistrationIdentityError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case apiError.DuplicateRecord, apiError.InvalidPayload, apiError.MissingRecord, apiError.InferenceUpgradeConflict:
+		return err
+	default:
+		if strings.HasPrefix(err.Error(), apiError.InferenceUpgradeConflict) {
+			return errors.New(apiError.InferenceUpgradeConflict)
+		}
+		log.Println(err)
+		return errors.New(apiError.FirestoreError)
+	}
 }

@@ -128,11 +128,14 @@ func TestDecommissionFailsClosedWhileRetentionUnresolved(t *testing.T) {
 }
 
 func TestDecommissionPreviewFingerprintStableForSameImpact(t *testing.T) {
+	key := []byte("test-preview-hmac-key")
 	model := entity.InferenceModel{ID: "model-a", TenantID: "tenant-a", ContainerID: "container-a"}
 	jobs := []string{"job-1", "job-2"}
-	first := decommissionPreviewFingerprint(model, jobs, 100)
-	second := decommissionPreviewFingerprint(model, jobs, 100)
+	first := decommissionPreviewFingerprint(key, model, jobs, 100)
+	second := decommissionPreviewFingerprint(key, model, jobs, 100)
 	require.Equal(t, first, second)
-	require.NotEqual(t, first, decommissionPreviewFingerprint(model, []string{"job-1", "job-3"}, 100))
+	require.NotEqual(t, first, decommissionPreviewFingerprint(key, model, []string{"job-1", "job-3"}, 100))
+	require.NotEqual(t, first, decommissionPreviewFingerprint([]byte("other-key"), model, jobs, 100))
+	require.NotEqual(t, first, decommissionPreviewFingerprint(key, model, jobs, 101))
 	require.True(t, strings.EqualFold(first, first))
 }

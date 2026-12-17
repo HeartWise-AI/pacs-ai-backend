@@ -960,11 +960,12 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 		if !reserved {
 			return
 		}
-		_ = service.InferenceCommandRepositoryInterface.ReleaseInferenceModelRegistration(ctx, repositoryTypes.ReleaseInferenceModelRegistration{
+		cleanupCtx := context.WithoutCancel(ctx)
+		_ = service.InferenceCommandRepositoryInterface.ReleaseInferenceModelRegistration(cleanupCtx, repositoryTypes.ReleaseInferenceModelRegistration{
 			ModelID: modelID, TenantID: data.TenantID, Name: data.Name,
 		})
 		if containerID != "" {
-			_ = service.DockerSDKInterface.RemoveContainer(ctx, containerID)
+			_ = service.DockerSDKInterface.RemoveContainer(cleanupCtx, containerID)
 		}
 	}()
 	if err = service.InferenceCommandRepositoryInterface.ReserveInferenceModelRegistration(ctx, repositoryTypes.ReserveInferenceModelRegistration{

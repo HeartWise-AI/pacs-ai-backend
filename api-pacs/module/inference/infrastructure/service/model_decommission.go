@@ -2,11 +2,17 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"log"
+	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	apiError "api-pacs/internal/errors"
@@ -14,7 +20,10 @@ import (
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
-const decommissionPreviewTTL = 5 * time.Minute
+const (
+	decommissionPreviewTTL            = 5 * time.Minute
+	decommissionPreviewKeyEnvironment = "INFERENCE_DECOMMISSION_PREVIEW_KEY"
+)
 
 // ModelDecommissionPolicy fails closed until A3/A5 wire independent authorization,
 // retention controls and append-only audit. Defaults keep destructive removal off.
@@ -24,6 +33,27 @@ type ModelDecommissionPolicy struct {
 	AuditConfigured   bool
 	Now               func() time.Time
 	PreviewTTL        time.Duration
+	// PreviewHMACKey authenticates preview fingerprints. Nil uses the process key.
+	PreviewHMACKey []byte
+}
+
+var ephemeralDecommissionPreviewKey = sync.OnceValue(func() []byte {
+	key := make([]byte, sha256.Size)
+	if _, err := rand.Read(key); err != nil {
+		panic("cannot initialize decommission preview signing key: " + err.Error())
+	}
+	log.Printf("[security] %s is unset; decommission previews are bound to this process", decommissionPreviewKeyEnvironment)
+	return key
+})
+
+func decommissionPreviewSigningKey(override []byte) []byte {
+	if len(override) > 0 {
+		return override
+	}
+	if configured := os.Getenv(decommissionPreviewKeyEnvironment); configured != "" {
+		return []byte(configured)
+	}
+	return ephemeralDecommissionPreviewKey()
 }
 
 func (service *InferenceCommandService) decommissionPolicy() ModelDecommissionPolicy {
@@ -70,7 +100,7 @@ func (service *InferenceCommandService) PreviewInferenceModelDecommission(
 		ContainerID:        model.ContainerID,
 		IngestionJobIDs:    append([]string(nil), jobs...),
 		IngestionJobCount:  len(jobs),
-		PreviewFingerprint: decommissionPreviewFingerprint(model, jobs, expiresAt),
+		PreviewFingerprint: decommissionPreviewFingerprint(policy.PreviewHMACKey, model, jobs, expiresAt),
 		PreviewExpiresAt:   expiresAt,
 		RetentionResolved:  policy.RetentionResolved,
 		DestructiveAllowed: policy.AllowDestructive,
@@ -121,7 +151,8 @@ func (service *InferenceCommandService) DecommissionInferenceModel(
 	if err != nil {
 		return err
 	}
-	if decommissionPreviewFingerprint(model, jobs, data.PreviewExpiresAt) != data.PreviewFingerprint {
+	expected := decommissionPreviewFingerprint(policy.PreviewHMACKey, model, jobs, data.PreviewExpiresAt)
+	if !hmac.Equal([]byte(data.PreviewFingerprint), []byte(expected)) {
 		return errors.New(apiError.InferenceModelDecommissionConflict)
 	}
 
@@ -149,14 +180,21 @@ func (service *InferenceCommandService) linkedIngestionJobIDs(model entity.Infer
 	return ids, nil
 }
 
-func decommissionPreviewFingerprint(model entity.InferenceModel, jobIDs []string, expiresAt int64) string {
-	payload := strings.Join([]string{
-		model.TenantID,
-		model.ID,
-		model.ContainerID,
-		strings.Join(jobIDs, ","),
-		time.Unix(expiresAt, 0).UTC().Format(time.RFC3339),
-	}, "|")
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+func decommissionPreviewFingerprint(key []byte, model entity.InferenceModel, jobIDs []string, expiresAt int64) string {
+	mac := hmac.New(sha256.New, decommissionPreviewSigningKey(key))
+	writeDecommissionMACField(mac, model.TenantID)
+	writeDecommissionMACField(mac, model.ID)
+	writeDecommissionMACField(mac, model.ContainerID)
+	writeDecommissionMACField(mac, strings.Join(jobIDs, ","))
+	var expires [8]byte
+	binary.BigEndian.PutUint64(expires[:], uint64(expiresAt))
+	_, _ = mac.Write(expires[:])
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func writeDecommissionMACField(mac interface{ Write([]byte) (int, error) }, value string) {
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
+	_, _ = mac.Write(length[:])
+	_, _ = mac.Write([]byte(value))
 }

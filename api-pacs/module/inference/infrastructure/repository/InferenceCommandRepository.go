@@ -58,19 +58,7 @@ func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.C
 		}
 		return transaction.Delete(modelRef)
 	})
-	if err != nil {
-		switch err.Error() {
-		case apiError.MissingRecord, apiError.InvalidPayload, apiError.InferenceUpgradeConflict:
-			return err
-		default:
-			if strings.HasPrefix(err.Error(), apiError.InferenceUpgradeConflict) {
-				return errors.New(apiError.InferenceUpgradeConflict)
-			}
-			log.Println(err)
-			return errors.New(apiError.FirestoreError)
-		}
-	}
-	return nil
+	return mapRegistrationIdentityError(err)
 }
 
 // DeleteInferenceIngestionJob deletes an inference ingestion job
@@ -246,41 +234,32 @@ func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.C
 	keyRef := firestoreClient.Collection(inferenceModelRegistrationKeyCollection).Doc(keyID)
 
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
-		keySnapshot, keyErr := transaction.Get(keyRef)
-		if status.Code(keyErr) == codes.NotFound {
-			return errors.New(apiError.InvalidPayload)
-		}
+		existingKey, keyErr := loadRegistrationKey(transaction, keyRef)
 		if keyErr != nil {
 			return keyErr
 		}
-		var key inferenceModelRegistrationKey
-		if decodeErr := keySnapshot.DataTo(&key); decodeErr != nil {
-			return decodeErr
+		legacy, legacyErr := loadLegacyRegistrationClaims(
+			transaction, firestoreClient.Collection(model.GetModelName()), data.TenantID,
+		)
+		if legacyErr != nil {
+			return legacyErr
 		}
-		if strings.TrimSpace(key.ModelID) != data.ID || strings.TrimSpace(key.TenantID) != data.TenantID {
-			return errors.New(apiError.DuplicateRecord)
-		}
-		if conflict := existingRegistrationConflict(transaction, firestoreClient.Collection(model.GetModelName()), data.TenantID, data.Name, data.ID); conflict != nil {
-			return conflict
-		}
-		if _, getErr := transaction.Get(modelRef); status.Code(getErr) != codes.NotFound {
-			if getErr != nil {
-				return getErr
+		_, modelGetErr := transaction.Get(modelRef)
+		modelExists := false
+		if status.Code(modelGetErr) != codes.NotFound {
+			if modelGetErr != nil {
+				return modelGetErr
 			}
-			return errors.New(apiError.DuplicateRecord)
+			modelExists = true
+		}
+		if decideErr := decideRegistrationInsert(
+			data.ID, data.TenantID, data.Name, existingKey, modelExists, legacy,
+		); decideErr != nil {
+			return decideErr
 		}
 		return transaction.Create(modelRef, model)
 	})
-	if err != nil {
-		switch err.Error() {
-		case apiError.DuplicateRecord, apiError.InvalidPayload:
-			return err
-		default:
-			log.Println(err)
-			return errors.New(apiError.FirestoreError)
-		}
-	}
-	return nil
+	return mapRegistrationIdentityError(err)
 }
 
 // InsertInferenceIngestionJob inserts a new inference ingestion job
