@@ -1,0 +1,33 @@
+name: Verify release evidence (dry-run)
+
+# Credential-free dry-run checks for B3 (#825). Exercises synthetic signing and
+# fail-closed verification with fixture keys only. Does not publish images,
+# upload signatures to a registry, request OIDC tokens, or use secrets.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Run release-evidence trust unit tests
+        run: python3 -m unittest scripts.tests.test_release_evidence_trust -v
+
+      - name: Summarize dry-run contract
+        run: |
+          {
+            echo "## Release evidence verification (dry-run)"
+            echo
+            echo "Synthetic HMAC fixtures only. Cosign/KMS credentials are not configured."
+            echo "No registry signatures were published."
+          } >> "$GITHUB_STEP_SUMMARY"

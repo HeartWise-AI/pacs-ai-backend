@@ -122,6 +122,13 @@ type CoordinatorConfig struct {
 	// NameVerifyTimeout bounds the wait for the moved model to answer under
 	// its name before the renames are undone.
 	NameVerifyTimeout time.Duration
+	// RequireReleaseEvidenceVerification enables the B3 fail-closed gate before
+	// pulling and creating candidates. When false and ReleaseEvidenceVerifier is
+	// nil, existing unsigned workloads continue unchanged.
+	RequireReleaseEvidenceVerification bool
+	// ReleaseEvidenceVerifier checks signed digest evidence. Nil with
+	// RequireReleaseEvidenceVerification true fails closed.
+	ReleaseEvidenceVerifier ReleaseEvidenceVerifier
 }
 
 type UpgradeDocker interface {
@@ -413,6 +420,29 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		normalizedImage, referenceErr := coordinator.validator.ValidateImageReference(version.ImageReference, version.ImageDigest)
 		if referenceErr != nil {
 			return UpgradeResult{}, upgradeFailure(UpgradeStagePull, referenceErr, nil)
+		}
+		if coordinator.config.RequireReleaseEvidenceVerification {
+			sourceRevision := ""
+			if version.Provenance != nil && version.Provenance.SourceRevision != nil {
+				sourceRevision = strings.TrimSpace(*version.Provenance.SourceRevision)
+			}
+			// B4 attaches the signed bundle the verifier loads by digest.
+			// Require stays off until sites have trust roots and catalog evidence.
+			if err = VerifyReleaseEvidenceBeforeUse(
+				ctx,
+				coordinator.config.ReleaseEvidenceVerifier,
+				true,
+				ReleaseEvidenceVerificationRequest{
+					Mode:           ReleaseEvidenceModeSiteCandidate,
+					ImageReference: version.ImageReference,
+					RegistryDigest: version.ImageDigest,
+					SourceRevision: sourceRevision,
+					BundlePresent:  true,
+					VerifierReady:  coordinator.config.ReleaseEvidenceVerifier != nil,
+				},
+			); err != nil {
+				return UpgradeResult{}, upgradeFailure(UpgradeStagePull, err, nil)
+			}
 		}
 		if err = coordinator.docker.PullImage(ctx, normalizedImage); err != nil {
 			return UpgradeResult{}, upgradeFailure(UpgradeStagePull, err, nil)
