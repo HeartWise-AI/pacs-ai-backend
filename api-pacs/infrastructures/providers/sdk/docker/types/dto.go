@@ -60,6 +60,8 @@ type CreateContainer struct {
 	Name  string
 	Image string
 	Envs  []string
+	// Labels are applied to the created container alongside the placement name.
+	Labels map[string]string
 }
 
 // CreateCandidateContainer describes a container that is staged beside the
@@ -91,6 +93,8 @@ type GetContainerInfoResult struct {
 	// bare image ID for containers created from an immutable local image.
 	ImageReference string
 	Name           string
+	// Labels are the container config labels (may be nil when absent).
+	Labels map[string]string
 	// Address is the container's HTTP address on the model network. It is
 	// invalid when the container has no address there, e.g. while stopped.
 	Address    netip.AddrPort

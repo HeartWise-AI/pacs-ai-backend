@@ -22,7 +22,8 @@ func modelAdminPermissionTestHandlers() modelAdminPermissionHandlers {
 	return modelAdminPermissionHandlers{
 		getGPUs: noContent, getGPUPlacementPlan: noContent, addModel: noContent, listModels: noContent,
 		listVersions: noContent, deployVersion: noContent, moveGPU: noContent, getDeployment: noContent,
-		streamDeploymentEvents: noContent, removeModel: noContent, updateModel: noContent,
+		streamDeploymentEvents: noContent, previewDecommission: noContent, decommissionModel: noContent,
+		removeModel: noContent, updateModel: noContent,
 		restartContainer: noContent, startContainer: noContent, stopContainer: noContent, containerInfo: noContent,
 	}
 }
@@ -69,7 +70,11 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		{http.MethodPost, "/v1/inference/model/container/c1/start"},
 		{http.MethodPost, "/v1/inference/model/container/c1/restart"},
 	}
-	decommissionRoutes := []route{{http.MethodDelete, "/v1/inference/model/m1/remove"}}
+	decommissionRoutes := []route{
+		{http.MethodDelete, "/v1/inference/model/m1/remove"},
+		{http.MethodPost, "/v1/inference/model/m1/decommission"},
+	}
+	previewRoutes := []route{{http.MethodGet, "/v1/inference/model/m1/decommission/preview"}}
 	registerRoutes := []route{
 		{http.MethodPost, "/v1/inference/model/add"},
 		{http.MethodPut, "/v1/inference/model/m1/update"},
@@ -87,6 +92,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		for _, role := range []string{iamEntity.OwnerRole, iamEntity.AdminRole} {
 			router := modelAdminRouter(role, nil)
 			requireRoutes(t, router, readRoutes, http.StatusNoContent, role)
+			requireRoutes(t, router, previewRoutes, http.StatusNoContent, role)
 			requireRoutes(t, router, deployRoutes, http.StatusNoContent, role)
 			requireRoutes(t, router, moveRoutes, http.StatusNoContent, role)
 			requireRoutes(t, router, lifecycleRoutes, http.StatusNoContent, role)
@@ -100,6 +106,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 			Permissions: []string{accessEntity.PermModelsRead},
 		})
 		requireRoutes(t, router, readRoutes, http.StatusNoContent, "read")
+		requireRoutes(t, router, previewRoutes, http.StatusNoContent, "read")
 		requireRoutes(t, router, deployRoutes, http.StatusForbidden, "read")
 		requireRoutes(t, router, moveRoutes, http.StatusForbidden, "read")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusForbidden, "read")
@@ -112,6 +119,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 			Permissions: []string{accessEntity.PermModelsDeploy},
 		})
 		requireRoutes(t, router, deployRoutes, http.StatusNoContent, "deploy")
+		requireRoutes(t, router, previewRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, decommissionRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, moveRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusForbidden, "deploy")
@@ -122,6 +130,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 			Permissions: []string{accessEntity.PermModelsManage},
 		})
 		requireRoutes(t, router, readRoutes, http.StatusNoContent, "manage")
+		requireRoutes(t, router, previewRoutes, http.StatusNoContent, "manage")
 		requireRoutes(t, router, deployRoutes, http.StatusNoContent, "manage")
 		requireRoutes(t, router, moveRoutes, http.StatusNoContent, "manage")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusNoContent, "manage")
@@ -134,6 +143,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 			Permissions: []string{accessEntity.PermModelsDecommission},
 		})
 		requireRoutes(t, decommissioner, decommissionRoutes, http.StatusNoContent, "decommissioner")
+		requireRoutes(t, decommissioner, previewRoutes, http.StatusNoContent, "decommissioner")
 		requireRoutes(t, decommissioner, deployRoutes, http.StatusForbidden, "decommissioner")
 
 		rollback := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
@@ -287,4 +297,3 @@ func requirePerm(string) func(http.Handler) http.Handler {
 func requireAnyPerm(...string) func(http.Handler) http.Handler {
 	return passthrough
 }
-

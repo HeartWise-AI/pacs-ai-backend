@@ -435,6 +435,42 @@ type RemoveModelFeedback struct {
 	ExecutionID string
 }
 
+// PreviewInferenceModelDecommission requests a read-only impact snapshot.
+type PreviewInferenceModelDecommission struct {
+	TenantID string
+	ModelID  string
+}
+
+// InferenceModelDecommissionImpact is the retention-facing preview returned to
+// operators. It never authorizes deletion by itself.
+type InferenceModelDecommissionImpact struct {
+	ModelID            string
+	Name               string
+	ContainerID        string
+	IngestionJobIDs    []string
+	IngestionJobCount  int
+	PreviewFingerprint string
+	PreviewExpiresAt   int64
+	RetentionResolved  bool
+	DestructiveAllowed bool
+	AuditConfigured    bool
+	RemovalAuthorized  bool
+	BlockReason        string
+}
+
+// DecommissionInferenceModel attempts explicit removal after a matching preview.
+// Until retention and audit policy are resolved, the service fails closed.
+type DecommissionInferenceModel struct {
+	TenantID           string
+	ModelID            string
+	ActorUserID        string
+	PreviewFingerprint string
+	PreviewExpiresAt   int64
+	// ActorCanDecommission is set by independently authorized callers (A3).
+	// Deploy/manage alone must leave this false.
+	ActorCanDecommission bool
+}
+
 type UpdateInferenceModel struct {
 	ID                  string
 	DisallowedDICOMTags []string

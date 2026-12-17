@@ -194,6 +194,26 @@ type UpdateInferenceModelRequest struct {
 	OutputMode          entity.OutputMode `json:"outputMode" validate:"required"`
 }
 
+type DecommissionInferenceModelRequest struct {
+	PreviewFingerprint string `json:"previewFingerprint" validate:"required"`
+	PreviewExpiresAt   int64  `json:"previewExpiresAt" validate:"required"`
+}
+
+type InferenceModelDecommissionImpactResponse struct {
+	ModelID            string   `json:"modelId"`
+	Name               string   `json:"name"`
+	ContainerID        string   `json:"containerId"`
+	IngestionJobIDs    []string `json:"ingestionJobIds"`
+	IngestionJobCount  int      `json:"ingestionJobCount"`
+	PreviewFingerprint string   `json:"previewFingerprint"`
+	PreviewExpiresAt   int64    `json:"previewExpiresAt"`
+	RetentionResolved  bool     `json:"retentionResolved"`
+	DestructiveAllowed bool     `json:"destructiveAllowed"`
+	AuditConfigured    bool     `json:"auditConfigured"`
+	RemovalAuthorized  bool     `json:"removalAuthorized"`
+	BlockReason        string   `json:"blockReason,omitempty"`
+}
+
 type UpdateInferenceModelContainerRequest struct {
 	ContainerID string `json:"containerId" validate:"required"`
 }
