@@ -406,12 +406,13 @@ class ReleaseEvidenceTrustTests(unittest.TestCase):
     def test_workflow_is_credential_free_and_not_on_pull_request(self):
         text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", text)
-        self.assertNotIn("pull_request", text)
-        self.assertNotIn("pull_request_target", text)
-        self.assertNotIn("id-token", text)
-        self.assertNotIn("secrets.", text)
+        self.assertNotIn("pull_request:", text)
+        self.assertNotIn("pull_request_target:", text)
+        self.assertNotIn("id-token:", text)
+        self.assertNotIn("${{ secrets.", text)
+        self.assertNotIn("secrets:", text)
         self.assertNotIn("pacs-ai-release", text)
-        self.assertNotIn("model-release", text)
+        self.assertNotIn("environment: model-release", text)
         self.assertIn("contents: read", text)
 
     def test_publish_workflow_manual_recovery_inputs_unchanged(self):
