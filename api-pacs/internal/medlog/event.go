@@ -213,6 +213,9 @@ func (d *Document) Validate(now time.Time) error {
 	if d.EventType == Deployment {
 		return d.validateDeployment(now)
 	}
+	if d.SchemaVersion == SchemaVersion3 {
+		return invalid("schema_version %s is reserved for deployment events", SchemaVersion3)
+	}
 	if d.Deployment != nil {
 		return invalid("deployment payload is only allowed on deployment events")
 	}
@@ -340,11 +343,14 @@ func (d *Document) Validate(now time.Time) error {
 // validateDeployment enforces the A7.1 deployment contract: no clinical
 // parent/target/feedback, bounded deploy: run_id, and a typed payload.
 func (d *Document) validateDeployment(now time.Time) error {
-	if d.SchemaVersion != SchemaVersion3 && d.SchemaVersion != SchemaVersion {
+	if d.SchemaVersion != SchemaVersion3 {
 		return invalid("deployment events require schema_version %s", SchemaVersion3)
 	}
 	if d.Deployment == nil {
 		return invalid("deployment events need a deployment payload")
+	}
+	if len(d.X) > 0 {
+		return invalid("deployment events must not set x fields")
 	}
 	if d.ParentEventID != "" {
 		return invalid("deployment events must not set parent_event_id")
@@ -406,11 +412,6 @@ func (d *Document) validateDeployment(now time.Time) error {
 	if d.Reason != nil {
 		if err := validCode("reason", d.Reason, ""); err != nil {
 			return err
-		}
-	}
-	for key := range d.X {
-		if !localPattern.MatchString(key) {
-			return invalid("local field %q must be x-<name>", key)
 		}
 	}
 	return validateDeploymentPayload(d.Deployment)

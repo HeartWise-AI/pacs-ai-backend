@@ -116,12 +116,14 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 // does not. Only jobs created since the tenant's first logged event count:
 // older jobs were never logged, unless they finished later (back-filled).
 const jobCoverageQuery = `
-	WITH since AS (SELECT MIN(created_at) AS at FROM medlog_outbox WHERE tenant_id = $1)
+	WITH since AS (
+	        SELECT MIN(created_at) AS at FROM medlog_outbox
+	         WHERE tenant_id = $1 AND event_type <> 'deployment')
 	SELECT COUNT(*) FILTER (WHERE NOT EXISTS (
-	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND o.run_id = j.id::text
+	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND CAST(o.run_id AS text) = CAST(j.id AS text)
 	              AND o.event_type = 'inference-start')),
-	       COUNT(*) FILTER (WHERE j.status::text IN ('completed', 'failed', 'skipped', 'cancelled') AND NOT EXISTS (
-	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND o.run_id = j.id::text
+	       COUNT(*) FILTER (WHERE CAST(j.status AS text) IN ('completed', 'failed', 'skipped', 'cancelled') AND NOT EXISTS (
+	           SELECT 1 FROM medlog_outbox o WHERE o.tenant_id = j.tenant_id AND CAST(o.run_id AS text) = CAST(j.id AS text)
 	              AND o.event_type = 'human-output'))
 	  FROM ingestion_processing_jobs j, since
 	 WHERE j.tenant_id = $1 AND since.at IS NOT NULL AND j.created_at >= since.at`

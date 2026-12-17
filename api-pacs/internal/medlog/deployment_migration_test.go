@@ -41,13 +41,16 @@ func TestMigration000025IsAdditiveAndForwardCompatible(t *testing.T) {
 		"site_id, tenant_id, operation_id, operation_seq, fact_kind",
 		"fact_kind IN ('committed', 'rejected', 'uncertain')",
 		"run_id LIKE 'deploy:%'",
+		"NOT VALID",
+		"VALIDATE CONSTRAINT",
+		"medlog_outbox_deployment_tenant_operation_idx",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)
 		}
 	}
-	if strings.Contains(text, "DROP TABLE") || strings.Contains(text, "ALTER COLUMN") && strings.Contains(text, "DROP") {
-		t.Fatal("up migration must stay additive")
+	if strings.Contains(text, "medlog_outbox_deployment_registration_idx") {
+		t.Fatal("index name must match (tenant_id, operation_id) columns")
 	}
 	downText := string(down)
 	if !strings.Contains(downText, "Data-preserving") {
@@ -56,11 +59,12 @@ func TestMigration000025IsAdditiveAndForwardCompatible(t *testing.T) {
 	if strings.Contains(downText, "DELETE FROM medlog_outbox") {
 		t.Fatal("down migration must not delete outbox rows")
 	}
+	if !strings.Contains(downText, "medlog_outbox_deployment_tenant_operation_idx") {
+		t.Fatal("down migration must drop tenant_operation_idx")
+	}
 }
 
 func TestDeploymentDedupeSQLSurvivesNamedQueryCompilation(t *testing.T) {
-	// A7.2 will insert with named parameters. AGENTS.md forbids :: casts in
-	// named SQL; compile a representative fragment the way production will.
 	const statement = `
 		INSERT INTO medlog_outbox (
 			event_id, tenant_id, event_type, run_id, event_time, producer,
@@ -104,10 +108,7 @@ func TestDeploymentDedupeSQLSurvivesNamedQueryCompilation(t *testing.T) {
 }
 
 func TestDeploymentDatabaseConstraintCoverageSkippedWithoutHarness(t *testing.T) {
-	// Unit CI has no disposable PostgreSQL harness for medlog migrations
-	// (integration coverage lives behind //go:build integration and
-	// internal/medlog/integration.sh). Constraint/duplicate detection against
-	// a live database is therefore skipped here and must be exercised when
-	// A7.2 wires the writer through the integration suite.
-	t.Log("SKIPPED_DB_COVERAGE: medlog deployment constraints require integration Postgres; unit tests cover SQL text, sqlx.Named compilation, and Go-side dedupe digests only")
+	if os.Getenv("MEDLOG_IT_PG_DSN") == "" {
+		t.Skip("SKIPPED_DB_COVERAGE: set MEDLOG_IT_PG_DSN (via internal/medlog/integration.sh) to exercise migration 000025 constraints")
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -14,9 +13,8 @@ import (
 	"api-pacs/module/access/identity"
 )
 
-// SchemaVersion3 adds the typed deployment object. Clinical writers keep
-// emitting SchemaVersion (v2) until a later cutover; deployment builders emit
-// SchemaVersion3. Verify and Parse accept v1, v2 and v3.
+// SchemaVersion3 is used if and only if event_type is deployment. Clinical
+// writers keep emitting SchemaVersion (v2). Verify/Parse accept v1, v2 and v3.
 const SchemaVersion3 = "pacs-ai-medlog/3"
 
 // Deployment is the MedLog event_type for model-deployment facts. It is not a
@@ -70,17 +68,30 @@ const (
 	RunIDPrefixCorrelation = "deploy:corr:"
 )
 
-// Origin values mirror A5 honesty rules.
+// Synthetic operation_id prefixes for pre-operation facts (match A5 recorder).
+const (
+	OperationIDPrefixDenied = "denied:"
+	OperationIDPrefixHost   = "host:"
+)
+
+// Origin values. Imported is for A7.4 legacy A5 evidence, not the operator.
 const (
 	DeploymentOriginAuthenticated = "authenticated"
 	DeploymentOriginAgent         = "agent"
 	DeploymentOriginAutomatic     = "automatic"
 	DeploymentOriginExternal      = "external"
+	DeploymentOriginImported      = "imported"
 	DeploymentOriginUnknown       = "unknown"
 )
 
-// logredact kind for machine/agent subjects.
-const kindAgent = "agent"
+const (
+	kindAgent              = "agent"
+	maxDeploymentSiteID    = 128
+	maxDeploymentOperation = 128
+	maxDeploymentField     = 64
+	maxLegacyString        = 128
+	maxDedupeKeyLen        = 200
+)
 
 var (
 	deploymentActions = map[string]bool{
@@ -96,7 +107,27 @@ var (
 	deploymentOrigins = map[string]bool{
 		DeploymentOriginAuthenticated: true, DeploymentOriginAgent: true,
 		DeploymentOriginAutomatic: true, DeploymentOriginExternal: true,
-		DeploymentOriginUnknown: true,
+		DeploymentOriginImported: true, DeploymentOriginUnknown: true,
+	}
+	// Closed reason vocabulary from A5 ReasonCode (no free-text hashing).
+	deploymentReasonCodes = map[string]bool{
+		"DENIED": true, "FORBIDDEN_ACCESS": true, "UNAUTHORIZED_ACCESS": true,
+		"INVALID_PAYLOAD": true, "MISSING_RECORD": true,
+		"INFERENCE_UPGRADE_CONFLICT": true, "INFERENCE_UPGRADE_UNAVAILABLE": true,
+		"INFERENCE_DEPLOYMENT_INTERRUPTED": true, "INFERENCE_DEPLOYMENT_FAILED": true,
+		"INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE": true,
+	}
+	// Closed stage vocabulary from InferenceModelDeploymentOperationStage.
+	deploymentStages = map[string]bool{
+		"resolve_active": true, "resolve_version": true, "pull": true,
+		"create_candidate": true, "validate_candidate": true, "drain_active": true,
+		"prepare_candidate": true, "activate_candidate": true,
+	}
+	// Closed outcome vocabulary: operation statuses plus audit-only codes.
+	deploymentOutcomes = map[string]bool{
+		"PENDING": true, "RUNNING": true, "COMPLETED": true, "FAILED": true,
+		"ROLLED_BACK": true, "INTERRUPTED": true,
+		"DENIED": true, "OBSERVED": true,
 	}
 	a5KindToAction = map[string]string{
 		A5KindTransition:        ActionTransition,
@@ -119,6 +150,7 @@ type DeploymentProducerStatus struct {
 }
 
 // DeploymentProducerTable is the producer-existence mapping A7.1 requires.
+// execute and rollback stay reserved until a deterministic A5 mapping emits them.
 func DeploymentProducerTable() []DeploymentProducerStatus {
 	return []DeploymentProducerStatus{
 		{Action: ActionTransition, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition", Exists: true},
@@ -126,8 +158,8 @@ func DeploymentProducerTable() []DeploymentProducerStatus {
 		{Action: ActionCancelled, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (interrupted)", Exists: true},
 		{Action: ActionCleanupWarning, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (cleanup)", Exists: true},
 		{Action: ActionHostObserve, Producer: "api-pacs/deploymentaudit.Recorder.RecordUnknownHostChange", Exists: true},
-		{Action: ActionExecute, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition", Exists: true},
-		{Action: ActionRollback, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (rollback path)", Exists: true},
+		{Action: ActionExecute, Exists: false},
+		{Action: ActionRollback, Exists: false},
 		{Action: ActionPlanCreate, Exists: false},
 		{Action: ActionPlanApprove, Exists: false},
 		{Action: ActionDrift, Exists: false},
@@ -196,15 +228,26 @@ type DeploymentPayload struct {
 	ModelName      string                `json:"model_name,omitempty"`
 	ModelVersion   string                `json:"model_version,omitempty"`
 	Generation     int64                 `json:"generation,omitempty"`
-	Source         DeploymentArtifact    `json:"source,omitempty"`
-	Target         DeploymentArtifact    `json:"target,omitempty"`
+	Source         *DeploymentArtifact   `json:"source,omitempty"`
+	Target         *DeploymentArtifact   `json:"target,omitempty"`
 	Attribution    DeploymentAttribution `json:"attribution"`
 	Legacy         *LegacyProvenance     `json:"legacy,omitempty"`
 	CleanupWarning bool                  `json:"cleanup_warning,omitempty"`
 }
 
+// ImportedAttribution holds raw A5 actor subjects to pseudonymize for legacy
+// import. It must not be confused with the operator running the import.
+type ImportedAttribution struct {
+	RequestingHuman string
+	AgentID         string
+	EffectiveActor  string
+	ApproverID      string
+	DelegatedHuman  string
+	Origin          string // optional; defaults to imported
+}
+
 // DeploymentDraft is the internal acceptance-time input for BuildDeployment.
-// Actor fields come from Principal; request-supplied actor strings are ignored.
+// Actor fields come from Principal unless LegacyImport is set.
 type DeploymentDraft struct {
 	EventID        string
 	SiteID         string
@@ -223,6 +266,7 @@ type DeploymentDraft struct {
 	ReasonCode     string
 	ModelName      string
 	ModelVersion   string
+	ModelKind      string
 	Generation     int64
 	OccurredAt     time.Time
 	Source         DeploymentArtifact
@@ -232,6 +276,10 @@ type DeploymentDraft struct {
 	// ApproverSubject is a verified approver identity from an authenticated
 	// approval path. Empty means no approver; never invent one.
 	ApproverSubject string
+	// LegacyImport attributes the fact to ImportedAttribution (pseudonymized),
+	// not to the operator principal. Principal is still checked for tenant/site.
+	LegacyImport        bool
+	ImportedAttribution ImportedAttribution
 }
 
 // IsClinicalEventType reports whether eventType counts toward clinical usage.
@@ -244,40 +292,70 @@ func ClinicalEventTypes() []string {
 	return []string{InferenceStart, InternalArtifact, HumanOutput, UserFeedback, Outcome, Annotation}
 }
 
+// ClinicalOutboxSincePredicate is the SQL fragment that bounds job-coverage to
+// clinical events so deployment rows cannot widen the coverage window.
+const ClinicalOutboxSincePredicate = `tenant_id = $1 AND event_type <> 'deployment'`
+
+// IsCorrelationOperationID reports a synthetic pre-operation operation_id.
+func IsCorrelationOperationID(operationID string) bool {
+	operationID = strings.TrimSpace(operationID)
+	return strings.HasPrefix(operationID, OperationIDPrefixDenied) ||
+		strings.HasPrefix(operationID, OperationIDPrefixHost)
+}
+
 // DeploymentRunID returns the bounded run_id representation for a draft.
-// Operation-scoped facts use deploy:op:<operation_id>; pre-operation denials
-// and host observations without an operation use deploy:corr:<correlation_id>.
+// Real operations use deploy:op:<operation_id>. Correlation-only facts
+// (denied:/host: operation ids) use deploy:corr:<operation_id>.
 func DeploymentRunID(operationID, correlationID string) (string, error) {
 	operationID = strings.TrimSpace(operationID)
 	correlationID = strings.TrimSpace(correlationID)
 	switch {
-	case operationID != "" && !strings.HasPrefix(operationID, "denied:") && !strings.HasPrefix(operationID, "host:"):
-		if len(operationID) > 100 {
+	case IsCorrelationOperationID(operationID):
+		if len(operationID) > maxDeploymentOperation {
+			return "", invalid("operation_id too long")
+		}
+		return RunIDPrefixCorrelation + operationID, nil
+	case operationID != "":
+		if len(operationID) > maxDeploymentOperation {
 			return "", invalid("operation_id too long")
 		}
 		return RunIDPrefixOperation + operationID, nil
 	case correlationID != "":
-		if len(correlationID) > 100 {
+		if len(correlationID) > maxDeploymentField {
 			return "", invalid("correlation_id too long")
 		}
 		return RunIDPrefixCorrelation + correlationID, nil
-	case strings.HasPrefix(operationID, "denied:") || strings.HasPrefix(operationID, "host:"):
-		// A5 synthetic ids become correlation ids, not fabricated activations.
-		id := operationID
-		if len(id) > 100 {
-			return "", invalid("operation_id too long")
-		}
-		return RunIDPrefixCorrelation + id, nil
 	default:
 		return "", invalid("deployment needs operation_id or correlation_id")
 	}
 }
 
 // DeploymentDedupeKey is the durable uniqueness key for one logical fact.
-func DeploymentDedupeKey(siteID, tenantID, operationID string, operationSeq int64, factKind string) string {
-	return fmt.Sprintf("deploy:%s:%s:%s:%d:%s",
+// It must fit medlog_outbox.dedupe_key varchar(200).
+func DeploymentDedupeKey(siteID, tenantID, operationID string, operationSeq int64, factKind string) (string, error) {
+	key := fmt.Sprintf("deploy:%s:%s:%s:%d:%s",
 		strings.TrimSpace(siteID), strings.TrimSpace(tenantID),
 		strings.TrimSpace(operationID), operationSeq, strings.TrimSpace(factKind))
+	if len(key) > maxDedupeKeyLen {
+		return "", invalid("dedupe key exceeds %d bytes", maxDedupeKeyLen)
+	}
+	return key, nil
+}
+
+// ValidateOperationOrder enforces per-operation succession within
+// (site, tenant, operation_id): nextSeq must equal lastSeq+1 (lastSeq is 0
+// when no prior fact exists). A7.2 must call this before durable write.
+func ValidateOperationOrder(lastSeq, nextSeq int64) error {
+	if nextSeq <= 0 {
+		return invalid("operation_seq must be > 0")
+	}
+	if lastSeq < 0 {
+		return invalid("last operation_seq is invalid")
+	}
+	if nextSeq != lastSeq+1 {
+		return invalid("operation_seq %d is not the successor of %d", nextSeq, lastSeq)
+	}
+	return nil
 }
 
 // DeploymentPayloadDigest is the SHA-256 of the canonical deployment object
@@ -316,20 +394,21 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 	draft.RegistrationID = strings.TrimSpace(draft.RegistrationID)
 	draft.Action = strings.TrimSpace(draft.Action)
 	draft.FactKind = strings.TrimSpace(draft.FactKind)
-	if err := rejectOverlongDeploymentCodes(draft.Stage, draft.Outcome, draft.ReasonCode); err != nil {
-		return nil, err
-	}
-	draft.Stage = sanitizeDeploymentCode(draft.Stage)
-	draft.Outcome = sanitizeDeploymentCode(draft.Outcome)
-	draft.ReasonCode = sanitizeDeploymentReason(draft.ReasonCode)
+	draft.Stage = strings.TrimSpace(draft.Stage)
+	draft.Outcome = strings.TrimSpace(draft.Outcome)
+	draft.ReasonCode = strings.TrimSpace(draft.ReasonCode)
 	draft.ModelName = strings.TrimSpace(draft.ModelName)
 	draft.ModelVersion = strings.TrimSpace(draft.ModelVersion)
+	draft.ModelKind = strings.TrimSpace(draft.ModelKind)
 
 	if draft.SiteID == "" {
-		draft.SiteID = strings.TrimSpace(os.Getenv("PACS_SITE_ID"))
+		return nil, invalid("site_id is required")
 	}
-	if draft.SiteID == "" {
-		draft.SiteID = DeploymentOriginUnknown
+	if draft.TenantID == "" {
+		return nil, invalid("tenant_id is required")
+	}
+	if err := bindPrincipalScope(draft.TenantID, draft.SiteID, principal); err != nil {
+		return nil, err
 	}
 	if draft.Action == "" && draft.A5Kind != "" {
 		action, ok := MapA5Kind(draft.A5Kind)
@@ -337,6 +416,9 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 			return nil, invalid("unknown A5 kind %q", draft.A5Kind)
 		}
 		draft.Action = action
+	}
+	if err := rejectClosedCodes(draft.Stage, draft.Outcome, draft.ReasonCode); err != nil {
+		return nil, err
 	}
 	if draft.FactKind == "" {
 		draft.FactKind = defaultFactKind(draft.Action, draft.Outcome)
@@ -349,47 +431,22 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 		received = draft.OccurredAt
 	}
 
-	// Pre-operation denials: require correlation, forbid fabricated activation.
-	if draft.Action == ActionDenied && draft.OperationID == "" {
-		if draft.CorrelationID == "" {
-			return nil, invalid("denied facts need a correlation_id before an operation exists")
-		}
-		if draft.ActivationID != "" || draft.ActivationSeq != 0 {
-			return nil, invalid("pre-operation denial must not invent an activation")
-		}
-		draft.OperationID = draft.CorrelationID
-		draft.OperationSeq = 1
-	}
-	if (draft.Action == ActionHostObserve) && draft.OperationID == "" {
-		if draft.CorrelationID == "" {
-			return nil, invalid("host observation needs a correlation_id")
-		}
-		draft.OperationID = draft.CorrelationID
-		if draft.OperationSeq <= 0 {
-			draft.OperationSeq = 1
-		}
+	if err := namespaceCorrelationOperation(&draft); err != nil {
+		return nil, err
 	}
 
 	runID, err := DeploymentRunID(draft.OperationID, draft.CorrelationID)
 	if err != nil {
 		return nil, err
 	}
-	// When OperationID was synthetic (denied:/host:), prefer correlation form.
-	if strings.HasPrefix(draft.OperationID, "denied:") || strings.HasPrefix(draft.OperationID, "host:") {
-		if draft.CorrelationID == "" {
-			draft.CorrelationID = draft.OperationID
-		}
-		runID, err = DeploymentRunID("", draft.CorrelationID)
-		if err != nil {
-			return nil, err
-		}
-	}
 
-	attr, err := attributionFromPrincipal(draft.TenantID, principal, draft.ApproverSubject)
+	attr, err := resolveAttribution(draft, principal)
 	if err != nil {
 		return nil, err
 	}
 
+	source := optionalArtifact(draft.Source)
+	target := optionalArtifact(draft.Target)
 	payload := &DeploymentPayload{
 		SiteID:         draft.SiteID,
 		OperationID:    draft.OperationID,
@@ -406,13 +463,16 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 		ModelName:      draft.ModelName,
 		ModelVersion:   draft.ModelVersion,
 		Generation:     draft.Generation,
-		Source:         sanitizeArtifact(draft.Source),
-		Target:         sanitizeArtifact(draft.Target),
+		Source:         source,
+		Target:         target,
 		Attribution:    attr,
 		Legacy:         draft.Legacy,
 		CleanupWarning: draft.CleanupWarning,
 	}
 	if err := validateDeploymentPayload(payload); err != nil {
+		return nil, err
+	}
+	if _, err := DeploymentDedupeKey(payload.SiteID, draft.TenantID, payload.OperationID, payload.OperationSeq, payload.FactKind); err != nil {
 		return nil, err
 	}
 
@@ -431,7 +491,7 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 		Deployment:    payload,
 	}
 	if draft.ModelName != "" {
-		document.Model = &Model{Name: draft.ModelName, Version: draft.ModelVersion, Kind: "vision"}
+		document.Model = &Model{Name: draft.ModelName, Version: draft.ModelVersion, Kind: draft.ModelKind}
 	}
 	if draft.ReasonCode != "" {
 		document.Reason = &Code{System: SystemDeploymentReason, Code: draft.ReasonCode}
@@ -448,6 +508,93 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 	return document, nil
 }
 
+func namespaceCorrelationOperation(draft *DeploymentDraft) error {
+	switch draft.Action {
+	case ActionDenied:
+		if draft.OperationID != "" && !IsCorrelationOperationID(draft.OperationID) {
+			return nil // denial recorded against an existing operation
+		}
+		if draft.CorrelationID == "" && strings.HasPrefix(draft.OperationID, OperationIDPrefixDenied) {
+			draft.CorrelationID = strings.TrimPrefix(draft.OperationID, OperationIDPrefixDenied)
+		}
+		if draft.CorrelationID == "" {
+			return invalid("denied facts need a correlation_id before an operation exists")
+		}
+		if draft.ActivationID != "" || draft.ActivationSeq != 0 {
+			return invalid("pre-operation denial must not invent an activation")
+		}
+		draft.OperationID = OperationIDPrefixDenied + draft.CorrelationID
+		if draft.OperationSeq <= 0 {
+			draft.OperationSeq = 1
+		}
+	case ActionHostObserve:
+		if draft.OperationID != "" && !IsCorrelationOperationID(draft.OperationID) {
+			return nil
+		}
+		if draft.CorrelationID == "" && strings.HasPrefix(draft.OperationID, OperationIDPrefixHost) {
+			draft.CorrelationID = strings.TrimPrefix(draft.OperationID, OperationIDPrefixHost)
+		}
+		if draft.CorrelationID == "" {
+			return invalid("host observation needs a correlation_id")
+		}
+		if draft.ActivationID != "" || draft.ActivationSeq != 0 {
+			return invalid("host observation must not invent an activation")
+		}
+		draft.OperationID = OperationIDPrefixHost + draft.CorrelationID
+		if draft.OperationSeq <= 0 {
+			draft.OperationSeq = 1
+		}
+	}
+	return nil
+}
+
+func bindPrincipalScope(tenantID, siteID string, principal identity.Principal) error {
+	if principal.TenantID != "" && strings.TrimSpace(principal.TenantID) != tenantID {
+		return invalid("principal tenant does not match draft tenant")
+	}
+	if principal.SiteID != "" && strings.TrimSpace(principal.SiteID) != siteID {
+		return invalid("principal site does not match draft site")
+	}
+	return nil
+}
+
+func resolveAttribution(draft DeploymentDraft, principal identity.Principal) (DeploymentAttribution, error) {
+	if draft.LegacyImport {
+		return attributionFromImport(draft.TenantID, draft.ImportedAttribution)
+	}
+	return attributionFromPrincipal(draft.TenantID, principal, draft.ApproverSubject)
+}
+
+func attributionFromImport(tenantID string, imported ImportedAttribution) (DeploymentAttribution, error) {
+	origin := strings.TrimSpace(imported.Origin)
+	if origin == "" {
+		origin = DeploymentOriginImported
+	}
+	if !deploymentOrigins[origin] {
+		return DeploymentAttribution{}, invalid("imported attribution origin %q", origin)
+	}
+	attr := DeploymentAttribution{
+		Origin:              origin,
+		OriginAuthenticated: false,
+	}
+	pseudonymize := func(kind, value string) string {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return ""
+		}
+		return logredact.Pseudonym(tenantID, kind, value)
+	}
+	attr.RequestingHuman = pseudonymize(logredact.KindUser, imported.RequestingHuman)
+	attr.AgentID = pseudonymize(kindAgent, imported.AgentID)
+	attr.EffectiveActor = pseudonymize(logredact.KindUser, imported.EffectiveActor)
+	if attr.EffectiveActor == "" && imported.EffectiveActor != "" {
+		attr.EffectiveActor = pseudonymize(kindAgent, imported.EffectiveActor)
+	}
+	attr.ApproverID = pseudonymize(logredact.KindUser, imported.ApproverID)
+	attr.DelegatedHuman = pseudonymize(logredact.KindUser, imported.DelegatedHuman)
+	return attr, nil
+}
+
 func defaultFactKind(action, outcome string) string {
 	switch action {
 	case ActionDenied:
@@ -457,7 +604,7 @@ func defaultFactKind(action, outcome string) string {
 	case ActionCancelled:
 		return FactCommitted
 	default:
-		if strings.EqualFold(outcome, "DENIED") {
+		if outcome == "DENIED" {
 			return FactRejected
 		}
 		return FactCommitted
@@ -530,19 +677,48 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 
 func actorFromAttribution(attr DeploymentAttribution) Actor {
 	switch attr.Origin {
-	case DeploymentOriginAuthenticated, DeploymentOriginAgent:
+	case DeploymentOriginAuthenticated:
 		id := attr.EffectiveActor
 		if id == "" {
 			id = attr.RequestingHuman
 		}
-		if id == "" {
-			id = attr.AgentID
-		}
 		if id != "" {
 			return Actor{Type: Code{System: SystemActorType, Code: "user"}, ID: id}
 		}
+	case DeploymentOriginAgent, DeploymentOriginAutomatic, DeploymentOriginImported, DeploymentOriginExternal:
+		id := attr.EffectiveActor
+		if id == "" {
+			id = attr.AgentID
+		}
+		if id == "" {
+			id = attr.DelegatedHuman
+		}
+		if id != "" {
+			return Actor{Type: Code{System: SystemActorType, Code: "system"}, ID: id}
+		}
 	}
 	return Actor{Type: Code{System: SystemActorType, Code: "system"}}
+}
+
+func rejectClosedCodes(stage, outcome, reason string) error {
+	if stage != "" && !deploymentStages[stage] {
+		return invalid("deployment.stage %q", stage)
+	}
+	if outcome != "" && !deploymentOutcomes[outcome] {
+		return invalid("deployment.outcome %q", outcome)
+	}
+	if reason != "" && !deploymentReasonCodes[reason] {
+		return invalid("deployment.reason_code %q", reason)
+	}
+	return nil
+}
+
+func optionalArtifact(a DeploymentArtifact) *DeploymentArtifact {
+	a = sanitizeArtifact(a)
+	if a == (DeploymentArtifact{}) {
+		return nil
+	}
+	return &a
 }
 
 func validateDeploymentPayload(p *DeploymentPayload) error {
@@ -552,8 +728,14 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 	if strings.TrimSpace(p.SiteID) == "" {
 		return invalid("deployment.site_id is required")
 	}
+	if len(p.SiteID) > maxDeploymentSiteID {
+		return invalid("deployment.site_id too long")
+	}
 	if strings.TrimSpace(p.OperationID) == "" {
 		return invalid("deployment.operation_id is required")
+	}
+	if len(p.OperationID) > maxDeploymentOperation {
+		return invalid("deployment.operation_id too long")
 	}
 	if p.OperationSeq <= 0 {
 		return invalid("deployment.operation_seq must be > 0")
@@ -567,31 +749,35 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 	if !deploymentOrigins[p.Attribution.Origin] {
 		return invalid("deployment.attribution.origin %q", p.Attribution.Origin)
 	}
+	if err := rejectClosedCodes(p.Stage, p.Outcome, p.ReasonCode); err != nil {
+		return err
+	}
 	for _, field := range []struct {
 		name, value string
+		max         int
 	}{
-		{"stage", p.Stage}, {"outcome", p.Outcome}, {"reason_code", p.ReasonCode},
-		{"registration_id", p.RegistrationID}, {"activation_id", p.ActivationID},
-		{"correlation_id", p.CorrelationID}, {"model_name", p.ModelName},
-		{"model_version", p.ModelVersion},
+		{"registration_id", p.RegistrationID, maxDeploymentField},
+		{"activation_id", p.ActivationID, maxDeploymentField},
+		{"correlation_id", p.CorrelationID, maxDeploymentField},
+		{"model_name", p.ModelName, maxDeploymentField},
+		{"model_version", p.ModelVersion, maxDeploymentField},
 	} {
 		if field.value == "" {
 			continue
 		}
-		if len(field.value) > 128 {
+		if len(field.value) > field.max {
 			return invalid("deployment.%s too long", field.name)
 		}
-		if field.name == "reason_code" || field.name == "stage" || field.name == "outcome" {
-			if !codePattern.MatchString(field.value) {
-				return invalid("deployment.%s %q", field.name, field.value)
-			}
+	}
+	if p.Source != nil {
+		if err := validateArtifact("source", *p.Source); err != nil {
+			return err
 		}
 	}
-	if err := validateArtifact("source", p.Source); err != nil {
-		return err
-	}
-	if err := validateArtifact("target", p.Target); err != nil {
-		return err
+	if p.Target != nil {
+		if err := validateArtifact("target", *p.Target); err != nil {
+			return err
+		}
 	}
 	for _, id := range []string{
 		p.Attribution.RequestingHuman, p.Attribution.AgentID, p.Attribution.EffectiveActor,
@@ -602,15 +788,48 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 		}
 	}
 	if p.Legacy != nil {
-		if p.Legacy.LegacyHash != "" && !hashPattern.MatchString(p.Legacy.LegacyHash) {
-			return invalid("legacy.hash must be 64 hex chars")
+		if err := validateLegacyProvenance(p.Legacy); err != nil {
+			return err
 		}
-		if p.Legacy.LegacyPrevHash != "" && !hashPattern.MatchString(p.Legacy.LegacyPrevHash) {
-			return invalid("legacy.prev_hash must be 64 hex chars")
+	}
+	return nil
+}
+
+func validateLegacyProvenance(legacy *LegacyProvenance) error {
+	if legacy.OriginalTime != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, legacy.OriginalTime)
+		if err != nil {
+			parsed, err = time.Parse(time.RFC3339, legacy.OriginalTime)
 		}
-		if p.Legacy.LegacyEventID != "" && !uuidPattern.MatchString(strings.ToLower(p.Legacy.LegacyEventID)) {
-			return invalid("legacy.event_id must be a UUID")
+		if err != nil {
+			return invalid("legacy.original_time must be RFC 3339 UTC")
 		}
+		if parsed.Location() != time.UTC && parsed.Location().String() != "UTC" {
+			// Accept values whose zone offset is zero.
+			if _, offset := parsed.Zone(); offset != 0 {
+				return invalid("legacy.original_time must be UTC")
+			}
+		}
+	}
+	for _, field := range []struct{ name, value string }{
+		{"original_operation", legacy.OriginalOperation},
+		{"legacy_schema", legacy.LegacySchema},
+	} {
+		if len(field.value) > maxLegacyString {
+			return invalid("legacy.%s too long", field.name)
+		}
+		if secretLike.MatchString(field.value) || dicomUIDLike.MatchString(field.value) {
+			return invalid("legacy.%s contains a forbidden identifier", field.name)
+		}
+	}
+	if legacy.LegacyHash != "" && !hashPattern.MatchString(legacy.LegacyHash) {
+		return invalid("legacy.hash must be 64 hex chars")
+	}
+	if legacy.LegacyPrevHash != "" && !hashPattern.MatchString(legacy.LegacyPrevHash) {
+		return invalid("legacy.prev_hash must be 64 hex chars")
+	}
+	if legacy.LegacyEventID != "" && !uuidPattern.MatchString(strings.ToLower(legacy.LegacyEventID)) {
+		return invalid("legacy.event_id must be a UUID")
 	}
 	return nil
 }
@@ -638,53 +857,6 @@ func sanitizeArtifact(a DeploymentArtifact) DeploymentArtifact {
 	a.ContainerID = strings.TrimSpace(a.ContainerID)
 	a.ModelVersion = strings.TrimSpace(a.ModelVersion)
 	return a
-}
-
-func rejectOverlongDeploymentCodes(stage, outcome, reason string) error {
-	for _, field := range []struct{ name, value string }{
-		{"stage", stage}, {"outcome", outcome}, {"reason_code", reason},
-	} {
-		if len(strings.TrimSpace(field.value)) > 64 {
-			return invalid("deployment.%s too long", field.name)
-		}
-	}
-	return nil
-}
-
-func sanitizeDeploymentCode(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	if secretLike.MatchString(value) || dicomUIDLike.MatchString(value) {
-		return "redacted"
-	}
-	if len(value) > 128 {
-		return value[:128]
-	}
-	if !codePattern.MatchString(value) {
-		sum := sha256.Sum256([]byte(value))
-		return "h-" + hex.EncodeToString(sum[:8])
-	}
-	return value
-}
-
-func sanitizeDeploymentReason(value string) string {
-	value = strings.TrimSpace(value)
-	switch value {
-	case "", "DENIED":
-		if value == "DENIED" {
-			return "DENIED"
-		}
-		return ""
-	case "FORBIDDEN_ACCESS", "UNAUTHORIZED_ACCESS", "INVALID_PAYLOAD", "MISSING_RECORD",
-		"INFERENCE_UPGRADE_CONFLICT", "INFERENCE_UPGRADE_UNAVAILABLE",
-		"INFERENCE_DEPLOYMENT_INTERRUPTED", "INFERENCE_DEPLOYMENT_FAILED",
-		"INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE":
-		return value
-	default:
-		return sanitizeDeploymentCode(value)
-	}
 }
 
 func assertDeploymentNoSensitive(doc *Document) error {

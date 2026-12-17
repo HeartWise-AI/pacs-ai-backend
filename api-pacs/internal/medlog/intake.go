@@ -322,8 +322,9 @@ func intakeLocal(fields map[string]any) (map[string]any, error) {
 			return nil, bad(ErrIntakeInvalid, "x field %q", key)
 		}
 		// Reject deployment payload smuggling through local fields.
-		if strings.HasPrefix(key, "x-deployment") || key == "x-operation_id" || key == "x-activation_id" ||
-			key == "x-fact_kind" || key == "x-site_id" {
+		if strings.HasPrefix(key, "x-deployment") || key == "x-operation_id" || key == "x-operation_seq" ||
+			key == "x-activation_id" || key == "x-activation_seq" || key == "x-correlation_id" ||
+			key == "x-registration_id" || key == "x-fact_kind" || key == "x-site_id" {
 			return nil, bad(ErrIntakeForbidden, "deployment fields are not accepted from remote intake")
 		}
 		switch v := value.(type) {

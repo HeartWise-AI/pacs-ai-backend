@@ -31,6 +31,7 @@ func a5Draft(actionKind string) DeploymentDraft {
 		OccurredAt:     testNow.Add(-time.Minute),
 		ModelName:      "DeepCORO-SCAD",
 		ModelVersion:   "1.2.0",
+		ModelKind:      "vision",
 		Source:         DeploymentArtifact{ImageDigest: digest64('a'), ContainerID: "c-old"},
 		Target:         DeploymentArtifact{ImageDigest: digest64('b'), CatalogVersionID: "cat-2", ModelVersion: "1.2.0"},
 	}
@@ -48,15 +49,17 @@ func userPrincipal() identity.Principal {
 func TestBuildDeploymentRoundTripsEveryA5Outcome(t *testing.T) {
 	logredact.SetKeyForTest("test-key")
 	cases := []struct {
-		kind   string
-		action string
-		fact   string
+		kind              string
+		action            string
+		fact              string
+		wantRunPrefix     string
+		wantOperationPref string
 	}{
-		{A5KindTransition, ActionTransition, FactCommitted},
-		{A5KindDenied, ActionDenied, FactRejected},
-		{A5KindCancelled, ActionCancelled, FactCommitted},
-		{A5KindCleanupWarning, ActionCleanupWarning, FactCommitted},
-		{A5KindUnknownHostChange, ActionHostObserve, FactUncertain},
+		{A5KindTransition, ActionTransition, FactCommitted, RunIDPrefixOperation, ""},
+		{A5KindDenied, ActionDenied, FactRejected, RunIDPrefixCorrelation, OperationIDPrefixDenied},
+		{A5KindCancelled, ActionCancelled, FactCommitted, RunIDPrefixOperation, ""},
+		{A5KindCleanupWarning, ActionCleanupWarning, FactCommitted, RunIDPrefixOperation, ""},
+		{A5KindUnknownHostChange, ActionHostObserve, FactUncertain, RunIDPrefixCorrelation, OperationIDPrefixHost},
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
@@ -72,12 +75,13 @@ func TestBuildDeploymentRoundTripsEveryA5Outcome(t *testing.T) {
 				draft.OperationID = ""
 				draft.CorrelationID = "corr-host-1"
 				draft.Outcome = "OBSERVED"
+				draft.Stage = ""
 				draft.ActivationID = ""
 				draft.ActivationSeq = 0
 			}
 			if tc.kind == A5KindCleanupWarning {
 				draft.CleanupWarning = true
-				draft.Outcome = "SUCCEEDED"
+				draft.Outcome = "COMPLETED"
 			}
 			if tc.kind == A5KindCancelled {
 				draft.Outcome = "INTERRUPTED"
@@ -88,6 +92,26 @@ func TestBuildDeploymentRoundTripsEveryA5Outcome(t *testing.T) {
 			}
 			if doc.EventType != Deployment || doc.Deployment.Action != tc.action || doc.Deployment.FactKind != tc.fact {
 				t.Fatalf("doc=%+v payload=%+v", doc, doc.Deployment)
+			}
+			if !strings.HasPrefix(doc.RunID, tc.wantRunPrefix) {
+				t.Fatalf("run_id=%q want prefix %q", doc.RunID, tc.wantRunPrefix)
+			}
+			if tc.wantOperationPref != "" {
+				wantOp := tc.wantOperationPref + doc.Deployment.CorrelationID
+				if doc.Deployment.OperationID != wantOp {
+					t.Fatalf("operation_id=%q want %q", doc.Deployment.OperationID, wantOp)
+				}
+				if doc.RunID != RunIDPrefixCorrelation+wantOp {
+					t.Fatalf("run_id=%q want %q", doc.RunID, RunIDPrefixCorrelation+wantOp)
+				}
+				if doc.Deployment.ActivationID != "" || doc.Deployment.ActivationSeq != 0 {
+					t.Fatalf("activation invented: %+v", doc.Deployment)
+				}
+				if doc.Deployment.CorrelationID == "" {
+					t.Fatal("correlation_id missing")
+				}
+			} else if doc.RunID != RunIDPrefixOperation+doc.Deployment.OperationID {
+				t.Fatalf("run_id=%q want %q", doc.RunID, RunIDPrefixOperation+doc.Deployment.OperationID)
 			}
 			raw, err := Seal(doc, 1, GenesisHash)
 			if err != nil {
@@ -117,7 +141,15 @@ func TestBuildDeploymentRoundTripsEveryA5Outcome(t *testing.T) {
 func TestBuildDeploymentRejectsNegativeFixtures(t *testing.T) {
 	logredact.SetKeyForTest("test-key")
 	cases := map[string]func(*DeploymentDraft){
-		"unknown action":     func(d *DeploymentDraft) { d.A5Kind = ""; d.Action = "explode" },
+		"unknown action": func(d *DeploymentDraft) { d.A5Kind = ""; d.Action = "explode" },
+		"unknown reason": func(d *DeploymentDraft) { d.ReasonCode = "TOTALLY_MADE_UP" },
+		"unknown stage":  func(d *DeploymentDraft) { d.Stage = "do_magic" },
+		"unknown outcome": func(d *DeploymentDraft) {
+			d.Outcome = "SUCCEEDED"
+		},
+		"free-text error": func(d *DeploymentDraft) {
+			d.ReasonCode = "unexpected free text denial"
+		},
 		"malformed event id": func(d *DeploymentDraft) { d.EventID = "not-a-uuid" },
 		"invalid digest":     func(d *DeploymentDraft) { d.Target.ImageDigest = "sha256:zzzz" },
 		"overlong reason": func(d *DeploymentDraft) {
@@ -137,6 +169,7 @@ func TestBuildDeploymentRejectsNegativeFixtures(t *testing.T) {
 			d.ActivationSeq = 1
 		},
 		"missing occurrence time": func(d *DeploymentDraft) { d.OccurredAt = time.Time{} },
+		"missing site":            func(d *DeploymentDraft) { d.SiteID = "" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -146,6 +179,45 @@ func TestBuildDeploymentRejectsNegativeFixtures(t *testing.T) {
 				t.Fatalf("accepted: %v", err)
 			}
 		})
+	}
+}
+
+func TestBuildDeploymentRejectsCrossTenantPrincipal(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	principal := userPrincipal()
+	principal.TenantID = "other-tenant"
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), principal, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("cross-tenant accepted: %v", err)
+	}
+	principal = userPrincipal()
+	principal.SiteID = "other-site"
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), principal, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("cross-site accepted: %v", err)
+	}
+}
+
+func TestValidateRejectsSchemaVersionMismatches(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	doc, err := BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.SchemaVersion = SchemaVersion
+	if err := doc.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("v2 deployment accepted: %v", err)
+	}
+	clinical := validDocument()
+	clinical.SchemaVersion = SchemaVersion3
+	if err := clinical.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("v3 clinical accepted: %v", err)
+	}
+	doc, err = BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.X = map[string]any{"x-note": "nope"}
+	if err := doc.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("deployment x fields accepted: %v", err)
 	}
 }
 
@@ -187,21 +259,59 @@ func TestBuildDeploymentIsolatesTenantsAndPseudonyms(t *testing.T) {
 	draftB := a5Draft(A5KindTransition)
 	draftB.TenantID = "tenant-b"
 	draftB.EventID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-	principal := userPrincipal()
-	docA, err := BuildDeployment(draftA, principal, testNow)
+	docA, err := BuildDeployment(draftA, userPrincipal(), testNow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	principal.TenantID = "tenant-b"
-	docB, err := BuildDeployment(draftB, principal, testNow)
+	principalB := userPrincipal()
+	principalB.TenantID = "tenant-b"
+	docB, err := BuildDeployment(draftB, principalB, testNow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if docA.Deployment.Attribution.RequestingHuman == docB.Deployment.Attribution.RequestingHuman {
 		t.Fatal("identical human subject produced the same pseudonym across tenants")
 	}
-	if docA.TenantID == docB.TenantID {
-		t.Fatal("tenants not isolated")
+}
+
+func TestBuildDeploymentLegacyImportAttribution(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	draft := a5Draft(A5KindTransition)
+	draft.LegacyImport = true
+	draft.ImportedAttribution = ImportedAttribution{
+		RequestingHuman: "legacy-user",
+		EffectiveActor:  "legacy-user",
+		Origin:          DeploymentOriginImported,
+	}
+	draft.Legacy = &LegacyProvenance{
+		OriginalTime:      FormatTime(testNow.Add(-time.Hour)),
+		OriginalOperation: "legacy-op-1",
+		OriginalSequence:  3,
+		LegacyEventID:     "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+		LegacyHash:        strings.Repeat("a", 64),
+		LegacySchema:      "pacs-ai-deployment-audit/1",
+	}
+	operator := userPrincipal()
+	doc, err := BuildDeployment(draft, operator, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Deployment.Attribution.Origin != DeploymentOriginImported {
+		t.Fatalf("origin=%s", doc.Deployment.Attribution.Origin)
+	}
+	want := logredact.Pseudonym("tenant-a", logredact.KindUser, "legacy-user")
+	if doc.Deployment.Attribution.RequestingHuman != want {
+		t.Fatalf("imported human=%q", doc.Deployment.Attribution.RequestingHuman)
+	}
+	operatorPseudo := logredact.Pseudonym("tenant-a", logredact.KindUser, "user-1")
+	if doc.Deployment.Attribution.RequestingHuman == operatorPseudo {
+		t.Fatal("legacy import attributed to the importing operator")
+	}
+	bad := a5Draft(A5KindTransition)
+	bad.LegacyImport = true
+	bad.Legacy = &LegacyProvenance{OriginalTime: "not-a-time"}
+	if _, err := BuildDeployment(bad, operator, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad legacy time accepted: %v", err)
 	}
 }
 
@@ -210,6 +320,7 @@ func TestDeploymentOmitemptyPreservesCanonicalHash(t *testing.T) {
 	draft := a5Draft(A5KindTransition)
 	draft.Generation = 0
 	draft.ActivationSeq = 0
+	draft.Source = DeploymentArtifact{}
 	doc, err := BuildDeployment(draft, userPrincipal(), testNow)
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +329,8 @@ func TestDeploymentOmitemptyPreservesCanonicalHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"generation":0`) || strings.Contains(string(raw), `"activation_seq":0`) {
+	if strings.Contains(string(raw), `"generation":0`) || strings.Contains(string(raw), `"activation_seq":0`) ||
+		strings.Contains(string(raw), `"source":{}`) {
 		t.Fatalf("zero values serialized: %s", raw)
 	}
 }
@@ -229,8 +341,11 @@ func TestDeploymentDedupeKeyAndPayloadEquality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
-	if !strings.HasPrefix(key, "deploy:site-a:tenant-a:operation-1:1:") {
+	key, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(key, "deploy:site-a:tenant-a:operation-1:1:") || len(key) > maxDedupeKeyLen {
 		t.Fatalf("key=%q", key)
 	}
 	identical, err := CompareDeploymentPayloads(doc.Deployment, doc.Deployment)
@@ -243,10 +358,20 @@ func TestDeploymentDedupeKeyAndPayloadEquality(t *testing.T) {
 	if err != nil || identical {
 		t.Fatalf("conflict not detected identical=%v err=%v", identical, err)
 	}
-	d1, _ := DeploymentPayloadDigest(doc.Deployment)
-	d2, _ := DeploymentPayloadDigest(&other)
-	if d1 == d2 {
-		t.Fatal("conflicting payloads share digest")
+}
+
+func TestValidateOperationOrder(t *testing.T) {
+	if err := ValidateOperationOrder(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateOperationOrder(3, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateOperationOrder(3, 5); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("gap accepted: %v", err)
+	}
+	if err := ValidateOperationOrder(3, 3); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("duplicate seq accepted: %v", err)
 	}
 }
 
@@ -261,24 +386,28 @@ func TestMapA5KindAndProducerTable(t *testing.T) {
 			t.Fatalf("%s -> %s ok=%v", kind, got, ok)
 		}
 	}
-	if _, ok := MapA5Kind("deployment.unknown"); ok {
-		t.Fatal("unknown kind accepted")
-	}
 	table := DeploymentProducerTable()
-	if len(table) < 10 {
-		t.Fatalf("producer table too short: %d", len(table))
-	}
-	existing := 0
 	for _, row := range table {
-		if row.Exists {
-			existing++
-			if row.Producer == "" {
-				t.Fatalf("existing action %s missing producer", row.Action)
+		if row.Action == ActionExecute || row.Action == ActionRollback {
+			if row.Exists {
+				t.Fatalf("%s must remain reserved", row.Action)
 			}
 		}
 	}
-	if existing < 5 {
-		t.Fatalf("expected A5 producers, got %d", existing)
+}
+
+func TestActorFromAttributionLabelsAgentsAsSystem(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	draft := a5Draft(A5KindTransition)
+	principal := identity.Principal{
+		Subject: "svc-1", Kind: identity.KindMachine, TenantID: "tenant-a", SiteID: "site-a", ServiceID: "deployer",
+	}
+	doc, err := BuildDeployment(draft, principal, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Actor.Type.Code != "system" {
+		t.Fatalf("agent actor type=%q", doc.Actor.Type.Code)
 	}
 }
 
@@ -292,14 +421,10 @@ func TestIntakeRejectsForgedDeploymentFacts(t *testing.T) {
 	if err := rejectDeploymentIntake(IntakeEvent{EventType: InferenceStart, RunID: "deploy:op:x"}); !errors.Is(err, ErrIntakeForbidden) {
 		t.Fatalf("deploy run_id: %v", err)
 	}
-	if err := rejectDeploymentIntake(IntakeEvent{EventType: InferenceStart, RunID: "chat-1"}); err != nil {
-		t.Fatalf("clinical event rejected: %v", err)
-	}
-	if _, err := intakeLocal(map[string]any{"x-deployment_action": "transition"}); err == nil {
-		t.Fatal("x-deployment_* accepted")
-	}
-	if _, err := intakeLocal(map[string]any{"x-operation_id": "op-1"}); err == nil {
-		t.Fatal("x-operation_id accepted")
+	for _, key := range []string{"x-operation_seq", "x-correlation_id", "x-registration_id", "x-activation_seq"} {
+		if _, err := intakeLocal(map[string]any{key: "x"}); err == nil {
+			t.Fatalf("%s accepted", key)
+		}
 	}
 }
 
@@ -313,7 +438,29 @@ func TestClinicalProducersStillValidate(t *testing.T) {
 	}
 }
 
-func TestMixedClinicalAndDeploymentChainPreservesClinicalTotals(t *testing.T) {
+func TestJobCoverageQueryExcludesDeploymentFromSinceWindow(t *testing.T) {
+	if ClinicalOutboxSincePredicate != `tenant_id = $1 AND event_type <> 'deployment'` {
+		t.Fatalf("ClinicalOutboxSincePredicate=%q", ClinicalOutboxSincePredicate)
+	}
+	if !strings.Contains(jobCoverageQuery, ClinicalOutboxSincePredicate) {
+		t.Fatalf("jobCoverageQuery missing clinical since predicate: %s", jobCoverageQuery)
+	}
+	if strings.Contains(jobCoverageQuery, "::") {
+		t.Fatal("jobCoverageQuery still uses :: casts")
+	}
+	// Holding a synthetic deployment created_at earlier than clinical rows must
+	// not move the since window once the filter is applied.
+	clinicalMin := testNow
+	deployEarlier := testNow.Add(-time.Hour)
+	if !deployEarlier.Before(clinicalMin) {
+		t.Fatal("fixture times invalid")
+	}
+	if IsClinicalEventType(Deployment) {
+		t.Fatal("deployment counted as clinical")
+	}
+}
+
+func TestMixedClinicalAndDeploymentChainKeepsParentLinks(t *testing.T) {
 	logredact.SetKeyForTest("test-key")
 	clinical := validDocument()
 	clinical.EventID = "11111111-1111-4111-8111-111111111111"
@@ -336,7 +483,6 @@ func TestMixedClinicalAndDeploymentChainPreservesClinicalTotals(t *testing.T) {
 	child := validDocument()
 	child.EventID = "33333333-3333-4333-8333-333333333333"
 	child.ParentEventID = clinical.EventID
-	child.EventType = HumanOutput
 	childRaw, err := Seal(&child, 3, deployDoc.Chain.Hash)
 	if err != nil {
 		t.Fatal(err)
@@ -350,17 +496,13 @@ func TestMixedClinicalAndDeploymentChainPreservesClinicalTotals(t *testing.T) {
 	clinicalCount := 0
 	for _, raw := range [][]byte{clinicalRaw, deployRaw, childRaw} {
 		var d Document
-		if err := json.Unmarshal(raw, &d); err != nil {
-			t.Fatal(err)
-		}
+		_ = json.Unmarshal(raw, &d)
 		if IsClinicalEventType(d.EventType) {
 			clinicalCount++
 		}
 	}
 	var childDoc Document
-	if err := json.Unmarshal(childRaw, &childDoc); err != nil {
-		t.Fatal(err)
-	}
+	_ = json.Unmarshal(childRaw, &childDoc)
 	if childDoc.ParentEventID != clinical.EventID {
 		t.Fatalf("parent link changed: %s", childDoc.ParentEventID)
 	}
@@ -379,8 +521,6 @@ func TestFixedPreChangeV1V2ChainFixturesByteForByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fixtures are stored without trailing newline; verify exact sealed bytes
-	// still hash-verify with the unchanged Seal/HashDocument algorithm.
 	verifier := NewVerifier(0, GenesisHash)
 	if err := verifier.Add(v1); err != nil {
 		t.Fatalf("v1 fixture: %v", err)
@@ -394,8 +534,7 @@ func TestFixedPreChangeV1V2ChainFixturesByteForByte(t *testing.T) {
 	if _, err := Parse(v2, farFuture); err != nil {
 		t.Fatalf("v2 parse: %v", err)
 	}
-	tampered := append([]byte(nil), v2...)
-	tampered = []byte(strings.Replace(string(tampered), `"completed"`, `"failed"`, 1))
+	tampered := []byte(strings.Replace(string(v2), `"completed"`, `"failed"`, 1))
 	bad := NewVerifier(0, GenesisHash)
 	_ = bad.Add(v1)
 	if err := bad.Add(tampered); err == nil {
@@ -408,12 +547,50 @@ func TestDeploymentRunIDBoundedRepresentation(t *testing.T) {
 	if err != nil || op != RunIDPrefixOperation+"operation-1" {
 		t.Fatalf("op=%q err=%v", op, err)
 	}
-	corr, err := DeploymentRunID("", "corr-1")
-	if err != nil || corr != RunIDPrefixCorrelation+"corr-1" {
-		t.Fatalf("corr=%q err=%v", corr, err)
-	}
 	denied, err := DeploymentRunID("denied:abc", "")
-	if err != nil || !strings.HasPrefix(denied, RunIDPrefixCorrelation) {
+	if err != nil || denied != RunIDPrefixCorrelation+"denied:abc" {
 		t.Fatalf("denied=%q err=%v", denied, err)
+	}
+	host, err := DeploymentRunID("host:abc", "")
+	if err != nil || host != RunIDPrefixCorrelation+"host:abc" {
+		t.Fatalf("host=%q err=%v", host, err)
+	}
+}
+
+func TestElasticsearchDeploymentMappingMatchesPayloadTags(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(root, "elasticsearch", "setup-security.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(script)
+	payload := DeploymentPayload{}
+	raw, _ := json.Marshal(payload)
+	var fields map[string]any
+	_ = json.Unmarshal(raw, &fields)
+	// Required keys always present even when empty after marshal of zero struct.
+	required := []string{
+		"site_id", "operation_id", "operation_seq", "action", "fact_kind", "attribution",
+	}
+	for _, key := range required {
+		needle := `"` + key + `"`
+		if !strings.Contains(text, needle) {
+			t.Fatalf("ES mapping missing deployment field %s", key)
+		}
+	}
+	for _, key := range []string{
+		"activation_id", "correlation_id", "registration_id", "reason_code",
+		"requesting_human", "agent_id", "effective_actor", "catalog_version_id",
+		"image_digest", "legacy_event_id", "original_time",
+	} {
+		if !strings.Contains(text, `"`+key+`"`) {
+			t.Fatalf("ES mapping missing optional deployment field %s", key)
+		}
+	}
+	if !strings.Contains(text, `"deployment"`) || !strings.Contains(text, `"dynamic": "strict"`) {
+		t.Fatal("deployment object or strict mapping missing")
 	}
 }

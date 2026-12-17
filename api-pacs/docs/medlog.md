@@ -214,24 +214,35 @@ write `deployment_audit_outbox`, and A7.2 will persist through MedLog using
 event-specific** value that is never an inference job id:
 
 - operation-scoped: `deploy:op:<operation_id>`
-- pre-operation denial / host observation: `deploy:corr:<correlation_id>`
+- pre-operation denial / host observation: `operation_id` is namespaced as
+  `denied:<correlation_id>` or `host:<correlation_id>` (matching A5
+  `recorder.go`), and `run_id` is `deploy:corr:<that operation_id>` — never
+  copy a bare correlation id into `operation_id` as `deploy:op:…`
 
 No fabricated patient, clinical `target`, `parent_event_id`, model run or
 result is invented to pass validation. Pre-operation denials carry a stable
 `correlation_id`, `operation_seq = 1`, and **no** activation id/seq.
+`site_id` is required on the draft (fail closed); there is no `PACS_SITE_ID`
+or `"unknown"` fallback. Principals whose `TenantID`/`SiteID` disagree with
+the draft are rejected.
 
 Fact kinds: `committed`, `rejected`, `uncertain`.
+
+Until A7.2 enables a MedLog deployment writer, the outbox worker's clinical
+`Build` path refuses `event_type=deployment` (`deployment events must use
+BuildDeployment`), so any stray deployment row is set aside
+(`rejected_at` / `last_error`) and left out of the chain.
 
 ### Producer existence table
 
 | Action | Producer today |
 |---|---|
-| `transition`, `execute`, `rollback` | `deploymentaudit.Recorder.RecordTransition` |
+| `transition` | `deploymentaudit.Recorder.RecordTransition` |
 | `denied` | `deploymentaudit.Recorder.RecordDenied` |
 | `cancelled` | RecordTransition on interrupted ops |
 | `cleanup_warning` | RecordTransition when cleanup warning retained |
 | `host_observe` | `deploymentaudit.Recorder.RecordUnknownHostChange` |
-| `plan_create`, `plan_approve`, `drift`, `reconcile`, `retire`, `emergency` | **none** (reserved; do not emit until a real producer exists) |
+| `execute`, `rollback`, `plan_create`, `plan_approve`, `drift`, `reconcile`, `retire`, `emergency` | **reserved** (no deterministic A5→MedLog producer yet; do not emit) |
 
 ### Sanitized JSON example
 
@@ -283,21 +294,37 @@ Unknown origin is recorded as `origin: "unknown"` with
   arbitrary payloads are rejected before durable write.
 - Remote intake (`POST /v1/internal/medlog/events`) **cannot** mint
   `event_type=deployment`, cannot use a `deploy:` `run_id`, and cannot attach
-  a `deployment` object or `x-deployment*` / `x-operation_id` fields to a
-  clinical event — even with a valid clinical service token. Clinical
-  producers (`cardio-agent`, `study-service`) keep working unchanged.
+  a `deployment` object or `x-deployment*` / `x-operation_id` /
+  `x-operation_seq` / `x-correlation_id` / `x-registration_id` /
+  `x-activation_*` fields to a clinical event — even with a valid clinical
+  service token. Clinical producers (`cardio-agent`, `study-service`) keep
+  working unchanged. Deployment documents reject any `x-*` fields.
 
 ### Schema compatibility and clinical counts
 
 - Clinical writers keep emitting `pacs-ai-medlog/2`. Deployment builders emit
-  `pacs-ai-medlog/3`. Verify/Parse accept `/1`, `/2` and `/3`.
-- `omitempty` on zero-valued deployment fields avoids hash churn from newly
-  serialized zeros.
+  `pacs-ai-medlog/3` if and only if `event_type=deployment` (v2 deployment
+  docs and v3 clinical docs are rejected). Verify/Parse accept `/1`, `/2`
+  and `/3`.
+- `omitempty` on zero-valued deployment fields (and pointer `source`/`target`)
+  avoids hash churn from newly serialized zeros or empty `{}`.
 - Pre-change v1/v2 sealed fixtures must verify byte-for-byte; A5's separate
   verifier is unchanged.
-- Clinical usage totals exclude `event_type = deployment`
-  (`medlog.IsClinicalEventType`). Job-coverage SQL already filters by
-  clinical event types only.
+- Clinical usage totals and job-coverage exclude deployment rows. The
+  job-coverage `since` CTE is
+  `WHERE tenant_id = $1 AND event_type <> 'deployment'`
+  (`ClinicalOutboxSincePredicate` / `jobCoverageQuery` in `verify.go`) so a
+  deployment row cannot widen the coverage window. Go helpers
+  `IsClinicalEventType` / `ClinicalEventTypes` match that filter.
+
+### Per-operation ordering
+
+Within `(site_id, tenant_id, operation_id)`, successors must be contiguous:
+`ValidateOperationOrder(lastSeq, nextSeq)` requires `nextSeq == lastSeq+1`
+(`lastSeq` is 0 when no prior fact exists). A7.2 must call this before durable
+write. Migration `000025` adds a lookup index on
+`(site_id, tenant_id, operation_id, operation_seq)`; the Go helper is the
+contract guard (the unique dedupe index alone does not prove succession).
 
 ### Migration `000025`
 
@@ -306,9 +333,20 @@ Additive columns on `medlog_outbox`: `site_id`, `operation_id`,
 those fields (and `run_id LIKE 'deploy:%'`, no parent) when
 `event_type = 'deployment'`, and forbid them on clinical rows. Unique dedupe
 index: `(site_id, tenant_id, operation_id, operation_seq, fact_kind)`.
+Tenant/operation lookup index:
+`medlog_outbox_deployment_tenant_operation_idx` on `(tenant_id, operation_id)`.
 Identical replay vs conflict is decided by `deployment_payload_digest`
 equality on that key (helpers: `DeploymentDedupeKey`,
 `DeploymentPayloadDigest`, `CompareDeploymentPayloads`).
+`DeploymentDedupeKey` must fit `dedupe_key varchar(200)`.
+
+CHECK constraints are added `NOT VALID` then `VALIDATE CONSTRAINT` so the
+initial `ALTER` avoids a full table rewrite; `VALIDATE` takes a
+`SHARE UPDATE EXCLUSIVE` lock. Operators on a busy site should schedule
+`VALIDATE` during a quiet window if concurrent writers are saturated.
+Integration coverage for these constraints lives in
+`internal/medlog/integration.sh` (`//go:build integration`); unit CI skips
+live Postgres with `SKIPPED_DB_COVERAGE` when `MEDLOG_IT_PG_DSN` is unset.
 
 ### Old-reader rollout order (before A7.2 activates writers)
 
@@ -320,7 +358,9 @@ equality on that key (helpers: `DeploymentDedupeKey`,
 5. Only then merge/activate A7.2 writers.
 
 Readers that still use strict decoders without a `deployment` field must be
-upgraded in step 4 before any deployment document is shipped.
+upgraded in step 4 before any deployment document is shipped. Until step 5,
+deployment outbox rows (if any) remain set aside by the clinical `Build`
+path as above.
 
 ### Data-preserving downgrade
 
@@ -337,9 +377,13 @@ upgraded in step 4 before any deployment document is shipped.
 ```go
 doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
 // then seal + persist with:
+//   err = medlog.ValidateOperationOrder(lastSeq, doc.Deployment.OperationSeq)
 //   dedupe_key = medlog.DeploymentDedupeKey(...)
 //   deployment_payload_digest = medlog.DeploymentPayloadDigest(doc.Deployment)
 ```
 
 `BuildDeployment` is synchronous and validating. It does not write the outbox.
-A7.2 owns durable persistence, fail-closed mutation gating, and recovery.
+A7.2 owns durable persistence, fail-closed mutation gating, succession checks,
+and recovery. Legacy A5 import uses `LegacyImport` + `ImportedAttribution`
+(origin `imported`) so historical actors are pseudonymized rather than
+attributed to the operator running the import.

@@ -4,7 +4,7 @@
 -- 'deployment' so any rows written by a later writer do not violate the check;
 -- archive or drain those rows before dropping the columns in a follow-up.
 
-DROP INDEX IF EXISTS medlog_outbox_deployment_registration_idx;
+DROP INDEX IF EXISTS medlog_outbox_deployment_tenant_operation_idx;
 DROP INDEX IF EXISTS medlog_outbox_deployment_operation_idx;
 DROP INDEX IF EXISTS medlog_outbox_deployment_dedupe_idx;
 
