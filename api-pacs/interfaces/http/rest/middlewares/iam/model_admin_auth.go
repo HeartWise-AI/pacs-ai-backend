@@ -114,7 +114,8 @@ func (middleware *IAMMiddleware) BindSessionPrincipal(next http.Handler) http.Ha
 func accessFromPrincipal(principal identity.Principal) accessEntity.Access {
 	custom := &accessEntity.CustomRole{
 		Permissions: append([]string(nil), principal.Scopes...),
-		AllModels:   true,
+		AllModels:   len(principal.RegistrationIDs) == 0,
+		ModelIDs:    append([]string(nil), principal.RegistrationIDs...),
 	}
 	return accessEntity.ForRole(entity.UserRole, custom)
 }

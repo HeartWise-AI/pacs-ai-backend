@@ -149,18 +149,42 @@ func DenySelfApproval(approver Principal, requesterID string) error {
 
 // FromAccess builds a user principal from a session-resolved access record.
 // Site is taken from trusted configuration; scopes are the held permissions.
+// When the access record is model-restricted, RegistrationIDs carries that
+// allowlist so service authorization cannot widen to every registration.
 func FromAccess(tenantID, userID, siteID string, access accessEntity.Access) Principal {
 	if siteID == "" {
 		siteID = SiteID()
 	}
 	return Principal{
-		Subject:  strings.TrimSpace(userID),
-		Kind:     KindUser,
+		Subject:         strings.TrimSpace(userID),
+		Kind:            KindUser,
+		TenantID:        strings.TrimSpace(tenantID),
+		SiteID:          strings.TrimSpace(siteID),
+		Scopes:          append([]string(nil), access.PermissionList()...),
+		RegistrationIDs: append([]string(nil), access.ModelIDList()...),
+		Audience:        defaultAudience,
+		Issuer:          "session",
+	}
+}
+
+// SystemPrincipal builds a trusted principal for automatic internal actors
+// such as GPU auto-placement. It is never issued as an HTTP credential.
+func SystemPrincipal(tenantID, subject string, scopes ...string) Principal {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		subject = "system:internal"
+	}
+	if len(scopes) == 0 {
+		scopes = []string{accessEntity.PermModelsMove, accessEntity.PermModelsDeploy, accessEntity.PermModelsRead}
+	}
+	return Principal{
+		Subject:  subject,
+		Kind:     KindSystem,
 		TenantID: strings.TrimSpace(tenantID),
-		SiteID:   strings.TrimSpace(siteID),
-		Scopes:   append([]string(nil), access.PermissionList()...),
+		SiteID:   SiteID(),
+		Scopes:   append([]string(nil), scopes...),
 		Audience: defaultAudience,
-		Issuer:   "session",
+		Issuer:   "system",
 	}
 }
 

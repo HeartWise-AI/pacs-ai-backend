@@ -104,11 +104,25 @@ type modelAdminPermissionHandlers struct {
 	containerInfo           http.HandlerFunc
 }
 
-// mountModelAdminPermissionRoutes mounts the production A3 permission matrix
-// for model administration. Callers must already mount ModelAdminAuthGuard
-// (and PolicyAcceptanceGuard in production). bindPrincipal attaches the
-// trusted session principal after machine/delegated tokens are bound.
-func mountModelAdminPermissionRoutes(
+// mountModelAdminGPURoutes mounts GPU observation under the inference root.
+// Callers must already mount ModelAdminAuthGuard (and PolicyAcceptanceGuard).
+func mountModelAdminGPURoutes(
+	r chi.Router,
+	bindPrincipal func(http.Handler) http.Handler,
+	requirePermission func(string) func(http.Handler) http.Handler,
+	handlers modelAdminPermissionHandlers,
+) {
+	r.Group(func(r chi.Router) {
+		r.Use(bindPrincipal)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/gpus", handlers.getGPUs)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/gpus/placement-plan", handlers.getGPUPlacementPlan)
+	})
+}
+
+// mountModelAdminModelRoutes mounts the A3 model-administration matrix on an
+// existing /model subrouter. Do not call Route("/model") here — chi cannot
+// Mount the same path twice on one parent (feedback and proxy share /model).
+func mountModelAdminModelRoutes(
 	r chi.Router,
 	bindPrincipal func(http.Handler) http.Handler,
 	requirePermission func(string) func(http.Handler) http.Handler,
@@ -117,28 +131,36 @@ func mountModelAdminPermissionRoutes(
 ) {
 	r.Group(func(r chi.Router) {
 		r.Use(bindPrincipal)
-		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/gpus", handlers.getGPUs)
-		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/gpus/placement-plan", handlers.getGPUPlacementPlan)
-	})
-	r.Route("/model", func(r chi.Router) {
-		r.Group(func(r chi.Router) {
-			r.Use(bindPrincipal)
-			r.With(requirePermission(accessEntity.PermModelsRegister)).Post("/add", handlers.addModel)
-			r.With(requirePermission(accessEntity.PermModelsRead)).Get("/list", handlers.listModels)
-			r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", handlers.listVersions)
-			r.With(requireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", handlers.deployVersion)
-			r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
-			r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", handlers.getDeployment)
-			r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", handlers.streamDeploymentEvents)
-			r.With(requirePermission(accessEntity.PermModelsDecommission)).Delete("/{ID}/remove", handlers.removeModel)
-			r.With(requirePermission(accessEntity.PermModelsRegister)).Put("/{ID}/update", handlers.updateModel)
-			r.Route("/container", func(r chi.Router) {
-				r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/restart", handlers.restartContainer)
-				r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/start", handlers.startContainer)
-				r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/stop", handlers.stopContainer)
-				r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{containerID}/info", handlers.containerInfo)
-			})
+		r.With(requirePermission(accessEntity.PermModelsRegister)).Post("/add", handlers.addModel)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/list", handlers.listModels)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", handlers.listVersions)
+		r.With(requireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", handlers.deployVersion)
+		r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", handlers.getDeployment)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", handlers.streamDeploymentEvents)
+		r.With(requirePermission(accessEntity.PermModelsDecommission)).Delete("/{ID}/remove", handlers.removeModel)
+		r.With(requirePermission(accessEntity.PermModelsRegister)).Put("/{ID}/update", handlers.updateModel)
+		r.Route("/container", func(r chi.Router) {
+			r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/restart", handlers.restartContainer)
+			r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/start", handlers.startContainer)
+			r.With(requirePermission(accessEntity.PermModelsLifecycle)).Post("/{containerID}/stop", handlers.stopContainer)
+			r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{containerID}/info", handlers.containerInfo)
 		})
+	})
+}
+
+// mountModelAdminPermissionRoutes mounts GPU + model admin routes for focused
+// permission-matrix tests that do not also mount feedback/proxy under /model.
+func mountModelAdminPermissionRoutes(
+	r chi.Router,
+	bindPrincipal func(http.Handler) http.Handler,
+	requirePermission func(string) func(http.Handler) http.Handler,
+	requireAnyPermission func(...string) func(http.Handler) http.Handler,
+	handlers modelAdminPermissionHandlers,
+) {
+	mountModelAdminGPURoutes(r, bindPrincipal, requirePermission, handlers)
+	r.Route("/model", func(r chi.Router) {
+		mountModelAdminModelRoutes(r, bindPrincipal, requirePermission, requireAnyPermission, handlers)
 	})
 }
 
@@ -447,17 +469,33 @@ func (router *router) InitRouter() *chi.Mux {
 					r.Use(iamMiddleware.FirebaseSuperUserGuard)
 					r.Post("/model/versions/publish", inferenceCommandController.PublishInferenceModelVersion)
 				})
+				modelAdminHandlers := modelAdminPermissionHandlers{
+					getGPUs:                inferenceCommandController.GetGPUs,
+					getGPUPlacementPlan:    inferenceCommandController.GetGPUPlacementPlan,
+					addModel:               inferenceCommandController.AddInferenceModel,
+					listModels:             inferenceQueryController.GetInferenceModels,
+					listVersions:           inferenceQueryController.GetInferenceModelVersions,
+					deployVersion:          inferenceCommandController.DeployInferenceModelVersion,
+					moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
+					getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
+					streamDeploymentEvents: inferenceCommandController.StreamInferenceModelDeploymentEvents,
+					removeModel:            inferenceCommandController.RemoveInferenceModel,
+					updateModel:            inferenceCommandController.UpdateInferenceModel,
+					restartContainer:       inferenceCommandController.RestartInferenceModelContainer,
+					startContainer:         inferenceCommandController.StartInferenceModelContainer,
+					stopContainer:          inferenceCommandController.StopInferenceModelContainer,
+					containerInfo:          inferenceQueryController.GetContainerInfo,
+				}
+
+				// Session-only clinician and admin surfaces. Machine tokens
+				// must not reach quota, onboarding, chat, ingestion, feedback,
+				// or prediction proxy endpoints.
 				r.Group(func(r chi.Router) {
-					// Session or per-site machine/delegated credentials. One /model
-					// tree only — chi cannot Mount the same path twice.
-					r.Use(iamMiddleware.ModelAdminAuthGuard)
+					r.Use(iamMiddleware.TokenSessionAuthGuard)
 					r.Use(iamMiddleware.PolicyAcceptanceGuard)
 					r.Get("/quota", inferenceQueryController.GetInferenceQuota)
-
 					r.Post("/onboarding-model-questionnaire-answers/add", inferenceCommandController.AddOnboardingModelQuestionnaireAnswers)
 					r.Get("/onboarding-model-questionnaire-answers", inferenceQueryController.GetOnboardingModelQuestionnaireAnswers)
-
-					// Chat answer feedback for the admin panel (PACS-448)
 					r.Route("/chat", func(r chi.Router) {
 						mountChatFeedbackAdminRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackView), chatFeedbackAdminHandlers{
 							list:   orchestratorController.ListChatFeedback,
@@ -465,62 +503,10 @@ func (router *router) InitRouter() *chi.Mux {
 							get:    orchestratorController.GetChatFeedback,
 						})
 					})
-
-					// A3: fine-grained model administration. models.manage
-					// still satisfies the pre-A3 action set via Access.Has.
-					mountModelAdminPermissionRoutes(
-						r,
-						iamMiddleware.BindSessionPrincipal,
-						iamMiddleware.RequirePermission,
-						iamMiddleware.RequireAnyPermission,
-						modelAdminPermissionHandlers{
-							getGPUs:                inferenceCommandController.GetGPUs,
-							getGPUPlacementPlan:    inferenceCommandController.GetGPUPlacementPlan,
-							addModel:               inferenceCommandController.AddInferenceModel,
-							listModels:             inferenceQueryController.GetInferenceModels,
-							listVersions:           inferenceQueryController.GetInferenceModelVersions,
-							deployVersion:          inferenceCommandController.DeployInferenceModelVersion,
-							moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
-							getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
-							streamDeploymentEvents: inferenceCommandController.StreamInferenceModelDeploymentEvents,
-							removeModel:            inferenceCommandController.RemoveInferenceModel,
-							updateModel:            inferenceCommandController.UpdateInferenceModel,
-							restartContainer:       inferenceCommandController.RestartInferenceModelContainer,
-							startContainer:         inferenceCommandController.StartInferenceModelContainer,
-							stopContainer:          inferenceCommandController.StopInferenceModelContainer,
-							containerInfo:          inferenceQueryController.GetContainerInfo,
-						},
-					)
-
-					r.Route("/model", func(r chi.Router) {
-						mountInferenceFeedbackRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackVote), inferenceFeedbackHandlers{
-							get:    inferenceQueryController.GetModelFeedbackByModelID,
-							update: inferenceCommandController.UpdateModelFeedback,
-							remove: inferenceCommandController.RemoveModelFeedback,
-						})
-						mountInferenceFeedbackAdminRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackView), inferenceFeedbackAdminHandlers{
-							list:         inferenceQueryController.ListModelFeedback,
-							reportCounts: inferencePredictionsController.ListFeedbackReportCounts,
-						})
-
-						// proxy routes
-						r.Route("/proxy", func(r chi.Router) {
-							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/container/{containerID}/predict", inferenceCommandController.PredictInferenceModel)
-							r.Get("/container/{containerID}/info", inferenceQueryController.GetInferenceModelInfo)
-							r.Get("/container/{containerID}/facts", inferenceQueryController.GetInferenceModelFacts)
-							r.Get("/available", inferenceQueryController.GetInferenceAvailableModels)
-							// Starts a sleeping (stopped) registered model the user may run.
-							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/{ID}/wake", inferenceCommandController.WakeInferenceModel)
-						})
-					})
-
-					// inference ingestion jobs
 					r.Route("/ingestion", func(r chi.Router) {
 						r.Group(func(r chi.Router) {
 							r.Use(iamMiddleware.RequirePermission(accessEntity.PermProcessingManage))
-							// Ingestion jobs dispatch every ingestion model.
 							r.Use(iamMiddleware.RequireAllModels)
-
 							r.Post("/job/create", inferenceCommandController.CreateInferenceIngestionJob)
 							r.Post("/job/{ID}/start", inferenceCommandController.StartInferenceIngestionJob)
 							r.Post("/job/{ID}/stop", inferenceCommandController.StopInferenceInferenceJob)
@@ -533,6 +519,54 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Put("/job/{ID}/update", inferenceCommandController.UpdateInferenceIngestionJob)
 							r.Post("/job/{ID}/upgrade", inferenceCommandController.UpgradeInferenceIngestionJob)
 							r.Delete("/job/{ID}/remove", inferenceCommandController.RemoveInferenceIngestionJob)
+						})
+					})
+				})
+
+				// A3 model administration: session or per-site machine/delegated
+				// credentials. models.manage still satisfies the pre-A3 set.
+				r.Group(func(r chi.Router) {
+					r.Use(iamMiddleware.ModelAdminAuthGuard)
+					r.Use(iamMiddleware.PolicyAcceptanceGuard)
+					mountModelAdminGPURoutes(
+						r,
+						iamMiddleware.BindSessionPrincipal,
+						iamMiddleware.RequirePermission,
+						modelAdminHandlers,
+					)
+				})
+
+				// One /model tree only — chi cannot Mount the same path twice.
+				r.Route("/model", func(r chi.Router) {
+					r.Group(func(r chi.Router) {
+						r.Use(iamMiddleware.ModelAdminAuthGuard)
+						r.Use(iamMiddleware.PolicyAcceptanceGuard)
+						mountModelAdminModelRoutes(
+							r,
+							iamMiddleware.BindSessionPrincipal,
+							iamMiddleware.RequirePermission,
+							iamMiddleware.RequireAnyPermission,
+							modelAdminHandlers,
+						)
+					})
+					r.Group(func(r chi.Router) {
+						r.Use(iamMiddleware.TokenSessionAuthGuard)
+						r.Use(iamMiddleware.PolicyAcceptanceGuard)
+						mountInferenceFeedbackRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackVote), inferenceFeedbackHandlers{
+							get:    inferenceQueryController.GetModelFeedbackByModelID,
+							update: inferenceCommandController.UpdateModelFeedback,
+							remove: inferenceCommandController.RemoveModelFeedback,
+						})
+						mountInferenceFeedbackAdminRoutes(r, iamMiddleware.RequirePermission(accessEntity.PermFeedbackView), inferenceFeedbackAdminHandlers{
+							list:         inferenceQueryController.ListModelFeedback,
+							reportCounts: inferencePredictionsController.ListFeedbackReportCounts,
+						})
+						r.Route("/proxy", func(r chi.Router) {
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/container/{containerID}/predict", inferenceCommandController.PredictInferenceModel)
+							r.Get("/container/{containerID}/info", inferenceQueryController.GetInferenceModelInfo)
+							r.Get("/container/{containerID}/facts", inferenceQueryController.GetInferenceModelFacts)
+							r.Get("/available", inferenceQueryController.GetInferenceAvailableModels)
+							r.With(iamMiddleware.RequirePermission(accessEntity.PermModelsUse)).Post("/{ID}/wake", inferenceCommandController.WakeInferenceModel)
 						})
 					})
 				})

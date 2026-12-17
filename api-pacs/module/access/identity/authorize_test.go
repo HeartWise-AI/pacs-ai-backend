@@ -65,10 +65,28 @@ func TestDenySelfApprovalDirectAndDelegated(t *testing.T) {
 	require.EqualError(t, DenySelfApproval(delegated, "human-1"), apiError.ForbiddenAccess)
 	require.NoError(t, DenySelfApproval(delegated, "human-2"))
 
+	require.EqualError(t, AuthorizeApproval(human, ApprovalDecision{
+		PlanID: "plan-1", PlanHash: "hash", RequesterID: "human-1", Approved: true,
+	}), apiError.ForbiddenAccess)
+	require.EqualError(t, AuthorizeApproval(delegated, ApprovalDecision{
+		PlanID: "plan-1", PlanHash: "hash", RequesterID: "human-1", Approved: true,
+	}), apiError.ForbiddenAccess)
+
 	require.NoError(t, AuthorizeApproval(Principal{
 		Subject: "approver", Kind: KindUser, TenantID: "tenant-a", SiteID: "site-a",
 		Scopes: []string{accessEntity.PermModelsApprove},
 	}, ApprovalDecision{PlanID: "plan-1", PlanHash: "hash", RequesterID: "human-1", Approved: true}))
+}
+
+func TestFromAccessPreservesCustomRoleModelAllowlist(t *testing.T) {
+	access := accessEntity.ForRole(iamEntity.UserRole, &accessEntity.CustomRole{
+		Permissions: []string{accessEntity.PermModelsRead},
+		ModelIDs:    []string{"reg-1", "reg-2"},
+	})
+	principal := FromAccess("tenant-a", "user-a", "site-a", access)
+	require.Equal(t, []string{"reg-1", "reg-2"}, principal.RegistrationIDs)
+	require.True(t, principal.AllowsRegistration("reg-1"))
+	require.False(t, principal.AllowsRegistration("reg-3"))
 }
 
 func TestRejectExpiredAndWrongAudienceCredentials(t *testing.T) {

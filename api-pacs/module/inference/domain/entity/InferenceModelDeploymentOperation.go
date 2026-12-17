@@ -39,12 +39,15 @@ type InferenceModelDeploymentOperation struct {
 	// assignment lookup. Empty ActorKind means a human session actor.
 	ActorKind            string   `firestore:"actor_kind,omitempty" json:"actorKind,omitempty"`
 	ActorSubject         string   `firestore:"actor_subject,omitempty" json:"actorSubject,omitempty"`
-	ActorScopes          []string `firestore:"actor_scopes,omitempty" json:"actorScopes,omitempty"`
+	ActorScopes          []string `firestore:"actor_scopes,omitempty" json:"-"`
 	ActorSiteID          string   `firestore:"actor_site_id,omitempty" json:"actorSiteId,omitempty"`
 	ActorServiceID       string   `firestore:"actor_service_id,omitempty" json:"actorServiceId,omitempty"`
 	ActorOnBehalfOf      string   `firestore:"actor_on_behalf_of,omitempty" json:"actorOnBehalfOf,omitempty"`
-	ActorRegistrationIDs []string `firestore:"actor_registration_ids,omitempty" json:"actorRegistrationIds,omitempty"`
+	ActorRegistrationIDs []string `firestore:"actor_registration_ids,omitempty" json:"-"`
 	ActorExpiresAt       int64    `firestore:"actor_expires_at,omitempty" json:"actorExpiresAt,omitempty"`
+	// AuthorizedAction is the deploy/move/rollback decision checked at queue
+	// time and re-checked before irreversible execution. Omitted from API JSON.
+	AuthorizedAction string `firestore:"authorized_action,omitempty" json:"-"`
 	CatalogVersionID     string   `firestore:"catalog_version_id" json:"catalogVersionId"`
 	RequestedVersion     string `firestore:"requested_version" json:"requestedVersion"`
 	RequestedImage       string `firestore:"requested_image" json:"requestedImage"`
@@ -90,6 +93,7 @@ func (operation *InferenceModelDeploymentOperation) Normalize() {
 	operation.ActorSiteID = strings.TrimSpace(operation.ActorSiteID)
 	operation.ActorServiceID = strings.TrimSpace(operation.ActorServiceID)
 	operation.ActorOnBehalfOf = strings.TrimSpace(operation.ActorOnBehalfOf)
+	operation.AuthorizedAction = strings.TrimSpace(operation.AuthorizedAction)
 	operation.TargetGPUUUID = strings.TrimSpace(operation.TargetGPUUUID)
 	operation.CatalogVersionID = strings.TrimSpace(operation.CatalogVersionID)
 	operation.RequestedVersion = strings.TrimSpace(operation.RequestedVersion)

@@ -196,3 +196,28 @@ func TestServiceBoundaryRejectsMissingPrincipal(t *testing.T) {
 	require.EqualError(t, err, apiError.UnauthorizedAccess)
 	require.Empty(t, actor)
 }
+
+func TestScopedRegisterCannotCreateUnrestrictedRegistration(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	service := &InferenceCommandService{}
+	ctx := scopedPrincipal([]string{accessEntity.PermModelsRegister}, "reg-a")
+	err := service.AddInferenceModel(ctx, types.AddInferenceModel{TenantID: "tenant-a", Name: "model-a", DockerImage: "heartwisehub/model:2.0.0"})
+	require.EqualError(t, err, apiError.ForbiddenAccess)
+}
+
+func TestUpdateInferenceModelRejectsOtherTenantRegistration(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	models := scopedModels{
+		byID: map[string]entity.InferenceModel{
+			"reg-foreign": {ID: "reg-foreign", TenantID: "tenant-b", ContainerID: scopedContainerA},
+			"reg-a":       {ID: "reg-a", TenantID: "tenant-a", ContainerID: scopedContainerB},
+		},
+	}
+	service := &InferenceCommandService{InferenceQueryRepositoryInterface: models}
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Subject: "user-a", Kind: identity.KindUser, TenantID: "tenant-a", SiteID: "site-a",
+		Scopes: []string{accessEntity.PermModelsRegister},
+	})
+	err := service.UpdateInferenceModel(ctx, types.UpdateInferenceModel{ID: "reg-foreign", OutputMode: "JSON"})
+	require.EqualError(t, err, apiError.MissingRecord)
+}

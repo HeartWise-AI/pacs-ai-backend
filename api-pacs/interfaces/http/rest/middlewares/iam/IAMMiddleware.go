@@ -91,7 +91,7 @@ func (middleware *IAMMiddleware) RequireAnyPermission(permissions ...string) fun
 func (middleware *IAMMiddleware) PolicyAcceptanceGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if principal, ok := identity.FromContext(r.Context()); ok &&
-			(principal.Kind == identity.KindMachine || principal.Kind == identity.KindDelegated) {
+			(principal.Kind == identity.KindMachine || principal.Kind == identity.KindDelegated || principal.Kind == identity.KindSystem) {
 			next.ServeHTTP(w, r)
 			return
 		}

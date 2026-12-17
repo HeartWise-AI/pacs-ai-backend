@@ -101,6 +101,37 @@ func TestAuthorizeQueuedActorSystemAutomaticSkipped(t *testing.T) {
 	require.NoError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, time.Now().UTC()))
 }
 
+func TestAuthorizeQueuedActorUsesHostSiteNotTokenSite(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-b")
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	operation := entity.InferenceModelDeploymentOperation{
+		TenantID: "tenant-a", ModelID: "reg-1", ActorUserID: "agent-1",
+		ActorKind: identity.KindMachine, ActorSubject: "agent-1", ActorSiteID: "site-a",
+		ActorServiceID: "svc", ActorScopes: []string{accessEntity.PermModelsDeploy},
+		ActorExpiresAt: now.Add(10 * time.Minute).Unix(),
+	}
+	require.EqualError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, now), apiError.ForbiddenAccess)
+
+	t.Setenv("PACS_SITE_ID", "site-a")
+	require.NoError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, now))
+}
+
+func TestAuthorizeQueuedActorHonorsRollbackAction(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	operation := entity.InferenceModelDeploymentOperation{
+		TenantID: "tenant-a", ModelID: "reg-1", ActorUserID: "agent-1",
+		ActorKind: identity.KindMachine, ActorSubject: "agent-1", ActorSiteID: "site-a",
+		ActorServiceID: "svc", ActorScopes: []string{accessEntity.PermModelsRollback},
+		ActorExpiresAt: now.Add(10 * time.Minute).Unix(),
+		AuthorizedAction: string(identity.ActionRollback),
+	}
+	require.NoError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, now))
+
+	operation.ActorScopes = []string{accessEntity.PermModelsDeploy}
+	require.EqualError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, now), apiError.ForbiddenAccess)
+}
+
 func TestOperationManagerMachineReauthPassAndFail(t *testing.T) {
 	t.Setenv("PACS_SITE_ID", "site-a")
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)

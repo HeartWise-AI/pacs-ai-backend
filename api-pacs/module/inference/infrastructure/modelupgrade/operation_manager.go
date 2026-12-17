@@ -40,6 +40,7 @@ type StartDeploymentOperation struct {
 	ActorOnBehalfOf      string
 	ActorRegistrationIDs []string
 	ActorExpiresAt       int64
+	AuthorizedAction     string
 	Source               entity.InferenceModelDeployment
 	Target               entity.InferenceModelVersion
 	// KeepRunningImage and Automatic are described on UpgradeRequest.
@@ -150,6 +151,7 @@ func (manager *OperationManager) Start(
 		ActorKind: request.ActorKind, ActorSubject: request.ActorSubject, ActorScopes: append([]string(nil), request.ActorScopes...),
 		ActorSiteID: request.ActorSiteID, ActorServiceID: request.ActorServiceID, ActorOnBehalfOf: request.ActorOnBehalfOf,
 		ActorRegistrationIDs: append([]string(nil), request.ActorRegistrationIDs...), ActorExpiresAt: request.ActorExpiresAt,
+		AuthorizedAction: strings.TrimSpace(request.AuthorizedAction),
 		CatalogVersionID: request.Target.ID, RequestedVersion: request.Target.Version,
 		RequestedImage: request.Target.ImageReference, RequestedImageDigest: request.Target.ImageDigest,
 		KeepRunningImage: request.KeepRunningImage, Automatic: request.Automatic,

@@ -23,10 +23,11 @@ type UserAccessResolver interface {
 // operation (expiry is treated as revocation).
 type MachineActorLookup func(ctx context.Context, tenantID, subject string) (identity.Principal, error)
 
-// AuthorizeQueuedActor re-checks deploy/move permission before irreversible
-// execution. Machine and delegated actors use scopes (and optional live lookup);
-// human actors resolve the user assignment. Internal system automatic actors
-// (system:*) are allowed for automatic moves without a user document.
+// AuthorizeQueuedActor re-checks deploy/move/rollback permission before
+// irreversible execution. Machine and delegated actors use scopes (and optional
+// live lookup); human actors resolve the user assignment. Internal system
+// automatic actors (system:*) are allowed for automatic moves without a user
+// document.
 func AuthorizeQueuedActor(
 	ctx context.Context,
 	operation entity.InferenceModelDeploymentOperation,
@@ -37,12 +38,7 @@ func AuthorizeQueuedActor(
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	action := identity.ActionDeploy
-	permission := accessEntity.PermModelsDeploy
-	if operation.KeepRunningImage && strings.TrimSpace(operation.TargetGPUUUID) != "" {
-		action = identity.ActionMove
-		permission = accessEntity.PermModelsMove
-	}
+	action, permission := queuedOperationAction(operation)
 	actor := strings.TrimSpace(operation.ActorUserID)
 	if operation.Automatic && strings.HasPrefix(actor, "system:") {
 		return nil
@@ -56,7 +52,7 @@ func AuthorizeQueuedActor(
 		return identity.Authorize(principal, identity.Request{
 			Action:         action,
 			TenantID:       operation.TenantID,
-			SiteID:         principal.SiteID,
+			SiteID:         identity.SiteID(),
 			RegistrationID: operation.ModelID,
 			Now:            now,
 		})
@@ -73,6 +69,21 @@ func AuthorizeQueuedActor(
 		}
 		return nil
 	}
+}
+
+func queuedOperationAction(operation entity.InferenceModelDeploymentOperation) (identity.Action, string) {
+	switch strings.TrimSpace(operation.AuthorizedAction) {
+	case string(identity.ActionMove):
+		return identity.ActionMove, accessEntity.PermModelsMove
+	case string(identity.ActionRollback):
+		return identity.ActionRollback, accessEntity.PermModelsRollback
+	case string(identity.ActionDeploy):
+		return identity.ActionDeploy, accessEntity.PermModelsDeploy
+	}
+	if operation.KeepRunningImage && strings.TrimSpace(operation.TargetGPUUUID) != "" {
+		return identity.ActionMove, accessEntity.PermModelsMove
+	}
+	return identity.ActionDeploy, accessEntity.PermModelsDeploy
 }
 
 func machinePrincipalForReauth(

@@ -10,8 +10,8 @@ names are permanent once shipped (Firestore custom roles and the viewer catalog)
 | `models.read` | List models, versions, deployment status/SSE, GPU observation, container info | Mutations |
 | `models.plan` | Create deployment / reconciliation plans (C1) | Approve or execute |
 | `models.approve` | Approve a plan as a distinct human | Self-approval, deploy |
-| `models.deploy` | Activate a selected catalog version | Publish, delete, GPU move, start/stop |
-| `models.rollback` | Activate an older catalog version (same deploy route) | Publish, delete, GPU move |
+| `models.deploy` | Activate a selected catalog version (same or newer) | Publish, delete, GPU move, start/stop, rollback to an older version |
+| `models.rollback` | Activate an older catalog version (same deploy route) | Publish, delete, GPU move, forward deploy |
 | `models.register` | Create or update a registration | Decommission |
 | `models.move` | Change GPU placement | Deploy a different digest |
 | `models.lifecycle` | Start, stop, restart containers | Delete registration |
@@ -41,14 +41,17 @@ updated.
 - Site is derived from configuration, never from the caller.
 - Approvals deny when the approver subject, on-behalf-of, service id or
   delegation parent matches the requester.
-- Queued deployments re-check the recorded actor still holds deploy/move
-  before irreversible execution. Machine and delegated actors re-check the
-  persisted scope snapshot (and optional live grant lookup); human actors
-  re-resolve the user assignment. Automatic `system:*` placement actors skip
-  the user lookup.
+- Queued deployments re-check the recorded actor still holds deploy/move/
+  rollback before irreversible execution. Machine and delegated actors
+  re-check the persisted scope snapshot (and optional live grant lookup)
+  against this host's `PACS_SITE_ID`; human actors re-resolve the user
+  assignment. Automatic `system:*` placement actors bind an explicit system
+  principal at queue time and skip the user lookup at execution.
 - Service boundaries fail closed when no trusted principal is bound.
   Registration-scoped credentials are enforced on container lifecycle, list,
   versions, container info, GPU model rows, and deployment status/SSE.
+  Machine tokens authenticate only on model-admin routes (not proxy, feedback,
+  quota, or ingestion).
 
 Study-service credentials (`/internal/v1/inference/...`) stay separate.
 

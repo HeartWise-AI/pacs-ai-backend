@@ -16,6 +16,9 @@ const (
 	KindUser      = "user"
 	KindMachine   = "machine"
 	KindDelegated = "delegated"
+	// KindSystem is an internal automatic actor (for example GPU auto-placement).
+	// It is never minted as an HTTP credential.
+	KindSystem = "system"
 )
 
 type ctxKey struct{}

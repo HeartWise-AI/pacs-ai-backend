@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
 	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
@@ -18,6 +20,7 @@ import (
 type modelVersionCatalog struct {
 	published entity.InferenceModelVersion
 	selected  entity.InferenceModelVersion
+	byID      map[string]entity.InferenceModelVersion
 	versions  []entity.InferenceModelVersion
 	err       error
 }
@@ -31,10 +34,20 @@ func (catalog *modelVersionCatalog) PublishInferenceModelVersion(
 }
 
 func (catalog *modelVersionCatalog) SelectInferenceModelVersion(
-	context.Context,
-	string,
+	_ context.Context,
+	id string,
 ) (entity.InferenceModelVersion, error) {
-	return catalog.selected, catalog.err
+	if catalog.err != nil {
+		return entity.InferenceModelVersion{}, catalog.err
+	}
+	if catalog.byID != nil {
+		version, ok := catalog.byID[id]
+		if !ok {
+			return entity.InferenceModelVersion{}, errors.New(apiError.MissingRecord)
+		}
+		return version, nil
+	}
+	return catalog.selected, nil
 }
 
 func (catalog *modelVersionCatalog) ListInferenceModelVersions(
@@ -117,6 +130,7 @@ func validServiceModelVersion() entity.InferenceModelVersion {
 		ImageReference: "heartwisehub/model:2.0.0",
 		ImageDigest:    "sha256:" + strings.Repeat("b", 64),
 		Status:         entity.InferenceModelVersionAvailable,
+		PublishedAt:    2_000,
 		Provenance: &entity.InferenceModelProvenance{
 			SourceRepository: "HeartWise-AI/pacs-ai-backend",
 			SourceRevision:   &sourceRevision,
@@ -170,6 +184,50 @@ func TestDeployInferenceModelVersionCreatesDurableOperationFromRegisteredAndCata
 	}
 	if result.Operation.ID != "operation-1" {
 		t.Fatalf("deployment result = %+v", result)
+	}
+	if manager.request.AuthorizedAction != string(identity.ActionDeploy) {
+		t.Fatalf("authorized action = %q", manager.request.AuthorizedAction)
+	}
+}
+
+func TestDeployInferenceModelVersionRequiresRollbackForOlderCatalogVersion(t *testing.T) {
+	active := validServiceModelVersion()
+	older := validServiceModelVersion()
+	older.ID, older.Version, older.ImageReference, older.PublishedAt = "older", "1.0.0", "heartwisehub/model:1.0.0", 1_000
+	manager := &modelVersionDeploymentOperations{operation: entity.InferenceModelDeploymentOperation{ID: "operation-1"}}
+	service := InferenceCommandService{
+		ModelDeploymentOperations: manager,
+		InferenceQueryRepositoryInterface: &modelVersionQueryRepository{model: entity.InferenceModel{
+			TenantID: "tenant-1", ContainerID: "old-container", DockerImage: active.ImageReference,
+			Deployment: &entity.InferenceModelDeployment{CatalogVersionID: active.ID, ContainerID: "old-container", ImageReference: active.ImageReference},
+		}},
+		InferenceModelVersionRepositoryInterface: &modelVersionCatalog{byID: map[string]entity.InferenceModelVersion{
+			active.ID: active, older.ID: older,
+		}},
+	}
+
+	_, err := service.DeployInferenceModelVersion(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsDeploy), types.DeployInferenceModelVersion{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: older.ID, ActorUserID: "test-user",
+	})
+	if err == nil || err.Error() != apiError.ForbiddenAccess {
+		t.Fatalf("deploy-only rollback returned %v", err)
+	}
+
+	result, err := service.DeployInferenceModelVersion(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsRollback), types.DeployInferenceModelVersion{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: older.ID, ActorUserID: "test-user",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.request.AuthorizedAction != string(identity.ActionRollback) || result.Operation.ID != "operation-1" {
+		t.Fatalf("rollback request = %+v result=%+v", manager.request, result)
+	}
+
+	_, err = service.DeployInferenceModelVersion(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsRollback), types.DeployInferenceModelVersion{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: active.ID, ActorUserID: "test-user",
+	})
+	if err == nil || err.Error() != apiError.ForbiddenAccess {
+		t.Fatalf("rollback-only forward deploy returned %v", err)
 	}
 }
 

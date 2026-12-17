@@ -256,3 +256,35 @@ func TestModelAdminDelegatedTokenAndExpiredSession(t *testing.T) {
 	router.ServeHTTP(recorder, revoked)
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 }
+
+func TestModelAdminRoutesShareSingleModelMountWithFeedbackAndProxy(t *testing.T) {
+	// Production InitRouter must register admin, feedback, and proxy under one
+	// /model tree. A second Route("/model") panics in chi.
+	require.Panics(t, func() {
+		r := chi.NewRouter()
+		mountModelAdminPermissionRoutes(r, passthrough, requirePerm, requireAnyPerm, modelAdminPermissionTestHandlers())
+		r.Route("/model", func(_ chi.Router) {})
+	})
+	require.NotPanics(t, func() {
+		r := chi.NewRouter()
+		mountModelAdminGPURoutes(r, passthrough, requirePerm, modelAdminPermissionTestHandlers())
+		r.Route("/model", func(r chi.Router) {
+			mountModelAdminModelRoutes(r, passthrough, requirePerm, requireAnyPerm, modelAdminPermissionTestHandlers())
+			mountInferenceFeedbackAdminRoutes(r, passthrough, inferenceFeedbackAdminHandlers{list: noContent, reportCounts: noContent})
+			r.Route("/proxy", func(r chi.Router) {
+				r.Get("/available", noContent)
+			})
+		})
+	})
+}
+
+func passthrough(next http.Handler) http.Handler { return next }
+
+func requirePerm(string) func(http.Handler) http.Handler {
+	return passthrough
+}
+
+func requireAnyPerm(...string) func(http.Handler) http.Handler {
+	return passthrough
+}
+
