@@ -164,11 +164,11 @@ type DeploymentProducerStatus struct {
 // execute and rollback stay reserved until a deterministic A5 mapping emits them.
 func DeploymentProducerTable() []DeploymentProducerStatus {
 	return []DeploymentProducerStatus{
-		{Action: ActionTransition, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition", Exists: true},
-		{Action: ActionDenied, Producer: "api-pacs/deploymentaudit.Recorder.RecordDenied", Exists: true},
-		{Action: ActionCancelled, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (interrupted)", Exists: true},
-		{Action: ActionCleanupWarning, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (cleanup)", Exists: true},
-		{Action: ActionHostObserve, Producer: "api-pacs/deploymentaudit.Recorder.RecordUnknownHostChange", Exists: true},
+		{Action: ActionTransition, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionDenied, Producer: "api-pacs/deploymentaudit.Recorder.RecordDenied|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionCancelled, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (interrupted)|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionCleanupWarning, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (cleanup)|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionHostObserve, Producer: "api-pacs/deploymentaudit.Recorder.RecordUnknownHostChange|medlog.DeploymentWriter", Exists: true},
 		{Action: ActionExecute, Exists: false},
 		{Action: ActionRollback, Exists: false},
 		{Action: ActionPlanCreate, Exists: false},

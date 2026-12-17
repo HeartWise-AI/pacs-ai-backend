@@ -627,15 +627,33 @@ func MedLogWorker() *medlog.Worker {
 
 // deploymentAuditRecorder persists append-only deployment history locally.
 // Without Postgres it still returns a recorder that refuses mutations so
-// deployments cannot run unaudited (#822).
+// deployments cannot run unaudited (#822). Writer selection is explicit via
+// DEPLOYMENT_AUDIT_WRITER (default a5); there is no silent fallback.
 func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
+	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	if err != nil {
+		log.Printf("[SERVER] deployment audit writer misconfigured reason_code=%s", medlog.ErrCodeWriterMisconfigured)
+		return unavailableAuditRecorder{}
+	}
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return unavailableAuditRecorder{}
 	}
-	return operationAuditBridge{recorder: &deploymentaudit.Recorder{
-		Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
-		SiteID: deploymentaudit.SiteID(),
-	}}
+	switch selection {
+	case medlog.WriterMedLog:
+		log.Printf("[SERVER] deployment audit writer=medlog (A7.2; not for live activation without gated cutover)")
+		return medlogAuditBridge{writer: &medlog.DeploymentWriter{
+			Store:  &medlog.PostgresDeploymentStore{DB: postgresqlDBHanddler.Conn},
+			SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+			Operations: &inferenceRepository.InferenceModelDeploymentOperationRepository{
+				FirebaseAdminSDK: firebaseAdminSDK,
+			},
+		}}
+	default:
+		return operationAuditBridge{recorder: &deploymentaudit.Recorder{
+			Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+			SiteID: deploymentaudit.SiteID(),
+		}}
+	}
 }
 
 // unavailableAuditRecorder fails closed when the local audit outbox cannot be
@@ -714,6 +732,75 @@ func (bridge operationAuditBridge) RecordUnknownHostChange(
 		ContainerID:      observed.ContainerID,
 		ModelVersion:     observed.ModelVersion,
 	})
+}
+
+type medlogAuditBridge struct {
+	writer *medlog.DeploymentWriter
+}
+
+func (bridge medlogAuditBridge) RequireAvailable() error {
+	return bridge.writer.RequireAvailable()
+}
+
+func medlogAttr(attr modelupgrade.DeploymentAuditAttribution) medlog.DeploymentAttributionInput {
+	return medlog.DeploymentAttributionInput{
+		RequestingHuman:    attr.RequestingHuman,
+		AgentID:            attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID:         attr.ApproverID,
+		DelegatedHuman:     attr.DelegatedHuman,
+		Origin:             attr.Origin,
+	}
+}
+
+func (bridge medlogAuditBridge) PrepareTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.PrepareTransition(ctx, operation, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) AbortTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) error {
+	return bridge.writer.AbortTransition(ctx, operation)
+}
+
+func (bridge medlogAuditBridge) MarkUncertain(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) error {
+	return bridge.writer.MarkUncertain(ctx, operation)
+}
+
+func (bridge medlogAuditBridge) ReconcileInterruptedWrites(ctx context.Context) error {
+	return bridge.writer.ReconcileInterruptedWrites(ctx)
+}
+
+func (bridge medlogAuditBridge) RecordTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.RecordTransition(ctx, operation, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.RecordDenied(ctx, tenantID, registrationID, reasonCode, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed inferenceEntity.InferenceModelDeployment,
+) error {
+	return bridge.writer.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed)
 }
 
 // DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
@@ -1346,6 +1433,9 @@ func registerHandlers() {
 			modelUpgradeDuration("MODEL_DEPLOYMENT_RECONCILIATION_TIMEOUT_SECONDS", 30*time.Second),
 		)
 		validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
+		if validationErr == nil {
+			validationErr = modelDeploymentOperations.ReconcileAuditIntents(reconcileDeploymentsCtx)
+		}
 		cancelDeploymentReconciliation()
 		if validationErr != nil {
 			log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)

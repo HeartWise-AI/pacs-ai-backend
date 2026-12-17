@@ -1,0 +1,626 @@
+package medlog
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jmoiron/sqlx"
+)
+
+// DeploymentStore persists intents and MedLog outbox rows for deployment facts.
+type DeploymentStore interface {
+	Healthy(ctx context.Context) error
+	LastOperationSeq(ctx context.Context, siteID, tenantID, operationID string) (int64, error)
+	InsertIntent(ctx context.Context, intent DeploymentIntent) error
+	GetIntentByFact(ctx context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error)
+	GetIntentByEventID(ctx context.Context, eventID string) (DeploymentIntent, error)
+	UpdateIntentState(ctx context.Context, eventID, state, errorCode string) error
+	ListOpenIntents(ctx context.Context, limit int) ([]DeploymentIntent, error)
+	HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
+	HasOpenIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
+	AppendOutbox(ctx context.Context, doc *Document, digest, dedupeKey string) error
+	OutboxExists(ctx context.Context, eventID string) (bool, error)
+	IncrementQuarantine(ctx context.Context, siteID, reasonCode string) error
+	QuarantineTotal(ctx context.Context, siteID, reasonCode string) (int64, error)
+}
+
+const (
+	constraintIntentEventID = "medlog_deployment_intents_event_id_key"
+	constraintIntentFactKey = "medlog_deployment_intents_fact_key"
+	constraintOutboxEventID = "medlog_outbox_event_id_key"
+	constraintOutboxDedupe  = "medlog_outbox_deployment_dedupe_idx"
+)
+
+// MemoryDeploymentStore is an in-process store for unit tests and fault injection.
+type MemoryDeploymentStore struct {
+	mu          sync.Mutex
+	healthy     bool
+	intents     []DeploymentIntent
+	byFact      map[string]int
+	byEvent     map[string]int
+	outbox      map[string]outboxMemRow
+	outboxOrder []string
+	quarantine  map[string]int64
+	lastSeq     map[string]int64
+
+	// Fault injection hooks (test only).
+	FailHealthy      bool
+	FailInsertIntent bool
+	FailAppendOutbox bool
+	FailAfterAppend  bool // append succeeds in memory but returns error (simulates crash before ack)
+}
+
+type outboxMemRow struct {
+	EventID      string
+	TenantID     string
+	SiteID       string
+	OperationID  string
+	OperationSeq int64
+	FactKind     string
+	Digest       string
+	DedupeKey    string
+	Document     []byte
+	RejectedAt   *time.Time
+	LastError    string
+}
+
+// NewMemoryDeploymentStore returns an empty healthy memory store.
+func NewMemoryDeploymentStore() *MemoryDeploymentStore {
+	return &MemoryDeploymentStore{
+		healthy:    true,
+		byFact:     make(map[string]int),
+		byEvent:    make(map[string]int),
+		outbox:     make(map[string]outboxMemRow),
+		quarantine: make(map[string]int64),
+		lastSeq:    make(map[string]int64),
+	}
+}
+
+func factKey(siteID, tenantID, operationID string, operationSeq int64, factKind string) string {
+	return strings.Join([]string{
+		strings.TrimSpace(siteID),
+		strings.TrimSpace(tenantID),
+		strings.TrimSpace(operationID),
+		strconv.FormatInt(operationSeq, 10),
+		strings.TrimSpace(factKind),
+	}, "\x00")
+}
+
+func (store *MemoryDeploymentStore) Healthy(context.Context) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.FailHealthy || !store.healthy {
+		return ErrLocalDurability
+	}
+	return nil
+}
+
+func (store *MemoryDeploymentStore) SetHealthy(ok bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.healthy = ok
+}
+
+func (store *MemoryDeploymentStore) LastOperationSeq(_ context.Context, siteID, tenantID, operationID string) (int64, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	key := strings.Join([]string{siteID, tenantID, operationID}, "\x00")
+	return store.lastSeq[key], nil
+}
+
+func (store *MemoryDeploymentStore) InsertIntent(_ context.Context, intent DeploymentIntent) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.FailInsertIntent || !store.healthy {
+		return ErrLocalDurability
+	}
+	if intent.IntentID == "" {
+		intent.IntentID = uuid.NewString()
+	}
+	if intent.EventID == "" {
+		intent.EventID = uuid.NewString()
+	}
+	fk := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind)
+	if idx, ok := store.byFact[fk]; ok {
+		existing := store.intents[idx]
+		if existing.PayloadDigest == intent.PayloadDigest {
+			return ErrDuplicateDeploymentFact
+		}
+		return ErrConflictingReplay
+	}
+	if _, ok := store.byEvent[intent.EventID]; ok {
+		return ErrDuplicateDeploymentFact
+	}
+	now := time.Now().UTC()
+	intent.CreatedAt = now
+	intent.UpdatedAt = now
+	store.intents = append(store.intents, intent)
+	idx := len(store.intents) - 1
+	store.byFact[fk] = idx
+	store.byEvent[intent.EventID] = idx
+	return nil
+}
+
+func (store *MemoryDeploymentStore) GetIntentByFact(_ context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byFact[factKey(siteID, tenantID, operationID, operationSeq, factKind)]
+	if !ok {
+		return DeploymentIntent{}, sql.ErrNoRows
+	}
+	return store.intents[idx], nil
+}
+
+func (store *MemoryDeploymentStore) GetIntentByEventID(_ context.Context, eventID string) (DeploymentIntent, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return DeploymentIntent{}, sql.ErrNoRows
+	}
+	return store.intents[idx], nil
+}
+
+func (store *MemoryDeploymentStore) UpdateIntentState(_ context.Context, eventID, state, errorCode string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	store.intents[idx].State = state
+	store.intents[idx].LastErrorCode = errorCode
+	store.intents[idx].Attempts++
+	store.intents[idx].UpdatedAt = time.Now().UTC()
+	if state == IntentQuarantined {
+		now := time.Now().UTC()
+		store.intents[idx].QuarantinedAt = &now
+	}
+	return nil
+}
+
+func (store *MemoryDeploymentStore) ListOpenIntents(_ context.Context, limit int) ([]DeploymentIntent, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if limit <= 0 {
+		limit = 100
+	}
+	out := make([]DeploymentIntent, 0, limit)
+	for _, intent := range store.intents {
+		if !intentIsOpen(intent.State) {
+			continue
+		}
+		out = append(out, intent)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (store *MemoryDeploymentStore) HasBlockingIntent(_ context.Context, siteID, tenantID, operationID string) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, intent := range store.intents {
+		if intent.SiteID != siteID || intent.TenantID != tenantID || intent.OperationID != operationID {
+			continue
+		}
+		if intentBlocksContinuation(intent.State) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (store *MemoryDeploymentStore) HasOpenIntent(_ context.Context, siteID, tenantID, operationID string) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, intent := range store.intents {
+		if intent.SiteID != siteID || intent.TenantID != tenantID || intent.OperationID != operationID {
+			continue
+		}
+		if intentIsOpen(intent.State) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (store *MemoryDeploymentStore) AppendOutbox(_ context.Context, doc *Document, digest, dedupeKey string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.FailAppendOutbox || !store.healthy {
+		return ErrLocalDurability
+	}
+	if doc == nil || doc.Deployment == nil {
+		return ErrInvalid
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if existing, ok := store.outbox[doc.EventID]; ok {
+		if existing.Digest == digest {
+			if store.FailAfterAppend {
+				return ErrLocalDurability
+			}
+			return ErrDuplicateDeploymentFact
+		}
+		return ErrConflictingReplay
+	}
+	for _, row := range store.outbox {
+		if row.DedupeKey == dedupeKey {
+			if row.Digest == digest {
+				if store.FailAfterAppend {
+					return ErrLocalDurability
+				}
+				return ErrDuplicateDeploymentFact
+			}
+			return ErrConflictingReplay
+		}
+	}
+	store.outbox[doc.EventID] = outboxMemRow{
+		EventID:      doc.EventID,
+		TenantID:     doc.TenantID,
+		SiteID:       doc.Deployment.SiteID,
+		OperationID:  doc.Deployment.OperationID,
+		OperationSeq: doc.Deployment.OperationSeq,
+		FactKind:     doc.Deployment.FactKind,
+		Digest:       digest,
+		DedupeKey:    dedupeKey,
+		Document:     raw,
+	}
+	store.outboxOrder = append(store.outboxOrder, doc.EventID)
+	opKey := strings.Join([]string{doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID}, "\x00")
+	if doc.Deployment.OperationSeq > store.lastSeq[opKey] {
+		store.lastSeq[opKey] = doc.Deployment.OperationSeq
+	}
+	if store.FailAfterAppend {
+		return ErrLocalDurability
+	}
+	return nil
+}
+
+func (store *MemoryDeploymentStore) OutboxExists(_ context.Context, eventID string) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	_, ok := store.outbox[strings.TrimSpace(eventID)]
+	return ok, nil
+}
+
+func (store *MemoryDeploymentStore) IncrementQuarantine(_ context.Context, siteID, reasonCode string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	key := siteID + "\x00" + reasonCode
+	store.quarantine[key]++
+	return nil
+}
+
+func (store *MemoryDeploymentStore) QuarantineTotal(_ context.Context, siteID, reasonCode string) (int64, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.quarantine[siteID+"\x00"+reasonCode], nil
+}
+
+// OutboxDocuments returns sealed-ready documents in append order (tests).
+func (store *MemoryDeploymentStore) OutboxDocuments() []Document {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	out := make([]Document, 0, len(store.outboxOrder))
+	for _, id := range store.outboxOrder {
+		row := store.outbox[id]
+		var doc Document
+		_ = json.Unmarshal(row.Document, &doc)
+		out = append(out, doc)
+	}
+	return out
+}
+
+// PostgresDeploymentStore persists intents and deployment outbox rows.
+type PostgresDeploymentStore struct {
+	DB *sqlx.DB
+}
+
+func (store *PostgresDeploymentStore) Healthy(ctx context.Context) error {
+	if store == nil || store.DB == nil {
+		return ErrLocalDurability
+	}
+	var one int
+	if err := store.DB.QueryRowxContext(ctx, `SELECT 1`).Scan(&one); err != nil {
+		return ErrLocalDurability
+	}
+	return nil
+}
+
+func (store *PostgresDeploymentStore) LastOperationSeq(ctx context.Context, siteID, tenantID, operationID string) (int64, error) {
+	const query = `
+		SELECT COALESCE(MAX(operation_seq), 0)
+		  FROM medlog_outbox
+		 WHERE site_id = :site_id
+		   AND tenant_id = :tenant_id
+		   AND operation_id = :operation_id
+		   AND event_type = 'deployment'`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{
+		"site_id": siteID, "tenant_id": tenantID, "operation_id": operationID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var seq int64
+	if err := store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&seq); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+func (store *PostgresDeploymentStore) InsertIntent(ctx context.Context, intent DeploymentIntent) error {
+	if intent.IntentID == "" {
+		intent.IntentID = uuid.NewString()
+	}
+	const query = `
+		INSERT INTO medlog_deployment_intents (
+			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
+			fact_kind, payload_digest, state, document, dedupe_key, last_error_code
+		) VALUES (
+			CAST(:intent_id AS uuid), CAST(:event_id AS uuid), :site_id, :tenant_id, :operation_id, :operation_seq,
+			:fact_kind, :payload_digest, :state, CAST(:document AS jsonb), :dedupe_key, :last_error_code
+		)`
+	_, err := store.DB.NamedExecContext(ctx, query, map[string]interface{}{
+		"intent_id":       intent.IntentID,
+		"event_id":        intent.EventID,
+		"site_id":         intent.SiteID,
+		"tenant_id":       intent.TenantID,
+		"operation_id":    intent.OperationID,
+		"operation_seq":   intent.OperationSeq,
+		"fact_kind":       intent.FactKind,
+		"payload_digest":  intent.PayloadDigest,
+		"state":           intent.State,
+		"document":        string(intent.Document),
+		"dedupe_key":      intent.DedupeKey,
+		"last_error_code": nullString(intent.LastErrorCode),
+	})
+	return classifyDeploymentUnique(err)
+}
+
+func (store *PostgresDeploymentStore) GetIntentByFact(ctx context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error) {
+	const query = `
+		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
+		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       quarantined_at, created_at, updated_at
+		  FROM medlog_deployment_intents
+		 WHERE site_id = :site_id AND tenant_id = :tenant_id
+		   AND operation_id = :operation_id AND operation_seq = :operation_seq
+		   AND fact_kind = :fact_kind`
+	var intent DeploymentIntent
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{
+		"site_id": siteID, "tenant_id": tenantID, "operation_id": operationID,
+		"operation_seq": operationSeq, "fact_kind": factKind,
+	})
+	if err != nil {
+		return DeploymentIntent{}, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	err = store.DB.GetContext(ctx, &intent, compiled, args...)
+	return intent, err
+}
+
+func (store *PostgresDeploymentStore) GetIntentByEventID(ctx context.Context, eventID string) (DeploymentIntent, error) {
+	const query = `
+		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
+		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       quarantined_at, created_at, updated_at
+		  FROM medlog_deployment_intents
+		 WHERE event_id = CAST(:event_id AS uuid)`
+	var intent DeploymentIntent
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{"event_id": eventID})
+	if err != nil {
+		return DeploymentIntent{}, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	err = store.DB.GetContext(ctx, &intent, compiled, args...)
+	return intent, err
+}
+
+func (store *PostgresDeploymentStore) UpdateIntentState(ctx context.Context, eventID, state, errorCode string) error {
+	const query = `
+		UPDATE medlog_deployment_intents
+		   SET state = :state,
+		       last_error_code = :last_error_code,
+		       attempts = attempts + 1,
+		       quarantined_at = CASE WHEN :state = 'quarantined' THEN now() ELSE quarantined_at END,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)`
+	_, err := store.DB.NamedExecContext(ctx, query, map[string]interface{}{
+		"event_id":        eventID,
+		"state":           state,
+		"last_error_code": nullString(errorCode),
+	})
+	return err
+}
+
+func (store *PostgresDeploymentStore) ListOpenIntents(ctx context.Context, limit int) ([]DeploymentIntent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	const query = `
+		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
+		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       quarantined_at, created_at, updated_at
+		  FROM medlog_deployment_intents
+		 WHERE state <> 'acknowledged'
+		 ORDER BY updated_at
+		 LIMIT :limit`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{"limit": limit})
+	if err != nil {
+		return nil, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var rows []DeploymentIntent
+	err = store.DB.SelectContext(ctx, &rows, compiled, args...)
+	return rows, err
+}
+
+func (store *PostgresDeploymentStore) HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error) {
+	const query = `
+		SELECT EXISTS (
+			SELECT 1 FROM medlog_deployment_intents
+			 WHERE site_id = :site_id AND tenant_id = :tenant_id AND operation_id = :operation_id
+			   AND state IN ('firestore_uncertain', 'quarantined')
+		)`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{
+		"site_id": siteID, "tenant_id": tenantID, "operation_id": operationID,
+	})
+	if err != nil {
+		return false, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var exists bool
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&exists)
+	return exists, err
+}
+
+func (store *PostgresDeploymentStore) HasOpenIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error) {
+	const query = `
+		SELECT EXISTS (
+			SELECT 1 FROM medlog_deployment_intents
+			 WHERE site_id = :site_id AND tenant_id = :tenant_id AND operation_id = :operation_id
+			   AND state <> 'acknowledged'
+		)`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{
+		"site_id": siteID, "tenant_id": tenantID, "operation_id": operationID,
+	})
+	if err != nil {
+		return false, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var exists bool
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&exists)
+	return exists, err
+}
+
+func (store *PostgresDeploymentStore) AppendOutbox(ctx context.Context, doc *Document, digest, dedupeKey string) error {
+	if doc == nil || doc.Deployment == nil {
+		return ErrInvalid
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	const query = `
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest
+		) VALUES (
+			CAST(:event_id AS uuid), :tenant_id, :event_type, :run_id, :event_time, :producer,
+			:site_id, :operation_id, :operation_seq, :fact_kind, :deployment_payload_digest,
+			CAST(:source AS jsonb), :dedupe_key, :request_digest
+		)`
+	_, err = store.DB.NamedExecContext(ctx, query, map[string]interface{}{
+		"event_id":                  doc.EventID,
+		"tenant_id":                 doc.TenantID,
+		"event_type":                Deployment,
+		"run_id":                    doc.RunID,
+		"event_time":                doc.EventTime,
+		"producer":                  ProducerAPIPacs,
+		"site_id":                   doc.Deployment.SiteID,
+		"operation_id":              doc.Deployment.OperationID,
+		"operation_seq":             doc.Deployment.OperationSeq,
+		"fact_kind":                 doc.Deployment.FactKind,
+		"deployment_payload_digest": digest,
+		"source":                    string(raw),
+		"dedupe_key":                dedupeKey,
+		"request_digest":            digest,
+	})
+	return classifyDeploymentUnique(err)
+}
+
+func (store *PostgresDeploymentStore) OutboxExists(ctx context.Context, eventID string) (bool, error) {
+	const query = `SELECT EXISTS (SELECT 1 FROM medlog_outbox WHERE event_id = CAST(:event_id AS uuid))`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{"event_id": eventID})
+	if err != nil {
+		return false, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var exists bool
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&exists)
+	return exists, err
+}
+
+func (store *PostgresDeploymentStore) IncrementQuarantine(ctx context.Context, siteID, reasonCode string) error {
+	const query = `
+		INSERT INTO medlog_deployment_quarantine_metrics (site_id, reason_code, total, updated_at)
+		VALUES (:site_id, :reason_code, 1, now())
+		ON CONFLICT (site_id, reason_code) DO UPDATE
+		  SET total = medlog_deployment_quarantine_metrics.total + 1,
+		      updated_at = now()`
+	_, err := store.DB.NamedExecContext(ctx, query, map[string]interface{}{
+		"site_id": siteID, "reason_code": reasonCode,
+	})
+	return err
+}
+
+func (store *PostgresDeploymentStore) QuarantineTotal(ctx context.Context, siteID, reasonCode string) (int64, error) {
+	const query = `
+		SELECT COALESCE(total, 0) FROM medlog_deployment_quarantine_metrics
+		 WHERE site_id = :site_id AND reason_code = :reason_code`
+	compiled, args, err := sqlx.Named(query, map[string]interface{}{
+		"site_id": siteID, "reason_code": reasonCode,
+	})
+	if err != nil {
+		return 0, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var total int64
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&total)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return total, err
+}
+
+func classifyDeploymentUnique(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case constraintIntentEventID, constraintOutboxEventID:
+			return ErrDuplicateDeploymentFact
+		case constraintIntentFactKey, constraintOutboxDedupe:
+			// Caller distinguishes identical vs conflicting via digest compare.
+			return ErrDuplicateDeploymentFact
+		default:
+			if strings.Contains(pgErr.ConstraintName, "dedupe") || strings.Contains(pgErr.ConstraintName, "fact") {
+				return ErrDuplicateDeploymentFact
+			}
+			return ErrDuplicateDeploymentFact
+		}
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "duplicate key") || strings.Contains(msg, "23505") {
+		return ErrDuplicateDeploymentFact
+	}
+	return err
+}
+
+func nullString(value string) interface{} {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return value
+}

@@ -391,7 +391,7 @@ Operator procedure:
 3. Apply the `000025` down migration (indexes/constraints only, as above).
 4. Column `DROP` is a separate, explicit operator step after archive.
 
-### Interface A7.2 will consume
+### Interface A7.2 consumes
 
 ```go
 doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
@@ -401,8 +401,23 @@ doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
 //   deployment_payload_digest = medlog.DeploymentPayloadDigest(doc.Deployment)
 ```
 
-`BuildDeployment` is synchronous and validating. It does not write the outbox.
-A7.2 owns durable persistence, fail-closed mutation gating, succession checks,
-and recovery. Legacy A5 import uses `LegacyImport` + `ImportedAttribution`
-(origin `imported`) so historical actors are pseudonymized rather than
-attributed to the operator running the import.
+`BuildDeployment` is synchronous and validating. A7.2's `medlog.DeploymentWriter`
+persists a durable intent (migration `000026`), appends the validated document
+to `medlog_outbox`, and reconciles interrupted writes. The MedLog worker seals
+deployment rows into the **existing** per-tenant chain (no second audit chain).
+Legacy A5 import uses `LegacyImport` + `ImportedAttribution` (origin
+`imported`) so historical actors are pseudonymized rather than attributed to
+the operator running the import.
+
+### A7.2 writer selection and recovery
+
+- Env: `DEPLOYMENT_AUDIT_WRITER=a5|medlog` (default **`a5`**). Unknown values
+  fail closed. No silent fallback between writers.
+- Progress/SSE stay read-only. Remote intake still cannot mint `deployment`.
+- Local Postgres durability is required for new mutations when the MedLog
+  writer is selected; Elasticsearch outage does not block deployments.
+- Recovery state machine, failure-boundary matrix, quarantine procedure, and
+  A7.4 fencing notes live in `docs/deployment-audit.md` (A7.2 section).
+- Live activation remains gated on `//go:build integration` Postgres coverage
+  (`internal/medlog/integration.sh`) plus A7.4 cutover — this PR does not
+  enable the MedLog writer on any live site.

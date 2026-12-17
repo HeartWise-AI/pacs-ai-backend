@@ -35,6 +35,17 @@ type DeploymentAuditRecorder interface {
 	RecordUnknownHostChange(ctx context.Context, tenantID, registrationID, reasonCode string, observed entity.InferenceModelDeployment) error
 }
 
+// DeploymentAuditIntentWriter is the optional A7.2 MedLog path: durable local
+// intent before mutation, abort/uncertain markers, and crash reconciliation.
+// A5 recorders do not implement this interface.
+type DeploymentAuditIntentWriter interface {
+	DeploymentAuditRecorder
+	PrepareTransition(context.Context, entity.InferenceModelDeploymentOperation, DeploymentAuditAttribution) error
+	AbortTransition(context.Context, entity.InferenceModelDeploymentOperation) error
+	MarkUncertain(context.Context, entity.InferenceModelDeploymentOperation) error
+	ReconcileInterruptedWrites(context.Context) error
+}
+
 // DeploymentAuditAttribution is who requested, approved and executed a change.
 // Empty fields are recorded as unknown rather than invented.
 type DeploymentAuditAttribution struct {
@@ -202,7 +213,11 @@ func (manager *OperationManager) Start(
 	if err := operation.Validate(); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InvalidPayload)
 	}
+	if err := manager.prepareAudit(ctx, operation); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+		_ = manager.abortAudit(ctx, operation)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	if err := manager.recordAudit(ctx, operation); err != nil {
@@ -268,7 +283,17 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		operation.Sequence++
 		operation.UpdatedAt = now
 		operation.FinishedAt = now
+		prepareCtx, prepareCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		if prepareErr := manager.prepareAudit(prepareCtx, operation); prepareErr != nil {
+			prepareCancel()
+			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit prepare: %w", operation.ID, prepareErr))
+			continue
+		}
+		prepareCancel()
 		if updateErr := manager.updateOnce(operation); updateErr != nil {
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+			_ = manager.abortAudit(abortCtx, operation)
+			abortCancel()
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
 			continue
 		}
@@ -446,7 +471,11 @@ func isUnknownHostFailure(err error) bool {
 func (manager *OperationManager) persist(operation entity.InferenceModelDeploymentOperation) error {
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
 	defer cancel()
+	if err := manager.prepareAudit(ctx, operation); err != nil {
+		return err
+	}
 	if err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+		_ = manager.abortAudit(ctx, operation)
 		return err
 	}
 	if err := manager.recordAudit(ctx, operation); err != nil {
@@ -587,7 +616,16 @@ func (manager *OperationManager) recordAuditOnce(operation entity.InferenceModel
 // Each attempt gets its own PersistenceTimeout context so sleep between retries
 // cannot exhaust a shared deadline.
 func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	if err := manager.prepareAudit(ctx, operation); err != nil {
+		cancel()
+		return err
+	}
+	cancel()
 	if err := manager.persistUpdate(operation); err != nil {
+		abortCtx, abortCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		_ = manager.abortAudit(abortCtx, operation)
+		abortCancel()
 		return err
 	}
 	if err := manager.recordAuditWithRetry(operation); err != nil {
@@ -595,6 +633,51 @@ func (manager *OperationManager) persistTerminal(operation entity.InferenceModel
 	}
 	manager.publish(operation)
 	return nil
+}
+
+func (manager *OperationManager) intentWriter() (DeploymentAuditIntentWriter, bool) {
+	writer, ok := manager.audit.(DeploymentAuditIntentWriter)
+	return writer, ok
+}
+
+func (manager *OperationManager) prepareAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	writer, ok := manager.intentWriter()
+	if !ok {
+		return nil
+	}
+	attr := attributionFromOperation(operation)
+	if err := writer.PrepareTransition(ctx, operation, attr); err != nil {
+		log.Printf(
+			"[model-deployment] event=audit_prepare_failed deployment_id=%s sequence=%d",
+			operation.ID, operation.Sequence,
+		)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) abortAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	writer, ok := manager.intentWriter()
+	if !ok {
+		return nil
+	}
+	return writer.AbortTransition(ctx, operation)
+}
+
+// ReconcileAuditIntents recovers MedLog deployment intents left open after a
+// crash. It appends audit evidence only — never Docker, routing, or inference.
+func (manager *OperationManager) ReconcileAuditIntents(ctx context.Context) error {
+	writer, ok := manager.intentWriter()
+	if !ok {
+		return nil
+	}
+	return writer.ReconcileInterruptedWrites(ctx)
 }
 
 // publish queues a progress event for the SSE transport. It never blocks the

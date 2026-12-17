@@ -1,0 +1,717 @@
+package medlog
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
+	"api-pacs/module/inference/domain/entity"
+)
+
+// DeploymentWriter persists deployment facts through MedLog using durable
+// intents (A7.2). It is selected explicitly; A5 remains the default writer.
+type DeploymentWriter struct {
+	Store      DeploymentStore
+	Operations OperationSequenceReader // optional; used by reconciliation
+	SiteID     string
+	Now        func() time.Time
+	NewID      func() string
+
+	unavailable atomic.Bool
+	mu          sync.Mutex
+	lastError   string
+
+	// Test hooks for crash-boundary injection. Nil means no injection.
+	FailBeforePrepare func() error
+	FailAfterPrepare  func() error
+	FailBeforeAppend  func() error
+	FailAfterAppend   func() error
+	FailBeforeAck     func() error
+}
+
+// DeploymentAttributionInput mirrors A5 attribution fields before pseudonymization.
+type DeploymentAttributionInput struct {
+	RequestingHuman    string
+	AgentID            string
+	EffectivePrincipal string
+	ApproverID         string
+	DelegatedHuman     string
+	Origin             string
+}
+
+func (w *DeploymentWriter) now() time.Time {
+	if w.Now != nil {
+		return w.Now()
+	}
+	return time.Now().UTC()
+}
+
+func (w *DeploymentWriter) newID() string {
+	if w.NewID != nil {
+		return w.NewID()
+	}
+	return uuid.NewString()
+}
+
+func (w *DeploymentWriter) siteID() (string, error) {
+	site := strings.TrimSpace(w.SiteID)
+	if site == "" {
+		site = strings.TrimSpace(identity.SiteID())
+	}
+	if site == "" {
+		return "", ErrWriterMisconfigured
+	}
+	return site, nil
+}
+
+func (w *DeploymentWriter) markFailure(code string) {
+	w.unavailable.Store(true)
+	w.mu.Lock()
+	w.lastError = code
+	w.mu.Unlock()
+}
+
+func (w *DeploymentWriter) markSuccess() {
+	w.unavailable.Store(false)
+	w.mu.Lock()
+	w.lastError = ""
+	w.mu.Unlock()
+}
+
+// LastErrorCode returns the allowlisted latch code (never free text).
+func (w *DeploymentWriter) LastErrorCode() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastError
+}
+
+// Available reports whether local durability is currently succeeding.
+func (w *DeploymentWriter) Available() bool {
+	return w != nil && w.Store != nil && !w.unavailable.Load()
+}
+
+// RequireAvailable refuses new Start mutations when local durability is down.
+func (w *DeploymentWriter) RequireAvailable() error {
+	if w == nil || w.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if _, err := w.siteID(); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if !w.unavailable.Load() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := w.Store.Healthy(ctx); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	w.markSuccess()
+	return nil
+}
+
+func (w *DeploymentWriter) requireConfigured() error {
+	if w == nil || w.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if _, err := w.siteID(); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+// PrepareTransition validates and persists a durable intent before mutation.
+func (w *DeploymentWriter) PrepareTransition(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+	attr DeploymentAttributionInput,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	if w.FailBeforePrepare != nil {
+		if err := w.FailBeforePrepare(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	siteID, err := w.siteID()
+	if err != nil {
+		w.markFailure(ErrCodeSiteRequired)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	blocking, err := w.Store.HasBlockingIntent(ctx, siteID, operation.TenantID, operation.ID)
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if blocking {
+		w.markFailure(ErrCodeUnsafeContinuation)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	// Idempotent prepare of the same fact is allowed; any other open intent
+	// for this operation must be reconciled first.
+	_, getErr := w.Store.GetIntentByFact(ctx, siteID, operation.TenantID, operation.ID, operation.Sequence, FactCommitted)
+	switch {
+	case getErr == nil:
+		// Same fact key — persistIntent distinguishes replay vs conflict.
+	case errors.Is(getErr, sql.ErrNoRows):
+		open, openErr := w.Store.HasOpenIntent(ctx, siteID, operation.TenantID, operation.ID)
+		if openErr != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if open {
+			w.markFailure(ErrCodeUnsafeContinuation)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	default:
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+
+	draft, principal, err := w.draftFromOperation(operation, attr, FactCommitted)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	doc, err := BuildDeployment(draft, principal, w.now())
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.persistIntent(ctx, doc); err != nil {
+		return err
+	}
+	if w.FailAfterPrepare != nil {
+		if err := w.FailAfterPrepare(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	return nil
+}
+
+// AbortTransition records that the Firestore mutation did not commit.
+func (w *DeploymentWriter) AbortTransition(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	siteID, _ := w.siteID()
+	intent, err := w.Store.GetIntentByFact(ctx, siteID, operation.TenantID, operation.ID, operation.Sequence, FactCommitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if intent.State == IntentAcknowledged || intent.State == IntentFirestoreAborted {
+		return nil
+	}
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	// Append a rejected fact so aborted intents never look like successes.
+	if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+		return err
+	}
+	_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
+	w.markSuccess()
+	return nil
+}
+
+// MarkUncertain records an unknown Firestore outcome and blocks continuation.
+func (w *DeploymentWriter) MarkUncertain(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	siteID, _ := w.siteID()
+	intent, err := w.Store.GetIntentByFact(ctx, siteID, operation.TenantID, operation.ID, operation.Sequence, FactCommitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreUncertain, ErrCodeFirestoreUncertain); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.appendUncertainFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+		return err
+	}
+	w.markFailure(ErrCodeFirestoreUncertain)
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+// RecordTransition appends the MedLog fact after a proven Firestore commit.
+func (w *DeploymentWriter) RecordTransition(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+	attr DeploymentAttributionInput,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	siteID, err := w.siteID()
+	if err != nil {
+		w.markFailure(ErrCodeSiteRequired)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	intent, err := w.Store.GetIntentByFact(ctx, siteID, operation.TenantID, operation.ID, operation.Sequence, FactCommitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Intent-less path (denials use dedicated methods). Prepare was skipped
+		// — fail closed rather than invent history.
+		w.markFailure(ErrCodeIntentMissing)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if intent.State == IntentQuarantined {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if intent.State == IntentAcknowledged {
+		w.markSuccess()
+		return nil
+	}
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreCommitted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if w.FailBeforeAppend != nil {
+		if err := w.FailBeforeAppend(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	var doc Document
+	if err := json.Unmarshal(intent.Document, &doc); err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.appendDocument(ctx, &doc, intent.PayloadDigest, intent.DedupeKey); err != nil {
+		return err
+	}
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentMedLogAppended, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if w.FailAfterAppend != nil {
+		if err := w.FailAfterAppend(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	if w.FailBeforeAck != nil {
+		if err := w.FailBeforeAck(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	w.markSuccess()
+	_ = attr // attribution already sealed into the prepared document
+	return nil
+}
+
+// RecordDenied records an authorization denial before an operation exists.
+func (w *DeploymentWriter) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr DeploymentAttributionInput,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	siteID, err := w.siteID()
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	correlation := w.newID()
+	draft := DeploymentDraft{
+		EventID:        w.newID(),
+		SiteID:         siteID,
+		TenantID:       tenantID,
+		CorrelationID:  correlation,
+		RegistrationID: registrationID,
+		A5Kind:         A5KindDenied,
+		Outcome:        "DENIED",
+		FactKind:       FactRejected,
+		ReasonCode:     allowReason(reasonCode),
+		OccurredAt:     w.now(),
+	}
+	principal := principalFromAttr(tenantID, siteID, attr)
+	doc, err := BuildDeployment(draft, principal, w.now())
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.persistIntent(ctx, doc); err != nil {
+		return err
+	}
+	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
+		return err
+	}
+	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, "")
+	w.markSuccess()
+	return nil
+}
+
+// RecordUnknownHostChange records an unattributed host observation.
+func (w *DeploymentWriter) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed entity.InferenceModelDeployment,
+) error {
+	if err := w.requireConfigured(); err != nil {
+		return err
+	}
+	siteID, err := w.siteID()
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	correlation := w.newID()
+	draft := DeploymentDraft{
+		EventID:        w.newID(),
+		SiteID:         siteID,
+		TenantID:       tenantID,
+		CorrelationID:  correlation,
+		RegistrationID: registrationID,
+		A5Kind:         A5KindUnknownHostChange,
+		Outcome:        "OBSERVED",
+		FactKind:       FactUncertain,
+		ReasonCode:     allowReason(reasonCode),
+		OccurredAt:     w.now(),
+		Target: DeploymentArtifact{
+			CatalogVersionID: observed.CatalogVersionID,
+			ImageReference:   observed.ImageReference,
+			ImageDigest:      observed.ImageDigest,
+			LocalImageID:     observed.LocalImageID,
+			ContainerID:      observed.ContainerID,
+			ModelVersion:     observed.ModelVersion,
+		},
+	}
+	doc, err := BuildDeployment(draft, identity.Principal{}, w.now())
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.persistIntent(ctx, doc); err != nil {
+		return err
+	}
+	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, "")
+	digest, _ := DeploymentPayloadDigest(doc.Deployment)
+	dedupe, _ := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
+		return err
+	}
+	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, "")
+	w.markSuccess()
+	return nil
+}
+
+func (w *DeploymentWriter) persistIntent(ctx context.Context, doc *Document) error {
+	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	lastSeq, err := w.Store.LastOperationSeq(ctx, doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID)
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	// Correlation facts (denied/host) are standalone seq=1; succession applies
+	// only to real operation ids.
+	if !IsCorrelationOperationID(doc.Deployment.OperationID) {
+		if err := ValidateOperationOrder(lastSeq, doc.Deployment.OperationSeq); err != nil {
+			// Idempotent prepare of the same next seq is handled by unique key.
+			if doc.Deployment.OperationSeq != lastSeq+1 && doc.Deployment.OperationSeq != lastSeq {
+				w.markFailure(ErrCodeSuccessionRejected)
+				return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+			}
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	intent := DeploymentIntent{
+		IntentID:      w.newID(),
+		EventID:       doc.EventID,
+		SiteID:        doc.Deployment.SiteID,
+		TenantID:      doc.TenantID,
+		OperationID:   doc.Deployment.OperationID,
+		OperationSeq:  doc.Deployment.OperationSeq,
+		FactKind:      doc.Deployment.FactKind,
+		PayloadDigest: digest,
+		State:         IntentPersisted,
+		Document:      raw,
+		DedupeKey:     dedupe,
+	}
+	err = w.Store.InsertIntent(ctx, intent)
+	if errors.Is(err, ErrDuplicateDeploymentFact) {
+		existing, getErr := w.Store.GetIntentByFact(ctx, intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind)
+		if getErr != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if existing.PayloadDigest != digest {
+			return w.quarantineConflict(ctx, existing)
+		}
+		w.markSuccess()
+		return nil
+	}
+	if errors.Is(err, ErrConflictingReplay) {
+		existing, getErr := w.Store.GetIntentByFact(ctx, intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind)
+		if getErr == nil {
+			return w.quarantineConflict(ctx, existing)
+		}
+		w.markFailure(ErrCodeConflictingReplay)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	w.markSuccess()
+	return nil
+}
+
+func (w *DeploymentWriter) appendDocument(ctx context.Context, doc *Document, digest, dedupeKey string) error {
+	err := w.Store.AppendOutbox(ctx, doc, digest, dedupeKey)
+	if errors.Is(err, ErrDuplicateDeploymentFact) {
+		w.markSuccess()
+		return nil
+	}
+	if errors.Is(err, ErrConflictingReplay) {
+		intent, getErr := w.Store.GetIntentByEventID(ctx, doc.EventID)
+		if getErr == nil {
+			return w.quarantineConflict(ctx, intent)
+		}
+		w.markFailure(ErrCodeConflictingReplay)
+		_ = w.Store.IncrementQuarantine(ctx, doc.Deployment.SiteID, ErrCodeConflictingReplay)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (w *DeploymentWriter) quarantineConflict(ctx context.Context, intent DeploymentIntent) error {
+	_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentQuarantined, ErrCodeConflictingReplay)
+	_ = w.Store.IncrementQuarantine(ctx, intent.SiteID, ErrCodeConflictingReplay)
+	w.markFailure(ErrCodeConflictingReplay)
+	log.Printf("[medlog-deployment] event=quarantine reason_code=%s site_id=%s", ErrCodeConflictingReplay, intent.SiteID)
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (w *DeploymentWriter) appendRejectedFromIntent(ctx context.Context, intent DeploymentIntent) error {
+	var doc Document
+	if err := json.Unmarshal(intent.Document, &doc); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if doc.Deployment == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	doc.EventID = w.newID()
+	doc.Deployment.FactKind = FactRejected
+	if doc.Deployment.Outcome == "" {
+		doc.Deployment.Outcome = "FAILED"
+	}
+	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactRejected)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return w.appendDocument(ctx, &doc, digest, dedupe)
+}
+
+func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent DeploymentIntent) error {
+	var doc Document
+	if err := json.Unmarshal(intent.Document, &doc); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if doc.Deployment == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	doc.EventID = w.newID()
+	doc.Deployment.FactKind = FactUncertain
+	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactUncertain)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return w.appendDocument(ctx, &doc, digest, dedupe)
+}
+
+func (w *DeploymentWriter) draftFromOperation(
+	operation entity.InferenceModelDeploymentOperation,
+	attr DeploymentAttributionInput,
+	factKind string,
+) (DeploymentDraft, identity.Principal, error) {
+	siteID, err := w.siteID()
+	if err != nil {
+		return DeploymentDraft{}, identity.Principal{}, err
+	}
+	kind := A5KindTransition
+	cleanupWarning := strings.TrimSpace(operation.CleanupWarning) != ""
+	switch {
+	case operation.Status == entity.InferenceModelDeploymentOperationInterrupted:
+		kind = A5KindCancelled
+	case cleanupWarning:
+		kind = A5KindCleanupWarning
+	}
+	draft := DeploymentDraft{
+		EventID:        w.newID(),
+		SiteID:         siteID,
+		TenantID:       operation.TenantID,
+		OperationID:    operation.ID,
+		OperationSeq:   operation.Sequence,
+		RegistrationID: operation.ModelID,
+		A5Kind:         kind,
+		Stage:          string(operation.Stage),
+		Outcome:        string(operation.Status),
+		FactKind:       factKind,
+		ReasonCode:     allowReason(operation.ErrorCode),
+		ModelVersion:   operation.RequestedVersion,
+		Generation:     0,
+		OccurredAt:     time.UnixMilli(operation.UpdatedAt).UTC(),
+		Source: DeploymentArtifact{
+			CatalogVersionID: operation.Source.CatalogVersionID,
+			ImageReference:   operation.Source.ImageReference,
+			ImageDigest:      operation.Source.ImageDigest,
+			LocalImageID:     operation.Source.LocalImageID,
+			ContainerID:      operation.Source.ContainerID,
+			ModelVersion:     operation.Source.ModelVersion,
+		},
+		Target: DeploymentArtifact{
+			CatalogVersionID: operation.CatalogVersionID,
+			ImageReference:   operation.RequestedImage,
+			ImageDigest:      operation.RequestedImageDigest,
+			ModelVersion:     operation.RequestedVersion,
+		},
+		CleanupWarning:  cleanupWarning,
+		ApproverSubject: attr.ApproverID,
+	}
+	if operation.Active != nil {
+		draft.Target = DeploymentArtifact{
+			CatalogVersionID: firstNonEmpty(operation.Active.CatalogVersionID, operation.CatalogVersionID),
+			ImageReference:   operation.Active.ImageReference,
+			ImageDigest:      operation.Active.ImageDigest,
+			LocalImageID:     operation.Active.LocalImageID,
+			ContainerID:      operation.Active.ContainerID,
+			ModelVersion:     firstNonEmpty(operation.Active.ModelVersion, operation.RequestedVersion),
+		}
+	}
+	if draft.OccurredAt.IsZero() {
+		draft.OccurredAt = w.now()
+	}
+	principal := principalFromAttr(operation.TenantID, siteID, attr)
+	return draft, principal, nil
+}
+
+func principalFromAttr(tenantID, siteID string, attr DeploymentAttributionInput) identity.Principal {
+	origin := strings.TrimSpace(attr.Origin)
+	switch origin {
+	case "agent":
+		return identity.Principal{
+			Kind: identity.KindMachine, Subject: attr.AgentID, ServiceID: attr.AgentID,
+			TenantID: tenantID, SiteID: siteID, OnBehalfOf: attr.DelegatedHuman,
+		}
+	case "automatic":
+		return identity.Principal{
+			Kind: identity.KindSystem, Subject: firstNonEmpty(attr.AgentID, "system"),
+			ServiceID: firstNonEmpty(attr.AgentID, "system"), TenantID: tenantID, SiteID: siteID,
+		}
+	case "authenticated":
+		return identity.Principal{
+			Kind: identity.KindUser, Subject: firstNonEmpty(attr.RequestingHuman, attr.EffectivePrincipal),
+			TenantID: tenantID, SiteID: siteID,
+		}
+	default:
+		if attr.DelegatedHuman != "" && attr.AgentID != "" {
+			return identity.Principal{
+				Kind: identity.KindDelegated, Subject: attr.AgentID, ServiceID: attr.AgentID,
+				OnBehalfOf: attr.DelegatedHuman, TenantID: tenantID, SiteID: siteID,
+			}
+		}
+		if attr.RequestingHuman != "" || attr.EffectivePrincipal != "" {
+			return identity.Principal{
+				Kind: identity.KindUser, Subject: firstNonEmpty(attr.RequestingHuman, attr.EffectivePrincipal),
+				TenantID: tenantID, SiteID: siteID,
+			}
+		}
+		return identity.Principal{}
+	}
+}
+
+func allowReason(code string) string {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return ""
+	}
+	if deploymentReasonCodes[code] {
+		return code
+	}
+	return "DENIED"
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}

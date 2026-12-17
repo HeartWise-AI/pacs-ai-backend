@@ -113,3 +113,103 @@ func TestDeploymentDatabaseConstraintCoverageSkippedWithoutHarness(t *testing.T)
 		t.Skip("SKIPPED_DB_COVERAGE: set MEDLOG_IT_PG_DSN (via internal/medlog/integration.sh) to exercise migration 000025 constraints")
 	}
 }
+
+func TestMigration000026IsAdditiveAndDataPreserving(t *testing.T) {
+	root := migrationRoot(t)
+	up, err := os.ReadFile(filepath.Join(root, "000026_medlog_deployment_writer.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile(filepath.Join(root, "000026_medlog_deployment_writer.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(up)
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS medlog_deployment_intents",
+		"intent_persisted",
+		"firestore_committed",
+		"firestore_aborted",
+		"firestore_uncertain",
+		"medlog_appended",
+		"acknowledged",
+		"quarantined",
+		"medlog_deployment_quarantine_metrics",
+		"fact_kind IN ('committed', 'rejected', 'uncertain')",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("up migration missing %q", want)
+		}
+	}
+	if strings.Contains(text, "DROP TABLE") {
+		t.Fatal("up migration must not drop tables")
+	}
+	downText := string(down)
+	if !strings.Contains(downText, "Data-preserving") {
+		t.Fatal("down migration must document data-preserving downgrade")
+	}
+	if strings.Contains(downText, "DELETE FROM") {
+		t.Fatal("down migration must not delete rows")
+	}
+}
+
+func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
+	statements := []string{
+		`
+		INSERT INTO medlog_deployment_intents (
+			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
+			fact_kind, payload_digest, state, document, dedupe_key, last_error_code
+		) VALUES (
+			CAST(:intent_id AS uuid), CAST(:event_id AS uuid), :site_id, :tenant_id, :operation_id, :operation_seq,
+			:fact_kind, :payload_digest, :state, CAST(:document AS jsonb), :dedupe_key, :last_error_code
+		)`,
+		`
+		UPDATE medlog_deployment_intents
+		   SET state = :state,
+		       last_error_code = :last_error_code,
+		       attempts = attempts + 1,
+		       quarantined_at = CASE WHEN :state = 'quarantined' THEN now() ELSE quarantined_at END,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)`,
+		`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest
+		) VALUES (
+			CAST(:event_id AS uuid), :tenant_id, :event_type, :run_id, :event_time, :producer,
+			:site_id, :operation_id, :operation_seq, :fact_kind, :deployment_payload_digest,
+			CAST(:source AS jsonb), :dedupe_key, :request_digest
+		)`,
+	}
+	args := map[string]interface{}{
+		"intent_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		"event_id":  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		"site_id":   "site-a", "tenant_id": "tenant-a", "operation_id": "operation-1",
+		"operation_seq": int64(1), "fact_kind": FactCommitted,
+		"payload_digest": strings.Repeat("a", 64), "state": IntentPersisted,
+		"document": "{}", "dedupe_key": "deploy:site-a:tenant-a:operation-1:1:committed",
+		"last_error_code": nil, "event_type": Deployment, "run_id": "deploy:op:operation-1",
+		"event_time": testNow, "producer": ProducerAPIPacs,
+		"deployment_payload_digest": strings.Repeat("a", 64),
+		"source":                    "{}", "request_digest": strings.Repeat("a", 64),
+	}
+	for _, statement := range statements {
+		compiled, namedArgs, err := sqlx.Named(statement, args)
+		if err != nil {
+			t.Fatalf("named: %v", err)
+		}
+		if strings.Contains(compiled, "::") {
+			t.Fatalf("named compilation left :: cast: %s", compiled)
+		}
+		if len(namedArgs) == 0 {
+			t.Fatal("expected named args")
+		}
+	}
+}
+
+func TestDeploymentWriterDatabaseCoverageSkippedWithoutHarness(t *testing.T) {
+	if os.Getenv("MEDLOG_IT_PG_DSN") == "" {
+		t.Skip("SKIPPED_DB_COVERAGE: set MEDLOG_IT_PG_DSN (via internal/medlog/integration.sh) to exercise migration 000026 intent constraints")
+	}
+}

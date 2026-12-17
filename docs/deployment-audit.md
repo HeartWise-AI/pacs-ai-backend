@@ -131,12 +131,15 @@ and block the mutation.
 - **Denial coverage:** denials are audited on the deploy / rollback / move path
   only; other authorization failures elsewhere in the API are not mirrored into
   the outbox yet.
-- **Non-terminal audit gap:** if a non-terminal stage persist fails on audit after
-  the Firestore update succeeded, the deploy aborts and that `operation_seq` has
-  no audit row. There is no backfill of the missing transition.
-- **Terminal audit exhaustion:** if terminal audit retries exhaust after the
-  terminal Firestore update succeeded, the per-model lock is released without an
-  audit row for that terminal sequence; there is no automatic backfill (follow-up).
+- **Non-terminal audit gap (A5 path):** if a non-terminal stage persist fails on
+  audit after the Firestore update succeeded, the deploy aborts and that
+  `operation_seq` has no audit row. There is no backfill of the missing
+  transition on the A5 writer. The optional MedLog writer (A7.2) closes this
+  gap with durable intents and reconciliation — see below.
+- **Terminal audit exhaustion (A5 path):** if terminal audit retries exhaust after
+  the terminal Firestore update succeeded, the per-model lock is released without
+  an audit row for that terminal sequence on the A5 writer. MedLog writer
+  reconciliation appends the missing sealed fact without replaying Docker.
 - **Forwarder head-of-line blocking:** a persistently failing earliest unshipped
   row blocks later rows; there is no backlog depth metric or skip/poison policy.
 - **TRUNCATE / REVOKE hardening:** migration triggers block UPDATE/DELETE of
@@ -146,3 +149,104 @@ and block the mutation.
   `models.manage`; a narrower audit-only permission is deferred.
 - **ApproverID:** the field exists on the schema and operation snapshot but is
   not populated by any approval workflow yet.
+
+## A7.2 MedLog writer recovery (optional, off by default)
+
+A7.2 adds an optional MedLog deployment writer behind an explicit selection
+(`DEPLOYMENT_AUDIT_WRITER=medlog`). **A5 remains the default.** There is no
+silent fallback between writers. Do not activate the MedLog writer on any live
+site until A7.1 integration coverage has run and A7.4 gates the cutover.
+
+PostgreSQL and Firestore cannot share a transaction. The MedLog writer therefore
+persists a validated **local durable intent** before any Firestore mutation or
+Docker/routing side effect, then reconciles interrupted writes by appending
+audit evidence only (never repeating Docker, route changes, or inference).
+
+### Recovery state machine
+
+States are per logical fact keyed by
+`(site_id, tenant_id, operation_id, operation_seq, fact_kind)`:
+
+| State | Meaning |
+|---|---|
+| `intent_persisted` | Validated draft + digest durable in PostgreSQL; mutation not yet attempted |
+| `firestore_committed` | Firestore succession write observed as committed |
+| `firestore_aborted` | Mutation refused or rolled back before commit |
+| `firestore_uncertain` | Mutation outcome unknown after a crash/timeout; unsafe continuation blocked for this operation |
+| `medlog_appended` | Sealed (or ready-to-seal) MedLog outbox row present for this fact |
+| `acknowledged` | Intent closed; local durability complete (ES shipping is independent) |
+| `quarantined` | Conflicting replay (same fact key, different payload digest) or rejected sealing that needs operator resolution |
+
+Terminal success for a committed transition is `acknowledged` with
+`fact_kind=committed`. Aborted intents never become successful deployments:
+they close as `firestore_aborted` / `acknowledged` with `fact_kind=rejected`
+(or are left visible as `firestore_uncertain` until resolved).
+
+### Transition matrix
+
+| From | Trigger | To |
+|---|---|---|
+| (none) | `PrepareTransition` validates + inserts intent | `intent_persisted` |
+| `intent_persisted` | Firestore create/update succeeds | `firestore_committed` |
+| `intent_persisted` | Firestore create/update fails closed | `firestore_aborted` |
+| `intent_persisted` | Crash/timeout before outcome known | `firestore_uncertain` (on reconcile when FS cannot be proven) |
+| `firestore_committed` | MedLog outbox append (idempotent) | `medlog_appended` |
+| `medlog_appended` | Local ack of intent | `acknowledged` |
+| any pre-ack | Same fact key, different payload digest | `quarantined` |
+| `quarantined` | Operator resolution (A7.4 / runbook) | remains quarantined until cleared; never auto-overwrite |
+
+Identical replay (same event id or same fact key + same digest) is success and
+does not advance a second row. Out-of-order delivery for one operation is
+rejected by `ValidateOperationOrder`; other tenants/operations continue.
+
+### Failure-boundary matrix
+
+| Boundary | Symptom | Local evidence | Mutation / Docker | Operator action |
+|---|---|---|---|---|
+| Before intent | Prepare fails (DB down, validation) | no intent | refuse new mutation; **zero** Docker calls | restore Postgres; retry Start |
+| After intent / before Firestore | process dies | `intent_persisted` | no FS change | reconcile aborts intent (`rejected`); safe to retry |
+| After Firestore / before MedLog append | process dies | `firestore_committed` or FS seq proves commit | FS advanced; no Docker replay | reconcile **appends** MedLog once |
+| After MedLog append / before ack | process dies | outbox row + `medlog_appended` | none | reconcile acknowledges |
+| Terminal-event retries exhausted | RecordTransition still failing | intent + FS terminal | lock may release; recovery work remains visible | reconcile appends; never report false success |
+| Local write failure | `RequireAvailable` fails | latch / health check | refuse Start; in-flight still attempts append | restore local durability |
+| Rejected sealing / validation | worker sets `rejected_at` or quarantine | coded error only | no overwrite | fix payload producer; resolve quarantine |
+| Uncertain Firestore outcome | `firestore_uncertain` | visible intent | block unsafe continuation of **that** operation | re-read FS; resolve to committed or aborted |
+| Conflicting replay | digest mismatch on fact key | `quarantined` + metrics | unrelated tenants continue | operator resolution path |
+| Remote Elasticsearch backlog | ship attempts fail | sealed local outbox | deployments still succeed | restore ES; exactly-one delivery on retry |
+
+### Unit-tested vs integration coverage
+
+| Behavior | Coverage |
+|---|---|
+| State machine, idempotent append, conflicting replay quarantine, fail-closed Start, ES-down still durable locally, scenario matrix (denial/cancel/cleanup/host/rollback/auth/SSE), named SQL `CAST` + `sqlx.Named` | Unit tests (synthetic fixtures) |
+| Migration `000026` constraints, live intent/outbox uniqueness, worker seal of deployment rows, `TestMedLogEndToEnd` isolation | `//go:build integration` via `internal/medlog/integration.sh` — **pending CI execution** before any live activation of the MedLog writer (same gate as A7.1) |
+
+### Operator recovery and quarantine
+
+1. List open intents: rows in `medlog_deployment_intents` where `state` is not
+   `acknowledged` (and not resolved quarantine).
+2. For `intent_persisted` with Firestore sequence still below the intent seq →
+   mark aborted; do not invent a committed fact.
+3. For `firestore_committed` / proven FS seq → run reconcile (append-only).
+4. For `firestore_uncertain` → re-read the operation; never guess. Leave the
+   intent visible until committed or aborted is proven.
+5. For `quarantined` → compare digests; never overwrite. Record a non-sensitive
+   metric (`medlog_deployment_quarantine_total`) and resolve via operator
+   procedure (A7.4 may automate fencing; A7.2 only surfaces the conflict).
+6. Error strings use allowlisted codes only — never rejected raw input, PHI,
+   secrets, or free-text upstream errors (`%q` / `%s` / `%v` of untrusted text
+   forbidden in validation/audit/recovery errors).
+
+### A7.4 writer fencing (documented, not implemented here)
+
+During cutover, A7.4 will fence old A5 writers still running beside MedLog:
+
+1. Deploy readers that understand MedLog `/3` and migration `000026`.
+2. Set an explicit site flag / `DEPLOYMENT_AUDIT_WRITER=medlog` on one host at
+   a time — never a silent dual-write or fallback.
+3. Fence: refuse Start on hosts still configured for A5 once the site cutover
+   lease is held by a MedLog writer generation (generation counter in config).
+4. Reconcile legacy A5 history into MedLog with `LegacyImport` provenance;
+   verify both chains; only then retire A5 appends.
+5. Rollback preserves both tables; switching the env var back to `a5` does not
+   delete MedLog evidence.
