@@ -449,6 +449,233 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertIn("scripts/validate_catalog_recovery.py", workflow)
         self.assertNotIn("image_repository:", workflow)
         self.assertIn("github.ref == 'refs/heads/master'", workflow)
+        self.assertIn("group: model-release-${{ inputs.model_directory }}", workflow)
+        self.assertIn("--reuse-existing", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+
+    def test_dockerfile_and_dependency_changes_select_the_model(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        self.head_files["inference-models/Alpha/Dockerfile"] = (
+            "FROM python:3.12.2-slim\n"
+        )
+        self.head_files["inference-models/Alpha/requirements.txt"] = "torch==2.0.0\n"
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/Dockerfile", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/requirements.txt", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual(
+            ["inference-models/Alpha"],
+            [model["modelDirectory"] for model in plan["models"]],
+        )
+        self.assertEqual("review_ready", plan["models"][0]["decision"])
+        self.assertIn("inference-models/Alpha/Dockerfile", plan["models"][0]["changedInputs"])
+        self.assertIn(
+            "inference-models/Alpha/requirements.txt",
+            plan["models"][0]["changedInputs"],
+        )
+
+    def test_candidate_prerelease_version_cannot_publish(self):
+        payload = valid_manifest("1.0.1-rc.1")
+        self.head_files["inference-models/Alpha/data/model_info.json"] = json.dumps(
+            payload
+        )
+        self.head_files["inference-models/Alpha/logic.py"] = "print('candidate')\n"
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual([], plan["publishMatrix"])
+        self.assertIn(plan["models"][0]["decision"], {"blocked", "needs_version_bump"})
+
+    def test_plan_never_auto_edits_manifest_version(self):
+        before = self.head_files["inference-models/Alpha/data/model_info.json"]
+        self.head_files["inference-models/Alpha/logic.py"] = "print('x')\n"
+        self.plan([PLAN.ChangedPath("inference-models/Alpha/logic.py", "M")])
+        after = self.head_files["inference-models/Alpha/data/model_info.json"]
+        self.assertEqual(before, after)
+        self.assertEqual("1.0.0", json.loads(after)["version"])
+
+    def test_publish_matrix_uses_only_mapped_repository_and_pins_revision(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        first_head = HEAD_REVISION
+        second_head = "e" * 40
+        first = PLAN.build_release_plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ],
+            base_revision=BASE_REVISION,
+            head_revision=first_head,
+            mapping=self.mapping,
+            read_base=self.read_base,
+            read_head=self.read_head,
+            auto_publish_enabled=True,
+            unit_tests_verified=True,
+        )
+        second = PLAN.build_release_plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ],
+            base_revision=BASE_REVISION,
+            head_revision=second_head,
+            mapping=self.mapping,
+            read_base=self.read_base,
+            read_head=self.read_head,
+            auto_publish_enabled=True,
+            unit_tests_verified=True,
+        )
+        self.assertEqual(
+            [
+                {
+                    "modelDirectory": "inference-models/Alpha",
+                    "imageRepository": "heartwisehub/pacs-ai-alpha",
+                    "version": "1.0.1",
+                    "sourceRevision": first_head,
+                }
+            ],
+            first["publishMatrix"],
+        )
+        # A later merge produces a new plan; it must not rewrite the earlier
+        # plan object's pinned inputs.
+        self.assertEqual(first_head, first["publishMatrix"][0]["sourceRevision"])
+        self.assertEqual(second_head, second["publishMatrix"][0]["sourceRevision"])
+        self.assertNotEqual(first["headRevision"], second["headRevision"])
+        self.assertEqual(
+            self.mapping["inference-models/Alpha"],
+            first["publishMatrix"][0]["imageRepository"],
+        )
+
+    def test_multi_commit_range_aggregates_changed_models(self):
+        # Paths as if collected across several commits in base...head.
+        self.bump("inference-models/Alpha", "1.0.1")
+        self.bump("inference-models/Beta", "2.0.1")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "A"),
+                PLAN.ChangedPath("docs/model-image-release.md", "M"),
+                PLAN.ChangedPath("inference-models/Beta/requirements.txt", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+                PLAN.ChangedPath("inference-models/Beta/data/model_info.json", "M"),
+            ]
+        )
+        self.assertEqual(
+            {"inference-models/Alpha", "inference-models/Beta"},
+            {model["modelDirectory"] for model in plan["models"]},
+        )
+        self.assertEqual("review", plan["outcome"])
+
+    def test_catalog_recovery_validates_saved_evidence_without_live_release(self):
+        recovery_path = REPOSITORY_ROOT / "scripts" / "validate_catalog_recovery.py"
+        spec = importlib.util.spec_from_file_location(
+            "pacs_ai_validate_catalog_recovery_from_plan", recovery_path
+        )
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model_directory = root / "inference-models" / "Alpha"
+            (model_directory / "data").mkdir(parents=True)
+            (root / ".github").mkdir()
+            mapping_path = root / ".github" / "model-image-repositories.json"
+            mapping_path.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "repositories": {
+                            "inference-models/Alpha": "heartwisehub/pacs-ai-alpha"
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (model_directory / "data" / "model_info.json").write_text(
+                json.dumps(valid_manifest("1.0.1")), encoding="utf-8"
+            )
+            run_id = 424242
+            run_attempt = 1
+            digest = "sha256:" + "d" * 64
+            evidence = {
+                "status": "published",
+                "automation": {
+                    "repository": "HeartWise-AI/pacs-ai-backend",
+                    "runId": str(run_id),
+                    "runAttempt": str(run_attempt),
+                },
+                "model": {"id": "Example", "name": "Example", "version": "1.0.1"},
+                "release": {
+                    "channel": "RELEASE",
+                    "baseVersion": "1.0.1",
+                    "workflowRun": str(run_id),
+                },
+                "source": {
+                    "repository": "HeartWise-AI/pacs-ai-backend",
+                    "revision": HEAD_REVISION,
+                },
+                "weights": {
+                    "repository": "heartwise/example",
+                    "revision": MODEL_REVISION,
+                    "path": "release/model.pt",
+                    "sha256": WEIGHTS_SHA256,
+                },
+                "image": {
+                    "reference": "heartwisehub/pacs-ai-alpha:1.0.1",
+                    "immutableReference": f"heartwisehub/pacs-ai-alpha@{digest}",
+                    "registryDigest": digest,
+                },
+            }
+            evidence_path = root / "model-release-evidence.json"
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            run = {
+                "id": run_id,
+                "run_attempt": run_attempt,
+                "repository": {"full_name": "HeartWise-AI/pacs-ai-backend"},
+                "path": ".github/workflows/publish-model-image.yml",
+                "event": "workflow_dispatch",
+                "head_branch": "master",
+                "head_sha": HEAD_REVISION,
+                "status": "completed",
+                "conclusion": "failure",
+            }
+            original_root = recovery.REPOSITORY_ROOT
+            recovery.REPOSITORY_ROOT = root
+            try:
+                source_revision = recovery.validate_source_run(
+                    run,
+                    repository="HeartWise-AI/pacs-ai-backend",
+                    run_id=run_id,
+                    run_attempt=run_attempt,
+                )
+                recovery.validate_evidence(
+                    evidence_path,
+                    model_directory,
+                    mapping_path=mapping_path,
+                    repository="HeartWise-AI/pacs-ai-backend",
+                    run_id=run_id,
+                    run_attempt=run_attempt,
+                    source_revision=source_revision,
+                )
+                # A pull_request source run must not be recoverable as a release.
+                pr_run = dict(run)
+                pr_run["event"] = "pull_request"
+                with self.assertRaises(recovery.CatalogRecoveryValidationError):
+                    recovery.validate_source_run(
+                        pr_run,
+                        repository="HeartWise-AI/pacs-ai-backend",
+                        run_id=run_id,
+                        run_attempt=run_attempt,
+                    )
+            finally:
+                recovery.REPOSITORY_ROOT = original_root
 
     def test_unit_test_workflows_stay_on_separate_runner_group(self):
         reusable = UNIT_TESTS_WORKFLOW.read_text(encoding="utf-8")
