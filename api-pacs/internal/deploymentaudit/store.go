@@ -172,9 +172,7 @@ func (store *MemoryStore) ListByTenant(_ context.Context, tenantID, cursor strin
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	tenantID = strings.TrimSpace(tenantID)
-	if limit <= 0 {
-		limit = 50
-	}
+	limit = BoundHistoryLimit(limit)
 	var after int64
 	if cursor != "" {
 		if _, err := fmt.Sscan(cursor, &after); err != nil {
@@ -302,6 +300,21 @@ func (store *PostgresStore) Append(ctx context.Context, doc Document) (StoredEve
 	return row, nil
 }
 
+// BoundHistoryLimit clamps a caller-supplied page size.
+func BoundHistoryLimit(limit int) int {
+	const (
+		defaultLimit = 50
+		maxLimit     = 200
+	)
+	if limit <= 0 {
+		return defaultLimit
+	}
+	if limit > maxLimit {
+		return maxLimit
+	}
+	return limit
+}
+
 func (store *PostgresStore) ListUnshipped(ctx context.Context, limit int) ([]StoredEvent, error) {
 	if limit <= 0 {
 		limit = 100
@@ -336,9 +349,7 @@ func (store *PostgresStore) MarkShipAttempt(ctx context.Context, seq int64, errT
 
 func (store *PostgresStore) ListByTenant(ctx context.Context, tenantID, cursor string, limit int) (HistoryPage, error) {
 	tenantID = strings.TrimSpace(tenantID)
-	if limit <= 0 {
-		limit = 50
-	}
+	limit = BoundHistoryLimit(limit)
 	var after int64
 	if cursor != "" {
 		if _, err := fmt.Sscan(cursor, &after); err != nil {

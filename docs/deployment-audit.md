@@ -31,9 +31,10 @@ rather than invented.
 
 1. PostgreSQL migration `000024` creates `deployment_audit_outbox` (append-only
    triggers refuse payload updates and deletes) and `deployment_audit_chain`.
-2. `OperationManager` refuses new starts when local append is unavailable. A
-   failure after create marks the operation failed and releases the deployment
-   lock.
+2. `OperationManager` fails closed: missing or unavailable local audit blocks
+   new starts (including when Postgres is not configured). A failure after
+   create marks the operation failed and releases the deployment lock.
+   Attribution fields are stored on the durable operation record.
 3. `deploymentaudit.Worker` ships sealed JSON to Elasticsearch index
    `deployment-audit-events` with `CreateDocument` (idempotent replay).
 4. A temporary sink outage leaves rows unshipped (`attempts` / `last_error`);

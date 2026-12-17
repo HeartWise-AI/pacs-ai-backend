@@ -210,6 +210,9 @@ func validateDeploymentOperationUpdate(
 		current.ActorUserID != next.ActorUserID || current.CatalogVersionID != next.CatalogVersionID ||
 		current.RequestedVersion != next.RequestedVersion || current.RequestedImage != next.RequestedImage ||
 		current.RequestedImageDigest != next.RequestedImageDigest || !reflect.DeepEqual(current.Source, next.Source) ||
+		current.RequestingHuman != next.RequestingHuman || current.AgentID != next.AgentID ||
+		current.EffectivePrincipal != next.EffectivePrincipal || current.ApproverID != next.ApproverID ||
+		current.DelegatedHuman != next.DelegatedHuman || current.AttributionOrigin != next.AttributionOrigin ||
 		next.Sequence != current.Sequence+1 || next.CreatedAt != current.CreatedAt || next.UpdatedAt < current.UpdatedAt {
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}

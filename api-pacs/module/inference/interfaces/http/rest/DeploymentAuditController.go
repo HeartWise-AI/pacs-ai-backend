@@ -33,6 +33,7 @@ func (controller *DeploymentAuditController) ListDeploymentAudit(w http.Response
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit = deploymentaudit.BoundHistoryLimit(limit)
 	page, err := controller.History.ListByTenant(r.Context(), tenantID, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		response := viewmodels.HTTPResponseVM{

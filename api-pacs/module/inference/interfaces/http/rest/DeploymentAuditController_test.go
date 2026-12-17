@@ -12,18 +12,20 @@ import (
 	"api-pacs/internal/deploymentaudit"
 )
 
-type stubAuditHistory struct {
+type capturingAuditHistory struct {
 	tenant string
+	limit  int
 	page   deploymentaudit.HistoryPage
 }
 
-func (stub *stubAuditHistory) ListByTenant(_ context.Context, tenantID, _ string, _ int) (deploymentaudit.HistoryPage, error) {
+func (stub *capturingAuditHistory) ListByTenant(_ context.Context, tenantID, _ string, limit int) (deploymentaudit.HistoryPage, error) {
 	stub.tenant = tenantID
+	stub.limit = limit
 	return stub.page, nil
 }
 
 func TestListDeploymentAuditUsesAuthenticatedTenant(t *testing.T) {
-	history := &stubAuditHistory{page: deploymentaudit.HistoryPage{
+	history := &capturingAuditHistory{page: deploymentaudit.HistoryPage{
 		Events: []deploymentaudit.Document{{
 			EventID: "11111111-1111-4111-8111-111111111111", TenantID: "tenant-a",
 			OperationID: "operation-1", Kind: deploymentaudit.KindTransition,
@@ -43,6 +45,9 @@ func TestListDeploymentAuditUsesAuthenticatedTenant(t *testing.T) {
 	if history.tenant != "tenant-a" {
 		t.Fatalf("tenant = %s", history.tenant)
 	}
+	if history.limit != 10 {
+		t.Fatalf("limit = %d", history.limit)
+	}
 	var body map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -50,5 +55,20 @@ func TestListDeploymentAuditUsesAuthenticatedTenant(t *testing.T) {
 	data, _ := body["data"].(map[string]any)
 	if data["nextCursor"] != "1" {
 		t.Fatalf("body = %#v", body)
+	}
+}
+
+func TestListDeploymentAuditBoundsLimit(t *testing.T) {
+	history := &capturingAuditHistory{}
+	controller := &DeploymentAuditController{History: history}
+	request := httptest.NewRequest(http.MethodGet, "/model/deployment-audit?limit=9999", nil)
+	request = request.WithContext(context.WithValue(request.Context(), iamTypes.TenantIDCtx, "tenant-a"))
+	recorder := httptest.NewRecorder()
+	controller.ListDeploymentAudit(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if history.limit != 200 {
+		t.Fatalf("limit = %d", history.limit)
 	}
 }

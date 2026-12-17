@@ -89,7 +89,6 @@ type OperationManager struct {
 
 	publications        chan entity.InferenceModelDeploymentOperation
 	pendingPublications sync.WaitGroup
-	attribution         sync.Map // operationID -> DeploymentAuditAttribution
 }
 
 func NewOperationManager(
@@ -163,14 +162,15 @@ func (manager *OperationManager) Start(
 	request.ModelID = strings.TrimSpace(request.ModelID)
 	request.ActorUserID = strings.TrimSpace(request.ActorUserID)
 	request.Target.Normalize()
-	if manager.audit != nil {
-		if err := manager.audit.RequireAvailable(); err != nil {
-			return entity.InferenceModelDeploymentOperation{}, err
-		}
+	if err := manager.requireAudit(); err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	now := manager.now().UnixMilli()
 	operation := entity.InferenceModelDeploymentOperation{
 		TargetGPUUUID: request.TargetGPUUUID, ID: manager.newID(), TenantID: request.TenantID, ModelID: request.ModelID, ActorUserID: request.ActorUserID,
+		RequestingHuman: request.Attribution.RequestingHuman, AgentID: request.Attribution.AgentID,
+		EffectivePrincipal: request.Attribution.EffectivePrincipal, ApproverID: request.Attribution.ApproverID,
+		DelegatedHuman: request.Attribution.DelegatedHuman, AttributionOrigin: request.Attribution.Origin,
 		CatalogVersionID: request.Target.ID, RequestedVersion: request.Target.Version,
 		RequestedImage: request.Target.ImageReference, RequestedImageDigest: request.Target.ImageDigest,
 		KeepRunningImage: request.KeepRunningImage, Automatic: request.Automatic,
@@ -184,8 +184,7 @@ func (manager *OperationManager) Start(
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
-	manager.attribution.Store(operation.ID, request.Attribution)
-	if err := manager.recordAudit(ctx, operation, request.Attribution); err != nil {
+	if err := manager.recordAudit(ctx, operation); err != nil {
 		now = manager.now().UnixMilli()
 		operation.Status = entity.InferenceModelDeploymentOperationFailed
 		operation.ErrorCode = apiError.InferenceDeploymentAuditUnavailable
@@ -194,7 +193,6 @@ func (manager *OperationManager) Start(
 		operation.UpdatedAt = now
 		operation.FinishedAt = now
 		_ = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
-		manager.attribution.Delete(operation.ID)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	manager.publish(operation)
@@ -253,7 +251,7 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
 			continue
 		}
-		if auditErr := manager.recordAudit(ctx, operation, DeploymentAuditAttribution{}); auditErr != nil {
+		if auditErr := manager.recordAudit(ctx, operation); auditErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
 			continue
 		}
@@ -401,25 +399,34 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 	if err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); err != nil {
 		return err
 	}
-	attr, _ := manager.attribution.Load(operation.ID)
-	attribution, _ := attr.(DeploymentAuditAttribution)
-	if err := manager.recordAudit(ctx, operation, attribution); err != nil {
+	if err := manager.recordAudit(ctx, operation); err != nil {
 		return err
-	}
-	if operation.Terminal() {
-		manager.attribution.Delete(operation.ID)
 	}
 	manager.publish(operation)
 	return nil
 }
 
+func (manager *OperationManager) requireAudit() error {
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return manager.audit.RequireAvailable()
+}
+
 func (manager *OperationManager) recordAudit(
 	ctx context.Context,
 	operation entity.InferenceModelDeploymentOperation,
-	attr DeploymentAuditAttribution,
 ) error {
-	if manager.audit == nil {
-		return nil
+	if err := manager.requireAudit(); err != nil {
+		return err
+	}
+	attr := DeploymentAuditAttribution{
+		RequestingHuman:    operation.RequestingHuman,
+		AgentID:            operation.AgentID,
+		EffectivePrincipal: operation.EffectivePrincipal,
+		ApproverID:         operation.ApproverID,
+		DelegatedHuman:     operation.DelegatedHuman,
+		Origin:             operation.AttributionOrigin,
 	}
 	if err := manager.audit.RecordTransition(ctx, operation, attr); err != nil {
 		log.Printf(

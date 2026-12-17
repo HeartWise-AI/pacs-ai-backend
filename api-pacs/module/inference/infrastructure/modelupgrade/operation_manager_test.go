@@ -138,6 +138,18 @@ func newControlledOperationManager(
 	return newControlledOperationManagerWithPublisher(t, repository, executor, nil)
 }
 
+type availableTestAudit struct{}
+
+func (availableTestAudit) RequireAvailable() error { return nil }
+
+func (availableTestAudit) RecordTransition(
+	context.Context,
+	entity.InferenceModelDeploymentOperation,
+	DeploymentAuditAttribution,
+) error {
+	return nil
+}
+
 func newControlledOperationManagerWithPublisher(
 	t *testing.T,
 	repository *operationTestRepository,
@@ -145,7 +157,7 @@ func newControlledOperationManagerWithPublisher(
 	publisher DeploymentOperationPublisher,
 ) (*OperationManager, *func()) {
 	t.Helper()
-	manager, err := NewOperationManager(repository, executor, publisher, OperationManagerConfig{
+	manager, err := NewOperationManagerWithAudit(repository, executor, publisher, availableTestAudit{}, OperationManagerConfig{
 		OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
 	})
 	if err != nil {

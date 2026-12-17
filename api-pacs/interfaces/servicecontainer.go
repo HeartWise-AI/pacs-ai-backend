@@ -11,6 +11,7 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -45,6 +46,7 @@ import (
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
 	"api-pacs/internal/deploymentaudit"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
@@ -624,14 +626,32 @@ func MedLogWorker() *medlog.Worker {
 }
 
 // deploymentAuditRecorder persists append-only deployment history locally.
+// Without Postgres it still returns a recorder that refuses mutations so
+// deployments cannot run unaudited (#822).
 func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
-		return nil
+		return unavailableAuditRecorder{}
 	}
 	return operationAuditBridge{recorder: &deploymentaudit.Recorder{
 		Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
 		SiteID: deploymentaudit.SiteID(),
 	}}
+}
+
+// unavailableAuditRecorder fails closed when the local audit outbox cannot be
+// opened (no Postgres). Mutations must not proceed without durable evidence.
+type unavailableAuditRecorder struct{}
+
+func (unavailableAuditRecorder) RequireAvailable() error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (unavailableAuditRecorder) RecordTransition(
+	context.Context,
+	inferenceEntity.InferenceModelDeploymentOperation,
+	modelupgrade.DeploymentAuditAttribution,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 }
 
 type operationAuditBridge struct {
