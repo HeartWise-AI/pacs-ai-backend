@@ -36,7 +36,7 @@ func (r *Report) addJobs(jobs []Job) error {
 		}
 	}
 	for _, j := range jobs {
-		if !identifier.MatchString(j.TenantID) || !optional(identifier, j.ModelID, j.ModelVersion) ||
+		if !identifier.MatchString(j.TenantID) || !optional(identifier, j.ModelID, j.ModelName, j.ModelVersion) ||
 			!optional(fullID, j.ContainerID) || j.Count < 1 || j.Count > 1_000_000_000 ||
 			(j.Status != "RUNNING" && j.Status != "STOPPED") {
 			return errInput
@@ -66,7 +66,7 @@ func (r *Report) addJobs(jobs []Job) error {
 		for m := range candidates {
 			m.Routes = append(m.Routes, j.Route)
 			if j.ModelID != m.RegistrationID || j.ContainerID != m.Expected.ContainerID ||
-				j.ModelVersion != m.Expected.ModelVersion {
+				j.ModelName != m.Expected.ModelName || j.ModelVersion != m.Expected.ModelVersion {
 				m.flag("route_mismatch")
 			}
 			if !slices.Contains(m.Findings, "pending_recovery") {

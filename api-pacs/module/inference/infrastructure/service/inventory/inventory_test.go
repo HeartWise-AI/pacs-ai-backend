@@ -93,6 +93,7 @@ func TestObservations(t *testing.T) {
 			s.Registry.Models[0].ImageDigest = "sha256:" + strings.Repeat("8", 64)
 		}, "image_mismatch"},
 		{"stale acknowledgement", func(s *Snapshot) { s.AcknowledgedRevision = strings.Repeat("0", 64) }, "unacknowledged"},
+		{"wrong model", func(s *Snapshot) { s.Database.Jobs[0].ModelName = "Other" }, "route_mismatch"},
 		{"stale job", func(s *Snapshot) { s.Database.Jobs[0].ModelVersion = "0.9.0" }, "route_mismatch"},
 		{"missing fallback", func(s *Snapshot) { s.Evidence[0].Fallback = "unavailable" }, "fallback_unavailable"},
 	} {
@@ -172,5 +173,66 @@ func TestInputErrorsAreRedacted(t *testing.T) {
 	ok, err := Run("site-a", deniedReader{}, io.Discard)
 	if ok || err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("read failure must be explicit and sanitized")
+	}
+}
+
+func TestTenantIsolationWithSharedRegistrationID(t *testing.T) {
+	s := fixture(t)
+	second := s.Evidence[0]
+	second.TenantID = "second"
+	second.Expected.ContainerID = strings.Repeat("6", 64)
+	second.Docker.ContainerID = second.Expected.ContainerID
+	s.Evidence = append(s.Evidence, second)
+	active := s.Registry.Models[0]
+	active.TenantID, active.ContainerID = second.TenantID, second.Expected.ContainerID
+	s.Registry.Models = append(s.Registry.Models, active)
+	job := s.Database.Jobs[0]
+	job.TenantID, job.ContainerID, job.Status, job.Count = second.TenantID, active.ContainerID, "STOPPED", 3
+	s.Database.Jobs = append(s.Database.Jobs, job)
+	r := inspect(t, s)
+	if !r.Complete || len(r.Models) != 2 || r.Models[0].TenantID != "second" ||
+		r.Models[0].OriginalStopped != 3 || r.Models[0].OriginalRunning != 0 ||
+		r.Models[1].OriginalRunning != 1 || r.Models[1].OriginalStopped != 0 {
+		t.Fatalf("overlapping registration IDs leaked across tenants: %+v", r)
+	}
+}
+
+func TestDeniedSourcesAndEmptyScopeCannotReportSuccess(t *testing.T) {
+	for _, data := range []string{
+		`{"schemaVersion":1,"siteId":"site-a","registry":null,"database":null}`,
+		`{"schemaVersion":1,"siteId":"site-a","evidence":[],"database":{"jobs":[],"pauses":[]}}`,
+	} {
+		var out bytes.Buffer
+		ok, err := Run("site-a", strings.NewReader(data), &out)
+		if ok || err != nil || !strings.Contains(out.String(), `"complete": false`) {
+			t.Fatal("empty scope reported success or omitted the incomplete report")
+		}
+	}
+}
+
+func TestUnavailableDisplayLabelIsNeverExported(t *testing.T) {
+	s := fixture(t)
+	s.Registry.Models[0].State = "UNAVAILABLE"
+	s.Registry.Models[0].ModelName = "do not export this free-form label"
+	r := inspect(t, s)
+	if r.Complete || r.Models[0].Registry.ModelName != "" {
+		t.Fatal("unavailable registry entry leaked a display label")
+	}
+}
+
+func TestUntrustedInputDoesNotReachDiagnostics(t *testing.T) {
+	s := fixture(t)
+	s.Evidence[0].Fallback = "sensitive value"
+	raw, _ := json.Marshal(s)
+	for _, data := range []string{
+		string(raw),
+		`{"schemaVersion":1,"siteId":"site-a","database":{"rawSecret":"sensitive value"}}`,
+		`{"schemaVersion":1,"siteId":"site-a"} {"secret":"sensitive value"}`,
+	} {
+		var out bytes.Buffer
+		ok, err := Run("site-a", strings.NewReader(data), &out)
+		if ok || err == nil || out.Len() != 0 || strings.Contains(err.Error(), "sensitive") {
+			t.Fatal("expected sanitized input rejection")
+		}
 	}
 }

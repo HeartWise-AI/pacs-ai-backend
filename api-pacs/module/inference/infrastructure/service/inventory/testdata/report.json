@@ -42,7 +42,8 @@
           "modelVersion": "1.0.0",
           "containerId": "3333333333333333333333333333333333333333333333333333333333333333",
           "status": "RUNNING",
-          "count": 1
+          "count": 1,
+          "modelName": "Demo"
         }
       ],
       "originalRunning": 1,

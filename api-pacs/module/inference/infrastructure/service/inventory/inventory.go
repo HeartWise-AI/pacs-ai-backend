@@ -71,6 +71,7 @@ type Job struct {
 
 type Route struct {
 	ModelID      string `json:"modelId"`
+	ModelName    string `json:"modelName"`
 	ModelVersion string `json:"modelVersion"`
 	ContainerID  string `json:"containerId"`
 	Status       string `json:"status"`
@@ -249,8 +250,10 @@ func reconcile(s Snapshot) (Report, error) {
 		if err := m.checkIdentity(); err != nil {
 			return Report{}, err
 		}
-		if s.Database == nil || s.Database.Jobs == nil || s.Database.Pauses == nil ||
-			r.RegistryRevision == "" || r.AcknowledgedRevision == "" {
+		if s.Database == nil || s.Database.Jobs == nil || s.Database.Pauses == nil {
+			m.flag("unknown")
+		}
+		if r.RegistryRevision == "" || r.AcknowledgedRevision == "" {
 			m.flag("unknown")
 		} else if r.AcknowledgedRevision != r.RegistryRevision {
 			m.flag("unacknowledged")
