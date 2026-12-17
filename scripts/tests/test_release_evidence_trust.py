@@ -163,12 +163,9 @@ def _trust_root_from_document(document):
     return {"schemaVersion": 1, "keys": keys}
 
 
-def default_verify_params(bundle, policy, trust_root, **overrides):
+def default_verify_params(**overrides):
     params = {
         "mode": "site_candidate",
-        "bundle": bundle,
-        "policy": policy,
-        "trust_root": trust_root,
         "expected_digest": DIGEST,
         "expected_model_id": MODEL_ID,
         "expected_model_version": MODEL_VERSION,
@@ -188,9 +185,13 @@ class ReleaseEvidenceTrustTests(unittest.TestCase):
         self.trust_root = make_trust_root()
 
     def verify(self, **overrides):
-        return TRUST.verify_before_use(
-            **default_verify_params(self.bundle, self.policy, self.trust_root, **overrides)
-        )
+        params = {
+            "bundle": self.bundle,
+            "policy": self.policy,
+            "trust_root": self.trust_root,
+        }
+        params.update(overrides)
+        return TRUST.verify_before_use(**default_verify_params(**params))
 
     def test_trusted_bundle_verifies_for_site_candidate(self):
         result = self.verify()
