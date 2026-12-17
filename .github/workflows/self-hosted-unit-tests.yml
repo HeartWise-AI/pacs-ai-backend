@@ -1,35 +1,64 @@
-# Reusable self-hosted unit tests. Called only from self-hosted-unit-tests-pr.yml
-# (pinned to @master). Inputs are the API-validated PR number, head SHA, and base
-# ref. This workflow re-checks eligibility before checkout and never uses a
-# moving ref.
-#
-# ALLOWED_BASE_REFS must stay in sync with self-hosted-unit-tests-pr.yml.
 name: PACS AI backend self-hosted unit tests
 
 on:
   workflow_call:
-    inputs:
-      pr_number:
-        description: Pull request number (already looked up by the caller)
-        required: true
-        type: number
-      head_sha:
-        description: Exact commit SHA to check out and revalidate
-        required: true
-        type: string
-      base_ref:
-        description: PR base ref reported by the caller (revalidated via API)
-        required: true
-        type: string
+    outputs:
+      approved_sha:
+        description: Validated manual PR head frozen before environment approval
+        value: ${{ jobs.resolve-manual.outputs.head_sha }}
+      test_result:
+        description: Outcome of the actual Go test step
+        value: ${{ jobs.unit-tests.outputs.test_result }}
 
 permissions:
   contents: read
   pull-requests: read
-  statuses: write
 
 jobs:
+  # The original dispatch payload is available through github.event even
+  # when called via workflow_call. Never accept a branch name for checkout.
+  resolve-manual:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      base_ref: ${{ steps.resolve.outputs.base_ref }}
+    steps:
+      - name: Resolve the manual PR before environment approval
+        id: resolve
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const { pr_number: number, expected_head_sha: expected = '' } = context.payload.inputs;
+            if (context.ref !== 'refs/heads/master' || !/^[1-9][0-9]*$/.test(number) ||
+                !Number.isSafeInteger(Number(number))) {
+              throw new Error('Dispatch from master with a positive PR number.');
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: Number(number),
+            });
+            if (pr.state !== 'open' || pr.draft ||
+                pr.head.repo?.full_name !== process.env.GITHUB_REPOSITORY ||
+                !['master', 'integration/813-model-lifecycle'].includes(pr.base.ref) ||
+                (expected !== '' && pr.head.sha !== expected)) {
+              throw new Error('Ineligible PR or unexpected head SHA.');
+            }
+            core.setOutput('head_sha', pr.head.sha);
+            core.setOutput('base_ref', pr.base.ref);
+            await core.summary.addHeading('Pending self-hosted approval')
+              .addCodeBlock(`PR #${pr.number} into ${pr.base.ref} at ${pr.head.sha}`).write();
+
   unit-tests:
-    if: inputs.head_sha != '' && inputs.pr_number > 0
+    needs: resolve-manual
+    # Automatic runs use the immutable PR event and skip manual resolution.
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' && github.event.pull_request.head.sha != '') ||
+        (github.event_name == 'workflow_dispatch' && needs.resolve-manual.result == 'success' &&
+         needs.resolve-manual.outputs.head_sha != '')
+      )
+    outputs:
+      test_result: ${{ steps.go-test.outcome }}
     name: Unit tests
     environment: pacs-backend-self-hosted
     runs-on:
@@ -42,93 +71,29 @@ jobs:
         id: pull-request
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
-          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          INPUT_HEAD_SHA: ${{ inputs.head_sha }}
-          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          MANUAL_HEAD: ${{ needs.resolve-manual.outputs.head_sha }}
+          MANUAL_BASE: ${{ needs.resolve-manual.outputs.base_ref }}
         with:
           script: |
-            // Keep in sync with self-hosted-unit-tests-pr.yml ALLOWED_BASE_REFS.
-            const ALLOWED_BASE_REFS = new Set([
-              'master',
-              'integration/813-model-lifecycle',
-            ]);
-
-            const pullNumber = Number(process.env.INPUT_PR_NUMBER);
-            const approvedHead = (process.env.INPUT_HEAD_SHA || '').trim();
-            const reportedBase = (process.env.INPUT_BASE_REF || '').trim();
-            const repoFullName = `${context.repo.owner}/${context.repo.repo}`;
-
-            if (!Number.isInteger(pullNumber) || pullNumber < 1 || approvedHead === '') {
-              core.setFailed('Missing or invalid pr_number / head_sha inputs.');
-              return;
-            }
-
-            const { data: pullRequest } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: pullNumber,
+            const manual = context.eventName === 'workflow_dispatch';
+            const eventPR = context.payload.pull_request;
+            const approvedHead = manual ? process.env.MANUAL_HEAD : eventPR.head.sha;
+            const approvedBase = manual ? process.env.MANUAL_BASE : eventPR.base.ref;
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: manual ? Number(context.payload.inputs.pr_number) : eventPR.number,
             });
-
-            const headRepo = pullRequest.head.repo && pullRequest.head.repo.full_name;
-            const sameRepository = headRepo === repoFullName;
-            const baseAllowed = ALLOWED_BASE_REFS.has(pullRequest.base.ref);
-            const eligible =
-              pullRequest.state === 'open' &&
-              !pullRequest.draft &&
-              sameRepository &&
-              baseAllowed &&
-              pullRequest.head.sha === approvedHead &&
-              pullRequest.base.ref === reportedBase;
-
-            const detail = [
-              `event=${context.eventName}`,
-              `pr=#${pullNumber}`,
-              `state=${pullRequest.state}`,
-              `draft=${pullRequest.draft}`,
-              `head_repo=${headRepo || '(none)'}`,
-              `base=${pullRequest.base.ref} (caller=${reportedBase})`,
-              `head=${pullRequest.head.sha}`,
-              `approved_head=${approvedHead}`,
-              `eligible=${eligible}`,
-            ].join('\n');
-            await core.summary
-              .addHeading('Self-hosted unit test revalidation')
-              .addCodeBlock(detail)
-              .write();
-
-            if (!eligible) {
-              core.setFailed(
-                'The approved commit is no longer the current eligible PR head.'
-              );
-              return;
+            if (pr.state !== 'open' || pr.draft ||
+                pr.head.repo?.full_name !== process.env.GITHUB_REPOSITORY ||
+                !['master', 'integration/813-model-lifecycle'].includes(pr.base.ref) ||
+                pr.base.ref !== approvedBase || pr.head.sha !== approvedHead) {
+              throw new Error('The approved commit is no longer the current eligible PR head.');
             }
-
-            core.setOutput('result', 'true');
-            core.setOutput('pr_number', String(pullNumber));
             core.setOutput('head_sha', approvedHead);
-            core.setOutput('base_ref', pullRequest.base.ref);
-            core.setOutput('html_url', pullRequest.html_url);
-
-      - name: Publish pending commit status
-        if: steps.pull-request.outputs.result == 'true'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        env:
-          STATUS_HEAD_SHA: ${{ steps.pull-request.outputs.head_sha }}
-          STATUS_PR_NUMBER: ${{ steps.pull-request.outputs.pr_number }}
-        with:
-          script: |
-            await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: process.env.STATUS_HEAD_SHA,
-              state: 'pending',
-              context: 'pacs-backend/self-hosted-unit-tests',
-              description: `Self-hosted unit tests running for PR #${process.env.STATUS_PR_NUMBER}`,
-              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-            });
+            core.setOutput('validated', 'true');
 
       - name: Check out the approved pull request commit
-        if: steps.pull-request.outputs.result == 'true'
+        if: steps.pull-request.outputs.validated == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pull-request.outputs.head_sha }}
@@ -136,14 +101,14 @@ jobs:
           clean: true
 
       - name: Set up Go
-        if: steps.pull-request.outputs.result == 'true'
+        if: steps.pull-request.outputs.validated == 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: api-pacs/go.mod
           cache-dependency-path: api-pacs/go.sum
 
       - name: Start isolated Redis
-        if: steps.pull-request.outputs.result == 'true'
+        if: steps.pull-request.outputs.validated == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -169,8 +134,8 @@ jobs:
           exit 1
 
       - name: Run Go unit tests with the race detector
+        if: steps.pull-request.outputs.validated == 'true'
         id: go-test
-        if: steps.pull-request.outputs.result == 'true'
         working-directory: api-pacs
         env:
           GOFLAGS: -mod=readonly
@@ -179,47 +144,10 @@ jobs:
         run: go test -race -count=1 -p 1 ./...
 
       - name: Stop isolated Redis
-        if: always() && steps.pull-request.outputs.result == 'true'
+        if: always() && steps.pull-request.outputs.validated == 'true'
         shell: bash
         run: redis-cli -h 127.0.0.1 -p 6379 shutdown nosave || true
 
-      - name: Publish final status and summary
-        if: always() && steps.pull-request.outputs.result == 'true'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        env:
-          STATUS_HEAD_SHA: ${{ steps.pull-request.outputs.head_sha }}
-          STATUS_PR_NUMBER: ${{ steps.pull-request.outputs.pr_number }}
-          STATUS_BASE_REF: ${{ steps.pull-request.outputs.base_ref }}
-          STATUS_PR_URL: ${{ steps.pull-request.outputs.html_url }}
-          GO_TEST_OUTCOME: ${{ steps.go-test.outcome }}
-        with:
-          script: |
-            const testOutcome = process.env.GO_TEST_OUTCOME || 'skipped';
-            const passed = testOutcome === 'success';
-            const state = passed ? 'success' : 'failure';
-            const description = passed
-              ? `Self-hosted unit tests passed for PR #${process.env.STATUS_PR_NUMBER}`
-              : `Self-hosted unit tests failed for PR #${process.env.STATUS_PR_NUMBER}`;
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-
-            await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: process.env.STATUS_HEAD_SHA,
-              state,
-              context: 'pacs-backend/self-hosted-unit-tests',
-              description,
-              target_url: runUrl,
-            });
-
-            await core.summary
-              .addHeading('Self-hosted unit test result')
-              .addList([
-                `PR: ${process.env.STATUS_PR_URL}`,
-                `Base: ${process.env.STATUS_BASE_REF}`,
-                `Head: ${process.env.STATUS_HEAD_SHA}`,
-                `go test: ${testOutcome}`,
-                `Commit status: ${state}`,
-                `Run: ${runUrl}`,
-              ])
-              .write();
+      - name: Require successful execution of the full suite
+        if: always() && steps.go-test.outcome != 'success'
+        run: exit 1
