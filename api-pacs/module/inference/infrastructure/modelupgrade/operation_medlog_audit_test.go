@@ -150,6 +150,7 @@ func TestOperationManagerMedLogWriterCrashBoundaries(t *testing.T) {
 		}
 		store2.FailAppendOutbox = false
 		writer2.Operations = repo2
+		store2.ClearWriterLeases()
 		if err := manager2.ReconcileAuditIntents(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +249,8 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		return manager
 	}
 
-	startupReconcile := func(manager *OperationManager) error {
+	startupReconcile := func(store *medlog.MemoryDeploymentStore, manager *OperationManager) error {
+		store.ClearWriterLeases()
 		if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
 			return err
 		}
@@ -273,7 +275,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		store.FailInsertIntent = false
 		_ = writer.RequireAvailable()
 		manager2 := recreateManager(store, newOperationTestRepository(), "operation-crash-before-intent", dockerCalls)
-		if err := startupReconcile(manager2); err != nil {
+		if err := startupReconcile(store, manager2); err != nil {
 			t.Fatal(err)
 		}
 		if *dockerCalls != 0 {
@@ -304,7 +306,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 			t.Fatal(err)
 		}
 		manager2 := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := startupReconcile(manager2); err != nil {
+		if err := startupReconcile(store, manager2); err != nil {
 			t.Fatal(err)
 		}
 		docs := store.OutboxDocuments()
@@ -326,7 +328,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		if err == nil {
 			t.Fatal("expected create failure")
 		}
-		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "")
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", time.Time{})
 		blocking := false
 		for _, intent := range open {
 			if intent.State == medlog.IntentFirestoreUncertain {
@@ -385,7 +387,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		}
 		store.FailAppendOutbox = false
 		manager2 := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := startupReconcile(manager2); err != nil {
+		if err := startupReconcile(store, manager2); err != nil {
 			t.Fatal(err)
 		}
 		seq1 := docsForSeq(store, op.ID, 1)
@@ -425,7 +427,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		}
 		writer.FailBeforeAck = nil
 		manager2 := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := startupReconcile(manager2); err != nil {
+		if err := startupReconcile(store, manager2); err != nil {
 			t.Fatal(err)
 		}
 		seq1 := docsForSeq(store, op.ID, 1)
@@ -469,13 +471,13 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 				t.Fatal("expected failure")
 			}
 		}
-		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "")
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", time.Time{})
 		if len(open) == 0 {
 			t.Fatal("exhausted retries must leave visible recovery work")
 		}
 		store.FailAppendOutbox = false
 		manager2 := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := startupReconcile(manager2); err != nil {
+		if err := startupReconcile(store, manager2); err != nil {
 			t.Fatal(err)
 		}
 		if len(docsForSeq(store, op.ID, 1)) != 1 {
@@ -527,7 +529,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		}
 
 		managerRight := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := startupReconcile(managerRight); err != nil {
+		if err := startupReconcile(store, managerRight); err != nil {
 			t.Fatalf("audit-before-interrupt must succeed: %v", err)
 		}
 		snap := repo.snapshot(op.ID)

@@ -43,14 +43,16 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 		return errors.Join(ErrSystemicRecovery, errors.New(apiError.InferenceDeploymentAuditUnavailable))
 	}
 
+	now := w.now()
 	var (
 		joined         error
 		afterUpdatedAt time.Time
 		afterIntentID  string
 		seen           int
+		seenEvents     = map[string]struct{}{}
 	)
 	for {
-		page, listErr := w.Store.ListActionableIntents(ctx, siteID, actionableIntentPageSize, afterUpdatedAt, afterIntentID)
+		page, listErr := w.Store.ListActionableIntents(ctx, siteID, actionableIntentPageSize, afterUpdatedAt, afterIntentID, now)
 		if listErr != nil {
 			w.markFailure(ErrCodeLocalUnavailable)
 			return errors.Join(ErrSystemicRecovery, errors.New(apiError.InferenceDeploymentAuditUnavailable))
@@ -59,10 +61,30 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 			break
 		}
 		for _, intent := range page {
-			if err := w.reconcileOne(ctx, w.Operations, intent); err != nil {
-				if errors.Is(err, ErrSystemicRecovery) || errors.Is(err, ErrLocalDurability) {
-					return err
-				}
+			if _, already := seenEvents[intent.EventID]; already {
+				continue
+			}
+			seenEvents[intent.EventID] = struct{}{}
+
+			err := w.reconcileOne(ctx, w.Operations, intent, now)
+			if err == nil {
+				seen++
+				continue
+			}
+			if errors.Is(err, ErrSystemicRecovery) || errors.Is(err, ErrLocalDurability) {
+				return err
+			}
+			if errors.Is(err, ErrWriterLeaseHeld) {
+				// Active writer still owns the intent — skip without failing hard.
+				continue
+			}
+			if errors.Is(err, ErrRetriesExhausted) {
+				joined = errors.Join(joined, err)
+				continue
+			}
+			if scheduleErr := w.scheduleOrExhaustRetry(ctx, intent, now, err); scheduleErr != nil {
+				joined = errors.Join(joined, err, scheduleErr)
+			} else {
 				joined = errors.Join(joined, err)
 			}
 			seen++
@@ -78,6 +100,31 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 		w.markSuccess()
 	}
 	return joined
+}
+
+func (w *DeploymentWriter) scheduleOrExhaustRetry(ctx context.Context, intent DeploymentIntent, now time.Time, cause error) error {
+	maxRetries := intent.MaxRetries
+	if maxRetries <= 0 {
+		maxRetries = DefaultMaxRecoveryRetries
+	}
+	errorCode := w.LastErrorCode()
+	if errorCode == "" {
+		errorCode = ErrCodeLocalUnavailable
+	}
+	if intent.RetryCount >= maxRetries {
+		if markErr := w.Store.MarkRetriesExhausted(ctx, intent.EventID, ErrCodeRetriesExhausted); markErr != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.Join(ErrRetriesExhausted, markErr)
+		}
+		w.markFailure(ErrCodeRetriesExhausted)
+		return ErrRetriesExhausted
+	}
+	if scheduleErr := w.Store.ScheduleRetry(ctx, intent.EventID, now, errorCode); scheduleErr != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return scheduleErr
+	}
+	_ = cause
+	return nil
 }
 
 // BlocksUnsafeContinuation reports whether open or quarantined audit state
@@ -111,7 +158,11 @@ func (w *DeploymentWriter) reconcileOne(
 	ctx context.Context,
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
+	now time.Time,
 ) error {
+	if intentLeaseHeld(intent, now) {
+		return ErrWriterLeaseHeld
+	}
 	switch intent.State {
 	case IntentAcknowledged:
 		return nil
@@ -126,15 +177,16 @@ func (w *DeploymentWriter) reconcileOne(
 		if !ok {
 			return nil
 		}
+		_ = w.Store.ReleaseLease(ctx, intent.EventID)
 		return nil
 	case IntentFirestoreCommitted:
 		return w.reconcileAppend(ctx, intent)
 	case IntentFirestoreAborted:
 		return w.reconcileAborted(ctx, intent)
 	case IntentFirestoreUncertain:
-		return w.reconcileUncertain(ctx, operations, intent)
+		return w.reconcileUncertain(ctx, operations, intent, now)
 	case IntentPersisted:
-		return w.reconcilePersisted(ctx, operations, intent)
+		return w.reconcilePersisted(ctx, operations, intent, now)
 	default:
 		log.Printf("[medlog-deployment] event=reconcile_unknown_state site_id=%s", intent.SiteID)
 		return nil
@@ -145,7 +197,11 @@ func (w *DeploymentWriter) reconcilePersisted(
 	ctx context.Context,
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
+	now time.Time,
 ) error {
+	if intentLeaseHeld(intent, now) {
+		return ErrWriterLeaseHeld
+	}
 	if IsCorrelationOperationID(intent.OperationID) {
 		return w.reconcileCorrelation(ctx, intent)
 	}
@@ -155,6 +211,9 @@ func (w *DeploymentWriter) reconcilePersisted(
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
+			if intentLeaseHeld(intent, now) {
+				return ErrWriterLeaseHeld
+			}
 			return w.abortPersistedIntent(ctx, intent)
 		}
 		return w.markIntentUncertain(ctx, intent)
@@ -181,6 +240,9 @@ func (w *DeploymentWriter) reconcilePersisted(
 		return w.reconcileAppend(ctx, intent)
 	}
 	if op.Sequence < intent.OperationSeq {
+		if intentLeaseHeld(intent, now) {
+			return ErrWriterLeaseHeld
+		}
 		return w.abortPersistedIntent(ctx, intent)
 	}
 	// Sequence advanced without transition-specific proof — stay uncertain.
@@ -219,6 +281,10 @@ func (w *DeploymentWriter) reconcileAborted(ctx context.Context, intent Deployme
 		return err
 	}
 	if err := w.appendDocument(ctx, rejected.doc, rejected.digest, rejected.dedupe); err != nil {
+		if errors.Is(err, ErrOutboxEvidenceMissing) {
+			w.markFailure(ErrCodeOutboxEvidence)
+			return err
+		}
 		if !errors.Is(err, ErrDuplicateDeploymentFact) {
 			return err
 		}
@@ -229,7 +295,6 @@ func (w *DeploymentWriter) reconcileAborted(ctx context.Context, intent Deployme
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 		if !found || stored != rejected.digest {
-			// Fall back to fact-key lookup via AppendOutbox resolver path.
 			if !found {
 				stored, found, digErr = w.lookupRejectedOutboxDigest(ctx, rejected)
 				if digErr != nil {
@@ -248,6 +313,7 @@ func (w *DeploymentWriter) reconcileAborted(ctx context.Context, intent Deployme
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
+	_ = w.Store.ReleaseLease(ctx, intent.EventID)
 	w.markSuccess()
 	return nil
 }
@@ -256,7 +322,11 @@ func (w *DeploymentWriter) reconcileUncertain(
 	ctx context.Context,
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
+	now time.Time,
 ) error {
+	if intentLeaseHeld(intent, now) {
+		return ErrWriterLeaseHeld
+	}
 	if operations == nil {
 		w.markFailure(ErrCodeFirestoreUncertain)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -264,6 +334,9 @@ func (w *DeploymentWriter) reconcileUncertain(
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
+			if intentLeaseHeld(intent, now) {
+				return ErrWriterLeaseHeld
+			}
 			ok, casErr := w.casIntentState(ctx, intent.EventID, IntentFirestoreUncertain, IntentFirestoreAborted, "")
 			if casErr != nil {
 				return casErr
@@ -300,6 +373,9 @@ func (w *DeploymentWriter) reconcileUncertain(
 		return w.reconcileAppend(ctx, intent)
 	}
 	if op.Sequence < intent.OperationSeq {
+		if intentLeaseHeld(intent, now) {
+			return ErrWriterLeaseHeld
+		}
 		ok, casErr := w.casIntentState(ctx, intent.EventID, IntentFirestoreUncertain, IntentFirestoreAborted, "")
 		if casErr != nil {
 			return casErr
@@ -332,6 +408,10 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 		if err := w.appendDocument(ctx, &doc, intent.PayloadDigest, intent.DedupeKey); err != nil {
+			if errors.Is(err, ErrOutboxEvidenceMissing) {
+				w.markFailure(ErrCodeOutboxEvidence)
+				return err
+			}
 			if errors.Is(err, ErrDuplicateDeploymentFact) {
 				stored, found, digErr := w.Store.GetOutboxDigest(ctx, intent.EventID)
 				if digErr != nil {
@@ -359,6 +439,7 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 		return err
 	}
 	if ok {
+		_ = w.Store.ReleaseLease(ctx, intent.EventID)
 		w.markSuccess()
 	}
 	return nil
@@ -381,75 +462,18 @@ func (w *DeploymentWriter) proveIntentTransition(
 		}
 		return false, false, receiptErr
 	}
-	var doc Document
-	if err := json.Unmarshal(intent.Document, &doc); err != nil || doc.Deployment == nil {
+	wantDigest := strings.TrimSpace(intent.TransitionDigest)
+	gotDigest := strings.TrimSpace(receipt.TransitionDigest)
+	if wantDigest == "" || gotDigest == "" {
 		return false, true, nil
 	}
-	if receipt.TenantID != intent.TenantID || receipt.Sequence != intent.OperationSeq {
-		return false, true, nil
-	}
-	if receipt.Status != doc.Deployment.Outcome || receipt.Stage != doc.Deployment.Stage {
-		return false, true, nil
-	}
-	if !receiptDigestMatchesIntent(receipt, doc.Deployment, intent.OperationSeq) {
+	if receipt.OperationID != intent.OperationID ||
+		receipt.TenantID != intent.TenantID ||
+		receipt.Sequence != intent.OperationSeq ||
+		gotDigest != wantDigest {
 		return false, true, nil
 	}
 	return true, false, nil
-}
-
-func receiptDigestMatchesIntent(
-	receipt entity.DeploymentTransitionReceipt,
-	payload *DeploymentPayload,
-	sequence int64,
-) bool {
-	if payload == nil {
-		return false
-	}
-	for _, candidate := range candidateTransitionDigests(payload, sequence, receipt.ErrorCode) {
-		if candidate == receipt.TransitionDigest {
-			return true
-		}
-	}
-	return false
-}
-
-func candidateTransitionDigests(payload *DeploymentPayload, sequence int64, receiptErrorCode string) []string {
-	requested := ""
-	active := ""
-	if payload.Target != nil {
-		requested = strings.TrimSpace(payload.Target.ImageDigest)
-	}
-	if payload.Source != nil {
-		active = strings.TrimSpace(payload.Source.ImageDigest)
-	}
-	errorCodes := []string{strings.TrimSpace(payload.ReasonCode), strings.TrimSpace(receiptErrorCode)}
-	var out []string
-	seen := map[string]bool{}
-	add := func(errorCode, req, act string) {
-		op := entity.InferenceModelDeploymentOperation{
-			Status:               entity.InferenceModelDeploymentOperationStatus(payload.Outcome),
-			Stage:                entity.InferenceModelDeploymentOperationStage(payload.Stage),
-			ErrorCode:            errorCode,
-			RequestedImageDigest: req,
-			Sequence:             sequence,
-		}
-		if act != "" {
-			op.Active = &entity.InferenceModelDeployment{ImageDigest: act}
-		}
-		digest := entity.TransitionDigestFromOperation(op)
-		if !seen[digest] {
-			seen[digest] = true
-			out = append(out, digest)
-		}
-	}
-	for _, errorCode := range errorCodes {
-		add(errorCode, requested, "")
-		add(errorCode, requested, requested)
-		if active != "" {
-			add(errorCode, requested, active)
-		}
-	}
-	return out
 }
 
 func (w *DeploymentWriter) casIntentState(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
@@ -462,6 +486,10 @@ func (w *DeploymentWriter) casIntentState(ctx context.Context, eventID, fromStat
 }
 
 func (w *DeploymentWriter) markIntentUncertain(ctx context.Context, intent DeploymentIntent) error {
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		w.markFailure(ErrCodeUnsafeContinuation)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
 	if err != nil {
 		return err
@@ -477,6 +505,10 @@ func (w *DeploymentWriter) markIntentUncertain(ctx context.Context, intent Deplo
 }
 
 func (w *DeploymentWriter) quarantineIntent(ctx context.Context, intent DeploymentIntent) error {
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		w.markFailure(ErrCodeConflictingReplay)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentQuarantined, ErrCodeConflictingReplay)
 	if err != nil {
 		return err
@@ -533,6 +565,10 @@ func (w *DeploymentWriter) lookupRejectedOutboxDigest(ctx context.Context, rejec
 	err := w.Store.AppendOutbox(ctx, rejected.doc, rejected.digest, rejected.dedupe)
 	if errors.Is(err, ErrDuplicateDeploymentFact) {
 		return rejected.digest, true, nil
+	}
+	if errors.Is(err, ErrOutboxEvidenceMissing) {
+		w.markFailure(ErrCodeOutboxEvidence)
+		return "", false, err
 	}
 	if errors.Is(err, ErrConflictingReplay) {
 		return "", true, nil

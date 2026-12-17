@@ -25,7 +25,10 @@ type DeploymentStore interface {
 	UpdateIntentState(ctx context.Context, eventID, state, errorCode string) error
 	UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error)
 	RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error
-	ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error)
+	ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string, now time.Time) ([]DeploymentIntent, error)
+	ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode string) error
+	MarkRetriesExhausted(ctx context.Context, eventID string, errorCode string) error
+	ReleaseLease(ctx context.Context, eventID string) error
 	HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	HasOpenIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	AppendOutbox(ctx context.Context, doc *Document, digest, dedupeKey string) error
@@ -47,16 +50,22 @@ const (
 	sqlDeploymentInsertIntent = `
 		INSERT INTO medlog_deployment_intents (
 			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
-			fact_kind, payload_digest, state, document, dedupe_key, last_error_code
+			fact_kind, attempt_id, payload_digest, transition_digest, state, document, dedupe_key,
+			last_error_code, owner_id, lease_expires_at, fencing_token, max_retries
 		) VALUES (
 			CAST(:intent_id AS uuid), CAST(:event_id AS uuid), :site_id, :tenant_id, :operation_id, :operation_seq,
-			:fact_kind, :payload_digest, :state, CAST(:document AS jsonb), :dedupe_key, :last_error_code
+			:fact_kind, CAST(:attempt_id AS uuid), :payload_digest, :transition_digest, :state, CAST(:document AS jsonb), :dedupe_key,
+			:last_error_code, :owner_id, :lease_expires_at, :fencing_token, :max_retries
 		)`
 
 	sqlDeploymentGetIntentByFact = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
-		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       operation_id, operation_seq, fact_kind,
+		       CAST(attempt_id AS text) AS attempt_id, payload_digest,
+		       COALESCE(transition_digest, '') AS transition_digest, state, document,
 		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       COALESCE(owner_id, '') AS owner_id, lease_expires_at, fencing_token,
+		       retry_count, next_retry_at, max_retries,
 		       quarantined_at, created_at, updated_at
 		  FROM medlog_deployment_intents
 		 WHERE site_id = :site_id AND tenant_id = :tenant_id
@@ -65,8 +74,12 @@ const (
 
 	sqlDeploymentGetIntentByEventID = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
-		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       operation_id, operation_seq, fact_kind,
+		       CAST(attempt_id AS text) AS attempt_id, payload_digest,
+		       COALESCE(transition_digest, '') AS transition_digest, state, document,
 		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       COALESCE(owner_id, '') AS owner_id, lease_expires_at, fencing_token,
+		       retry_count, next_retry_at, max_retries,
 		       quarantined_at, created_at, updated_at
 		  FROM medlog_deployment_intents
 		 WHERE event_id = CAST(:event_id AS uuid)`
@@ -77,6 +90,8 @@ const (
 		       last_error_code = :last_error_code,
 		       attempts = attempts + 1,
 		       quarantined_at = CASE WHEN :state = 'quarantined' THEN now() ELSE quarantined_at END,
+		       owner_id = CASE WHEN :state = 'acknowledged' THEN NULL ELSE owner_id END,
+		       lease_expires_at = CASE WHEN :state = 'acknowledged' THEN NULL ELSE lease_expires_at END,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)`
 
@@ -86,6 +101,8 @@ const (
 		       last_error_code = :last_error_code,
 		       attempts = attempts + 1,
 		       quarantined_at = CASE WHEN :to_state = 'quarantined' THEN now() ELSE quarantined_at END,
+		       owner_id = CASE WHEN :to_state = 'acknowledged' THEN NULL ELSE owner_id END,
+		       lease_expires_at = CASE WHEN :to_state = 'acknowledged' THEN NULL ELSE lease_expires_at END,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
 		   AND state = :from_state`
@@ -99,6 +116,8 @@ const (
 		       state = 'acknowledged',
 		       last_error_code = NULL,
 		       attempts = attempts + 1,
+		       owner_id = NULL,
+		       lease_expires_at = NULL,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
 		   AND state = 'firestore_aborted'
@@ -106,18 +125,52 @@ const (
 
 	sqlDeploymentListActionableIntents = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
-		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
+		       operation_id, operation_seq, fact_kind,
+		       CAST(attempt_id AS text) AS attempt_id, payload_digest,
+		       COALESCE(transition_digest, '') AS transition_digest, state, document,
 		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		       COALESCE(owner_id, '') AS owner_id, lease_expires_at, fencing_token,
+		       retry_count, next_retry_at, max_retries,
 		       quarantined_at, created_at, updated_at
 		  FROM medlog_deployment_intents
 		 WHERE site_id = :site_id
 		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND (next_retry_at IS NULL OR next_retry_at <= :now)
 		   AND (
 		         updated_at > :after_updated_at
 		      OR (updated_at = :after_updated_at AND CAST(intent_id AS text) > :after_intent_id)
 		       )
 		 ORDER BY updated_at, intent_id
 		 LIMIT :limit`
+
+	sqlDeploymentScheduleRetry = `
+		UPDATE medlog_deployment_intents
+		   SET retry_count = retry_count + 1,
+		       next_retry_at = :next_retry_at,
+		       last_error_code = :last_error_code,
+		       attempts = attempts + 1,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state NOT IN ('acknowledged', 'quarantined')`
+
+	sqlDeploymentMarkRetriesExhausted = `
+		UPDATE medlog_deployment_intents
+		   SET state = 'quarantined',
+		       last_error_code = :last_error_code,
+		       attempts = attempts + 1,
+		       quarantined_at = now(),
+		       owner_id = NULL,
+		       lease_expires_at = NULL,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state NOT IN ('acknowledged', 'quarantined')`
+
+	sqlDeploymentReleaseLease = `
+		UPDATE medlog_deployment_intents
+		   SET owner_id = NULL,
+		       lease_expires_at = NULL,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)`
 
 	sqlDeploymentGetOutboxDigest = `
 		SELECT deployment_payload_digest
@@ -269,6 +322,12 @@ func (store *MemoryDeploymentStore) InsertIntent(_ context.Context, intent Deplo
 	if intent.EventID == "" {
 		intent.EventID = uuid.NewString()
 	}
+	if intent.AttemptID == "" {
+		intent.AttemptID = uuid.NewString()
+	}
+	if intent.MaxRetries <= 0 {
+		intent.MaxRetries = DefaultMaxRecoveryRetries
+	}
 	fk := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind)
 	if idx, ok := store.byFact[fk]; ok {
 		existing := store.intents[idx]
@@ -325,6 +384,10 @@ func (store *MemoryDeploymentStore) UpdateIntentState(_ context.Context, eventID
 		now := time.Now().UTC()
 		store.intents[idx].QuarantinedAt = &now
 	}
+	if state == IntentAcknowledged {
+		store.intents[idx].OwnerID = ""
+		store.intents[idx].LeaseExpiresAt = nil
+	}
 	return nil
 }
 
@@ -345,6 +408,10 @@ func (store *MemoryDeploymentStore) UpdateIntentStateCAS(_ context.Context, even
 	if toState == IntentQuarantined {
 		now := time.Now().UTC()
 		store.intents[idx].QuarantinedAt = &now
+	}
+	if toState == IntentAcknowledged {
+		store.intents[idx].OwnerID = ""
+		store.intents[idx].LeaseExpiresAt = nil
 	}
 	return true, nil
 }
@@ -373,13 +440,15 @@ func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, event
 	intent.State = IntentAcknowledged
 	intent.LastErrorCode = ""
 	intent.Attempts++
+	intent.OwnerID = ""
+	intent.LeaseExpiresAt = nil
 	intent.UpdatedAt = time.Now().UTC()
 	store.intents[idx] = intent
 	store.byFact[newKey] = idx
 	return nil
 }
 
-func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error) {
+func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string, now time.Time) ([]DeploymentIntent, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if limit <= 0 {
@@ -393,6 +462,9 @@ func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, sit
 			continue
 		}
 		if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+			continue
+		}
+		if intent.NextRetryAt != nil && intent.NextRetryAt.After(now) {
 			continue
 		}
 		if !afterUpdatedAt.IsZero() {
@@ -418,6 +490,63 @@ func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, sit
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (store *MemoryDeploymentStore) ScheduleRetry(_ context.Context, eventID string, now time.Time, errorCode string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	intent := store.intents[idx]
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		return nil
+	}
+	intent.RetryCount++
+	next := now.Add(recoveryBackoff(intent.RetryCount))
+	intent.NextRetryAt = &next
+	intent.LastErrorCode = errorCode
+	intent.Attempts++
+	intent.UpdatedAt = now.UTC()
+	store.intents[idx] = intent
+	return nil
+}
+
+func (store *MemoryDeploymentStore) MarkRetriesExhausted(_ context.Context, eventID string, errorCode string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	intent := store.intents[idx]
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		return nil
+	}
+	now := time.Now().UTC()
+	intent.State = IntentQuarantined
+	intent.LastErrorCode = errorCode
+	intent.Attempts++
+	intent.QuarantinedAt = &now
+	intent.OwnerID = ""
+	intent.LeaseExpiresAt = nil
+	intent.UpdatedAt = now
+	store.intents[idx] = intent
+	return nil
+}
+
+func (store *MemoryDeploymentStore) ReleaseLease(_ context.Context, eventID string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	store.intents[idx].OwnerID = ""
+	store.intents[idx].LeaseExpiresAt = nil
+	store.intents[idx].UpdatedAt = time.Now().UTC()
+	return nil
 }
 
 func (store *MemoryDeploymentStore) HasBlockingIntent(_ context.Context, siteID, tenantID, operationID string) (bool, error) {
@@ -555,6 +684,16 @@ func (store *MemoryDeploymentStore) IntentCount() int {
 	return len(store.intents)
 }
 
+// ClearWriterLeases drops ownership/lease fields (tests simulate writer death).
+func (store *MemoryDeploymentStore) ClearWriterLeases() {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for i := range store.intents {
+		store.intents[i].OwnerID = ""
+		store.intents[i].LeaseExpiresAt = nil
+	}
+}
+
 // PostgresDeploymentStore persists intents and deployment outbox rows.
 type PostgresDeploymentStore struct {
 	DB *sqlx.DB
@@ -590,19 +729,31 @@ func (store *PostgresDeploymentStore) InsertIntent(ctx context.Context, intent D
 	if intent.IntentID == "" {
 		intent.IntentID = uuid.NewString()
 	}
+	if intent.AttemptID == "" {
+		intent.AttemptID = uuid.NewString()
+	}
+	if intent.MaxRetries <= 0 {
+		intent.MaxRetries = DefaultMaxRecoveryRetries
+	}
 	_, err := store.DB.NamedExecContext(ctx, sqlDeploymentInsertIntent, map[string]interface{}{
-		"intent_id":       intent.IntentID,
-		"event_id":        intent.EventID,
-		"site_id":         intent.SiteID,
-		"tenant_id":       intent.TenantID,
-		"operation_id":    intent.OperationID,
-		"operation_seq":   intent.OperationSeq,
-		"fact_kind":       intent.FactKind,
-		"payload_digest":  intent.PayloadDigest,
-		"state":           intent.State,
-		"document":        string(intent.Document),
-		"dedupe_key":      intent.DedupeKey,
-		"last_error_code": nullString(intent.LastErrorCode),
+		"intent_id":          intent.IntentID,
+		"event_id":           intent.EventID,
+		"site_id":            intent.SiteID,
+		"tenant_id":          intent.TenantID,
+		"operation_id":       intent.OperationID,
+		"operation_seq":      intent.OperationSeq,
+		"fact_kind":          intent.FactKind,
+		"attempt_id":         intent.AttemptID,
+		"payload_digest":     intent.PayloadDigest,
+		"transition_digest":  intent.TransitionDigest,
+		"state":              intent.State,
+		"document":           string(intent.Document),
+		"dedupe_key":         intent.DedupeKey,
+		"last_error_code":    nullString(intent.LastErrorCode),
+		"owner_id":           nullString(intent.OwnerID),
+		"lease_expires_at":   intent.LeaseExpiresAt,
+		"fencing_token":      intent.FencingToken,
+		"max_retries":        intent.MaxRetries,
 	})
 	return classifyDeploymentUnique(err)
 }
@@ -678,7 +829,7 @@ func (store *PostgresDeploymentStore) RetireAbortedIntent(ctx context.Context, e
 	return nil
 }
 
-func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error) {
+func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string, now time.Time) ([]DeploymentIntent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -687,6 +838,7 @@ func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context,
 		"limit":            limit,
 		"after_updated_at": afterUpdatedAt.UTC(),
 		"after_intent_id":  strings.TrimSpace(afterIntentID),
+		"now":              now.UTC(),
 	})
 	if err != nil {
 		return nil, err
@@ -695,6 +847,45 @@ func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context,
 	var rows []DeploymentIntent
 	err = store.DB.SelectContext(ctx, &rows, compiled, args...)
 	return rows, err
+}
+
+func (store *PostgresDeploymentStore) ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode string) error {
+	intent, err := store.GetIntentByEventID(ctx, eventID)
+	if err != nil {
+		return err
+	}
+	nextRetry := now.Add(recoveryBackoff(intent.RetryCount + 1))
+	_, err = store.DB.NamedExecContext(ctx, sqlDeploymentScheduleRetry, map[string]interface{}{
+		"event_id":        eventID,
+		"next_retry_at":   nextRetry.UTC(),
+		"last_error_code": nullString(errorCode),
+	})
+	return err
+}
+
+func (store *PostgresDeploymentStore) MarkRetriesExhausted(ctx context.Context, eventID string, errorCode string) error {
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentMarkRetriesExhausted, map[string]interface{}{
+		"event_id":        eventID,
+		"last_error_code": nullString(errorCode),
+	})
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrIntentStateConflict
+	}
+	return nil
+}
+
+func (store *PostgresDeploymentStore) ReleaseLease(ctx context.Context, eventID string) error {
+	_, err := store.DB.NamedExecContext(ctx, sqlDeploymentReleaseLease, map[string]interface{}{
+		"event_id": eventID,
+	})
+	return err
 }
 
 func (store *PostgresDeploymentStore) HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error) {
@@ -770,7 +961,7 @@ func (store *PostgresDeploymentStore) resolveOutboxDuplicate(ctx context.Context
 	var stored string
 	if err := store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&stored); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrDuplicateDeploymentFact
+			return ErrOutboxEvidenceMissing
 		}
 		return err
 	}

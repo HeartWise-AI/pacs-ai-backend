@@ -28,6 +28,15 @@ const (
 	ErrCodeWriterMisconfigured = "WRITER_MISCONFIGURED"
 	ErrCodeIntentMissing       = "INTENT_MISSING"
 	ErrCodeUnsafeContinuation  = "UNSAFE_CONTINUATION"
+	ErrCodeRetriesExhausted    = "RETRIES_EXHAUSTED"
+	ErrCodeLeaseHeld           = "WRITER_LEASE_HELD"
+	ErrCodeOutboxEvidence      = "OUTBOX_EVIDENCE_MISSING"
+)
+
+const (
+	DefaultMaxRecoveryRetries = 8
+	DefaultWriterLease        = 2 * time.Minute
+	RecoveryBackoffBase       = 30 * time.Second
 )
 
 // Sentinel errors for deployment writer recovery. Callers map them to API codes
@@ -41,26 +50,37 @@ var (
 	ErrWriterMisconfigured     = errors.New("medlog: deployment writer misconfigured")
 	ErrIntentStateConflict     = errors.New("medlog: deployment intent state conflict")
 	ErrSystemicRecovery        = errors.New("medlog: systemic deployment recovery failure")
+	ErrOutboxEvidenceMissing   = errors.New("medlog: outbox evidence missing after duplicate key")
+	ErrWriterLeaseHeld         = errors.New("medlog: active writer lease held")
+	ErrRetriesExhausted        = errors.New("medlog: deployment recovery retries exhausted")
 )
 
 // DeploymentIntent is one durable recovery ledger row (not a second hash chain).
 type DeploymentIntent struct {
-	IntentID      string     `db:"intent_id"`
-	EventID       string     `db:"event_id"`
-	SiteID        string     `db:"site_id"`
-	TenantID      string     `db:"tenant_id"`
-	OperationID   string     `db:"operation_id"`
-	OperationSeq  int64      `db:"operation_seq"`
-	FactKind      string     `db:"fact_kind"`
-	PayloadDigest string     `db:"payload_digest"`
-	State         string     `db:"state"`
-	Document      []byte     `db:"document"`
-	DedupeKey     string     `db:"dedupe_key"`
-	LastErrorCode string     `db:"last_error_code"`
-	Attempts      int        `db:"attempts"`
-	QuarantinedAt *time.Time `db:"quarantined_at"`
-	CreatedAt     time.Time  `db:"created_at"`
-	UpdatedAt     time.Time  `db:"updated_at"`
+	IntentID          string     `db:"intent_id"`
+	EventID           string     `db:"event_id"`
+	SiteID            string     `db:"site_id"`
+	TenantID          string     `db:"tenant_id"`
+	OperationID       string     `db:"operation_id"`
+	OperationSeq      int64      `db:"operation_seq"`
+	FactKind          string     `db:"fact_kind"`
+	AttemptID         string     `db:"attempt_id"`
+	PayloadDigest     string     `db:"payload_digest"`
+	TransitionDigest  string     `db:"transition_digest"`
+	State             string     `db:"state"`
+	Document          []byte     `db:"document"`
+	DedupeKey         string     `db:"dedupe_key"`
+	LastErrorCode     string     `db:"last_error_code"`
+	Attempts          int        `db:"attempts"`
+	OwnerID           string     `db:"owner_id"`
+	LeaseExpiresAt    *time.Time `db:"lease_expires_at"`
+	FencingToken      int64      `db:"fencing_token"`
+	RetryCount        int        `db:"retry_count"`
+	NextRetryAt       *time.Time `db:"next_retry_at"`
+	MaxRetries        int        `db:"max_retries"`
+	QuarantinedAt     *time.Time `db:"quarantined_at"`
+	CreatedAt         time.Time  `db:"created_at"`
+	UpdatedAt         time.Time  `db:"updated_at"`
 }
 
 func intentIsOpen(state string) bool {
@@ -69,4 +89,22 @@ func intentIsOpen(state string) bool {
 
 func intentBlocksContinuation(state string) bool {
 	return state == IntentFirestoreUncertain || state == IntentQuarantined
+}
+
+func intentLeaseHeld(intent DeploymentIntent, now time.Time) bool {
+	if intent.LeaseExpiresAt == nil {
+		return false
+	}
+	return intent.LeaseExpiresAt.After(now)
+}
+
+func recoveryBackoff(retryCount int) time.Duration {
+	if retryCount < 1 {
+		retryCount = 1
+	}
+	shift := retryCount - 1
+	if shift > 6 {
+		shift = 6
+	}
+	return RecoveryBackoffBase << shift
 }

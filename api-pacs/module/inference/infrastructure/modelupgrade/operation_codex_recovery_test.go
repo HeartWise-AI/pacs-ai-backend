@@ -212,6 +212,7 @@ func TestAbortedIntermediateIntentAllowsLaterTransition(t *testing.T) {
 	}
 
 	// Repeated manager recreation must reconcile without quarantine.
+	store.ClearWriterLeases()
 	writer2 := &medlog.DeploymentWriter{
 		Store: store, SiteID: "site-a", Operations: repo,
 		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },

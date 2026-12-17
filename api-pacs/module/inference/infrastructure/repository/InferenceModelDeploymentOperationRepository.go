@@ -150,13 +150,20 @@ func createTransitionReceipt(
 	receiptRef := operationRef.Collection(entity.TransitionReceiptSubcollection).Doc(
 		strconv.FormatInt(operation.Sequence, 10),
 	)
+	activeDigest := ""
+	if operation.Active != nil {
+		activeDigest = operation.Active.ImageDigest
+	}
 	receipt := entity.DeploymentTransitionReceipt{
 		OperationID:      operation.ID,
 		Sequence:         operation.Sequence,
 		TenantID:         operation.TenantID,
+		RegistrationID:   operation.ModelID,
 		Status:           string(operation.Status),
 		Stage:            string(operation.Stage),
 		ErrorCode:        operation.ErrorCode,
+		RequestedDigest:  operation.RequestedImageDigest,
+		ActiveDigest:     activeDigest,
 		TransitionDigest: entity.TransitionDigestFromOperation(operation),
 		UpdatedAt:        operation.UpdatedAt,
 	}

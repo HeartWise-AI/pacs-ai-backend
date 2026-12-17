@@ -36,6 +36,12 @@ func testWriter(t *testing.T) (*DeploymentWriter, *MemoryDeploymentStore) {
 	return writer, store
 }
 
+// expireLeases simulates writer death after DefaultWriterLease so recovery may proceed.
+func expireLeases(t *testing.T, store *MemoryDeploymentStore) {
+	t.Helper()
+	store.ClearWriterLeases()
+}
+
 func sampleOperation(seq int64, status entity.InferenceModelDeploymentOperationStatus) entity.InferenceModelDeploymentOperation {
 	return entity.InferenceModelDeploymentOperation{
 		ID: "operation-1", TenantID: "tenant-a", ModelID: "registration-1",
@@ -66,7 +72,7 @@ func TestDeploymentWriterCrashBeforeIntentRefusesMutation(t *testing.T) {
 	if err == nil || err.Error() != apiError.InferenceDeploymentAuditUnavailable {
 		t.Fatalf("err=%v", err)
 	}
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", time.Time{})
 	if len(open) != 0 {
 		t.Fatalf("intent leaked: %+v", open)
 	}
@@ -167,12 +173,13 @@ func TestDeploymentWriterTerminalRetryExhaustionLeavesVisibleRecovery(t *testing
 			t.Fatal("expected failure")
 		}
 	}
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", time.Time{})
 	if len(open) == 0 {
 		t.Fatal("exhausted retries must leave visible recovery work")
 	}
 	store.FailAppendOutbox = false
 	_ = store.UpdateIntentState(context.Background(), open[0].EventID, IntentFirestoreCommitted, "")
+	expireLeases(t, store)
 	writer2 := &DeploymentWriter{Store: store, SiteID: "site-a", Operations: sequenceMap{"operation-1": op}}
 	if err := writer2.ReconcileInterruptedWrites(context.Background()); err != nil {
 		t.Fatal(err)
@@ -550,6 +557,7 @@ func TestReconcileUncertainTenantMismatchQuarantines(t *testing.T) {
 			ID: "operation-1", TenantID: "tenant-other", Sequence: 1,
 		},
 	}
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("expected quarantine")
 	}
@@ -566,18 +574,13 @@ func TestReconcileNilOperationsMarksUncertain(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer.Operations = nil
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("nil operations must fail closed")
 	}
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
-	found := false
-	for _, intent := range open {
-		if intent.State == IntentFirestoreUncertain {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected uncertain intent, open=%+v", open)
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactCommitted)
+	if err != nil || intent.State != IntentFirestoreUncertain {
+		t.Fatalf("expected uncertain intent, got=%+v err=%v", intent, err)
 	}
 }
 
@@ -614,6 +617,7 @@ func TestConcurrentReconcileInterruptedWritesIdempotent(t *testing.T) {
 	_ = writer.RecordTransition(context.Background(), op, sampleAttr())
 	store.FailAppendOutbox = false
 	writer.Operations = sequenceMap{"operation-1": op}
+	expireLeases(t, store)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)

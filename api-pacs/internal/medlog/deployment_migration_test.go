@@ -199,6 +199,9 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		sqlDeploymentUpdateIntentStateCAS,
 		sqlDeploymentRetireAbortedIntent,
 		sqlDeploymentListActionableIntents,
+		sqlDeploymentScheduleRetry,
+		sqlDeploymentMarkRetriesExhausted,
+		sqlDeploymentReleaseLease,
 		sqlDeploymentHasBlockingIntent,
 		sqlDeploymentHasOpenIntent,
 		sqlDeploymentAppendOutbox,
@@ -213,9 +216,13 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"event_id":  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
 		"site_id":   "site-a", "tenant_id": "tenant-a", "operation_id": "operation-1",
 		"operation_seq": int64(1), "fact_kind": FactCommitted,
-		"payload_digest": strings.Repeat("a", 64), "state": IntentPersisted,
+		"attempt_id": "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff",
+		"payload_digest": strings.Repeat("a", 64), "transition_digest": strings.Repeat("b", 64),
+		"state": IntentPersisted,
 		"document": "{}", "dedupe_key": "deploy:site-a:tenant-a:operation-1:1:committed",
-		"last_error_code": nil, "event_type": Deployment, "run_id": "deploy:op:operation-1",
+		"last_error_code": nil, "owner_id": "owner-1", "lease_expires_at": testNow,
+		"fencing_token": int64(1), "max_retries": DefaultMaxRecoveryRetries,
+		"next_retry_at": testNow, "event_type": Deployment, "run_id": "deploy:op:operation-1",
 		"event_time": testNow, "producer": ProducerAPIPacs,
 		"deployment_payload_digest": strings.Repeat("a", 64),
 		"source":                    "{}", "request_digest": strings.Repeat("a", 64),
@@ -225,8 +232,9 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"to_state":                  IntentFirestoreCommitted,
 		"after_updated_at":          time.Time{},
 		"after_intent_id":           "",
+		"now":                       testNow,
 	}
-	if len(statements) < 16 {
+	if len(statements) < 19 {
 		t.Fatalf("expected all named deployment SQL constants, got %d", len(statements))
 	}
 	for _, statement := range statements {
