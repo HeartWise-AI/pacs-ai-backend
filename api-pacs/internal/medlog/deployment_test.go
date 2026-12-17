@@ -1022,3 +1022,363 @@ func TestValidateRejectsContradictoryDeploymentEnvelope(t *testing.T) {
 		t.Fatalf("authenticated origin without origin_authenticated accepted: %v", err)
 	}
 }
+
+func legacyImportDraft() DeploymentDraft {
+	draft := a5Draft(A5KindTransition)
+	draft.LegacyImport = true
+	draft.Legacy = &LegacyProvenance{
+		OriginalTime:      FormatTime(testNow.Add(-time.Hour)),
+		OriginalOperation: "legacy-op-1",
+	}
+	draft.ImportedAttribution = ImportedAttribution{
+		RequestingHuman: "legacy-user",
+		EffectiveActor:  "legacy-user",
+		Origin:          DeploymentOriginImported,
+	}
+	return draft
+}
+
+func TestBuildDeploymentLegacyImportOperatorValidation(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	legacyHuman := logredact.Pseudonym("tenant-a", logredact.KindUser, "legacy-user")
+
+	valid := map[string]identity.Principal{
+		"user": userPrincipal(),
+		"machine": {
+			Subject: "svc-subject", Kind: identity.KindMachine, ServiceID: "deployer",
+			TenantID: "tenant-a", SiteID: "site-a",
+		},
+		"machine_subject_only": {
+			Subject: "svc-subject", Kind: identity.KindMachine,
+			TenantID: "tenant-a", SiteID: "site-a",
+		},
+		"delegated": {
+			Subject: "agent-token", Kind: identity.KindDelegated, ServiceID: "deploy-svc",
+			OnBehalfOf: "human-9", TenantID: "tenant-a", SiteID: "site-a",
+		},
+		"system": {
+			Subject: "system:auto-place", Kind: identity.KindSystem,
+			TenantID: "tenant-a", SiteID: "site-a",
+		},
+	}
+	for name, principal := range valid {
+		t.Run("accept_"+name, func(t *testing.T) {
+			doc, err := BuildDeployment(legacyImportDraft(), principal, testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc.Deployment.Attribution.RequestingHuman != legacyHuman {
+				t.Fatalf("operator leaked into historical actor: %+v", doc.Deployment.Attribution)
+			}
+			if doc.Deployment.Attribution.Origin != DeploymentOriginImported {
+				t.Fatalf("origin=%s", doc.Deployment.Attribution.Origin)
+			}
+		})
+	}
+
+	invalidOps := map[string]identity.Principal{
+		"vacant":               {},
+		"empty_kind":           {Subject: "user-1", TenantID: "tenant-a", SiteID: "site-a"},
+		"unknown_kind":         {Subject: "user-1", Kind: "robot", TenantID: "tenant-a", SiteID: "site-a"},
+		"on_behalf_only":       {OnBehalfOf: "human-9", TenantID: "tenant-a", SiteID: "site-a"},
+		"on_behalf_empty_kind": {OnBehalfOf: "human-9", Kind: "", TenantID: "tenant-a", SiteID: "site-a"},
+		"user_missing_subject": {Kind: identity.KindUser, TenantID: "tenant-a", SiteID: "site-a"},
+		"machine_incomplete":   {Kind: identity.KindMachine, TenantID: "tenant-a", SiteID: "site-a"},
+		"delegated_no_service": {Kind: identity.KindDelegated, OnBehalfOf: "human-9", TenantID: "tenant-a", SiteID: "site-a"},
+		"delegated_no_human":   {Kind: identity.KindDelegated, ServiceID: "deploy-svc", TenantID: "tenant-a", SiteID: "site-a"},
+		"system_incomplete":    {Kind: identity.KindSystem, TenantID: "tenant-a", SiteID: "site-a"},
+		"mismatched_tenant": {
+			Subject: "user-1", Kind: identity.KindUser, TenantID: "other-tenant", SiteID: "site-a",
+		},
+		"mismatched_site": {
+			Subject: "user-1", Kind: identity.KindUser, TenantID: "tenant-a", SiteID: "other-site",
+		},
+		"missing_tenant": {
+			Subject: "user-1", Kind: identity.KindUser, TenantID: "", SiteID: "site-a",
+		},
+		"missing_site": {
+			Subject: "user-1", Kind: identity.KindUser, TenantID: "tenant-a", SiteID: "",
+		},
+	}
+	for name, principal := range invalidOps {
+		t.Run("reject_"+name, func(t *testing.T) {
+			if _, err := BuildDeployment(legacyImportDraft(), principal, testNow); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestBuildDeploymentCorrelationNamespaceConsistency(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+
+	t.Run("denied_derive_operation_from_correlation", func(t *testing.T) {
+		draft := a5Draft(A5KindDenied)
+		draft.OperationID = ""
+		draft.CorrelationID = "corr-deny-a"
+		draft.Outcome = "DENIED"
+		draft.ReasonCode = apiError.ForbiddenAccess
+		draft.Stage = ""
+		doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.OperationID != OperationIDPrefixDenied+"corr-deny-a" {
+			t.Fatalf("operation_id=%q", doc.Deployment.OperationID)
+		}
+	})
+	t.Run("denied_derive_correlation_from_operation", func(t *testing.T) {
+		draft := a5Draft(A5KindDenied)
+		draft.OperationID = OperationIDPrefixDenied + "corr-deny-b"
+		draft.CorrelationID = ""
+		draft.Outcome = "DENIED"
+		draft.ReasonCode = apiError.ForbiddenAccess
+		draft.Stage = ""
+		doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.CorrelationID != "corr-deny-b" || doc.Deployment.OperationID != OperationIDPrefixDenied+"corr-deny-b" {
+			t.Fatalf("payload=%+v", doc.Deployment)
+		}
+	})
+	t.Run("denied_consistent_pair_unchanged", func(t *testing.T) {
+		draft := a5Draft(A5KindDenied)
+		draft.OperationID = OperationIDPrefixDenied + "corr-deny-c"
+		draft.CorrelationID = "corr-deny-c"
+		draft.Outcome = "DENIED"
+		draft.ReasonCode = apiError.ForbiddenAccess
+		draft.Stage = ""
+		doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.OperationID != OperationIDPrefixDenied+"corr-deny-c" || doc.Deployment.CorrelationID != "corr-deny-c" {
+			t.Fatalf("mutated consistent pair: %+v", doc.Deployment)
+		}
+	})
+	t.Run("denied_existing_operation_preserved", func(t *testing.T) {
+		draft := a5Draft(A5KindDenied)
+		draft.OperationID = "real-operation-9"
+		draft.CorrelationID = "ignored-corr"
+		draft.Outcome = "DENIED"
+		draft.ReasonCode = apiError.ForbiddenAccess
+		draft.Stage = ""
+		doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.OperationID != "real-operation-9" {
+			t.Fatalf("existing operation overwritten: %q", doc.Deployment.OperationID)
+		}
+	})
+	t.Run("host_derive_and_consistent", func(t *testing.T) {
+		draft := a5Draft(A5KindUnknownHostChange)
+		draft.OperationID = ""
+		draft.CorrelationID = "corr-host-a"
+		draft.Outcome = "OBSERVED"
+		draft.Stage = ""
+		doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.OperationID != OperationIDPrefixHost+"corr-host-a" {
+			t.Fatalf("operation_id=%q", doc.Deployment.OperationID)
+		}
+		draft.OperationID = OperationIDPrefixHost + "corr-host-b"
+		draft.CorrelationID = "corr-host-b"
+		doc, err = BuildDeployment(draft, userPrincipal(), testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Deployment.OperationID != OperationIDPrefixHost+"corr-host-b" {
+			t.Fatalf("mutated: %q", doc.Deployment.OperationID)
+		}
+	})
+
+	negatives := []struct {
+		name string
+		mut  func(*DeploymentDraft)
+	}{
+		{"denied_contradictory_correlation", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindDenied
+			d.OperationID = OperationIDPrefixDenied + "corr-1"
+			d.CorrelationID = "corr-2"
+			d.Outcome = "DENIED"
+			d.ReasonCode = apiError.ForbiddenAccess
+			d.Stage = ""
+		}},
+		{"denied_wrong_namespace", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindDenied
+			d.OperationID = OperationIDPrefixHost + "corr-1"
+			d.CorrelationID = "corr-1"
+			d.Outcome = "DENIED"
+			d.ReasonCode = apiError.ForbiddenAccess
+			d.Stage = ""
+		}},
+		{"denied_empty_suffix", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindDenied
+			d.OperationID = OperationIDPrefixDenied
+			d.CorrelationID = ""
+			d.Outcome = "DENIED"
+			d.ReasonCode = apiError.ForbiddenAccess
+			d.Stage = ""
+		}},
+		{"host_contradictory_correlation", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindUnknownHostChange
+			d.OperationID = OperationIDPrefixHost + "corr-1"
+			d.CorrelationID = "corr-2"
+			d.Outcome = "OBSERVED"
+			d.Stage = ""
+		}},
+		{"host_wrong_namespace", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindUnknownHostChange
+			d.OperationID = OperationIDPrefixDenied + "corr-1"
+			d.CorrelationID = "corr-1"
+			d.Outcome = "OBSERVED"
+			d.Stage = ""
+		}},
+		{"host_empty_suffix", func(d *DeploymentDraft) {
+			d.A5Kind = A5KindUnknownHostChange
+			d.OperationID = OperationIDPrefixHost
+			d.CorrelationID = ""
+			d.Outcome = "OBSERVED"
+			d.Stage = ""
+		}},
+	}
+	for _, tc := range negatives {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			draft := a5Draft(A5KindTransition)
+			tc.mut(&draft)
+			if _, err := BuildDeployment(draft, userPrincipal(), testNow); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeploymentEnvelopeReasonStatusConsistency(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	base, err := BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withReason, err := BuildDeployment(func() DeploymentDraft {
+		d := a5Draft(A5KindTransition)
+		d.Outcome = "FAILED"
+		d.ReasonCode = apiError.InferenceDeploymentFailed
+		return d
+	}(), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, err := BuildDeployment(func() DeploymentDraft {
+		d := a5Draft(A5KindDenied)
+		d.OperationID = ""
+		d.CorrelationID = "corr-env-reason"
+		d.Outcome = "DENIED"
+		d.ReasonCode = apiError.ForbiddenAccess
+		d.Stage = ""
+		return d
+	}(), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cloneDoc := func(src *Document) *Document {
+		copyDoc := *src
+		payload := *src.Deployment
+		copyDoc.Deployment = &payload
+		if src.Reason != nil {
+			reason := *src.Reason
+			copyDoc.Reason = &reason
+		}
+		if src.Status != nil {
+			status := *src.Status
+			copyDoc.Status = &status
+		}
+		return &copyDoc
+	}
+
+	t.Run("valid_both_present", func(t *testing.T) {
+		if err := withReason.Validate(testNow); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(withReason)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(raw, testNow); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("valid_reason_absent", func(t *testing.T) {
+		if base.Reason != nil || base.Deployment.ReasonCode != "" {
+			t.Fatalf("expected absent reason, got envelope=%v payload=%q", base.Reason, base.Deployment.ReasonCode)
+		}
+		if err := base.Validate(testNow); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("valid_denied_both_present", func(t *testing.T) {
+		if err := denied.Validate(testNow); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	cases := []struct {
+		name string
+		mut  func(*Document)
+	}{
+		{"reason_envelope_only", func(d *Document) {
+			d.Reason = &Code{System: SystemDeploymentReason, Code: apiError.ForbiddenAccess}
+			d.Deployment.ReasonCode = ""
+		}},
+		{"reason_payload_only", func(d *Document) {
+			d.Reason = nil
+			d.Deployment.ReasonCode = apiError.ForbiddenAccess
+		}},
+		{"reason_contradictory", func(d *Document) {
+			d.Reason = &Code{System: SystemDeploymentReason, Code: apiError.ForbiddenAccess}
+			d.Deployment.ReasonCode = apiError.UnauthorizedAccess
+		}},
+		{"reason_wrong_system", func(d *Document) {
+			d.Reason = &Code{System: "https://example.invalid/reason", Code: d.Deployment.ReasonCode}
+		}},
+		{"status_envelope_only", func(d *Document) {
+			d.Status = &Code{System: SystemDeploymentOutcome, Code: "FAILED"}
+			d.Deployment.Outcome = ""
+		}},
+		{"status_payload_only", func(d *Document) {
+			d.Status = nil
+			d.Deployment.Outcome = "FAILED"
+		}},
+		{"status_contradictory", func(d *Document) {
+			d.Status = &Code{System: SystemDeploymentOutcome, Code: "FAILED"}
+			d.Deployment.Outcome = "COMPLETED"
+		}},
+		{"status_wrong_system", func(d *Document) {
+			d.Status = &Code{System: "https://example.invalid/outcome", Code: d.Deployment.Outcome}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run("validate_"+tc.name, func(t *testing.T) {
+			doc := cloneDoc(withReason)
+			tc.mut(doc)
+			if err := doc.Validate(testNow); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("accepted: %v", err)
+			}
+		})
+		t.Run("parse_"+tc.name, func(t *testing.T) {
+			doc := cloneDoc(withReason)
+			tc.mut(doc)
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Parse(raw, testNow); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("accepted: %v", err)
+			}
+		})
+	}
+}

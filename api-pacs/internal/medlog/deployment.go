@@ -424,8 +424,15 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 	if draft.LegacyImport != (draft.Legacy != nil) {
 		return nil, invalid("LegacyImport and Legacy must both be set or both empty")
 	}
-	if draft.LegacyImport && !principalHasTrustedIdentity(principal) {
-		return nil, invalid("legacy import requires an authenticated operator")
+	if draft.LegacyImport {
+		// Operator must pass the same kind-specific identity checks as live
+		// attribution; imported historical actors are separate (A7.4 auth later).
+		if principalIsVacant(principal) {
+			return nil, invalid("legacy import requires an authenticated operator")
+		}
+		if err := validatePrincipalIdentity(principal); err != nil {
+			return nil, err
+		}
 	}
 	if err := bindPrincipalScope(draft.TenantID, draft.SiteID, principal); err != nil {
 		return nil, err
@@ -531,39 +538,51 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 func namespaceCorrelationOperation(draft *DeploymentDraft) error {
 	switch draft.Action {
 	case ActionDenied:
-		if draft.OperationID != "" && !IsCorrelationOperationID(draft.OperationID) {
-			return nil // denial recorded against an existing operation
+		return bindCorrelationOperation(draft, OperationIDPrefixDenied)
+	case ActionHostObserve:
+		return bindCorrelationOperation(draft, OperationIDPrefixHost)
+	}
+	return nil
+}
+
+// bindCorrelationOperation derives missing denied:/host: identifiers without
+// overwriting a consistent pair, and rejects wrong namespaces or contradictions.
+func bindCorrelationOperation(draft *DeploymentDraft, prefix string) error {
+	op := draft.OperationID
+	corr := draft.CorrelationID
+	if op != "" && !IsCorrelationOperationID(op) {
+		return nil // fact recorded against an existing real operation
+	}
+	if op != "" {
+		if !strings.HasPrefix(op, prefix) {
+			return invalid("operation_id namespace does not match action")
 		}
-		if draft.CorrelationID == "" && strings.HasPrefix(draft.OperationID, OperationIDPrefixDenied) {
-			draft.CorrelationID = strings.TrimPrefix(draft.OperationID, OperationIDPrefixDenied)
+		suffix := strings.TrimPrefix(op, prefix)
+		if suffix == "" {
+			return invalid("operation_id correlation suffix is required")
 		}
-		if draft.CorrelationID == "" {
+		if corr != "" && corr != suffix {
+			return invalid("correlation_id does not match namespaced operation_id")
+		}
+		if corr == "" {
+			draft.CorrelationID = suffix
+		}
+	} else if corr == "" {
+		if prefix == OperationIDPrefixDenied {
 			return invalid("denied facts need a correlation_id before an operation exists")
 		}
-		if draft.ActivationID != "" || draft.ActivationSeq != 0 {
+		return invalid("host observation needs a correlation_id")
+	} else {
+		draft.OperationID = prefix + corr
+	}
+	if draft.ActivationID != "" || draft.ActivationSeq != 0 {
+		if prefix == OperationIDPrefixDenied {
 			return invalid("pre-operation denial must not invent an activation")
 		}
-		draft.OperationID = OperationIDPrefixDenied + draft.CorrelationID
-		if draft.OperationSeq <= 0 {
-			draft.OperationSeq = 1
-		}
-	case ActionHostObserve:
-		if draft.OperationID != "" && !IsCorrelationOperationID(draft.OperationID) {
-			return nil
-		}
-		if draft.CorrelationID == "" && strings.HasPrefix(draft.OperationID, OperationIDPrefixHost) {
-			draft.CorrelationID = strings.TrimPrefix(draft.OperationID, OperationIDPrefixHost)
-		}
-		if draft.CorrelationID == "" {
-			return invalid("host observation needs a correlation_id")
-		}
-		if draft.ActivationID != "" || draft.ActivationSeq != 0 {
-			return invalid("host observation must not invent an activation")
-		}
-		draft.OperationID = OperationIDPrefixHost + draft.CorrelationID
-		if draft.OperationSeq <= 0 {
-			draft.OperationSeq = 1
-		}
+		return invalid("host observation must not invent an activation")
+	}
+	if draft.OperationSeq <= 0 {
+		draft.OperationSeq = 1
 	}
 	return nil
 }
@@ -584,10 +603,38 @@ func principalIsVacant(principal identity.Principal) bool {
 		principal.IssuedAt.IsZero()
 }
 
-func principalHasTrustedIdentity(principal identity.Principal) bool {
-	return strings.TrimSpace(principal.Subject) != "" ||
-		strings.TrimSpace(principal.ServiceID) != "" ||
-		strings.TrimSpace(principal.OnBehalfOf) != ""
+// validatePrincipalIdentity enforces kind-specific subject/service/delegated
+// requirements. OnBehalfOf alone is never sufficient; empty and unknown kinds fail.
+func validatePrincipalIdentity(principal identity.Principal) error {
+	subject := strings.TrimSpace(principal.Subject)
+	onBehalf := strings.TrimSpace(principal.OnBehalfOf)
+	serviceID := strings.TrimSpace(principal.ServiceID)
+	switch principal.Kind {
+	case identity.KindUser:
+		if subject == "" {
+			return invalid("user principal requires a subject")
+		}
+	case identity.KindMachine:
+		if serviceID == "" && subject == "" {
+			return invalid("machine principal requires a service identity")
+		}
+	case identity.KindDelegated:
+		if serviceID == "" {
+			return invalid("delegated principal requires a service identity")
+		}
+		if onBehalf == "" {
+			return invalid("delegated principal requires on-behalf-of")
+		}
+	case identity.KindSystem:
+		if serviceID == "" && subject == "" {
+			return invalid("system principal requires a trusted identity")
+		}
+	case "":
+		return invalid("principal kind is required")
+	default:
+		return invalid("unknown principal kind")
+	}
+	return nil
 }
 
 func bindPrincipalScope(tenantID, siteID string, principal identity.Principal) error {
@@ -672,8 +719,8 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 	if principalIsVacant(principal) {
 		return attr, nil
 	}
-	if !principalHasTrustedIdentity(principal) {
-		return attr, invalid("principal is incomplete")
+	if err := validatePrincipalIdentity(principal); err != nil {
+		return attr, err
 	}
 
 	subject := strings.TrimSpace(principal.Subject)
@@ -683,9 +730,6 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 
 	switch principal.Kind {
 	case identity.KindUser:
-		if subject == "" {
-			return attr, invalid("user principal requires a subject")
-		}
 		attr.RequestingHuman = logredact.Pseudonym(tenantID, logredact.KindUser, subject)
 		attr.EffectiveActor = logredact.Pseudonym(tenantID, logredact.KindUser, effective)
 		attr.Origin = DeploymentOriginAuthenticated
@@ -693,9 +737,6 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 	case identity.KindMachine:
 		if serviceID == "" {
 			serviceID = subject
-		}
-		if serviceID == "" {
-			return attr, invalid("machine principal requires a service identity")
 		}
 		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
 		attr.Origin = DeploymentOriginAgent
@@ -706,12 +747,6 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 			attr.EffectiveActor = attr.AgentID
 		}
 	case identity.KindDelegated:
-		if serviceID == "" {
-			return attr, invalid("delegated principal requires a service identity")
-		}
-		if onBehalf == "" {
-			return attr, invalid("delegated principal requires on-behalf-of")
-		}
 		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
 		attr.DelegatedHuman = logredact.Pseudonym(tenantID, logredact.KindUser, onBehalf)
 		attr.RequestingHuman = attr.DelegatedHuman
@@ -722,15 +757,10 @@ func attributionFromPrincipal(tenantID string, principal identity.Principal, app
 		if serviceID == "" {
 			serviceID = subject
 		}
-		if serviceID == "" {
-			return attr, invalid("system principal requires a trusted identity")
-		}
 		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
 		attr.EffectiveActor = attr.AgentID
 		attr.Origin = DeploymentOriginAutomatic
 		attr.OriginAuthenticated = true
-	default:
-		return attr, invalid("unknown principal kind")
 	}
 
 	if approverSubject != "" {
@@ -911,11 +941,27 @@ func assertDeploymentEnvelopeConsistency(d *Document) error {
 	} else if strings.HasPrefix(d.RunID, RunIDPrefixCorrelation) {
 		return invalid("operation deployment run_id must use deploy:op:")
 	}
-	if d.Reason != nil && p.ReasonCode != "" && d.Reason.Code != p.ReasonCode {
-		return invalid("deployment reason envelope does not match payload")
+	if (d.Reason == nil) != (p.ReasonCode == "") {
+		return invalid("deployment reason envelope presence does not match payload")
 	}
-	if d.Status != nil && p.Outcome != "" && d.Status.Code != p.Outcome {
-		return invalid("deployment status envelope does not match payload")
+	if d.Reason != nil {
+		if d.Reason.System != SystemDeploymentReason {
+			return invalid("deployment reason system is invalid")
+		}
+		if d.Reason.Code != p.ReasonCode {
+			return invalid("deployment reason envelope does not match payload")
+		}
+	}
+	if (d.Status == nil) != (p.Outcome == "") {
+		return invalid("deployment status envelope presence does not match payload")
+	}
+	if d.Status != nil {
+		if d.Status.System != SystemDeploymentOutcome {
+			return invalid("deployment status system is invalid")
+		}
+		if d.Status.Code != p.Outcome {
+			return invalid("deployment status envelope does not match payload")
+		}
 	}
 	return assertAttributionConsistency(p.Attribution)
 }
