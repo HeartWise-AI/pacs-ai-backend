@@ -44,6 +44,9 @@ type DeploymentAuditIntentWriter interface {
 	AbortTransition(context.Context, entity.InferenceModelDeploymentOperation) error
 	MarkUncertain(context.Context, entity.InferenceModelDeploymentOperation) error
 	ReconcileInterruptedWrites(context.Context) error
+	// BlocksUnsafeContinuation reports whether open/uncertain/quarantined
+	// audit state forbids Docker recovery or interrupt advancement.
+	BlocksUnsafeContinuation(context.Context, entity.InferenceModelDeploymentOperation) (bool, error)
 }
 
 // DeploymentAuditAttribution is who requested, approved and executed a change.
@@ -274,6 +277,14 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 	}
 	var reconciliationErrors []error
 	for _, operation := range operations {
+		if manager.auditBlocksOperation(ctx, operation) {
+			// Keep unsafe operations blocked without failing startup for healthy ones.
+			log.Printf(
+				"[model-deployment] event=interrupt_skipped_unsafe_audit deployment_id=%s",
+				operation.ID,
+			)
+			continue
+		}
 		// Capture only operations present at startup. A managed refresh pulls
 		// the registry back from this API, so it must not block HTTP startup.
 		if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
@@ -430,6 +441,16 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	if errors.As(err, &upgradeErr) {
 		stage = upgradeErr.Stage
 	}
+	// Re-read durable sequence so a successful Firestore stage update that
+	// failed MedLog append cannot reuse a stale in-memory sequence.
+	if current, readErr := manager.repository.SelectInferenceModelDeploymentOperation(
+		context.Background(), operation.ID,
+	); readErr == nil {
+		operation.Sequence = current.Sequence
+		if current.TenantID != "" {
+			operation.TenantID = current.TenantID
+		}
+	}
 	now := manager.now().UnixMilli()
 	operation.Stage = stage
 	operation.Status = entity.InferenceModelDeploymentOperationFailed
@@ -491,10 +512,22 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 }
 
 func (manager *OperationManager) persistUpdate(operation entity.InferenceModelDeploymentOperation) error {
+	sawUncertain := false
 	err := manager.updateOnce(operation)
 	for attempt, delay := range manager.config.TerminalRetryDelays {
 		if err == nil {
 			return nil
+		}
+		if !isDefinitiveFirestoreRejection(err) {
+			sawUncertain = true
+		}
+		// A conflict after an uncertain attempt may mean the earlier write
+		// committed. Prove durable terminal state before treating it as abort.
+		if sawUncertain && err.Error() == apiError.InferenceUpgradeConflict {
+			if proved, proveErr := manager.proveDurableTransition(operation); proveErr == nil && proved {
+				return nil
+			}
+			return errors.New(apiError.FirestoreError)
 		}
 		log.Printf(
 			"[model-deployment] event=terminal_update_retry deployment_id=%s attempt=%d err=%v",
@@ -503,7 +536,59 @@ func (manager *OperationManager) persistUpdate(operation entity.InferenceModelDe
 		manager.sleep(delay)
 		err = manager.updateOnce(operation)
 	}
+	if err != nil && sawUncertain && err.Error() == apiError.InferenceUpgradeConflict {
+		if proved, proveErr := manager.proveDurableTransition(operation); proveErr == nil && proved {
+			return nil
+		}
+		return errors.New(apiError.FirestoreError)
+	}
 	return err
+}
+
+// proveDurableTransition reports whether Firestore already holds the intended
+// terminal transition (operation document + immutable per-sequence receipt).
+func (manager *OperationManager) proveDurableTransition(
+	operation entity.InferenceModelDeploymentOperation,
+) (bool, error) {
+	current, err := manager.repository.SelectInferenceModelDeploymentOperation(
+		context.Background(), operation.ID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if current.TenantID != operation.TenantID || current.Sequence != operation.Sequence {
+		return false, nil
+	}
+	if current.Status != operation.Status || current.Stage != operation.Stage {
+		return false, nil
+	}
+	if current.ErrorCode != operation.ErrorCode {
+		return false, nil
+	}
+	prover, ok := manager.repository.(deploymentTransitionReceiptReader)
+	if !ok {
+		// Repository without receipts can still match the durable operation
+		// document fields above for synthetic tests.
+		return true, nil
+	}
+	receipt, receiptErr := prover.SelectDeploymentTransitionReceipt(
+		context.Background(), operation.ID, operation.Sequence,
+	)
+	if receiptErr != nil {
+		if receiptErr.Error() == apiError.MissingRecord {
+			return false, nil
+		}
+		return false, receiptErr
+	}
+	wantDigest := entity.TransitionDigestFromOperation(operation)
+	return receipt.TransitionDigest == wantDigest &&
+		receipt.TenantID == operation.TenantID &&
+		receipt.Status == string(operation.Status) &&
+		receipt.Stage == string(operation.Stage), nil
+}
+
+type deploymentTransitionReceiptReader interface {
+	SelectDeploymentTransitionReceipt(context.Context, string, int64) (entity.DeploymentTransitionReceipt, error)
 }
 
 func (manager *OperationManager) updateOnce(operation entity.InferenceModelDeploymentOperation) error {
@@ -710,13 +795,29 @@ func isDefinitiveFirestoreRejection(err error) bool {
 	switch err.Error() {
 	case apiError.InvalidPayload,
 		apiError.MissingRecord,
-		apiError.InferenceUpgradeConflict,
 		apiError.ForbiddenAccess,
 		apiError.UnauthorizedAccess:
+		return true
+	case apiError.InferenceUpgradeConflict:
+		// Conflicts are definitive only when the write is known not to have
+		// committed (first attempt / no prior uncertain outcome). Callers that
+		// already saw an uncertain failure must prove durable state instead.
 		return true
 	default:
 		return false
 	}
+}
+
+func (manager *OperationManager) auditBlocksOperation(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) bool {
+	writer, ok := manager.intentWriter()
+	if !ok {
+		return false
+	}
+	blocking, err := writer.BlocksUnsafeContinuation(ctx, operation)
+	return err != nil || blocking
 }
 
 // ReconcileAuditIntents recovers MedLog deployment intents left open after a

@@ -779,6 +779,13 @@ func (bridge medlogAuditBridge) ReconcileInterruptedWrites(ctx context.Context) 
 	return bridge.writer.ReconcileInterruptedWrites(ctx)
 }
 
+func (bridge medlogAuditBridge) BlocksUnsafeContinuation(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) (bool, error) {
+	return bridge.writer.BlocksUnsafeContinuation(ctx, operation)
+}
+
 func (bridge medlogAuditBridge) RecordTransition(
 	ctx context.Context,
 	operation inferenceEntity.InferenceModelDeploymentOperation,
@@ -1436,12 +1443,26 @@ func registerHandlers() {
 		// ReconcileInterrupted advances Sequence and prepareAudit fails closed on
 		// any remaining open intent for the same operation.
 		validationErr = modelDeploymentOperations.ReconcileAuditIntents(reconcileDeploymentsCtx)
-		if validationErr == nil {
-			validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
+		if validationErr != nil {
+			if isSystemicDeploymentRecoveryFailure(validationErr) {
+				cancelDeploymentReconciliation()
+				log.Fatalf("[SERVER] model deployment audit reconciliation failed: %v", validationErr)
+			}
+			log.Printf(
+				"[SERVER] model deployment audit reconciliation incomplete (unsafe operations remain blocked): %v",
+				validationErr,
+			)
 		}
+		validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
 		cancelDeploymentReconciliation()
 		if validationErr != nil {
-			log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+			if isSystemicDeploymentRecoveryFailure(validationErr) {
+				log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+			}
+			log.Printf(
+				"[SERVER] model deployment interrupt reconciliation incomplete: %v",
+				validationErr,
+			)
 		}
 		if retention != nil {
 			retention.Busy = modelDeploymentOperations.HasActiveDeployment
@@ -1468,6 +1489,18 @@ func modelRegistrationImageNamespaces() string {
 		return value
 	}
 	return modelUpgradeImageNamespace()
+}
+
+func isSystemicDeploymentRecoveryFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, medlog.ErrSystemicRecovery) || errors.Is(err, medlog.ErrLocalDurability) {
+		return true
+	}
+	// Joined multi-errors from ReconcileInterruptedWrites may wrap systemic causes.
+	return strings.Contains(err.Error(), medlog.ErrSystemicRecovery.Error()) ||
+		strings.Contains(err.Error(), medlog.ErrLocalDurability.Error())
 }
 
 func modelUpgradeImageNamespace() string {

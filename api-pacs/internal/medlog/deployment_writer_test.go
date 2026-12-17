@@ -2,6 +2,7 @@ package medlog
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -65,7 +66,7 @@ func TestDeploymentWriterCrashBeforeIntentRefusesMutation(t *testing.T) {
 	if err == nil || err.Error() != apiError.InferenceDeploymentAuditUnavailable {
 		t.Fatalf("err=%v", err)
 	}
-	open, _ := store.ListOpenIntents(context.Background(), 10)
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
 	if len(open) != 0 {
 		t.Fatalf("intent leaked: %+v", open)
 	}
@@ -86,9 +87,14 @@ func TestDeploymentWriterCrashAfterIntentBeforeFirestoreAbortsOnReconcile(t *tes
 	if len(docs) != 1 || docs[0].Deployment.FactKind != FactRejected {
 		t.Fatalf("expected rejected fact, got %+v", docs)
 	}
-	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactCommitted)
+	// Aborted intents retire onto the rejected fact key so later transitions
+	// are not quarantined as conflicting replays of committed.
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactRejected)
 	if err != nil || intent.State != IntentAcknowledged {
 		t.Fatalf("intent=%+v err=%v", intent, err)
+	}
+	if _, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactCommitted); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("committed fact key should be free after retire, err=%v", err)
 	}
 }
 
@@ -161,7 +167,7 @@ func TestDeploymentWriterTerminalRetryExhaustionLeavesVisibleRecovery(t *testing
 			t.Fatal("expected failure")
 		}
 	}
-	open, _ := store.ListOpenIntents(context.Background(), 10)
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
 	if len(open) == 0 {
 		t.Fatal("exhausted retries must leave visible recovery work")
 	}
@@ -376,6 +382,23 @@ func (m sequenceMap) SelectInferenceModelDeploymentOperation(_ context.Context, 
 	return op, nil
 }
 
+func (m sequenceMap) SelectDeploymentTransitionReceipt(_ context.Context, operationID string, sequence int64) (entity.DeploymentTransitionReceipt, error) {
+	op, ok := m[operationID]
+	if !ok || op.Sequence != sequence {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.MissingRecord)
+	}
+	return entity.DeploymentTransitionReceipt{
+		OperationID:      op.ID,
+		Sequence:         op.Sequence,
+		TenantID:         op.TenantID,
+		Status:           string(op.Status),
+		Stage:            string(op.Stage),
+		ErrorCode:        op.ErrorCode,
+		TransitionDigest: entity.TransitionDigestFromOperation(op),
+		UpdatedAt:        op.UpdatedAt,
+	}, nil
+}
+
 func TestAppendRejectedAndUncertainEnvelopeConsistency(t *testing.T) {
 	writer, store := testWriter(t)
 	op := sampleOperation(1, entity.InferenceModelDeploymentOperationCompleted)
@@ -546,7 +569,7 @@ func TestReconcileNilOperationsMarksUncertain(t *testing.T) {
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("nil operations must fail closed")
 	}
-	open, _ := store.ListOpenIntents(context.Background(), 10)
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
 	found := false
 	for _, intent := range open {
 		if intent.State == IntentFirestoreUncertain {

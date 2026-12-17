@@ -203,6 +203,9 @@ func (w *DeploymentWriter) PrepareTransition(
 }
 
 // AbortTransition records that the Firestore mutation did not commit.
+// After the rejected outbox fact is durable, the intent is retired from the
+// committed fact key so later legitimate transitions at the same sequence
+// (or the next sequence) are not quarantined as conflicting replays.
 func (w *DeploymentWriter) AbortTransition(
 	ctx context.Context,
 	operation entity.InferenceModelDeploymentOperation,
@@ -219,23 +222,22 @@ func (w *DeploymentWriter) AbortTransition(
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	if intent.State == IntentAcknowledged || intent.State == IntentFirestoreAborted {
+	if intent.State == IntentAcknowledged {
 		return nil
 	}
-	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, ""); err != nil {
-		w.markFailure(ErrCodeLocalUnavailable)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	if intent.State != IntentFirestoreAborted {
+		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreAborted, "")
+		if casErr != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if !ok {
+			// Concurrent acknowledgement or quarantine won.
+			return nil
+		}
+		intent.State = IntentFirestoreAborted
 	}
-	// Append a rejected fact so aborted intents never look like successes.
-	if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
-		return err
-	}
-	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, ""); err != nil {
-		w.markFailure(ErrCodeLocalUnavailable)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	w.markSuccess()
-	return nil
+	return w.reconcileAborted(ctx, intent)
 }
 
 // MarkUncertain records an unknown Firestore outcome and blocks continuation.
@@ -376,9 +378,21 @@ func (w *DeploymentWriter) RecordDenied(
 	if err := w.persistIntent(ctx, doc); err != nil {
 		return err
 	}
+	if w.FailAfterPrepare != nil {
+		if err := w.FailAfterPrepare(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
 	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, ""); err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if w.FailBeforeAppend != nil {
+		if err := w.FailBeforeAppend(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 	}
 	digest, err := DeploymentPayloadDigest(doc.Deployment)
 	if err != nil {
@@ -441,9 +455,21 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 	if err := w.persistIntent(ctx, doc); err != nil {
 		return err
 	}
+	if w.FailAfterPrepare != nil {
+		if err := w.FailAfterPrepare(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
 	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, ""); err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if w.FailBeforeAppend != nil {
+		if err := w.FailBeforeAppend(); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 	}
 	digest, err := DeploymentPayloadDigest(doc.Deployment)
 	if err != nil {
@@ -571,34 +597,11 @@ func (w *DeploymentWriter) quarantineConflict(ctx context.Context, intent Deploy
 }
 
 func (w *DeploymentWriter) appendRejectedFromIntent(ctx context.Context, intent DeploymentIntent) error {
-	var doc Document
-	if err := json.Unmarshal(intent.Document, &doc); err != nil {
-		w.markFailure(ErrCodeValidationRejected)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	if doc.Deployment == nil {
-		w.markFailure(ErrCodeValidationRejected)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	doc.EventID = w.newID()
-	doc.ReceivedTime = FormatTime(w.now())
-	doc.Deployment.FactKind = FactRejected
-	syncDeploymentOutcome(&doc, rejectedOutcome(doc.Deployment.Outcome))
-	if err := doc.Validate(w.now()); err != nil {
-		w.markFailure(ErrCodeValidationRejected)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	rejected, err := w.buildRejectedFromIntent(intent)
 	if err != nil {
-		w.markFailure(ErrCodeValidationRejected)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		return err
 	}
-	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactRejected)
-	if err != nil {
-		w.markFailure(ErrCodeValidationRejected)
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	return w.appendDocument(ctx, &doc, digest, dedupe)
+	return w.appendDocument(ctx, rejected.doc, rejected.digest, rejected.dedupe)
 }
 
 func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent DeploymentIntent) error {

@@ -19,11 +19,17 @@ type operationTestRepository struct {
 	failCreate error
 	// failUpdateErr overrides the default FirestoreError for failUpdates.
 	failUpdateErr error
+	// failUpdateQueue returns errors in order for successive update attempts.
+	failUpdateQueue []error
+	// commitDespiteError, when true, applies the update before returning the queued error
+	// (simulates a committed Firestore transaction with a lost response).
+	commitDespiteError bool
 
 	mu           sync.Mutex
 	items        map[string]entity.InferenceModelDeploymentOperation
 	active       map[string]string
 	updateCounts map[string]int
+	receipts     map[string]map[int64]entity.DeploymentTransitionReceipt
 }
 
 func newOperationTestRepository() *operationTestRepository {
@@ -31,6 +37,7 @@ func newOperationTestRepository() *operationTestRepository {
 		items:        make(map[string]entity.InferenceModelDeploymentOperation),
 		active:       make(map[string]string),
 		updateCounts: make(map[string]int),
+		receipts:     make(map[string]map[int64]entity.DeploymentTransitionReceipt),
 	}
 }
 
@@ -51,6 +58,7 @@ func (repository *operationTestRepository) CreateInferenceModelDeploymentOperati
 	}
 	repository.items[operation.ID] = operation
 	repository.active[key] = operation.ID
+	repository.storeReceiptLocked(operation)
 	return nil
 }
 
@@ -60,12 +68,17 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 ) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
-	if repository.failUpdates > 0 && operation.Terminal() {
+	var queued error
+	if len(repository.failUpdateQueue) > 0 && operation.Terminal() {
+		queued = repository.failUpdateQueue[0]
+		repository.failUpdateQueue = repository.failUpdateQueue[1:]
+	} else if repository.failUpdates > 0 && operation.Terminal() {
 		repository.failUpdates--
 		if repository.failUpdateErr != nil {
-			return repository.failUpdateErr
+			queued = repository.failUpdateErr
+		} else {
+			queued = errors.New(apiError.FirestoreError)
 		}
-		return errors.New(apiError.FirestoreError)
 	}
 	current, exists := repository.items[operation.ID]
 	if !exists {
@@ -74,12 +87,53 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 	if operation.Sequence != current.Sequence+1 {
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}
-	repository.items[operation.ID] = operation
-	repository.updateCounts[operation.ID]++
-	if operation.Terminal() {
-		delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
+	apply := queued == nil || repository.commitDespiteError
+	if apply {
+		repository.items[operation.ID] = operation
+		repository.updateCounts[operation.ID]++
+		repository.storeReceiptLocked(operation)
+		if operation.Terminal() {
+			delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
+		}
+	}
+	if queued != nil {
+		return queued
 	}
 	return nil
+}
+
+func (repository *operationTestRepository) storeReceiptLocked(operation entity.InferenceModelDeploymentOperation) {
+	if repository.receipts[operation.ID] == nil {
+		repository.receipts[operation.ID] = make(map[int64]entity.DeploymentTransitionReceipt)
+	}
+	repository.receipts[operation.ID][operation.Sequence] = entity.DeploymentTransitionReceipt{
+		OperationID:      operation.ID,
+		Sequence:         operation.Sequence,
+		TenantID:         operation.TenantID,
+		Status:           string(operation.Status),
+		Stage:            string(operation.Stage),
+		ErrorCode:        operation.ErrorCode,
+		TransitionDigest: entity.TransitionDigestFromOperation(operation),
+		UpdatedAt:        operation.UpdatedAt,
+	}
+}
+
+func (repository *operationTestRepository) SelectDeploymentTransitionReceipt(
+	_ context.Context,
+	operationID string,
+	sequence int64,
+) (entity.DeploymentTransitionReceipt, error) {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	bySeq, ok := repository.receipts[operationID]
+	if !ok {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.MissingRecord)
+	}
+	receipt, ok := bySeq[sequence]
+	if !ok {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.MissingRecord)
+	}
+	return receipt, nil
 }
 
 func (repository *operationTestRepository) updateCountFor(id string) int {

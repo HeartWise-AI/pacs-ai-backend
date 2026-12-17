@@ -39,6 +39,8 @@ var (
 	ErrLocalDurability         = errors.New("medlog: local deployment durability unavailable")
 	ErrUnsafeContinuation      = errors.New("medlog: uncertain deployment fact blocks continuation")
 	ErrWriterMisconfigured     = errors.New("medlog: deployment writer misconfigured")
+	ErrIntentStateConflict     = errors.New("medlog: deployment intent state conflict")
+	ErrSystemicRecovery        = errors.New("medlog: systemic deployment recovery failure")
 )
 
 // DeploymentIntent is one durable recovery ledger row (not a second hash chain).

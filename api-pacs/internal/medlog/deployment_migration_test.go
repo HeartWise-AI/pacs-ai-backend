@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -114,6 +115,41 @@ func TestDeploymentDatabaseConstraintCoverageSkippedWithoutHarness(t *testing.T)
 	}
 }
 
+func TestMigration000027IsAdditiveAndDataPreserving(t *testing.T) {
+	root := migrationRoot(t)
+	up, err := os.ReadFile(filepath.Join(root, "000027_medlog_deployment_recovery.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile(filepath.Join(root, "000027_medlog_deployment_recovery.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(up)
+	for _, want := range []string{
+		"medlog_deployment_intents_site_actionable_idx",
+		"site_id",
+		"updated_at",
+		"intent_id",
+		"acknowledged",
+		"quarantined",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("up migration missing %q", want)
+		}
+	}
+	if strings.Contains(text, "DROP TABLE") || strings.Contains(text, "DELETE FROM") {
+		t.Fatal("up migration must be additive and data-preserving")
+	}
+	downText := string(down)
+	if !strings.Contains(downText, "Data-preserving") {
+		t.Fatal("down migration must document data-preserving downgrade")
+	}
+	if strings.Contains(downText, "DELETE FROM") {
+		t.Fatal("down migration must not delete rows")
+	}
+}
+
 func TestMigration000026IsAdditiveAndDataPreserving(t *testing.T) {
 	root := migrationRoot(t)
 	up, err := os.ReadFile(filepath.Join(root, "000026_medlog_deployment_writer.up.sql"))
@@ -160,11 +196,14 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		sqlDeploymentGetIntentByFact,
 		sqlDeploymentGetIntentByEventID,
 		sqlDeploymentUpdateIntentState,
-		sqlDeploymentListOpenIntents,
+		sqlDeploymentUpdateIntentStateCAS,
+		sqlDeploymentRetireAbortedIntent,
+		sqlDeploymentListActionableIntents,
 		sqlDeploymentHasBlockingIntent,
 		sqlDeploymentHasOpenIntent,
 		sqlDeploymentAppendOutbox,
 		sqlDeploymentOutboxExists,
+		sqlDeploymentGetOutboxDigest,
 		sqlDeploymentIncrementQuarantine,
 		sqlDeploymentQuarantineTotal,
 		sqlDeploymentSelectOutboxDigest,
@@ -182,8 +221,12 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"source":                    "{}", "request_digest": strings.Repeat("a", 64),
 		"limit":                     100,
 		"reason_code":               ErrCodeConflictingReplay,
+		"from_state":                IntentPersisted,
+		"to_state":                  IntentFirestoreCommitted,
+		"after_updated_at":          time.Time{},
+		"after_intent_id":           "",
 	}
-	if len(statements) < 13 {
+	if len(statements) < 16 {
 		t.Fatalf("expected all named deployment SQL constants, got %d", len(statements))
 	}
 	for _, statement := range statements {

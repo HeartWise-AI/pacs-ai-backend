@@ -23,11 +23,14 @@ type DeploymentStore interface {
 	GetIntentByFact(ctx context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error)
 	GetIntentByEventID(ctx context.Context, eventID string) (DeploymentIntent, error)
 	UpdateIntentState(ctx context.Context, eventID, state, errorCode string) error
-	ListOpenIntents(ctx context.Context, limit int) ([]DeploymentIntent, error)
+	UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error)
+	RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error
+	ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error)
 	HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	HasOpenIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	AppendOutbox(ctx context.Context, doc *Document, digest, dedupeKey string) error
 	OutboxExists(ctx context.Context, eventID string) (bool, error)
+	GetOutboxDigest(ctx context.Context, eventID string) (string, bool, error)
 	IncrementQuarantine(ctx context.Context, siteID, reasonCode string) error
 	QuarantineTotal(ctx context.Context, siteID, reasonCode string) (int64, error)
 }
@@ -77,15 +80,49 @@ const (
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)`
 
-	sqlDeploymentListOpenIntents = `
+	sqlDeploymentUpdateIntentStateCAS = `
+		UPDATE medlog_deployment_intents
+		   SET state = :to_state,
+		       last_error_code = :last_error_code,
+		       attempts = attempts + 1,
+		       quarantined_at = CASE WHEN :to_state = 'quarantined' THEN now() ELSE quarantined_at END,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state = :from_state`
+
+	sqlDeploymentRetireAbortedIntent = `
+		UPDATE medlog_deployment_intents
+		   SET fact_kind = 'rejected',
+		       payload_digest = :payload_digest,
+		       document = CAST(:document AS jsonb),
+		       dedupe_key = :dedupe_key,
+		       state = 'acknowledged',
+		       last_error_code = NULL,
+		       attempts = attempts + 1,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state = 'firestore_aborted'
+		   AND fact_kind = 'committed'`
+
+	sqlDeploymentListActionableIntents = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
 		       operation_id, operation_seq, fact_kind, payload_digest, state, document,
 		       dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
 		       quarantined_at, created_at, updated_at
 		  FROM medlog_deployment_intents
-		 WHERE state <> 'acknowledged'
-		 ORDER BY updated_at
+		 WHERE site_id = :site_id
+		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND (
+		         updated_at > :after_updated_at
+		      OR (updated_at = :after_updated_at AND CAST(intent_id AS text) > :after_intent_id)
+		       )
+		 ORDER BY updated_at, intent_id
 		 LIMIT :limit`
+
+	sqlDeploymentGetOutboxDigest = `
+		SELECT deployment_payload_digest
+		  FROM medlog_outbox
+		 WHERE event_id = CAST(:event_id AS uuid)`
 
 	sqlDeploymentHasBlockingIntent = `
 		SELECT EXISTS (
@@ -291,21 +328,94 @@ func (store *MemoryDeploymentStore) UpdateIntentState(_ context.Context, eventID
 	return nil
 }
 
-func (store *MemoryDeploymentStore) ListOpenIntents(_ context.Context, limit int) ([]DeploymentIntent, error) {
+func (store *MemoryDeploymentStore) UpdateIntentStateCAS(_ context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return false, sql.ErrNoRows
+	}
+	if store.intents[idx].State != fromState {
+		return false, nil
+	}
+	store.intents[idx].State = toState
+	store.intents[idx].LastErrorCode = errorCode
+	store.intents[idx].Attempts++
+	store.intents[idx].UpdatedAt = time.Now().UTC()
+	if toState == IntentQuarantined {
+		now := time.Now().UTC()
+		store.intents[idx].QuarantinedAt = &now
+	}
+	return true, nil
+}
+
+func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return sql.ErrNoRows
+	}
+	intent := store.intents[idx]
+	if intent.State != IntentFirestoreAborted || intent.FactKind != FactCommitted {
+		return ErrIntentStateConflict
+	}
+	oldKey := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, FactCommitted)
+	newKey := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, FactRejected)
+	if other, exists := store.byFact[newKey]; exists && other != idx {
+		return ErrConflictingReplay
+	}
+	delete(store.byFact, oldKey)
+	intent.FactKind = FactRejected
+	intent.PayloadDigest = rejectedDigest
+	intent.Document = append([]byte(nil), rejectedDocument...)
+	intent.DedupeKey = rejectedDedupeKey
+	intent.State = IntentAcknowledged
+	intent.LastErrorCode = ""
+	intent.Attempts++
+	intent.UpdatedAt = time.Now().UTC()
+	store.intents[idx] = intent
+	store.byFact[newKey] = idx
+	return nil
+}
+
+func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if limit <= 0 {
 		limit = 100
 	}
+	siteID = strings.TrimSpace(siteID)
+	afterIntentID = strings.TrimSpace(afterIntentID)
 	out := make([]DeploymentIntent, 0, limit)
 	for _, intent := range store.intents {
-		if !intentIsOpen(intent.State) {
+		if siteID != "" && intent.SiteID != siteID {
 			continue
 		}
-		out = append(out, intent)
-		if len(out) >= limit {
-			break
+		if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+			continue
 		}
+		if !afterUpdatedAt.IsZero() {
+			if intent.UpdatedAt.Before(afterUpdatedAt) {
+				continue
+			}
+			if intent.UpdatedAt.Equal(afterUpdatedAt) && intent.IntentID <= afterIntentID {
+				continue
+			}
+		}
+		out = append(out, intent)
+	}
+	// Stable order by updated_at, intent_id.
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].UpdatedAt.Before(out[i].UpdatedAt) ||
+				(out[j].UpdatedAt.Equal(out[i].UpdatedAt) && out[j].IntentID < out[i].IntentID) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -398,6 +508,16 @@ func (store *MemoryDeploymentStore) OutboxExists(_ context.Context, eventID stri
 	defer store.mu.Unlock()
 	_, ok := store.outbox[strings.TrimSpace(eventID)]
 	return ok, nil
+}
+
+func (store *MemoryDeploymentStore) GetOutboxDigest(_ context.Context, eventID string) (string, bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	row, ok := store.outbox[strings.TrimSpace(eventID)]
+	if !ok {
+		return "", false, nil
+	}
+	return row.Digest, true, nil
 }
 
 func (store *MemoryDeploymentStore) IncrementQuarantine(_ context.Context, siteID, reasonCode string) error {
@@ -521,11 +641,53 @@ func (store *PostgresDeploymentStore) UpdateIntentState(ctx context.Context, eve
 	return err
 }
 
-func (store *PostgresDeploymentStore) ListOpenIntents(ctx context.Context, limit int) ([]DeploymentIntent, error) {
+func (store *PostgresDeploymentStore) UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentUpdateIntentStateCAS, map[string]interface{}{
+		"event_id":        eventID,
+		"from_state":      fromState,
+		"to_state":        toState,
+		"last_error_code": nullString(errorCode),
+	})
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (store *PostgresDeploymentStore) RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error {
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentRetireAbortedIntent, map[string]interface{}{
+		"event_id":       eventID,
+		"payload_digest": rejectedDigest,
+		"document":       string(rejectedDocument),
+		"dedupe_key":     rejectedDedupeKey,
+	})
+	if err != nil {
+		return classifyDeploymentUnique(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrIntentStateConflict
+	}
+	return nil
+}
+
+func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string) ([]DeploymentIntent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	compiled, args, err := sqlx.Named(sqlDeploymentListOpenIntents, map[string]interface{}{"limit": limit})
+	compiled, args, err := sqlx.Named(sqlDeploymentListActionableIntents, map[string]interface{}{
+		"site_id":          siteID,
+		"limit":            limit,
+		"after_updated_at": afterUpdatedAt.UTC(),
+		"after_intent_id":  strings.TrimSpace(afterIntentID),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -627,6 +789,23 @@ func (store *PostgresDeploymentStore) OutboxExists(ctx context.Context, eventID 
 	var exists bool
 	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&exists)
 	return exists, err
+}
+
+func (store *PostgresDeploymentStore) GetOutboxDigest(ctx context.Context, eventID string) (string, bool, error) {
+	compiled, args, err := sqlx.Named(sqlDeploymentGetOutboxDigest, map[string]interface{}{"event_id": eventID})
+	if err != nil {
+		return "", false, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var digest string
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return digest, true, nil
 }
 
 func (store *PostgresDeploymentStore) IncrementQuarantine(ctx context.Context, siteID, reasonCode string) error {

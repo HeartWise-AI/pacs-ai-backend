@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"reflect"
+	"strconv"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/grpc/codes"
@@ -56,6 +57,9 @@ func (repository *InferenceModelDeploymentOperationRepository) CreateInferenceMo
 		}
 		if createErr := transaction.Create(operationRef, operation); createErr != nil {
 			return createErr
+		}
+		if receiptErr := createTransitionReceipt(transaction, operationRef, operation); receiptErr != nil {
+			return receiptErr
 		}
 		return transaction.Create(lockRef, inferenceModelDeploymentLock{
 			OperationID: operation.ID, TenantID: operation.TenantID, ModelID: operation.ModelID, CreatedAt: operation.CreatedAt,
@@ -118,6 +122,9 @@ func (repository *InferenceModelDeploymentOperationRepository) UpdateInferenceMo
 		if setErr := transaction.Set(operationRef, operation); setErr != nil {
 			return setErr
 		}
+		if receiptErr := createTransitionReceipt(transaction, operationRef, operation); receiptErr != nil {
+			return receiptErr
+		}
 		if operation.Terminal() {
 			return transaction.Delete(lockRef)
 		}
@@ -133,6 +140,60 @@ func (repository *InferenceModelDeploymentOperationRepository) UpdateInferenceMo
 		}
 	}
 	return nil
+}
+
+func createTransitionReceipt(
+	transaction *firestore.Transaction,
+	operationRef *firestore.DocumentRef,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	receiptRef := operationRef.Collection(entity.TransitionReceiptSubcollection).Doc(
+		strconv.FormatInt(operation.Sequence, 10),
+	)
+	receipt := entity.DeploymentTransitionReceipt{
+		OperationID:      operation.ID,
+		Sequence:         operation.Sequence,
+		TenantID:         operation.TenantID,
+		Status:           string(operation.Status),
+		Stage:            string(operation.Stage),
+		ErrorCode:        operation.ErrorCode,
+		TransitionDigest: entity.TransitionDigestFromOperation(operation),
+		UpdatedAt:        operation.UpdatedAt,
+	}
+	if err := transaction.Create(receiptRef, receipt); err != nil {
+		if status.Code(err) == codes.AlreadyExists {
+			return errors.New(apiError.InferenceUpgradeConflict)
+		}
+		return err
+	}
+	return nil
+}
+
+func (repository *InferenceModelDeploymentOperationRepository) SelectDeploymentTransitionReceipt(
+	ctx context.Context,
+	operationID string,
+	sequence int64,
+) (entity.DeploymentTransitionReceipt, error) {
+	var receipt entity.DeploymentTransitionReceipt
+	var model entity.InferenceModelDeploymentOperation
+	client, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
+	if err != nil {
+		return receipt, errors.New(apiError.FirestoreError)
+	}
+	defer client.Close()
+	snapshot, err := client.Collection(model.GetModelName()).Doc(operationID).
+		Collection(entity.TransitionReceiptSubcollection).Doc(strconv.FormatInt(sequence, 10)).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return receipt, errors.New(apiError.MissingRecord)
+	}
+	if err != nil {
+		log.Println(err)
+		return receipt, errors.New(apiError.FirestoreError)
+	}
+	if err = snapshot.DataTo(&receipt); err != nil {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.FirestoreError)
+	}
+	return receipt, nil
 }
 
 func (repository *InferenceModelDeploymentOperationRepository) SelectInferenceModelDeploymentOperation(

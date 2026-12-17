@@ -326,7 +326,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		if err == nil {
 			t.Fatal("expected create failure")
 		}
-		open, _ := store.ListOpenIntents(context.Background(), 10)
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "")
 		blocking := false
 		for _, intent := range open {
 			if intent.State == medlog.IntentFirestoreUncertain {
@@ -469,7 +469,7 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 				t.Fatal("expected failure")
 			}
 		}
-		open, _ := store.ListOpenIntents(context.Background(), 10)
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "")
 		if len(open) == 0 {
 			t.Fatal("exhausted retries must leave visible recovery work")
 		}
@@ -512,10 +512,18 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		})
 		store.FailAppendOutbox = false
 
-		// Wrong order: interrupt first must fail closed while intent is open.
+		// Wrong order: interrupt first must skip the unsafe operation without
+		// advancing sequence or inventing an INTERRUPTED fact.
 		managerWrong := recreateManager(store, repo, op.ID, dockerCalls)
-		if err := managerWrong.ReconcileInterrupted(context.Background()); err == nil {
-			t.Fatal("interrupt-before-audit must fail while intent is open")
+		if err := managerWrong.ReconcileInterrupted(context.Background()); err != nil {
+			t.Fatalf("unsafe skip must not fail startup: %v", err)
+		}
+		snapWrong := repo.snapshot(op.ID)
+		if snapWrong.Status != entity.InferenceModelDeploymentOperationPending || snapWrong.Sequence != 1 {
+			t.Fatalf("interrupt must not advance unsafe op: status=%s seq=%d", snapWrong.Status, snapWrong.Sequence)
+		}
+		if *dockerCalls != 0 {
+			t.Fatalf("docker calls=%d", *dockerCalls)
 		}
 
 		managerRight := recreateManager(store, repo, op.ID, dockerCalls)
@@ -882,6 +890,10 @@ func (b medlogIntentBridge) MarkUncertain(ctx context.Context, op entity.Inferen
 
 func (b medlogIntentBridge) ReconcileInterruptedWrites(ctx context.Context) error {
 	return b.writer.ReconcileInterruptedWrites(ctx)
+}
+
+func (b medlogIntentBridge) BlocksUnsafeContinuation(ctx context.Context, op entity.InferenceModelDeploymentOperation) (bool, error) {
+	return b.writer.BlocksUnsafeContinuation(ctx, op)
 }
 
 func (b medlogIntentBridge) RecordTransition(ctx context.Context, op entity.InferenceModelDeploymentOperation, attr DeploymentAuditAttribution) error {

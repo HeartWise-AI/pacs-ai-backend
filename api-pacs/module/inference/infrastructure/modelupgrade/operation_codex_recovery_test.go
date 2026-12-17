@@ -1,0 +1,226 @@
+package modelupgrade
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/logredact"
+	"api-pacs/internal/medlog"
+	"api-pacs/module/access/identity"
+	"api-pacs/module/inference/domain/entity"
+)
+
+// Finding 1: terminal Firestore retry must not falsely reject a successful commit
+// when the first response is lost and the retry returns conflict.
+func TestPersistUpdateLostCommitResponseDoesNotFalseReject(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-f1")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+	}
+	ids := 0
+	writer.NewID = func() string {
+		ids++
+		return "f1aaaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("a", 11) + string(rune('0'+ids%10))
+	}
+	repo := newOperationTestRepository()
+	writer.Operations = repo
+	bridge := medlogIntentBridge{writer: writer}
+
+	dockerCalls := 0
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls++
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{
+			OperationTimeout:    time.Minute,
+			PersistenceTimeout:  time.Second,
+			TerminalRetryDelays: []time.Duration{time.Millisecond},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-lost-commit" }
+	manager.sleep = func(time.Duration) {}
+	var queued func()
+	manager.launch = func(run func()) { queued = run }
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "user-1", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First terminal update commits but returns timeout; retry sees conflict.
+	repo.commitDespiteError = true
+	repo.failUpdateQueue = []error{
+		errors.New(apiError.FirestoreError),
+		errors.New(apiError.InferenceUpgradeConflict),
+	}
+	if queued == nil {
+		t.Fatal("expected queued run")
+	}
+	queued()
+
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatalf("status=%s", snap.Status)
+	}
+	receipt, err := repo.SelectDeploymentTransitionReceipt(context.Background(), op.ID, snap.Sequence)
+	if err != nil {
+		t.Fatalf("missing terminal receipt: %v", err)
+	}
+	if receipt.TransitionDigest != entity.TransitionDigestFromOperation(snap) {
+		t.Fatal("terminal receipt digest mismatch")
+	}
+	docs := store.OutboxDocuments()
+	rejected := 0
+	committedTerminal := 0
+	for _, doc := range docs {
+		if doc.Deployment == nil || doc.Deployment.OperationID != op.ID {
+			continue
+		}
+		switch doc.Deployment.FactKind {
+		case medlog.FactRejected:
+			rejected++
+		case medlog.FactCommitted:
+			if doc.Deployment.Outcome == string(entity.InferenceModelDeploymentOperationCompleted) {
+				committedTerminal++
+			}
+		}
+	}
+	if rejected != 0 {
+		t.Fatalf("false rejection facts=%d", rejected)
+	}
+	if committedTerminal != 1 {
+		t.Fatalf("committed terminal facts=%d want 1", committedTerminal)
+	}
+	if dockerCalls != 1 {
+		t.Fatalf("dockerCalls=%d", dockerCalls)
+	}
+	if len(repo.failUpdateQueue) != 0 {
+		t.Fatalf("unused failUpdateQueue=%d", len(repo.failUpdateQueue))
+	}
+}
+
+// Finding 2: aborted intermediate intents must free the committed fact key so
+// later recovery / finishFailure can proceed from sequence >= 2.
+func TestAbortedIntermediateIntentAllowsLaterTransition(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-f2")
+	t.Setenv("PACS_SITE_ID", "site-a")
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return "f2aaaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("a", 11) + string(rune('0'+ids%10))
+		},
+	}
+	repo := newOperationTestRepository()
+	writer.Operations = repo
+
+	base := entity.InferenceModelDeploymentOperation{
+		ID: "operation-seq2", TenantID: "tenant-1", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status: entity.InferenceModelDeploymentOperationRunning,
+		Stage:  entity.InferenceModelDeploymentStageValidate,
+		Sequence: 2, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	seed := base
+	seed.Sequence = 1
+	seed.Status = entity.InferenceModelDeploymentOperationPending
+	seed.Stage = entity.InferenceModelDeploymentStageResolveActive
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), seed)
+
+	attr := medlog.DeploymentAttributionInput{
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", Origin: "authenticated",
+	}
+	// Establish MedLog succession at seq=1 so seq=2 prepare is valid.
+	if err := writer.PrepareTransition(context.Background(), seed, attr); err != nil {
+		t.Fatalf("prepare seq1=%v last=%s", err, writer.LastErrorCode())
+	}
+	if err := writer.RecordTransition(context.Background(), seed, attr); err != nil {
+		t.Fatalf("record seq1=%v last=%s", err, writer.LastErrorCode())
+	}
+	// Advance durable op to seq=2.
+	if err := repo.UpdateInferenceModelDeploymentOperation(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.PrepareTransition(context.Background(), base, attr); err != nil {
+		t.Fatalf("prepare seq2=%v last=%s", err, writer.LastErrorCode())
+	}
+	if err := writer.AbortTransition(context.Background(), base); err != nil {
+		t.Fatalf("abort=%v last=%s", err, writer.LastErrorCode())
+	}
+	if _, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-1", base.ID, 2, medlog.FactCommitted); err == nil {
+		t.Fatal("committed fact key must be free after abort retirement")
+	}
+	rejected, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-1", base.ID, 2, medlog.FactRejected)
+	if err != nil || rejected.State != medlog.IntentAcknowledged {
+		t.Fatalf("rejected intent=%+v err=%v", rejected, err)
+	}
+
+	// Legitimate later FAILED transition at seq=3 after finishFailure re-read.
+	bridge := medlogIntentBridge{writer: writer}
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, errors.New("forced failure")
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	op := base
+	manager.finishFailure(&op, &UpgradeError{Stage: UpgradeStageValidate, Err: errors.New("forced failure")})
+	snap := repo.snapshot(base.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationFailed {
+		t.Fatalf("status=%s", snap.Status)
+	}
+	if snap.Sequence != 3 {
+		t.Fatalf("sequence=%d want 3", snap.Sequence)
+	}
+
+	// Repeated manager recreation must reconcile without quarantine.
+	writer2 := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", Operations: repo,
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+	}
+	if err := writer2.ReconcileInterruptedWrites(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	total, _ := store.QuarantineTotal(context.Background(), "site-a", medlog.ErrCodeConflictingReplay)
+	if total != 0 {
+		t.Fatalf("quarantine=%d", total)
+	}
+}

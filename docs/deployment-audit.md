@@ -179,39 +179,52 @@ States are per logical fact keyed by
 
 Terminal success for a committed transition is `acknowledged` with
 `fact_kind=committed`. Aborted intents never become successful deployments:
-they close as `firestore_aborted` / `acknowledged` with `fact_kind=rejected`
-(or are left visible as `firestore_uncertain` until resolved).
+they append a `rejected` outbox fact, then **retire** the intent onto
+`fact_kind=rejected` / `acknowledged` so the committed fact key is freed for
+later legitimate transitions. Uncertain outcomes stay visible as
+`firestore_uncertain` until a transition-specific receipt proves commit or
+abort.
+
+Commit proof is an immutable Firestore receipt under
+`transition_receipts/{sequence}` written atomically with the operation
+mutation. `operation.Sequence >= intent.OperationSeq` alone is never enough.
 
 ### Transition matrix
 
 | From | Trigger | To |
 |---|---|---|
 | (none) | `PrepareTransition` validates + inserts intent | `intent_persisted` |
-| `intent_persisted` | Firestore create/update succeeds | `firestore_committed` |
-| `intent_persisted` | Firestore create/update fails closed | `firestore_aborted` |
-| `intent_persisted` | Crash/timeout before outcome known | `firestore_uncertain` (on reconcile when FS cannot be proven) |
-| `firestore_committed` | MedLog outbox append (idempotent) | `medlog_appended` |
-| `medlog_appended` | Local ack of intent | `acknowledged` |
-| any pre-ack | Same fact key, different payload digest | `quarantined` |
-| `quarantined` | Operator resolution (A7.4 / runbook) | remains quarantined until cleared; never auto-overwrite |
+| `intent_persisted` | Firestore create/update succeeds (receipt present) | `firestore_committed` |
+| `intent_persisted` | Firestore create/update fails closed | `firestore_aborted` → retire to `acknowledged` + `fact_kind=rejected` |
+| `intent_persisted` | Crash/timeout; receipt not proven | `firestore_uncertain` |
+| `intent_persisted` (correlation denial/host) | reconcile | append **original** fact (never invent rejection) → `acknowledged` |
+| `firestore_committed` | MedLog outbox append (digest-verified) | `medlog_appended` |
+| `medlog_appended` | CAS ack of intent | `acknowledged` |
+| any pre-ack | Same fact key or outbox digest mismatch | `quarantined` (CAS; never auto-overwrite) |
+| `quarantined` | Operator resolution (A7.4 / runbook) | remains quarantined until cleared |
 
 Identical replay (same event id or same fact key + same digest) is success and
 does not advance a second row. Out-of-order delivery for one operation is
 rejected by `ValidateOperationOrder`; other tenants/operations continue.
+Automatic recovery is site-scoped, paginated, excludes quarantines, and uses
+CAS so stale workers cannot overwrite acknowledgement or quarantine.
 
 ### Failure-boundary matrix
 
 | Boundary | Symptom | Local evidence | Mutation / Docker | Operator action |
 |---|---|---|---|---|
 | Before intent | Prepare fails (DB down, validation) | no intent | refuse new mutation; **zero** Docker calls | restore Postgres; retry Start |
-| After intent / before Firestore | process dies | `intent_persisted` | no FS change | reconcile aborts intent (`rejected`); safe to retry |
-| After Firestore / before MedLog append | process dies | `firestore_committed` or FS seq proves commit | FS advanced; no Docker replay | reconcile **appends** MedLog once |
-| After MedLog append / before ack | process dies | outbox row + `medlog_appended` | none | reconcile acknowledges |
+| After intent / before Firestore | process dies | `intent_persisted` | no FS change | reconcile aborts + retires (`rejected`); safe to retry |
+| After Firestore / before MedLog append | process dies | receipt proves intended transition | FS advanced; no Docker replay | reconcile **appends** MedLog once |
+| Lost terminal FS response + retry conflict | timeout then conflict | receipt + operation match intended digest | treat as success; **no** false rejection | none if proof holds; else keep uncertain |
+| After MedLog append / before ack | process dies | outbox row + `medlog_appended` | none | reconcile acknowledges via CAS |
 | Terminal-event retries exhausted | RecordTransition still failing | intent + FS terminal | lock may release; recovery work remains visible | reconcile appends; never report false success |
 | Local write failure | `RequireAvailable` fails | latch / health check | refuse Start; in-flight still attempts append | restore local durability |
 | Rejected sealing / validation | worker sets `rejected_at` or quarantine | coded error only | no overwrite | fix payload producer; resolve quarantine |
-| Uncertain Firestore outcome | `firestore_uncertain` | visible intent | block unsafe continuation of **that** operation | re-read FS; resolve to committed or aborted |
-| Conflicting replay | digest mismatch on fact key | `quarantined` + metrics | unrelated tenants continue | operator resolution path |
+| Uncertain Firestore outcome | `firestore_uncertain` | visible intent | block unsafe continuation of **that** operation; skip interrupt/ingestion | re-read receipt; resolve to committed or aborted |
+| Conflicting replay | digest mismatch on fact key / outbox | `quarantined` + metrics | unrelated tenants/sites continue | operator resolution path |
+| Systemic recovery failure (DB down / list fail) | `ErrSystemicRecovery` | health check | startup fatals | restore Postgres |
+| Isolated per-op recovery failure | joined non-systemic errors | open/uncertain intents | startup continues; unsafe ops stay blocked | reconcile those ops |
 | Remote Elasticsearch backlog | ship attempts fail | sealed local outbox | deployments still succeed | restore ES; exactly-one delivery on retry |
 
 ### Unit-tested vs integration coverage
@@ -223,17 +236,22 @@ rejected by `ValidateOperationOrder`; other tenants/operations continue.
 
 ### Operator recovery and quarantine
 
-1. List open intents: rows in `medlog_deployment_intents` where `state` is not
-   `acknowledged` (and not resolved quarantine).
-2. For `intent_persisted` with Firestore sequence still below the intent seq →
-   mark aborted; do not invent a committed fact.
-3. For `firestore_committed` / proven FS seq → run reconcile (append-only).
-4. For `firestore_uncertain` → re-read the operation; never guess. Leave the
-   intent visible until committed or aborted is proven.
-5. For `quarantined` → compare digests; never overwrite. Record a non-sensitive
+1. List **actionable** intents for the configured site (paginated by
+   `updated_at, intent_id`): `state NOT IN ('acknowledged','quarantined')`.
+   Quarantines are operator-only and must not starve automatic work.
+2. For `intent_persisted` without a matching `transition_receipts/{seq}` and
+   with Firestore sequence still below the intent seq → abort + retire
+   (`rejected`); do not invent a committed fact.
+3. For `firestore_committed` / receipt-proven transition → reconcile
+   (append-only, verify outbox digest).
+4. For `firestore_uncertain` → re-read the receipt; never guess from sequence
+   alone. Leave the intent visible until committed or aborted is proven.
+5. For correlation denials/host observations → recover the original validated
+   fact identity and meaning; never invent FAILED/rejected.
+6. For `quarantined` → compare digests; never overwrite. Record a non-sensitive
    metric (`medlog_deployment_quarantine_metrics`) and resolve via operator
    procedure (A7.4 may automate fencing; A7.2 only surfaces the conflict).
-6. Error strings use allowlisted codes only — never rejected raw input, PHI,
+7. Error strings use allowlisted codes only — never rejected raw input, PHI,
    secrets, or free-text upstream errors (`%q` / `%s` / `%v` of untrusted text
    forbidden in validation/audit/recovery errors).
 
