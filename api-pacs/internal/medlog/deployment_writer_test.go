@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ func testWriter(t *testing.T) (*DeploymentWriter, *MemoryDeploymentStore) {
 		Now:    func() time.Time { return time.Unix(1700000000, 0).UTC() },
 		NewID: func() string {
 			ids++
-			return "aaaaaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("0", 11) + string(rune('0'+ids%10))
+			return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", ids)
 		},
 	}
 	return writer, store

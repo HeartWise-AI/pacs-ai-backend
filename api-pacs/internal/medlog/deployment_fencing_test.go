@@ -3,6 +3,7 @@ package medlog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -12,7 +13,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 
-	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -259,11 +259,12 @@ func TestResolveOutboxDuplicateSQLMock(t *testing.T) {
 		},
 	}
 	digest := strings.Repeat("a", 64)
+	dedupe := "deploy:site-a:tenant-a:operation-1:1:committed"
 
 	t.Run("no_rows", func(t *testing.T) {
-		mock.ExpectQuery("SELECT deployment_payload_digest").
-			WillReturnError(sql.ErrNoRows)
-		err := store.resolveOutboxDuplicate(context.Background(), doc, digest)
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnError(sql.ErrNoRows)
+		err := store.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
 		if !errors.Is(err, ErrOutboxEvidenceMissing) {
 			t.Fatalf("err=%v", err)
 		}
@@ -271,14 +272,14 @@ func TestResolveOutboxDuplicateSQLMock(t *testing.T) {
 	t.Run("mismatch", func(t *testing.T) {
 		rows := sqlmock.NewRows([]string{"deployment_payload_digest"}).AddRow(strings.Repeat("b", 64))
 		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnRows(rows)
-		err := store.resolveOutboxDuplicate(context.Background(), doc, digest)
+		err := store.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
 		if !errors.Is(err, ErrConflictingReplay) {
 			t.Fatalf("err=%v", err)
 		}
 	})
 	t.Run("unavailable", func(t *testing.T) {
 		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnError(errors.New("db down"))
-		err := store.resolveOutboxDuplicate(context.Background(), doc, digest)
+		err := store.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
 		if err == nil || errors.Is(err, ErrDuplicateDeploymentFact) || errors.Is(err, ErrOutboxEvidenceMissing) {
 			t.Fatalf("err=%v", err)
 		}
@@ -286,7 +287,7 @@ func TestResolveOutboxDuplicateSQLMock(t *testing.T) {
 	t.Run("verified_duplicate", func(t *testing.T) {
 		rows := sqlmock.NewRows([]string{"deployment_payload_digest"}).AddRow(digest)
 		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnRows(rows)
-		err := store.resolveOutboxDuplicate(context.Background(), doc, digest)
+		err := store.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
 		if !errors.Is(err, ErrDuplicateDeploymentFact) {
 			t.Fatalf("err=%v", err)
 		}
@@ -296,27 +297,170 @@ func TestResolveOutboxDuplicateSQLMock(t *testing.T) {
 	}
 }
 
+type evidenceMissingStore struct {
+	*MemoryDeploymentStore
+}
+
+func (store evidenceMissingStore) AppendOutbox(context.Context, *Document, string, string) error {
+	return ErrOutboxEvidenceMissing
+}
+
 func TestAppendDocumentOutboxEvidenceMissingDoesNotSucceed(t *testing.T) {
-	writer, _ := testWriter(t)
-	doc := &Document{
-		EventID:  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-		TenantID: "tenant-a",
-		Deployment: &DeploymentPayload{
-			SiteID: "site-a", OperationID: "operation-1", OperationSeq: 1, FactKind: FactCommitted,
-			Action: ActionTransition, Outcome: "PENDING", Attribution: DeploymentAttribution{Origin: "authenticated"},
-		},
+	writer, mem := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
 	}
-	// Swap store with one that returns evidence missing via AppendOutbox path.
-	mem := NewMemoryDeploymentStore()
-	writer.Store = mem
-	// Pre-plant conflicting digest under same event id so AppendOutbox returns conflict,
-	// then verify evidence-missing path via postgres mock is covered above.
-	_ = mem.AppendOutbox(context.Background(), doc, strings.Repeat("f", 64), "dedupe-a")
-	err := writer.appendDocument(context.Background(), doc, strings.Repeat("a", 64), "dedupe-a")
-	if err == nil || err.Error() != apiError.InferenceDeploymentAuditUnavailable {
-		// Conflicting replay quarantines to audit unavailable.
-		if !errors.Is(err, ErrConflictingReplay) && err.Error() != apiError.InferenceDeploymentAuditUnavailable {
+	intent, err := mem.GetIntentByFact(context.Background(), "site-a", "tenant-a", op.ID, 1, FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Store = evidenceMissingStore{MemoryDeploymentStore: mem}
+	doc := &Document{}
+	if err := json.Unmarshal(intent.Document, doc); err != nil {
+		t.Fatal(err)
+	}
+	err = writer.appendDocument(context.Background(), doc, intent.PayloadDigest, intent.DedupeKey)
+	if !errors.Is(err, ErrOutboxEvidenceMissing) {
+		t.Fatalf("err=%v", err)
+	}
+	if writer.LastErrorCode() != ErrCodeOutboxEvidence {
+		t.Fatalf("code=%s", writer.LastErrorCode())
+	}
+	// Intent remains actionable recovery work (not acknowledged).
+	got, err := mem.GetIntentByEventID(context.Background(), intent.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State == IntentAcknowledged {
+		t.Fatal("evidence-missing must not acknowledge")
+	}
+}
+
+func TestAttemptScopedRejectedReplayMemoryAndSQLMock(t *testing.T) {
+	writer, store := testWriter(t)
+	attr := sampleAttr()
+	// Advance succession so the contested sequence is 5.
+	for seq := int64(1); seq <= 4; seq++ {
+		prior := sampleOperation(seq, entity.InferenceModelDeploymentOperationRunning)
+		if err := writer.PrepareTransition(context.Background(), prior, attr); err != nil {
+			t.Fatalf("seed prepare %d: %v", seq, err)
+		}
+		if err := writer.RecordTransition(context.Background(), prior, attr); err != nil {
+			t.Fatalf("seed record %d: %v", seq, err)
+		}
+	}
+	op := sampleOperation(5, entity.InferenceModelDeploymentOperationRunning)
+
+	var second rejectedFact
+	for i := 0; i < 2; i++ {
+		if err := writer.PrepareTransition(context.Background(), op, attr); err != nil {
+			t.Fatalf("prepare %d: %v", i+1, err)
+		}
+		intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", op.ID, 5, FactCommitted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.AbortTransition(context.Background(), op); err != nil {
+			t.Fatalf("abort %d: %v", i+1, err)
+		}
+		built, err := writer.buildRejectedFromIntent(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second = built
+	}
+	docs := store.OutboxDocuments()
+	rejected := 0
+	for _, doc := range docs {
+		if doc.Deployment != nil && doc.Deployment.FactKind == FactRejected && doc.Deployment.OperationSeq == 5 {
+			rejected++
+		}
+	}
+	if rejected != 2 {
+		t.Fatalf("rejected=%d", rejected)
+	}
+
+	// Identical replay of the second attempt is idempotent.
+	if err := store.AppendOutbox(context.Background(), second.doc, second.digest, second.dedupe); !errors.Is(err, ErrDuplicateDeploymentFact) {
+		t.Fatalf("replay err=%v", err)
+	}
+	// Conflicting digest on the same attempt dedupe quarantines.
+	if err := store.AppendOutbox(context.Background(), second.doc, strings.Repeat("c", 64), second.dedupe); !errors.Is(err, ErrConflictingReplay) {
+		t.Fatalf("conflict err=%v", err)
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pg := &PostgresDeploymentStore{DB: sqlx.NewDb(db, "sqlmock")}
+	doc := second.doc
+	digest := second.digest
+	dedupe := second.dedupe
+
+	t.Run("sqlmock_replay_second_attempt", func(t *testing.T) {
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnError(sql.ErrNoRows)
+		rows := sqlmock.NewRows([]string{"deployment_payload_digest"}).AddRow(digest)
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnRows(rows)
+		err := pg.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
+		if !errors.Is(err, ErrDuplicateDeploymentFact) {
 			t.Fatalf("err=%v", err)
 		}
+	})
+	t.Run("sqlmock_conflict_second_attempt", func(t *testing.T) {
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnError(sql.ErrNoRows)
+		rows := sqlmock.NewRows([]string{"deployment_payload_digest"}).AddRow(strings.Repeat("d", 64))
+		mock.ExpectQuery("SELECT deployment_payload_digest").WillReturnRows(rows)
+		err := pg.resolveOutboxDuplicate(context.Background(), doc, digest, dedupe)
+		if !errors.Is(err, ErrConflictingReplay) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectedOutboxCrashBeforeRetireRecoversStableIdentity(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", op.ID, 1, FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentPersisted, IntentFirestoreAborted, "")
+	if err != nil || !ok {
+		t.Fatalf("cas aborted ok=%v err=%v", ok, err)
+	}
+	intent.State = IntentFirestoreAborted
+	rejected, err := writer.buildRejectedFromIntent(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected.doc.EventID != intent.EventID {
+		t.Fatalf("stable event identity broken: %s vs %s", rejected.doc.EventID, intent.EventID)
+	}
+	if err := store.AppendOutbox(context.Background(), rejected.doc, rejected.digest, rejected.dedupe); err != nil {
+		t.Fatal(err)
+	}
+	// Crash before RetireAbortedIntent: reconcileAborted must finish cleanly.
+	writer2 := &DeploymentWriter{Store: store, SiteID: "site-a", Now: writer.Now, NewID: writer.NewID}
+	if err := writer2.reconcileAborted(context.Background(), intent); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != IntentAcknowledged || got.FactKind != FactRejected {
+		t.Fatalf("state=%s fact=%s", got.State, got.FactKind)
+	}
+	if len(store.OutboxDocuments()) != 1 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
 	}
 }

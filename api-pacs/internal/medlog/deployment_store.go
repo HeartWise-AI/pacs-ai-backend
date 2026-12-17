@@ -220,21 +220,28 @@ const (
 		SELECT COALESCE(total, 0) FROM medlog_deployment_quarantine_metrics
 		 WHERE site_id = :site_id AND reason_code = :reason_code`
 
-	// Lookup existing outbox digest after a unique violation so identical
-	// replays stay idempotent while digest mismatches quarantine.
-	sqlDeploymentSelectOutboxDigest = `
+	sqlDeploymentSelectOutboxDigestByEvent = `
 		SELECT deployment_payload_digest
 		  FROM medlog_outbox
-		 WHERE event_id = CAST(:event_id AS uuid)
-		    OR (
-		         site_id = :site_id
-		     AND tenant_id = :tenant_id
-		     AND operation_id = :operation_id
-		     AND operation_seq = :operation_seq
-		     AND fact_kind = :fact_kind
-		     AND event_type = 'deployment'
-		       )
-		 LIMIT 1`
+		 WHERE event_id = CAST(:event_id AS uuid)`
+
+	// Committed uniqueness is one row per (site, tenant, operation, sequence).
+	sqlDeploymentSelectOutboxDigestCommitted = `
+		SELECT deployment_payload_digest
+		  FROM medlog_outbox
+		 WHERE site_id = :site_id
+		   AND tenant_id = :tenant_id
+		   AND operation_id = :operation_id
+		   AND operation_seq = :operation_seq
+		   AND fact_kind = 'committed'
+		   AND event_type = 'deployment'`
+
+	// Rejected/uncertain attempts are identified by attempt-scoped dedupe_key.
+	sqlDeploymentSelectOutboxDigestByDedupe = `
+		SELECT deployment_payload_digest
+		  FROM medlog_outbox
+		 WHERE dedupe_key = :dedupe_key
+		   AND event_type = 'deployment'`
 )
 
 // MemoryDeploymentStore is an in-process store for unit tests and fault injection.
@@ -990,35 +997,87 @@ func (store *PostgresDeploymentStore) AppendOutbox(ctx context.Context, doc *Doc
 	})
 	classified := classifyDeploymentUnique(err)
 	if errors.Is(classified, ErrDuplicateDeploymentFact) {
-		return store.resolveOutboxDuplicate(ctx, doc, digest)
+		return store.resolveOutboxDuplicate(ctx, doc, digest, dedupeKey)
 	}
 	return classified
 }
 
-func (store *PostgresDeploymentStore) resolveOutboxDuplicate(ctx context.Context, doc *Document, digest string) error {
-	compiled, args, err := sqlx.Named(sqlDeploymentSelectOutboxDigest, map[string]interface{}{
-		"event_id":      doc.EventID,
-		"site_id":       doc.Deployment.SiteID,
-		"tenant_id":     doc.TenantID,
-		"operation_id":  doc.Deployment.OperationID,
-		"operation_seq": doc.Deployment.OperationSeq,
-		"fact_kind":     doc.Deployment.FactKind,
-	})
-	if err != nil {
+func (store *PostgresDeploymentStore) resolveOutboxDuplicate(ctx context.Context, doc *Document, digest, dedupeKey string) error {
+	if doc == nil || doc.Deployment == nil {
+		return ErrInvalid
+	}
+	stored, err := store.lookupOutboxDigestByEvent(ctx, doc.EventID)
+	if err == nil {
+		if stored == digest {
+			return ErrDuplicateDeploymentFact
+		}
+		return ErrConflictingReplay
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	compiled = store.DB.Rebind(compiled)
-	var stored string
-	if err := store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&stored); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrOutboxEvidenceMissing
-		}
+
+	factKind := strings.TrimSpace(doc.Deployment.FactKind)
+	switch factKind {
+	case FactCommitted:
+		stored, err = store.lookupOutboxDigestCommitted(ctx, doc)
+	case FactRejected, FactUncertain:
+		stored, err = store.lookupOutboxDigestByDedupe(ctx, dedupeKey)
+	default:
+		return ErrOutboxEvidenceMissing
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrOutboxEvidenceMissing
+	}
+	if err != nil {
 		return err
 	}
 	if stored == digest {
 		return ErrDuplicateDeploymentFact
 	}
 	return ErrConflictingReplay
+}
+
+func (store *PostgresDeploymentStore) lookupOutboxDigestByEvent(ctx context.Context, eventID string) (string, error) {
+	compiled, args, err := sqlx.Named(sqlDeploymentSelectOutboxDigestByEvent, map[string]interface{}{
+		"event_id": eventID,
+	})
+	if err != nil {
+		return "", err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var stored string
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&stored)
+	return stored, err
+}
+
+func (store *PostgresDeploymentStore) lookupOutboxDigestCommitted(ctx context.Context, doc *Document) (string, error) {
+	compiled, args, err := sqlx.Named(sqlDeploymentSelectOutboxDigestCommitted, map[string]interface{}{
+		"site_id":       doc.Deployment.SiteID,
+		"tenant_id":     doc.TenantID,
+		"operation_id":  doc.Deployment.OperationID,
+		"operation_seq": doc.Deployment.OperationSeq,
+	})
+	if err != nil {
+		return "", err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var stored string
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&stored)
+	return stored, err
+}
+
+func (store *PostgresDeploymentStore) lookupOutboxDigestByDedupe(ctx context.Context, dedupeKey string) (string, error) {
+	compiled, args, err := sqlx.Named(sqlDeploymentSelectOutboxDigestByDedupe, map[string]interface{}{
+		"dedupe_key": strings.TrimSpace(dedupeKey),
+	})
+	if err != nil {
+		return "", err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var stored string
+	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&stored)
+	return stored, err
 }
 
 func (store *PostgresDeploymentStore) OutboxExists(ctx context.Context, eventID string) (bool, error) {

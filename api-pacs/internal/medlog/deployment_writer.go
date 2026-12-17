@@ -755,7 +755,8 @@ func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent
 		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	doc.EventID = w.newID()
+	// Stable event identity across crash/replay of the same uncertain attempt.
+	doc.EventID = intent.EventID
 	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactUncertain
 	outcome := strings.TrimSpace(doc.Deployment.Outcome)

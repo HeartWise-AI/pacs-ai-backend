@@ -250,7 +250,9 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		sqlDeploymentGetOutboxDigest,
 		sqlDeploymentIncrementQuarantine,
 		sqlDeploymentQuarantineTotal,
-		sqlDeploymentSelectOutboxDigest,
+		sqlDeploymentSelectOutboxDigestByEvent,
+		sqlDeploymentSelectOutboxDigestCommitted,
+		sqlDeploymentSelectOutboxDigestByDedupe,
 	}
 	args := map[string]interface{}{
 		"intent_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",

@@ -533,7 +533,8 @@ func (w *DeploymentWriter) buildRejectedFromIntent(intent DeploymentIntent) (rej
 		w.markFailure(ErrCodeValidationRejected)
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	doc.EventID = w.newID()
+	// Stable event identity across crash/replay of the same attempt.
+	doc.EventID = intent.EventID
 	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactRejected
 	syncDeploymentOutcome(&doc, rejectedOutcome(doc.Deployment.Outcome))

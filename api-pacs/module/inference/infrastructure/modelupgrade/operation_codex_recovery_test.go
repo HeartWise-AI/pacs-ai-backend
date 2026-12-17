@@ -3,6 +3,7 @@ package modelupgrade
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -237,7 +238,7 @@ func TestManagerDoubleAbortThenCommitSameSequence(t *testing.T) {
 		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
 		NewID: func() string {
 			ids++
-			return "f4baaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("a", 11) + string(rune('0'+ids%10))
+			return fmt.Sprintf("f4baaaaa-bbbb-4ccc-8ddd-%012d", ids)
 		},
 	}
 	repo := newOperationTestRepository()
@@ -308,15 +309,16 @@ func TestManagerDoubleAbortThenCommitSameSequence(t *testing.T) {
 	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
 	manager.sleep = func(time.Duration) {}
 
-	// Legitimate seq=2 Firestore commit + MedLog append after two aborted attempts.
-	if err := repo.UpdateInferenceModelDeploymentOperation(context.Background(), seq2); err != nil {
-		t.Fatal(err)
+	// Legitimate seq=2 via real manager ordering: prepare → Firestore → MedLog.
+	ctx := context.Background()
+	if err := manager.prepareAudit(ctx, seq2); err != nil {
+		t.Fatalf("prepareAudit: %v", err)
 	}
-	if err := writer.PrepareTransition(context.Background(), seq2, attr); err != nil {
-		t.Fatal(err)
+	if err := manager.updateOnce(seq2); err != nil {
+		t.Fatalf("firestore update: %v", err)
 	}
-	if err := writer.RecordTransition(context.Background(), seq2, attr); err != nil {
-		t.Fatal(err)
+	if err := manager.recordAuditWithRetry(seq2); err != nil {
+		t.Fatalf("medlog append: %v", err)
 	}
 	if dockerCalls != 0 {
 		t.Fatalf("dockerCalls=%d", dockerCalls)
