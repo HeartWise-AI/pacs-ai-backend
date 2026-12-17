@@ -52,7 +52,9 @@ func (w *DeploymentWriter) reconcileOne(
 	case IntentFirestoreCommitted:
 		return w.reconcileAppend(ctx, intent)
 	case IntentFirestoreAborted:
-		_ = w.appendRejectedFromIntent(ctx, intent)
+		if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+			return err
+		}
 		return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
 	case IntentFirestoreUncertain:
 		return w.reconcileUncertain(ctx, operations, intent)
@@ -69,38 +71,67 @@ func (w *DeploymentWriter) reconcilePersisted(
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
 ) error {
-	if operations == nil || IsCorrelationOperationID(intent.OperationID) {
-		// No FS probe available: abort rather than invent a commit.
-		_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, "")
-		_ = w.appendRejectedFromIntent(ctx, intent)
-		return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
+	if IsCorrelationOperationID(intent.OperationID) {
+		// Correlation facts never land in Firestore operations; abort locally.
+		return w.abortPersistedIntent(ctx, intent)
+	}
+	if operations == nil {
+		// Fail closed: never invent an abort without probing Firestore.
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreUncertain, ErrCodeFirestoreUncertain); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if err := w.appendUncertainFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+			return err
+		}
+		w.markFailure(ErrCodeFirestoreUncertain)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
-		// Missing operation means the mutation never landed — abort.
-		// Other read failures are uncertain and block unsafe continuation.
 		if err.Error() == apiError.MissingRecord {
-			_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, "")
-			_ = w.appendRejectedFromIntent(ctx, intent)
-			return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
+			return w.abortPersistedIntent(ctx, intent)
 		}
-		_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
-		_ = w.appendUncertainFromIntent(ctx, intent)
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreUncertain, ErrCodeFirestoreUncertain); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if err := w.appendUncertainFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+			return err
+		}
 		w.markFailure(ErrCodeFirestoreUncertain)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if op.TenantID != intent.TenantID {
-		_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentQuarantined, ErrCodeConflictingReplay)
-		_ = w.Store.IncrementQuarantine(ctx, intent.SiteID, ErrCodeConflictingReplay)
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentQuarantined, ErrCodeConflictingReplay); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if err := w.Store.IncrementQuarantine(ctx, intent.SiteID, ErrCodeConflictingReplay); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		w.markFailure(ErrCodeConflictingReplay)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if op.Sequence >= intent.OperationSeq {
-		_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreCommitted, "")
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreCommitted, ""); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 		return w.reconcileAppend(ctx, intent)
 	}
-	// Firestore never reached this sequence — abort; do not invent success.
-	_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, "")
-	_ = w.appendRejectedFromIntent(ctx, intent)
+	return w.abortPersistedIntent(ctx, intent)
+}
+
+func (w *DeploymentWriter) abortPersistedIntent(ctx context.Context, intent DeploymentIntent) error {
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+		return err
+	}
 	return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
 }
 
@@ -110,18 +141,50 @@ func (w *DeploymentWriter) reconcileUncertain(
 	intent DeploymentIntent,
 ) error {
 	if operations == nil {
+		w.markFailure(ErrCodeFirestoreUncertain)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
+		if err.Error() == apiError.MissingRecord {
+			if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, ""); err != nil {
+				w.markFailure(ErrCodeLocalUnavailable)
+				return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+			}
+			if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+				return err
+			}
+			return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
+		}
+		w.markFailure(ErrCodeFirestoreUncertain)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if op.TenantID != intent.TenantID {
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentQuarantined, ErrCodeConflictingReplay); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if err := w.Store.IncrementQuarantine(ctx, intent.SiteID, ErrCodeConflictingReplay); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		w.markFailure(ErrCodeConflictingReplay)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if op.Sequence >= intent.OperationSeq {
-		_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreCommitted, "")
+		if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreCommitted, ""); err != nil {
+			w.markFailure(ErrCodeLocalUnavailable)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 		return w.reconcileAppend(ctx, intent)
 	}
-	_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, "")
-	_ = w.appendRejectedFromIntent(ctx, intent)
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentFirestoreAborted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
+		return err
+	}
 	return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
 }
 
@@ -142,7 +205,8 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 		}
 	}
 	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentMedLogAppended, ""); err != nil {
-		return err
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	return w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
 }

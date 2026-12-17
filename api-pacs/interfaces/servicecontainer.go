@@ -1432,9 +1432,12 @@ func registerHandlers() {
 			context.Background(),
 			modelUpgradeDuration("MODEL_DEPLOYMENT_RECONCILIATION_TIMEOUT_SECONDS", 30*time.Second),
 		)
-		validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
+		// Close open MedLog intents before interrupting non-terminal operations.
+		// ReconcileInterrupted advances Sequence and prepareAudit fails closed on
+		// any remaining open intent for the same operation.
+		validationErr = modelDeploymentOperations.ReconcileAuditIntents(reconcileDeploymentsCtx)
 		if validationErr == nil {
-			validationErr = modelDeploymentOperations.ReconcileAuditIntents(reconcileDeploymentsCtx)
+			validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
 		}
 		cancelDeploymentReconciliation()
 		if validationErr != nil {

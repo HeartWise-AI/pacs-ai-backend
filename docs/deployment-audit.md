@@ -231,7 +231,7 @@ rejected by `ValidateOperationOrder`; other tenants/operations continue.
 4. For `firestore_uncertain` → re-read the operation; never guess. Leave the
    intent visible until committed or aborted is proven.
 5. For `quarantined` → compare digests; never overwrite. Record a non-sensitive
-   metric (`medlog_deployment_quarantine_total`) and resolve via operator
+   metric (`medlog_deployment_quarantine_metrics`) and resolve via operator
    procedure (A7.4 may automate fencing; A7.2 only surfaces the conflict).
 6. Error strings use allowlisted codes only — never rejected raw input, PHI,
    secrets, or free-text upstream errors (`%q` / `%s` / `%v` of untrusted text

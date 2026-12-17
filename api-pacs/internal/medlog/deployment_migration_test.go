@@ -155,32 +155,19 @@ func TestMigration000026IsAdditiveAndDataPreserving(t *testing.T) {
 
 func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 	statements := []string{
-		`
-		INSERT INTO medlog_deployment_intents (
-			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
-			fact_kind, payload_digest, state, document, dedupe_key, last_error_code
-		) VALUES (
-			CAST(:intent_id AS uuid), CAST(:event_id AS uuid), :site_id, :tenant_id, :operation_id, :operation_seq,
-			:fact_kind, :payload_digest, :state, CAST(:document AS jsonb), :dedupe_key, :last_error_code
-		)`,
-		`
-		UPDATE medlog_deployment_intents
-		   SET state = :state,
-		       last_error_code = :last_error_code,
-		       attempts = attempts + 1,
-		       quarantined_at = CASE WHEN :state = 'quarantined' THEN now() ELSE quarantined_at END,
-		       updated_at = now()
-		 WHERE event_id = CAST(:event_id AS uuid)`,
-		`
-		INSERT INTO medlog_outbox (
-			event_id, tenant_id, event_type, run_id, event_time, producer,
-			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
-			source, dedupe_key, request_digest
-		) VALUES (
-			CAST(:event_id AS uuid), :tenant_id, :event_type, :run_id, :event_time, :producer,
-			:site_id, :operation_id, :operation_seq, :fact_kind, :deployment_payload_digest,
-			CAST(:source AS jsonb), :dedupe_key, :request_digest
-		)`,
+		sqlDeploymentLastOperationSeq,
+		sqlDeploymentInsertIntent,
+		sqlDeploymentGetIntentByFact,
+		sqlDeploymentGetIntentByEventID,
+		sqlDeploymentUpdateIntentState,
+		sqlDeploymentListOpenIntents,
+		sqlDeploymentHasBlockingIntent,
+		sqlDeploymentHasOpenIntent,
+		sqlDeploymentAppendOutbox,
+		sqlDeploymentOutboxExists,
+		sqlDeploymentIncrementQuarantine,
+		sqlDeploymentQuarantineTotal,
+		sqlDeploymentSelectOutboxDigest,
 	}
 	args := map[string]interface{}{
 		"intent_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -193,11 +180,16 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"event_time": testNow, "producer": ProducerAPIPacs,
 		"deployment_payload_digest": strings.Repeat("a", 64),
 		"source":                    "{}", "request_digest": strings.Repeat("a", 64),
+		"limit":                     100,
+		"reason_code":               ErrCodeConflictingReplay,
+	}
+	if len(statements) < 13 {
+		t.Fatalf("expected all named deployment SQL constants, got %d", len(statements))
 	}
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)
 		if err != nil {
-			t.Fatalf("named: %v", err)
+			t.Fatalf("named: %v\n%s", err, statement)
 		}
 		if strings.Contains(compiled, "::") {
 			t.Fatalf("named compilation left :: cast: %s", compiled)

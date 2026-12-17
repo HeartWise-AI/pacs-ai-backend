@@ -213,6 +213,12 @@ func buildDeploymentOutboxDocument(row OutboxRow, received time.Time) (*Document
 	if document.EventType != Deployment || document.Deployment == nil {
 		return nil, invalid("deployment outbox source is invalid")
 	}
+	if document.EventID != "" && !strings.EqualFold(document.EventID, row.EventID) {
+		return nil, invalid("deployment event_id does not match outbox row")
+	}
+	if document.TenantID != "" && document.TenantID != row.TenantID {
+		return nil, invalid("deployment tenant_id does not match outbox row")
+	}
 	if document.EventID == "" {
 		document.EventID = strings.ToLower(row.EventID)
 	}

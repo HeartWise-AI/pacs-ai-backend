@@ -230,7 +230,10 @@ func (w *DeploymentWriter) AbortTransition(
 	if err := w.appendRejectedFromIntent(ctx, intent); err != nil && !errors.Is(err, ErrDuplicateDeploymentFact) {
 		return err
 	}
-	_ = w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, "")
+	if err := w.Store.UpdateIntentState(ctx, intent.EventID, IntentAcknowledged, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	w.markSuccess()
 	return nil
 }
@@ -388,7 +391,10 @@ func (w *DeploymentWriter) RecordDenied(
 	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
 		return err
 	}
-	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, "")
+	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	w.markSuccess()
 	return nil
 }
@@ -435,13 +441,27 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 	if err := w.persistIntent(ctx, doc); err != nil {
 		return err
 	}
-	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, "")
-	digest, _ := DeploymentPayloadDigest(doc.Deployment)
-	dedupe, _ := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentFirestoreCommitted, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	digest, err := DeploymentPayloadDigest(doc.Deployment)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, doc.Deployment.FactKind)
+	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
 		return err
 	}
-	_ = w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, "")
+	if err := w.Store.UpdateIntentState(ctx, doc.EventID, IntentAcknowledged, ""); err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	w.markSuccess()
 	return nil
 }
@@ -553,22 +573,29 @@ func (w *DeploymentWriter) quarantineConflict(ctx context.Context, intent Deploy
 func (w *DeploymentWriter) appendRejectedFromIntent(ctx context.Context, intent DeploymentIntent) error {
 	var doc Document
 	if err := json.Unmarshal(intent.Document, &doc); err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if doc.Deployment == nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	doc.EventID = w.newID()
+	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactRejected
-	if doc.Deployment.Outcome == "" {
-		doc.Deployment.Outcome = "FAILED"
+	syncDeploymentOutcome(&doc, rejectedOutcome(doc.Deployment.Outcome))
+	if err := doc.Validate(w.now()); err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	digest, err := DeploymentPayloadDigest(doc.Deployment)
 	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactRejected)
 	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	return w.appendDocument(ctx, &doc, digest, dedupe)
@@ -577,22 +604,56 @@ func (w *DeploymentWriter) appendRejectedFromIntent(ctx context.Context, intent 
 func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent DeploymentIntent) error {
 	var doc Document
 	if err := json.Unmarshal(intent.Document, &doc); err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if doc.Deployment == nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	doc.EventID = w.newID()
+	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactUncertain
+	outcome := strings.TrimSpace(doc.Deployment.Outcome)
+	if outcome == "" {
+		outcome = "FAILED"
+	}
+	syncDeploymentOutcome(&doc, outcome)
+	if err := doc.Validate(w.now()); err != nil {
+		w.markFailure(ErrCodeValidationRejected)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	digest, err := DeploymentPayloadDigest(doc.Deployment)
 	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactUncertain)
 	if err != nil {
+		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	return w.appendDocument(ctx, &doc, digest, dedupe)
+}
+
+func rejectedOutcome(current string) string {
+	switch strings.TrimSpace(current) {
+	case "DENIED":
+		return "DENIED"
+	case "INTERRUPTED":
+		return "INTERRUPTED"
+	default:
+		// Never seal COMPLETED (or other success/in-flight outcomes) on FactRejected.
+		return "FAILED"
+	}
+}
+
+func syncDeploymentOutcome(doc *Document, outcome string) {
+	if doc == nil || doc.Deployment == nil {
+		return
+	}
+	doc.Deployment.Outcome = outcome
+	doc.Status = &Code{System: SystemDeploymentOutcome, Code: outcome}
 }
 
 func (w *DeploymentWriter) draftFromOperation(
@@ -665,9 +726,15 @@ func principalFromAttr(tenantID, siteID string, attr DeploymentAttributionInput)
 	origin := strings.TrimSpace(attr.Origin)
 	switch origin {
 	case "agent":
+		if strings.TrimSpace(attr.DelegatedHuman) != "" {
+			return identity.Principal{
+				Kind: identity.KindDelegated, Subject: attr.AgentID, ServiceID: attr.AgentID,
+				OnBehalfOf: attr.DelegatedHuman, TenantID: tenantID, SiteID: siteID,
+			}
+		}
 		return identity.Principal{
 			Kind: identity.KindMachine, Subject: attr.AgentID, ServiceID: attr.AgentID,
-			TenantID: tenantID, SiteID: siteID, OnBehalfOf: attr.DelegatedHuman,
+			TenantID: tenantID, SiteID: siteID,
 		}
 	case "automatic":
 		return identity.Principal{
@@ -704,7 +771,9 @@ func allowReason(code string) string {
 	if deploymentReasonCodes[code] {
 		return code
 	}
-	return "DENIED"
+	// Unknown codes are dropped rather than remapped to DENIED, which would
+	// mislabel non-authorization failures as access denials.
+	return ""
 }
 
 func firstNonEmpty(values ...string) string {

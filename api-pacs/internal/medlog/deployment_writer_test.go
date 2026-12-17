@@ -2,6 +2,7 @@ package medlog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -373,4 +374,309 @@ func (m sequenceMap) SelectInferenceModelDeploymentOperation(_ context.Context, 
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.MissingRecord)
 	}
 	return op, nil
+}
+
+func TestAppendRejectedAndUncertainEnvelopeConsistency(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationCompleted)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.appendRejectedFromIntent(context.Background(), intent); err != nil {
+		t.Fatal(err)
+	}
+	docs := store.OutboxDocuments()
+	if len(docs) != 1 {
+		t.Fatalf("docs=%d", len(docs))
+	}
+	doc := docs[0]
+	if doc.Deployment.FactKind != FactRejected {
+		t.Fatalf("fact=%s", doc.Deployment.FactKind)
+	}
+	if doc.Deployment.Outcome != "FAILED" {
+		t.Fatalf("outcome=%s", doc.Deployment.Outcome)
+	}
+	if doc.Status == nil || doc.Status.Code != "FAILED" || doc.Status.System != SystemDeploymentOutcome {
+		t.Fatalf("status=%+v", doc.Status)
+	}
+	if err := doc.Validate(writer.now()); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	row := OutboxRow{
+		EventID: doc.EventID, TenantID: doc.TenantID, EventType: Deployment,
+		Source: mustMarshalJSON(t, doc),
+	}
+	built, err := buildDeploymentOutboxDocument(row, writer.now())
+	if err != nil {
+		t.Fatalf("buildDeploymentOutboxDocument: %v", err)
+	}
+	if built.Deployment.Outcome != "FAILED" {
+		t.Fatalf("built outcome=%s", built.Deployment.Outcome)
+	}
+
+	writer2, store2 := testWriter(t)
+	writer2.NewID = func() string { return "aaaaaaaa-bbbb-4ccc-8ddd-111111111111" }
+	op2 := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	op2.ID = "operation-uncertain"
+	if err := writer2.PrepareTransition(context.Background(), op2, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	intent2, err := store2.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-uncertain", 1, FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer2.appendUncertainFromIntent(context.Background(), intent2); err != nil {
+		t.Fatal(err)
+	}
+	udocs := store2.OutboxDocuments()
+	if len(udocs) != 1 || udocs[0].Deployment.FactKind != FactUncertain {
+		t.Fatalf("uncertain docs=%+v", udocs)
+	}
+	if udocs[0].Status == nil || udocs[0].Status.Code != udocs[0].Deployment.Outcome {
+		t.Fatalf("uncertain envelope mismatch: %+v", udocs[0])
+	}
+	if err := udocs[0].Validate(writer2.now()); err != nil {
+		t.Fatalf("uncertain validate: %v", err)
+	}
+}
+
+func TestPrincipalFromAttrDelegatedAgentParity(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	attr := DeploymentAttributionInput{
+		Origin: "agent", AgentID: "agent-svc-1", DelegatedHuman: "human-1",
+		RequestingHuman: "human-1", EffectivePrincipal: "human-1",
+	}
+	if err := writer.PrepareTransition(context.Background(), op, attr); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op, attr); err != nil {
+		t.Fatal(err)
+	}
+	docs := store.OutboxDocuments()
+	if len(docs) != 1 {
+		t.Fatalf("docs=%d", len(docs))
+	}
+	got := docs[0].Deployment.Attribution
+	if got.Origin != DeploymentOriginAgent {
+		t.Fatalf("origin=%s", got.Origin)
+	}
+	if got.AgentID == "" || got.DelegatedHuman == "" || got.RequestingHuman == "" {
+		t.Fatalf("delegated attribution dropped: %+v", got)
+	}
+	if got.EffectiveActor == "" || got.EffectiveActor != got.DelegatedHuman {
+		t.Fatalf("effective actor=%s delegated=%s", got.EffectiveActor, got.DelegatedHuman)
+	}
+}
+
+func TestBuildDeploymentOutboxDocumentRejectsIdentityMismatch(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	doc := store.OutboxDocuments()[0]
+	raw := mustMarshalJSON(t, doc)
+
+	_, err := buildDeploymentOutboxDocument(OutboxRow{
+		EventID: "ffffffff-ffff-4fff-8fff-ffffffffffff", TenantID: doc.TenantID,
+		EventType: Deployment, Source: raw,
+	}, writer.now())
+	if err == nil {
+		t.Fatal("event_id mismatch accepted")
+	}
+
+	_, err = buildDeploymentOutboxDocument(OutboxRow{
+		EventID: doc.EventID, TenantID: "other-tenant",
+		EventType: Deployment, Source: raw,
+	}, writer.now())
+	if err == nil {
+		t.Fatal("tenant_id mismatch accepted")
+	}
+}
+
+func TestAllowReasonDropsUnknownNonDenialCodes(t *testing.T) {
+	if got := allowReason("NOT_A_REAL_CODE"); got != "" {
+		t.Fatalf("got=%q", got)
+	}
+	if got := allowReason(apiError.ForbiddenAccess); got != apiError.ForbiddenAccess {
+		t.Fatalf("got=%q", got)
+	}
+}
+
+func TestReconcileUncertainTenantMismatchQuarantines(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", "operation-1", 1, FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.UpdateIntentState(context.Background(), intent.EventID, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
+	writer.Operations = sequenceMap{
+		"operation-1": {
+			ID: "operation-1", TenantID: "tenant-other", Sequence: 1,
+		},
+	}
+	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
+		t.Fatal("expected quarantine")
+	}
+	total, _ := store.QuarantineTotal(context.Background(), "site-a", ErrCodeConflictingReplay)
+	if total < 1 {
+		t.Fatalf("quarantine=%d", total)
+	}
+}
+
+func TestReconcileNilOperationsMarksUncertain(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	writer.Operations = nil
+	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
+		t.Fatal("nil operations must fail closed")
+	}
+	open, _ := store.ListOpenIntents(context.Background(), 10)
+	found := false
+	for _, intent := range open {
+		if intent.State == IntentFirestoreUncertain {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected uncertain intent, open=%+v", open)
+	}
+}
+
+func TestSanitizedErrorsNeverEchoSensitiveMarkers(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	op.ErrorCode = "password=supersecret token=abc Authorization: Bearer xyz"
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range store.OutboxDocuments() {
+		raw := string(mustMarshalJSON(t, doc))
+		for _, marker := range []string{"supersecret", "Bearer xyz", "password=supersecret"} {
+			if strings.Contains(raw, marker) {
+				t.Fatalf("sensitive marker leaked: %s", marker)
+			}
+		}
+		if doc.Deployment.ReasonCode != "" {
+			t.Fatalf("unknown error code should be dropped, got %s", doc.Deployment.ReasonCode)
+		}
+	}
+}
+
+func TestConcurrentReconcileInterruptedWritesIdempotent(t *testing.T) {
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	store.FailAppendOutbox = true
+	_ = writer.RecordTransition(context.Background(), op, sampleAttr())
+	store.FailAppendOutbox = false
+	writer.Operations = sequenceMap{"operation-1": op}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- writer.ReconcileInterruptedWrites(context.Background())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	if len(store.OutboxDocuments()) != 1 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestActivationDigestLineageV1V2Rollback(t *testing.T) {
+	writer, store := testWriter(t)
+	digests := []string{
+		"sha256:" + strings.Repeat("1", 64),
+		"sha256:" + strings.Repeat("2", 64),
+		"sha256:" + strings.Repeat("1", 64),
+	}
+	statuses := []entity.InferenceModelDeploymentOperationStatus{
+		entity.InferenceModelDeploymentOperationPending,
+		entity.InferenceModelDeploymentOperationCompleted,
+		entity.InferenceModelDeploymentOperationRolledBack,
+	}
+	for i := range digests {
+		op := sampleOperation(int64(i+1), statuses[i])
+		op.ID = "operation-lineage"
+		op.RequestedImageDigest = digests[i]
+		op.Active = &entity.InferenceModelDeployment{ImageDigest: digests[i], ModelVersion: "v"}
+		writer.NewID = func() string {
+			return "ffffffff-bbbb-4ccc-8ddd-" + strings.Repeat(string(rune('a'+i)), 12)
+		}
+		if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+			t.Fatalf("seq %d prepare: %v", i+1, err)
+		}
+		if err := writer.RecordTransition(context.Background(), op, sampleAttr()); err != nil {
+			t.Fatalf("seq %d record: %v", i+1, err)
+		}
+	}
+	var lineage []string
+	for _, doc := range store.OutboxDocuments() {
+		if doc.Deployment != nil && doc.Deployment.OperationID == "operation-lineage" {
+			lineage = append(lineage, doc.Deployment.Target.ImageDigest)
+		}
+	}
+	if len(lineage) != 3 {
+		t.Fatalf("lineage=%v", lineage)
+	}
+	if lineage[0] == lineage[1] || lineage[1] == lineage[2] {
+		t.Fatalf("expected distinct V1/V2 then rollback digest lineage: %v", lineage)
+	}
+	if lineage[0] != lineage[2] {
+		t.Fatalf("rollback should restore V1 digest: %v", lineage)
+	}
+}
+
+func TestOutOfOrderPrepareRejected(t *testing.T) {
+	writer, _ := testWriter(t)
+	op1 := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := writer.PrepareTransition(context.Background(), op1, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op1, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	op3 := sampleOperation(3, entity.InferenceModelDeploymentOperationRunning)
+	if err := writer.PrepareTransition(context.Background(), op3, sampleAttr()); err == nil {
+		t.Fatal("out-of-order seq must fail")
+	}
+}
+
+func mustMarshalJSON(t *testing.T, v interface{}) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

@@ -217,10 +217,15 @@ func (manager *OperationManager) Start(
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
-		_ = manager.abortAudit(ctx, operation)
+		_ = manager.handleFirestoreWriteFailure(ctx, operation, err)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	if err := manager.recordAudit(ctx, operation); err != nil {
+		// MedLog intents: leave seq=1 for ReconcileAuditIntents; do not advance
+		// Firestore to a FAILED seq=2 without the intent/audit lifecycle.
+		if _, ok := manager.intentWriter(); ok {
+			return entity.InferenceModelDeploymentOperation{}, err
+		}
 		now = manager.now().UnixMilli()
 		operation.Status = entity.InferenceModelDeploymentOperationFailed
 		operation.ErrorCode = apiError.InferenceDeploymentAuditUnavailable
@@ -291,9 +296,9 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		}
 		prepareCancel()
 		if updateErr := manager.updateOnce(operation); updateErr != nil {
-			abortCtx, abortCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-			_ = manager.abortAudit(abortCtx, operation)
-			abortCancel()
+			failCtx, failCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+			_ = manager.handleFirestoreWriteFailure(failCtx, operation, updateErr)
+			failCancel()
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
 			continue
 		}
@@ -475,7 +480,7 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 		return err
 	}
 	if err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); err != nil {
-		_ = manager.abortAudit(ctx, operation)
+		_ = manager.handleFirestoreWriteFailure(ctx, operation, err)
 		return err
 	}
 	if err := manager.recordAudit(ctx, operation); err != nil {
@@ -623,9 +628,9 @@ func (manager *OperationManager) persistTerminal(operation entity.InferenceModel
 	}
 	cancel()
 	if err := manager.persistUpdate(operation); err != nil {
-		abortCtx, abortCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-		_ = manager.abortAudit(abortCtx, operation)
-		abortCancel()
+		failCtx, failCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		_ = manager.handleFirestoreWriteFailure(failCtx, operation, err)
+		failCancel()
 		return err
 	}
 	if err := manager.recordAuditWithRetry(operation); err != nil {
@@ -668,6 +673,50 @@ func (manager *OperationManager) abortAudit(
 		return nil
 	}
 	return writer.AbortTransition(ctx, operation)
+}
+
+func (manager *OperationManager) markUncertainAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	writer, ok := manager.intentWriter()
+	if !ok {
+		return nil
+	}
+	return writer.MarkUncertain(ctx, operation)
+}
+
+// handleFirestoreWriteFailure classifies Firestore mutation failures.
+// Definitive rejections abort the intent; timeouts/unavailable/unknown outcomes
+// mark uncertain so unsafe continuation is blocked until reconciled.
+func (manager *OperationManager) handleFirestoreWriteFailure(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+	err error,
+) error {
+	if isDefinitiveFirestoreRejection(err) {
+		return manager.abortAudit(ctx, operation)
+	}
+	return manager.markUncertainAudit(ctx, operation)
+}
+
+func isDefinitiveFirestoreRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	switch err.Error() {
+	case apiError.InvalidPayload,
+		apiError.MissingRecord,
+		apiError.InferenceUpgradeConflict,
+		apiError.ForbiddenAccess,
+		apiError.UnauthorizedAccess:
+		return true
+	default:
+		return false
+	}
 }
 
 // ReconcileAuditIntents recovers MedLog deployment intents left open after a

@@ -15,6 +15,10 @@ import (
 type operationTestRepository struct {
 	// failUpdates makes the next n updates fail as a transient Firestore error.
 	failUpdates int
+	// failCreate, when set, is returned from CreateInferenceModelDeploymentOperation.
+	failCreate error
+	// failUpdateErr overrides the default FirestoreError for failUpdates.
+	failUpdateErr error
 
 	mu           sync.Mutex
 	items        map[string]entity.InferenceModelDeploymentOperation
@@ -38,6 +42,9 @@ func (repository *operationTestRepository) CreateInferenceModelDeploymentOperati
 ) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if repository.failCreate != nil {
+		return repository.failCreate
+	}
 	key := operationTestKey(operation.TenantID, operation.ModelID)
 	if _, exists := repository.active[key]; exists {
 		return errors.New(apiError.InferenceUpgradeConflict)
@@ -55,6 +62,9 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 	defer repository.mu.Unlock()
 	if repository.failUpdates > 0 && operation.Terminal() {
 		repository.failUpdates--
+		if repository.failUpdateErr != nil {
+			return repository.failUpdateErr
+		}
 		return errors.New(apiError.FirestoreError)
 	}
 	current, exists := repository.items[operation.ID]
