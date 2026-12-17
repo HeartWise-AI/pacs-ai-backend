@@ -96,6 +96,18 @@ func TestBuildDocumentAllowsDottedVersionStrings(t *testing.T) {
 	}
 }
 
+func TestBuildDocumentRedactsUUIDRootDICOMUIDs(t *testing.T) {
+	draft := testDraft()
+	draft.ReasonCode = "2.25.123456789012345678901234567890123456"
+	doc, err := BuildDocument(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ReasonCode != "redacted" {
+		t.Fatalf("2.25 UID reason = %q", doc.ReasonCode)
+	}
+}
+
 func TestReasonCodeAllowlistsAPIErrors(t *testing.T) {
 	if ReasonCode("FORBIDDEN_ACCESS") != "FORBIDDEN_ACCESS" {
 		t.Fatal("forbidden")

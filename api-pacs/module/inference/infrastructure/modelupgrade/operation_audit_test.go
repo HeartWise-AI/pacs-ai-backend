@@ -418,8 +418,70 @@ func TestOperationManagerTerminalAuditRetriesWithoutReUpdate(t *testing.T) {
 	if completed != 1 {
 		t.Fatalf("expected exactly one terminal audit row, got %d events=%#v transitions=%d", completed, audit.events, audit.transitions)
 	}
-	if repository.updateCountFor(operation.ID) < 1 {
-		t.Fatal("expected terminal update")
+	if got := repository.updateCountFor(operation.ID); got != 1 {
+		t.Fatalf("terminal update count = %d, want 1", got)
+	}
+}
+
+func TestOperationManagerPersistTerminalRetriesWithFreshContexts(t *testing.T) {
+	repository := newOperationTestRepository()
+	repository.failUpdates = 2
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{
+			OperationTimeout:    time.Minute,
+			PersistenceTimeout:  40 * time.Millisecond,
+			TerminalRetryDelays: []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-fresh-ctx" }
+	// Real sleeps: a shared PersistenceTimeout would expire across retries.
+	manager.sleep = time.Sleep
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	operation, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for fresh-context terminal retries")
+	}
+
+	final := repository.snapshot(operation.ID)
+	if final.Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatalf("status=%s", final.Status)
+	}
+	if got := repository.updateCountFor(operation.ID); got != 1 {
+		t.Fatalf("successful terminal update count = %d, want 1 (failed attempts are not counted)", got)
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	completed := 0
+	for _, event := range audit.events {
+		if event.Status == entity.InferenceModelDeploymentOperationCompleted {
+			completed++
+		}
+	}
+	if completed != 1 {
+		t.Fatalf("expected terminal audit after update retries, got %d events=%#v", completed, audit.events)
 	}
 }
 

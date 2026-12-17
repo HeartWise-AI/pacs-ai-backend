@@ -119,8 +119,9 @@ Cutover:
 ## Redaction
 
 Allowlisted fields only. Reason/stage/outcome codes matching secret or DICOM UID
-patterns become `redacted`. DICOM-like matching requires an ISO OID that starts
-with `1.` (so dotted versions such as `2026.12.17.10.30` do not block mutations).
+patterns become `redacted`. DICOM-like matching requires an ISO OID root in
+`0`–`2` (including `2.25.<uuid>`), so dotted versions such as
+`2026.12.17.10.30` do not block mutations.
 Documents that still contain secret-like text after construction are rejected
 and block the mutation.
 
@@ -129,6 +130,12 @@ and block the mutation.
 - **Denial coverage:** denials are audited on the deploy / rollback / move path
   only; other authorization failures elsewhere in the API are not mirrored into
   the outbox yet.
+- **Non-terminal audit gap:** if a non-terminal stage persist fails on audit after
+  the Firestore update succeeded, the deploy aborts and that `operation_seq` has
+  no audit row. There is no backfill of the missing transition.
+- **Terminal audit exhaustion:** if terminal audit retries exhaust after the
+  terminal Firestore update succeeded, the per-model lock is released without an
+  audit row for that terminal sequence; there is no automatic backfill (follow-up).
 - **Forwarder head-of-line blocking:** a persistently failing earliest unshipped
   row blocks later rows; there is no backlog depth metric or skip/poison policy.
 - **TRUNCATE / REVOKE hardening:** migration triggers block UPDATE/DELETE of

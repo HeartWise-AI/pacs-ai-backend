@@ -80,9 +80,9 @@ func (recorder *Recorder) markSuccess() {
 }
 
 // RequireAvailable refuses new Start mutations when the local outbox cannot be
-// written. A prior failure latches unavailable until a successful probe
-// (SELECT 1 / Healthy) or a later Append clears it. In-flight RecordTransition
-// always attempts Append and does not consult this gate.
+// written. A prior failure latches unavailable until Store.Healthy succeeds or a
+// later Append clears it. In-flight RecordTransition always attempts Append and
+// does not consult this gate.
 func (recorder *Recorder) RequireAvailable() error {
 	if recorder == nil || recorder.Store == nil {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -90,14 +90,9 @@ func (recorder *Recorder) RequireAvailable() error {
 	if !recorder.unavailable.Load() {
 		return nil
 	}
-	healthy, ok := recorder.Store.(HealthyStore)
-	if !ok {
-		// No probe surface: keep refusing Start until an in-flight Append clears the latch.
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := healthy.Healthy(ctx); err != nil {
+	if err := recorder.Store.Healthy(ctx); err != nil {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	recorder.markSuccess()

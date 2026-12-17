@@ -70,10 +70,6 @@ type Store interface {
 	MarkShipAttempt(ctx context.Context, seq int64, errText string) error
 	ListByTenant(ctx context.Context, tenantID, cursor string, limit int) (HistoryPage, error)
 	GetByOperation(ctx context.Context, tenantID, operationID string) ([]Document, error)
-}
-
-// HealthyStore can answer whether local persistence is reachable.
-type HealthyStore interface {
 	Healthy(ctx context.Context) error
 }
 

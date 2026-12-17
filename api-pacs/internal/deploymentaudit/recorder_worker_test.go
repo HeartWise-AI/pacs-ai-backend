@@ -203,6 +203,7 @@ func (store *failingStore) ListByTenant(context.Context, string, string, int) (H
 func (store *failingStore) GetByOperation(context.Context, string, string) ([]Document, error) {
 	return nil, store.err
 }
+func (store *failingStore) Healthy(context.Context) error { return store.err }
 
 // flakyAppendStore fails the next N Append calls, then delegates. Healthy always succeeds.
 type flakyAppendStore struct {

@@ -268,11 +268,11 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		operation.Sequence++
 		operation.UpdatedAt = now
 		operation.FinishedAt = now
-		if updateErr := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation); updateErr != nil {
+		if updateErr := manager.updateOnce(operation); updateErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
 			continue
 		}
-		if auditErr := manager.recordAuditWithRetry(ctx, operation); auditErr != nil {
+		if auditErr := manager.recordAuditWithRetry(operation); auditErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
 			continue
 		}
@@ -456,11 +456,8 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 	return nil
 }
 
-func (manager *OperationManager) persistUpdate(
-	ctx context.Context,
-	operation entity.InferenceModelDeploymentOperation,
-) error {
-	err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+func (manager *OperationManager) persistUpdate(operation entity.InferenceModelDeploymentOperation) error {
+	err := manager.updateOnce(operation)
 	for attempt, delay := range manager.config.TerminalRetryDelays {
 		if err == nil {
 			return nil
@@ -470,9 +467,15 @@ func (manager *OperationManager) persistUpdate(
 			operation.ID, attempt+1, err,
 		)
 		manager.sleep(delay)
-		err = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+		err = manager.updateOnce(operation)
 	}
 	return err
+}
+
+func (manager *OperationManager) updateOnce(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	defer cancel()
+	return manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
 }
 
 func (manager *OperationManager) requireAudit() error {
@@ -556,11 +559,8 @@ func (manager *OperationManager) recordAudit(
 	return nil
 }
 
-func (manager *OperationManager) recordAuditWithRetry(
-	ctx context.Context,
-	operation entity.InferenceModelDeploymentOperation,
-) error {
-	err := manager.recordAudit(ctx, operation)
+func (manager *OperationManager) recordAuditWithRetry(operation entity.InferenceModelDeploymentOperation) error {
+	err := manager.recordAuditOnce(operation)
 	for attempt, delay := range manager.config.TerminalRetryDelays {
 		if err == nil {
 			return nil
@@ -570,21 +570,27 @@ func (manager *OperationManager) recordAuditWithRetry(
 			operation.ID, operation.Sequence, attempt+1, err,
 		)
 		manager.sleep(delay)
-		err = manager.recordAudit(ctx, operation)
+		err = manager.recordAuditOnce(operation)
 	}
 	return err
+}
+
+func (manager *OperationManager) recordAuditOnce(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	defer cancel()
+	return manager.recordAudit(ctx, operation)
 }
 
 // persistTerminal writes the terminal Firestore snapshot once (with retries),
 // then retries only the audit append. Replaying Update with the same Sequence
 // would conflict; append is idempotent on (operation_id, operation_seq).
+// Each attempt gets its own PersistenceTimeout context so sleep between retries
+// cannot exhaust a shared deadline.
 func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
-	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-	defer cancel()
-	if err := manager.persistUpdate(ctx, operation); err != nil {
+	if err := manager.persistUpdate(operation); err != nil {
 		return err
 	}
-	if err := manager.recordAuditWithRetry(ctx, operation); err != nil {
+	if err := manager.recordAuditWithRetry(operation); err != nil {
 		return err
 	}
 	manager.publish(operation)

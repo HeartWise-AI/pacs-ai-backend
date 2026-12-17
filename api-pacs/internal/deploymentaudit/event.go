@@ -119,7 +119,7 @@ var (
 	secretLike    = regexp.MustCompile(`(?i)(password|secret|token|authorization|bearer|api[_-]?key)\s*[:=]\s*\S+`)
 	// DICOM UIDs are ISO OIDs and start with "1."; bare dotted version strings
 	// such as 2026.12.17.10.30 must not match or BuildDocument blocks mutations.
-	dicomUIDLike = regexp.MustCompile(`\b1(?:\.\d+){4,}\b`)
+	dicomUIDLike = regexp.MustCompile(`\b[0-2](?:\.\d+){4,}\b`)
 )
 
 // ReasonCode maps free-text or API errors onto an allowlisted audit reason code.
