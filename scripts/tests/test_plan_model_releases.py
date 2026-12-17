@@ -521,6 +521,7 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertNotIn("--allow-auto-publish", workflow)
         self.assertNotIn("--unit-tests-verified", workflow)
         self.assertNotIn("--eligibility-evidence", workflow)
+        self.assertNotIn("--fetch-ci", workflow)
         self.assertNotIn("gh workflow run", workflow)
         self.assertNotIn("secrets.", workflow)
         self.assertIn("runs-on: ubuntu-latest", workflow)

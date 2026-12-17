@@ -130,16 +130,15 @@ Selection rules:
   complete immutable provenance (`modelRevision`, `weightsPath`,
   `weightsSha256`, …). Missing bumps or incomplete provenance block the plan so
   publication cannot proceed silently.
-- Automatic publication remains disabled in the B1 planner workflow until B3–B4.
-  B2 (`scripts/evaluate_release_eligibility.py`) replaces caller-asserted
-  `--unit-tests-verified` / `--allow-auto-publish` with real evidence: the
-  planner accepts `--eligibility-evidence` only when it proves full self-hosted
-  `unit-tests / Unit tests` success for the planned head. Caller-asserted flags
-  alone cannot unlock `--allow-auto-publish`. Skipped or missing evidence cannot
-  publish silently. Artifacts from manual `workflow_dispatch` planner runs are
-  **not** trusted as release eligibility evidence.
-- The planner never edits `version` or provenance. Without B2 evidence, eligible
-  models stay `review_ready` for the protected manual workflow below.
+- Automatic publication remains disabled until a trusted behavior job exists and
+  B3 signs eligibility evidence. B2 fetches live Unit-tests proof on master push
+  (`--fetch-ci`) and records `--eligibility-evidence` per model/version. The
+  planner ignores `--unit-tests-verified` (never prints Unit tests verified as
+  true) and rejects `--allow-auto-publish`. Only evidence whose `producer` is a
+  `push` of `evaluate-release-eligibility.yml` on `master` (or later B3-signed
+  evidence) is accepted. Planner/`workflow_dispatch` artifacts are not trusted.
+- The planner never edits `version` or provenance. Models stay `review_ready`
+  for the protected manual workflow until B3–B4.
 - Absent history (all-zero base SHA) or a base that is not an ancestor of the
   planned head fails visibly. Manual `workflow_dispatch` runs also require the
   planned head to be reachable from `origin/master` so unreviewed commits cannot
@@ -165,91 +164,77 @@ and does not rebuild.
 
 ## Release eligibility evidence
 
-B2 binds a reviewed `master` revision to verifiable CI and model-behavior
-evidence before a candidate may become publish-eligible. The evaluator
+B2 binds a reviewed `master` revision to live GitHub Unit-tests evidence (and
+optional behavior JSON) before a candidate may advance. The evaluator
 (`scripts/evaluate_release_eligibility.py`) and workflow
-(`.github/workflows/evaluate-release-eligibility.yml`) are credential-free: no
-registry login, no catalog secrets, no `pull_request` / `pull_request_target`
-triggers, and no publish dispatch. They never modify
-`self-hosted-unit-tests*.yml`.
+(`.github/workflows/evaluate-release-eligibility.yml`) use `GITHUB_TOKEN` with
+`contents: read`, `actions: read`, `checks: read`, and `pull-requests: read`
+only. No registry login, catalog secrets, `id-token`, `pull_request` /
+`pull_request_target` triggers, or publish dispatch. They never modify
+`self-hosted-unit-tests*.yml` or `publish-model-image.yml`.
 
-### Trusted CI identity
+### Live CI fetch (master push)
 
-Only the full self-hosted Unit tests job is accepted:
+On push to `master`, the workflow runs `--fetch-ci` against `github.sha`:
 
-- workflow path `.github/workflows/self-hosted-unit-tests.yml`
-- workflow name `PACS AI backend self-hosted unit tests`
-- job id/name `unit-tests` / `Unit tests` (Actions UI: `unit-tests / Unit tests`)
-- run and job conclusion `success` (not `skipped`, `cancelled`, `pending`, or partial)
-- repository `HeartWise-AI/pacs-ai-backend`
-- evidence bound to the reviewed revision (see merge strategies below)
+1. `GET /commits/{sha}/pulls` → merged PR whose `merge_commit_sha` equals the
+   reviewed commit; record `head.sha` and approvals (recorded, not invented).
+2. Paginated `GET /commits/{head}/check-runs?filter=latest` (fail closed on API
+   error, rate limit, or truncated pages) → require check `name` exactly
+   `unit-tests / Unit tests`, `app.id` `15368`, `status=completed`,
+   `conclusion=success`.
+3. Resolve `GET /actions/runs/{id}` → require
+   `path=.github/workflows/self-hosted-unit-tests-pr.yml`,
+   `event=pull_request`, `head_sha` equals the PR head, newest attempt.
+4. Re-read the PR head after checks (TOCTOU). Reject a moved head.
+5. Compute trees with `git rev-parse <sha>^{tree}` in the checkout (40-hex Git
+   object IDs). Require the tested tip to be a parent or ancestor of the merge
+   and `reviewedTree == testedTree`.
 
-Untrusted sources include `manual-tests` workflows, planner
-`workflow_dispatch` artifacts, unrelated workflows, stale run attempts, and a
-green check suite that lacks the actual Unit tests job.
+`workflow_dispatch` Unit tests runs and `manual-tests` workflows are rejected
+outright. Empty path/name/event fields never pass.
 
-### Supported merge strategies
+### Verdicts and behavior
 
-When the Unit tests run targeted a PR head rather than the merge commit, supply
-a merge-equivalence record under `ci.merge`:
+B2 does **not** run inference or use GPU/self-hosted runners. Optional behavior
+JSON (relative path only; no `..` or absolute paths in Actions) is compared to
+the reviewed commit’s `model_info.json` (`--model-id`, `--version`, fingerprint,
+weights). Metrics require at least one bound; regressions fail.
 
-| Strategy | Requirement |
-| --- | --- |
-| `exact_sha` | Tested SHA equals the reviewed master SHA |
-| `merge_commit_tree_match` | Reviewed merge commit has two parents, the tested SHA is a parent, and `reviewedTree` equals `testedTree` |
-| `squash_tree_match` | Squash commit tree equals the tested tip tree |
-| `rebase_tree_match` | Rebased master tip tree equals the tested tip tree |
+Because behavior evidence is not yet produced by a trusted isolated job, the
+highest verdict is `ci_verified_behavior_unverified` — never `eligible`.
+`connectedSiteEligible` stays false. A trusted isolated behavior job is a
+documented follow-up before B3 can treat a release as fully eligible.
 
-If equivalence cannot be established, the verdict is `needs_trusted_rerun` (or
-`ineligible` when behavior also fails). Remediation: rerun the full Unit tests
-job on the exact reviewed revision in a trusted context, or attach a complete
-equivalence record.
+### Evidence schema (B3 interface — keep stable)
 
-### Model behavior and scientific approval
+`model-release-eligibility.json` (`schemaVersion: 1`,
+`kind: model-release-eligibility`):
 
-Behavior evidence covers packaged weights SHA-256, runtime identity/health,
-resource coverage (CPU always; GPU when `gpuRequired`), fixture revision/hash,
-output-schema validity, finite prediction digests, and reviewed metric bounds.
-Incorrect predictions, weight/schema mismatch, nonfinite outputs, metric
-regression, or missing required GPU coverage make the candidate ineligible.
-
-Scientific approval (`modelOwnerDecision`, threshold and dataset review) is
-recorded separately. Infrastructure can be `eligible` while
-`connectedSiteEligible` remains false until the model owner approves.
-
-### Evidence schema (B3 interface)
-
-The evaluator writes `model-release-eligibility.json` (`schemaVersion: 1`,
-`kind: model-release-eligibility`) with:
-
-- `verdict`: `eligible` | `ineligible` | `needs_trusted_rerun`
-- `unitTestsVerified`, `connectedSiteEligible`
+- `verdict`: `ci_verified_behavior_unverified` | `ineligible` | `needs_trusted_rerun`
+  (`eligible` reserved for trusted behavior + B3)
+- `ciVerified`, `behaviorTrusted` (always false in B2), `connectedSiteEligible`
+- `unitTestsVerified` always `false` in emitted plans/evidence for planner use
 - `source.repository` / `source.revision` / `source.mergeStrategy`
 - `model.id` / `model.version` / optional `model.directory`
-- `candidateImage.localId` / `reference` (registry digest optional; gate works
-  without registry credentials)
-- `ci` workflow/run/job identity and conclusions
-- `behavior` fixture hash, prediction digest, hardware, metrics, weights path/sha
+- `producer`: `eventName`, `runId`, `runAttempt`, `workflowFile` / path, `ref`
+- `ci` check/run/workflow identity, trees, pull number, recorded approvals
+- `behavior` (optional) fixture hash, prediction digest, hardware, metrics, weights
 - `blockingIssues`, `remediation`
-- `digestBinding: "pending_b3"` — B3 must bind this evidence to the exact
-  published digest without rebuilding
+- `digestBinding: "pending_b3"`
 
 Evidence never contains credentials, fixture input bytes, DICOM/pixels, or raw
-predictions (only digests/hashes). Dry-run:
+predictions. Local fixture evaluation (tests only):
 
 ```bash
 python3 scripts/evaluate_release_eligibility.py \
   --reviewed-revision <40-char-sha> \
-  --ci-evidence ci-evidence.json \
-  --behavior-evidence behavior-evidence.json \
+  --fetch-ci \
   --json model-release-eligibility.json \
   --summary model-release-eligibility.md
 ```
 
-A master push of `Evaluate model release eligibility` without attached evidence
-paths records `verdict: not_evaluated` and does not fail the push. Dispatch with
-both evidence paths to evaluate a candidate; an ineligible attached result fails
-the job. Publication remains a separate protected workflow.
+Publication remains a separate protected workflow.
 
 ## Official publication
 

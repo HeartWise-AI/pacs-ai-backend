@@ -3,9 +3,9 @@
 
 Credential-free. Compares an exact before/after revision range, classifies
 changed inputs, and emits a deterministic review plan. Automatic publication
-stays disabled until B3–B4. B2 eligibility evidence
-(``--eligibility-evidence`` from ``evaluate_release_eligibility.py``) replaces
-caller-asserted Unit-tests flags when unlocking ``--allow-auto-publish``. This
+stays disabled until trusted behavior + B3 signing exist. B2 eligibility
+evidence may be recorded per model/version but cannot unlock
+``--allow-auto-publish``. Caller ``--unit-tests-verified`` is ignored. This
 planner never edits versions or selects a caller-chosen registry.
 """
 
@@ -951,11 +951,18 @@ def render_summary(plan: Mapping[str, Any]) -> str:
         f"- Base: `{plan['baseRevision']}`",
         f"- Head: `{plan['headRevision']}`",
         f"- Automatic publication enabled: `{plan['autoPublishEnabled']}`",
-        f"- Unit tests verified: `{plan.get('unitTestsVerified', False)}`",
         f"- Shared impact: `{plan['sharedImpact']}`",
         f"- Summary: {plan['summary']}",
         "",
     ]
+    producer = plan.get("eligibilityProducer")
+    if producer:
+        lines.append(
+            f"- Eligibility producer: event=`{producer.get('eventName')}` "
+            f"run=`{producer.get('runId')}` attempt=`{producer.get('runAttempt')}` "
+            f"workflow=`{producer.get('workflowFile') or producer.get('workflowPath')}`"
+        )
+        lines.append("")
     unknown_paths = plan.get("unknownPaths") or []
     if unknown_paths:
         lines.append("### Undetermined impact paths")
@@ -1006,70 +1013,77 @@ def write_json(path: Path, payload: Mapping[str, Any]) -> None:
 def _load_eligibility_module():
     try:
         from scripts.evaluate_release_eligibility import (
+            eligibility_accepts_for_planner,
             eligibility_proves_publish,
-            eligibility_proves_unit_tests,
             load_json,
         )
     except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent.
         from evaluate_release_eligibility import (
+            eligibility_accepts_for_planner,
             eligibility_proves_publish,
-            eligibility_proves_unit_tests,
             load_json,
         )
-    return eligibility_proves_unit_tests, eligibility_proves_publish, load_json
+    return eligibility_accepts_for_planner, eligibility_proves_publish, load_json
 
 
-def resolve_eligibility_flags(
+def load_eligibility_evidence(path: Path) -> dict[str, Any]:
+    _, _, load_json = _load_eligibility_module()
+    try:
+        return load_json(path)
+    except Exception as exc:
+        raise PlanError(f"Unable to load eligibility evidence: {exc}") from exc
+
+
+def resolve_eligibility_for_plan(
     *,
     head_revision: str,
     eligibility_evidence_path: Path | None,
     allow_auto_publish: bool,
-    unit_tests_verified: bool,
-) -> tuple[bool, bool]:
-    """Derive unit-tests / auto-publish flags from B2 evidence.
+    models: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, bool]]:
+    """Load B2 evidence and score each model/version.
 
-    Caller-asserted ``--unit-tests-verified`` / ``--allow-auto-publish`` alone
-    cannot unlock publication. Real eligibility evidence for the planned head
-    is required whenever auto-publish is requested. When evidence is supplied,
-    it is the sole source of truth for Unit-tests verification.
+    ``--allow-auto-publish`` cannot unlock publication until a trusted behavior
+    job exists and B3 signs the evidence. Caller-asserted Unit-tests flags are
+    ignored: plans never report unitTestsVerified=true from CLI flags.
     """
+    if allow_auto_publish:
+        raise PlanError(
+            "automatic publication cannot be unlocked yet: B2 verdict stays below "
+            "eligible until a trusted behavior job exists and B3 signs the "
+            "eligibility evidence (producer must be a master push of "
+            "evaluate-release-eligibility.yml)"
+        )
     if eligibility_evidence_path is None:
-        if allow_auto_publish:
-            raise PlanError(
-                "automatic publication requires B2 eligibility evidence for the "
-                "planned head; caller-asserted --allow-auto-publish / "
-                "--unit-tests-verified flags alone are not trusted"
-            )
-        return bool(unit_tests_verified), False
+        return None, {}
 
-    proves_unit_tests, proves_publish, load_json = _load_eligibility_module()
-    try:
-        evidence = load_json(eligibility_evidence_path)
-    except Exception as exc:  # EligibilityError or OS/JSON failures.
-        raise PlanError(f"Unable to load eligibility evidence: {exc}") from exc
-
+    accepts, proves_publish, _ = _load_eligibility_module()
+    evidence = load_eligibility_evidence(eligibility_evidence_path)
     head = head_revision.lower()
     if not GIT_REVISION_PATTERN.fullmatch(head):
-        # plan_from_git resolves symbolic heads; allow non-sha here only when
-        # the evidence revision will be compared after resolution by callers.
         head = head_revision
 
-    if not proves_unit_tests(evidence, head_revision=head):
-        raise PlanError(
-            "eligibility evidence does not prove Unit tests success for the "
-            f"planned head {head_revision}"
-        )
+    # Publish unlock is impossible in B2.
+    if proves_publish(evidence, head_revision=head):
+        raise PlanError("internal error: B2 eligibility must not prove publish")
 
-    verified = True
-    auto = False
-    if allow_auto_publish:
-        if not proves_publish(evidence, head_revision=head):
-            raise PlanError(
-                "eligibility evidence does not prove publish eligibility for the "
-                f"planned head {head_revision}"
-            )
-        auto = True
-    return verified, auto
+    per_model: dict[str, bool] = {}
+    for model in models or ():
+        key = str(model.get("modelDirectory") or "")
+        model_id = None
+        version = model.get("headVersion")
+        # model id is not always on the plan entry; match by version when present.
+        accepted = accepts(
+            evidence,
+            head_revision=head,
+            model_id=model_id,
+            version=version if isinstance(version, str) else None,
+        )
+        if key:
+            per_model[key] = accepted
+    # Also record a head-level acceptance for CI-only evidence.
+    per_model["*"] = accepts(evidence, head_revision=head)
+    return evidence, per_model
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -1100,29 +1114,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--eligibility-evidence",
         dest="eligibility_evidence",
         help=(
-            "B2 model-release-eligibility JSON for the planned head. Required "
-            "to unlock --allow-auto-publish; replaces caller-asserted "
-            "--unit-tests-verified."
+            "B2 model-release-eligibility JSON produced by a master push of "
+            "evaluate-release-eligibility.yml (or later B3-signed). Recorded per "
+            "model/version; cannot unlock --allow-auto-publish in B2."
         ),
     )
     parser.add_argument(
         "--allow-auto-publish",
         action="store_true",
         help=(
-            "Permit publishMatrix entries when B2 eligibility evidence proves "
-            "the planned head is publish-eligible. Still disabled in the B1 "
-            "planner workflow until B3–B4. Manual planner artifacts are not "
-            "trusted as eligibility evidence."
+            "Rejected until trusted behavior + B3 signing exist. Kept for CLI "
+            "compatibility; currently always errors."
         ),
     )
     parser.add_argument(
         "--unit-tests-verified",
         action="store_true",
-        help=(
-            "Deprecated caller assertion. Ignored when --eligibility-evidence "
-            "is supplied; alone it cannot unlock --allow-auto-publish. Prefer "
-            "real Unit-tests evidence via scripts/evaluate_release_eligibility.py."
-        ),
+        help=argparse.SUPPRESS,  # Ignored; never printed as verified.
     )
     return parser.parse_args(argv)
 
@@ -1130,31 +1138,35 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        evidence_path = (
-            Path(args.eligibility_evidence) if args.eligibility_evidence else None
-        )
-        if evidence_path is not None or args.allow_auto_publish:
-            head_sha = resolve_revision(
-                args.head, repository_root=Path(args.repository_root)
-            )
-            unit_tests_verified, auto_publish_enabled = resolve_eligibility_flags(
-                head_revision=head_sha,
-                eligibility_evidence_path=evidence_path,
-                allow_auto_publish=args.allow_auto_publish,
-                unit_tests_verified=args.unit_tests_verified,
-            )
-        else:
-            # Dry-run / B1 review planning: never unlock publication from flags.
-            unit_tests_verified = bool(args.unit_tests_verified)
-            auto_publish_enabled = False
+        # Caller-asserted Unit-tests flags are ignored; never unlock auto-publish.
         plan = plan_from_git(
             args.base,
             args.head,
             repository_root=Path(args.repository_root),
             mapping_path=Path(args.mapping),
-            auto_publish_enabled=auto_publish_enabled,
-            unit_tests_verified=unit_tests_verified,
+            auto_publish_enabled=False,
+            unit_tests_verified=False,
         )
+        head_sha = plan["headRevision"]
+        evidence, per_model = resolve_eligibility_for_plan(
+            head_revision=head_sha,
+            eligibility_evidence_path=(
+                Path(args.eligibility_evidence) if args.eligibility_evidence else None
+            ),
+            allow_auto_publish=args.allow_auto_publish,
+            models=plan.get("models") or [],
+        )
+        plan["unitTestsVerified"] = False
+        plan["autoPublishEnabled"] = False
+        if evidence is not None:
+            plan["eligibilityProducer"] = evidence.get("producer")
+            plan["eligibilityVerdict"] = evidence.get("verdict")
+            plan["eligibilityCiVerified"] = bool(evidence.get("ciVerified"))
+            for model in plan.get("models") or []:
+                key = model.get("modelDirectory")
+                model["eligibilityCiVerified"] = bool(
+                    per_model.get(key, per_model.get("*"))
+                )
     except (PlanError, ModelImageRepositoryError) as exc:
         print(f"[plan-model-releases] ERROR: {exc}", file=sys.stderr)
         return 2
