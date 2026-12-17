@@ -94,6 +94,74 @@ Some model directories are intentionally not publishable yet (for example privat
 
 A local-only tree keeps the usual source checks (`manifest`, helpers, OpenAPI, artifacts, model tests) and must ship `Dockerfile.local` instead of an official `Dockerfile`. Source verification **skips** the image-repository approval and the official release Dockerfile contract with an explicit skip reason. It is an error for a local-only tree to declare `provenance`, appear in `.github/model-image-repositories.json`, or be accepted by `scripts/release-model.py` / the publish workflow. Omit `releaseChannel` for normal release candidates.
 
+## Post-merge release plan (B1)
+
+After a merge to `master`, the credential-free `Plan model releases` workflow
+(`.github/workflows/plan-model-releases.yml`) compares the exact before/after
+commit range and writes a deterministic review plan. It runs on `ubuntu-latest`
+with `contents: read` only. It does not use the `model-release` environment, the
+`pacs-model-release-approved` runner group, catalog credentials, or image
+registry credentials, and it never dispatches publication.
+
+Selection rules:
+
+- Documentation-only changes (`docs/`, top-level guides, model `README.md`
+  files, and similar) produce a `noop` plan and publish nothing.
+- Known no-impact roots (`api-pacs/`, site services, most non-release scripts and
+  workflows, planner/dev config such as `.pre-commit-config.yaml`, `.vscode/`,
+  and `inference-models/tests/`) also produce a `noop` for publication.
+- Paths under `inference-models/<Model>/` select that model. Nested family
+  directories use the approved mapping key when present. Files directly under
+  `inference-models/` (other than documentation) are undetermined impact and
+  block the plan.
+- Shared runtime, packaging, mapping, or protected publish-path changes
+  (`inference-model-template/**`, `scripts/release-model.py`,
+  `.github/model-image-repositories.json`,
+  `.github/workflows/publish-model-image.yml`, and related release scripts)
+  select every mapped publishable model. When those models lack reviewed
+  version bumps, the plan outcome is `blocked` (not a silent skip); with bumps
+  it becomes a review list.
+- Any other path is an undetermined impact: the plan is `blocked` with the
+  unknown paths listed. Silent skips are not allowed.
+- `releaseChannel: "local"` trees are excluded from publication.
+- Unmapped directories cannot resolve a caller-selected registry; they stay off
+  the publish matrix.
+- An affected mapped model must carry a reviewed semantic version increase and
+  complete immutable provenance (`modelRevision`, `weightsPath`,
+  `weightsSha256`, …). Missing bumps or incomplete provenance block the plan so
+  publication cannot proceed silently.
+- The CLI flags `--allow-auto-publish` and `--unit-tests-verified` are
+  **caller-asserted** only. The B1 workflow never passes them. B2 must replace
+  those flags with real Unit-tests evidence for the planned head; skipped or
+  missing evidence cannot publish silently. Artifacts from manual
+  `workflow_dispatch` planner runs are **not** trusted by B2 as release
+  eligibility evidence.
+- The planner never edits `version` or provenance. Automatic publication remains
+  disabled until B2–B4; eligible models are listed as `review_ready` for the
+  protected manual workflow below.
+- Absent history (all-zero base SHA) or a base that is not an ancestor of the
+  planned head fails visibly. Manual `workflow_dispatch` runs also require the
+  planned head to be reachable from `origin/master` so unreviewed commits cannot
+  be planned.
+- The plan pins `baseRevision`, `headRevision`, model versions, and mapped image
+  repositories so a later merge cannot rewrite a recorded plan’s inputs.
+- Each push/dispatch gets its own planner run (no shared concurrency queue) so a
+  pending before..after range is never cancelled by a later push.
+
+Dry-run locally:
+
+```bash
+python3 scripts/plan_model_releases.py \
+  --base <exclusive-base-sha> \
+  --head HEAD \
+  --json model-release-plan.json \
+  --summary model-release-plan.md
+```
+
+Manual recovery of catalog registration from saved release evidence stays on the
+protected `Publish inference model image` workflow (`catalog_recovery_run_id`)
+and does not rebuild.
+
 ## Official publication
 
 From the GitHub Actions page, select `Publish inference model image` on `master` and provide:
