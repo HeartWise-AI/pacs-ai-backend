@@ -35,6 +35,8 @@ const (
 var BaselinePermissions = []string{PermModelsUse, PermFeedbackVote}
 
 // GrantablePermissions can be added to a USER account through a custom role.
+// models.manage remains grantable for compatibility; fine-grained model
+// permissions are grantable on their own for least-privilege roles.
 var GrantablePermissions = []string{
 	PermResultsViewAll,
 	PermFeedbackView,
@@ -42,6 +44,17 @@ var GrantablePermissions = []string{
 	PermMembersManage,
 	PermProcessingManage,
 	PermModelsManage,
+	PermModelsRead,
+	PermModelsPlan,
+	PermModelsApprove,
+	PermModelsDeploy,
+	PermModelsRollback,
+	PermModelsRegister,
+	PermModelsMove,
+	PermModelsLifecycle,
+	PermModelsDecommission,
+	PermModelsPublish,
+	PermModelsRevoke,
 	PermDicomManage,
 	PermLogsView,
 	PermWorkspaceManage,
@@ -246,6 +259,7 @@ func ForRole(role string, custom *CustomRole) Access {
 			}
 		}
 	}
+	expandLegacyModelPermissions(&access)
 	return access
 }
 
@@ -255,10 +269,17 @@ func (access Access) Unrestricted() bool {
 	return access.AllModels && len(access.excluded) == 0
 }
 
-// Has reports whether the access holds permission.
+// Has reports whether the access holds permission. Compatibility mode treats
+// models.manage as satisfying the pre-A3 model administration actions.
 func (access Access) Has(permission string) bool {
-	_, ok := access.permissions[permission]
-	return ok
+	if _, ok := access.permissions[permission]; ok {
+		return true
+	}
+	if ModelsManageImplies(permission) {
+		_, ok := access.permissions[PermModelsManage]
+		return ok
+	}
+	return false
 }
 
 // AllowsModel reports whether the model-info modelId may be used.

@@ -12,6 +12,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/access/accessctx"
 	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/iam/application"
 	"api-pacs/module/iam/domain/entity"
 	serviceTypes "api-pacs/module/iam/infrastructure/service/types"
@@ -47,6 +48,12 @@ func (middleware *IAMMiddleware) withAccess(ctx context.Context, tenantID, userI
 // permission. OWNER and ADMIN hold every permission. Access that cannot be
 // resolved is denied with 503 (fail closed). Mount after a token-session guard.
 func (middleware *IAMMiddleware) RequirePermission(permission string) func(http.Handler) http.Handler {
+	return middleware.RequireAnyPermission(permission)
+}
+
+// RequireAnyPermission allows the request when the authenticated user holds
+// at least one of the listed permissions.
+func (middleware *IAMMiddleware) RequireAnyPermission(permissions ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			access, err := accessctx.Get(r.Context())
@@ -60,26 +67,34 @@ func (middleware *IAMMiddleware) RequirePermission(permission string) func(http.
 				response.JSON(w)
 				return
 			}
-			if !access.Has(permission) {
-				response := viewmodels.HTTPResponseVM{
-					Status:    http.StatusForbidden,
-					Success:   false,
-					Message:   "Forbidden access.",
-					ErrorCode: apiError.ForbiddenAccess,
+			for _, permission := range permissions {
+				if access.Has(permission) {
+					next.ServeHTTP(w, r)
+					return
 				}
-				response.JSON(w)
-				return
 			}
-			next.ServeHTTP(w, r)
+			response := viewmodels.HTTPResponseVM{
+				Status:    http.StatusForbidden,
+				Success:   false,
+				Message:   "Forbidden access.",
+				ErrorCode: apiError.ForbiddenAccess,
+			}
+			response.JSON(w)
 		})
 	}
 }
 
 // PolicyAcceptanceGuard blocks protected demo functionality until the signed-in
 // user has accepted every current required policy. Policy recovery endpoints are
-// deliberately mounted outside this middleware.
+// deliberately mounted outside this middleware. Machine and delegated model-admin
+// credentials skip human policy acceptance.
 func (middleware *IAMMiddleware) PolicyAcceptanceGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if principal, ok := identity.FromContext(r.Context()); ok &&
+			(principal.Kind == identity.KindMachine || principal.Kind == identity.KindDelegated || principal.Kind == identity.KindSystem) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		tenantID, tenantOK := r.Context().Value(types.TenantIDCtx).(string)
 		userID, userOK := r.Context().Value(types.UserIDCtx).(string)
 		if !tenantOK || !userOK || tenantID == "" || userID == "" || middleware.UserQueryServiceInterface == nil {

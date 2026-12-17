@@ -12,6 +12,7 @@ import (
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
@@ -172,7 +173,7 @@ func TestGetInferenceModelsUsesBoundedConcurrentInspection(t *testing.T) {
 	}
 	responseChannel := make(chan response, 1)
 	go func() {
-		result, err := service.GetInferenceModels(context.Background(), "tenant-a")
+		result, err := service.GetInferenceModels(modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead), "tenant-a")
 		responseChannel <- response{models: result, err: err}
 	}()
 
@@ -213,7 +214,7 @@ func TestGetInferenceModelsKeepsRegistrationWhenContainerInspectionFails(t *test
 		},
 	}
 
-	result, err := service.GetInferenceModels(context.Background(), "tenant-a")
+	result, err := service.GetInferenceModels(modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead), "tenant-a")
 
 	require.NoError(t, err)
 	require.Len(t, result, 1)
@@ -239,7 +240,7 @@ func TestGetInferenceModelsPropagatesRequestCancellation(t *testing.T) {
 		InferenceQueryRepositoryInterface: &inferenceModelsQueryRepository{models: models},
 		DockerSDKInterface:                sdk,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead))
 	done := make(chan error, 1)
 	go func() {
 		_, err := service.GetInferenceModels(ctx, "tenant-a")

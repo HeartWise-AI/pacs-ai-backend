@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	stdErrors "errors"
 	"net/http"
@@ -223,7 +222,7 @@ func (controller *InferenceCommandController) AddInferenceModel(w http.ResponseW
 		return
 	}
 
-	err = controller.InferenceCommandServiceInterface.AddInferenceModel(context.TODO(), serviceTypes.AddInferenceModel{
+	err = controller.InferenceCommandServiceInterface.AddInferenceModel(r.Context(), serviceTypes.AddInferenceModel{
 		TenantID:    tenantID,
 		Name:        request.Name,
 		DockerImage: request.DockerImage,
@@ -462,7 +461,7 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 	}
 
 	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	err := controller.InferenceCommandServiceInterface.RemoveInferenceModel(context.TODO(), tenantID, ID)
+	err := controller.InferenceCommandServiceInterface.RemoveInferenceModel(r.Context(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -735,7 +734,7 @@ func (controller *InferenceCommandController) UpdateInferenceModel(w http.Respon
 		return
 	}
 
-	err = controller.InferenceCommandServiceInterface.UpdateInferenceModel(context.TODO(), serviceTypes.UpdateInferenceModel{
+	err = controller.InferenceCommandServiceInterface.UpdateInferenceModel(r.Context(), serviceTypes.UpdateInferenceModel{
 		ID:                  ID,
 		DisallowedDICOMTags: request.DisallowedDICOMTags,
 		OutputMode:          request.OutputMode,
