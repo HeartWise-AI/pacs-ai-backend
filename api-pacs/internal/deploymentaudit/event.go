@@ -117,9 +117,11 @@ type Chain struct {
 var (
 	errIncomplete = errors.New("deployment audit event is incomplete")
 	secretLike    = regexp.MustCompile(`(?i)(password|secret|token|authorization|bearer|api[_-]?key)\s*[:=]\s*\S+`)
-	// DICOM UIDs are ISO OIDs and start with "1."; bare dotted version strings
-	// such as 2026.12.17.10.30 must not match or BuildDocument blocks mutations.
-	dicomUIDLike = regexp.MustCompile(`\b[0-2](?:\.\d+){4,}\b`)
+	// DICOM UIDs are ISO OIDs with root 0–2. UUID-based UIDs are exactly
+	// 2.25.<decimal>; longer OIDs need ≥4 arcs after the root. Dotted version
+	// strings such as 2026.12.17.10.30 must not match or BuildDocument blocks
+	// mutations ({2,} would false-positive on the trailing 1.17.10.30).
+	dicomUIDLike = regexp.MustCompile(`\b(?:2\.25\.\d+|[0-2](?:\.\d+){4,})\b`)
 )
 
 // ReasonCode maps free-text or API errors onto an allowlisted audit reason code.

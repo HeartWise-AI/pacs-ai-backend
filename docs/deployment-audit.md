@@ -119,9 +119,10 @@ Cutover:
 ## Redaction
 
 Allowlisted fields only. Reason/stage/outcome codes matching secret or DICOM UID
-patterns become `redacted`. DICOM-like matching requires an ISO OID root in
-`0`–`2` (including `2.25.<uuid>`), so dotted versions such as
-`2026.12.17.10.30` do not block mutations.
+patterns become `redacted`. DICOM-like matching covers UUID-root UIDs
+(`2.25.<decimal>`) and longer ISO OIDs with root `0`–`2` and at least four
+further arcs, so dotted versions such as `2026.12.17.10.30` do not block
+mutations.
 Documents that still contain secret-like text after construction are rejected
 and block the mutation.
 
