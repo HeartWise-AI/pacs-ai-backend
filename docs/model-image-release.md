@@ -134,9 +134,10 @@ Selection rules:
   B3 signs eligibility evidence. B2 fetches live Unit-tests proof on master push
   (`--fetch-ci`) and records `--eligibility-evidence` per model/version. The
   planner ignores `--unit-tests-verified` (never prints Unit tests verified as
-  true) and rejects `--allow-auto-publish`. Only evidence whose `producer` is a
-  `push` of `evaluate-release-eligibility.yml` on `master` (or later B3-signed
-  evidence) is accepted. Planner/`workflow_dispatch` artifacts are not trusted.
+  true) and rejects `--allow-auto-publish`. The planner's producer check reads
+  self-declared `producer` fields on the evidence JSON and is advisory only
+  until B3 signing; auto-publish stays locked. Planner/`workflow_dispatch`
+  artifacts are not trusted.
 - The planner never edits `version` or provenance. Models stay `review_ready`
   for the protected manual workflow until B3–B4.
 - Absent history (all-zero base SHA) or a base that is not an ancestor of the
@@ -175,24 +176,32 @@ only. No registry login, catalog secrets, `id-token`, `pull_request` /
 
 ### Live CI fetch (master push)
 
-On push to `master`, the workflow runs `--fetch-ci` against `github.sha`:
+On push to `master`, the workflow fetches the merged PR head into the checkout,
+then runs `--fetch-ci` against `github.sha`:
 
 1. `GET /commits/{sha}/pulls` → merged PR whose `merge_commit_sha` equals the
    reviewed commit; record `head.sha` and approvals (recorded, not invented).
+   The workflow also `git fetch`es that head so squash/rebase trees resolve.
 2. Paginated `GET /commits/{head}/check-runs?filter=latest` (fail closed on API
-   error, rate limit, or truncated pages) → require check `name` exactly
-   `unit-tests / Unit tests`, `app.id` `15368`, `status=completed`,
-   `conclusion=success`.
-3. Resolve `GET /actions/runs/{id}` → require
+   error, rate limit, or truncated pages; Link URLs must stay on
+   `https://api.github.com`) → keep only checks with `name` exactly
+   `unit-tests / Unit tests` and `app.id` `15368`, then require
+   `status=completed` / `conclusion=success`.
+3. Resolve `GET /actions/runs/{id}` (newest attempt) → require
    `path=.github/workflows/self-hosted-unit-tests-pr.yml`,
-   `event=pull_request`, `head_sha` equals the PR head, newest attempt.
+   `event=pull_request`, `head_sha` equals the PR head, and API
+   `status=completed` / `conclusion=success` (not hardcoded in evidence).
+   Require `check.check_suite.id == workflow_run.check_suite_id`, and confirm
+   the Unit tests job's `run_attempt` matches `workflow_run.run_attempt`.
 4. Re-read the PR head after checks (TOCTOU). Reject a moved head.
 5. Compute trees with `git rev-parse <sha>^{tree}` in the checkout (40-hex Git
-   object IDs). Require the tested tip to be a parent or ancestor of the merge
-   and `reviewedTree == testedTree`.
+   object IDs). Require `reviewedTree == testedTree`. For two-parent merge
+   commits, also require the tested tip as a parent
+   (`merge_commit_tree_match`). Squash and rebase merges use tree equality
+   alone (`squash_tree_match` / `rebase_tree_match`); a non-equal tree fails.
 
 `workflow_dispatch` Unit tests runs and `manual-tests` workflows are rejected
-outright. Empty path/name/event fields never pass.
+outright. Empty path/name/event/run status/conclusion fields never pass.
 
 ### Verdicts and behavior
 
@@ -218,6 +227,7 @@ documented follow-up before B3 can treat a release as fully eligible.
 - `source.repository` / `source.revision` / `source.mergeStrategy`
 - `model.id` / `model.version` / optional `model.directory`
 - `producer`: `eventName`, `runId`, `runAttempt`, `workflowFile` / path, `ref`
+  (self-declared; planner treats this check as advisory until B3 signing)
 - `ci` check/run/workflow identity, trees, pull number, recorded approvals
 - `behavior` (optional) fixture hash, prediction digest, hardware, metrics, weights
 - `blockingIssues`, `remediation`

@@ -1051,8 +1051,8 @@ def resolve_eligibility_for_plan(
         raise PlanError(
             "automatic publication cannot be unlocked yet: B2 verdict stays below "
             "eligible until a trusted behavior job exists and B3 signs the "
-            "eligibility evidence (producer must be a master push of "
-            "evaluate-release-eligibility.yml)"
+            "eligibility evidence; the planner's producer check is advisory "
+            "(self-declared fields) until B3 signing, and auto-publish stays locked"
         )
     if eligibility_evidence_path is None:
         return None, {}

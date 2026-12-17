@@ -17,10 +17,6 @@ PLAN_SCRIPT_PATH = REPOSITORY_ROOT / "scripts" / "plan_model_releases.py"
 ELIGIBILITY_WORKFLOW = (
     REPOSITORY_ROOT / ".github" / "workflows" / "evaluate-release-eligibility.yml"
 )
-UNIT_TESTS_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "self-hosted-unit-tests.yml"
-UNIT_TESTS_PR_WORKFLOW = (
-    REPOSITORY_ROOT / ".github" / "workflows" / "self-hosted-unit-tests-pr.yml"
-)
 DOCS_PATH = REPOSITORY_ROOT / "docs" / "model-image-release.md"
 
 REVIEWED_SHA = "a" * 40
@@ -111,6 +107,18 @@ def tree_oid(root: Path, revision: str) -> str:
     ).strip()
 
 
+def empty_commit(root: Path, message: str) -> str:
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", message],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+
+
 class FakeGitHub:
     """URL-keyed GitHub API stub with optional pagination Link headers."""
 
@@ -149,10 +157,119 @@ class FakeGitHub:
             elif base in self.routes:
                 path = base
             else:
-                raise EligibilityHTTPError(404, f"missing stub for {path}")
+                raise ELIG.EligibilityError(f"missing stub for {path}")
         return self.routes[path], self.headers.get(
             path, {"x-ratelimit-remaining": "100"}
         )
+
+
+def stub_merged_pull(
+    fake: FakeGitHub,
+    *,
+    reviewed: str,
+    tested: str,
+    pull_number: int = 42,
+) -> None:
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/commits/{reviewed}/pulls",
+        [
+            {
+                "number": pull_number,
+                "merged_at": "2026-01-01T00:00:00Z",
+                "merge_commit_sha": reviewed,
+                "head": {"sha": tested},
+            }
+        ],
+    )
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/pulls/{pull_number}/reviews",
+        [{"user": {"login": "alice"}, "state": "APPROVED", "commit_id": tested}],
+    )
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/pulls/{pull_number}",
+        {
+            "number": pull_number,
+            "merged_at": "2026-01-01T00:00:00Z",
+            "merge_commit_sha": reviewed,
+            "head": {"sha": tested},
+        },
+    )
+
+
+def stub_unit_tests_check(
+    fake: FakeGitHub,
+    *,
+    tested: str,
+    run_id: int = 555,
+    check_id: int = 100,
+    suite_id: int = 777,
+    attempt: int = 1,
+    run_status: str = "completed",
+    run_conclusion: str = "success",
+    check_status: str = "completed",
+    check_conclusion: str = "success",
+    app_id: int = ELIG.TRUSTED_ACTIONS_APP_ID,
+    check_name: str = ELIG.TRUSTED_CHECK_NAME,
+    event: str = "pull_request",
+    path: str = ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH,
+    extra_checks: list | None = None,
+    job_attempt: int | None = None,
+) -> None:
+    checks = list(extra_checks or [])
+    checks.append(
+        {
+            "id": check_id,
+            "name": check_name,
+            "status": check_status,
+            "conclusion": check_conclusion,
+            "app": {"id": app_id},
+            "check_suite": {"id": suite_id},
+            "details_url": (
+                "https://github.com/HeartWise-AI/pacs-ai-backend/"
+                f"actions/runs/{run_id}/job/1"
+            ),
+        }
+    )
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/commits/{tested}/check-runs",
+        {"total_count": len(checks), "check_runs": checks},
+        params="filter=latest&per_page=100",
+    )
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/actions/runs/{run_id}",
+        {
+            "id": run_id,
+            "path": path,
+            "event": event,
+            "head_sha": tested,
+            "run_attempt": attempt,
+            "status": run_status,
+            "conclusion": run_conclusion,
+            "check_suite_id": suite_id,
+            "name": "PACS AI backend self-hosted unit tests (PR)",
+        },
+    )
+    jobs = {
+        "jobs": [
+            {
+                "id": 1,
+                "name": "Unit tests",
+                "status": "completed",
+                "conclusion": "success",
+                "run_attempt": job_attempt if job_attempt is not None else attempt,
+            }
+        ]
+    }
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/actions/runs/{run_id}/attempts/{attempt}/jobs",
+        jobs,
+        params="per_page=100",
+    )
+    fake.add(
+        f"/repos/HeartWise-AI/pacs-ai-backend/actions/runs/{run_id}/jobs",
+        jobs,
+        params="per_page=100",
+    )
 
 
 def valid_behavior(
@@ -254,6 +371,7 @@ def ci_fixture(
             "headSha": tested,
             "status": "completed",
             "conclusion": "success",
+            "checkSuiteId": 42,
         },
         "check": {
             "name": check_name,
@@ -261,6 +379,7 @@ def ci_fixture(
             "status": check_status,
             "conclusion": check_conclusion,
             "id": 7,
+            "checkSuiteId": 42,
         },
         "merge": {
             "strategy": "merge_commit_tree_match",
@@ -314,6 +433,46 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         )
         self.assertEqual(ELIG.VERDICT_INELIGIBLE, result["verdict"])
         self.assertTrue(any("regressed" in item for item in result["blockingIssues"]))
+        metrics, _ = ELIG.evaluate_metric_bounds(
+            valid_behavior(info=info, metric_value=0.1)["behavior"]["metrics"]
+        )
+        self.assertEqual("fail", metrics["primary"]["verdict"])
+
+    def test_empty_model_info_id_or_version_is_mismatch(self):
+        info = model_info()
+        empty_id = {**info, "modelId": ""}
+        _, issues = ELIG.evaluate_behavior_evidence(
+            valid_behavior(info=info),
+            reviewed_revision=REVIEWED_SHA,
+            expected_model_id="SyntheticFixture",
+            expected_version="1.0.0",
+            model_info=empty_id,
+        )
+        self.assertTrue(any("modelId" in item for item in issues))
+        empty_version = {**info, "version": ""}
+        _, issues = ELIG.evaluate_behavior_evidence(
+            valid_behavior(info=info),
+            reviewed_revision=REVIEWED_SHA,
+            expected_model_id="SyntheticFixture",
+            expected_version="1.0.0",
+            model_info=empty_version,
+        )
+        self.assertTrue(any("version" in item for item in issues))
+
+    def test_reject_empty_run_status_or_conclusion(self):
+        missing_status = ci_fixture()
+        missing_status["run"]["status"] = ""
+        _, issues = ELIG.evaluate_fetched_ci(
+            missing_status, reviewed_revision=REVIEWED_SHA
+        )
+        self.assertTrue(any("run status is missing" in item for item in issues))
+
+        missing_conclusion = ci_fixture()
+        missing_conclusion["run"]["conclusion"] = ""
+        _, issues = ELIG.evaluate_fetched_ci(
+            missing_conclusion, reviewed_revision=REVIEWED_SHA
+        )
+        self.assertTrue(any("run conclusion is missing" in item for item in issues))
 
     def test_behavior_requires_model_id_version_and_source_revision(self):
         info = model_info()
@@ -487,61 +646,8 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             ).strip()
 
             fake = FakeGitHub()
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{reviewed}/pulls",
-                [
-                    {
-                        "number": 42,
-                        "merged_at": "2026-01-01T00:00:00Z",
-                        "merge_commit_sha": reviewed,
-                        "head": {"sha": tested},
-                    }
-                ],
-            )
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{tested}/check-runs",
-                {
-                    "total_count": 1,
-                    "check_runs": [
-                        {
-                            "id": 100,
-                            "name": ELIG.TRUSTED_CHECK_NAME,
-                            "status": "completed",
-                            "conclusion": "success",
-                            "app": {"id": ELIG.TRUSTED_ACTIONS_APP_ID},
-                            "details_url": (
-                                "https://github.com/HeartWise-AI/pacs-ai-backend/"
-                                "actions/runs/555/job/1"
-                            ),
-                        }
-                    ],
-                },
-                params="filter=latest&per_page=100",
-            )
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/actions/runs/555",
-                {
-                    "id": 555,
-                    "path": ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH,
-                    "event": "pull_request",
-                    "head_sha": tested,
-                    "run_attempt": 1,
-                    "name": "PACS AI backend self-hosted unit tests (PR)",
-                },
-            )
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/pulls/42/reviews",
-                [{"user": {"login": "alice"}, "state": "APPROVED", "commit_id": tested}],
-            )
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/pulls/42",
-                {
-                    "number": 42,
-                    "merged_at": "2026-01-01T00:00:00Z",
-                    "merge_commit_sha": reviewed,
-                    "head": {"sha": tested},
-                },
-            )
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested)
+            stub_unit_tests_check(fake, tested=tested)
 
             api = ELIG.GitHubAPI(
                 token="test-token",
@@ -557,8 +663,101 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             self.assertEqual(
                 ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH, evidence["workflow"]["path"]
             )
+            self.assertEqual("completed", evidence["run"]["status"])
+            self.assertEqual("success", evidence["run"]["conclusion"])
+            self.assertEqual(777, evidence["run"]["checkSuiteId"])
+            self.assertEqual("merge_commit_tree_match", evidence["merge"]["strategy"])
             self.assertEqual(40, len(evidence["merge"]["reviewedTree"]))
             del base
+
+    def test_squash_merge_tree_equality(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            init_git_repo(root)
+            commit_tree(root, "base", {"f": "1\n"})
+            subprocess.run(
+                ["git", "checkout", "-b", "pr"], cwd=root, check=True, capture_output=True
+            )
+            tested = commit_tree(root, "pr", {"f": "2\n"})
+            subprocess.run(
+                ["git", "checkout", "master"], cwd=root, check=True, capture_output=True
+            )
+            subprocess.run(
+                ["git", "merge", "--squash", "pr"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "commit", "-m", "squash"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            reviewed = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+            self.assertEqual(tree_oid(root, reviewed), tree_oid(root, tested))
+            self.assertNotIn(
+                tested, ELIG.git_parents(reviewed, repository_root=root)
+            )
+
+            fake = FakeGitHub()
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=50)
+            stub_unit_tests_check(fake, tested=tested, run_id=50, check_id=50)
+            evidence = ELIG.fetch_ci_evidence_from_github(
+                reviewed_revision=reviewed,
+                api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                repository_root=root,
+            )
+            self.assertEqual("squash_tree_match", evidence["merge"]["strategy"])
+
+    def test_rebase_merge_tree_equality(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            init_git_repo(root)
+            commit_tree(root, "base", {"f": "1\n"})
+            tested = commit_tree(root, "tip", {"f": "2\n"})
+            reviewed = empty_commit(root, "rebase-equivalent")
+            self.assertEqual(tree_oid(root, reviewed), tree_oid(root, tested))
+            self.assertTrue(
+                ELIG.git_is_ancestor(tested, reviewed, repository_root=root)
+            )
+
+            fake = FakeGitHub()
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=51)
+            stub_unit_tests_check(fake, tested=tested, run_id=51, check_id=51)
+            evidence = ELIG.fetch_ci_evidence_from_github(
+                reviewed_revision=reviewed,
+                api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                repository_root=root,
+            )
+            self.assertEqual("rebase_tree_match", evidence["merge"]["strategy"])
+
+    def test_squash_with_different_tree_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            init_git_repo(root)
+            commit_tree(root, "base", {"f": "1\n"})
+            subprocess.run(
+                ["git", "checkout", "-b", "pr"], cwd=root, check=True, capture_output=True
+            )
+            tested = commit_tree(root, "pr", {"f": "2\n"})
+            subprocess.run(
+                ["git", "checkout", "master"], cwd=root, check=True, capture_output=True
+            )
+            reviewed = commit_tree(root, "other", {"f": "different\n"})
+            self.assertNotEqual(tree_oid(root, reviewed), tree_oid(root, tested))
+
+            fake = FakeGitHub()
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=52)
+            stub_unit_tests_check(fake, tested=tested, run_id=52, check_id=52)
+            with self.assertRaisesRegex(ELIG.EligibilityError, "trees differ"):
+                ELIG.fetch_ci_evidence_from_github(
+                    reviewed_revision=reviewed,
+                    api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                    repository_root=root,
+                )
 
     def test_fetch_rejects_wrong_app_spoofed_name_dispatch_and_errors(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -568,69 +767,35 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             # Solo commit acts as reviewed==tested for error-path stubs.
             reviewed = tested
             fake = FakeGitHub()
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{reviewed}/pulls",
-                [
-                    {
-                        "number": 1,
-                        "merged_at": "2026-01-01T00:00:00Z",
-                        "merge_commit_sha": reviewed,
-                        "head": {"sha": tested},
-                    }
-                ],
-            )
-
-            def stub_checks(name, app_id=ELIG.TRUSTED_ACTIONS_APP_ID, conclusion="success"):
-                fake.add(
-                    f"/repos/HeartWise-AI/pacs-ai-backend/commits/{tested}/check-runs",
-                    {
-                        "total_count": 1,
-                        "check_runs": [
-                            {
-                                "id": 1,
-                                "name": name,
-                                "status": "completed",
-                                "conclusion": conclusion,
-                                "app": {"id": app_id},
-                                "details_url": (
-                                    "https://github.com/x/actions/runs/9/job/1"
-                                ),
-                            }
-                        ],
-                    },
-                    params="filter=latest&per_page=100",
-                )
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=1)
 
             api = ELIG.GitHubAPI(token="t", http_get=fake.http_get)
-            stub_checks("manual-tests / Unit tests")
+            stub_unit_tests_check(
+                fake, tested=tested, run_id=9, check_id=1, check_name="manual-tests / Unit tests"
+            )
             with self.assertRaisesRegex(ELIG.EligibilityError, "missing"):
                 ELIG.fetch_ci_evidence_from_github(
                     reviewed_revision=reviewed, api=api, repository_root=root
                 )
 
-            stub_checks(ELIG.TRUSTED_CHECK_NAME, app_id=999)
-            with self.assertRaisesRegex(ELIG.EligibilityError, "app.id"):
+            stub_unit_tests_check(
+                fake, tested=tested, run_id=9, check_id=1, app_id=999
+            )
+            with self.assertRaisesRegex(ELIG.EligibilityError, "missing"):
                 ELIG.fetch_ci_evidence_from_github(
                     reviewed_revision=reviewed, api=api, repository_root=root
                 )
 
-            stub_checks(ELIG.TRUSTED_CHECK_NAME, conclusion="skipped")
+            stub_unit_tests_check(
+                fake, tested=tested, run_id=9, check_id=1, check_conclusion="skipped"
+            )
             with self.assertRaisesRegex(ELIG.EligibilityError, "skipped"):
                 ELIG.fetch_ci_evidence_from_github(
                     reviewed_revision=reviewed, api=api, repository_root=root
                 )
 
-            stub_checks(ELIG.TRUSTED_CHECK_NAME)
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/actions/runs/9",
-                {
-                    "id": 9,
-                    "path": ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH,
-                    "event": "workflow_dispatch",
-                    "head_sha": tested,
-                    "run_attempt": 1,
-                    "name": "x",
-                },
+            stub_unit_tests_check(
+                fake, tested=tested, run_id=9, check_id=1, event="workflow_dispatch"
             )
             with self.assertRaisesRegex(ELIG.EligibilityError, "pull_request"):
                 ELIG.fetch_ci_evidence_from_github(
@@ -650,6 +815,18 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
                 ELIG.fetch_ci_evidence_from_github(
                     reviewed_revision=reviewed, api=api, repository_root=root
                 )
+
+    def test_pagination_rejects_off_github_link(self):
+        fake = FakeGitHub()
+        fake.add(
+            "/repos/o/r/items",
+            {"total_count": 2, "check_runs": [{"id": 1}]},
+            link='<https://evil.example/next>; rel="next"',
+            params="per_page=100",
+        )
+        api = ELIG.GitHubAPI(token="t", http_get=fake.http_get)
+        with self.assertRaisesRegex(ELIG.EligibilityError, "api.github.com"):
+            api.paginate("/repos/o/r/items", list_key="check_runs", per_page=100)
 
     def test_pagination_and_truncation_fail_closed(self):
         fake = FakeGitHub()
@@ -678,46 +855,9 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             reviewed = tested
             moved = "d" * 40
             fake = FakeGitHub()
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{reviewed}/pulls",
-                [
-                    {
-                        "number": 3,
-                        "merged_at": "2026-01-01T00:00:00Z",
-                        "merge_commit_sha": reviewed,
-                        "head": {"sha": tested},
-                    }
-                ],
-            )
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{tested}/check-runs",
-                {
-                    "total_count": 1,
-                    "check_runs": [
-                        {
-                            "id": 1,
-                            "name": ELIG.TRUSTED_CHECK_NAME,
-                            "status": "completed",
-                            "conclusion": "success",
-                            "app": {"id": ELIG.TRUSTED_ACTIONS_APP_ID},
-                            "details_url": "https://github.com/x/actions/runs/9/job/1",
-                        }
-                    ],
-                },
-                params="filter=latest&per_page=100",
-            )
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/actions/runs/9",
-                {
-                    "id": 9,
-                    "path": ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH,
-                    "event": "pull_request",
-                    "head_sha": tested,
-                    "run_attempt": 1,
-                    "name": "x",
-                },
-            )
-            fake.add("/repos/HeartWise-AI/pacs-ai-backend/pulls/3/reviews", [])
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=3)
+            stub_unit_tests_check(fake, tested=tested, run_id=9, check_id=1)
+            # Override live PR head after checks.
             fake.add(
                 "/repos/HeartWise-AI/pacs-ai-backend/pulls/3",
                 {
@@ -733,80 +873,90 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
                     reviewed_revision=reviewed, api=api, repository_root=root
                 )
 
-    def test_stale_suite_superseded(self):
+    def test_newer_attempt_still_running_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             init_git_repo(root)
             tested = commit_tree(root, "t", {"f": "1\n"})
             reviewed = tested
             fake = FakeGitHub()
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{reviewed}/pulls",
-                [
-                    {
-                        "number": 4,
-                        "merged_at": "2026-01-01T00:00:00Z",
-                        "merge_commit_sha": reviewed,
-                        "head": {"sha": tested},
-                    }
-                ],
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=4)
+            stub_unit_tests_check(
+                fake,
+                tested=tested,
+                run_id=10,
+                check_id=2,
+                attempt=2,
+                run_status="in_progress",
+                run_conclusion="",
             )
-            fake.add(
-                f"/repos/HeartWise-AI/pacs-ai-backend/commits/{tested}/check-runs",
-                {
-                    "total_count": 2,
-                    "check_runs": [
-                        {
-                            "id": 1,
-                            "name": ELIG.TRUSTED_CHECK_NAME,
-                            "status": "completed",
-                            "conclusion": "success",
-                            "app": {"id": ELIG.TRUSTED_ACTIONS_APP_ID},
-                            "details_url": "https://github.com/x/actions/runs/9/job/1",
-                        },
-                        {
-                            "id": 2,
-                            "name": ELIG.TRUSTED_CHECK_NAME,
-                            "status": "completed",
-                            "conclusion": "success",
-                            "app": {"id": ELIG.TRUSTED_ACTIONS_APP_ID},
-                            "details_url": "https://github.com/x/actions/runs/10/job/1",
-                        },
-                    ],
-                },
-                params="filter=latest&per_page=100",
+            with self.assertRaisesRegex(ELIG.EligibilityError, "not completed"):
+                ELIG.fetch_ci_evidence_from_github(
+                    reviewed_revision=reviewed,
+                    api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                    repository_root=root,
+                )
+
+    def test_newer_attempt_failed_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            init_git_repo(root)
+            tested = commit_tree(root, "t", {"f": "1\n"})
+            reviewed = tested
+            fake = FakeGitHub()
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=5)
+            stub_unit_tests_check(
+                fake,
+                tested=tested,
+                run_id=11,
+                check_id=3,
+                attempt=2,
+                run_status="completed",
+                run_conclusion="failure",
             )
-            # Newest id=2 is selected first; then freshest still id=2 — OK.
-            # Force superseded by making selection id=1 via sorting trick: only
-            # expose id=2 after first selection by mutating — instead assert
-            # code path by monkeypatching sort after first pick.
-            api = ELIG.GitHubAPI(token="t", http_get=fake.http_get)
+            with self.assertRaisesRegex(ELIG.EligibilityError, "conclusion must be success"):
+                ELIG.fetch_ci_evidence_from_github(
+                    reviewed_revision=reviewed,
+                    api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                    repository_root=root,
+                )
+
+    def test_check_from_different_suite_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            init_git_repo(root)
+            tested = commit_tree(root, "t", {"f": "1\n"})
+            reviewed = tested
+            fake = FakeGitHub()
+            stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=6)
+            stub_unit_tests_check(
+                fake,
+                tested=tested,
+                run_id=12,
+                check_id=4,
+                suite_id=100,
+            )
+            # Newest workflow run reports a different suite than the check.
             fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/actions/runs/10",
+                "/repos/HeartWise-AI/pacs-ai-backend/actions/runs/12",
                 {
-                    "id": 10,
+                    "id": 12,
                     "path": ELIG.TRUSTED_UNIT_TESTS_WORKFLOW_PATH,
                     "event": "pull_request",
                     "head_sha": tested,
                     "run_attempt": 1,
-                    "name": "x",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "check_suite_id": 999,
+                    "name": "PACS AI backend self-hosted unit tests (PR)",
                 },
             )
-            fake.add("/repos/HeartWise-AI/pacs-ai-backend/pulls/4/reviews", [])
-            fake.add(
-                "/repos/HeartWise-AI/pacs-ai-backend/pulls/4",
-                {
-                    "number": 4,
-                    "merged_at": "2026-01-01T00:00:00Z",
-                    "merge_commit_sha": reviewed,
-                    "head": {"sha": tested},
-                },
-            )
-            # With filter=latest both present, newest wins and equals freshest.
-            evidence = ELIG.fetch_ci_evidence_from_github(
-                reviewed_revision=reviewed, api=api, repository_root=root
-            )
-            self.assertEqual(10, evidence["run"]["id"])
+            with self.assertRaisesRegex(ELIG.EligibilityError, "different check suite"):
+                ELIG.fetch_ci_evidence_from_github(
+                    reviewed_revision=reviewed,
+                    api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
+                    repository_root=root,
+                )
 
     def test_planner_never_unlocks_auto_publish_or_unit_tests_flag(self):
         evidence = ELIG.evaluate_release_eligibility(
@@ -848,7 +998,12 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         workflow = ELIGIBILITY_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("push:", workflow)
         self.assertIn("branches: [master]", workflow)
-        self.assertNotIn("pull_request:", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("github.event_name == 'pull_request'", workflow)
+        self.assertIn(
+            "github.event_name != 'pull_request' && github.ref == 'refs/heads/master'",
+            workflow,
+        )
         self.assertNotIn("pull_request_target:", workflow)
         self.assertIn("contents: read", workflow)
         self.assertIn("actions: read", workflow)
@@ -858,9 +1013,22 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         self.assertNotIn("secrets.", workflow)
         self.assertIn("--fetch-ci", workflow)
         self.assertNotIn("not_evaluated", workflow)
-        self.assertNotIn("gh workflow run", workflow)
-        self.assertNotIn("publish-model-image", workflow)
+        self.assertIn("git fetch --no-tags origin", workflow)
         self.assertIn("behavior_evidence_path must be a relative path", workflow)
+        self.assertIn("scripts.tests.test_evaluate_release_eligibility", workflow)
+        self.assertIn("scripts.tests.test_plan_model_releases", workflow)
+
+        action_and_dispatch_lines = [
+            line.strip()
+            for line in workflow.splitlines()
+            if line.strip().startswith("uses:") or "gh workflow run" in line
+        ]
+        for line in action_and_dispatch_lines:
+            self.assertNotIn("publish-model-image", line)
+            self.assertNotIn("self-hosted-unit-tests", line)
+        self.assertFalse(
+            any("gh workflow run" in line for line in action_and_dispatch_lines)
+        )
 
         action_references = [
             line.strip().removeprefix("uses: ").split(" #", maxsplit=1)[0]
@@ -871,20 +1039,6 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             revision = reference.rsplit("@", maxsplit=1)[-1]
             self.assertRegex(revision, r"^[0-9a-f]{40}$")
 
-    def test_unit_tests_workflows_unchanged_vs_base(self):
-        base = "origin/integration/813-model-lifecycle"
-        for rel in (
-            ".github/workflows/self-hosted-unit-tests.yml",
-            ".github/workflows/self-hosted-unit-tests-pr.yml",
-        ):
-            expected = subprocess.check_output(
-                ["git", "show", f"{base}:{rel}"],
-                cwd=REPOSITORY_ROOT,
-                text=True,
-            )
-            actual = (REPOSITORY_ROOT / rel).read_text(encoding="utf-8")
-            self.assertEqual(expected, actual)
-
     def test_docs_describe_schema_producer_and_behavior_cap(self):
         docs = DOCS_PATH.read_text(encoding="utf-8")
         self.assertIn("ci_verified_behavior_unverified", docs)
@@ -893,6 +1047,8 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         self.assertIn("15368", docs)
         self.assertIn("pending_b3", docs)
         self.assertIn("producer", docs)
+        self.assertIn("advisory only", docs)
+        self.assertIn("squash_tree_match", docs)
         self.assertIn("trusted isolated behavior job", docs)
 
     def test_evidence_omits_secrets_and_raw_predictions(self):

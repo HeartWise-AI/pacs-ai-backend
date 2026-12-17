@@ -294,7 +294,11 @@ class GitHubAPI:
             pages += 1
             if pages > 50:
                 raise EligibilityError("GitHub API pagination exceeded page budget")
-            if next_path.startswith("http://") or next_path.startswith("https://"):
+            if next_path.startswith("https://"):
+                if not next_path.startswith("https://api.github.com/"):
+                    raise EligibilityError(
+                        f"Refusing to follow pagination Link off api.github.com: {next_path}"
+                    )
                 try:
                     payload, headers = self._http_get(next_path, self._headers, None)
                 except EligibilityError:
@@ -307,6 +311,10 @@ class GitHubAPI:
                     raise EligibilityError(
                         "GitHub API rate limit exhausted; failing closed"
                     )
+            elif next_path.startswith("http://"):
+                raise EligibilityError(
+                    f"Refusing insecure pagination Link URL: {next_path}"
+                )
             else:
                 payload, headers = self.get(next_path, params=next_params)
 
@@ -416,6 +424,52 @@ def git_parents(revision: str, *, repository_root: Path) -> list[str]:
     return [require_revision(line, "parent") for line in lines]
 
 
+def git_commit_exists(revision: str, *, repository_root: Path) -> bool:
+    result = run_git(
+        ["cat-file", "-e", f"{revision}^{{commit}}"],
+        repository_root=repository_root,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def ensure_commit_fetched(
+    revision: str,
+    *,
+    repository_root: Path,
+    repository: str = TRUSTED_REPOSITORY,
+    token: str | None = None,
+) -> None:
+    """Fetch a commit object when the PR head is not in the shallow checkout."""
+    require_revision(revision, "revision")
+    if git_commit_exists(revision, repository_root=repository_root):
+        return
+    auth_token = token or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
+    remote = f"https://github.com/{repository}.git"
+    env = os.environ.copy()
+    fetch_args = ["fetch", "--no-tags", remote, revision]
+    if auth_token:
+        # Avoid embedding the token in process args visible to other users.
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+        env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: bearer {auth_token}"
+    result = subprocess.run(
+        ["git", *fetch_args],
+        cwd=repository_root,
+        check=False,
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+    if result.returncode != 0 or not git_commit_exists(
+        revision, repository_root=repository_root
+    ):
+        raise EligibilityError(
+            f"Unable to fetch tested revision {revision} for tree comparison: "
+            f"{result.stderr.strip() or result.stdout.strip() or 'unknown error'}"
+        )
+
+
 def git_show_text(revision: str, path: str, *, repository_root: Path) -> str | None:
     result = run_git(
         ["show", f"{revision}:{path}"],
@@ -448,6 +502,12 @@ def producer_from_env() -> JsonObject:
 
 
 def producer_is_trusted_master_push(producer: Mapping[str, Any] | None) -> bool:
+    """Advisory producer gate until B3 signing.
+
+    Reads self-declared ``producer`` fields from the evidence JSON (event, ref,
+    workflow path). This is not cryptographic attestation: auto-publish stays
+    locked, and B3 must bind digests before producer can authorize release.
+    """
     if not isinstance(producer, Mapping):
         return False
     event = str(producer.get("eventName") or "").strip()
@@ -518,32 +578,40 @@ def fetch_ci_evidence_from_github(
     head = require_mapping(pull.get("head") or {}, "pull.head")
     tested = require_revision(head.get("sha"), "pull.head.sha")
 
+    # Fetch the PR head so squash/rebase trees resolve in the checkout.
+    ensure_commit_fetched(
+        tested,
+        repository_root=repository_root,
+        repository=api.repository,
+        token=os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN"),
+    )
+
     check_runs = api.paginate(
         f"/repos/{api.owner}/{api.repo}/commits/{tested}/check-runs",
         params={"filter": "latest", "per_page": "100"},
         list_key="check_runs",
     )
-    unit_checks = [
-        run
-        for run in check_runs
-        if isinstance(run, Mapping) and str(run.get("name") or "") == TRUSTED_CHECK_NAME
-    ]
+    unit_checks = []
+    for run in check_runs:
+        if not isinstance(run, Mapping):
+            continue
+        if str(run.get("name") or "") != TRUSTED_CHECK_NAME:
+            continue
+        app = run.get("app") or {}
+        try:
+            if int((app or {}).get("id")) != TRUSTED_ACTIONS_APP_ID:
+                continue
+        except (TypeError, ValueError):
+            continue
+        unit_checks.append(run)
     if not unit_checks:
         raise EligibilityError(
-            f"Required check {TRUSTED_CHECK_NAME!r} is missing for {tested}"
+            f"Required check {TRUSTED_CHECK_NAME!r} from app {TRUSTED_ACTIONS_APP_ID} "
+            f"is missing for {tested}"
         )
-    # filter=latest should yield one; if several, take the newest by id.
     unit_checks.sort(key=lambda item: int(item.get("id") or 0), reverse=True)
     check = unit_checks[0]
-    app = require_mapping(check.get("app") or {}, "check.app")
-    try:
-        app_id = int(app.get("id"))
-    except (TypeError, ValueError) as exc:
-        raise EligibilityError("check.app.id is missing") from exc
-    if app_id != TRUSTED_ACTIONS_APP_ID:
-        raise EligibilityError(
-            f"Unit tests check app.id must be {TRUSTED_ACTIONS_APP_ID}, got {app_id}"
-        )
+    app_id = TRUSTED_ACTIONS_APP_ID
     status = normalize_conclusion(check.get("status"))
     conclusion = normalize_conclusion(check.get("conclusion"))
     if status != "completed":
@@ -560,7 +628,14 @@ def fetch_ci_evidence_from_github(
             f"Unit tests check conclusion must be success, got {conclusion}"
         )
 
+    check_suite = require_mapping(check.get("check_suite") or {}, "check.check_suite")
+    try:
+        check_suite_id = int(check_suite.get("id"))
+    except (TypeError, ValueError) as exc:
+        raise EligibilityError("check.check_suite.id is required") from exc
+
     run_id = extract_run_id(check)
+    # /actions/runs/{id} returns the newest attempt for that run.
     workflow_run = require_mapping(
         api.get_json(f"/repos/{api.owner}/{api.repo}/actions/runs/{run_id}"),
         "workflow_run",
@@ -571,6 +646,8 @@ def fetch_ci_evidence_from_github(
         workflow_run.get("head_sha") or workflow_run.get("headSha"),
         "workflow_run.head_sha",
     )
+    run_status = normalize_conclusion(workflow_run.get("status"))
+    run_conclusion = normalize_conclusion(workflow_run.get("conclusion"))
     if path != TRUSTED_UNIT_TESTS_WORKFLOW_PATH:
         raise EligibilityError(
             f"workflow path must be {TRUSTED_UNIT_TESTS_WORKFLOW_PATH}, got {path}"
@@ -586,6 +663,15 @@ def fetch_ci_evidence_from_github(
         raise EligibilityError(
             "workflow run head_sha does not match the merged PR head"
         )
+    if run_status != "completed":
+        raise EligibilityError(
+            f"newest workflow run attempt is not completed (status={run_status or 'missing'})"
+        )
+    if run_conclusion != "success":
+        raise EligibilityError(
+            f"newest workflow run attempt conclusion must be success, "
+            f"got {run_conclusion or 'missing'}"
+        )
 
     try:
         run_attempt = int(workflow_run.get("run_attempt") or workflow_run.get("runAttempt"))
@@ -594,17 +680,61 @@ def fetch_ci_evidence_from_github(
     if run_attempt < 1:
         raise EligibilityError("workflow run_attempt must be >= 1")
 
-    # Newest attempt: re-fetch the run; GitHub returns the latest attempt by default
-    # for /actions/runs/{id}. Also ensure no newer successful check supersedes.
-    freshest = [
-        run
-        for run in check_runs
-        if isinstance(run, Mapping) and str(run.get("name") or "") == TRUSTED_CHECK_NAME
-    ]
-    freshest.sort(key=lambda item: int(item.get("id") or 0), reverse=True)
-    if freshest and int(freshest[0].get("id") or 0) != int(check.get("id") or 0):
+    try:
+        run_suite_id = int(workflow_run.get("check_suite_id"))
+    except (TypeError, ValueError) as exc:
+        raise EligibilityError("workflow_run.check_suite_id is required") from exc
+    if check_suite_id != run_suite_id:
         raise EligibilityError(
-            "Unit tests check suite was superseded by a newer check run"
+            "Unit tests check belongs to a different check suite than the newest "
+            f"workflow run attempt (check_suite={check_suite_id}, "
+            f"run_suite={run_suite_id})"
+        )
+
+    # Confirm the job on this attempt matches the run attempt.
+    jobs_payload = api.get_json(
+        f"/repos/{api.owner}/{api.repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs",
+        params={"per_page": "100"},
+    )
+    jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, Mapping) else None
+    if not isinstance(jobs, list):
+        # Fallback for APIs that omit /attempts/{n}/jobs.
+        jobs_payload = api.get_json(
+            f"/repos/{api.owner}/{api.repo}/actions/runs/{run_id}/jobs",
+            params={"per_page": "100"},
+        )
+        jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, Mapping) else None
+    if not isinstance(jobs, list):
+        raise EligibilityError("Unable to list jobs for the Unit tests workflow attempt")
+    matching_jobs = [
+        job
+        for job in jobs
+        if isinstance(job, Mapping)
+        and (
+            str(job.get("name") or "") == "Unit tests"
+            or str(job.get("name") or "") == TRUSTED_CHECK_NAME
+        )
+    ]
+    if not matching_jobs:
+        raise EligibilityError(
+            "Unit tests job is missing on the newest workflow run attempt"
+        )
+    job = matching_jobs[0]
+    try:
+        job_attempt = int(job.get("run_attempt") or run_attempt)
+    except (TypeError, ValueError) as exc:
+        raise EligibilityError("job.run_attempt is missing") from exc
+    if job_attempt != run_attempt:
+        raise EligibilityError(
+            f"Unit tests job attempt {job_attempt} does not match workflow "
+            f"run_attempt {run_attempt}"
+        )
+    job_status = normalize_conclusion(job.get("status"))
+    job_conclusion = normalize_conclusion(job.get("conclusion"))
+    if job_status != "completed" or job_conclusion != "success":
+        raise EligibilityError(
+            f"Unit tests job on newest attempt is not successful "
+            f"(status={job_status or 'missing'}, conclusion={job_conclusion or 'missing'})"
         )
 
     # Approvals: record reviews; do not invent a requirement beyond the ruleset.
@@ -644,24 +774,24 @@ def fetch_ci_evidence_from_github(
         )
 
     parents = git_parents(reviewed, repository_root=repository_root)
-    is_parent = tested in parents
-    is_ancestor = git_is_ancestor(
-        tested, reviewed, repository_root=repository_root
-    )
-    if not is_parent and not is_ancestor:
-        raise EligibilityError(
-            "tested PR head is not a parent or ancestor of the reviewed merge commit"
-        )
     reviewed_tree = git_tree_oid(reviewed, repository_root=repository_root)
     tested_tree = git_tree_oid(tested, repository_root=repository_root)
     if reviewed_tree != tested_tree:
-        # Merge commits can differ when master advanced; still require ancestor.
-        # Tree mismatch means content changed after the tested tip — fail closed.
         raise EligibilityError(
             "reviewed and tested commit trees differ; equivalence cannot be "
             "established — rerun Unit tests on the reviewed content"
         )
-    strategy = "merge_commit_tree_match" if is_parent else "ancestor_tree_match"
+    if len(parents) >= 2:
+        if tested not in parents:
+            raise EligibilityError(
+                "merge commit does not list the tested PR head as a parent"
+            )
+        strategy = "merge_commit_tree_match"
+    elif git_is_ancestor(tested, reviewed, repository_root=repository_root):
+        strategy = "rebase_tree_match"
+    else:
+        # Single-parent squash (or equivalent): tree equality is the proof.
+        strategy = "squash_tree_match"
 
     return {
         "repository": api.repository,
@@ -684,8 +814,9 @@ def fetch_ci_evidence_from_github(
             "id": run_id,
             "attempt": run_attempt,
             "headSha": tested,
-            "status": "completed",
-            "conclusion": "success",
+            "status": run_status,
+            "conclusion": run_conclusion,
+            "checkSuiteId": run_suite_id,
         },
         "check": {
             "name": TRUSTED_CHECK_NAME,
@@ -693,6 +824,7 @@ def fetch_ci_evidence_from_github(
             "status": status,
             "conclusion": conclusion,
             "id": check.get("id"),
+            "checkSuiteId": check_suite_id,
         },
         "merge": {
             "strategy": strategy,
@@ -765,18 +897,39 @@ def evaluate_fetched_ci(
     tested = require_revision(run.get("headSha") or run.get("head_sha"), "ci.run.headSha")
     run_conclusion = normalize_conclusion(run.get("conclusion"))
     run_status = normalize_conclusion(run.get("status"))
-    if run_status not in {"completed", ""} and run_status in {
-        "queued",
-        "in_progress",
-        "waiting",
-        "pending",
-    }:
+    if not run_status:
+        issues.append("CI run status is missing")
+    elif run_status != "completed":
         issues.append(f"CI run is not complete (status={run_status})")
-    if run_conclusion and run_conclusion != "success":
+    if not run_conclusion:
+        issues.append("CI run conclusion is missing")
+    elif run_conclusion != "success":
         issues.append(f"CI run conclusion must be success, got {run_conclusion}")
+
+    try:
+        check_suite_id = int(check.get("checkSuiteId"))
+    except (TypeError, ValueError):
+        issues.append("ci.check.checkSuiteId is required")
+        check_suite_id = -1
+    try:
+        run_suite_id = int(run.get("checkSuiteId"))
+    except (TypeError, ValueError):
+        issues.append("ci.run.checkSuiteId is required")
+        run_suite_id = -2
+    if check_suite_id >= 0 and run_suite_id >= 0 and check_suite_id != run_suite_id:
+        issues.append(
+            "check checkSuiteId does not match workflow run checkSuiteId"
+        )
 
     merge = require_mapping(ci.get("merge") or {}, "ci.merge")
     strategy = require_string(merge.get("strategy"), "ci.merge.strategy")
+    if strategy not in {
+        "merge_commit_tree_match",
+        "squash_tree_match",
+        "rebase_tree_match",
+        "ancestor_tree_match",
+    }:
+        issues.append(f"unsupported merge strategy {strategy!r}")
     reviewed_tree = require_tree_oid(merge.get("reviewedTree"), "ci.merge.reviewedTree")
     tested_tree = require_tree_oid(merge.get("testedTree"), "ci.merge.testedTree")
     if reviewed_tree != tested_tree:
@@ -851,11 +1004,13 @@ def evaluate_metric_bounds(metrics: Mapping[str, Any]) -> tuple[JsonObject, list
             issues.append(f"metric {name!r} tolerance is nonfinite")
             continue
         tol = float(tolerance or 0.0)
+        passed = True
         if lower is not None:
             if not is_finite_number(lower):
                 issues.append(f"metric {name!r} min is nonfinite")
                 continue
             if numeric + tol < float(lower):
+                passed = False
                 issues.append(
                     f"metric {name!r} regressed below reviewed minimum "
                     f"({numeric} < {float(lower)} tol={tol})"
@@ -865,6 +1020,7 @@ def evaluate_metric_bounds(metrics: Mapping[str, Any]) -> tuple[JsonObject, list
                 issues.append(f"metric {name!r} max is nonfinite")
                 continue
             if numeric - tol > float(upper):
+                passed = False
                 issues.append(
                     f"metric {name!r} exceeded reviewed maximum "
                     f"({numeric} > {float(upper)} tol={tol})"
@@ -874,7 +1030,7 @@ def evaluate_metric_bounds(metrics: Mapping[str, Any]) -> tuple[JsonObject, list
             "min": float(lower) if lower is not None else None,
             "max": float(upper) if upper is not None else None,
             "tolerance": tol,
-            "verdict": "pass",
+            "verdict": "pass" if passed else "fail",
         }
     return results, issues
 
@@ -911,11 +1067,11 @@ def evaluate_behavior_evidence(
     if model_info is not None:
         info_id = str(model_info.get("modelId") or "")
         info_version = str(model_info.get("version") or "")
-        if info_id and info_id != model_id:
+        if info_id != model_id:
             issues.append(
                 f"model_info.json modelId {info_id!r} does not match behavior {model_id!r}"
             )
-        if info_version and info_version != version:
+        if info_version != version:
             issues.append(
                 f"model_info.json version {info_version!r} does not match behavior {version!r}"
             )
