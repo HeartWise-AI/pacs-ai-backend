@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
@@ -29,8 +31,9 @@ func TestPreviewInferenceModelDecommissionDoesNotMutate(t *testing.T) {
 		InferenceCommandRepositoryInterface: commands,
 		InferenceQueryRepositoryInterface:   queries,
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead)
 
-	impact, err := service.PreviewInferenceModelDecommission(context.Background(), types.PreviewInferenceModelDecommission{
+	impact, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
 		TenantID: "tenant-a", ModelID: "model-a",
 	})
 	require.NoError(t, err)
@@ -54,15 +57,17 @@ func TestDeployOnlyActorCannotDecommission(t *testing.T) {
 			RetentionResolved: true, AllowDestructive: true, AuditConfigured: true, Now: func() time.Time { return now },
 		},
 	}
-	impact, err := service.PreviewInferenceModelDecommission(context.Background(), types.PreviewInferenceModelDecommission{
+	previewCtx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead)
+	impact, err := service.PreviewInferenceModelDecommission(previewCtx, types.PreviewInferenceModelDecommission{
 		TenantID: "tenant-a", ModelID: "model-a",
 	})
 	require.NoError(t, err)
 
-	err = service.DecommissionInferenceModel(context.Background(), types.DecommissionInferenceModel{
-		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "deployer",
+	deployCtx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsDeploy)
+	err = service.DecommissionInferenceModel(deployCtx, types.DecommissionInferenceModel{
+		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "test-user",
 		PreviewFingerprint: impact.PreviewFingerprint, PreviewExpiresAt: impact.PreviewExpiresAt,
-		ActorCanDecommission: false,
+		ActorCanDecommission: true,
 	})
 	require.EqualError(t, err, apiError.ForbiddenAccess)
 }
@@ -81,7 +86,8 @@ func TestStaleDecommissionPreviewCannotAuthorizeRemoval(t *testing.T) {
 			RetentionResolved: true, AllowDestructive: true, AuditConfigured: true, Now: func() time.Time { return now },
 		},
 	}
-	impact, err := service.PreviewInferenceModelDecommission(context.Background(), types.PreviewInferenceModelDecommission{
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead, accessEntity.PermModelsDecommission)
+	impact, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
 		TenantID: "tenant-a", ModelID: "model-a",
 	})
 	require.NoError(t, err)
@@ -89,8 +95,8 @@ func TestStaleDecommissionPreviewCannotAuthorizeRemoval(t *testing.T) {
 	queries.jobs = append(queries.jobs, entity.InferenceIngestionJob{
 		ID: "job-2", TenantID: "tenant-a", ContainerID: "container-a", ModelID: "model-a",
 	})
-	err = service.DecommissionInferenceModel(context.Background(), types.DecommissionInferenceModel{
-		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "operator",
+	err = service.DecommissionInferenceModel(ctx, types.DecommissionInferenceModel{
+		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "test-user",
 		PreviewFingerprint: impact.PreviewFingerprint, PreviewExpiresAt: impact.PreviewExpiresAt,
 		ActorCanDecommission: true,
 	})
@@ -110,15 +116,16 @@ func TestDecommissionFailsClosedWhileRetentionUnresolved(t *testing.T) {
 		InferenceQueryRepositoryInterface:   queries,
 		ModelDecommissionPolicy:             &ModelDecommissionPolicy{Now: func() time.Time { return now }},
 	}
-	impact, err := service.PreviewInferenceModelDecommission(context.Background(), types.PreviewInferenceModelDecommission{
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead, accessEntity.PermModelsDecommission)
+	impact, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
 		TenantID: "tenant-a", ModelID: "model-a",
 	})
 	require.NoError(t, err)
 	require.False(t, impact.RemovalAuthorized)
 	require.Contains(t, impact.BlockReason, "retention")
 
-	err = service.DecommissionInferenceModel(context.Background(), types.DecommissionInferenceModel{
-		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "operator",
+	err = service.DecommissionInferenceModel(ctx, types.DecommissionInferenceModel{
+		TenantID: "tenant-a", ModelID: "model-a", ActorUserID: "test-user",
 		PreviewFingerprint: impact.PreviewFingerprint, PreviewExpiresAt: impact.PreviewExpiresAt,
 		ActorCanDecommission: true,
 	})
@@ -138,4 +145,34 @@ func TestDecommissionPreviewFingerprintStableForSameImpact(t *testing.T) {
 	require.NotEqual(t, first, decommissionPreviewFingerprint([]byte("other-key"), model, jobs, 100))
 	require.NotEqual(t, first, decommissionPreviewFingerprint(key, model, jobs, 101))
 	require.True(t, strings.EqualFold(first, first))
+}
+
+func TestDecommissionPreviewAcceptsDecommissionScopeWithoutRead(t *testing.T) {
+	queries := &createOnlyQueryRepository{
+		model: entity.InferenceModel{ID: "model-a", TenantID: "tenant-a", Name: "Model", ContainerID: "container-a"},
+	}
+	service := &InferenceCommandService{InferenceQueryRepositoryInterface: queries}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsDecommission)
+	impact, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
+		TenantID: "tenant-a", ModelID: "model-a",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "model-a", impact.ModelID)
+}
+
+func TestDecommissionPreviewRejectsOutOfRegistrationScope(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	queries := &createOnlyQueryRepository{
+		model: entity.InferenceModel{ID: "model-a", TenantID: "tenant-a", Name: "Model", ContainerID: "container-a"},
+	}
+	service := &InferenceCommandService{InferenceQueryRepositoryInterface: queries}
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Subject: "test-user", Kind: identity.KindUser, TenantID: "tenant-a", SiteID: "site-a",
+		Scopes: []string{accessEntity.PermModelsRead}, RegistrationIDs: []string{"other-model"},
+	})
+
+	_, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
+		TenantID: "tenant-a", ModelID: "model-a",
+	})
+	require.EqualError(t, err, apiError.MissingRecord)
 }

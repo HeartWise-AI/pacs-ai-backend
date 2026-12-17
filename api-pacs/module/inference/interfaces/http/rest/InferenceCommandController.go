@@ -1,7 +1,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	stdErrors "errors"
 	"net/http"
@@ -16,6 +15,8 @@ import (
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/accessctx"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
@@ -223,7 +224,7 @@ func (controller *InferenceCommandController) AddInferenceModel(w http.ResponseW
 		return
 	}
 
-	err = controller.InferenceCommandServiceInterface.AddInferenceModel(context.TODO(), serviceTypes.AddInferenceModel{
+	err = controller.InferenceCommandServiceInterface.AddInferenceModel(r.Context(), serviceTypes.AddInferenceModel{
 		TenantID:    tenantID,
 		Name:        request.Name,
 		DockerImage: request.DockerImage,
@@ -465,7 +466,7 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 	}
 
 	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
-	err := controller.InferenceCommandServiceInterface.RemoveInferenceModel(context.TODO(), tenantID, ID)
+	err := controller.InferenceCommandServiceInterface.RemoveInferenceModel(r.Context(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -477,6 +478,12 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Invalid inference model removal request."
+		case apiError.ForbiddenAccess:
+			httpCode = http.StatusForbidden
+			errorMsg = "Insufficient permission to remove this inference model."
+		case apiError.UnauthorizedAccess:
+			httpCode = http.StatusUnauthorized
+			errorMsg = "Authentication required."
 		case apiError.InferenceModelDecommissionRequired:
 			httpCode = http.StatusConflict
 			errorMsg = "Model removal requires an explicit decommission preview. Upgrades use POST /v1/inference/model/{id}/versions/{versionID}/deploy."
@@ -525,6 +532,10 @@ func (controller *InferenceCommandController) PreviewInferenceModelDecommission(
 			statusCode, message = http.StatusBadRequest, "Invalid decommission preview request."
 		case apiError.MissingRecord:
 			statusCode, message = http.StatusNotFound, "Inference model not found."
+		case apiError.ForbiddenAccess:
+			statusCode, message = http.StatusForbidden, "Insufficient permission to preview model decommission."
+		case apiError.UnauthorizedAccess:
+			statusCode, message = http.StatusUnauthorized, "Authentication required."
 		}
 		response := viewmodels.HTTPResponseVM{Status: statusCode, Success: false, Message: message, ErrorCode: err.Error()}
 		response.JSON(w)
@@ -559,12 +570,10 @@ func (controller *InferenceCommandController) DecommissionInferenceModel(w http.
 		response.JSON(w)
 		return
 	}
-	// models.manage alone is deploy/manage access. A3 will supply an independent
-	// decommission permission; until then ActorCanDecommission stays false.
 	err := controller.InferenceCommandServiceInterface.DecommissionInferenceModel(r.Context(), serviceTypes.DecommissionInferenceModel{
 		TenantID: tenantID, ModelID: modelID, ActorUserID: actorUserID,
 		PreviewFingerprint: request.PreviewFingerprint, PreviewExpiresAt: request.PreviewExpiresAt,
-		ActorCanDecommission: false,
+		ActorCanDecommission: accessctx.Has(r.Context(), accessEntity.PermModelsDecommission),
 	})
 	if err != nil {
 		statusCode, message := http.StatusInternalServerError, "Could not decommission inference model."
@@ -575,6 +584,8 @@ func (controller *InferenceCommandController) DecommissionInferenceModel(w http.
 			statusCode, message = http.StatusNotFound, "Inference model not found."
 		case apiError.ForbiddenAccess:
 			statusCode, message = http.StatusForbidden, "Deploy access cannot decommission a model."
+		case apiError.UnauthorizedAccess:
+			statusCode, message = http.StatusUnauthorized, "Authentication required."
 		case apiError.InferenceModelDecommissionUnavailable:
 			statusCode, message = http.StatusConflict, "Decommission is unavailable until retention controls and audit are resolved."
 		case apiError.InferenceModelDecommissionConflict:
@@ -821,7 +832,7 @@ func (controller *InferenceCommandController) UpdateInferenceModel(w http.Respon
 		return
 	}
 
-	err = controller.InferenceCommandServiceInterface.UpdateInferenceModel(context.TODO(), serviceTypes.UpdateInferenceModel{
+	err = controller.InferenceCommandServiceInterface.UpdateInferenceModel(r.Context(), serviceTypes.UpdateInferenceModel{
 		ID:                  ID,
 		DisallowedDICOMTags: request.DisallowedDICOMTags,
 		OutputMode:          request.OutputMode,

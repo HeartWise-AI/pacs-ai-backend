@@ -13,11 +13,26 @@ import (
 	dockerSDK "api-pacs/infrastructures/providers/sdk/docker"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
+
+type principalCapturingDeployer struct {
+	kind string
+	ok   bool
+}
+
+func (d *principalCapturingDeployer) DeployInferenceModelVersion(ctx context.Context, _ serviceTypes.DeployInferenceModelVersion) (serviceTypes.DeployInferenceModelVersionResult, error) {
+	principal, ok := identity.FromContext(ctx)
+	d.ok = ok
+	if ok {
+		d.kind = principal.Kind
+	}
+	return serviceTypes.DeployInferenceModelVersionResult{}, nil
+}
 
 const adminGPUA = "GPU-11111111-1111-1111-1111-111111111111"
 const adminGPUB = "GPU-22222222-2222-2222-2222-222222222222"
@@ -319,4 +334,16 @@ func TestGPUAdminMoveRejectsUnauthorizedStaleAndUnsupportedRequests(t *testing.T
 			}
 		})
 	}
+}
+
+func TestGPUAdminAutomaticMoveBindsSystemPrincipal(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	service, models, _, _, _ := adminServiceFixture(t)
+	deployer := &principalCapturingDeployer{}
+	service.Deployer = deployer
+	before := models.models[0]
+	_, err := service.move(context.Background(), "tenant-a", "system:gpu-auto-placement", "model-a", adminGPUB, before.ContainerID, true)
+	require.NoError(t, err)
+	require.True(t, deployer.ok)
+	require.Equal(t, identity.KindSystem, deployer.kind)
 }

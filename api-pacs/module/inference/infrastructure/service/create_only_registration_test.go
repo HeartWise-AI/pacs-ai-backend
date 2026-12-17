@@ -12,6 +12,7 @@ import (
 
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -189,21 +190,22 @@ func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) er
 }
 
 func TestAddInferenceModelIsCreateOnlyAgainstDuplicateIdentity(t *testing.T) {
-	identity, err := inferenceRepository.RegistrationIdentityKey("tenant-a", "CathEF-CLIP")
+	key, err := inferenceRepository.RegistrationIdentityKey("tenant-a", "CathEF-CLIP")
 	require.NoError(t, err)
 	commands := &createOnlyCommandRepository{
 		models: map[string]repositoryTypes.AddInferenceModel{
 			"existing": {ID: "existing", TenantID: "tenant-a", Name: "CathEF-CLIP", ContainerID: "old"},
 		},
-		reservations: map[string]string{identity: "existing"},
+		reservations: map[string]string{key: "existing"},
 	}
 	docker := &createOnlyDocker{}
 	service := &InferenceCommandService{
 		InferenceCommandRepositoryInterface: commands,
 		DockerSDKInterface:                  docker,
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
 
-	err = service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+	err = service.AddInferenceModel(ctx, types.AddInferenceModel{
 		TenantID: "tenant-a", Name: "cathef-clip", DockerImage: "heartwisehub/pacs-ai-cathef-clip:1.0.0", OutputMode: entity.OutputModeJSON,
 	})
 	require.EqualError(t, err, apiError.DuplicateRecord)
@@ -222,8 +224,9 @@ func TestAddInferenceModelCleansOnlyOwnedResourcesOnCandidateFailure(t *testing.
 		InferenceCommandRepositoryInterface: commands,
 		DockerSDKInterface:                  docker,
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
 
-	err := service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+	err := service.AddInferenceModel(ctx, types.AddInferenceModel{
 		TenantID: "tenant-a", Name: "Fresh-Model", DockerImage: "heartwisehub/pacs-ai-fresh-model:1.0.0", OutputMode: entity.OutputModeJSON,
 	})
 	require.EqualError(t, err, apiError.DockerError)
@@ -244,8 +247,9 @@ func TestAddInferenceModelAllowsFreshRegistrationOnce(t *testing.T) {
 		InferenceCommandRepositoryInterface: commands,
 		DockerSDKInterface:                  docker,
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
 
-	require.NoError(t, service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+	require.NoError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
 		TenantID: "tenant-a", Name: "Fresh-Model", DockerImage: "heartwisehub/pacs-ai-fresh-model:1.0.0", OutputMode: entity.OutputModeJSON,
 	}))
 	require.Equal(t, 1, commands.insertCalls)
@@ -263,6 +267,7 @@ func TestRacingAddInferenceModelOnlyOneReservationWins(t *testing.T) {
 		InferenceCommandRepositoryInterface: commands,
 		DockerSDKInterface:                  &createOnlyDocker{},
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -270,7 +275,7 @@ func TestRacingAddInferenceModelOnlyOneReservationWins(t *testing.T) {
 		wg.Add(1)
 		go func(service *InferenceCommandService) {
 			defer wg.Done()
-			errs <- service.AddInferenceModel(context.Background(), types.AddInferenceModel{
+			errs <- service.AddInferenceModel(ctx, types.AddInferenceModel{
 				TenantID: "tenant-a", Name: "Race-Model", DockerImage: "heartwisehub/pacs-ai-race-model:1.0.0", OutputMode: entity.OutputModeJSON,
 			})
 		}(svc)
@@ -309,8 +314,9 @@ func TestRemoveInferenceModelNeverDeletesHistory(t *testing.T) {
 		InferenceQueryRepositoryInterface:   queries,
 		DockerSDKInterface:                  &createOnlyDocker{},
 	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsDecommission)
 
-	require.EqualError(t, service.RemoveInferenceModel(context.Background(), "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
+	require.EqualError(t, service.RemoveInferenceModel(ctx, "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
 	require.Zero(t, commands.deleteCalls)
 	require.Zero(t, commands.deleteJobCalls)
 }

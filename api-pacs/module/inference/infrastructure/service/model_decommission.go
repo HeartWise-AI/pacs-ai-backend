@@ -16,6 +16,7 @@ import (
 	"time"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
@@ -81,6 +82,9 @@ func (service *InferenceCommandService) PreviewInferenceModelDecommission(
 	if data.TenantID == "" || data.ModelID == "" {
 		return types.InferenceModelDecommissionImpact{}, errors.New(apiError.InvalidPayload)
 	}
+	if err := authorizeDecommissionPreview(ctx, data.TenantID, data.ModelID); err != nil {
+		return types.InferenceModelDecommissionImpact{}, err
+	}
 	model, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, data.ModelID)
 	if err != nil {
 		return types.InferenceModelDecommissionImpact{}, err
@@ -121,11 +125,18 @@ func (service *InferenceCommandService) DecommissionInferenceModel(
 ) error {
 	data.TenantID = strings.TrimSpace(data.TenantID)
 	data.ModelID = strings.TrimSpace(data.ModelID)
-	data.ActorUserID = strings.TrimSpace(data.ActorUserID)
 	data.PreviewFingerprint = strings.TrimSpace(data.PreviewFingerprint)
+	actor, err := rejectForgedActor(ctx, data.ActorUserID)
+	if err != nil {
+		return err
+	}
+	data.ActorUserID = actor
 	if data.TenantID == "" || data.ModelID == "" || data.ActorUserID == "" ||
 		data.PreviewFingerprint == "" || data.PreviewExpiresAt <= 0 {
 		return errors.New(apiError.InvalidPayload)
+	}
+	if err := authorizeModelAction(ctx, identity.ActionDecommission, data.TenantID, data.ModelID, ""); err != nil {
+		return err
 	}
 	if !data.ActorCanDecommission {
 		return errors.New(apiError.ForbiddenAccess)
@@ -159,6 +170,17 @@ func (service *InferenceCommandService) DecommissionInferenceModel(
 	// Production defaults never enable retention/audit. Even when tests enable the
 	// policy flags, keep a final fail-closed barrier until A5 audit is wired.
 	return errors.New(apiError.InferenceModelDecommissionUnavailable)
+}
+
+// authorizeDecommissionPreview allows models.read or models.decommission for
+// one registration so operators can inspect impact without deploy rights.
+func authorizeDecommissionPreview(ctx context.Context, tenantID, registrationID string) error {
+	if err := authorizeModelAction(ctx, identity.ActionRead, tenantID, registrationID, ""); err == nil {
+		return nil
+	} else if err.Error() != apiError.ForbiddenAccess {
+		return err
+	}
+	return authorizeModelAction(ctx, identity.ActionDecommission, tenantID, registrationID, "")
 }
 
 func (service *InferenceCommandService) linkedIngestionJobIDs(model entity.InferenceModel) ([]string, error) {

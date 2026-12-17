@@ -193,12 +193,12 @@ func newIPNameHandler(t *testing.T, role string, custom *accessEntity.CustomRole
 		r.Use(requestbody.Limit(requestbody.DefaultAPIMaxBytes))
 		r.Route("/inference", func(r chi.Router) {
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.TokenSessionAuthGuard)
+				r.Use(middleware.ModelAdminAuthGuard)
 				r.Use(middleware.PolicyAcceptanceGuard)
 				r.Route("/model", func(r chi.Router) {
 					r.Group(func(r chi.Router) {
-						r.Use(middleware.RequirePermission(accessEntity.PermModelsManage))
-						r.Post("/add", controller.AddInferenceModel)
+						r.Use(middleware.BindSessionPrincipal)
+						r.With(middleware.RequirePermission(accessEntity.PermModelsRegister)).Post("/add", controller.AddInferenceModel)
 					})
 				})
 			})

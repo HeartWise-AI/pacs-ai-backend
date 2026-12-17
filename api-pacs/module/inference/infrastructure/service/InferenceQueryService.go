@@ -16,6 +16,7 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
@@ -272,10 +273,14 @@ func (service *InferenceQueryService) GetContainerInfo(ctx context.Context, tena
 
 // GetInferenceModels returns the inference models
 func (service *InferenceQueryService) GetInferenceModels(ctx context.Context, tenantID string) ([]types.GetInferenceModelResult, error) {
+	if err := authorizeModelAction(ctx, identity.ActionRead, tenantID, "", ""); err != nil {
+		return nil, err
+	}
 	inferenceModels, err := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
 	if err != nil && err.Error() != apiError.MissingRecord {
 		return nil, errors.New(apiError.FirestoreError)
 	}
+	inferenceModels = filterModelsByRegistrationScope(ctx, inferenceModels)
 
 	eg, egCtx := errgroup.WithContext(ctx)
 	inferenceModelsResult := make([]types.GetInferenceModelResult, len(inferenceModels))
@@ -337,12 +342,15 @@ func (service *InferenceQueryService) GetInferenceModelVersions(
 	ctx context.Context,
 	data types.GetInferenceModelVersions,
 ) ([]types.GetInferenceModelVersionResult, error) {
-	if service.InferenceModelVersionRepositoryInterface == nil {
-		return nil, errors.New(apiError.InferenceUpgradeUnavailable)
-	}
 	data.TenantID, data.ModelID = strings.TrimSpace(data.TenantID), strings.TrimSpace(data.ModelID)
 	if data.TenantID == "" || data.ModelID == "" {
 		return nil, errors.New(apiError.InvalidPayload)
+	}
+	if err := authorizeReadRegistration(ctx, data.TenantID, data.ModelID); err != nil {
+		return nil, err
+	}
+	if service.InferenceModelVersionRepositoryInterface == nil {
+		return nil, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
 	registered, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, data.ModelID)
 	if err != nil {

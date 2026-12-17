@@ -54,6 +54,7 @@ import (
 	iamRepository "api-pacs/module/iam/infrastructure/repository"
 	iamService "api-pacs/module/iam/infrastructure/service"
 	iamREST "api-pacs/module/iam/interfaces/http/rest"
+	inferenceEntity "api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -1201,6 +1202,7 @@ func registerHandlers() {
 		deploymentOperationRepository := &inferenceRepository.InferenceModelDeploymentOperationRepository{
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
+		accessResolver := k.accessServiceContainer()
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManager(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1209,6 +1211,9 @@ func registerHandlers() {
 				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
+				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
+					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
+				},
 			},
 		)
 		if validationErr != nil {

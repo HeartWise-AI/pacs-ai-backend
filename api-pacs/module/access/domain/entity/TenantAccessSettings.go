@@ -22,5 +22,8 @@ func (access *Access) Grant(permission string) {
 	}
 	if IsGrantablePermission(permission) {
 		access.permissions[permission] = struct{}{}
+		if permission == PermModelsManage {
+			expandLegacyModelPermissions(access)
+		}
 	}
 }

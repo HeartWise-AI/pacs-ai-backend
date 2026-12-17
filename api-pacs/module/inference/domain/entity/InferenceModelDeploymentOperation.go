@@ -32,9 +32,23 @@ type InferenceModelDeploymentOperation struct {
 	TargetGPUUUID        string `firestore:"target_gpu_uuid,omitempty" json:"targetGpuUuid,omitempty"`
 	ID                   string `firestore:"id,omitempty" json:"id"`
 	TenantID             string `firestore:"tenant_id" json:"tenantId"`
-	ModelID              string `firestore:"model_id" json:"modelId"`
-	ActorUserID          string `firestore:"actor_user_id" json:"actorUserId"`
-	CatalogVersionID     string `firestore:"catalog_version_id" json:"catalogVersionId"`
+	ModelID     string `firestore:"model_id" json:"modelId"`
+	ActorUserID string `firestore:"actor_user_id" json:"actorUserId"`
+	// ActorKind and related fields persist the trusted principal snapshot so
+	// queued machine/delegated deploys can re-check scopes without a user
+	// assignment lookup. Empty ActorKind means a human session actor.
+	ActorKind            string   `firestore:"actor_kind,omitempty" json:"actorKind,omitempty"`
+	ActorSubject         string   `firestore:"actor_subject,omitempty" json:"actorSubject,omitempty"`
+	ActorScopes          []string `firestore:"actor_scopes,omitempty" json:"-"`
+	ActorSiteID          string   `firestore:"actor_site_id,omitempty" json:"actorSiteId,omitempty"`
+	ActorServiceID       string   `firestore:"actor_service_id,omitempty" json:"actorServiceId,omitempty"`
+	ActorOnBehalfOf      string   `firestore:"actor_on_behalf_of,omitempty" json:"actorOnBehalfOf,omitempty"`
+	ActorRegistrationIDs []string `firestore:"actor_registration_ids,omitempty" json:"-"`
+	ActorExpiresAt       int64    `firestore:"actor_expires_at,omitempty" json:"actorExpiresAt,omitempty"`
+	// AuthorizedAction is the deploy/move/rollback decision checked at queue
+	// time and re-checked before irreversible execution. Omitted from API JSON.
+	AuthorizedAction string `firestore:"authorized_action,omitempty" json:"-"`
+	CatalogVersionID     string   `firestore:"catalog_version_id" json:"catalogVersionId"`
 	RequestedVersion     string `firestore:"requested_version" json:"requestedVersion"`
 	RequestedImage       string `firestore:"requested_image" json:"requestedImage"`
 	RequestedImageDigest string `firestore:"requested_image_digest" json:"requestedImageDigest"`
@@ -74,6 +88,12 @@ func (operation *InferenceModelDeploymentOperation) Normalize() {
 	operation.TenantID = strings.TrimSpace(operation.TenantID)
 	operation.ModelID = strings.TrimSpace(operation.ModelID)
 	operation.ActorUserID = strings.TrimSpace(operation.ActorUserID)
+	operation.ActorKind = strings.TrimSpace(operation.ActorKind)
+	operation.ActorSubject = strings.TrimSpace(operation.ActorSubject)
+	operation.ActorSiteID = strings.TrimSpace(operation.ActorSiteID)
+	operation.ActorServiceID = strings.TrimSpace(operation.ActorServiceID)
+	operation.ActorOnBehalfOf = strings.TrimSpace(operation.ActorOnBehalfOf)
+	operation.AuthorizedAction = strings.TrimSpace(operation.AuthorizedAction)
 	operation.TargetGPUUUID = strings.TrimSpace(operation.TargetGPUUUID)
 	operation.CatalogVersionID = strings.TrimSpace(operation.CatalogVersionID)
 	operation.RequestedVersion = strings.TrimSpace(operation.RequestedVersion)
