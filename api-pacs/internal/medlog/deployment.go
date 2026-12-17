@@ -1,6 +1,7 @@
 package medlog
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
 	"api-pacs/module/access/identity"
 )
@@ -109,13 +111,21 @@ var (
 		DeploymentOriginAutomatic: true, DeploymentOriginExternal: true,
 		DeploymentOriginImported: true, DeploymentOriginUnknown: true,
 	}
-	// Closed reason vocabulary from A5 ReasonCode (no free-text hashing).
+	// Closed reason vocabulary from A5 / public deployment producers
+	// (deploymentaudit.ReasonCode, deploymentPublicErrorCode, operation ErrorCode).
+	// Never accept arbitrary strings or hash free text into codes.
 	deploymentReasonCodes = map[string]bool{
-		"DENIED": true, "FORBIDDEN_ACCESS": true, "UNAUTHORIZED_ACCESS": true,
-		"INVALID_PAYLOAD": true, "MISSING_RECORD": true,
-		"INFERENCE_UPGRADE_CONFLICT": true, "INFERENCE_UPGRADE_UNAVAILABLE": true,
-		"INFERENCE_DEPLOYMENT_INTERRUPTED": true, "INFERENCE_DEPLOYMENT_FAILED": true,
-		"INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE": true,
+		"DENIED":                                      true,
+		apiError.ForbiddenAccess:                      true,
+		apiError.UnauthorizedAccess:                   true,
+		apiError.InvalidPayload:                       true,
+		apiError.MissingRecord:                        true,
+		apiError.InferenceUpgradeConflict:             true,
+		apiError.InferenceUpgradeUnavailable:          true,
+		apiError.InferenceDeploymentInterrupted:       true,
+		apiError.InferenceDeploymentFailed:            true,
+		apiError.InferenceDeploymentAuditUnavailable:  true,
+		apiError.InferenceCandidateDeploymentDisabled: true,
 	}
 	// Closed stage vocabulary from InferenceModelDeploymentOperationStage.
 	deploymentStages = map[string]bool{
@@ -360,7 +370,8 @@ func ValidateOperationOrder(lastSeq, nextSeq int64) error {
 
 // DeploymentPayloadDigest is the SHA-256 of the canonical deployment object
 // used to distinguish identical replay from a conflicting payload on the same
-// dedupe key.
+// dedupe key. Numbers are decoded with UseNumber (same as chain.canonical) so
+// int64 values above 2^53 stay distinct.
 func DeploymentPayloadDigest(payload *DeploymentPayload) (string, error) {
 	if payload == nil {
 		return "", invalid("deployment payload is required")
@@ -369,8 +380,10 @@ func DeploymentPayloadDigest(payload *DeploymentPayload) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		return "", err
 	}
 	canonical, err := json.Marshal(value)
@@ -410,13 +423,16 @@ func BuildDeployment(draft DeploymentDraft, principal identity.Principal, receiv
 	if draft.LegacyImport != (draft.Legacy != nil) {
 		return nil, invalid("LegacyImport and Legacy must both be set or both empty")
 	}
+	if draft.LegacyImport && !principalHasTrustedIdentity(principal) {
+		return nil, invalid("legacy import requires an authenticated operator")
+	}
 	if err := bindPrincipalScope(draft.TenantID, draft.SiteID, principal); err != nil {
 		return nil, err
 	}
 	if draft.Action == "" && draft.A5Kind != "" {
 		action, ok := MapA5Kind(draft.A5Kind)
 		if !ok {
-			return nil, invalid("unknown A5 kind %q", draft.A5Kind)
+			return nil, invalid("unknown A5 kind")
 		}
 		draft.Action = action
 	}
@@ -551,14 +567,33 @@ func namespaceCorrelationOperation(draft *DeploymentDraft) error {
 	return nil
 }
 
-func bindPrincipalScope(tenantID, siteID string, principal identity.Principal) error {
-	// Any subject/service identity must be bound to the draft tenant and site.
-	// An empty principal (unknown origin) may omit both; a partial principal
-	// with identity but empty TenantID/SiteID must not write into any tenant.
-	hasIdentity := strings.TrimSpace(principal.Subject) != "" ||
+func principalIsVacant(principal identity.Principal) bool {
+	return strings.TrimSpace(principal.Subject) == "" &&
+		strings.TrimSpace(principal.Kind) == "" &&
+		strings.TrimSpace(principal.TenantID) == "" &&
+		strings.TrimSpace(principal.SiteID) == "" &&
+		strings.TrimSpace(principal.OnBehalfOf) == "" &&
+		strings.TrimSpace(principal.ServiceID) == "" &&
+		strings.TrimSpace(principal.DelegationParent) == "" &&
+		strings.TrimSpace(principal.Audience) == "" &&
+		strings.TrimSpace(principal.Issuer) == "" &&
+		len(principal.Scopes) == 0 &&
+		len(principal.RegistrationIDs) == 0 &&
+		principal.ExpiresAt.IsZero() &&
+		principal.IssuedAt.IsZero()
+}
+
+func principalHasTrustedIdentity(principal identity.Principal) bool {
+	return strings.TrimSpace(principal.Subject) != "" ||
 		strings.TrimSpace(principal.ServiceID) != "" ||
 		strings.TrimSpace(principal.OnBehalfOf) != ""
-	if !hasIdentity {
+}
+
+func bindPrincipalScope(tenantID, siteID string, principal identity.Principal) error {
+	// Only a fully vacant principal may omit tenant/site (unknown origin).
+	// Any partial principal — including KindSystem without identity — must
+	// match the draft tenant and site (empty values fail closed).
+	if principalIsVacant(principal) {
 		return nil
 	}
 	if strings.TrimSpace(principal.TenantID) != tenantID {
@@ -583,12 +618,12 @@ func attributionFromImport(tenantID string, imported ImportedAttribution) (Deplo
 		origin = DeploymentOriginImported
 	}
 	if !deploymentOrigins[origin] {
-		return DeploymentAttribution{}, invalid("imported attribution origin %q", origin)
+		return DeploymentAttribution{}, invalid("imported attribution origin is not allowed")
 	}
 	// Imported/unverified A5 evidence is never origin_authenticated; claiming
 	// "authenticated" would contradict that.
 	if origin == DeploymentOriginAuthenticated {
-		return DeploymentAttribution{}, invalid("imported attribution cannot use origin %q", origin)
+		return DeploymentAttribution{}, invalid("imported attribution cannot claim authenticated origin")
 	}
 	attr := DeploymentAttribution{
 		Origin:              origin,
@@ -631,59 +666,70 @@ func defaultFactKind(action, outcome string) string {
 func attributionFromPrincipal(tenantID string, principal identity.Principal, approverSubject string) (DeploymentAttribution, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	approverSubject = strings.TrimSpace(approverSubject)
-	attr := DeploymentAttribution{Origin: DeploymentOriginUnknown}
+	attr := DeploymentAttribution{Origin: DeploymentOriginUnknown, OriginAuthenticated: false}
+
+	if principalIsVacant(principal) {
+		return attr, nil
+	}
+	if !principalHasTrustedIdentity(principal) {
+		return attr, invalid("principal is incomplete")
+	}
 
 	subject := strings.TrimSpace(principal.Subject)
 	effective := strings.TrimSpace(principal.EffectiveActor())
 	onBehalf := strings.TrimSpace(principal.OnBehalfOf)
 	serviceID := strings.TrimSpace(principal.ServiceID)
-	if serviceID == "" {
-		serviceID = subject
-	}
 
 	switch principal.Kind {
 	case identity.KindUser:
-		if subject != "" {
-			attr.RequestingHuman = logredact.Pseudonym(tenantID, logredact.KindUser, subject)
-			attr.EffectiveActor = logredact.Pseudonym(tenantID, logredact.KindUser, effective)
-			attr.Origin = DeploymentOriginAuthenticated
-			attr.OriginAuthenticated = true
+		if subject == "" {
+			return attr, invalid("user principal requires a subject")
 		}
+		attr.RequestingHuman = logredact.Pseudonym(tenantID, logredact.KindUser, subject)
+		attr.EffectiveActor = logredact.Pseudonym(tenantID, logredact.KindUser, effective)
+		attr.Origin = DeploymentOriginAuthenticated
+		attr.OriginAuthenticated = true
 	case identity.KindMachine:
-		if serviceID != "" {
-			attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
-			attr.Origin = DeploymentOriginAgent
-			attr.OriginAuthenticated = true
+		if serviceID == "" {
+			serviceID = subject
 		}
-		if effective != "" && effective != subject {
+		if serviceID == "" {
+			return attr, invalid("machine principal requires a service identity")
+		}
+		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
+		attr.Origin = DeploymentOriginAgent
+		attr.OriginAuthenticated = true
+		if effective != "" && effective != subject && effective != serviceID {
 			attr.EffectiveActor = logredact.Pseudonym(tenantID, logredact.KindUser, effective)
-		} else if serviceID != "" {
+		} else {
 			attr.EffectiveActor = attr.AgentID
 		}
 	case identity.KindDelegated:
-		if serviceID != "" {
-			attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
+		if serviceID == "" {
+			return attr, invalid("delegated principal requires a service identity")
 		}
-		if onBehalf != "" {
-			attr.DelegatedHuman = logredact.Pseudonym(tenantID, logredact.KindUser, onBehalf)
-			attr.EffectiveActor = attr.DelegatedHuman
+		if onBehalf == "" {
+			return attr, invalid("delegated principal requires on-behalf-of")
 		}
+		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
+		attr.DelegatedHuman = logredact.Pseudonym(tenantID, logredact.KindUser, onBehalf)
+		attr.RequestingHuman = attr.DelegatedHuman
+		attr.EffectiveActor = attr.DelegatedHuman
 		attr.Origin = DeploymentOriginAgent
-		attr.OriginAuthenticated = subject != "" || serviceID != ""
+		attr.OriginAuthenticated = true
 	case identity.KindSystem:
+		if serviceID == "" {
+			serviceID = subject
+		}
+		if serviceID == "" {
+			return attr, invalid("system principal requires a trusted identity")
+		}
+		attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
+		attr.EffectiveActor = attr.AgentID
 		attr.Origin = DeploymentOriginAutomatic
 		attr.OriginAuthenticated = true
-		if serviceID != "" {
-			attr.AgentID = logredact.Pseudonym(tenantID, kindAgent, serviceID)
-			attr.EffectiveActor = attr.AgentID
-		}
 	default:
-		if subject == "" && serviceID == "" && onBehalf == "" {
-			attr.Origin = DeploymentOriginUnknown
-			attr.OriginAuthenticated = false
-		} else {
-			return attr, invalid("unknown principal kind %q", principal.Kind)
-		}
+		return attr, invalid("unknown principal kind")
 	}
 
 	if approverSubject != "" {
@@ -719,13 +765,13 @@ func actorFromAttribution(attr DeploymentAttribution) Actor {
 
 func rejectClosedCodes(stage, outcome, reason string) error {
 	if stage != "" && !deploymentStages[stage] {
-		return invalid("deployment.stage %q", stage)
+		return invalid("deployment.stage is not an allowed code")
 	}
 	if outcome != "" && !deploymentOutcomes[outcome] {
-		return invalid("deployment.outcome %q", outcome)
+		return invalid("deployment.outcome is not an allowed code")
 	}
 	if reason != "" && !deploymentReasonCodes[reason] {
-		return invalid("deployment.reason_code %q", reason)
+		return invalid("deployment.reason_code is not an allowed code")
 	}
 	return nil
 }
@@ -758,15 +804,18 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 		return invalid("deployment.operation_seq must be > 0")
 	}
 	if !deploymentActions[p.Action] {
-		return invalid("deployment.action %q", p.Action)
+		return invalid("deployment.action is not an allowed code")
 	}
 	if !deploymentFactKinds[p.FactKind] {
-		return invalid("deployment.fact_kind %q", p.FactKind)
+		return invalid("deployment.fact_kind is not an allowed code")
 	}
 	if !deploymentOrigins[p.Attribution.Origin] {
-		return invalid("deployment.attribution.origin %q", p.Attribution.Origin)
+		return invalid("deployment.attribution.origin is not an allowed code")
 	}
 	if err := rejectClosedCodes(p.Stage, p.Outcome, p.ReasonCode); err != nil {
+		return err
+	}
+	if err := assertAttributionConsistency(p.Attribution); err != nil {
 		return err
 	}
 	for _, field := range []struct {
@@ -812,6 +861,64 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 	return nil
 }
 
+func assertAttributionConsistency(attr DeploymentAttribution) error {
+	if attr.OriginAuthenticated {
+		switch attr.Origin {
+		case DeploymentOriginUnknown, DeploymentOriginImported, DeploymentOriginExternal:
+			return invalid("deployment attribution origin_authenticated is inconsistent")
+		}
+	}
+	if attr.Origin == DeploymentOriginAuthenticated && !attr.OriginAuthenticated {
+		return invalid("deployment attribution origin_authenticated is inconsistent")
+	}
+	return nil
+}
+
+// assertDeploymentEnvelopeConsistency checks run_id / operation / correlation /
+// activation fields agree on a sealed or built deployment document.
+func assertDeploymentEnvelopeConsistency(d *Document) error {
+	if d == nil || d.Deployment == nil {
+		return invalid("deployment payload is required")
+	}
+	p := d.Deployment
+	wantRun, err := DeploymentRunID(p.OperationID, p.CorrelationID)
+	if err != nil {
+		return invalid("deployment run_id is inconsistent with the payload")
+	}
+	if d.RunID != wantRun {
+		return invalid("deployment run_id does not match operation correlation")
+	}
+	if IsCorrelationOperationID(p.OperationID) {
+		if !strings.HasPrefix(d.RunID, RunIDPrefixCorrelation) {
+			return invalid("correlation deployment run_id must use deploy:corr:")
+		}
+		if p.ActivationID != "" || p.ActivationSeq != 0 {
+			return invalid("correlation deployment must not set activation")
+		}
+		switch {
+		case strings.HasPrefix(p.OperationID, OperationIDPrefixDenied):
+			corr := strings.TrimPrefix(p.OperationID, OperationIDPrefixDenied)
+			if p.CorrelationID != "" && p.CorrelationID != corr {
+				return invalid("deployment correlation_id does not match operation_id")
+			}
+		case strings.HasPrefix(p.OperationID, OperationIDPrefixHost):
+			corr := strings.TrimPrefix(p.OperationID, OperationIDPrefixHost)
+			if p.CorrelationID != "" && p.CorrelationID != corr {
+				return invalid("deployment correlation_id does not match operation_id")
+			}
+		}
+	} else if strings.HasPrefix(d.RunID, RunIDPrefixCorrelation) {
+		return invalid("operation deployment run_id must use deploy:op:")
+	}
+	if d.Reason != nil && p.ReasonCode != "" && d.Reason.Code != p.ReasonCode {
+		return invalid("deployment reason envelope does not match payload")
+	}
+	if d.Status != nil && p.Outcome != "" && d.Status.Code != p.Outcome {
+		return invalid("deployment status envelope does not match payload")
+	}
+	return assertAttributionConsistency(p.Attribution)
+}
+
 func validateLegacyProvenance(legacy *LegacyProvenance) error {
 	if legacy.OriginalTime != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, legacy.OriginalTime)
@@ -822,7 +929,6 @@ func validateLegacyProvenance(legacy *LegacyProvenance) error {
 			return invalid("legacy.original_time must be RFC 3339 UTC")
 		}
 		if parsed.Location() != time.UTC && parsed.Location().String() != "UTC" {
-			// Accept values whose zone offset is zero.
 			if _, offset := parsed.Zone(); offset != 0 {
 				return invalid("legacy.original_time must be UTC")
 			}

@@ -37,13 +37,15 @@ ALTER TABLE medlog_outbox ADD CONSTRAINT medlog_outbox_deployment_no_parent CHEC
 ALTER TABLE medlog_outbox VALIDATE CONSTRAINT medlog_outbox_deployment_no_parent;
 
 -- Required deployment correlation columns when event_type = deployment.
+-- PostgreSQL treats NULL as passing `x IN (...)`; every required column must
+-- also assert IS NOT NULL.
 ALTER TABLE medlog_outbox DROP CONSTRAINT IF EXISTS medlog_outbox_deployment_fields;
 ALTER TABLE medlog_outbox ADD CONSTRAINT medlog_outbox_deployment_fields CHECK (
     event_type <> 'deployment' OR (
         site_id IS NOT NULL AND site_id <> '' AND
         operation_id IS NOT NULL AND operation_id <> '' AND
         operation_seq IS NOT NULL AND operation_seq > 0 AND
-        fact_kind IN ('committed', 'rejected', 'uncertain') AND
+        fact_kind IS NOT NULL AND fact_kind IN ('committed', 'rejected', 'uncertain') AND
         deployment_payload_digest IS NOT NULL AND deployment_payload_digest <> ''
     )
 ) NOT VALID;
@@ -67,7 +69,11 @@ ALTER TABLE medlog_outbox VALIDATE CONSTRAINT medlog_outbox_clinical_no_deployme
 -- equality on the same key (same digest = replay; different = conflict).
 CREATE UNIQUE INDEX IF NOT EXISTS medlog_outbox_deployment_dedupe_idx
     ON medlog_outbox (site_id, tenant_id, operation_id, operation_seq, fact_kind)
-    WHERE event_type = 'deployment';
+    WHERE event_type = 'deployment'
+      AND site_id IS NOT NULL
+      AND operation_id IS NOT NULL
+      AND operation_seq IS NOT NULL
+      AND fact_kind IS NOT NULL;
 
 -- Per-operation ordering within site and tenant (lookup + A7.2 succession).
 CREATE INDEX IF NOT EXISTS medlog_outbox_deployment_operation_idx

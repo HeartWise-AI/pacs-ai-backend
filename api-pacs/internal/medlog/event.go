@@ -399,22 +399,35 @@ func (d *Document) validateDeployment(now time.Time) error {
 		return invalid("model.name is required")
 	}
 	if d.Model != nil && !modelKinds[d.Model.Kind] {
-		return invalid("model.kind %q", d.Model.Kind)
+		return invalid("model.kind is not an allowed code")
 	}
 	if d.Producer != "" && !codePattern.MatchString(d.Producer) {
-		return invalid("producer %q", d.Producer)
+		return invalid("producer is invalid")
 	}
 	if d.Status != nil {
-		if err := validCode("status", d.Status, ""); err != nil {
+		if err := validDeploymentCode("status", d.Status); err != nil {
 			return err
 		}
 	}
 	if d.Reason != nil {
-		if err := validCode("reason", d.Reason, ""); err != nil {
+		if err := validDeploymentCode("reason", d.Reason); err != nil {
 			return err
 		}
 	}
-	return validateDeploymentPayload(d.Deployment)
+	if err := validateDeploymentPayload(d.Deployment); err != nil {
+		return err
+	}
+	return assertDeploymentEnvelopeConsistency(d)
+}
+
+func validDeploymentCode(field string, code *Code) error {
+	if code.System == "" || !strings.HasPrefix(code.System, "https://") {
+		return invalid("%s.system must be a code system URL", field)
+	}
+	if !codePattern.MatchString(code.Code) {
+		return invalid("%s.code is invalid", field)
+	}
+	return nil
 }
 
 func validCode(field string, code *Code, system string) error {

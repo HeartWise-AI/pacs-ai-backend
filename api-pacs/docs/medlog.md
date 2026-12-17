@@ -314,8 +314,11 @@ Unknown origin is recorded as `origin: "unknown"` with
   job-coverage `since` CTE is
   `WHERE tenant_id = $1 AND event_type <> 'deployment'`
   (`ClinicalOutboxSincePredicate` / `jobCoverageQuery` in `verify.go`) so a
-  deployment row cannot widen the coverage window. Go helpers
-  `IsClinicalEventType` / `ClinicalEventTypes` match that filter.
+  deployment row cannot widen the coverage window. Admin AI usage
+  `SearchQuery` (search + CSV export) also `must_not` `event_type=deployment`.
+  Hash-chain archive retains every sealed event (including deployment) for
+  integrity; it is not a clinical usage total. Go helpers
+  `IsClinicalEventType` / `ClinicalEventTypes` match the clinical filter.
 
 ### Per-operation ordering
 
@@ -366,12 +369,26 @@ path as above.
 
 ### Data-preserving downgrade
 
+`000025_medlog_deployment_events.down.sql` is data-preserving. It:
+
+1. Drops `medlog_outbox_deployment_tenant_operation_idx`,
+   `medlog_outbox_deployment_operation_idx`, and
+   `medlog_outbox_deployment_dedupe_idx`.
+2. Drops CHECK constraints `medlog_outbox_clinical_no_deployment_cols`,
+   `medlog_outbox_deployment_fields`, `medlog_outbox_deployment_no_parent`,
+   and `medlog_outbox_deployment_run_id`.
+3. Does **not** delete outbox rows, does **not** rewrite sealed documents or
+   chain hashes, and does **not** drop the nullable columns
+   (`site_id`, `operation_id`, `operation_seq`, `fact_kind`,
+   `deployment_payload_digest`).
+4. Leaves `deployment` in the `event_type` allowlist so leftover deployment
+   rows do not violate the type check.
+
+Operator procedure:
+
 1. Stop A7.2+ writers (A5 remains authoritative).
-2. Archive any `event_type = deployment` outbox rows if present.
-3. Apply `000025` down migration: drops deployment indexes/constraints; leaves
-   nullable columns and keeps `deployment` in the event_type allowlist so
-   leftover rows do not violate checks. Sealed clinical documents and chain
-   hashes are untouched.
+2. Archive or drain any `event_type = deployment` outbox rows if present.
+3. Apply the `000025` down migration (indexes/constraints only, as above).
 4. Column `DROP` is a separate, explicit operator step after archive.
 
 ### Interface A7.2 will consume

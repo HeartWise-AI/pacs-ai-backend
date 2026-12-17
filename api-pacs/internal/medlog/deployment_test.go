@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
 	"api-pacs/module/access/identity"
 )
@@ -240,12 +241,21 @@ func TestBuildDeploymentRejectsAuthenticatedPrincipalMissingScope(t *testing.T) 
 	if _, err := BuildDeployment(a5Draft(A5KindTransition), machine, testNow); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("machine with empty site accepted: %v", err)
 	}
+	systemNoID := identity.Principal{
+		Kind: identity.KindSystem, TenantID: "tenant-a", SiteID: "site-a",
+	}
+	if _, err := BuildDeployment(a5Draft(A5KindTransition), systemNoID, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("KindSystem without identity accepted: %v", err)
+	}
 	legacy := a5Draft(A5KindTransition)
 	legacy.LegacyImport = true
 	legacy.Legacy = &LegacyProvenance{OriginalTime: FormatTime(testNow.Add(-time.Hour))}
 	legacy.ImportedAttribution = ImportedAttribution{RequestingHuman: "legacy-user", Origin: DeploymentOriginImported}
 	if _, err := BuildDeployment(legacy, emptyTenant, testNow); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("legacy import with empty principal tenant accepted: %v", err)
+	}
+	if _, err := BuildDeployment(legacy, identity.Principal{}, testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("legacy import with vacant principal accepted: %v", err)
 	}
 }
 
@@ -753,5 +763,176 @@ func assertESMappingCoversType(t *testing.T, props map[string]any, typ reflect.T
 			t.Fatalf("%s.%s.properties missing", path, name)
 		}
 		assertESMappingCoversType(t, nested, ft, path+"."+name)
+	}
+}
+
+func TestBuildDeploymentAcceptsA5ProducerReasonCodes(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	cases := []struct {
+		name, kind, outcome, reason string
+		cleanup                     bool
+	}{
+		{"disabled candidate", A5KindTransition, "FAILED", apiError.InferenceCandidateDeploymentDisabled, false},
+		{"failure", A5KindTransition, "FAILED", apiError.InferenceDeploymentFailed, false},
+		{"interruption", A5KindCancelled, "INTERRUPTED", apiError.InferenceDeploymentInterrupted, false},
+		{"rollback", A5KindTransition, "ROLLED_BACK", apiError.InferenceUpgradeConflict, false},
+		{"denial", A5KindDenied, "DENIED", apiError.ForbiddenAccess, false},
+		{"cleanup warning", A5KindCleanupWarning, "COMPLETED", apiError.InferenceDeploymentFailed, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := a5Draft(tc.kind)
+			draft.Outcome = tc.outcome
+			draft.ReasonCode = tc.reason
+			draft.CleanupWarning = tc.cleanup
+			if tc.kind == A5KindDenied {
+				draft.OperationID = ""
+				draft.CorrelationID = "corr-deny-prod"
+				draft.Stage = ""
+			}
+			if tc.kind == A5KindCleanupWarning {
+				draft.Stage = "activate_candidate"
+			}
+			doc, err := BuildDeployment(draft, userPrincipal(), testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc.Deployment.ReasonCode != tc.reason {
+				t.Fatalf("reason=%s", doc.Deployment.ReasonCode)
+			}
+		})
+	}
+}
+
+func TestBuildDeploymentDelegatedAttributionParity(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	principal := identity.Principal{
+		Subject: "agent-token", Kind: identity.KindDelegated,
+		TenantID: "tenant-a", SiteID: "site-a",
+		ServiceID: "deploy-svc", OnBehalfOf: "human-9",
+	}
+	doc, err := BuildDeployment(a5Draft(A5KindTransition), principal, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attr := doc.Deployment.Attribution
+	wantHuman := logredact.Pseudonym("tenant-a", logredact.KindUser, "human-9")
+	wantAgent := logredact.Pseudonym("tenant-a", kindAgent, "deploy-svc")
+	if attr.RequestingHuman != wantHuman || attr.DelegatedHuman != wantHuman {
+		t.Fatalf("human fields=%+v", attr)
+	}
+	if attr.AgentID != wantAgent || attr.EffectiveActor != wantHuman {
+		t.Fatalf("agent/effective=%+v", attr)
+	}
+	if attr.Origin != DeploymentOriginAgent || !attr.OriginAuthenticated {
+		t.Fatalf("origin=%+v", attr)
+	}
+}
+
+func TestBuildDeploymentValidationErrorsOmitSensitiveInput(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	markers := []string{"SENSITIVE_MARKER_PATIENT_12345", "SECRET_TOKEN_XYZ"}
+	cases := []func(*DeploymentDraft){
+		func(d *DeploymentDraft) { d.ReasonCode = markers[0] },
+		func(d *DeploymentDraft) { d.Stage = markers[1] },
+		func(d *DeploymentDraft) { d.Outcome = markers[0] },
+		func(d *DeploymentDraft) { d.A5Kind = ""; d.Action = markers[1] },
+		func(d *DeploymentDraft) {
+			d.A5Kind = A5KindDenied
+			d.OperationID = ""
+			d.CorrelationID = markers[0]
+			d.ActivationID = markers[1]
+			d.Stage = ""
+			d.Outcome = "DENIED"
+			d.ReasonCode = apiError.ForbiddenAccess
+		},
+		func(d *DeploymentDraft) { d.Target.ImageDigest = "sha256:" + markers[1] },
+		func(d *DeploymentDraft) {
+			d.LegacyImport = true
+			d.Legacy = &LegacyProvenance{OriginalTime: markers[0], OriginalOperation: markers[1]}
+		},
+	}
+	for i, mutate := range cases {
+		draft := a5Draft(A5KindTransition)
+		mutate(&draft)
+		_, err := BuildDeployment(draft, userPrincipal(), testNow)
+		if err == nil {
+			t.Fatalf("case %d accepted", i)
+		}
+		msg := err.Error()
+		for _, marker := range markers {
+			if strings.Contains(msg, marker) {
+				t.Fatalf("case %d leaked %q in %q", i, marker, msg)
+			}
+		}
+	}
+}
+
+func TestDeploymentPayloadDigestPreservesInt64AboveFloat53(t *testing.T) {
+	base := &DeploymentPayload{
+		SiteID: "site-a", OperationID: "op-1", OperationSeq: 1,
+		Action: ActionTransition, FactKind: FactCommitted,
+		Attribution: DeploymentAttribution{Origin: DeploymentOriginUnknown},
+		Generation:  9007199254740992,
+	}
+	other := *base
+	other.Generation = 9007199254740993
+	da, err := DeploymentPayloadDigest(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := DeploymentPayloadDigest(&other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if da == db {
+		t.Fatalf("int64 values above 2^53 produced identical digests")
+	}
+	again, err := DeploymentPayloadDigest(base)
+	if err != nil || again != da {
+		t.Fatalf("digest not deterministic: %v", err)
+	}
+}
+
+func TestValidateRejectsContradictoryDeploymentEnvelope(t *testing.T) {
+	logredact.SetKeyForTest("test-key")
+	doc, err := BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.RunID = RunIDPrefixCorrelation + "denied:x"
+	if err := doc.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("mismatched run_id accepted: %v", err)
+	}
+	denied, err := BuildDeployment(func() DeploymentDraft {
+		d := a5Draft(A5KindDenied)
+		d.OperationID = ""
+		d.CorrelationID = "corr-env"
+		d.Outcome = "DENIED"
+		d.ReasonCode = apiError.ForbiddenAccess
+		d.Stage = ""
+		return d
+	}(), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.Deployment.ActivationID = "activation-x"
+	denied.Deployment.ActivationSeq = 1
+	if err := denied.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("pre-op denial with activation accepted: %v", err)
+	}
+	denied.Deployment.ActivationID = ""
+	denied.Deployment.ActivationSeq = 0
+	denied.RunID = RunIDPrefixOperation + denied.Deployment.OperationID
+	if err := denied.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("corr operation with deploy:op run_id accepted: %v", err)
+	}
+	doc, err = BuildDeployment(a5Draft(A5KindTransition), userPrincipal(), testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Deployment.Attribution.OriginAuthenticated = false
+	if err := doc.Validate(testNow); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("authenticated origin without origin_authenticated accepted: %v", err)
 	}
 }

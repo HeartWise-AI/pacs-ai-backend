@@ -39,11 +39,12 @@ func TestMigration000025IsAdditiveAndForwardCompatible(t *testing.T) {
 		"'deployment'",
 		"medlog_outbox_deployment_dedupe_idx",
 		"site_id, tenant_id, operation_id, operation_seq, fact_kind",
-		"fact_kind IN ('committed', 'rejected', 'uncertain')",
+		"fact_kind IS NOT NULL AND fact_kind IN ('committed', 'rejected', 'uncertain')",
 		"run_id LIKE 'deploy:%'",
 		"NOT VALID",
 		"VALIDATE CONSTRAINT",
 		"medlog_outbox_deployment_tenant_operation_idx",
+		"AND fact_kind IS NOT NULL",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)
