@@ -108,14 +108,19 @@ Selection rules:
 - Documentation-only changes (`docs/`, top-level guides, model `README.md`
   files, and similar) produce a `noop` plan and publish nothing.
 - Known no-impact roots (`api-pacs/`, site services, most non-release scripts and
-  workflows) also produce a `noop` for publication.
+  workflows, planner/dev config such as `.pre-commit-config.yaml`, `.vscode/`,
+  and `inference-models/tests/`) also produce a `noop` for publication.
 - Paths under `inference-models/<Model>/` select that model. Nested family
-  directories use the approved mapping key when present.
+  directories use the approved mapping key when present. Files directly under
+  `inference-models/` (other than documentation) are undetermined impact and
+  block the plan.
 - Shared runtime, packaging, mapping, or protected publish-path changes
   (`inference-model-template/**`, `scripts/release-model.py`,
   `.github/model-image-repositories.json`,
   `.github/workflows/publish-model-image.yml`, and related release scripts)
-  select every mapped publishable model and emit a review list.
+  select every mapped publishable model. When those models lack reviewed
+  version bumps, the plan outcome is `blocked` (not a silent skip); with bumps
+  it becomes a review list.
 - Any other path is an undetermined impact: the plan is `blocked` with the
   unknown paths listed. Silent skips are not allowed.
 - `releaseChannel: "local"` trees are excluded from publication.
@@ -125,15 +130,23 @@ Selection rules:
   complete immutable provenance (`modelRevision`, `weightsPath`,
   `weightsSha256`, …). Missing bumps or incomplete provenance block the plan so
   publication cannot proceed silently.
-- Automatic publication also requires verified Unit tests evidence for the
-  planned head; skipped or missing evidence cannot publish silently.
+- The CLI flags `--allow-auto-publish` and `--unit-tests-verified` are
+  **caller-asserted** only. The B1 workflow never passes them. B2 must replace
+  those flags with real Unit-tests evidence for the planned head; skipped or
+  missing evidence cannot publish silently. Artifacts from manual
+  `workflow_dispatch` planner runs are **not** trusted by B2 as release
+  eligibility evidence.
 - The planner never edits `version` or provenance. Automatic publication remains
   disabled until B2–B4; eligible models are listed as `review_ready` for the
   protected manual workflow below.
 - Absent history (all-zero base SHA) or a base that is not an ancestor of the
-  planned head fails visibly.
+  planned head fails visibly. Manual `workflow_dispatch` runs also require the
+  planned head to be reachable from `origin/master` so unreviewed commits cannot
+  be planned.
 - The plan pins `baseRevision`, `headRevision`, model versions, and mapped image
   repositories so a later merge cannot rewrite a recorded plan’s inputs.
+- Each push/dispatch gets its own planner run (no shared concurrency queue) so a
+  pending before..after range is never cancelled by a later push.
 
 Dry-run locally:
 

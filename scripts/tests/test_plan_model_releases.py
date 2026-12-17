@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -432,6 +434,57 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertEqual("inference-models/New/logic.py", changed.path)
         self.assertEqual("inference-models/Old/logic.py", changed.previous_path)
 
+    def test_parse_name_status_z_supports_type_change(self):
+        payload = "T\0inference-models/Alpha/logic.py\0"
+        changed = PLAN.parse_name_status_z(payload)
+        self.assertEqual(1, len(changed))
+        self.assertEqual("T", changed[0].status)
+        self.assertEqual("inference-models/Alpha/logic.py", changed[0].path)
+
+    def test_parse_name_status_rejects_unmerged_status(self):
+        with self.assertRaisesRegex(PLAN.PlanError, "Unsupported git change status U"):
+            PLAN.parse_name_status_z("U\0inference-models/Alpha/logic.py\0")
+
+    def test_inference_models_tests_tree_is_no_impact(self):
+        self.assertEqual(
+            "no_impact",
+            PLAN.classify_changed_path(
+                "inference-models/tests/test_series_uid_avi_overwrite.py"
+            ),
+        )
+        plan = self.plan(
+            [
+                PLAN.ChangedPath(
+                    "inference-models/tests/test_series_uid_avi_overwrite.py", "M"
+                )
+            ]
+        )
+        self.assertEqual("noop", plan["outcome"])
+        self.assertEqual([], plan["models"])
+
+    def test_file_directly_under_inference_models_is_unknown(self):
+        path = "inference-models/shared_helper.py"
+        self.assertEqual("unknown", PLAN.classify_changed_path(path))
+        plan = self.plan([PLAN.ChangedPath(path, "M")])
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertIn(path, plan["unknownPaths"])
+
+    def test_unmapped_model_fallback_uses_first_directory_only(self):
+        key = PLAN.model_key_for_path(
+            "inference-models/NewModel/utils/helper.py",
+            mapped_keys=[],
+            read_base=lambda _path: None,
+            read_head=lambda _path: None,
+        )
+        self.assertEqual("inference-models/NewModel", key)
+        tests_key = PLAN.model_key_for_path(
+            "inference-models/tests/test_series_uid_avi_overwrite.py",
+            mapped_keys=[],
+            read_base=lambda _path: None,
+            read_head=lambda _path: None,
+        )
+        self.assertEqual("inference-models/tests", tests_key)
+
     def test_main_returns_blocked_status_for_missing_bump(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -459,7 +512,10 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertIn("branches: [master]", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
+        self.assertNotIn("pull_request_target:", workflow)
+        self.assertNotIn("workflow_run:", workflow)
         self.assertIn("contents: read", workflow)
+        self.assertNotIn("id-token: write", workflow)
         self.assertNotIn("pacs-backend-approved", workflow)
         self.assertIn("scripts/plan_model_releases.py", workflow)
         self.assertNotIn("--allow-auto-publish", workflow)
@@ -469,6 +525,14 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-latest", workflow)
         self.assertNotIn("environment: model-release", workflow)
         self.assertNotIn("group: pacs-model-release-approved", workflow)
+        self.assertFalse(
+            any(
+                line.lstrip().startswith("concurrency:")
+                for line in workflow.splitlines()
+            ),
+            msg="planner must not use a shared concurrency group that drops pending ranges",
+        )
+        self.assertIn('git merge-base --is-ancestor "$PLANNED_HEAD" origin/master', workflow)
 
         action_references = [
             line.strip().removeprefix("uses: ").split(" #", maxsplit=1)[0]
@@ -534,13 +598,21 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertEqual([], plan["publishMatrix"])
         self.assertIn(plan["models"][0]["decision"], {"blocked", "needs_version_bump"})
 
-    def test_plan_never_auto_edits_manifest_version(self):
-        before = self.head_files["inference-models/Alpha/data/model_info.json"]
-        self.head_files["inference-models/Alpha/logic.py"] = "print('x')\n"
-        self.plan([PLAN.ChangedPath("inference-models/Alpha/logic.py", "M")])
-        after = self.head_files["inference-models/Alpha/data/model_info.json"]
-        self.assertEqual(before, after)
-        self.assertEqual("1.0.0", json.loads(after)["version"])
+    def test_tracked_repo_paths_never_classify_as_unknown(self):
+        tracked = subprocess.check_output(
+            ["git", "-C", str(REPOSITORY_ROOT), "ls-files", "-z"],
+            text=True,
+        ).split("\0")
+        unknown = [
+            path
+            for path in tracked
+            if path and PLAN.classify_changed_path(path) == "unknown"
+        ]
+        self.assertEqual(
+            [],
+            unknown,
+            msg="tracked paths must not classify as unknown: " + ", ".join(unknown[:20]),
+        )
 
     def test_publish_matrix_uses_only_mapped_repository_and_pins_revision(self):
         self.bump("inference-models/Alpha", "1.0.1")
@@ -751,6 +823,219 @@ class PlanGitHelpersTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(PLAN.PlanError, "not an ancestor"):
                     PLAN.plan_from_git(BASE_REVISION, HEAD_REVISION)
+
+
+class TempGitRepoPlanTests(unittest.TestCase):
+    def _git(self, root: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args],
+            text=True,
+            stderr=subprocess.STDOUT,
+        ).strip()
+
+    def _write(self, root: Path, relative: str, content: str) -> None:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def _init_repo(self, root: Path) -> str:
+        self._git(root, "init")
+        self._git(root, "config", "user.email", "planner-test@example.com")
+        self._git(root, "config", "user.name", "Planner Test")
+        mapping = {
+            "schemaVersion": 1,
+            "repositories": {
+                "inference-models/Alpha": "heartwisehub/pacs-ai-alpha",
+                "inference-models/Beta": "heartwisehub/pacs-ai-beta",
+            },
+        }
+        self._write(
+            root,
+            ".github/model-image-repositories.json",
+            json.dumps(mapping, indent=2) + "\n",
+        )
+        for key, version in (
+            ("inference-models/Alpha", "1.0.0"),
+            ("inference-models/Beta", "2.0.0"),
+        ):
+            self._write(
+                root,
+                f"{key}/data/model_info.json",
+                json.dumps(valid_manifest(version)) + "\n",
+            )
+            self._write(root, f"{key}/Dockerfile", "FROM python:3.12.1-slim\n")
+            self._write(root, f"{key}/logic.py", "print('base')\n")
+        self._git(root, "add", ".")
+        self._git(root, "commit", "-m", "base")
+        return self._git(root, "rev-parse", "HEAD")
+
+    def test_plan_from_git_does_not_modify_worktree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = self._init_repo(root)
+            self._write(root, "inference-models/Alpha/logic.py", "print('changed')\n")
+            self._write(
+                root,
+                "inference-models/Alpha/data/model_info.json",
+                json.dumps(valid_manifest("1.0.1")) + "\n",
+            )
+            self._git(root, "add", ".")
+            self._git(root, "commit", "-m", "bump alpha")
+            head = self._git(root, "rev-parse", "HEAD")
+
+            before_hashes = {
+                path: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(root.rglob("*"))
+                if path.is_file() and ".git" not in path.parts
+            }
+            plan = PLAN.plan_from_git(
+                base,
+                head,
+                repository_root=root,
+                mapping_path=root / ".github" / "model-image-repositories.json",
+            )
+            after_hashes = {
+                path: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted(root.rglob("*"))
+                if path.is_file() and ".git" not in path.parts
+            }
+            self.assertEqual(before_hashes, after_hashes)
+            self.assertEqual("1.0.1", plan["models"][0]["headVersion"])
+            self.assertEqual(
+                "1.0.1",
+                json.loads(
+                    (root / "inference-models/Alpha/data/model_info.json").read_text(
+                        encoding="utf-8"
+                    )
+                )["version"],
+            )
+
+    def test_plan_from_git_multi_commit_range(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = self._init_repo(root)
+            self._write(root, "inference-models/Alpha/logic.py", "print('a1')\n")
+            self._write(
+                root,
+                "inference-models/Alpha/data/model_info.json",
+                json.dumps(valid_manifest("1.0.1")) + "\n",
+            )
+            self._git(root, "add", ".")
+            self._git(root, "commit", "-m", "alpha")
+            self._write(root, "inference-models/Beta/logic.py", "print('b1')\n")
+            self._write(
+                root,
+                "inference-models/Beta/data/model_info.json",
+                json.dumps(valid_manifest("2.0.1")) + "\n",
+            )
+            self._git(root, "add", ".")
+            self._git(root, "commit", "-m", "beta")
+            head = self._git(root, "rev-parse", "HEAD")
+            plan = PLAN.plan_from_git(
+                base,
+                head,
+                repository_root=root,
+                mapping_path=root / ".github" / "model-image-repositories.json",
+            )
+            self.assertEqual(
+                {"inference-models/Alpha", "inference-models/Beta"},
+                {model["modelDirectory"] for model in plan["models"]},
+            )
+            self.assertEqual("review", plan["outcome"])
+
+    def test_plan_from_git_rename_and_delete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = self._init_repo(root)
+            self._git(
+                root,
+                "mv",
+                "inference-models/Alpha",
+                "inference-models/AlphaRenamed",
+            )
+            mapping = {
+                "schemaVersion": 1,
+                "repositories": {
+                    "inference-models/AlphaRenamed": "heartwisehub/pacs-ai-alpha",
+                    "inference-models/Beta": "heartwisehub/pacs-ai-beta",
+                },
+            }
+            self._write(
+                root,
+                ".github/model-image-repositories.json",
+                json.dumps(mapping, indent=2) + "\n",
+            )
+            self._write(
+                root,
+                "inference-models/AlphaRenamed/data/model_info.json",
+                json.dumps(valid_manifest("1.0.1")) + "\n",
+            )
+            self._git(root, "rm", "-r", "inference-models/Beta")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-m", "rename and delete")
+            head = self._git(root, "rev-parse", "HEAD")
+            plan = PLAN.plan_from_git(
+                base,
+                head,
+                repository_root=root,
+                mapping_path=root / ".github" / "model-image-repositories.json",
+            )
+            decisions = {
+                model["modelDirectory"]: model["decision"] for model in plan["models"]
+            }
+            self.assertEqual("removed", decisions["inference-models/Alpha"])
+            self.assertEqual("removed", decisions["inference-models/Beta"])
+            self.assertEqual("review_ready", decisions["inference-models/AlphaRenamed"])
+
+    def test_plan_from_git_type_change_selects_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = self._init_repo(root)
+            target = root / "inference-models" / "Alpha" / "logic.py"
+            target.unlink()
+            target.symlink_to("Dockerfile")
+            self._write(
+                root,
+                "inference-models/Alpha/data/model_info.json",
+                json.dumps(valid_manifest("1.0.1")) + "\n",
+            )
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-m", "type change")
+            head = self._git(root, "rev-parse", "HEAD")
+            changed = PLAN.list_changed_paths(base, head, repository_root=root)
+            self.assertTrue(
+                any(
+                    item.status == "T" and item.path.endswith("logic.py")
+                    for item in changed
+                ),
+                msg=f"expected type-change in {changed}",
+            )
+            plan = PLAN.plan_from_git(
+                base,
+                head,
+                repository_root=root,
+                mapping_path=root / ".github" / "model-image-repositories.json",
+            )
+            self.assertEqual(
+                ["inference-models/Alpha"],
+                [model["modelDirectory"] for model in plan["models"]],
+            )
+            self.assertEqual("review_ready", plan["models"][0]["decision"])
+
+    def test_plan_from_git_nonexistent_base_sha_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            head = self._init_repo(root)
+            missing = "f" * 40
+            with self.assertRaises(PLAN.PlanError):
+                PLAN.resolve_revision(missing, repository_root=root)
+            with self.assertRaises(PLAN.PlanError):
+                PLAN.plan_from_git(
+                    missing,
+                    head,
+                    repository_root=root,
+                    mapping_path=root / ".github" / "model-image-repositories.json",
+                )
 
 
 if __name__ == "__main__":

@@ -106,6 +106,8 @@ NO_IMPACT_PREFIXES = (
     "scripts/tests/",
     "scripts/ops/",
     ".github/ISSUE_TEMPLATE/",
+    ".vscode/",
+    f"{MODEL_ROOT_NAME}/tests/",
 )
 NO_IMPACT_EXACT = frozenset(
     {
@@ -116,6 +118,8 @@ NO_IMPACT_EXACT = frozenset(
         ".github/CODEOWNERS",
         ".github/dependabot.yml",
         ".github/actionlint.yaml",
+        ".env.example",
+        ".pre-commit-config.yaml",
         "scripts/deploy-model.sh",
         "scripts/verify-model.py",
         "scripts/benchmark-model-resources.py",
@@ -128,8 +132,14 @@ NO_IMPACT_EXACT = frozenset(
         "scripts/requirements_concurrent_inference.txt",
         "scripts/requirements_demo_data_validation.txt",
         "scripts/requirements_demo_xa_reingest.txt",
+        "scripts/plan_model_releases.py",
+        "scripts/.env.demo-xa.example",
+        "scripts/.env.deploy.example",
+        f"{MODEL_ROOT_NAME}/tests",
     }
 )
+DIFF_STATUSES_ALLOWED = frozenset({"A", "C", "D", "M", "R", "T"})
+DIFF_STATUSES_FORBIDDEN = frozenset({"U", "X", "B"})
 # Workflows under .github/workflows/ are no-impact except the protected publish
 # path, which is listed in SHARED_RELEASE_IMPACT_EXACT above.
 
@@ -225,10 +235,14 @@ def classify_changed_path(path: str) -> str:
         return "documentation"
     if is_shared_release_impact_path(path):
         return "shared"
-    if path.startswith(f"{MODEL_ROOT_NAME}/"):
-        return "model"
     if is_no_impact_path(path):
         return "no_impact"
+    if path.startswith(f"{MODEL_ROOT_NAME}/"):
+        parts = PurePosixPath(path).parts
+        # A file directly under inference-models/ is not a model directory.
+        if len(parts) == 2:
+            return "unknown"
+        return "model"
     return "unknown"
 
 
@@ -238,6 +252,10 @@ def parse_name_status_line(line: str) -> ChangedPath:
         raise PlanError(f"Unrecognized git name-status line: {line}")
     status_token = parts[0]
     status = status_token[0]
+    if status in DIFF_STATUSES_FORBIDDEN:
+        raise PlanError(f"Unsupported git change status {status}: {line}")
+    if status not in DIFF_STATUSES_ALLOWED:
+        raise PlanError(f"Unrecognized git change status {status}: {line}")
     if status == "R" or status == "C":
         if len(parts) != 3:
             raise PlanError(f"Rename/copy line must have two paths: {line}")
@@ -251,6 +269,44 @@ def parse_name_status_line(line: str) -> ChangedPath:
     return ChangedPath(path=normalize_repo_path(parts[1]), status=status)
 
 
+def parse_name_status_z(payload: str) -> list[ChangedPath]:
+    if not payload:
+        return []
+    parts = payload.split("\0")
+    if parts and parts[-1] == "":
+        parts = parts[:-1]
+    changes: list[ChangedPath] = []
+    index = 0
+    while index < len(parts):
+        status_token = parts[index]
+        if not status_token:
+            raise PlanError("Empty status token in git name-status -z output")
+        status = status_token[0]
+        if status in DIFF_STATUSES_FORBIDDEN:
+            raise PlanError(f"Unsupported git change status {status}")
+        if status not in DIFF_STATUSES_ALLOWED:
+            raise PlanError(f"Unrecognized git change status {status}")
+        if status in {"R", "C"}:
+            if index + 2 >= len(parts):
+                raise PlanError("Rename/copy -z record must have two paths")
+            changes.append(
+                ChangedPath(
+                    path=normalize_repo_path(parts[index + 2]),
+                    status=status,
+                    previous_path=normalize_repo_path(parts[index + 1]),
+                )
+            )
+            index += 3
+            continue
+        if index + 1 >= len(parts):
+            raise PlanError(f"Incomplete git name-status -z record for status {status}")
+        changes.append(
+            ChangedPath(path=normalize_repo_path(parts[index + 1]), status=status)
+        )
+        index += 2
+    return changes
+
+
 def list_changed_paths(
     base_revision: str,
     head_revision: str,
@@ -261,14 +317,14 @@ def list_changed_paths(
         (
             "diff",
             "--name-status",
+            "-z",
             "--find-renames",
-            "--diff-filter=ACMRD",
+            "--diff-filter=ACDMRT",
             f"{base_revision}...{head_revision}",
         ),
         repository_root=repository_root,
     )
-    lines = [line for line in result.stdout.splitlines() if line.strip()]
-    return [parse_name_status_line(line) for line in lines]
+    return parse_name_status_z(result.stdout)
 
 
 def git_show_text(
@@ -333,11 +389,10 @@ def model_key_for_path(
         if read_base is not None and read_base(manifest) is not None:
             return candidate
 
-    # Fall back to a nested family directory when present, else one level under
-    # inference-models/.
-    if len(parts) >= 3:
-        return PurePosixPath(*parts[:3]).as_posix()
-    return PurePosixPath(*parts[:2]).as_posix()
+    # Fall back only to inference-models/<X>, never a file basename or tests/.
+    if len(parts) >= 2:
+        return PurePosixPath(*parts[:2]).as_posix()
+    return None
 
 
 def load_manifest_snapshot(text: str | None) -> ManifestSnapshot:
@@ -973,17 +1028,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--allow-auto-publish",
         action="store_true",
         help=(
-            "Permit publishMatrix entries when models are otherwise eligible. "
-            "Default is off until B2–B4 are integrated."
+            "Caller-asserted: permit publishMatrix entries when models are "
+            "otherwise eligible. Default off until B2–B4; B2 must replace this "
+            "flag with real evidence. Manual planner artifacts are not trusted."
         ),
     )
     parser.add_argument(
         "--unit-tests-verified",
         action="store_true",
         help=(
-            "Confirm full Unit tests evidence for the planned head. Required "
-            "together with --allow-auto-publish; skipped or missing evidence "
-            "cannot publish silently."
+            "Caller-asserted: confirm Unit tests evidence for the planned head. "
+            "Required with --allow-auto-publish; B2 must replace this flag with "
+            "real evidence. Skipped or missing evidence cannot publish silently."
         ),
     )
     return parser.parse_args(argv)

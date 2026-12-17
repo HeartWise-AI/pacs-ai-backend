@@ -24,9 +24,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: plan-model-releases-${{ github.ref }}
-  cancel-in-progress: false
+# No concurrency group: each push/dispatch must plan its own before..after
+# range. A shared pending queue would cancel earlier queued runs and silently
+# drop ranges (B1: no silently dropped pending).
 
 jobs:
   plan:
@@ -84,6 +84,7 @@ jobs:
       - name: Recheck the selected head revision
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PLANNED_BASE: ${{ steps.range.outputs.base_sha }}
           PLANNED_HEAD: ${{ steps.range.outputs.head_sha }}
         run: |
@@ -96,6 +97,13 @@ jobs:
           if ! git merge-base --is-ancestor "$PLANNED_BASE" "$PLANNED_HEAD"; then
             echo "Base revision is not an ancestor of the planned head; refusing obsolete range" >&2
             exit 1
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            git fetch --no-tags origin master
+            if ! git merge-base --is-ancestor "$PLANNED_HEAD" origin/master; then
+              echo "Planned head is not reachable from origin/master; refusing unreviewed commit" >&2
+              exit 1
+            fi
           fi
 
       - name: Run planner unit tests
