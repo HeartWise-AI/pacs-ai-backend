@@ -1,3 +1,22 @@
+# Self-hosted unit tests for open pull requests.
+#
+# Automatic: pull_request events for non-draft same-repo PRs whose base is
+# master or integration/813-model-lifecycle.
+#
+# Manual (maintainers with write access):
+#   gh workflow run self-hosted-unit-tests-pr.yml -f pr_number=840
+#   gh workflow run self-hosted-unit-tests-pr.yml -f pr_number=840 -f expected_head_sha=<sha>
+#
+# workflow_dispatch is only available from the default branch once this file
+# is merged to master. The reusable workflow is pinned to @master for the
+# same reason: untrusted PR heads must not redefine self-hosted execution.
+#
+# Security (dispatch + reusable revalidation):
+# - PR must be open and non-draft
+# - head must be from this repository (no forks)
+# - base.ref must match one of the two branches above
+# - optional expected_head_sha must match the current PR head
+# - checkout uses the validated SHA only (never a moving ref)
 name: PACS AI backend self-hosted unit tests (PR)
 
 on:
@@ -10,6 +29,17 @@ on:
       - edited
       - closed
       - converted_to_draft
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open pull request number to test on the self-hosted runners
+        required: true
+        type: string
+      expected_head_sha:
+        description: Optional exact PR head SHA to require (empty = current head)
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -17,21 +47,42 @@ permissions:
 
 concurrency:
   group: >-
-    pacs-backend-pr-${{ github.event.pull_request.number }}-${{
+    pacs-backend-pr-${{ github.event.pull_request.number || inputs.pr_number }}-${{
+      github.event_name == 'workflow_dispatch' && 'manual' ||
       github.event.action == 'edited' && github.event.changes.base == null &&
       github.run_id || github.event.pull_request.head.sha
     }}
   cancel-in-progress: true
 
 jobs:
+  workflow-contract:
+    if: >-
+      github.event_name == 'pull_request' &&
+      (github.event.action == 'opened' || github.event.action == 'reopened' ||
+       github.event.action == 'synchronize' || github.event.action == 'ready_for_review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise the proposed workflow with simulated GitHub events
+        run: node --test scripts/tests/self-hosted-unit-tests.test.cjs
+
   cancel-ineligible:
     if: >-
-      github.event.action == 'closed' ||
-      github.event.action == 'converted_to_draft' ||
+      github.event_name == 'pull_request' &&
       (
-        github.event.action == 'edited' &&
-        github.event.changes.base != null &&
-        github.event.pull_request.base.ref != 'master'
+        github.event.action == 'closed' ||
+        github.event.action == 'converted_to_draft' ||
+        (
+          github.event.action == 'edited' &&
+          github.event.changes.base != null &&
+          github.event.pull_request.base.ref != 'master' &&
+          github.event.pull_request.base.ref != 'integration/813-model-lifecycle'
+        )
       )
     runs-on: ubuntu-latest
     steps:
@@ -40,12 +91,10 @@ jobs:
 
   current-head:
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
       github.event.action != 'converted_to_draft' &&
-      !(
-        github.event.action == 'edited' &&
-        github.event.changes.base == null
-      )
+      !(github.event.action == 'edited' && github.event.changes.base == null)
     runs-on: ubuntu-latest
     outputs:
       eligible: ${{ steps.pull-request.outputs.result }}
@@ -65,11 +114,49 @@ jobs:
             return String(
               pullRequest.state === 'open' &&
               !pullRequest.draft &&
-              pullRequest.base.ref === 'master' &&
+              pullRequest.head.repo?.full_name === process.env.GITHUB_REPOSITORY &&
+              ['master', 'integration/813-model-lifecycle'].includes(pullRequest.base.ref) &&
+              pullRequest.base.ref === context.payload.pull_request.base.ref &&
               pullRequest.head.sha === eventHead
             );
 
+  # Keep the original call signature so this PR can run against the
+  # already-approved workflow on master during rollout.
   unit-tests:
     needs: current-head
     if: needs.current-head.outputs.eligible == 'true'
     uses: HeartWise-AI/pacs-ai-backend/.github/workflows/self-hosted-unit-tests.yml@master
+
+  manual-tests:
+    if: github.event_name == 'workflow_dispatch'
+    uses: HeartWise-AI/pacs-ai-backend/.github/workflows/self-hosted-unit-tests.yml@master
+
+  # The self-hosted job never receives a token with write access. Manual
+  # runs belong to master, so link their result to the validated PR commit
+  # separately. Only the automatic PR job supplies the required check.
+  report-manual:
+    if: always() && github.event_name == 'workflow_dispatch' && needs.manual-tests.outputs.approved_sha != ''
+    needs: manual-tests
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the result for the approved commit
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          APPROVED_SHA: ${{ needs.manual-tests.outputs.approved_sha }}
+          TEST_RESULT: ${{ needs.manual-tests.outputs.test_result }}
+          WORKFLOW_RESULT: ${{ needs.manual-tests.result }}
+        with:
+          script: |
+            const passed = process.env.WORKFLOW_RESULT === 'success' &&
+              process.env.TEST_RESULT === 'success';
+            await github.rest.repos.createCommitStatus({
+              ...context.repo,
+              sha: process.env.APPROVED_SHA,
+              state: passed ? 'success' : 'failure',
+              context: 'pacs-backend/self-hosted-unit-tests',
+              description: passed ? 'Manual unit tests passed' : 'Manual unit tests did not pass',
+              target_url: `${context.serverUrl}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`,
+            });
+            if (!passed) core.setFailed('Manual unit tests did not complete successfully.');
