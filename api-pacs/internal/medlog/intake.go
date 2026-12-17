@@ -163,6 +163,9 @@ func (in *Intake) accept(ctx context.Context, tx *sqlx.Tx, producer string, pref
 	if tenant == "" {
 		return "", bad(ErrIntakeInvalid, "tenant_id is required")
 	}
+	if err := rejectDeploymentIntake(event); err != nil {
+		return "", err
+	}
 	runID := strings.TrimSpace(event.RunID)
 	ownRun := false
 	for _, prefix := range prefixes {
@@ -318,6 +321,11 @@ func intakeLocal(fields map[string]any) (map[string]any, error) {
 		if !localPattern.MatchString(key) || key == "x-source" || key == "x-backfilled" && value != true {
 			return nil, bad(ErrIntakeInvalid, "x field %q", key)
 		}
+		// Reject deployment payload smuggling through local fields.
+		if strings.HasPrefix(key, "x-deployment") || key == "x-operation_id" || key == "x-activation_id" ||
+			key == "x-fact_kind" || key == "x-site_id" {
+			return nil, bad(ErrIntakeForbidden, "deployment fields are not accepted from remote intake")
+		}
 		switch v := value.(type) {
 		case string:
 			if len(v) > maxLocalStringLen {
@@ -330,6 +338,17 @@ func intakeLocal(fields map[string]any) (map[string]any, error) {
 		out[key] = value
 	}
 	return out, nil
+}
+
+// rejectDeploymentIntake refuses forged deployment facts from remote services.
+func rejectDeploymentIntake(event IntakeEvent) error {
+	if event.EventType == Deployment {
+		return bad(ErrIntakeForbidden, "deployment events are not accepted from remote intake")
+	}
+	if strings.HasPrefix(strings.TrimSpace(event.RunID), "deploy:") {
+		return bad(ErrIntakeForbidden, "deploy: run_id is reserved for internal deployment facts")
+	}
+	return nil
 }
 
 // DecodeIntake decodes {"events": [...]} strictly (unknown fields rejected).

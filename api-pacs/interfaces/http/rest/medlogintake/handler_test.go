@@ -51,4 +51,13 @@ func TestHandlerRefusesWithoutConfigurationOrToken(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field: %d %s", recorder.Code, recorder.Body.String())
 	}
+
+	recorder = httptest.NewRecorder()
+	forged := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`{"events":[{"event_id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","event_type":"inference-start","run_id":"chat-1","event_time":"2026-12-17T15:00:00.000000Z","tenant_id":"t","deployment":{"action":"transition"}}]}`))
+	forged.Header.Set("Authorization", "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	handler.ServeHTTP(recorder, forged)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("deployment payload on clinical event: %d %s", recorder.Code, recorder.Body.String())
+	}
 }

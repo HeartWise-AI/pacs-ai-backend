@@ -146,7 +146,7 @@ expect_ok "$(with_overrides <<'JSON' | es PUT /_index_template/medlog-events
     },
     "mappings": {
       "dynamic": "strict",
-      "runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
+      "runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('event_type') && doc['event_type'].size() > 0 && doc['event_type'].value == 'deployment') { emit('deployment'); return; } if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
       "properties": {
         "@timestamp": {"type": "date"},
         "schema_version": {"type": "keyword"},
@@ -176,6 +176,48 @@ expect_ok "$(with_overrides <<'JSON' | es PUT /_index_template/medlog-events
         "status": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
         "reason": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
         "output_ref": {"dynamic": "strict", "properties": {"system": {"type": "keyword"}, "id": {"type": "keyword"}}},
+        "deployment": {"dynamic": "strict", "properties": {
+          "site_id": {"type": "keyword"},
+          "operation_id": {"type": "keyword"},
+          "operation_seq": {"type": "long"},
+          "activation_id": {"type": "keyword"},
+          "activation_seq": {"type": "long"},
+          "correlation_id": {"type": "keyword"},
+          "registration_id": {"type": "keyword"},
+          "action": {"type": "keyword"},
+          "stage": {"type": "keyword"},
+          "outcome": {"type": "keyword"},
+          "fact_kind": {"type": "keyword"},
+          "reason_code": {"type": "keyword"},
+          "model_name": {"type": "keyword"},
+          "model_version": {"type": "keyword"},
+          "generation": {"type": "long"},
+          "cleanup_warning": {"type": "boolean"},
+          "source": {"dynamic": "strict", "properties": {
+            "catalog_version_id": {"type": "keyword"}, "image_reference": {"type": "keyword"},
+            "image_digest": {"type": "keyword"}, "local_image_id": {"type": "keyword"},
+            "container_id": {"type": "keyword"}, "model_version": {"type": "keyword"},
+            "generation": {"type": "long"}
+          }},
+          "target": {"dynamic": "strict", "properties": {
+            "catalog_version_id": {"type": "keyword"}, "image_reference": {"type": "keyword"},
+            "image_digest": {"type": "keyword"}, "local_image_id": {"type": "keyword"},
+            "container_id": {"type": "keyword"}, "model_version": {"type": "keyword"},
+            "generation": {"type": "long"}
+          }},
+          "attribution": {"dynamic": "strict", "properties": {
+            "requesting_human": {"type": "keyword"}, "agent_id": {"type": "keyword"},
+            "effective_actor": {"type": "keyword"}, "approver_id": {"type": "keyword"},
+            "delegated_human": {"type": "keyword"}, "origin": {"type": "keyword"},
+            "origin_authenticated": {"type": "boolean"}
+          }},
+          "legacy": {"dynamic": "strict", "properties": {
+            "original_time": {"type": "keyword"}, "original_operation": {"type": "keyword"},
+            "original_sequence": {"type": "long"}, "legacy_event_id": {"type": "keyword"},
+            "legacy_hash": {"type": "keyword"}, "legacy_schema": {"type": "keyword"},
+            "legacy_chain_seq": {"type": "long"}, "legacy_prev_hash": {"type": "keyword"}
+          }}
+        }},
         "x": {"type": "flattened"},
         "chain": {"dynamic": "strict", "properties": {
           "seq": {"type": "long"}, "prev_hash": {"type": "keyword"}, "hash": {"type": "keyword"}
@@ -190,7 +232,7 @@ JSON
 # Existing data streams keep their backing index mapping until rollover: add
 # new fields (additive only) to them too. 404 = no stream yet.
 status=$(with_overrides <<'JSON' | es PUT "/medlog-events-*/_mapping?allow_no_indices=true"
-{"runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
+{"runtime": {"run_trigger_code": {"type": "keyword", "script": {"params": {"overrides": __MEDLOG_TRIGGER_OVERRIDES__}, "source": "if (doc.containsKey('event_type') && doc['event_type'].size() > 0 && doc['event_type'].value == 'deployment') { emit('deployment'); return; } if (doc.containsKey('run_id') && doc['run_id'].size() > 0 && params.overrides.containsKey(doc['run_id'].value)) { emit(params.overrides.get(doc['run_id'].value)); return; } if (doc.containsKey('trigger.code') && doc['trigger.code'].size() > 0) { emit(doc['trigger.code'].value); return; } if (doc['event_type'].value == 'user-feedback') { emit('feedback'); return; } if (doc.containsKey('x.x-run_trigger') && doc['x.x-run_trigger'].size() > 0) { String t = doc['x.x-run_trigger'].value; if (t == 'AUTO') { emit('auto-screening'); } else if (t == 'MANUAL_REPROCESS') { emit('reprocess'); } else if (t == 'VIEWER_REQUEST') { emit('viewer-request'); } else if (t == 'LEGACY_IMPORT') { emit('legacy-import'); } else { emit(t.toLowerCase()); } return; } if (doc.containsKey('x.x-source') && doc['x.x-source'].size() > 0 && doc['x.x-source'].value == 'direct-predict') { emit('direct-predict'); return; } if (doc.containsKey('producer') && doc['producer'].size() > 0 && doc['producer'].value == 'study-service') { emit('by-study'); return; } emit('unknown');"}}},
 "properties": {
   "producer": {"type": "keyword"},
   "trigger": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
@@ -199,6 +241,48 @@ status=$(with_overrides <<'JSON' | es PUT "/medlog-events-*/_mapping?allow_no_in
     "rating": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
     "reasons": {"properties": {"system": {"type": "keyword"}, "code": {"type": "keyword"}}},
     "action": {"type": "keyword"}, "scope": {"type": "keyword"}, "rater_role": {"type": "keyword"}, "has_comment": {"type": "boolean"}
+  }},
+  "deployment": {"dynamic": "strict", "properties": {
+    "site_id": {"type": "keyword"},
+    "operation_id": {"type": "keyword"},
+    "operation_seq": {"type": "long"},
+    "activation_id": {"type": "keyword"},
+    "activation_seq": {"type": "long"},
+    "correlation_id": {"type": "keyword"},
+    "registration_id": {"type": "keyword"},
+    "action": {"type": "keyword"},
+    "stage": {"type": "keyword"},
+    "outcome": {"type": "keyword"},
+    "fact_kind": {"type": "keyword"},
+    "reason_code": {"type": "keyword"},
+    "model_name": {"type": "keyword"},
+    "model_version": {"type": "keyword"},
+    "generation": {"type": "long"},
+    "cleanup_warning": {"type": "boolean"},
+    "source": {"properties": {
+      "catalog_version_id": {"type": "keyword"}, "image_reference": {"type": "keyword"},
+      "image_digest": {"type": "keyword"}, "local_image_id": {"type": "keyword"},
+      "container_id": {"type": "keyword"}, "model_version": {"type": "keyword"},
+      "generation": {"type": "long"}
+    }},
+    "target": {"properties": {
+      "catalog_version_id": {"type": "keyword"}, "image_reference": {"type": "keyword"},
+      "image_digest": {"type": "keyword"}, "local_image_id": {"type": "keyword"},
+      "container_id": {"type": "keyword"}, "model_version": {"type": "keyword"},
+      "generation": {"type": "long"}
+    }},
+    "attribution": {"properties": {
+      "requesting_human": {"type": "keyword"}, "agent_id": {"type": "keyword"},
+      "effective_actor": {"type": "keyword"}, "approver_id": {"type": "keyword"},
+      "delegated_human": {"type": "keyword"}, "origin": {"type": "keyword"},
+      "origin_authenticated": {"type": "boolean"}
+    }},
+    "legacy": {"properties": {
+      "original_time": {"type": "keyword"}, "original_operation": {"type": "keyword"},
+      "original_sequence": {"type": "long"}, "legacy_event_id": {"type": "keyword"},
+      "legacy_hash": {"type": "keyword"}, "legacy_schema": {"type": "keyword"},
+      "legacy_chain_seq": {"type": "long"}, "legacy_prev_hash": {"type": "keyword"}
+    }}
   }}
 }}
 JSON

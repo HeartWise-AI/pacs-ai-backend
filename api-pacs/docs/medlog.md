@@ -50,20 +50,21 @@ the additional metadata, not their values.
 The admin audit search also matches the pseudonym of the text the admin types,
 so searching by email or UID still works.
 
-## Schema (`pacs-ai-medlog/1`)
+## Schema (`pacs-ai-medlog/1` and `/2`)
 
 | Field | Notes |
 |---|---|
 | `event_id` | Required. A UUID. |
-| `event_type` | Required. One of `inference-start`, `internal-artifact`, `human-output`, `user-feedback`, `outcome`. |
-| `run_id` | Required on every event. |
-| `parent_event_id` | Required on `user-feedback` and `outcome`, and must reference an existing event (enforced by a foreign key). |
+| `event_type` | Required. One of `inference-start`, `internal-artifact`, `human-output`, `user-feedback`, `outcome`, `annotation`. Deployment facts use `deployment` (schema `/3`, below). |
+| `run_id` | Required on every event. Deployment facts use a bounded `deploy:` prefix (never an inference job id). |
+| `parent_event_id` | Required on `user-feedback` and `outcome`, and must reference an existing event (enforced by a foreign key). Forbidden on `deployment`. |
 | `event_time`, `received_time` | Both stored. `@timestamp` equals `event_time`. |
 | `actor` | `{type, id}`. `id` is a user pseudonym; `type` is `user` or `system`. |
 | `model` | `{name, version}`. |
-| `target` | `{type: study/series/instance, id, study_id}`. All IDs are pseudonyms. |
+| `target` | `{type: study/series/instance, id, study_id}`. All IDs are pseudonyms. Forbidden on `deployment`. |
 | `status`, `reason` | Coded `{system, code}` values. |
 | `output_ref` | Points to the result in study-service. Results and chat text stay in their own stores. |
+| `deployment` | Typed deployment object (`pacs-ai-medlog/3` only). See below. |
 | `x` | Local additions only, with keys named `x-<name>`. |
 
 The Elasticsearch mapping is `dynamic: strict`, so a document with an unknown
@@ -183,3 +184,162 @@ then re-run the Elasticsearch setup. Codes used so far: `script-backfill` and `s
 scripts run inside study-service) and `remote-api`.
 
 Use it in Kibana and in queries; stored documents are never rewritten, because they are hash-chained.
+
+## Deployment events (A7.1 / `pacs-ai-medlog/3`)
+
+MedLog is the future authoritative audit history for model-deployment facts
+(follow-up to A5 / `docs/deployment-audit.md`). **A7.1 defines and tests the
+contract only.** No production writer switch happens here: A5 continues to
+write `deployment_audit_outbox`, and A7.2 will persist through MedLog using
+`medlog.BuildDeployment`.
+
+### Field mapping (A5 → MedLog)
+
+| A5 field | MedLog field |
+|---|---|
+| `eventId` | `event_id` |
+| `occurredAt` | `event_time` / `@timestamp` (UTC) |
+| `siteId` | `deployment.site_id` |
+| `tenantId` | `tenant_id` |
+| `registrationId` | `deployment.registration_id` |
+| `operationId` / `operationSeq` | `deployment.operation_id` / `operation_seq` |
+| — (A7.3) | `deployment.activation_id` / `activation_seq` when known |
+| `kind` | `deployment.action` via `MapA5Kind` |
+| `stage` / `outcome` / `reasonCode` | `deployment.stage` / `outcome` / `reason_code` (allowlisted codes only) |
+| `attribution.*` | `deployment.attribution.*` as tenant-scoped pseudonyms |
+| `source` / `target` digests | `deployment.source` / `target` (no patient / DICOM UIDs) |
+| A5 chain | unchanged; A5 verifier stays separate. Legacy import fields live under `deployment.legacy` for A7.4 |
+
+`run_id` is required by the outbox. Deployment facts use a **bounded,
+event-specific** value that is never an inference job id:
+
+- operation-scoped: `deploy:op:<operation_id>`
+- pre-operation denial / host observation: `deploy:corr:<correlation_id>`
+
+No fabricated patient, clinical `target`, `parent_event_id`, model run or
+result is invented to pass validation. Pre-operation denials carry a stable
+`correlation_id`, `operation_seq = 1`, and **no** activation id/seq.
+
+Fact kinds: `committed`, `rejected`, `uncertain`.
+
+### Producer existence table
+
+| Action | Producer today |
+|---|---|
+| `transition`, `execute`, `rollback` | `deploymentaudit.Recorder.RecordTransition` |
+| `denied` | `deploymentaudit.Recorder.RecordDenied` |
+| `cancelled` | RecordTransition on interrupted ops |
+| `cleanup_warning` | RecordTransition when cleanup warning retained |
+| `host_observe` | `deploymentaudit.Recorder.RecordUnknownHostChange` |
+| `plan_create`, `plan_approve`, `drift`, `reconcile`, `retire`, `emergency` | **none** (reserved; do not emit until a real producer exists) |
+
+### Sanitized JSON example
+
+```json
+{
+  "@timestamp": "2026-12-17T20:00:00.000000Z",
+  "schema_version": "pacs-ai-medlog/3",
+  "event_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  "event_type": "deployment",
+  "run_id": "deploy:op:operation-1",
+  "event_time": "2026-12-17T20:00:00.000000Z",
+  "received_time": "2026-12-17T20:00:01.000000Z",
+  "tenant_id": "tenant-a",
+  "producer": "api-pacs",
+  "actor": {"type": {"system": "https://pacs-ai.co/medlog/actor-type", "code": "user"}, "id": "<64-hex-pseudonym>"},
+  "model": {"name": "DeepCORO-SCAD", "version": "1.2.0", "kind": "vision"},
+  "status": {"system": "https://pacs-ai.co/medlog/deployment-outcome", "code": "PENDING"},
+  "deployment": {
+    "site_id": "site-a",
+    "operation_id": "operation-1",
+    "operation_seq": 1,
+    "registration_id": "registration-1",
+    "action": "transition",
+    "stage": "resolve_active",
+    "outcome": "PENDING",
+    "fact_kind": "committed",
+    "attribution": {
+      "requesting_human": "<64-hex-pseudonym>",
+      "effective_actor": "<64-hex-pseudonym>",
+      "origin": "authenticated",
+      "origin_authenticated": true
+    },
+    "source": {"image_digest": "sha256:…", "container_id": "c-old"},
+    "target": {"image_digest": "sha256:…", "catalog_version_id": "cat-2"}
+  },
+  "chain": {"seq": 0, "prev_hash": "", "hash": ""}
+}
+```
+
+Approver is omitted unless an authenticated approval subject was supplied.
+Unknown origin is recorded as `origin: "unknown"` with
+`origin_authenticated: false` — never invented.
+
+### Privacy and intake isolation
+
+- Attribution is derived only from `identity.Principal` (plus an optional
+  verified approver subject). Request-supplied actor strings are ignored.
+- Allowlisted codes only. Secrets, PHI, DICOM UIDs, free-text errors and
+  arbitrary payloads are rejected before durable write.
+- Remote intake (`POST /v1/internal/medlog/events`) **cannot** mint
+  `event_type=deployment`, cannot use a `deploy:` `run_id`, and cannot attach
+  a `deployment` object or `x-deployment*` / `x-operation_id` fields to a
+  clinical event — even with a valid clinical service token. Clinical
+  producers (`cardio-agent`, `study-service`) keep working unchanged.
+
+### Schema compatibility and clinical counts
+
+- Clinical writers keep emitting `pacs-ai-medlog/2`. Deployment builders emit
+  `pacs-ai-medlog/3`. Verify/Parse accept `/1`, `/2` and `/3`.
+- `omitempty` on zero-valued deployment fields avoids hash churn from newly
+  serialized zeros.
+- Pre-change v1/v2 sealed fixtures must verify byte-for-byte; A5's separate
+  verifier is unchanged.
+- Clinical usage totals exclude `event_type = deployment`
+  (`medlog.IsClinicalEventType`). Job-coverage SQL already filters by
+  clinical event types only.
+
+### Migration `000025`
+
+Additive columns on `medlog_outbox`: `site_id`, `operation_id`,
+`operation_seq`, `fact_kind`, `deployment_payload_digest`. Constraints require
+those fields (and `run_id LIKE 'deploy:%'`, no parent) when
+`event_type = 'deployment'`, and forbid them on clinical rows. Unique dedupe
+index: `(site_id, tenant_id, operation_id, operation_seq, fact_kind)`.
+Identical replay vs conflict is decided by `deployment_payload_digest`
+equality on that key (helpers: `DeploymentDedupeKey`,
+`DeploymentPayloadDigest`, `CompareDeploymentPayloads`).
+
+### Old-reader rollout order (before A7.2 activates writers)
+
+1. Merge A7.1 (this contract, migration, ES template mapping for `deployment`).
+2. Apply migration `000025` on each site database.
+3. Re-run `elasticsearch/setup-security.sh` (or equivalent) so existing
+   `medlog-events-*` streams gain the additive `deployment` mapping.
+4. Deploy api-pacs builds that understand schema `/3` (readers/verify/search).
+5. Only then merge/activate A7.2 writers.
+
+Readers that still use strict decoders without a `deployment` field must be
+upgraded in step 4 before any deployment document is shipped.
+
+### Data-preserving downgrade
+
+1. Stop A7.2+ writers (A5 remains authoritative).
+2. Archive any `event_type = deployment` outbox rows if present.
+3. Apply `000025` down migration: drops deployment indexes/constraints; leaves
+   nullable columns and keeps `deployment` in the event_type allowlist so
+   leftover rows do not violate checks. Sealed clinical documents and chain
+   hashes are untouched.
+4. Column `DROP` is a separate, explicit operator step after archive.
+
+### Interface A7.2 will consume
+
+```go
+doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
+// then seal + persist with:
+//   dedupe_key = medlog.DeploymentDedupeKey(...)
+//   deployment_payload_digest = medlog.DeploymentPayloadDigest(doc.Deployment)
+```
+
+`BuildDeployment` is synchronous and validating. It does not write the outbox.
+A7.2 owns durable persistence, fail-closed mutation gating, and recovery.
