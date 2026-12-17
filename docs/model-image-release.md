@@ -107,11 +107,17 @@ Selection rules:
 
 - Documentation-only changes (`docs/`, top-level guides, model `README.md`
   files, and similar) produce a `noop` plan and publish nothing.
+- Known no-impact roots (`api-pacs/`, site services, most non-release scripts and
+  workflows) also produce a `noop` for publication.
 - Paths under `inference-models/<Model>/` select that model. Nested family
   directories use the approved mapping key when present.
-- Shared runtime or packaging changes (`inference-model-template/**`,
-  `scripts/release-model.py`) select every mapped publishable model and emit a
-  review list.
+- Shared runtime, packaging, mapping, or protected publish-path changes
+  (`inference-model-template/**`, `scripts/release-model.py`,
+  `.github/model-image-repositories.json`,
+  `.github/workflows/publish-model-image.yml`, and related release scripts)
+  select every mapped publishable model and emit a review list.
+- Any other path is an undetermined impact: the plan is `blocked` with the
+  unknown paths listed. Silent skips are not allowed.
 - `releaseChannel: "local"` trees are excluded from publication.
 - Unmapped directories cannot resolve a caller-selected registry; they stay off
   the publish matrix.
@@ -119,6 +125,8 @@ Selection rules:
   complete immutable provenance (`modelRevision`, `weightsPath`,
   `weightsSha256`, …). Missing bumps or incomplete provenance block the plan so
   publication cannot proceed silently.
+- Automatic publication also requires verified Unit tests evidence for the
+  planned head; skipped or missing evidence cannot publish silently.
 - The planner never edits `version` or provenance. Automatic publication remains
   disabled until B2–B4; eligible models are listed as `review_ready` for the
   protected manual workflow below.

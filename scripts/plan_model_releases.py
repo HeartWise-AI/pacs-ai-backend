@@ -74,15 +74,64 @@ DOCUMENTATION_EXACT_PATHS = frozenset(
 )
 DOCUMENTATION_MODEL_BASENAMES = frozenset({"README.md", "CHANGELOG.md", "NOTES.md"})
 
-# Shared inputs that change the packaged runtime or release packaging for every
-# mapped model. Mapping-only edits are not treated as a global rebuild signal.
+# Shared inputs that change packaged runtime, base image contracts, dependency
+# resolution, or the protected publication path for every mapped model.
 SHARED_RELEASE_IMPACT_PREFIXES = (TEMPLATE_PREFIX,)
 SHARED_RELEASE_IMPACT_EXACT = frozenset(
     {
-        # Packaging/label contracts apply to every official image rebuild.
         "scripts/release-model.py",
+        "scripts/model_image_repository.py",
+        "scripts/ensure-release-disk-space.py",
+        "scripts/register-model-release.py",
+        "scripts/validate_catalog_recovery.py",
+        MAPPING_PATH_RELATIVE,
+        ".github/workflows/publish-model-image.yml",
     }
 )
+
+# Trees that cannot change a published inference image by themselves. Any path
+# outside documentation, these roots, shared release inputs, and
+# inference-models/ is an undetermined impact and must block the plan.
+NO_IMPACT_PREFIXES = (
+    "api-pacs/",
+    "elasticsearch/",
+    "nginx/",
+    "ollama/",
+    "orchestrator/",
+    "orthanc/",
+    "orthanc-pacs/",
+    "postgresql/",
+    "redis/",
+    "tools/",
+    "scripts/tests/",
+    "scripts/ops/",
+    ".github/ISSUE_TEMPLATE/",
+)
+NO_IMPACT_EXACT = frozenset(
+    {
+        "Makefile",
+        "pyproject.toml",
+        "docker-compose.yml",
+        "docker-compose-dev.yml",
+        ".github/CODEOWNERS",
+        ".github/dependabot.yml",
+        ".github/actionlint.yaml",
+        "scripts/deploy-model.sh",
+        "scripts/verify-model.py",
+        "scripts/benchmark-model-resources.py",
+        "scripts/benchmark_concurrent_inference.py",
+        "scripts/check-gpu-admission.py",
+        "scripts/demo_xa_reingest.py",
+        "scripts/docker-loopback-guard.sh",
+        "scripts/validate_demo_dicom.py",
+        "scripts/concurrent-inference.example.json",
+        "scripts/requirements_concurrent_inference.txt",
+        "scripts/requirements_demo_data_validation.txt",
+        "scripts/requirements_demo_xa_reingest.txt",
+    }
+)
+# Workflows under .github/workflows/ are no-impact except the protected publish
+# path, which is listed in SHARED_RELEASE_IMPACT_EXACT above.
 
 
 class PlanError(RuntimeError):
@@ -156,6 +205,31 @@ def is_shared_release_impact_path(path: str) -> bool:
     if path in SHARED_RELEASE_IMPACT_EXACT:
         return True
     return any(path.startswith(prefix) for prefix in SHARED_RELEASE_IMPACT_PREFIXES)
+
+
+def is_no_impact_path(path: str) -> bool:
+    if path in NO_IMPACT_EXACT:
+        return True
+    if path in SHARED_RELEASE_IMPACT_EXACT or is_shared_release_impact_path(path):
+        return False
+    if path.startswith(".github/workflows/"):
+        # Only the protected publish workflow is shared impact; other workflows
+        # (unit tests, planner, verification) do not change published images.
+        return True
+    return any(path.startswith(prefix) for prefix in NO_IMPACT_PREFIXES)
+
+
+def classify_changed_path(path: str) -> str:
+    """Return documentation | no_impact | shared | model | unknown."""
+    if is_documentation_path(path):
+        return "documentation"
+    if is_shared_release_impact_path(path):
+        return "shared"
+    if path.startswith(f"{MODEL_ROOT_NAME}/"):
+        return "model"
+    if is_no_impact_path(path):
+        return "no_impact"
+    return "unknown"
 
 
 def parse_name_status_line(line: str) -> ChangedPath:
@@ -362,6 +436,7 @@ def classify_model_decision(
     reasons: Sequence[str],
     changed_inputs: Sequence[str],
     auto_publish_enabled: bool,
+    unit_tests_verified: bool,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "modelDirectory": model_directory,
@@ -419,7 +494,15 @@ def classify_model_decision(
         entry["blockingIssues"] = blocking
         return entry
 
-    if auto_publish_enabled:
+    if auto_publish_enabled and not unit_tests_verified:
+        entry["decision"] = "needs_test_evidence"
+        entry["blockingIssues"] = [
+            "unit test evidence for this revision is missing or skipped; "
+            "publication cannot proceed silently"
+        ]
+        return entry
+
+    if auto_publish_enabled and unit_tests_verified:
         entry["decision"] = "publish_eligible"
         entry["publish"] = True
         entry["blockingIssues"] = []
@@ -433,6 +516,34 @@ def classify_model_decision(
     return entry
 
 
+def empty_plan(
+    *,
+    base_revision: str,
+    head_revision: str,
+    auto_publish_enabled: bool,
+    unit_tests_verified: bool,
+    outcome: str,
+    summary: str,
+    unknown_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "baseRevision": base_revision,
+        "headRevision": head_revision,
+        "autoPublishEnabled": auto_publish_enabled,
+        "unitTestsVerified": unit_tests_verified,
+        "outcome": outcome,
+        "summary": summary,
+        "sharedImpact": False,
+        "sharedInputs": [],
+        "unknownPaths": sorted(set(unknown_paths or ())),
+        "models": [],
+        "publishMatrix": [],
+        "reviewRequired": [],
+        "blocked": [],
+    }
+
+
 def build_release_plan(
     changed_paths: Sequence[ChangedPath],
     *,
@@ -442,6 +553,7 @@ def build_release_plan(
     read_base: FileReader,
     read_head: FileReader,
     auto_publish_enabled: bool = False,
+    unit_tests_verified: bool = False,
 ) -> dict[str, Any]:
     if ZERO_REVISION.fullmatch(base_revision) or not base_revision:
         raise PlanError(
@@ -450,36 +562,15 @@ def build_release_plan(
     if not head_revision:
         raise PlanError("Head revision is required")
 
-    non_doc_paths = [
-        change
-        for change in changed_paths
-        if not (
-            is_documentation_path(change.path)
-            and (change.previous_path is None or is_documentation_path(change.previous_path))
-        )
-    ]
-    if not non_doc_paths:
-        return {
-            "schemaVersion": SCHEMA_VERSION,
-            "baseRevision": base_revision,
-            "headRevision": head_revision,
-            "autoPublishEnabled": auto_publish_enabled,
-            "outcome": "noop",
-            "summary": "Documentation-only change; nothing to publish",
-            "sharedImpact": False,
-            "models": [],
-            "publishMatrix": [],
-            "reviewRequired": [],
-            "blocked": [],
-        }
-
     mapped_keys = set(mapping)
     shared_impact = False
     shared_inputs: list[str] = []
+    unknown_paths: list[str] = []
     per_model_inputs: dict[str, set[str]] = {}
     per_model_reasons: dict[str, set[str]] = {}
     removed_models: set[str] = set()
     renamed_from: dict[str, str] = {}
+    saw_impactful_path = False
 
     def resolve_key(path: str | None) -> str | None:
         if path is None:
@@ -491,13 +582,33 @@ def build_release_plan(
             read_head=read_head,
         )
 
-    for change in non_doc_paths:
-        if is_shared_release_impact_path(change.path) or (
-            change.previous_path is not None
-            and is_shared_release_impact_path(change.previous_path)
-        ):
+    def path_classes(change: ChangedPath) -> set[str]:
+        classes = {classify_changed_path(change.path)}
+        if change.previous_path is not None:
+            classes.add(classify_changed_path(change.previous_path))
+        return classes
+
+    for change in changed_paths:
+        classes = path_classes(change)
+        if classes <= {"documentation", "no_impact"}:
+            continue
+
+        saw_impactful_path = True
+
+        if "unknown" in classes:
+            unknown_paths.append(change.path)
+            if change.previous_path is not None:
+                unknown_paths.append(change.previous_path)
+            continue
+
+        if "shared" in classes:
             shared_impact = True
             shared_inputs.append(change.path)
+            continue
+
+        if "model" not in classes:
+            # documentation/no_impact already filtered; shared/unknown handled.
+            unknown_paths.append(change.path)
             continue
 
         path_key = resolve_key(change.path)
@@ -524,6 +635,30 @@ def build_release_plan(
             else:
                 per_model_reasons.setdefault(candidate, set()).add("model_inputs_changed")
 
+    if unknown_paths:
+        unique_unknown = sorted(set(unknown_paths))
+        return empty_plan(
+            base_revision=base_revision,
+            head_revision=head_revision,
+            auto_publish_enabled=auto_publish_enabled,
+            unit_tests_verified=unit_tests_verified,
+            outcome="blocked",
+            summary=(
+                "Release impact cannot be determined for one or more changed paths; "
+                "publication must not proceed"
+            ),
+            unknown_paths=unique_unknown,
+        )
+
+    if not saw_impactful_path:
+        return empty_plan(
+            base_revision=base_revision,
+            head_revision=head_revision,
+            auto_publish_enabled=auto_publish_enabled,
+            unit_tests_verified=unit_tests_verified,
+            outcome="noop",
+            summary="No publishable model inputs changed; nothing to publish",
+        )
 
     affected_keys = set(per_model_inputs)
     if shared_impact:
@@ -569,6 +704,7 @@ def build_release_plan(
                 reasons=sorted(reasons) or ["model_inputs_changed"],
                 changed_inputs=sorted(inputs),
                 auto_publish_enabled=auto_publish_enabled,
+                unit_tests_verified=unit_tests_verified,
             )
         )
 
@@ -585,7 +721,13 @@ def build_release_plan(
     review_required = [
         model
         for model in models
-        if model["decision"] in {"review_ready", "needs_version_bump", "needs_immutable_inputs"}
+        if model["decision"]
+        in {
+            "review_ready",
+            "needs_version_bump",
+            "needs_immutable_inputs",
+            "needs_test_evidence",
+        }
     ]
     blocked = [
         model
@@ -595,6 +737,7 @@ def build_release_plan(
             "blocked",
             "needs_version_bump",
             "needs_immutable_inputs",
+            "needs_test_evidence",
             "invalid_manifest",
             "removed",
         }
@@ -605,14 +748,27 @@ def build_release_plan(
     ]
 
     if any(
-        model["decision"] in {"needs_version_bump", "needs_immutable_inputs", "blocked", "invalid_manifest"}
+        model["decision"]
+        in {
+            "needs_version_bump",
+            "needs_immutable_inputs",
+            "needs_test_evidence",
+            "blocked",
+            "invalid_manifest",
+        }
         for model in models
     ):
         outcome = "blocked"
-        summary = (
-            "Affected models are missing a reviewed version bump and/or immutable "
-            "source inputs; publication must not proceed"
-        )
+        if any(model["decision"] == "needs_test_evidence" for model in models):
+            summary = (
+                "Unit test evidence is missing or skipped for affected models; "
+                "publication must not proceed silently"
+            )
+        else:
+            summary = (
+                "Affected models are missing a reviewed version bump and/or immutable "
+                "source inputs; publication must not proceed"
+            )
     elif publish_matrix:
         outcome = "publish"
         summary = f"{len(publish_matrix)} model(s) are eligible for protected publication"
@@ -635,10 +791,12 @@ def build_release_plan(
         "baseRevision": base_revision,
         "headRevision": head_revision,
         "autoPublishEnabled": auto_publish_enabled,
+        "unitTestsVerified": unit_tests_verified,
         "outcome": outcome,
         "summary": summary,
         "sharedImpact": shared_impact,
         "sharedInputs": sorted(set(shared_inputs)),
+        "unknownPaths": [],
         "models": models,
         "publishMatrix": publish_matrix,
         "reviewRequired": [
@@ -663,6 +821,7 @@ def build_release_plan(
                 "blocked",
                 "needs_version_bump",
                 "needs_immutable_inputs",
+                "needs_test_evidence",
                 "invalid_manifest",
             }
         ],
@@ -676,6 +835,7 @@ def plan_from_git(
     repository_root: Path = REPOSITORY_ROOT,
     mapping_path: Path = DEFAULT_MAPPING_PATH,
     auto_publish_enabled: bool = False,
+    unit_tests_verified: bool = False,
 ) -> dict[str, Any]:
     base_sha = resolve_revision(base_revision, repository_root=repository_root)
     head_sha = resolve_revision(head_revision, repository_root=repository_root)
@@ -706,6 +866,7 @@ def plan_from_git(
         read_base=read_base,
         read_head=read_head,
         auto_publish_enabled=auto_publish_enabled,
+        unit_tests_verified=unit_tests_verified,
     )
 
 
@@ -717,10 +878,18 @@ def render_summary(plan: Mapping[str, Any]) -> str:
         f"- Base: `{plan['baseRevision']}`",
         f"- Head: `{plan['headRevision']}`",
         f"- Automatic publication enabled: `{plan['autoPublishEnabled']}`",
+        f"- Unit tests verified: `{plan.get('unitTestsVerified', False)}`",
         f"- Shared impact: `{plan['sharedImpact']}`",
         f"- Summary: {plan['summary']}",
         "",
     ]
+    unknown_paths = plan.get("unknownPaths") or []
+    if unknown_paths:
+        lines.append("### Undetermined impact paths")
+        lines.append("")
+        for path in unknown_paths:
+            lines.append(f"- `{path}`")
+        lines.append("")
     models = plan.get("models") or []
     if not models:
         lines.append("No models were selected.")
@@ -793,6 +962,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Default is off until B2–B4 are integrated."
         ),
     )
+    parser.add_argument(
+        "--unit-tests-verified",
+        action="store_true",
+        help=(
+            "Confirm full Unit tests evidence for the planned head. Required "
+            "together with --allow-auto-publish; skipped or missing evidence "
+            "cannot publish silently."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -805,6 +983,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             repository_root=Path(args.repository_root),
             mapping_path=Path(args.mapping),
             auto_publish_enabled=args.allow_auto_publish,
+            unit_tests_verified=args.unit_tests_verified,
         )
     except (PlanError, ModelImageRepositoryError) as exc:
         print(f"[plan-model-releases] ERROR: {exc}", file=sys.stderr)

@@ -84,7 +84,13 @@ class PlanModelReleasesTests(unittest.TestCase):
     def read_head(self, path: str) -> str | None:
         return self.head_files.get(path)
 
-    def plan(self, changed: list[PLAN.ChangedPath], *, auto_publish: bool = False):
+    def plan(
+        self,
+        changed: list[PLAN.ChangedPath],
+        *,
+        auto_publish: bool = False,
+        unit_tests_verified: bool = False,
+    ):
         return PLAN.build_release_plan(
             changed,
             base_revision=BASE_REVISION,
@@ -93,6 +99,7 @@ class PlanModelReleasesTests(unittest.TestCase):
             read_base=self.read_base,
             read_head=self.read_head,
             auto_publish_enabled=auto_publish,
+            unit_tests_verified=unit_tests_verified,
         )
 
     def bump(self, key: str, version: str) -> None:
@@ -281,6 +288,7 @@ class PlanModelReleasesTests(unittest.TestCase):
                 PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
             ],
             auto_publish=True,
+            unit_tests_verified=True,
         )
         self.assertEqual("publish", plan["outcome"])
         self.assertEqual(
@@ -294,6 +302,65 @@ class PlanModelReleasesTests(unittest.TestCase):
             ],
             plan["publishMatrix"],
         )
+
+    def test_skipped_unit_tests_cannot_publish_silently(self):
+        self.bump("inference-models/Alpha", "1.0.1")
+        plan = self.plan(
+            [
+                PLAN.ChangedPath("inference-models/Alpha/logic.py", "M"),
+                PLAN.ChangedPath("inference-models/Alpha/data/model_info.json", "M"),
+            ],
+            auto_publish=True,
+            unit_tests_verified=False,
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual("needs_test_evidence", plan["models"][0]["decision"])
+        self.assertEqual([], plan["publishMatrix"])
+        self.assertFalse(plan["unitTestsVerified"])
+
+    def test_mapping_file_change_is_shared_impact(self):
+        self.bump("inference-models/Alpha", "1.1.0")
+        self.bump("inference-models/Beta", "2.0.1")
+        self.bump("inference-models/Family/Child", "3.0.1")
+        plan = self.plan(
+            [PLAN.ChangedPath(".github/model-image-repositories.json", "M")]
+        )
+        self.assertTrue(plan["sharedImpact"])
+        self.assertEqual(
+            {".github/model-image-repositories.json"},
+            set(plan["sharedInputs"]),
+        )
+        self.assertEqual(set(self.mapping), {model["modelDirectory"] for model in plan["models"]})
+        self.assertTrue(all(model["decision"] == "review_ready" for model in plan["models"]))
+
+    def test_publish_workflow_change_is_shared_impact(self):
+        plan = self.plan(
+            [PLAN.ChangedPath(".github/workflows/publish-model-image.yml", "M")]
+        )
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertTrue(plan["sharedImpact"])
+        self.assertIn(
+            ".github/workflows/publish-model-image.yml",
+            plan["sharedInputs"],
+        )
+        self.assertEqual(set(self.mapping), {model["modelDirectory"] for model in plan["models"]})
+        self.assertTrue(
+            all(model["decision"] == "needs_version_bump" for model in plan["models"])
+        )
+
+    def test_unknown_path_blocks_with_undetermined_impact(self):
+        plan = self.plan([PLAN.ChangedPath("packaging/base-image/Dockerfile", "M")])
+        self.assertEqual("blocked", plan["outcome"])
+        self.assertEqual(["packaging/base-image/Dockerfile"], plan["unknownPaths"])
+        self.assertEqual([], plan["models"])
+        self.assertEqual([], plan["publishMatrix"])
+        self.assertIn("cannot be determined", plan["summary"])
+
+    def test_known_no_impact_root_is_noop(self):
+        plan = self.plan([PLAN.ChangedPath("api-pacs/module/inference/service.go", "M")])
+        self.assertEqual("noop", plan["outcome"])
+        self.assertEqual([], plan["models"])
+        self.assertEqual([], plan["unknownPaths"])
 
     def test_plan_is_deterministic_for_identical_inputs(self):
         self.bump("inference-models/Beta", "2.0.1")
@@ -355,6 +422,7 @@ class PlanModelReleasesTests(unittest.TestCase):
         self.assertNotIn("pacs-backend-approved", workflow)
         self.assertIn("scripts/plan_model_releases.py", workflow)
         self.assertNotIn("--allow-auto-publish", workflow)
+        self.assertNotIn("--unit-tests-verified", workflow)
         self.assertNotIn("gh workflow run", workflow)
         self.assertNotIn("secrets.", workflow)
         self.assertIn("runs-on: ubuntu-latest", workflow)
