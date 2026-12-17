@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/containerd/errdefs"
 	"github.com/segmentio/ksuid"
 
+	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
@@ -272,7 +272,7 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
 			continue
 		}
-		if auditErr := manager.recordAudit(ctx, operation); auditErr != nil {
+		if auditErr := manager.recordAuditWithRetry(ctx, operation); auditErr != nil {
 			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
 			continue
 		}
@@ -334,11 +334,11 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 	defer cancel()
 	if manager.config.AuthorizeActor != nil {
 		if authErr := manager.config.AuthorizeActor(ctx, operation); authErr != nil {
-			reason := strings.TrimSpace(authErr.Error())
-			if reason == "" {
-				reason = apiError.ForbiddenAccess
-			}
-			_ = manager.recordDenied(ctx, operation.TenantID, operation.ModelID, reason, attributionFromOperation(operation))
+			_ = manager.recordDenied(
+				ctx, operation.TenantID, operation.ModelID,
+				deploymentaudit.ReasonCode(authErr.Error()),
+				attributionFromOperation(operation),
+			)
 			manager.finishFailure(&operation, &UpgradeError{
 				Stage: operation.Stage, Err: authErr,
 			})
@@ -433,7 +433,14 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 }
 
 func isUnknownHostFailure(err error) bool {
-	return err != nil && errdefs.IsNotFound(err)
+	if err == nil {
+		return false
+	}
+	var upgradeErr *UpgradeError
+	if errors.As(err, &upgradeErr) {
+		return upgradeErr.Stage == UpgradeStageResolveActive && errors.Is(upgradeErr.Err, ErrActiveContainerMissing)
+	}
+	return errors.Is(err, ErrActiveContainerMissing)
 }
 
 func (manager *OperationManager) persist(operation entity.InferenceModelDeploymentOperation) error {
@@ -447,6 +454,25 @@ func (manager *OperationManager) persist(operation entity.InferenceModelDeployme
 	}
 	manager.publish(operation)
 	return nil
+}
+
+func (manager *OperationManager) persistUpdate(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	err := manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+	for attempt, delay := range manager.config.TerminalRetryDelays {
+		if err == nil {
+			return nil
+		}
+		log.Printf(
+			"[model-deployment] event=terminal_update_retry deployment_id=%s attempt=%d err=%v",
+			operation.ID, attempt+1, err,
+		)
+		manager.sleep(delay)
+		err = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+	}
+	return err
 }
 
 func (manager *OperationManager) requireAudit() error {
@@ -472,8 +498,8 @@ func (manager *OperationManager) RecordDenied(
 	ctx context.Context,
 	tenantID, registrationID, reasonCode string,
 ) error {
-	if err := manager.requireAudit(); err != nil {
-		return err
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	attr := AttributionFromContext(ctx, "", false)
 	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
@@ -488,8 +514,8 @@ func (manager *OperationManager) ObserveUnknownHostChange(
 	tenantID, registrationID, reasonCode string,
 	observed entity.InferenceModelDeployment,
 ) error {
-	if err := manager.requireAudit(); err != nil {
-		return err
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if err := manager.audit.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed); err != nil {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -502,8 +528,8 @@ func (manager *OperationManager) recordDenied(
 	tenantID, registrationID, reasonCode string,
 	attr DeploymentAuditAttribution,
 ) error {
-	if err := manager.requireAudit(); err != nil {
-		return err
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
 		log.Printf("[model-deployment] event=audit_denied_failed tenant_id=%s model_id=%s err=%v", tenantID, registrationID, err)
@@ -516,8 +542,8 @@ func (manager *OperationManager) recordAudit(
 	ctx context.Context,
 	operation entity.InferenceModelDeploymentOperation,
 ) error {
-	if err := manager.requireAudit(); err != nil {
-		return err
+	if manager.audit == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	attr := attributionFromOperation(operation)
 	if err := manager.audit.RecordTransition(ctx, operation, attr); err != nil {
@@ -530,24 +556,39 @@ func (manager *OperationManager) recordAudit(
 	return nil
 }
 
-// persistTerminal retries the terminal write. That write also deletes the
-// per-model lock, so giving up after one transient Firestore error would
-// leave the operation RUNNING and refuse every later deployment of the model
-// until the API restarts.
-func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
-	err := manager.persist(operation)
+func (manager *OperationManager) recordAuditWithRetry(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	err := manager.recordAudit(ctx, operation)
 	for attempt, delay := range manager.config.TerminalRetryDelays {
 		if err == nil {
 			return nil
 		}
 		log.Printf(
-			"[model-deployment] event=terminal_persist_retry deployment_id=%s attempt=%d err=%v",
-			operation.ID, attempt+1, err,
+			"[model-deployment] event=audit_persist_retry deployment_id=%s sequence=%d attempt=%d err=%v",
+			operation.ID, operation.Sequence, attempt+1, err,
 		)
 		manager.sleep(delay)
-		err = manager.persist(operation)
+		err = manager.recordAudit(ctx, operation)
 	}
 	return err
+}
+
+// persistTerminal writes the terminal Firestore snapshot once (with retries),
+// then retries only the audit append. Replaying Update with the same Sequence
+// would conflict; append is idempotent on (operation_id, operation_seq).
+func (manager *OperationManager) persistTerminal(operation entity.InferenceModelDeploymentOperation) error {
+	ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	defer cancel()
+	if err := manager.persistUpdate(ctx, operation); err != nil {
+		return err
+	}
+	if err := manager.recordAuditWithRetry(ctx, operation); err != nil {
+		return err
+	}
+	manager.publish(operation)
+	return nil
 }
 
 // publish queues a progress event for the SSE transport. It never blocks the

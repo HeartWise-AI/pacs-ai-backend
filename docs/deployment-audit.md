@@ -28,6 +28,9 @@ Missing actor fields are left empty; origin is recorded honestly as `unknown`
 rather than invented. Attribution is copied from `identity.Principal` only —
 request-supplied actor fields are ignored.
 
+`reasonCode` is allowlisted (API error codes such as `FORBIDDEN_ACCESS`) or
+collapsed to `DENIED` / `redacted`. Free-text denial strings are not stored.
+
 ## Local durability and forwarding
 
 1. PostgreSQL migration `000024` creates `deployment_audit_outbox` (append-only
@@ -36,9 +39,15 @@ request-supplied actor fields are ignored.
    new starts (including when Postgres is not configured). A failure after
    create marks the operation failed and releases the deployment lock.
    Attribution fields are stored on the durable operation record.
-3. `deploymentaudit.Worker` ships sealed JSON to Elasticsearch index
+   In-flight transitions always attempt append so a recovered outbox clears the
+   unavailable latch; terminal audit is retried without replaying Firestore
+   updates (idempotent on `(operation_id, operation_seq)`).
+3. Chain append seeds `deployment_audit_chain` then `SELECT … FOR UPDATE` so the
+   first event for a site is locked. Unique violations on `event_id` /
+   `operation_seq` are idempotent; `site_chain_key` is a conflict to retry.
+4. `deploymentaudit.Worker` ships sealed JSON to Elasticsearch index
    `deployment-audit-events` with `CreateDocument` (idempotent replay).
-4. A temporary sink outage leaves rows unshipped (`attempts` / `last_error`);
+5. A temporary sink outage leaves rows unshipped (`attempts` / `last_error`);
    local history remains queryable. Shipping metadata updates are the only
    allowed mutations.
 
@@ -48,10 +57,28 @@ Disable the forwarder with `DEPLOYMENT_AUDIT_WORKER=false`.
 
 | Outcome | When |
 |---|---|
-| `deployment.denied` | Authorization failures before start and queued-actor re-check failures |
+| `deployment.denied` | Authorization failures before start and queued-actor re-check failures on deploy/rollback/move |
 | `deployment.cancelled` | Interrupted operations closed at API restart |
 | `deployment.cleanup_warning` | Terminal completion that retained a cleanup warning |
-| `host.unknown_change` | Upgrade failure when the host reports the container as not found |
+| `host.unknown_change` | ResolveActive GetContainerInfo not-found for a modern registration (`ErrActiveContainerMissing` only) |
+
+## Verifying the chain
+
+`deploymentaudit.VerifyDocuments` checks sealed documents ordered by
+`chain.seq`:
+
+1. The first document's `chain.prevHash` must be the genesis value (64 zero hex
+   digits).
+2. Each later document's `prevHash` must equal the previous document's `hash`,
+   and `seq` must increase by one.
+3. Each document's `hash` must equal the SHA-256 of the canonical sealed bytes.
+
+**Known limitation — missing tail anchor:** verification does not prove that the
+last document is the current tip of the durable chain. There is no check
+against `deployment_audit_chain.last_hash` / `last_seq`, so a truncated export
+that ends on a valid prefix still verifies. Operators comparing offline exports
+to the live tip should also read the chain table (or a future anchored verify
+API).
 
 ## Emergency access (deferred)
 
@@ -67,7 +94,8 @@ exist; do not ship a log-only alerter as if it were incident response.
 
 Requires `models.read` (or legacy `models.manage`) and the authenticated tenant.
 `limit` is capped at 200. Returns sealed documents with a stable numeric cursor.
-Cross-tenant reads are empty. D1 can link each row to
+Invalid cursors return 400; store failures return 503. Cross-tenant reads are
+empty. D1 can link each row to
 `/model/{registrationId}/deployments/{operationId}`.
 
 ## Retention and cutover template
@@ -91,5 +119,22 @@ Cutover:
 ## Redaction
 
 Allowlisted fields only. Reason/stage/outcome codes matching secret or DICOM UID
-patterns become `redacted`. Documents that still contain secret-like text after
-construction are rejected and block the mutation.
+patterns become `redacted`. DICOM-like matching requires an ISO OID that starts
+with `1.` (so dotted versions such as `2026.12.17.10.30` do not block mutations).
+Documents that still contain secret-like text after construction are rejected
+and block the mutation.
+
+## Limitations and follow-ups (not implemented here)
+
+- **Denial coverage:** denials are audited on the deploy / rollback / move path
+  only; other authorization failures elsewhere in the API are not mirrored into
+  the outbox yet.
+- **Forwarder head-of-line blocking:** a persistently failing earliest unshipped
+  row blocks later rows; there is no backlog depth metric or skip/poison policy.
+- **TRUNCATE / REVOKE hardening:** migration triggers block UPDATE/DELETE of
+  payloads, but a superuser `TRUNCATE` or revoked least-privilege role set is
+  outside this change.
+- **Dedicated audit-read permission:** history currently reuses `models.read` /
+  `models.manage`; a narrower audit-only permission is deferred.
+- **ApproverID:** the field exists on the schema and operation snapshot but is
+  not populated by any approval workflow yet.

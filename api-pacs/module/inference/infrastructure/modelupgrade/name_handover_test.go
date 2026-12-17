@@ -272,7 +272,7 @@ func TestNameHandOverFailureLeavesTheMoveCompleted(t *testing.T) {
 			arrange: func(f handOverFixture) {
 				f.engine.fail["rename:"+testCandidateID[:4]+":"+handOverName] = refused
 			},
-			step: "rename_new", old: handOverName + "/stopped", created: handOverCandidate + "/running",
+			step:    "rename_new", old: handOverName + "/stopped", created: handOverCandidate + "/running",
 			reverted: true, containerName: handOverCandidate,
 		},
 		{

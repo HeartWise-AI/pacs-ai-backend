@@ -38,6 +38,25 @@ func TestVerifyDocumentsAcceptsIntactChain(t *testing.T) {
 	}
 }
 
+func TestVerifyDocumentsRejectsNonGenesisPrevHash(t *testing.T) {
+	draft := testDraft()
+	doc, err := BuildDocument(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Seal(&doc, 1, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	brk, err := VerifyDocuments([][]byte{raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brk == nil || !strings.Contains(brk.Reason, "genesis") {
+		t.Fatalf("break=%v", brk)
+	}
+}
+
 func TestVerifyDocumentsDetectsTampering(t *testing.T) {
 	raw1, raw2 := sealedPair(t)
 	var doc Document

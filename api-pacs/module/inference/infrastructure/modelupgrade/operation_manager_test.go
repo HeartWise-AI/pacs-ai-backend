@@ -16,15 +16,17 @@ type operationTestRepository struct {
 	// failUpdates makes the next n updates fail as a transient Firestore error.
 	failUpdates int
 
-	mu     sync.Mutex
-	items  map[string]entity.InferenceModelDeploymentOperation
-	active map[string]string
+	mu           sync.Mutex
+	items        map[string]entity.InferenceModelDeploymentOperation
+	active       map[string]string
+	updateCounts map[string]int
 }
 
 func newOperationTestRepository() *operationTestRepository {
 	return &operationTestRepository{
-		items:  make(map[string]entity.InferenceModelDeploymentOperation),
-		active: make(map[string]string),
+		items:        make(map[string]entity.InferenceModelDeploymentOperation),
+		active:       make(map[string]string),
+		updateCounts: make(map[string]int),
 	}
 }
 
@@ -63,10 +65,17 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}
 	repository.items[operation.ID] = operation
+	repository.updateCounts[operation.ID]++
 	if operation.Terminal() {
 		delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
 	}
 	return nil
+}
+
+func (repository *operationTestRepository) updateCountFor(id string) int {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	return repository.updateCounts[id]
 }
 
 func (repository *operationTestRepository) SelectInferenceModelDeploymentOperation(

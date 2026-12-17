@@ -17,14 +17,16 @@ import (
 )
 
 type recordingAudit struct {
-	mu          sync.Mutex
-	available   bool
-	failNext    bool
-	events      []entity.InferenceModelDeploymentOperation
-	attrs       []DeploymentAuditAttribution
-	denied      []string
-	unknownHost []string
-	deniedAttrs []DeploymentAuditAttribution
+	mu              sync.Mutex
+	available       bool
+	failNext        bool
+	failTransitions int
+	events          []entity.InferenceModelDeploymentOperation
+	attrs           []DeploymentAuditAttribution
+	denied          []string
+	unknownHost     []string
+	deniedAttrs     []DeploymentAuditAttribution
+	transitions     int
 }
 
 func (audit *recordingAudit) RequireAvailable() error {
@@ -43,9 +45,14 @@ func (audit *recordingAudit) RecordTransition(
 ) error {
 	audit.mu.Lock()
 	defer audit.mu.Unlock()
+	audit.transitions++
 	if audit.failNext {
 		audit.failNext = false
 		audit.available = false
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if audit.failTransitions > 0 && operation.Terminal() {
+		audit.failTransitions--
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if !audit.available {
@@ -284,13 +291,13 @@ func TestOperationManagerRecordsDeniedOnAuthorizeActorFailure(t *testing.T) {
 	}
 }
 
-func TestOperationManagerRecordsUnknownHostOnNotFound(t *testing.T) {
+func TestOperationManagerPullImageNotFoundDoesNotRecordUnknownHost(t *testing.T) {
 	repository := newOperationTestRepository()
 	audit := &recordingAudit{available: true}
 	manager, err := NewOperationManagerWithAudit(
 		repository,
 		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
-			return UpgradeResult{}, errdefs.ErrNotFound
+			return UpgradeResult{}, &UpgradeError{Stage: UpgradeStagePull, Err: errdefs.ErrNotFound}
 		}),
 		nil,
 		audit,
@@ -300,7 +307,7 @@ func TestOperationManagerRecordsUnknownHostOnNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.now = func() time.Time { return time.UnixMilli(1000) }
-	manager.newID = func() string { return "operation-missing" }
+	manager.newID = func() string { return "operation-pull-404" }
 	done := make(chan struct{})
 	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
 
@@ -310,12 +317,160 @@ func TestOperationManagerRecordsUnknownHostOnNotFound(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for missing-host run")
+		t.Fatal("timed out waiting for pull-not-found run")
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if len(audit.unknownHost) != 0 {
+		t.Fatalf("pull-image not-found must not record host.unknown_change: %v", audit.unknownHost)
+	}
+}
+
+func TestOperationManagerRecordsUnknownHostOnActiveContainerMissing(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, &UpgradeError{
+				Stage: UpgradeStageResolveActive,
+				Err:   errors.Join(ErrActiveContainerMissing, errdefs.ErrNotFound),
+			}
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-missing-active" }
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for missing-active run")
 	}
 	audit.mu.Lock()
 	defer audit.mu.Unlock()
 	if len(audit.unknownHost) != 1 {
 		t.Fatalf("unknownHost=%v", audit.unknownHost)
+	}
+}
+
+func TestOperationManagerTerminalAuditRetriesWithoutReUpdate(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true, failTransitions: 1}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{0},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-terminal-retry" }
+	manager.sleep = func(time.Duration) {}
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	operation, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for terminal audit retry")
+	}
+
+	final := repository.snapshot(operation.ID)
+	if final.Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatalf("status=%s", final.Status)
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	completed := 0
+	for _, event := range audit.events {
+		if event.Status == entity.InferenceModelDeploymentOperationCompleted && event.Sequence == final.Sequence {
+			completed++
+		}
+	}
+	if completed != 1 {
+		t.Fatalf("expected exactly one terminal audit row, got %d events=%#v transitions=%d", completed, audit.events, audit.transitions)
+	}
+	if repository.updateCountFor(operation.ID) < 1 {
+		t.Fatal("expected terminal update")
+	}
+}
+
+func TestOperationManagerReconcileInterruptedAuditReplays(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{0},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-reconcile-replay" }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(func()) {}
+
+	operation, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit.mu.Lock()
+	audit.failTransitions = 1
+	audit.mu.Unlock()
+
+	if err := manager.ReconcileInterrupted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	final := repository.snapshot(operation.ID)
+	if final.Status != entity.InferenceModelDeploymentOperationInterrupted {
+		t.Fatalf("status=%s", final.Status)
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	cancelled := 0
+	for _, event := range audit.events {
+		if event.Status == entity.InferenceModelDeploymentOperationInterrupted {
+			cancelled++
+		}
+	}
+	if cancelled != 1 {
+		t.Fatalf("expected one cancelled audit after replay, got %d events=%#v", cancelled, audit.events)
 	}
 }
 

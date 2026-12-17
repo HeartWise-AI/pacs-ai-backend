@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,12 +17,13 @@ type capturingAuditHistory struct {
 	tenant string
 	limit  int
 	page   deploymentaudit.HistoryPage
+	err    error
 }
 
 func (stub *capturingAuditHistory) ListByTenant(_ context.Context, tenantID, _ string, limit int) (deploymentaudit.HistoryPage, error) {
 	stub.tenant = tenantID
 	stub.limit = limit
-	return stub.page, nil
+	return stub.page, stub.err
 }
 
 func TestListDeploymentAuditUsesAuthenticatedTenant(t *testing.T) {
@@ -70,5 +72,29 @@ func TestListDeploymentAuditBoundsLimit(t *testing.T) {
 	}
 	if history.limit != 200 {
 		t.Fatalf("limit = %d", history.limit)
+	}
+}
+
+func TestListDeploymentAuditBadCursorIsBadRequest(t *testing.T) {
+	history := &capturingAuditHistory{err: deploymentaudit.ErrInvalidCursor}
+	controller := &DeploymentAuditController{History: history}
+	request := httptest.NewRequest(http.MethodGet, "/model/deployment-audit?cursor=bad", nil)
+	request = request.WithContext(context.WithValue(request.Context(), iamTypes.TenantIDCtx, "tenant-a"))
+	recorder := httptest.NewRecorder()
+	controller.ListDeploymentAudit(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+}
+
+func TestListDeploymentAuditStoreErrorIsUnavailable(t *testing.T) {
+	history := &capturingAuditHistory{err: errors.New("database down")}
+	controller := &DeploymentAuditController{History: history}
+	request := httptest.NewRequest(http.MethodGet, "/model/deployment-audit", nil)
+	request = request.WithContext(context.WithValue(request.Context(), iamTypes.TenantIDCtx, "tenant-a"))
+	recorder := httptest.NewRecorder()
+	controller.ListDeploymentAudit(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d", recorder.Code)
 	}
 }

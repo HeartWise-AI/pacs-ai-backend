@@ -117,8 +117,32 @@ type Chain struct {
 var (
 	errIncomplete = errors.New("deployment audit event is incomplete")
 	secretLike    = regexp.MustCompile(`(?i)(password|secret|token|authorization|bearer|api[_-]?key)\s*[:=]\s*\S+`)
-	dicomUIDLike  = regexp.MustCompile(`\b\d+(?:\.\d+){4,}\b`)
+	// DICOM UIDs are ISO OIDs and start with "1."; bare dotted version strings
+	// such as 2026.12.17.10.30 must not match or BuildDocument blocks mutations.
+	dicomUIDLike = regexp.MustCompile(`\b1(?:\.\d+){4,}\b`)
 )
+
+// ReasonCode maps free-text or API errors onto an allowlisted audit reason code.
+func ReasonCode(value string) string {
+	value = strings.TrimSpace(value)
+	switch value {
+	case "", "DENIED":
+		return "DENIED"
+	case "FORBIDDEN_ACCESS", "UNAUTHORIZED_ACCESS", "INVALID_PAYLOAD", "MISSING_RECORD",
+		"INFERENCE_UPGRADE_CONFLICT", "INFERENCE_UPGRADE_UNAVAILABLE",
+		"INFERENCE_DEPLOYMENT_INTERRUPTED", "INFERENCE_DEPLOYMENT_FAILED",
+		"INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE":
+		return value
+	default:
+		if secretLike.MatchString(value) || dicomUIDLike.MatchString(value) {
+			return "redacted"
+		}
+		if len(value) > 64 || strings.ContainsAny(value, " \t\n") {
+			return "DENIED"
+		}
+		return sanitizeCode(value)
+	}
+}
 
 // SiteID returns the configured site identity, or "unknown" when unset.
 func SiteID() string {

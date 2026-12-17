@@ -11,33 +11,49 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jmoiron/sqlx"
 )
 
-// ErrDuplicateEvent is returned when the same operation sequence was already recorded.
+// ErrDuplicateEvent is returned when the same operation sequence or event ID
+// was already recorded. Callers treat it as successful idempotent replay.
 var ErrDuplicateEvent = errors.New("deployment audit event already recorded")
+
+// ErrChainConflict is a unique violation on (site_id, chain_seq). It is NOT
+// idempotent: the event was lost to a race and must be retried.
+var ErrChainConflict = errors.New("deployment audit chain sequence conflict")
 
 // ErrAppendOnly is returned when a mutation of sealed payload is attempted.
 var ErrAppendOnly = errors.New("deployment audit outbox is append-only")
 
+// ErrInvalidCursor is returned when a history cursor cannot be parsed.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
+const (
+	constraintEventID      = "deployment_audit_outbox_event_id_key"
+	constraintOperationSeq = "deployment_audit_outbox_operation_seq_key"
+	constraintSiteChain    = "deployment_audit_outbox_site_chain_key"
+	genesisHash            = "0000000000000000000000000000000000000000000000000000000000000000"
+)
+
 // StoredEvent is one durable outbox row.
 type StoredEvent struct {
-	Seq          int64
-	EventID      string
-	SiteID       string
-	TenantID     string
-	OperationID  string
-	OperationSeq int64
-	Kind         string
-	OccurredAt   time.Time
-	Document     []byte
-	ChainSeq     int64
-	PrevHash     string
-	Hash         string
-	ShippedAt    *time.Time
-	Attempts     int
-	LastError    string
-	CreatedAt    time.Time
+	Seq          int64      `db:"seq"`
+	EventID      string     `db:"event_id"`
+	SiteID       string     `db:"site_id"`
+	TenantID     string     `db:"tenant_id"`
+	OperationID  string     `db:"operation_id"`
+	OperationSeq int64      `db:"operation_seq"`
+	Kind         string     `db:"kind"`
+	OccurredAt   time.Time  `db:"occurred_at"`
+	Document     []byte     `db:"document"`
+	ChainSeq     int64      `db:"chain_seq"`
+	PrevHash     string     `db:"prev_hash"`
+	Hash         string     `db:"hash"`
+	ShippedAt    *time.Time `db:"shipped_at"`
+	Attempts     int        `db:"attempts"`
+	LastError    string     `db:"last_error"`
+	CreatedAt    time.Time  `db:"created_at"`
 }
 
 // HistoryPage is a tenant-scoped page of audit events.
@@ -56,6 +72,11 @@ type Store interface {
 	GetByOperation(ctx context.Context, tenantID, operationID string) ([]Document, error)
 }
 
+// HealthyStore can answer whether local persistence is reachable.
+type HealthyStore interface {
+	Healthy(ctx context.Context) error
+}
+
 // MemoryStore is an in-process append-only store for tests.
 type MemoryStore struct {
 	mu    sync.Mutex
@@ -72,9 +93,11 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		byOp: make(map[string]map[int64]int),
 		byID: make(map[string]int),
-		hash: strings.Repeat("0", 64),
+		hash: genesisHash,
 	}
 }
+
+func (store *MemoryStore) Healthy(context.Context) error { return nil }
 
 func (store *MemoryStore) Append(_ context.Context, doc Document) (StoredEvent, error) {
 	store.mu.Lock()
@@ -176,7 +199,7 @@ func (store *MemoryStore) ListByTenant(_ context.Context, tenantID, cursor strin
 	var after int64
 	if cursor != "" {
 		if _, err := fmt.Sscan(cursor, &after); err != nil {
-			return HistoryPage{}, fmt.Errorf("invalid cursor")
+			return HistoryPage{}, ErrInvalidCursor
 		}
 	}
 	page := HistoryPage{Events: make([]Document, 0, limit)}
@@ -232,6 +255,14 @@ type PostgresStore struct {
 	DB *sqlx.DB
 }
 
+func (store *PostgresStore) Healthy(ctx context.Context) error {
+	if store == nil || store.DB == nil {
+		return errors.New("deployment audit store is not configured")
+	}
+	var one int
+	return store.DB.QueryRowxContext(ctx, `SELECT 1`).Scan(&one)
+}
+
 func (store *PostgresStore) Append(ctx context.Context, doc Document) (StoredEvent, error) {
 	if store == nil || store.DB == nil {
 		return StoredEvent{}, errors.New("deployment audit store is not configured")
@@ -245,19 +276,28 @@ func (store *PostgresStore) Append(ctx context.Context, doc Document) (StoredEve
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var prevSeq sql.NullInt64
-	var prevHash sql.NullString
+	// Seed the chain row so SELECT FOR UPDATE locks something on the first event.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO deployment_audit_chain (site_id, last_seq, last_hash, updated_at)
+		VALUES ($1, 0, $2, now())
+		ON CONFLICT (site_id) DO NOTHING`,
+		doc.SiteID, genesisHash,
+	); err != nil {
+		return StoredEvent{}, err
+	}
+
+	var prevSeq int64
+	var prevHash string
 	if err := tx.QueryRowxContext(ctx,
 		`SELECT last_seq, last_hash FROM deployment_audit_chain WHERE site_id = $1 FOR UPDATE`,
 		doc.SiteID,
-	).Scan(&prevSeq, &prevHash); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	).Scan(&prevSeq, &prevHash); err != nil {
 		return StoredEvent{}, err
 	}
-	nextSeq := int64(1)
-	prev := strings.Repeat("0", 64)
-	if prevSeq.Valid {
-		nextSeq = prevSeq.Int64 + 1
-		prev = prevHash.String
+	nextSeq := prevSeq + 1
+	prev := prevHash
+	if prev == "" {
+		prev = genesisHash
 	}
 	sealed, err := Seal(&doc, nextSeq, prev)
 	if err != nil {
@@ -280,16 +320,12 @@ func (store *PostgresStore) Append(ctx context.Context, doc Document) (StoredEve
 		&row.Kind, &row.OccurredAt, &row.Document, &row.ChainSeq, &row.PrevHash, &row.Hash, &row.CreatedAt,
 	)
 	if err != nil {
-		if isUniqueViolation(err) {
-			return StoredEvent{}, ErrDuplicateEvent
-		}
-		return StoredEvent{}, err
+		return StoredEvent{}, classifyUniqueViolation(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO deployment_audit_chain (site_id, last_seq, last_hash, updated_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (site_id) DO UPDATE
-		SET last_seq = EXCLUDED.last_seq, last_hash = EXCLUDED.last_hash, updated_at = now()`,
+		UPDATE deployment_audit_chain
+		   SET last_seq = $2, last_hash = $3, updated_at = now()
+		 WHERE site_id = $1`,
 		doc.SiteID, doc.Chain.Seq, doc.Chain.Hash,
 	); err != nil {
 		return StoredEvent{}, err
@@ -353,7 +389,7 @@ func (store *PostgresStore) ListByTenant(ctx context.Context, tenantID, cursor s
 	var after int64
 	if cursor != "" {
 		if _, err := fmt.Sscan(cursor, &after); err != nil {
-			return HistoryPage{}, fmt.Errorf("invalid cursor")
+			return HistoryPage{}, ErrInvalidCursor
 		}
 	}
 	type row struct {
@@ -403,8 +439,37 @@ func (store *PostgresStore) GetByOperation(ctx context.Context, tenantID, operat
 	return out, nil
 }
 
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "duplicate key")
+func classifyUniqueViolation(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return uniqueConstraintError(pgErr.ConstraintName, err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "duplicate key") && !strings.Contains(msg, "23505") {
+		return err
+	}
+	switch {
+	case strings.Contains(msg, constraintSiteChain):
+		return fmt.Errorf("%w: %v", ErrChainConflict, err)
+	case strings.Contains(msg, constraintEventID), strings.Contains(msg, constraintOperationSeq):
+		return ErrDuplicateEvent
+	default:
+		return err
+	}
+}
+
+func uniqueConstraintError(constraint string, err error) error {
+	switch constraint {
+	case constraintEventID, constraintOperationSeq:
+		return ErrDuplicateEvent
+	case constraintSiteChain:
+		return fmt.Errorf("%w: %v", ErrChainConflict, err)
+	default:
+		return err
+	}
 }
 
 func truncate(value string, max int) string {

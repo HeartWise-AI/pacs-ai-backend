@@ -12,8 +12,13 @@ type ChainBreak struct {
 	Reason string
 }
 
+// GenesisPrevHash is the previous-hash of the first sealed document for a site.
+const GenesisPrevHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
 // VerifyDocuments checks per-site hash-chain continuity over sealed documents
-// ordered by chain.seq. It detects tampering and missing sequences.
+// ordered by chain.seq. It detects tampering and missing sequences. It does
+// not prove that the last document is the current tip of the durable chain
+// (no tail anchor against deployment_audit_chain.last_hash).
 func VerifyDocuments(documents [][]byte) (*ChainBreak, error) {
 	var previousHash string
 	var previousSeq int64
@@ -28,6 +33,9 @@ func VerifyDocuments(documents [][]byte) (*ChainBreak, error) {
 		if index == 0 {
 			if doc.Chain.PrevHash == "" {
 				return &ChainBreak{Index: index, Seq: doc.Chain.Seq, Reason: "missing previous hash"}, nil
+			}
+			if doc.Chain.PrevHash != GenesisPrevHash {
+				return &ChainBreak{Index: index, Seq: doc.Chain.Seq, Reason: "genesis previous hash is not all zeros"}, nil
 			}
 		} else if doc.Chain.Seq != previousSeq+1 {
 			return &ChainBreak{

@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -36,9 +37,17 @@ func (controller *DeploymentAuditController) ListDeploymentAudit(w http.Response
 	limit = deploymentaudit.BoundHistoryLimit(limit)
 	page, err := controller.History.ListByTenant(r.Context(), tenantID, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
+		if errors.Is(err, deploymentaudit.ErrInvalidCursor) {
+			response := viewmodels.HTTPResponseVM{
+				Status: http.StatusBadRequest, Success: false,
+				Message: "Invalid deployment audit history cursor.", ErrorCode: apiError.InvalidPayload,
+			}
+			response.JSON(w)
+			return
+		}
 		response := viewmodels.HTTPResponseVM{
-			Status: http.StatusBadRequest, Success: false,
-			Message: "Invalid deployment audit history request.", ErrorCode: apiError.InvalidPayload,
+			Status: http.StatusServiceUnavailable, Success: false,
+			Message: "Deployment audit history is temporarily unavailable.", ErrorCode: apiError.ServerError,
 		}
 		response.JSON(w)
 		return

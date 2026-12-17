@@ -79,20 +79,42 @@ func (recorder *Recorder) markSuccess() {
 	recorder.mu.Unlock()
 }
 
-// RequireAvailable refuses new mutations when the local outbox cannot be written.
+// RequireAvailable refuses new Start mutations when the local outbox cannot be
+// written. A prior failure latches unavailable until a successful probe
+// (SELECT 1 / Healthy) or a later Append clears it. In-flight RecordTransition
+// always attempts Append and does not consult this gate.
 func (recorder *Recorder) RequireAvailable() error {
 	if recorder == nil || recorder.Store == nil {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	if !recorder.Available() {
+	if !recorder.unavailable.Load() {
+		return nil
+	}
+	healthy, ok := recorder.Store.(HealthyStore)
+	if !ok {
+		// No probe surface: keep refusing Start until an in-flight Append clears the latch.
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := healthy.Healthy(ctx); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	recorder.markSuccess()
+	return nil
+}
+
+func (recorder *Recorder) requireConfigured() error {
+	if recorder == nil || recorder.Store == nil {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	return nil
 }
 
 // RecordTransition appends one transition for a durable operation snapshot.
+// It always attempts Append so a recovered outbox clears the unavailable latch.
 func (recorder *Recorder) RecordTransition(ctx context.Context, operation entity.InferenceModelDeploymentOperation, attr Attribution) error {
-	if err := recorder.RequireAvailable(); err != nil {
+	if err := recorder.requireConfigured(); err != nil {
 		return err
 	}
 	attr = NormalizeAttribution(attr, operation.ActorUserID, operation.Automatic)
@@ -143,8 +165,8 @@ func (recorder *Recorder) RecordTransition(ctx context.Context, operation entity
 
 // RecordDenied records an authorization or validation denial before an operation exists.
 func (recorder *Recorder) RecordDenied(ctx context.Context, tenantID, registrationID, reasonCode string, attr Attribution) error {
-	if recorder == nil || recorder.Store == nil {
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	if err := recorder.requireConfigured(); err != nil {
+		return err
 	}
 	attr = NormalizeAttribution(attr, attr.EffectivePrincipal, false)
 	if attr.Origin == "" {
@@ -158,7 +180,7 @@ func (recorder *Recorder) RecordDenied(ctx context.Context, tenantID, registrati
 		RegistrationID: registrationID,
 		OperationSeq:   1,
 		Kind:           KindDenied,
-		ReasonCode:     reasonCode,
+		ReasonCode:     ReasonCode(reasonCode),
 		Outcome:        "DENIED",
 		OccurredAt:     recorder.now(),
 		Attribution:    attr,
@@ -167,8 +189,8 @@ func (recorder *Recorder) RecordDenied(ctx context.Context, tenantID, registrati
 
 // RecordUnknownHostChange records an observed host change without attributable actor.
 func (recorder *Recorder) RecordUnknownHostChange(ctx context.Context, tenantID, registrationID, reasonCode string, observed ArtifactIdentity) error {
-	if recorder == nil || recorder.Store == nil {
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	if err := recorder.requireConfigured(); err != nil {
+		return err
 	}
 	return recorder.append(ctx, Draft{
 		EventID:        recorder.newID(),
@@ -178,7 +200,7 @@ func (recorder *Recorder) RecordUnknownHostChange(ctx context.Context, tenantID,
 		RegistrationID: registrationID,
 		OperationSeq:   1,
 		Kind:           KindUnknownHostChange,
-		ReasonCode:     reasonCode,
+		ReasonCode:     ReasonCode(reasonCode),
 		Outcome:        "OBSERVED",
 		OccurredAt:     recorder.now(),
 		Attribution:    Attribution{Origin: OriginUnknown},

@@ -84,6 +84,30 @@ func TestBuildDocumentRedactsSecretAndDICOMLikeCodes(t *testing.T) {
 	}
 }
 
+func TestBuildDocumentAllowsDottedVersionStrings(t *testing.T) {
+	draft := testDraft()
+	draft.Target.ModelVersion = "2026.12.17.10.30"
+	doc, err := BuildDocument(draft)
+	if err != nil {
+		t.Fatalf("dotted version blocked mutation: %v", err)
+	}
+	if doc.Target.ModelVersion != "2026.12.17.10.30" {
+		t.Fatalf("version = %q", doc.Target.ModelVersion)
+	}
+}
+
+func TestReasonCodeAllowlistsAPIErrors(t *testing.T) {
+	if ReasonCode("FORBIDDEN_ACCESS") != "FORBIDDEN_ACCESS" {
+		t.Fatal("forbidden")
+	}
+	if ReasonCode("unexpected free text denial") != "DENIED" {
+		t.Fatal("free text")
+	}
+	if ReasonCode("token=secret") != "redacted" {
+		t.Fatal("secret")
+	}
+}
+
 func TestBuildDocumentRejectsSensitivePayload(t *testing.T) {
 	draft := testDraft()
 	draft.Target.ImageReference = "registry/token=leak:tag"

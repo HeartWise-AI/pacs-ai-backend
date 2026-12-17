@@ -80,6 +80,45 @@ func TestRecorderCapturesTransitionAndBlocksWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestRecorderFailOnceThenRecoverClearsLatch(t *testing.T) {
+	inner := NewMemoryStore()
+	store := &flakyAppendStore{MemoryStore: inner, failRemaining: 1}
+	recorder := &Recorder{Store: store, SiteID: "site-a"}
+	op := testOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := recorder.RecordTransition(context.Background(), op, Attribution{}); err == nil {
+		t.Fatal("expected first append failure")
+	}
+	if recorder.Available() {
+		t.Fatal("latch should be set after failure")
+	}
+	if err := recorder.RequireAvailable(); err != nil {
+		t.Fatalf("healthy probe should clear Start gate: %v", err)
+	}
+	if !recorder.Available() {
+		t.Fatal("probe should clear unavailable latch")
+	}
+
+	// A second outage: in-flight RecordTransition must still attempt Append and clear the latch on success.
+	store.failRemaining = 1
+	op.Sequence = 2
+	op.Status = entity.InferenceModelDeploymentOperationRunning
+	if err := recorder.RecordTransition(context.Background(), op, Attribution{}); err == nil {
+		t.Fatal("expected second append failure")
+	}
+	op.Sequence = 3
+	op.Status = entity.InferenceModelDeploymentOperationCompleted
+	if err := recorder.RecordTransition(context.Background(), op, Attribution{}); err != nil {
+		t.Fatalf("in-flight append after recovery: %v", err)
+	}
+	if !recorder.Available() {
+		t.Fatal("successful in-flight append should clear latch")
+	}
+	events, err := inner.GetByOperation(context.Background(), "tenant-a", "operation-1")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events=%v err=%v", events, err)
+	}
+}
+
 func TestRecorderDedupesLogicalEventOnReplay(t *testing.T) {
 	store := NewMemoryStore()
 	recorder := &Recorder{
@@ -163,4 +202,18 @@ func (store *failingStore) ListByTenant(context.Context, string, string, int) (H
 }
 func (store *failingStore) GetByOperation(context.Context, string, string) ([]Document, error) {
 	return nil, store.err
+}
+
+// flakyAppendStore fails the next N Append calls, then delegates. Healthy always succeeds.
+type flakyAppendStore struct {
+	*MemoryStore
+	failRemaining int
+}
+
+func (store *flakyAppendStore) Append(ctx context.Context, doc Document) (StoredEvent, error) {
+	if store.failRemaining > 0 {
+		store.failRemaining--
+		return StoredEvent{}, errors.New("temporary append failure")
+	}
+	return store.MemoryStore.Append(ctx, doc)
 }
