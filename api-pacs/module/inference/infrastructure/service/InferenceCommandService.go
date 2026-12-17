@@ -108,6 +108,14 @@ const medLogWriteTimeout = 5 * time.Second
 // registration so a stalled Docker remove cannot hang the request forever.
 const registrationCleanupTimeout = 30 * time.Second
 
+// Labels stamped on a create-only registration container so cleanup can prove
+// ownership before removing by name (Docker names are host-global).
+const (
+	registrationAttemptLabel = "ai.heartwise.pacs.registration.attempt"
+	registrationTenantLabel  = "ai.heartwise.pacs.registration.tenant"
+	registrationNameLabel    = "ai.heartwise.pacs.registration.name"
+)
+
 // executionLog logs one model execution the service runs without a job: its
 // inference-start before the model is called, its human-output after. A
 // failed write is reported in the service log and never fails the prediction.
@@ -968,9 +976,11 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 	}
 
 	modelID := generateID()
+	attemptToken := generateID()
 	reserved := false
 	containerID := ""
-	attemptedCreate := false
+	createReachedDocker := false
+	createNameConflict := false
 	defer func() {
 		if !reserved {
 			return
@@ -978,8 +988,10 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationCleanupTimeout)
 		defer cancel()
 		removeTarget := strings.TrimSpace(containerID)
-		if removeTarget == "" && attemptedCreate {
-			removeTarget = data.Name
+		if removeTarget == "" && createReachedDocker && !createNameConflict {
+			if ownedID, owned := service.registrationContainerOwnedByAttempt(cleanupCtx, data.Name, data.TenantID, attemptToken); owned {
+				removeTarget = ownedID
+			}
 		}
 		// Remove the container before releasing the key so a concurrent retry
 		// cannot acquire the name while an orphaned container still holds it.
@@ -1006,12 +1018,18 @@ func (service *InferenceCommandService) AddInferenceModel(ctx context.Context, d
 	if err = service.DockerSDKInterface.PullImage(ctx, image); err != nil {
 		return errors.New(apiError.DockerError)
 	}
-	attemptedCreate = true
 	containerID, err = service.DockerSDKInterface.CreateContainer(ctx, dockerTypes.CreateContainer{
 		Name:  data.Name,
 		Image: image,
+		Labels: map[string]string{
+			registrationAttemptLabel: attemptToken,
+			registrationTenantLabel:  data.TenantID,
+			registrationNameLabel:    data.Name,
+		},
 	})
 	if err != nil {
+		createNameConflict = dockerTypes.IsContainerNameConflict(err)
+		createReachedDocker = !dockerTypes.IsCreatePreflight(err)
 		return errors.New(apiError.DockerError)
 	}
 	if err = service.DockerSDKInterface.StartContainer(ctx, containerID); err != nil {
@@ -1068,6 +1086,32 @@ func (service *InferenceCommandService) registrationInsertCommitted(
 	return model.TenantID == tenantID &&
 		strings.EqualFold(strings.TrimSpace(model.Name), strings.TrimSpace(name)) &&
 		model.ContainerID == containerID, nil
+}
+
+// registrationContainerOwnedByAttempt inspects a container by name and returns
+// its ID only when the create-only attempt labels match this registration.
+func (service *InferenceCommandService) registrationContainerOwnedByAttempt(
+	ctx context.Context,
+	name, tenantID, attemptToken string,
+) (string, bool) {
+	if service.DockerSDKInterface == nil || strings.TrimSpace(attemptToken) == "" {
+		return "", false
+	}
+	info, err := service.DockerSDKInterface.GetContainerInfo(ctx, name)
+	if err != nil {
+		log.Printf("[security] event=registration_cleanup_skip op=inspect_name tenant_id=%s name=%s err=%v",
+			tenantID, name, err)
+		return "", false
+	}
+	labels := info.Labels
+	if labels[registrationAttemptLabel] != attemptToken ||
+		labels[registrationTenantLabel] != tenantID ||
+		!strings.EqualFold(strings.TrimSpace(labels[registrationNameLabel]), strings.TrimSpace(name)) {
+		log.Printf("[security] event=registration_cleanup_skip op=foreign_or_unlabeled tenant_id=%s name=%s container_id=%s",
+			tenantID, name, info.ID)
+		return "", false
+	}
+	return info.ID, true
 }
 
 // PublishInferenceModelVersion adds a digest-pinned artifact to the global

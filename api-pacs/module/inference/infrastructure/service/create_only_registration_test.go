@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/stretchr/testify/require"
 
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
@@ -174,20 +176,51 @@ func (repository *createOnlyQueryRepository) SelectInferenceIngestionJobs(tenant
 	return append([]entity.InferenceIngestionJob(nil), repository.jobs...), nil
 }
 
+type createOnlyDockerContainer struct {
+	id     string
+	name   string
+	labels map[string]string
+}
+
 type createOnlyDocker struct {
 	dockerTypes.DockerSDKInterface
-	mu          sync.Mutex
-	pulls       []string
-	creates     []dockerTypes.CreateContainer
-	starts      []string
-	removes     []string
-	calls       []string
-	failPull    bool
-	failCreate  bool
-	failStart   bool
-	failRemove  error
-	nextID      int
-	sharedOrder *[]string
+	mu                  sync.Mutex
+	pulls               []string
+	creates             []dockerTypes.CreateContainer
+	starts              []string
+	removes             []string
+	calls               []string
+	containersByID      map[string]createOnlyDockerContainer
+	containersByName    map[string]string
+	failPull            bool
+	failCreateConflict  bool
+	failCreatePreflight bool
+	failCreateLost      bool // create stores the container then returns an error with empty ID
+	failStart           bool
+	failRemove          error
+	nextID              int
+	sharedOrder         *[]string
+}
+
+func (docker *createOnlyDocker) ensureMaps() {
+	if docker.containersByID == nil {
+		docker.containersByID = map[string]createOnlyDockerContainer{}
+	}
+	if docker.containersByName == nil {
+		docker.containersByName = map[string]string{}
+	}
+}
+
+func (docker *createOnlyDocker) seedContainer(name, id string, labels map[string]string) {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.ensureMaps()
+	copied := map[string]string{}
+	for key, value := range labels {
+		copied[key] = value
+	}
+	docker.containersByID[id] = createOnlyDockerContainer{id: id, name: name, labels: copied}
+	docker.containersByName[name] = id
 }
 
 func (docker *createOnlyDocker) PullImage(_ context.Context, image string) error {
@@ -203,12 +236,29 @@ func (docker *createOnlyDocker) PullImage(_ context.Context, image string) error
 func (docker *createOnlyDocker) CreateContainer(_ context.Context, data dockerTypes.CreateContainer) (string, error) {
 	docker.mu.Lock()
 	defer docker.mu.Unlock()
+	docker.ensureMaps()
 	docker.creates = append(docker.creates, data)
-	if docker.failCreate {
-		return "", errors.New("create failed")
+	if docker.failCreatePreflight {
+		return "", &dockerTypes.CreatePreflightError{Err: errors.New("configured GPU placement requires NVIDIA runtime")}
+	}
+	if docker.failCreateConflict {
+		return "", fmt.Errorf("%w: name already in use", cerrdefs.ErrConflict)
+	}
+	if _, taken := docker.containersByName[data.Name]; taken {
+		return "", fmt.Errorf("%w: name already in use", cerrdefs.ErrConflict)
 	}
 	docker.nextID++
-	return strings.Repeat("a", 63) + strconv.Itoa(docker.nextID), nil
+	id := strings.Repeat("a", 63) + strconv.Itoa(docker.nextID)
+	labels := map[string]string{}
+	for key, value := range data.Labels {
+		labels[key] = value
+	}
+	docker.containersByID[id] = createOnlyDockerContainer{id: id, name: data.Name, labels: labels}
+	docker.containersByName[data.Name] = id
+	if docker.failCreateLost {
+		return "", errors.New("create response lost")
+	}
+	return id, nil
 }
 
 func (docker *createOnlyDocker) StartContainer(_ context.Context, id string) error {
@@ -221,9 +271,33 @@ func (docker *createOnlyDocker) StartContainer(_ context.Context, id string) err
 	return nil
 }
 
+func (docker *createOnlyDocker) GetContainerInfo(_ context.Context, reference string) (dockerTypes.GetContainerInfoResult, error) {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.ensureMaps()
+	id := reference
+	if mapped, ok := docker.containersByName[reference]; ok {
+		id = mapped
+	}
+	container, ok := docker.containersByID[id]
+	if !ok {
+		return dockerTypes.GetContainerInfoResult{}, fmt.Errorf("%w: container not found", cerrdefs.ErrNotFound)
+	}
+	labels := map[string]string{}
+	for key, value := range container.labels {
+		labels[key] = value
+	}
+	return dockerTypes.GetContainerInfoResult{
+		ID:     container.id,
+		Name:   container.name,
+		Labels: labels,
+	}, nil
+}
+
 func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) error {
 	docker.mu.Lock()
 	defer docker.mu.Unlock()
+	docker.ensureMaps()
 	docker.removes = append(docker.removes, id)
 	docker.calls = append(docker.calls, "remove:"+id)
 	if docker.sharedOrder != nil {
@@ -231,6 +305,15 @@ func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) er
 	}
 	if docker.failRemove != nil {
 		return docker.failRemove
+	}
+	if container, ok := docker.containersByID[id]; ok {
+		delete(docker.containersByID, id)
+		delete(docker.containersByName, container.name)
+		return nil
+	}
+	if mapped, ok := docker.containersByName[id]; ok {
+		delete(docker.containersByID, mapped)
+		delete(docker.containersByName, id)
 	}
 	return nil
 }
@@ -409,9 +492,51 @@ func TestAddInferenceModelLogsCleanupFailuresWithoutMaskingOriginalError(t *test
 	require.Contains(t, logs.String(), "name=Log-Model")
 }
 
-func TestAddInferenceModelRemovesByNameWhenCreateResponseIsLost(t *testing.T) {
+func TestAddInferenceModelDoesNotRemoveForeignContainerOnNameConflict(t *testing.T) {
 	commands := &createOnlyCommandRepository{}
-	docker := &createOnlyDocker{failCreate: true}
+	docker := &createOnlyDocker{}
+	foreignID := "foreign-container-aaaaaaaa"
+	docker.seedContainer("Shared-Name", foreignID, map[string]string{
+		registrationAttemptLabel: "other-attempt",
+		registrationTenantLabel:  "tenant-b",
+		registrationNameLabel:    "Shared-Name",
+	})
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Shared-Name", DockerImage: "heartwisehub/pacs-ai-shared-name:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Empty(t, docker.removes)
+	require.Equal(t, 1, commands.releaseCalls)
+	info, err := docker.GetContainerInfo(context.Background(), "Shared-Name")
+	require.NoError(t, err)
+	require.Equal(t, foreignID, info.ID)
+}
+
+func TestAddInferenceModelDoesNotRemoveOnCreatePreflightError(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDocker{failCreatePreflight: true}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Preflight-Model", DockerImage: "heartwisehub/pacs-ai-preflight-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Empty(t, docker.removes)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Empty(t, docker.containersByID)
+}
+
+func TestAddInferenceModelRemovesOwnedContainerWhenCreateResponseIsLost(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDocker{failCreateLost: true}
 	service := &InferenceCommandService{
 		InferenceCommandRepositoryInterface: commands,
 		DockerSDKInterface:                  docker,
@@ -421,9 +546,59 @@ func TestAddInferenceModelRemovesByNameWhenCreateResponseIsLost(t *testing.T) {
 	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
 		TenantID: "tenant-a", Name: "Lost-Create", DockerImage: "heartwisehub/pacs-ai-lost-create:1.0.0", OutputMode: entity.OutputModeJSON,
 	}), apiError.DockerError)
-	require.Equal(t, []string{"Lost-Create"}, docker.removes)
+	require.Len(t, docker.creates, 1)
+	attempt := docker.creates[0].Labels[registrationAttemptLabel]
+	require.NotEmpty(t, attempt)
+	require.Equal(t, "tenant-a", docker.creates[0].Labels[registrationTenantLabel])
+	require.Equal(t, "Lost-Create", docker.creates[0].Labels[registrationNameLabel])
+	require.Len(t, docker.removes, 1)
+	require.NotEqual(t, "Lost-Create", docker.removes[0], "cleanup must remove by inspected ID after token match, not blindly by name")
+	require.Empty(t, docker.containersByID)
 	require.Equal(t, 1, commands.releaseCalls)
 	require.Empty(t, commands.reservations)
+}
+
+func TestAddInferenceModelDoesNotRemoveWhenLostResponseFindsDifferentAttemptToken(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDockerLostForeign{createOnlyDocker: &createOnlyDocker{}}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Token-Mismatch", DockerImage: "heartwisehub/pacs-ai-token-mismatch:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Empty(t, docker.removes)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Len(t, docker.containersByID, 1)
+	require.Len(t, docker.creates, 1)
+	require.NotEmpty(t, docker.creates[0].Labels[registrationAttemptLabel])
+	require.NotEqual(t, "foreign-token", docker.creates[0].Labels[registrationAttemptLabel])
+}
+
+// createOnlyDockerLostForeign returns a lost create response while leaving a
+// container on that name that does not carry this attempt's token.
+type createOnlyDockerLostForeign struct {
+	*createOnlyDocker
+}
+
+func (docker *createOnlyDockerLostForeign) CreateContainer(_ context.Context, data dockerTypes.CreateContainer) (string, error) {
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	docker.ensureMaps()
+	docker.creates = append(docker.creates, data)
+	docker.nextID++
+	id := strings.Repeat("a", 63) + strconv.Itoa(docker.nextID)
+	labels := map[string]string{
+		registrationAttemptLabel: "foreign-token",
+		registrationTenantLabel:  "tenant-b",
+		registrationNameLabel:    data.Name,
+	}
+	docker.containersByID[id] = createOnlyDockerContainer{id: id, name: data.Name, labels: labels}
+	docker.containersByName[data.Name] = id
+	return "", errors.New("create response lost")
 }
 
 func TestAddInferenceModelTreatsAmbiguousInsertAsSuccessWhenCommitted(t *testing.T) {
