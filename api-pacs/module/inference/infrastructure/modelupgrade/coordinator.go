@@ -109,7 +109,7 @@ type CoordinatorConfig struct {
 	AllowCandidateDeployments bool
 	// ConfirmDeployment checks study-service discovery before linked jobs resume.
 	ConfirmDeployment func(context.Context, entity.ActiveDeployment) error
-	Retention *PredecessorRetention
+	Retention         *PredecessorRetention
 	// The offline GPU migration owns the stop, network changes and rollback.
 	ExternalPredecessorCleanup bool
 	// NameHandOverTimeout bounds the name hand-over that ends a move,

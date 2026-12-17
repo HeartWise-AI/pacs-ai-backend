@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/segmentio/ksuid"
 
 	apiError "api-pacs/internal/errors"
@@ -30,6 +31,8 @@ type DeploymentOperationPublisher interface {
 type DeploymentAuditRecorder interface {
 	RequireAvailable() error
 	RecordTransition(context.Context, entity.InferenceModelDeploymentOperation, DeploymentAuditAttribution) error
+	RecordDenied(ctx context.Context, tenantID, registrationID, reasonCode string, attr DeploymentAuditAttribution) error
+	RecordUnknownHostChange(ctx context.Context, tenantID, registrationID, reasonCode string, observed entity.InferenceModelDeployment) error
 }
 
 // DeploymentAuditAttribution is who requested, approved and executed a change.
@@ -48,13 +51,22 @@ type StartDeploymentOperation struct {
 	TenantID      string
 	ModelID       string
 	ActorUserID   string
-	Source        entity.InferenceModelDeployment
-	Target        entity.InferenceModelVersion
+	// Actor* fields capture the trusted principal for machine/delegated
+	// reauthorization at execution time.
+	ActorKind            string
+	ActorSubject         string
+	ActorScopes          []string
+	ActorSiteID          string
+	ActorServiceID       string
+	ActorOnBehalfOf      string
+	ActorRegistrationIDs []string
+	ActorExpiresAt       int64
+	AuthorizedAction     string
+	Source               entity.InferenceModelDeployment
+	Target               entity.InferenceModelVersion
 	// KeepRunningImage and Automatic are described on UpgradeRequest.
 	KeepRunningImage bool
 	Automatic        bool
-	// Attribution is optional. When empty, ActorUserID and Automatic derive it.
-	Attribution DeploymentAuditAttribution
 }
 
 type OperationManagerConfig struct {
@@ -68,6 +80,11 @@ type OperationManagerConfig struct {
 	// terminal state. The terminal write also releases the per-model lock,
 	// so a transient failure must not leave the operation RUNNING.
 	TerminalRetryDelays []time.Duration
+	// AuthorizeActor re-checks that the recorded actor still holds the
+	// permission required for this operation before irreversible execution.
+	// A changed or revoked role fails the operation. Nil skips the check
+	// (tests and hosts that have not wired access resolution).
+	AuthorizeActor func(ctx context.Context, operation entity.InferenceModelDeploymentOperation) error
 }
 
 // publicationQueueSize bounds the progress events waiting for the auxiliary
@@ -165,12 +182,16 @@ func (manager *OperationManager) Start(
 	if err := manager.requireAudit(); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
+	attr := AttributionFromContext(ctx, request.ActorUserID, request.Automatic)
 	now := manager.now().UnixMilli()
 	operation := entity.InferenceModelDeploymentOperation{
 		TargetGPUUUID: request.TargetGPUUUID, ID: manager.newID(), TenantID: request.TenantID, ModelID: request.ModelID, ActorUserID: request.ActorUserID,
-		RequestingHuman: request.Attribution.RequestingHuman, AgentID: request.Attribution.AgentID,
-		EffectivePrincipal: request.Attribution.EffectivePrincipal, ApproverID: request.Attribution.ApproverID,
-		DelegatedHuman: request.Attribution.DelegatedHuman, AttributionOrigin: request.Attribution.Origin,
+		ActorKind: request.ActorKind, ActorSubject: request.ActorSubject, ActorScopes: append([]string(nil), request.ActorScopes...),
+		ActorSiteID: request.ActorSiteID, ActorServiceID: request.ActorServiceID, ActorOnBehalfOf: request.ActorOnBehalfOf,
+		ActorRegistrationIDs: append([]string(nil), request.ActorRegistrationIDs...), ActorExpiresAt: request.ActorExpiresAt,
+		AuthorizedAction: strings.TrimSpace(request.AuthorizedAction),
+		RequestingHuman:  attr.RequestingHuman, AgentID: attr.AgentID, EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID: attr.ApproverID, DelegatedHuman: attr.DelegatedHuman, AttributionOrigin: attr.Origin,
 		CatalogVersionID: request.Target.ID, RequestedVersion: request.Target.Version,
 		RequestedImage: request.Target.ImageReference, RequestedImageDigest: request.Target.ImageDigest,
 		KeepRunningImage: request.KeepRunningImage, Automatic: request.Automatic,
@@ -311,6 +332,19 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 
 	ctx, cancel := context.WithTimeout(context.Background(), manager.config.OperationTimeout)
 	defer cancel()
+	if manager.config.AuthorizeActor != nil {
+		if authErr := manager.config.AuthorizeActor(ctx, operation); authErr != nil {
+			reason := strings.TrimSpace(authErr.Error())
+			if reason == "" {
+				reason = apiError.ForbiddenAccess
+			}
+			_ = manager.recordDenied(ctx, operation.TenantID, operation.ModelID, reason, attributionFromOperation(operation))
+			manager.finishFailure(&operation, &UpgradeError{
+				Stage: operation.Stage, Err: authErr,
+			})
+			return
+		}
+	}
 	result, err := manager.executor.Upgrade(ctx, UpgradeRequest{
 		OperationID: operation.ID,
 		TenantID:    operation.TenantID, ModelID: operation.ModelID, VersionID: operation.CatalogVersionID,
@@ -382,6 +416,11 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	operation.Sequence++
 	operation.UpdatedAt = now
 	operation.FinishedAt = now
+	if isUnknownHostFailure(err) {
+		ctx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		_ = manager.ObserveUnknownHostChange(ctx, operation.TenantID, operation.ModelID, operation.ErrorCode, operation.Source)
+		cancel()
+	}
 	if persistErr := manager.persistTerminal(*operation); persistErr != nil {
 		log.Printf("[model-deployment] event=failure_persist_failed deployment_id=%s err=%v", operation.ID, persistErr)
 		return
@@ -391,6 +430,10 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 		operation.ID, operation.TenantID, operation.ModelID, stage, operation.Status, operation.ErrorCode,
 		operation.RollbackError != "",
 	)
+}
+
+func isUnknownHostFailure(err error) bool {
+	return err != nil && errdefs.IsNotFound(err)
 }
 
 func (manager *OperationManager) persist(operation entity.InferenceModelDeploymentOperation) error {
@@ -413,14 +456,8 @@ func (manager *OperationManager) requireAudit() error {
 	return manager.audit.RequireAvailable()
 }
 
-func (manager *OperationManager) recordAudit(
-	ctx context.Context,
-	operation entity.InferenceModelDeploymentOperation,
-) error {
-	if err := manager.requireAudit(); err != nil {
-		return err
-	}
-	attr := DeploymentAuditAttribution{
+func attributionFromOperation(operation entity.InferenceModelDeploymentOperation) DeploymentAuditAttribution {
+	return DeploymentAuditAttribution{
 		RequestingHuman:    operation.RequestingHuman,
 		AgentID:            operation.AgentID,
 		EffectivePrincipal: operation.EffectivePrincipal,
@@ -428,6 +465,61 @@ func (manager *OperationManager) recordAudit(
 		DelegatedHuman:     operation.DelegatedHuman,
 		Origin:             operation.AttributionOrigin,
 	}
+}
+
+// RecordDenied appends an authorization denial before a durable operation exists.
+func (manager *OperationManager) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+) error {
+	if err := manager.requireAudit(); err != nil {
+		return err
+	}
+	attr := AttributionFromContext(ctx, "", false)
+	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+// ObserveUnknownHostChange records an unattributed host observation.
+func (manager *OperationManager) ObserveUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed entity.InferenceModelDeployment,
+) error {
+	if err := manager.requireAudit(); err != nil {
+		return err
+	}
+	if err := manager.audit.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed); err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) recordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr DeploymentAuditAttribution,
+) error {
+	if err := manager.requireAudit(); err != nil {
+		return err
+	}
+	if err := manager.audit.RecordDenied(ctx, tenantID, registrationID, reasonCode, attr); err != nil {
+		log.Printf("[model-deployment] event=audit_denied_failed tenant_id=%s model_id=%s err=%v", tenantID, registrationID, err)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
+}
+
+func (manager *OperationManager) recordAudit(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := manager.requireAudit(); err != nil {
+		return err
+	}
+	attr := attributionFromOperation(operation)
 	if err := manager.audit.RecordTransition(ctx, operation, attr); err != nil {
 		log.Printf(
 			"[model-deployment] event=audit_persist_failed deployment_id=%s sequence=%d err=%v",

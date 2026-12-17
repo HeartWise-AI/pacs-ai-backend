@@ -8,16 +8,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
+
+	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 )
 
 type recordingAudit struct {
-	mu        sync.Mutex
-	available bool
-	failNext  bool
-	events    []entity.InferenceModelDeploymentOperation
-	attrs     []DeploymentAuditAttribution
+	mu          sync.Mutex
+	available   bool
+	failNext    bool
+	events      []entity.InferenceModelDeploymentOperation
+	attrs       []DeploymentAuditAttribution
+	denied      []string
+	unknownHost []string
+	deniedAttrs []DeploymentAuditAttribution
 }
 
 func (audit *recordingAudit) RequireAvailable() error {
@@ -49,6 +56,35 @@ func (audit *recordingAudit) RecordTransition(
 	return nil
 }
 
+func (audit *recordingAudit) RecordDenied(
+	_ context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr DeploymentAuditAttribution,
+) error {
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if !audit.available {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	audit.denied = append(audit.denied, tenantID+"/"+registrationID+"/"+reasonCode)
+	audit.deniedAttrs = append(audit.deniedAttrs, attr)
+	return nil
+}
+
+func (audit *recordingAudit) RecordUnknownHostChange(
+	_ context.Context,
+	tenantID, registrationID, reasonCode string,
+	_ entity.InferenceModelDeployment,
+) error {
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if !audit.available {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	audit.unknownHost = append(audit.unknownHost, tenantID+"/"+registrationID+"/"+reasonCode)
+	return nil
+}
+
 func TestOperationManagerRefusesWhenAuditNotConfigured(t *testing.T) {
 	repository := newOperationTestRepository()
 	manager, err := NewOperationManager(
@@ -76,7 +112,7 @@ func TestOperationManagerRefusesWhenAuditNotConfigured(t *testing.T) {
 	}
 }
 
-func TestOperationManagerRecordsAuditAndBlocksWhenUnavailable(t *testing.T) {
+func TestOperationManagerRecordsAuditFromPrincipal(t *testing.T) {
 	repository := newOperationTestRepository()
 	audit := &recordingAudit{available: true}
 	manager, err := NewOperationManagerWithAudit(
@@ -101,25 +137,26 @@ func TestOperationManagerRecordsAuditAndBlocksWhenUnavailable(t *testing.T) {
 	var queued func()
 	manager.launch = func(run func()) { queued = run }
 
-	request := operationTestRequest()
-	request.Attribution = DeploymentAuditAttribution{ApproverID: "approver-1", Origin: "authenticated"}
-	operation, err := manager.Start(context.Background(), request)
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "trusted-user", TenantID: "tenant-1",
+	})
+	operation, err := manager.Start(ctx, operationTestRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if queued == nil {
 		t.Fatal("expected queued run")
 	}
-	if operation.ApproverID != "approver-1" || operation.AttributionOrigin != "authenticated" {
+	if operation.RequestingHuman != "trusted-user" || operation.AttributionOrigin != deploymentaudit.OriginAuthenticated {
 		t.Fatalf("attribution not persisted on operation: %+v", operation)
 	}
 	audit.mu.Lock()
-	if len(audit.events) != 1 || audit.attrs[0].ApproverID != "approver-1" {
+	if len(audit.events) != 1 || audit.attrs[0].RequestingHuman != "trusted-user" {
 		audit.mu.Unlock()
 		t.Fatalf("events=%v attrs=%v", audit.events, audit.attrs)
 	}
 	stored := repository.snapshot(operation.ID)
-	if stored.ApproverID != "approver-1" {
+	if stored.RequestingHuman != "trusted-user" {
 		audit.mu.Unlock()
 		t.Fatalf("repository attribution = %+v", stored)
 	}
@@ -128,8 +165,47 @@ func TestOperationManagerRecordsAuditAndBlocksWhenUnavailable(t *testing.T) {
 	audit.mu.Lock()
 	audit.available = false
 	audit.mu.Unlock()
-	if _, err := manager.Start(context.Background(), operationTestRequest()); err == nil {
+	if _, err := manager.Start(ctx, operationTestRequest()); err == nil {
 		t.Fatal("expected audit unavailable to block start")
+	}
+}
+
+func TestOperationManagerIgnoresFabricatedActorUserIDWhenPrincipalPresent(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-fabricated" }
+	manager.launch = func(func()) {}
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindDelegated, Subject: "agent-1", ServiceID: "svc-1",
+		OnBehalfOf: "trusted-human", TenantID: "tenant-1",
+	})
+	request := operationTestRequest()
+	request.ActorUserID = "fabricated-attacker"
+	operation, err := manager.Start(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.RequestingHuman != "trusted-human" ||
+		operation.DelegatedHuman != "trusted-human" ||
+		operation.AgentID != "svc-1" ||
+		operation.EffectivePrincipal != "trusted-human" ||
+		operation.ApproverID != "" ||
+		operation.AttributionOrigin != deploymentaudit.OriginAgent {
+		t.Fatalf("fabricated actor leaked into attribution: %+v", operation)
 	}
 }
 
@@ -162,4 +238,221 @@ func TestOperationManagerAuditFailureAfterCreateReleasesLock(t *testing.T) {
 	if active {
 		t.Fatal("lock should be released after audit failure")
 	}
+}
+
+func TestOperationManagerRecordsDeniedOnAuthorizeActorFailure(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			t.Fatal("executor must not run after deny")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			AuthorizeActor: func(context.Context, entity.InferenceModelDeploymentOperation) error {
+				return errors.New(apiError.ForbiddenAccess)
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-denied" }
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "user-1", TenantID: "tenant-1",
+	})
+	if _, err := manager.Start(ctx, operationTestRequest()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for denied run")
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if len(audit.denied) != 1 || !strings.Contains(audit.denied[0], apiError.ForbiddenAccess) {
+		t.Fatalf("denied=%v", audit.denied)
+	}
+}
+
+func TestOperationManagerRecordsUnknownHostOnNotFound(t *testing.T) {
+	repository := newOperationTestRepository()
+	audit := &recordingAudit{available: true}
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, errdefs.ErrNotFound
+		}),
+		nil,
+		audit,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-missing" }
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for missing-host run")
+	}
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+	if len(audit.unknownHost) != 1 {
+		t.Fatalf("unknownHost=%v", audit.unknownHost)
+	}
+}
+
+func TestOperationManagerRecordsCancelledOnInterrupt(t *testing.T) {
+	store := deploymentaudit.NewMemoryStore()
+	recorder := &deploymentaudit.Recorder{Store: store, SiteID: "site-a"}
+	bridge := operationAuditBridgeForTest{recorder: recorder}
+	repository := newOperationTestRepository()
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-cancel" }
+	manager.launch = func(func()) {}
+
+	operation, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ReconcileInterrupted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.GetByOperation(context.Background(), operation.TenantID, operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCancelled := false
+	for _, event := range events {
+		if event.Kind == deploymentaudit.KindCancelled {
+			foundCancelled = true
+		}
+	}
+	if !foundCancelled {
+		t.Fatalf("expected cancelled event, got %#v", events)
+	}
+}
+
+func TestOperationManagerRecordsCleanupWarningKind(t *testing.T) {
+	store := deploymentaudit.NewMemoryStore()
+	recorder := &deploymentaudit.Recorder{Store: store, SiteID: "site-a"}
+	bridge := operationAuditBridgeForTest{recorder: recorder}
+	repository := newOperationTestRepository()
+	manager, err := NewOperationManagerWithAudit(
+		repository,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+				CleanupWarning: "stop_failed",
+			}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1000) }
+	manager.newID = func() string { return "operation-cleanup" }
+	done := make(chan struct{})
+	manager.launch = func(run func()) { go func() { defer close(done); run() }() }
+
+	operation, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cleanup run")
+	}
+	events, err := store.GetByOperation(context.Background(), operation.TenantID, operation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		if event.Kind == deploymentaudit.KindCleanupWarning && event.CleanupWarning {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected cleanup warning event, got %#v", events)
+	}
+}
+
+type operationAuditBridgeForTest struct {
+	recorder *deploymentaudit.Recorder
+}
+
+func (bridge operationAuditBridgeForTest) RequireAvailable() error {
+	return bridge.recorder.RequireAvailable()
+}
+
+func (bridge operationAuditBridgeForTest) RecordTransition(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+	attr DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordTransition(ctx, operation, deploymentaudit.Attribution{
+		RequestingHuman: attr.RequestingHuman, AgentID: attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal, ApproverID: attr.ApproverID,
+		DelegatedHuman: attr.DelegatedHuman, Origin: attr.Origin,
+	})
+}
+
+func (bridge operationAuditBridgeForTest) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordDenied(ctx, tenantID, registrationID, reasonCode, deploymentaudit.Attribution{
+		RequestingHuman: attr.RequestingHuman, AgentID: attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal, ApproverID: attr.ApproverID,
+		DelegatedHuman: attr.DelegatedHuman, Origin: attr.Origin,
+	})
+}
+
+func (bridge operationAuditBridgeForTest) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed entity.InferenceModelDeployment,
+) error {
+	return bridge.recorder.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, deploymentaudit.ArtifactIdentity{
+		ContainerID: observed.ContainerID, ImageReference: observed.ImageReference,
+		ImageDigest: observed.ImageDigest, CatalogVersionID: observed.CatalogVersionID,
+	})
 }

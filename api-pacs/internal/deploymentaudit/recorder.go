@@ -21,10 +21,9 @@ type Recorder struct {
 	Now    func() time.Time
 	NewID  func() string
 
-	unavailable  atomic.Bool
-	emergencySeq atomic.Int64
-	mu           sync.Mutex
-	lastError    string
+	unavailable atomic.Bool
+	mu          sync.Mutex
+	lastError   string
 }
 
 // Available reports whether local appends are currently succeeding.
@@ -97,6 +96,14 @@ func (recorder *Recorder) RecordTransition(ctx context.Context, operation entity
 		return err
 	}
 	attr = NormalizeAttribution(attr, operation.ActorUserID, operation.Automatic)
+	kind := KindTransition
+	cleanupWarning := strings.TrimSpace(operation.CleanupWarning) != ""
+	switch {
+	case operation.Status == entity.InferenceModelDeploymentOperationInterrupted:
+		kind = KindCancelled
+	case cleanupWarning:
+		kind = KindCleanupWarning
+	}
 	draft := Draft{
 		EventID:        recorder.newID(),
 		SiteID:         recorder.siteID(),
@@ -104,7 +111,7 @@ func (recorder *Recorder) RecordTransition(ctx context.Context, operation entity
 		OperationID:    operation.ID,
 		RegistrationID: operation.ModelID,
 		OperationSeq:   operation.Sequence,
-		Kind:           KindTransition,
+		Kind:           kind,
 		ReasonCode:     operation.ErrorCode,
 		Stage:          string(operation.Stage),
 		Outcome:        string(operation.Status),
@@ -117,7 +124,7 @@ func (recorder *Recorder) RecordTransition(ctx context.Context, operation entity
 			ImageDigest:      operation.RequestedImageDigest,
 			ModelVersion:     operation.RequestedVersion,
 		},
-		CleanupWarning: strings.TrimSpace(operation.CleanupWarning) != "",
+		CleanupWarning: cleanupWarning,
 	}
 	if operation.Active != nil {
 		draft.Target = identityFromDeployment(*operation.Active)
@@ -176,29 +183,6 @@ func (recorder *Recorder) RecordUnknownHostChange(ctx context.Context, tenantID,
 		OccurredAt:     recorder.now(),
 		Attribution:    Attribution{Origin: OriginUnknown},
 		Target:         observed,
-	})
-}
-
-// RecordEmergency writes an emergency-access audit event.
-func (recorder *Recorder) RecordEmergency(ctx context.Context, kind, tenantID, grantID, reasonCode string, attr Attribution) error {
-	if recorder == nil || recorder.Store == nil {
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
-	attr.Origin = OriginEmergency
-	attr = NormalizeAttribution(attr, attr.EffectivePrincipal, false)
-	attr.Origin = OriginEmergency
-	return recorder.append(ctx, Draft{
-		EventID:          recorder.newID(),
-		SiteID:           recorder.siteID(),
-		TenantID:         tenantID,
-		OperationID:      "emergency:" + grantID,
-		OperationSeq:     recorder.emergencySeq.Add(1),
-		Kind:             kind,
-		ReasonCode:       reasonCode,
-		Outcome:          kind,
-		OccurredAt:       recorder.now(),
-		Attribution:      attr,
-		EmergencyGrantID: grantID,
 	})
 }
 

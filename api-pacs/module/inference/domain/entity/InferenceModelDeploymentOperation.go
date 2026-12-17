@@ -34,8 +34,22 @@ type InferenceModelDeploymentOperation struct {
 	TenantID      string `firestore:"tenant_id" json:"tenantId"`
 	ModelID       string `firestore:"model_id" json:"modelId"`
 	ActorUserID   string `firestore:"actor_user_id" json:"actorUserId"`
-	// Attribution is durable A5 evidence copied at accept time. Empty fields
-	// mean unknown; they are never invented later.
+	// ActorKind and related fields persist the trusted principal snapshot so
+	// queued machine/delegated deploys can re-check scopes without a user
+	// assignment lookup. Empty ActorKind means a human session actor.
+	ActorKind            string   `firestore:"actor_kind,omitempty" json:"actorKind,omitempty"`
+	ActorSubject         string   `firestore:"actor_subject,omitempty" json:"actorSubject,omitempty"`
+	ActorScopes          []string `firestore:"actor_scopes,omitempty" json:"-"`
+	ActorSiteID          string   `firestore:"actor_site_id,omitempty" json:"actorSiteId,omitempty"`
+	ActorServiceID       string   `firestore:"actor_service_id,omitempty" json:"actorServiceId,omitempty"`
+	ActorOnBehalfOf      string   `firestore:"actor_on_behalf_of,omitempty" json:"actorOnBehalfOf,omitempty"`
+	ActorRegistrationIDs []string `firestore:"actor_registration_ids,omitempty" json:"-"`
+	ActorExpiresAt       int64    `firestore:"actor_expires_at,omitempty" json:"actorExpiresAt,omitempty"`
+	// AuthorizedAction is the deploy/move/rollback decision checked at queue
+	// time and re-checked before irreversible execution. Omitted from API JSON.
+	AuthorizedAction string `firestore:"authorized_action,omitempty" json:"-"`
+	// Attribution is durable A5 evidence copied at accept time from the
+	// trusted principal. Empty fields mean unknown; they are never invented.
 	RequestingHuman      string `firestore:"requesting_human,omitempty" json:"requestingHuman,omitempty"`
 	AgentID              string `firestore:"agent_id,omitempty" json:"agentId,omitempty"`
 	EffectivePrincipal   string `firestore:"effective_principal,omitempty" json:"effectivePrincipal,omitempty"`
@@ -82,6 +96,12 @@ func (operation *InferenceModelDeploymentOperation) Normalize() {
 	operation.TenantID = strings.TrimSpace(operation.TenantID)
 	operation.ModelID = strings.TrimSpace(operation.ModelID)
 	operation.ActorUserID = strings.TrimSpace(operation.ActorUserID)
+	operation.ActorKind = strings.TrimSpace(operation.ActorKind)
+	operation.ActorSubject = strings.TrimSpace(operation.ActorSubject)
+	operation.ActorSiteID = strings.TrimSpace(operation.ActorSiteID)
+	operation.ActorServiceID = strings.TrimSpace(operation.ActorServiceID)
+	operation.ActorOnBehalfOf = strings.TrimSpace(operation.ActorOnBehalfOf)
+	operation.AuthorizedAction = strings.TrimSpace(operation.AuthorizedAction)
 	operation.RequestingHuman = strings.TrimSpace(operation.RequestingHuman)
 	operation.AgentID = strings.TrimSpace(operation.AgentID)
 	operation.EffectivePrincipal = strings.TrimSpace(operation.EffectivePrincipal)

@@ -32,7 +32,6 @@ const (
 	OriginAuthenticated = "authenticated"
 	OriginAgent         = "agent"
 	OriginAutomatic     = "automatic"
-	OriginEmergency     = "emergency"
 	OriginExternal      = "external"
 	OriginUnknown       = "unknown"
 )
@@ -43,10 +42,6 @@ const (
 	KindDenied            = "deployment.denied"
 	KindCancelled         = "deployment.cancelled"
 	KindCleanupWarning    = "deployment.cleanup_warning"
-	KindEmergencyGranted  = "emergency.granted"
-	KindEmergencyUsed     = "emergency.used"
-	KindEmergencyExpired  = "emergency.expired"
-	KindEmergencyDenied   = "emergency.denied"
 	KindUnknownHostChange = "host.unknown_change"
 )
 
@@ -74,44 +69,42 @@ type Attribution struct {
 
 // Draft is one logical audit event before sealing and persistence.
 type Draft struct {
-	EventID          string
-	SiteID           string
-	TenantID         string
-	OperationID      string
-	RegistrationID   string
-	OperationSeq     int64
-	Kind             string
-	ReasonCode       string
-	Stage            string
-	Outcome          string
-	OccurredAt       time.Time
-	Attribution      Attribution
-	Source           ArtifactIdentity
-	Target           ArtifactIdentity
-	CleanupWarning   bool
-	EmergencyGrantID string
+	EventID        string
+	SiteID         string
+	TenantID       string
+	OperationID    string
+	RegistrationID string
+	OperationSeq   int64
+	Kind           string
+	ReasonCode     string
+	Stage          string
+	Outcome        string
+	OccurredAt     time.Time
+	Attribution    Attribution
+	Source         ArtifactIdentity
+	Target         ArtifactIdentity
+	CleanupWarning bool
 }
 
 // Document is the sealed, allowlisted payload stored and forwarded.
 type Document struct {
-	SchemaVersion    string           `json:"schemaVersion"`
-	EventID          string           `json:"eventId"`
-	SiteID           string           `json:"siteId"`
-	TenantID         string           `json:"tenantId"`
-	OperationID      string           `json:"operationId"`
-	RegistrationID   string           `json:"registrationId,omitempty"`
-	OperationSeq     int64            `json:"operationSeq"`
-	Kind             string           `json:"kind"`
-	ReasonCode       string           `json:"reasonCode,omitempty"`
-	Stage            string           `json:"stage,omitempty"`
-	Outcome          string           `json:"outcome,omitempty"`
-	OccurredAt       time.Time        `json:"occurredAt"`
-	Attribution      Attribution      `json:"attribution"`
-	Source           ArtifactIdentity `json:"source,omitempty"`
-	Target           ArtifactIdentity `json:"target,omitempty"`
-	CleanupWarning   bool             `json:"cleanupWarning,omitempty"`
-	EmergencyGrantID string           `json:"emergencyGrantId,omitempty"`
-	Chain            Chain            `json:"chain"`
+	SchemaVersion  string           `json:"schemaVersion"`
+	EventID        string           `json:"eventId"`
+	SiteID         string           `json:"siteId"`
+	TenantID       string           `json:"tenantId"`
+	OperationID    string           `json:"operationId"`
+	RegistrationID string           `json:"registrationId,omitempty"`
+	OperationSeq   int64            `json:"operationSeq"`
+	Kind           string           `json:"kind"`
+	ReasonCode     string           `json:"reasonCode,omitempty"`
+	Stage          string           `json:"stage,omitempty"`
+	Outcome        string           `json:"outcome,omitempty"`
+	OccurredAt     time.Time        `json:"occurredAt"`
+	Attribution    Attribution      `json:"attribution"`
+	Source         ArtifactIdentity `json:"source,omitempty"`
+	Target         ArtifactIdentity `json:"target,omitempty"`
+	CleanupWarning bool             `json:"cleanupWarning,omitempty"`
+	Chain          Chain            `json:"chain"`
 }
 
 // Chain is the per-site hash-chain evidence.
@@ -178,7 +171,6 @@ func BuildDocument(draft Draft) (Document, error) {
 	draft.ReasonCode = sanitizeCode(draft.ReasonCode)
 	draft.Stage = sanitizeCode(draft.Stage)
 	draft.Outcome = sanitizeCode(draft.Outcome)
-	draft.EmergencyGrantID = strings.TrimSpace(draft.EmergencyGrantID)
 	if draft.OccurredAt.IsZero() {
 		return Document{}, errIncomplete
 	}
@@ -194,23 +186,22 @@ func BuildDocument(draft Draft) (Document, error) {
 		draft.Attribution.Origin = OriginUnknown
 	}
 	doc := Document{
-		SchemaVersion:    SchemaVersion,
-		EventID:          draft.EventID,
-		SiteID:           draft.SiteID,
-		TenantID:         draft.TenantID,
-		OperationID:      draft.OperationID,
-		RegistrationID:   draft.RegistrationID,
-		OperationSeq:     draft.OperationSeq,
-		Kind:             draft.Kind,
-		ReasonCode:       draft.ReasonCode,
-		Stage:            draft.Stage,
-		Outcome:          draft.Outcome,
-		OccurredAt:       draft.OccurredAt,
-		Attribution:      draft.Attribution,
-		Source:           sanitizeIdentity(draft.Source),
-		Target:           sanitizeIdentity(draft.Target),
-		CleanupWarning:   draft.CleanupWarning,
-		EmergencyGrantID: draft.EmergencyGrantID,
+		SchemaVersion:  SchemaVersion,
+		EventID:        draft.EventID,
+		SiteID:         draft.SiteID,
+		TenantID:       draft.TenantID,
+		OperationID:    draft.OperationID,
+		RegistrationID: draft.RegistrationID,
+		OperationSeq:   draft.OperationSeq,
+		Kind:           draft.Kind,
+		ReasonCode:     draft.ReasonCode,
+		Stage:          draft.Stage,
+		Outcome:        draft.Outcome,
+		OccurredAt:     draft.OccurredAt,
+		Attribution:    draft.Attribution,
+		Source:         sanitizeIdentity(draft.Source),
+		Target:         sanitizeIdentity(draft.Target),
+		CleanupWarning: draft.CleanupWarning,
 	}
 	if err := assertNoSensitive(doc); err != nil {
 		return Document{}, err

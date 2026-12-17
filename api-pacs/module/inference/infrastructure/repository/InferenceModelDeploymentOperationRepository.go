@@ -210,6 +210,12 @@ func validateDeploymentOperationUpdate(
 		current.ActorUserID != next.ActorUserID || current.CatalogVersionID != next.CatalogVersionID ||
 		current.RequestedVersion != next.RequestedVersion || current.RequestedImage != next.RequestedImage ||
 		current.RequestedImageDigest != next.RequestedImageDigest || !reflect.DeepEqual(current.Source, next.Source) ||
+		current.ActorKind != next.ActorKind || current.ActorSubject != next.ActorSubject ||
+		current.ActorSiteID != next.ActorSiteID || current.ActorServiceID != next.ActorServiceID ||
+		current.ActorOnBehalfOf != next.ActorOnBehalfOf || current.ActorExpiresAt != next.ActorExpiresAt ||
+		current.AuthorizedAction != next.AuthorizedAction ||
+		!reflect.DeepEqual(current.ActorScopes, next.ActorScopes) ||
+		!reflect.DeepEqual(current.ActorRegistrationIDs, next.ActorRegistrationIDs) ||
 		current.RequestingHuman != next.RequestingHuman || current.AgentID != next.AgentID ||
 		current.EffectivePrincipal != next.EffectivePrincipal || current.ApproverID != next.ApproverID ||
 		current.DelegatedHuman != next.DelegatedHuman || current.AttributionOrigin != next.AttributionOrigin ||

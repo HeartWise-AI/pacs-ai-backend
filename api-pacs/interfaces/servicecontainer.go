@@ -654,6 +654,18 @@ func (unavailableAuditRecorder) RecordTransition(
 	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 }
 
+func (unavailableAuditRecorder) RecordDenied(
+	context.Context, string, string, string, modelupgrade.DeploymentAuditAttribution,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
+func (unavailableAuditRecorder) RecordUnknownHostChange(
+	context.Context, string, string, string, inferenceEntity.InferenceModelDeployment,
+) error {
+	return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+}
+
 type operationAuditBridge struct {
 	recorder *deploymentaudit.Recorder
 }
@@ -662,18 +674,45 @@ func (bridge operationAuditBridge) RequireAvailable() error {
 	return bridge.recorder.RequireAvailable()
 }
 
-func (bridge operationAuditBridge) RecordTransition(
-	ctx context.Context,
-	operation inferenceEntity.InferenceModelDeploymentOperation,
-	attr modelupgrade.DeploymentAuditAttribution,
-) error {
-	return bridge.recorder.RecordTransition(ctx, operation, deploymentaudit.Attribution{
+func bridgeAttribution(attr modelupgrade.DeploymentAuditAttribution) deploymentaudit.Attribution {
+	return deploymentaudit.Attribution{
 		RequestingHuman:    attr.RequestingHuman,
 		AgentID:            attr.AgentID,
 		EffectivePrincipal: attr.EffectivePrincipal,
 		ApproverID:         attr.ApproverID,
 		DelegatedHuman:     attr.DelegatedHuman,
 		Origin:             attr.Origin,
+	}
+}
+
+func (bridge operationAuditBridge) RecordTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordTransition(ctx, operation, bridgeAttribution(attr))
+}
+
+func (bridge operationAuditBridge) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.recorder.RecordDenied(ctx, tenantID, registrationID, reasonCode, bridgeAttribution(attr))
+}
+
+func (bridge operationAuditBridge) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed inferenceEntity.InferenceModelDeployment,
+) error {
+	return bridge.recorder.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, deploymentaudit.ArtifactIdentity{
+		CatalogVersionID: observed.CatalogVersionID,
+		ImageReference:   observed.ImageReference,
+		ImageDigest:      observed.ImageDigest,
+		LocalImageID:     observed.LocalImageID,
+		ContainerID:      observed.ContainerID,
+		ModelVersion:     observed.ModelVersion,
 	})
 }
 
@@ -1284,6 +1323,7 @@ func registerHandlers() {
 		deploymentOperationRepository := &inferenceRepository.InferenceModelDeploymentOperationRepository{
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
+		accessResolver := k.accessServiceContainer()
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1293,6 +1333,9 @@ func registerHandlers() {
 				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
+				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
+					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
+				},
 			},
 		)
 		if validationErr != nil {

@@ -71,7 +71,7 @@ func newPropagationTestDatabase(t *testing.T) (*propagationTestDatabase, sqlmock
 func propagationRequest() IngestionJobPropagationRequest {
 	return IngestionJobPropagationRequest{
 		OperationID: "op",
-		TenantID: "tenant-1", RegistrationID: "registration-1",
+		TenantID:    "tenant-1", RegistrationID: "registration-1",
 		Previous: &entity.InferenceModelDeployment{
 			ContainerID: "old-container", ArtifactModelID: "artifact-model", ModelVersion: "1.0.0",
 		},
@@ -170,7 +170,7 @@ func TestIngestionJobPropagatorActivationConflictRollsBack(t *testing.T) {
 	database, mock := newPropagationTestDatabase(t)
 	plan := &IngestionJobPropagationPlan{
 		OperationID: "op",
-		TenantID: "tenant-1", RegistrationID: "registration-1",
+		TenantID:    "tenant-1", RegistrationID: "registration-1",
 		Target: propagationRequest().Target,
 		Jobs: []ingestionJobPropagationSnapshot{{
 			ID: "job-1", TenantID: "tenant-1", ContainerID: "old-container",
