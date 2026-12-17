@@ -97,6 +97,8 @@ type modelAdminPermissionHandlers struct {
 	moveGPU                http.HandlerFunc
 	getDeployment          http.HandlerFunc
 	streamDeploymentEvents http.HandlerFunc
+	previewDecommission    http.HandlerFunc
+	decommissionModel      http.HandlerFunc
 	removeModel            http.HandlerFunc
 	updateModel            http.HandlerFunc
 	restartContainer       http.HandlerFunc
@@ -140,6 +142,8 @@ func mountModelAdminModelRoutes(
 		r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", handlers.getDeployment)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", handlers.streamDeploymentEvents)
+		r.With(requireAnyPermission(accessEntity.PermModelsRead, accessEntity.PermModelsDecommission)).Get("/{ID}/decommission/preview", handlers.previewDecommission)
+		r.With(requirePermission(accessEntity.PermModelsDecommission)).Post("/{ID}/decommission", handlers.decommissionModel)
 		r.With(requirePermission(accessEntity.PermModelsDecommission)).Delete("/{ID}/remove", handlers.removeModel)
 		r.With(requirePermission(accessEntity.PermModelsRegister)).Put("/{ID}/update", handlers.updateModel)
 		r.Route("/container", func(r chi.Router) {
@@ -483,6 +487,8 @@ func (router *router) InitRouter() *chi.Mux {
 					moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
 					getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
 					streamDeploymentEvents: inferenceCommandController.StreamInferenceModelDeploymentEvents,
+					previewDecommission:    inferenceCommandController.PreviewInferenceModelDecommission,
+					decommissionModel:      inferenceCommandController.DecommissionInferenceModel,
 					removeModel:            inferenceCommandController.RemoveInferenceModel,
 					updateModel:            inferenceCommandController.UpdateInferenceModel,
 					restartContainer:       inferenceCommandController.RestartInferenceModelContainer,

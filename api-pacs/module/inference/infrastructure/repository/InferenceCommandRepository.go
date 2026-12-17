@@ -27,28 +27,38 @@ type InferenceCommandRepository struct {
 	postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
-// DeleteInferenceModel deletes an inference model
+// DeleteInferenceModel deletes an inference model and its create-only identity
+// key. Callers must already have passed decommission policy checks; this method
+// itself is not the public removal path.
 func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.Context, ID string) error {
-	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
-	// delete inference model
 	var model entity.InferenceModel
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
+	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(ID)
+	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
+		snapshot, getErr := transaction.Get(modelRef)
+		if status.Code(getErr) == codes.NotFound {
+			return errors.New(apiError.MissingRecord)
+		}
+		if getErr != nil {
+			return getErr
+		}
+		if decodeErr := snapshot.DataTo(&model); decodeErr != nil {
+			return decodeErr
+		}
+		model.ID = snapshot.Ref.ID
+		if keyErr := deleteRegistrationKeyInTransaction(
+			transaction, firestoreClient, model.TenantID, model.Name, model.ID,
+		); keyErr != nil {
+			return keyErr
+		}
+		return transaction.Delete(modelRef)
+	})
+	return mapRegistrationIdentityError(err)
 }
 
 // DeleteInferenceIngestionJob deletes an inference ingestion job
@@ -189,16 +199,24 @@ func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx cont
 	return nil
 }
 
-// InsertInferenceModel inserts a new inference model
+// InsertInferenceModel inserts a new inference model after a matching create-only
+// reservation. It never overwrites an existing registration document.
 func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.Context, data types.AddInferenceModel) error {
-	// firestore client
+	data.ID = strings.TrimSpace(data.ID)
+	data.TenantID = strings.TrimSpace(data.TenantID)
+	data.Name = strings.TrimSpace(data.Name)
+	data.ContainerID = strings.TrimSpace(data.ContainerID)
+	data.DockerImage = strings.TrimSpace(data.DockerImage)
+	if data.ID == "" || data.ContainerID == "" || data.DockerImage == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
 	}
 
-	// add inference model
 	model := entity.InferenceModel{
 		ID:                  data.ID,
 		TenantID:            data.TenantID,
@@ -211,17 +229,39 @@ func (repository *InferenceCommandRepository) InsertInferenceModel(ctx context.C
 		CreatedAt:           int(time.Now().Unix()),
 		UpdatedAt:           int(time.Now().Unix()),
 	}
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Create(ctx, model)
+	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(data.ID)
+	keyRef, err := registrationIdentityDocRef(firestoreClient, data.TenantID, data.Name)
 	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return err
 	}
 
-	return nil
+	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
+		existingKey, keyErr := loadRegistrationKey(transaction, keyRef)
+		if keyErr != nil {
+			return keyErr
+		}
+		legacy, legacyErr := loadLegacyRegistrationClaims(
+			transaction, firestoreClient.Collection(model.GetModelName()), data.TenantID,
+		)
+		if legacyErr != nil {
+			return legacyErr
+		}
+		_, modelGetErr := transaction.Get(modelRef)
+		modelExists := false
+		if status.Code(modelGetErr) != codes.NotFound {
+			if modelGetErr != nil {
+				return modelGetErr
+			}
+			modelExists = true
+		}
+		if decideErr := decideRegistrationInsert(
+			data.ID, data.TenantID, data.Name, existingKey, modelExists, legacy,
+		); decideErr != nil {
+			return decideErr
+		}
+		return transaction.Create(modelRef, model)
+	})
+	return mapRegistrationIdentityError(err)
 }
 
 // InsertInferenceIngestionJob inserts a new inference ingestion job

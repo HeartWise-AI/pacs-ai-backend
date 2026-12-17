@@ -7,7 +7,7 @@ names are permanent once shipped (Firestore custom roles and the viewer catalog)
 
 | Permission | Allows | Does not allow |
 |---|---|---|
-| `models.read` | List models, versions, deployment status/SSE, GPU observation, container info | Mutations |
+| `models.read` | List models, versions, deployment status/SSE, GPU observation, container info, decommission preview | Mutations (including destructive decommission) |
 | `models.plan` | Create deployment / reconciliation plans (C1) | Approve or execute |
 | `models.approve` | Approve a plan as a distinct human | Self-approval, deploy |
 | `models.deploy` | Activate a selected catalog version (same or newer) | Publish, delete, GPU move, start/stop, rollback to an older version |
@@ -65,3 +65,23 @@ Study-service credentials (`/internal/v1/inference/...`) stay separate.
    tokens. Emergency / break-glass access is deferred (see
    `docs/deployment-audit.md`); routine deploy credentials must not become
    break-glass.
+
+## Emergency access
+
+Routine deploy credentials must not become emergency break-glass. Emergency
+access (MFA, expiry, alerting) is deferred under A5 until real MFA and
+incident routing exist; see `docs/deployment-audit.md`.
+
+## Create-only registration notes (A2)
+
+- **Abandoned reservations:** if a process crashes after reserving a
+  tenant+name identity key and before insert or release, later creates return
+  `DUPLICATE_RECORD`. Manual recovery: confirm there is no model document for
+  that attempt, then delete the orphaned key document. An automated reaper is
+  out of A2 scope.
+- **Rolling deploy:** old api-pacs replicas skip the identity-key guard. Staging
+  rollouts must be all-at-once or drain old replicas before serving registration
+  traffic on the new binary.
+- **Legacy tenant scans:** `loadLegacyRegistrationClaims` still reads every
+  model for the tenant inside reserve/insert transactions. Acceptable at
+  current tenant sizes; replace with a keyed index in a follow-up if needed.

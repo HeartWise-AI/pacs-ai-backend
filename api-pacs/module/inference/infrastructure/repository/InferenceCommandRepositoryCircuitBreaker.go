@@ -234,6 +234,64 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) InsertInferenceModel
 	}
 }
 
+// ReserveInferenceModelRegistration is the decorator for create-only identity reservation.
+func (repository *InferenceCommandRepositoryCircuitBreaker) ReserveInferenceModelRegistration(
+	ctx context.Context,
+	data types.ReserveInferenceModelRegistration,
+) error {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("reserve_inference_model_registration", config.Settings())
+	errors := hystrix.Go("reserve_inference_model_registration", func() error {
+		err := repository.InferenceCommandRepositoryInterface.ReserveInferenceModelRegistration(ctx, data)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- true
+		return nil
+	}, nil)
+
+	select {
+	case <-output:
+		return nil
+	case err := <-errChan:
+		return err
+	case err := <-errors:
+		return err
+	}
+}
+
+// ReleaseInferenceModelRegistration is the decorator for releasing a failed create reservation.
+func (repository *InferenceCommandRepositoryCircuitBreaker) ReleaseInferenceModelRegistration(
+	ctx context.Context,
+	data types.ReleaseInferenceModelRegistration,
+) error {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("release_inference_model_registration", config.Settings())
+	errors := hystrix.Go("release_inference_model_registration", func() error {
+		err := repository.InferenceCommandRepositoryInterface.ReleaseInferenceModelRegistration(ctx, data)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- true
+		return nil
+	}, nil)
+
+	select {
+	case <-output:
+		return nil
+	case err := <-errChan:
+		return err
+	case err := <-errors:
+		return err
+	}
+}
+
 // InsertInferenceIngestionJob is the decorator for the inference command repository to insert inference ingestion job
 func (repository *InferenceCommandRepositoryCircuitBreaker) InsertInferenceIngestionJob(data types.CreateInferenceIngestionJob) error {
 	output := make(chan bool, 1)

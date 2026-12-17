@@ -15,6 +15,8 @@ import (
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/accessctx"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
@@ -236,6 +238,9 @@ func (controller *InferenceCommandController) AddInferenceModel(w http.ResponseW
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Docker image must be a semantic-version tag or sha256 digest in the approved namespace."
+		case apiError.DuplicateRecord:
+			httpCode = http.StatusConflict
+			errorMsg = "A model with this registration identity already exists. Use POST /v1/inference/model/{id}/versions/{versionID}/deploy to upgrade."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -445,7 +450,7 @@ func writePredictResponse(w http.ResponseWriter, result dockerInferenceTypes.Pre
 	})
 }
 
-// RemoveInferenceModel deletes an inference model
+// RemoveInferenceModel rejects legacy delete/re-add. Use decommission preview.
 func (controller *InferenceCommandController) RemoveInferenceModel(w http.ResponseWriter, r *http.Request) {
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
@@ -470,6 +475,18 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 		case apiError.MissingRecord:
 			httpCode = http.StatusNotFound
 			errorMsg = "Inference model not found."
+		case apiError.InvalidPayload:
+			httpCode = http.StatusBadRequest
+			errorMsg = "Invalid inference model removal request."
+		case apiError.ForbiddenAccess:
+			httpCode = http.StatusForbidden
+			errorMsg = "Insufficient permission to remove this inference model."
+		case apiError.UnauthorizedAccess:
+			httpCode = http.StatusUnauthorized
+			errorMsg = "Authentication required."
+		case apiError.InferenceModelDecommissionRequired:
+			httpCode = http.StatusConflict
+			errorMsg = "Model removal requires an explicit decommission preview. Upgrades use POST /v1/inference/model/{id}/versions/{versionID}/deploy."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -498,6 +515,87 @@ func (controller *InferenceCommandController) RemoveInferenceModel(w http.Respon
 		Message: "Successfully deleted inference model.",
 	}
 
+	response.JSON(w)
+}
+
+// PreviewInferenceModelDecommission returns linked-job impact without deleting.
+func (controller *InferenceCommandController) PreviewInferenceModelDecommission(w http.ResponseWriter, r *http.Request) {
+	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
+	modelID := chi.URLParam(r, "ID")
+	impact, err := controller.InferenceCommandServiceInterface.PreviewInferenceModelDecommission(r.Context(), serviceTypes.PreviewInferenceModelDecommission{
+		TenantID: tenantID, ModelID: modelID,
+	})
+	if err != nil {
+		statusCode, message := http.StatusInternalServerError, "Could not preview model decommission."
+		switch err.Error() {
+		case apiError.InvalidPayload:
+			statusCode, message = http.StatusBadRequest, "Invalid decommission preview request."
+		case apiError.MissingRecord:
+			statusCode, message = http.StatusNotFound, "Inference model not found."
+		case apiError.ForbiddenAccess:
+			statusCode, message = http.StatusForbidden, "Insufficient permission to preview model decommission."
+		case apiError.UnauthorizedAccess:
+			statusCode, message = http.StatusUnauthorized, "Authentication required."
+		}
+		response := viewmodels.HTTPResponseVM{Status: statusCode, Success: false, Message: message, ErrorCode: err.Error()}
+		response.JSON(w)
+		return
+	}
+	response := viewmodels.HTTPResponseVM{
+		Status: http.StatusOK, Success: true, Message: "Decommission impact preview.",
+		Data: types.InferenceModelDecommissionImpactResponse{
+			ModelID: impact.ModelID, Name: impact.Name, ContainerID: impact.ContainerID,
+			IngestionJobIDs: impact.IngestionJobIDs, IngestionJobCount: impact.IngestionJobCount,
+			PreviewFingerprint: impact.PreviewFingerprint, PreviewExpiresAt: impact.PreviewExpiresAt,
+			RetentionResolved: impact.RetentionResolved, DestructiveAllowed: impact.DestructiveAllowed,
+			AuditConfigured: impact.AuditConfigured, RemovalAuthorized: impact.RemovalAuthorized,
+			BlockReason: impact.BlockReason,
+		},
+	}
+	response.JSON(w)
+}
+
+// DecommissionInferenceModel executes explicit removal when independently authorized.
+// Until retention and audit policy are available it fails closed and deletes nothing.
+func (controller *InferenceCommandController) DecommissionInferenceModel(w http.ResponseWriter, r *http.Request) {
+	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
+	actorUserID, _ := r.Context().Value(iamTypes.UserIDCtx).(string)
+	modelID := chi.URLParam(r, "ID")
+	var request types.DecommissionInferenceModelRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || types.Validate.Struct(request) != nil {
+		response := viewmodels.HTTPResponseVM{
+			Status: http.StatusBadRequest, Success: false, Message: "Invalid decommission request.",
+			ErrorCode: apiError.InvalidPayload,
+		}
+		response.JSON(w)
+		return
+	}
+	err := controller.InferenceCommandServiceInterface.DecommissionInferenceModel(r.Context(), serviceTypes.DecommissionInferenceModel{
+		TenantID: tenantID, ModelID: modelID, ActorUserID: actorUserID,
+		PreviewFingerprint: request.PreviewFingerprint, PreviewExpiresAt: request.PreviewExpiresAt,
+		ActorCanDecommission: accessctx.Has(r.Context(), accessEntity.PermModelsDecommission),
+	})
+	if err != nil {
+		statusCode, message := http.StatusInternalServerError, "Could not decommission inference model."
+		switch err.Error() {
+		case apiError.InvalidPayload:
+			statusCode, message = http.StatusBadRequest, "Invalid decommission request."
+		case apiError.MissingRecord:
+			statusCode, message = http.StatusNotFound, "Inference model not found."
+		case apiError.ForbiddenAccess:
+			statusCode, message = http.StatusForbidden, "Deploy access cannot decommission a model."
+		case apiError.UnauthorizedAccess:
+			statusCode, message = http.StatusUnauthorized, "Authentication required."
+		case apiError.InferenceModelDecommissionUnavailable:
+			statusCode, message = http.StatusConflict, "Decommission is unavailable until retention controls and audit are resolved."
+		case apiError.InferenceModelDecommissionConflict:
+			statusCode, message = http.StatusConflict, "Decommission preview is stale; linked jobs or registration changed."
+		}
+		response := viewmodels.HTTPResponseVM{Status: statusCode, Success: false, Message: message, ErrorCode: err.Error()}
+		response.JSON(w)
+		return
+	}
+	response := viewmodels.HTTPResponseVM{Status: http.StatusOK, Success: true, Message: "Inference model decommissioned."}
 	response.JSON(w)
 }
 

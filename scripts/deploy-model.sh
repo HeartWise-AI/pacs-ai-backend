@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# deploy-model.sh — build, push, and (re)register PACS.AI inference model containers.
+# deploy-model.sh — build, push, and register PACS.AI inference model containers.
 #
 # Phases (per model):
 #   1. Build the Docker image from a model directory (inference-models/<MODEL>)
 #   2. Push it to Docker Hub
-#   3. Replace the model in the backend via the api-pacs REST API:
-#      login -> snapshot existing model + ingestion jobs -> remove -> add -> recreate jobs
+#   3. Create-only registration via the api-pacs REST API:
+#      login -> refuse if a registration already exists -> POST /model/add
 #
 # Usage:
 #   ./scripts/deploy-model.sh <model-dir> [version] [options]   # deploy one model
@@ -23,7 +23,7 @@
 #   --hf-token-file <path>
 #                    HuggingFace token file for models that download weights at build
 #                    time; overrides HF_TOKEN_FILE from the config (default: <repo>/hf_token.txt)
-#   --yes            Skip the confirmation prompt before removing an existing model
+#   --yes            Accepted for compatibility; no longer authorizes removal
 #   --build-only     Run phase 1 only
 #   --push-only      Run phases 1 and 2 only (build + push, no registration)
 #   --register-only  Run phase 3 only (assumes image already pushed)
@@ -38,11 +38,9 @@
 # overridable via DEPLOY_ENV_FILE. With --all, the models root can be overridden
 # via MODELS_ROOT (default: <repo>/inference-models).
 #
-# WARNING (issue #243): removing a model cascade-deletes its ingestion jobs,
-# candidates, and processing history in Postgres. This script snapshots the job
-# CONFIGS and recreates them against the new container, but the candidate and
-# processing HISTORY is lost, and studies still inside recentWindowMinutes will
-# be re-discovered and re-processed.
+# Upgrades of an existing registration must use the managed version API:
+#   POST /v1/inference/model/{id}/versions/{versionID}/deploy
+# This script never deletes a model, job, candidate or processing record.
 
 set -euo pipefail
 
@@ -234,8 +232,31 @@ deploy_model() {
     $BUILD_ONLY && return 0
   fi
 
+  # refuse_existing_registration MODEL_NAME — dies if a case-insensitive match exists.
+  # Call before push (and again before add) so a refused upgrade cannot overwrite a tag.
+  refuse_existing_registration() {
+    local name="$1"
+    local list_resp existing existing_id existing_image existing_versions_path
+    list_resp=$(api GET "/v1/inference/model/list")
+    existing=$(jq --arg n "$name" '
+      [.data // [] | .[] | select((.name | ascii_downcase) == ($n | ascii_downcase))] | first // empty
+    ' <<<"$list_resp")
+    [[ -z "$existing" ]] && return 0
+    existing_id=$(jq -r '.id' <<<"$existing")
+    existing_image=$(jq -r '.dockerImage' <<<"$existing")
+    existing_versions_path="/v1/inference/model/$existing_id/versions"
+    if $ASSUME_YES; then
+      warn "--yes no longer authorizes removal; create-only registration refuses duplicates."
+    fi
+    die "Model '$name' is already registered (id=$existing_id, image=$existing_image). Registration is create-only and never deletes history. Upgrade with POST $existing_versions_path/{versionID}/deploy (or Workspace Settings). Do not DELETE /v1/inference/model/$existing_id/remove."
+  }
+
   # --- phase 2: push
   if ! $REGISTER_ONLY; then
+    # When registration will follow, refuse before push so a rerun cannot overwrite a tag in use.
+    if ! $PUSH_ONLY; then
+      refuse_existing_registration "$model_name"
+    fi
     log "Phase 2/3: pushing to Docker Hub..."
     docker push "$image" || die "docker push failed for $image"
     if $PUBLISH_LATEST; then
@@ -246,50 +267,14 @@ deploy_model() {
     $PUSH_ONLY && return 0
   fi
 
-  # --- phase 3: register
+  # --- phase 3: create-only register
   log "Phase 3/3: registering model with the backend..."
 
-  # 3a. look up existing model by name
-  local list_resp existing output_mode jobs_snapshot
-  list_resp=$(api GET "/v1/inference/model/list")
-  existing=$(jq --arg n "$model_name" '[.data // [] | .[] | select(.name == $n)] | first // empty' <<<"$list_resp")
-
+  local output_mode list_resp new_model new_model_id new_container_id
   output_mode="$DEFAULT_OUTPUT_MODE"
-  jobs_snapshot="[]"
+  refuse_existing_registration "$model_name"
+  log "No existing model named '$model_name' — registering as new (outputMode=$output_mode)."
 
-  if [[ -n "$existing" ]]; then
-    local existing_id existing_container_id existing_image jobs_resp job_count
-    existing_id=$(jq -r '.id' <<<"$existing")
-    existing_container_id=$(jq -r '.container.id' <<<"$existing")
-    existing_image=$(jq -r '.dockerImage' <<<"$existing")
-    output_mode=$(jq -r '.outputMode' <<<"$existing")
-
-    log "Found existing model '$model_name' (id=$existing_id, image=$existing_image)."
-    log "Carrying over outputMode=$output_mode."
-
-    # snapshot ingestion job configs attached to the old container
-    jobs_resp=$(api GET "/v1/inference/ingestion/jobs")
-    jobs_snapshot=$(jq --arg c "$existing_container_id" \
-      '[.data // [] | .[] | select(.containerId == $c)]' <<<"$jobs_resp")
-    job_count=$(jq 'length' <<<"$jobs_snapshot")
-
-    warn "Removing this model deletes its ingestion jobs AND all candidate/processing history (issue #243)."
-    warn "$job_count ingestion job config(s) will be snapshotted and recreated; history is NOT recoverable."
-    if ! $ASSUME_YES; then
-      local answer
-      read -r -p "Remove '$model_name' and redeploy as $image? [y/N] " answer </dev/tty
-      [[ "$answer" =~ ^[Yy] ]] || die "Aborted."
-    fi
-
-    local remove_resp
-    remove_resp=$(api DELETE "/v1/inference/model/$existing_id/remove")
-    assert_success "$remove_resp" "Model removal"
-    log "Old model removed."
-  else
-    log "No existing model named '$model_name' — registering as new (outputMode=$output_mode)."
-  fi
-
-  # 3b. add the model (backend pulls the image, creates + starts the container)
   log "Adding model with image $image (backend is pulling — may take a while)..."
   local add_resp
   add_resp=$(api POST "/v1/inference/model/add" \
@@ -298,10 +283,10 @@ deploy_model() {
   assert_success "$add_resp" "Model add"
   log "Model registered."
 
-  # 3c. resolve the new container and wait until the inference API responds
-  local new_model new_model_id new_container_id
   list_resp=$(api GET "/v1/inference/model/list")
-  new_model=$(jq --arg n "$model_name" '[.data // [] | .[] | select(.name == $n)] | first // empty' <<<"$list_resp")
+  new_model=$(jq --arg n "$model_name" '
+    [.data // [] | .[] | select((.name | ascii_downcase) == ($n | ascii_downcase))] | first // empty
+  ' <<<"$list_resp")
   [[ -n "$new_model" ]] || die "Model was added but not found in the list afterwards"
   new_model_id=$(jq -r '.id' <<<"$new_model")
   new_container_id=$(jq -r '.container.id' <<<"$new_model")
@@ -312,7 +297,6 @@ deploy_model() {
   while true; do
     info_resp=$(api GET "/v1/inference/model/proxy/container/$new_container_id/info" || true)
     if [[ "$(jq -r '.success' <<<"$info_resp" 2>/dev/null)" == "true" ]]; then
-      # models return .data as an object or an array of objects — handle both
       reported_version=$(jq -r '(.data | if type == "array" then .[0] else . end | .version?) // "unknown"' <<<"$info_resp" 2>/dev/null || echo "unknown")
       log "Container is healthy (model reports version $reported_version)."
       break
@@ -320,39 +304,6 @@ deploy_model() {
     [[ $(date +%s) -lt $deadline ]] || die "Container did not become healthy within ${HEALTH_TIMEOUT_SECONDS}s. Check: docker logs, then /v1/inference/model/container/$new_container_id/info"
     sleep 5
   done
-
-  # 3d. recreate ingestion jobs against the new container
-  local job_count i job_payload job_resp
-  job_count=$(jq 'length' <<<"$jobs_snapshot")
-  if [[ "$job_count" -gt 0 ]]; then
-    log "Recreating $job_count ingestion job(s) for the new container..."
-    for i in $(seq 0 $((job_count - 1))); do
-      job_payload=$(jq --argjson idx "$i" --arg cid "$new_container_id" --arg ver "$version" '
-        .[$idx] | {
-          dicomModality:          .dicomModality,
-          containerId:            $cid,
-          modelId:                .modelId,
-          modelName:              .modelName,
-          modelVersion:           $ver,
-          modalities:             .modalities,
-          stabilityMinutes:       .stabilityMinutes,
-          recentWindowMinutes:    .recentWindowMinutes,
-          missingPollsThreshold:  .missingPollsThreshold,
-          scheduleStartTimestamp: .scheduleStartTimestamp,
-          scheduleEndTimestamp:   .scheduleEndTimestamp
-        }
-        + (if .studyTimeStart != "" and .studyTimeStart != null then {studyTimeStart: .studyTimeStart} else {} end)
-        + (if .studyTimeEnd   != "" and .studyTimeEnd   != null then {studyTimeEnd:   .studyTimeEnd}   else {} end)
-      ' <<<"$jobs_snapshot")
-      job_resp=$(api POST "/v1/inference/ingestion/job/create" "$job_payload")
-      if [[ "$(jq -r '.success' <<<"$job_resp" 2>/dev/null)" != "true" ]]; then
-        warn "Failed to recreate ingestion job #$((i + 1)): $(jq -r '.message // .' <<<"$job_resp")"
-        warn "Payload was: $job_payload"
-      else
-        log "Recreated ingestion job #$((i + 1)) ($(jq -r '.dicomModality' <<<"$job_payload"))."
-      fi
-    done
-  fi
 
   log "Done. '$model_name' is running $image (model id=$new_model_id, container=$new_container_id)."
 }
