@@ -74,6 +74,7 @@ func TestRecoveryRequiresTransitionReceiptProof(t *testing.T) {
 			},
 		},
 	}
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("expected uncertain without proof of seq=1")
 	}
@@ -104,6 +105,7 @@ func TestRecoveryRequiresTransitionReceiptProof(t *testing.T) {
 		},
 	}
 	_ = store2.UpdateIntentState(context.Background(), intent2.EventID, IntentPersisted, "")
+	expireLeases(t, store2)
 	if err := writer2.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("expected quarantine on conflicting payload")
 	}
@@ -128,6 +130,7 @@ func TestRecoveryConflictingOutboxDigestQuarantines(t *testing.T) {
 	}
 
 	writer.Operations = provingOps{ops: map[string]entity.InferenceModelDeploymentOperation{op.ID: op}}
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err == nil {
 		t.Fatal("expected quarantine")
 	}
@@ -143,6 +146,7 @@ func TestStaleWorkerCASAfterAcknowledge(t *testing.T) {
 	intent := seedIntent(t, writer, store, op)
 	_ = store.UpdateIntentState(context.Background(), intent.EventID, IntentFirestoreCommitted, "")
 	writer.Operations = sequenceMap{op.ID: op}
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +169,7 @@ func TestConcurrentWriterAndRecoveryWorker(t *testing.T) {
 	intent := seedIntent(t, writer, store, op)
 	_ = store.UpdateIntentState(context.Background(), intent.EventID, IntentFirestoreCommitted, "")
 	writer.Operations = sequenceMap{op.ID: op}
+	expireLeases(t, store)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -229,7 +234,7 @@ func TestListActionableIntentsSiteScopedPaginatedExcludesQuarantine(t *testing.T
 		tenants   = map[string]int{}
 	)
 	for {
-		page, err := store.ListActionableIntents(context.Background(), "site-a", 100, afterTime, afterID)
+		page, err := store.ListActionableIntents(context.Background(), "site-a", 100, afterTime, afterID, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,6 +288,7 @@ func TestReconcileSkipsQuarantineAndContinuesHealthyOps(t *testing.T) {
 		healthy.ID: healthy,
 		unsafe.ID:  unsafe,
 	}
+	expireLeases(t, store)
 	if err := writer.ReconcileInterruptedWrites(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +312,7 @@ func TestCorrelationDenialCrashRecoversOriginalFact(t *testing.T) {
 		t.Fatal("expected crash after intent persist")
 	}
 	writer.FailAfterPrepare = nil
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "")
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", time.Time{})
 	if len(open) != 1 {
 		t.Fatalf("open=%d", len(open))
 	}
@@ -322,6 +328,7 @@ func TestCorrelationDenialCrashRecoversOriginalFact(t *testing.T) {
 		t.Fatalf("outcome=%s", prepared.Deployment.Outcome)
 	}
 
+	expireLeases(t, store)
 	writer2 := &DeploymentWriter{Store: store, SiteID: "site-a", Now: writer.Now, NewID: writer.NewID}
 	if err := writer2.ReconcileInterruptedWrites(context.Background()); err != nil {
 		t.Fatal(err)
@@ -350,6 +357,7 @@ func TestCorrelationHostObservationCrashRecoversOriginalFact(t *testing.T) {
 		t.Fatal("expected crash after intent persist")
 	}
 	writer.FailAfterPrepare = nil
+	expireLeases(t, store)
 	writer2 := &DeploymentWriter{Store: store, SiteID: "site-a", Now: writer.Now, NewID: writer.NewID}
 	if err := writer2.ReconcileInterruptedWrites(context.Background()); err != nil {
 		t.Fatal(err)

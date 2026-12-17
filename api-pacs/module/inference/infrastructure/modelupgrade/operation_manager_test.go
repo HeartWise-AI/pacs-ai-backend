@@ -106,13 +106,20 @@ func (repository *operationTestRepository) storeReceiptLocked(operation entity.I
 	if repository.receipts[operation.ID] == nil {
 		repository.receipts[operation.ID] = make(map[int64]entity.DeploymentTransitionReceipt)
 	}
+	activeDigest := ""
+	if operation.Active != nil {
+		activeDigest = operation.Active.ImageDigest
+	}
 	repository.receipts[operation.ID][operation.Sequence] = entity.DeploymentTransitionReceipt{
 		OperationID:      operation.ID,
 		Sequence:         operation.Sequence,
 		TenantID:         operation.TenantID,
+		RegistrationID:   operation.ModelID,
 		Status:           string(operation.Status),
 		Stage:            string(operation.Stage),
 		ErrorCode:        operation.ErrorCode,
+		RequestedDigest:  operation.RequestedImageDigest,
+		ActiveDigest:     activeDigest,
 		TransitionDigest: entity.TransitionDigestFromOperation(operation),
 		UpdatedAt:        operation.UpdatedAt,
 	}
