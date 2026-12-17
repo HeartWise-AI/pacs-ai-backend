@@ -96,6 +96,8 @@ func (d *scopedDeployments) Get(_ context.Context, tenantID, modelID, deployment
 
 func (d *scopedDeployments) HasActiveDeployment(context.Context) (bool, error) { return false, nil }
 
+func (d *scopedDeployments) RecordDenied(context.Context, string, string, string) error { return nil }
+
 func scopedPrincipal(scopes []string, regs ...string) context.Context {
 	return identity.WithPrincipal(context.Background(), identity.Principal{
 		Subject: "agent-1", Kind: identity.KindMachine, TenantID: "tenant-a", SiteID: "site-a",

@@ -21,8 +21,9 @@ func noContent(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.Stat
 func modelAdminPermissionTestHandlers() modelAdminPermissionHandlers {
 	return modelAdminPermissionHandlers{
 		getGPUs: noContent, getGPUPlacementPlan: noContent, addModel: noContent, listModels: noContent,
-		listVersions: noContent, deployVersion: noContent, moveGPU: noContent, getDeployment: noContent,
-		streamDeploymentEvents: noContent, previewDecommission: noContent, decommissionModel: noContent,
+		listVersions: noContent, listDeploymentAudit: noContent, deployVersion: noContent, moveGPU: noContent,
+		getDeployment: noContent, streamDeploymentEvents: noContent,
+		previewDecommission: noContent, decommissionModel: noContent,
 		removeModel: noContent, updateModel: noContent,
 		restartContainer: noContent, startContainer: noContent, stopContainer: noContent, containerInfo: noContent,
 	}
@@ -58,6 +59,7 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		{http.MethodGet, "/v1/inference/gpus"},
 		{http.MethodGet, "/v1/inference/gpus/placement-plan"},
 		{http.MethodGet, "/v1/inference/model/list"},
+		{http.MethodGet, "/v1/inference/model/deployment-audit"},
 		{http.MethodGet, "/v1/inference/model/m1/versions"},
 		{http.MethodGet, "/v1/inference/model/m1/deployments/d1"},
 		{http.MethodGet, "/v1/inference/model/m1/deployments/d1/events"},
@@ -123,6 +125,17 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		requireRoutes(t, router, decommissionRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, moveRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusForbidden, "deploy")
+	})
+
+	t.Run("deployment audit requires models.read", func(t *testing.T) {
+		router := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
+			Permissions: []string{accessEntity.PermModelsDeploy},
+		})
+		requireRoutes(t, router, []route{{http.MethodGet, "/v1/inference/model/deployment-audit"}}, http.StatusForbidden, "deploy-no-read")
+		reader := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
+			Permissions: []string{accessEntity.PermModelsRead},
+		})
+		requireRoutes(t, reader, []route{{http.MethodGet, "/v1/inference/model/deployment-audit"}}, http.StatusNoContent, "read-audit")
 	})
 
 	t.Run("legacy models.manage keeps pre-A3 actions", func(t *testing.T) {

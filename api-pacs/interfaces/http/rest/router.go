@@ -92,6 +92,7 @@ type modelAdminPermissionHandlers struct {
 	addModel               http.HandlerFunc
 	listModels             http.HandlerFunc
 	listVersions           http.HandlerFunc
+	listDeploymentAudit    http.HandlerFunc
 	deployVersion          http.HandlerFunc
 	moveGPU                http.HandlerFunc
 	getDeployment          http.HandlerFunc
@@ -135,6 +136,7 @@ func mountModelAdminModelRoutes(
 		r.Use(bindPrincipal)
 		r.With(requirePermission(accessEntity.PermModelsRegister)).Post("/add", handlers.addModel)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/list", handlers.listModels)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/deployment-audit", handlers.listDeploymentAudit)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", handlers.listVersions)
 		r.With(requireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", handlers.deployVersion)
 		r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
@@ -375,6 +377,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
+	deploymentAuditController := interfaces.ServiceContainer().RegisterDeploymentAuditController()
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -479,6 +482,7 @@ func (router *router) InitRouter() *chi.Mux {
 					addModel:               inferenceCommandController.AddInferenceModel,
 					listModels:             inferenceQueryController.GetInferenceModels,
 					listVersions:           inferenceQueryController.GetInferenceModelVersions,
+					listDeploymentAudit:    deploymentAuditController.ListDeploymentAudit,
 					deployVersion:          inferenceCommandController.DeployInferenceModelVersion,
 					moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
 					getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
@@ -509,6 +513,8 @@ func (router *router) InitRouter() *chi.Mux {
 							get:    orchestratorController.GetChatFeedback,
 						})
 					})
+
+					// inference ingestion jobs
 					r.Route("/ingestion", func(r chi.Router) {
 						r.Group(func(r chi.Router) {
 							r.Use(iamMiddleware.RequirePermission(accessEntity.PermProcessingManage))

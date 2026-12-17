@@ -226,3 +226,20 @@ func RunMedLogWorkerHandler() {
 	log.Printf("[medlog] worker every 10s, archive %t", worker.Archive != nil)
 	worker.Run(context.Background(), 10*time.Second)
 }
+
+// RunDeploymentAuditWorkerHandler forwards sealed deployment audit events to
+// the independently protected site log every 10 seconds.
+// DEPLOYMENT_AUDIT_WORKER=false disables it.
+func RunDeploymentAuditWorkerHandler() {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DEPLOYMENT_AUDIT_WORKER")), "false") {
+		log.Println("[deployment-audit] worker disabled")
+		return
+	}
+	worker := DeploymentAuditWorker()
+	if worker == nil {
+		log.Println("[deployment-audit] worker not configured")
+		return
+	}
+	log.Println("[deployment-audit] worker every 10s")
+	worker.Run(context.Background(), 10*time.Second)
+}

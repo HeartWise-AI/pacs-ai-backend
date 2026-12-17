@@ -144,6 +144,9 @@ const (
 	InferenceDeploymentFailed string = "INFERENCE_DEPLOYMENT_FAILED"
 	// InferenceDeploymentInterrupted marks an operation abandoned by an API process restart.
 	InferenceDeploymentInterrupted string = "INFERENCE_DEPLOYMENT_INTERRUPTED"
+	// InferenceDeploymentAuditUnavailable blocks mutations when the append-only
+	// deployment audit outbox cannot be written locally.
+	InferenceDeploymentAuditUnavailable string = "INFERENCE_DEPLOYMENT_AUDIT_UNAVAILABLE"
 	// ModelWakeNoGPUCapacity refuses to start a sleeping model when no GPU it can use has room for it.
 	ModelWakeNoGPUCapacity string = "MODEL_WAKE_NO_GPU_CAPACITY"
 	// ModelWakeRateLimited refuses a repeated wake request of one user for one model.

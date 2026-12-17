@@ -29,11 +29,11 @@ const (
 // InferenceModelDeploymentOperation is the durable state of one administrator-
 // initiated model deployment. It is also the source of truth for live progress.
 type InferenceModelDeploymentOperation struct {
-	TargetGPUUUID        string `firestore:"target_gpu_uuid,omitempty" json:"targetGpuUuid,omitempty"`
-	ID                   string `firestore:"id,omitempty" json:"id"`
-	TenantID             string `firestore:"tenant_id" json:"tenantId"`
-	ModelID     string `firestore:"model_id" json:"modelId"`
-	ActorUserID string `firestore:"actor_user_id" json:"actorUserId"`
+	TargetGPUUUID string `firestore:"target_gpu_uuid,omitempty" json:"targetGpuUuid,omitempty"`
+	ID            string `firestore:"id,omitempty" json:"id"`
+	TenantID      string `firestore:"tenant_id" json:"tenantId"`
+	ModelID       string `firestore:"model_id" json:"modelId"`
+	ActorUserID   string `firestore:"actor_user_id" json:"actorUserId"`
 	// ActorKind and related fields persist the trusted principal snapshot so
 	// queued machine/delegated deploys can re-check scopes without a user
 	// assignment lookup. Empty ActorKind means a human session actor.
@@ -48,7 +48,15 @@ type InferenceModelDeploymentOperation struct {
 	// AuthorizedAction is the deploy/move/rollback decision checked at queue
 	// time and re-checked before irreversible execution. Omitted from API JSON.
 	AuthorizedAction string `firestore:"authorized_action,omitempty" json:"-"`
-	CatalogVersionID     string   `firestore:"catalog_version_id" json:"catalogVersionId"`
+	// Attribution is durable A5 evidence copied at accept time from the
+	// trusted principal. Empty fields mean unknown; they are never invented.
+	RequestingHuman      string `firestore:"requesting_human,omitempty" json:"requestingHuman,omitempty"`
+	AgentID              string `firestore:"agent_id,omitempty" json:"agentId,omitempty"`
+	EffectivePrincipal   string `firestore:"effective_principal,omitempty" json:"effectivePrincipal,omitempty"`
+	ApproverID           string `firestore:"approver_id,omitempty" json:"approverId,omitempty"`
+	DelegatedHuman       string `firestore:"delegated_human,omitempty" json:"delegatedHuman,omitempty"`
+	AttributionOrigin    string `firestore:"attribution_origin,omitempty" json:"attributionOrigin,omitempty"`
+	CatalogVersionID     string `firestore:"catalog_version_id" json:"catalogVersionId"`
 	RequestedVersion     string `firestore:"requested_version" json:"requestedVersion"`
 	RequestedImage       string `firestore:"requested_image" json:"requestedImage"`
 	RequestedImageDigest string `firestore:"requested_image_digest" json:"requestedImageDigest"`
@@ -94,6 +102,12 @@ func (operation *InferenceModelDeploymentOperation) Normalize() {
 	operation.ActorServiceID = strings.TrimSpace(operation.ActorServiceID)
 	operation.ActorOnBehalfOf = strings.TrimSpace(operation.ActorOnBehalfOf)
 	operation.AuthorizedAction = strings.TrimSpace(operation.AuthorizedAction)
+	operation.RequestingHuman = strings.TrimSpace(operation.RequestingHuman)
+	operation.AgentID = strings.TrimSpace(operation.AgentID)
+	operation.EffectivePrincipal = strings.TrimSpace(operation.EffectivePrincipal)
+	operation.ApproverID = strings.TrimSpace(operation.ApproverID)
+	operation.DelegatedHuman = strings.TrimSpace(operation.DelegatedHuman)
+	operation.AttributionOrigin = strings.TrimSpace(operation.AttributionOrigin)
 	operation.TargetGPUUUID = strings.TrimSpace(operation.TargetGPUUUID)
 	operation.CatalogVersionID = strings.TrimSpace(operation.CatalogVersionID)
 	operation.RequestedVersion = strings.TrimSpace(operation.RequestedVersion)

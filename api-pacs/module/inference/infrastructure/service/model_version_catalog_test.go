@@ -80,6 +80,10 @@ func (manager *modelVersionDeploymentOperations) Get(
 	return manager.operation, manager.err
 }
 
+func (manager *modelVersionDeploymentOperations) RecordDenied(context.Context, string, string, string) error {
+	return nil
+}
+
 type modelVersionQueryRepository struct {
 	repository.InferenceQueryRepositoryInterface
 	model entity.InferenceModel

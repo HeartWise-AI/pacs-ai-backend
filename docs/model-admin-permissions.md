@@ -62,13 +62,15 @@ Study-service credentials (`/internal/v1/inference/...`) stay separate.
 3. Keep `models.manage` during client rollout; remove after viewers and
    agents request only the new permissions.
 4. Provision per-site machine keys and `PACS_SITE_ID` before issuing agent
-   tokens. Emergency access remains a separate operational procedure (A5).
+   tokens. Emergency / break-glass access is deferred (see
+   `docs/deployment-audit.md`); routine deploy credentials must not become
+   break-glass.
 
 ## Emergency access
 
 Routine deploy credentials must not become emergency break-glass. Emergency
-access (MFA, expiry, alerting) is specified under A5 and is out of scope for
-this change.
+access (MFA, expiry, alerting) is deferred under A5 until real MFA and
+incident routing exist; see `docs/deployment-audit.md`.
 
 ## Create-only registration notes (A2)
 

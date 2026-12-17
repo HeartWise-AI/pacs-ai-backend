@@ -35,6 +35,10 @@ const (
 	UpgradeStageActivate       = entity.InferenceModelDeploymentStageActivate
 )
 
+// ErrActiveContainerMissing marks a ResolveActive GetContainerInfo not-found
+// for a modern registration. Only this sentinel may produce host.unknown_change.
+var ErrActiveContainerMissing = errors.New("active container missing on host")
+
 // UpgradeError identifies the failed stage and reports rollback separately.
 type UpgradeError struct {
 	Stage             UpgradeStage
@@ -109,7 +113,7 @@ type CoordinatorConfig struct {
 	AllowCandidateDeployments bool
 	// ConfirmDeployment checks study-service discovery before linked jobs resume.
 	ConfirmDeployment func(context.Context, entity.ActiveDeployment) error
-	Retention *PredecessorRetention
+	Retention         *PredecessorRetention
 	// The offline GPU migration owns the stop, network changes and rollback.
 	ExternalPredecessorCleanup bool
 	// NameHandOverTimeout bounds the name hand-over that ends a move,
@@ -267,6 +271,9 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	activeContainer, err := coordinator.docker.GetContainerInfo(ctx, registered.ContainerID)
 	bootstrapMissing := errdefs.IsNotFound(err) && registered.Deployment == nil
 	if err != nil && !bootstrapMissing {
+		if errdefs.IsNotFound(err) {
+			return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, fmt.Errorf("%w: %w", ErrActiveContainerMissing, err), nil)
+		}
 		return UpgradeResult{}, upgradeFailure(UpgradeStageResolveActive, err, nil)
 	}
 	activeName := strings.TrimPrefix(strings.TrimSpace(activeContainer.Name), "/")

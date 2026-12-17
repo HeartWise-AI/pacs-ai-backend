@@ -123,7 +123,7 @@ func TestAuthorizeQueuedActorHonorsRollbackAction(t *testing.T) {
 		TenantID: "tenant-a", ModelID: "reg-1", ActorUserID: "agent-1",
 		ActorKind: identity.KindMachine, ActorSubject: "agent-1", ActorSiteID: "site-a",
 		ActorServiceID: "svc", ActorScopes: []string{accessEntity.PermModelsRollback},
-		ActorExpiresAt: now.Add(10 * time.Minute).Unix(),
+		ActorExpiresAt:   now.Add(10 * time.Minute).Unix(),
 		AuthorizedAction: string(identity.ActionRollback),
 	}
 	require.NoError(t, AuthorizeQueuedActor(context.Background(), operation, nil, nil, now))

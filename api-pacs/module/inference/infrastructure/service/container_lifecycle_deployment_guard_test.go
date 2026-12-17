@@ -61,6 +61,10 @@ func (deployments *lifecycleDeployments) Get(context.Context, string, string, st
 	return entity.InferenceModelDeploymentOperation{}, nil
 }
 
+func (deployments *lifecycleDeployments) RecordDenied(context.Context, string, string, string) error {
+	return nil
+}
+
 func (deployments *lifecycleDeployments) HasActiveDeployment(context.Context) (bool, error) {
 	return deployments.active, deployments.err
 }

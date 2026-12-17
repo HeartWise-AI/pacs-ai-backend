@@ -19,6 +19,7 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	"api-pacs/internal/deploymentaudit"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
@@ -204,6 +205,7 @@ type ManagedPredictor interface {
 type ModelDeploymentOperationManager interface {
 	Start(context.Context, modelupgrade.StartDeploymentOperation) (entity.InferenceModelDeploymentOperation, error)
 	Get(context.Context, string, string, string) (entity.InferenceModelDeploymentOperation, error)
+	RecordDenied(ctx context.Context, tenantID, registrationID, reasonCode string) error
 }
 
 const inferenceIngestionRetrievalTimeout = 3 * time.Minute
@@ -1199,6 +1201,7 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 		return types.DeployInferenceModelVersionResult{}, err
 	}
 	if err := authorizeModelAction(ctx, action, data.TenantID, data.ModelID, ""); err != nil {
+		_ = service.ModelDeploymentOperations.RecordDenied(ctx, data.TenantID, data.ModelID, deploymentaudit.ReasonCode(err.Error()))
 		return types.DeployInferenceModelVersionResult{}, err
 	}
 	start := modelupgrade.StartDeploymentOperation{
