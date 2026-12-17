@@ -190,7 +190,11 @@ func (service *InferenceCommandService) linkedIngestionJobIDs(model entity.Infer
 	tenantID := model.TenantID
 	jobs, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobs(&tenantID)
 	if err != nil {
-		return nil, err
+		// Tenants with no ingestion jobs return MissingRecord; preview still works.
+		if err.Error() != apiError.MissingRecord {
+			return nil, err
+		}
+		jobs = nil
 	}
 	ids := make([]string, 0)
 	for _, job := range jobs {

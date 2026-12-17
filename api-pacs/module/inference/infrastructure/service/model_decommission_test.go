@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,28 @@ import (
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
+
+func TestPreviewInferenceModelDecommissionTreatsMissingJobsAsEmpty(t *testing.T) {
+	queries := &createOnlyQueryRepository{
+		model: entity.InferenceModel{
+			ID: "model-a", TenantID: "tenant-a", Name: "CathEF-CLIP", ContainerID: "container-a",
+		},
+		failJobs: errors.New(apiError.MissingRecord),
+	}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: &createOnlyCommandRepository{},
+		InferenceQueryRepositoryInterface:   queries,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRead)
+
+	impact, err := service.PreviewInferenceModelDecommission(ctx, types.PreviewInferenceModelDecommission{
+		TenantID: "tenant-a", ModelID: "model-a",
+	})
+	require.NoError(t, err)
+	require.Empty(t, impact.IngestionJobIDs)
+	require.Equal(t, 0, impact.IngestionJobCount)
+	require.NotEmpty(t, impact.PreviewFingerprint)
+}
 
 func TestPreviewInferenceModelDecommissionDoesNotMutate(t *testing.T) {
 	commands := &createOnlyCommandRepository{}

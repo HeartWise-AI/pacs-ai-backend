@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,16 +24,20 @@ import (
 
 type createOnlyCommandRepository struct {
 	repository.InferenceCommandRepositoryInterface
-	mu             sync.Mutex
-	reservations   map[string]string
-	models         map[string]repositoryTypes.AddInferenceModel
-	reserveCalls   int
-	releaseCalls   int
-	insertCalls    int
-	deleteCalls    int
-	deleteJobCalls int
-	failReserve    error
-	failInsert     error
+	mu                  sync.Mutex
+	reservations        map[string]string
+	models              map[string]repositoryTypes.AddInferenceModel
+	reserveCalls        int
+	releaseCalls        int
+	insertCalls         int
+	deleteCalls         int
+	deleteJobCalls      int
+	failReserve         error
+	failInsert          error
+	failRelease         error
+	insertCommitsAnyway bool
+	calls               []string
+	sharedOrder         *[]string
 }
 
 func (repository *createOnlyCommandRepository) ReserveInferenceModelRegistration(
@@ -70,6 +76,13 @@ func (repository *createOnlyCommandRepository) ReleaseInferenceModelRegistration
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
 	repository.releaseCalls++
+	repository.calls = append(repository.calls, "release")
+	if repository.sharedOrder != nil {
+		*repository.sharedOrder = append(*repository.sharedOrder, "release")
+	}
+	if repository.failRelease != nil {
+		return repository.failRelease
+	}
 	identity, err := inferenceRepository.RegistrationIdentityKey(data.TenantID, data.Name)
 	if err != nil {
 		return err
@@ -87,9 +100,6 @@ func (repository *createOnlyCommandRepository) InsertInferenceModel(
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
 	repository.insertCalls++
-	if repository.failInsert != nil {
-		return repository.failInsert
-	}
 	identity, err := inferenceRepository.RegistrationIdentityKey(data.TenantID, data.Name)
 	if err != nil {
 		return err
@@ -99,6 +109,12 @@ func (repository *createOnlyCommandRepository) InsertInferenceModel(
 	}
 	if repository.models == nil {
 		repository.models = map[string]repositoryTypes.AddInferenceModel{}
+	}
+	if repository.failInsert != nil {
+		if repository.insertCommitsAnyway {
+			repository.models[data.ID] = data
+		}
+		return repository.failInsert
 	}
 	repository.models[data.ID] = data
 	return nil
@@ -120,11 +136,28 @@ func (repository *createOnlyCommandRepository) DeleteInferenceIngestionJobByCont
 
 type createOnlyQueryRepository struct {
 	repository.InferenceQueryRepositoryInterface
-	model entity.InferenceModel
-	jobs  []entity.InferenceIngestionJob
+	model          entity.InferenceModel
+	jobs           []entity.InferenceIngestionJob
+	commands       *createOnlyCommandRepository
+	failJobs       error
+	failSelectByID error
 }
 
 func (repository *createOnlyQueryRepository) SelectInferenceModelByID(_ context.Context, id string) (entity.InferenceModel, error) {
+	if repository.failSelectByID != nil {
+		return entity.InferenceModel{}, repository.failSelectByID
+	}
+	if repository.commands != nil {
+		repository.commands.mu.Lock()
+		defer repository.commands.mu.Unlock()
+		model, ok := repository.commands.models[id]
+		if !ok {
+			return entity.InferenceModel{}, errors.New(apiError.MissingRecord)
+		}
+		return entity.InferenceModel{
+			ID: model.ID, TenantID: model.TenantID, Name: model.Name, ContainerID: model.ContainerID, DockerImage: model.DockerImage,
+		}, nil
+	}
 	if repository.model.ID != id {
 		return entity.InferenceModel{}, errors.New(apiError.MissingRecord)
 	}
@@ -132,7 +165,10 @@ func (repository *createOnlyQueryRepository) SelectInferenceModelByID(_ context.
 }
 
 func (repository *createOnlyQueryRepository) SelectInferenceIngestionJobs(tenantID *string) ([]entity.InferenceIngestionJob, error) {
-	if tenantID == nil || *tenantID != repository.model.TenantID {
+	if repository.failJobs != nil {
+		return nil, repository.failJobs
+	}
+	if tenantID == nil || (repository.model.TenantID != "" && *tenantID != repository.model.TenantID) {
 		return nil, nil
 	}
 	return append([]entity.InferenceIngestionJob(nil), repository.jobs...), nil
@@ -140,15 +176,18 @@ func (repository *createOnlyQueryRepository) SelectInferenceIngestionJobs(tenant
 
 type createOnlyDocker struct {
 	dockerTypes.DockerSDKInterface
-	mu         sync.Mutex
-	pulls      []string
-	creates    []dockerTypes.CreateContainer
-	starts     []string
-	removes    []string
-	failPull   bool
-	failCreate bool
-	failStart  bool
-	nextID     int
+	mu          sync.Mutex
+	pulls       []string
+	creates     []dockerTypes.CreateContainer
+	starts      []string
+	removes     []string
+	calls       []string
+	failPull    bool
+	failCreate  bool
+	failStart   bool
+	failRemove  error
+	nextID      int
+	sharedOrder *[]string
 }
 
 func (docker *createOnlyDocker) PullImage(_ context.Context, image string) error {
@@ -186,6 +225,13 @@ func (docker *createOnlyDocker) RemoveContainer(_ context.Context, id string) er
 	docker.mu.Lock()
 	defer docker.mu.Unlock()
 	docker.removes = append(docker.removes, id)
+	docker.calls = append(docker.calls, "remove:"+id)
+	if docker.sharedOrder != nil {
+		*docker.sharedOrder = append(*docker.sharedOrder, "remove")
+	}
+	if docker.failRemove != nil {
+		return docker.failRemove
+	}
 	return nil
 }
 
@@ -319,4 +365,127 @@ func TestRemoveInferenceModelNeverDeletesHistory(t *testing.T) {
 	require.EqualError(t, service.RemoveInferenceModel(ctx, "tenant-a", "model-a"), apiError.InferenceModelDecommissionRequired)
 	require.Zero(t, commands.deleteCalls)
 	require.Zero(t, commands.deleteJobCalls)
+}
+
+func TestAddInferenceModelCleanupRemovesContainerBeforeReleasingKey(t *testing.T) {
+	order := []string{}
+	commands := &createOnlyCommandRepository{sharedOrder: &order}
+	docker := &createOnlyDocker{failStart: true, sharedOrder: &order}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Order-Model", DockerImage: "heartwisehub/pacs-ai-order-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Len(t, docker.removes, 1)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Equal(t, []string{"remove", "release"}, order)
+}
+
+func TestAddInferenceModelLogsCleanupFailuresWithoutMaskingOriginalError(t *testing.T) {
+	var logs bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	commands := &createOnlyCommandRepository{failRelease: errors.New("release-failed")}
+	docker := &createOnlyDocker{failStart: true, failRemove: errors.New("remove-failed")}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Log-Model", DockerImage: "heartwisehub/pacs-ai-log-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Contains(t, logs.String(), "registration_cleanup_failed")
+	require.Contains(t, logs.String(), "remove_container")
+	require.Contains(t, logs.String(), "release_reservation")
+	require.Contains(t, logs.String(), "tenant_id=tenant-a")
+	require.Contains(t, logs.String(), "name=Log-Model")
+}
+
+func TestAddInferenceModelRemovesByNameWhenCreateResponseIsLost(t *testing.T) {
+	commands := &createOnlyCommandRepository{}
+	docker := &createOnlyDocker{failCreate: true}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Lost-Create", DockerImage: "heartwisehub/pacs-ai-lost-create:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.DockerError)
+	require.Equal(t, []string{"Lost-Create"}, docker.removes)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Empty(t, commands.reservations)
+}
+
+func TestAddInferenceModelTreatsAmbiguousInsertAsSuccessWhenCommitted(t *testing.T) {
+	commands := &createOnlyCommandRepository{
+		failInsert:          errors.New(apiError.FirestoreError),
+		insertCommitsAnyway: true,
+	}
+	queries := &createOnlyQueryRepository{commands: commands}
+	docker := &createOnlyDocker{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		InferenceQueryRepositoryInterface:   queries,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.NoError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Committed-Model", DockerImage: "heartwisehub/pacs-ai-committed-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}))
+	require.Equal(t, 1, commands.insertCalls)
+	require.Zero(t, commands.releaseCalls)
+	require.Empty(t, docker.removes)
+	require.Len(t, commands.models, 1)
+}
+
+func TestAddInferenceModelCleansUpWhenAmbiguousInsertWasNotCommitted(t *testing.T) {
+	commands := &createOnlyCommandRepository{failInsert: errors.New(apiError.FirestoreError)}
+	queries := &createOnlyQueryRepository{commands: commands}
+	docker := &createOnlyDocker{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		InferenceQueryRepositoryInterface:   queries,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Uncommitted-Model", DockerImage: "heartwisehub/pacs-ai-uncommitted-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.FirestoreError)
+	require.Equal(t, 1, commands.releaseCalls)
+	require.Len(t, docker.removes, 1)
+	require.Empty(t, commands.models)
+	require.Empty(t, commands.reservations)
+}
+
+func TestAddInferenceModelSkipsDestructiveCleanupWhenInsertOutcomeIsIndeterminate(t *testing.T) {
+	commands := &createOnlyCommandRepository{failInsert: errors.New(apiError.FirestoreError)}
+	queries := &createOnlyQueryRepository{
+		commands:       commands,
+		failSelectByID: errors.New(apiError.FirestoreError),
+	}
+	docker := &createOnlyDocker{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface: commands,
+		InferenceQueryRepositoryInterface:   queries,
+		DockerSDKInterface:                  docker,
+	}
+	ctx := modelAdminTestPrincipal(t, "tenant-a", accessEntity.PermModelsRegister)
+
+	require.EqualError(t, service.AddInferenceModel(ctx, types.AddInferenceModel{
+		TenantID: "tenant-a", Name: "Indeterminate-Model", DockerImage: "heartwisehub/pacs-ai-indeterminate-model:1.0.0", OutputMode: entity.OutputModeJSON,
+	}), apiError.FirestoreError)
+	require.Zero(t, commands.releaseCalls)
+	require.Empty(t, docker.removes)
 }

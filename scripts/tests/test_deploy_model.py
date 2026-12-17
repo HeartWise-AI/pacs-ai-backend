@@ -70,6 +70,8 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         existing_model=None,
         extra_args=None,
         model_name=None,
+        register_only=True,
+        model_path=None,
     ):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
@@ -81,8 +83,23 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         fake_curl.write_text(textwrap.dedent(FAKE_CURL).lstrip(), encoding="utf-8")
         fake_curl.chmod(0o755)
 
+        docker_log = root / "docker.jsonl"
         fake_docker = fake_bin / "docker"
-        fake_docker.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_docker.write_text(
+            textwrap.dedent(
+                """
+                #!/usr/bin/env python3
+                import json
+                import os
+                import sys
+                from pathlib import Path
+
+                with Path(os.environ["FAKE_DOCKER_LOG"]).open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(sys.argv[1:]) + "\\n")
+                """
+            ).lstrip(),
+            encoding="utf-8",
+        )
         fake_docker.chmod(0o755)
 
         env_file = root / ".env.deploy"
@@ -107,6 +124,7 @@ class DeployModelAuthenticationTests(unittest.TestCase):
             {
                 "DEPLOY_ENV_FILE": str(env_file),
                 "FAKE_CURL_LOG": str(curl_log),
+                "FAKE_DOCKER_LOG": str(docker_log),
                 "FAKE_LIST_COUNTER": str(root / "list-counter"),
                 "PATH": f"{fake_bin}:{environment['PATH']}",
             }
@@ -116,7 +134,10 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         if existing_model is not None:
             environment["FAKE_EXISTING_MODEL"] = json.dumps(existing_model)
 
-        arguments = [str(SCRIPT_PATH), str(MODEL_PATH), "--register-only"]
+        target_model = model_path or MODEL_PATH
+        arguments = [str(SCRIPT_PATH), str(target_model)]
+        if register_only:
+            arguments.append("--register-only")
         if model_name:
             arguments.extend(["--name", model_name])
         if extra_args:
@@ -134,10 +155,15 @@ class DeployModelAuthenticationTests(unittest.TestCase):
             calls = [
                 json.loads(line) for line in curl_log.read_text(encoding="utf-8").splitlines()
             ]
-        return result, calls
+        docker_calls = []
+        if docker_log.exists():
+            docker_calls = [
+                json.loads(line) for line in docker_log.read_text(encoding="utf-8").splitlines()
+            ]
+        return result, calls, docker_calls
 
     def test_register_only_uses_current_server_login_contract(self):
-        result, calls = self.run_script()
+        result, calls, _ = self.run_script()
 
         self.assertEqual(0, result.returncode, result.stderr)
         login_calls = [call for call in calls if call["args"][-1].endswith("/v1/iam/login")]
@@ -156,8 +182,18 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertIn("Model registered.", result.stdout)
         self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
 
+    def test_first_noninteractive_registration_with_yes(self):
+        result, calls, _ = self.run_script(extra_args=["--yes"])
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(
+            any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls)
+        )
+        self.assertIn("Model registered.", result.stdout)
+        self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
+
     def test_duplicate_registration_refuses_without_delete(self):
-        result, calls = self.run_script(
+        result, calls, _ = self.run_script(
             existing_model={
                 "success": True,
                 "data": [{
@@ -177,8 +213,35 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertFalse(any("/remove" in call["args"][-1] for call in calls))
         self.assertFalse(any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls))
 
+    def test_existing_registration_refuses_before_push(self):
+        model_info = json.loads(
+            (LEGACY_MODEL_PATH / "data" / "model_info.json").read_text(encoding="utf-8")
+        )
+        token_file = Path(tempfile.mkdtemp()) / "hf_token.txt"
+        token_file.write_text("test-token\n", encoding="utf-8")
+        result, calls, docker_calls = self.run_script(
+            register_only=False,
+            model_path=LEGACY_MODEL_PATH,
+            existing_model={
+                "success": True,
+                "data": [{
+                    "id": "existing-id",
+                    "name": model_info["modelName"],
+                    "dockerImage": "heartwisehub/pacs-ai-deeprv:0.9.0",
+                    "container": {"id": "old-container"},
+                }],
+            },
+            extra_args=["--hf-token-file", str(token_file)],
+        )
+
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        self.assertIn("already registered", result.stderr)
+        self.assertTrue(any(args and args[0] == "build" for args in docker_calls))
+        self.assertFalse(any(args and args[0] == "push" for args in docker_calls))
+        self.assertFalse(any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls))
+
     def test_renamed_display_label_does_not_delete_existing(self):
-        result, calls = self.run_script(
+        result, calls, _ = self.run_script(
             existing_model={
                 "success": True,
                 "data": [{
@@ -198,7 +261,7 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertFalse(any(call["args"][-1].endswith("/v1/inference/model/add") for call in calls))
 
     def test_login_failure_reports_error_code_and_challenge_without_secret(self):
-        result, _ = self.run_script(
+        result, _, _ = self.run_script(
             login_response={
                 "success": False,
                 "message": "Additional verification is required.",
@@ -213,14 +276,14 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertNotIn("test-secret-password", result.stdout + result.stderr)
 
     def test_remote_plain_http_api_is_rejected_before_login(self):
-        result, calls = self.run_script(api_base_url="http://pacs.example.com")
+        result, calls, _ = self.run_script(api_base_url="http://pacs.example.com")
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("API_BASE_URL must use HTTPS", result.stderr)
         self.assertEqual([], calls)
 
     def test_loopback_prefix_cannot_hide_a_remote_plain_http_host(self):
-        result, calls = self.run_script(api_base_url="http://localhost:8000@pacs.example.com")
+        result, calls, _ = self.run_script(api_base_url="http://localhost:8000@pacs.example.com")
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("API_BASE_URL must use HTTPS", result.stderr)

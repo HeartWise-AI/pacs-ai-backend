@@ -232,8 +232,31 @@ deploy_model() {
     $BUILD_ONLY && return 0
   fi
 
+  # refuse_existing_registration MODEL_NAME — dies if a case-insensitive match exists.
+  # Call before push (and again before add) so a refused upgrade cannot overwrite a tag.
+  refuse_existing_registration() {
+    local name="$1"
+    local list_resp existing existing_id existing_image existing_versions_path
+    list_resp=$(api GET "/v1/inference/model/list")
+    existing=$(jq --arg n "$name" '
+      [.data // [] | .[] | select((.name | ascii_downcase) == ($n | ascii_downcase))] | first // empty
+    ' <<<"$list_resp")
+    [[ -z "$existing" ]] && return 0
+    existing_id=$(jq -r '.id' <<<"$existing")
+    existing_image=$(jq -r '.dockerImage' <<<"$existing")
+    existing_versions_path="/v1/inference/model/$existing_id/versions"
+    if $ASSUME_YES; then
+      warn "--yes no longer authorizes removal; create-only registration refuses duplicates."
+    fi
+    die "Model '$name' is already registered (id=$existing_id, image=$existing_image). Registration is create-only and never deletes history. Upgrade with POST $existing_versions_path/{versionID}/deploy (or Workspace Settings). Do not DELETE /v1/inference/model/$existing_id/remove."
+  }
+
   # --- phase 2: push
   if ! $REGISTER_ONLY; then
+    # When registration will follow, refuse before push so a rerun cannot overwrite a tag in use.
+    if ! $PUSH_ONLY; then
+      refuse_existing_registration "$model_name"
+    fi
     log "Phase 2/3: pushing to Docker Hub..."
     docker push "$image" || die "docker push failed for $image"
     if $PUBLISH_LATEST; then
@@ -247,23 +270,9 @@ deploy_model() {
   # --- phase 3: create-only register
   log "Phase 3/3: registering model with the backend..."
 
-  local list_resp existing output_mode
-  list_resp=$(api GET "/v1/inference/model/list")
-  existing=$(jq --arg n "$model_name" '
-    [.data // [] | .[] | select((.name | ascii_downcase) == ($n | ascii_downcase))] | first // empty
-  ' <<<"$list_resp")
-
+  local output_mode list_resp new_model new_model_id new_container_id
   output_mode="$DEFAULT_OUTPUT_MODE"
-  if [[ -n "$existing" ]]; then
-    local existing_id existing_image existing_versions_path
-    existing_id=$(jq -r '.id' <<<"$existing")
-    existing_image=$(jq -r '.dockerImage' <<<"$existing")
-    existing_versions_path="/v1/inference/model/$existing_id/versions"
-    if $ASSUME_YES; then
-      warn "--yes no longer authorizes removal; create-only registration refuses duplicates."
-    fi
-    die "Model '$model_name' is already registered (id=$existing_id, image=$existing_image). Registration is create-only and never deletes history. Upgrade with POST $existing_versions_path/{versionID}/deploy (or Workspace Settings). Do not DELETE /v1/inference/model/$existing_id/remove."
-  fi
+  refuse_existing_registration "$model_name"
   log "No existing model named '$model_name' — registering as new (outputMode=$output_mode)."
 
   log "Adding model with image $image (backend is pulling — may take a while)..."
@@ -274,7 +283,6 @@ deploy_model() {
   assert_success "$add_resp" "Model add"
   log "Model registered."
 
-  local new_model new_model_id new_container_id
   list_resp=$(api GET "/v1/inference/model/list")
   new_model=$(jq --arg n "$model_name" '
     [.data // [] | .[] | select((.name | ascii_downcase) == ($n | ascii_downcase))] | first // empty
