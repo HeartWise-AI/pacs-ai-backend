@@ -115,6 +115,47 @@ func TestDeploymentDatabaseConstraintCoverageSkippedWithoutHarness(t *testing.T)
 	}
 }
 
+func TestMigration000028IsAdditiveAndDataPreserving(t *testing.T) {
+	root := migrationRoot(t)
+	up, err := os.ReadFile(filepath.Join(root, "000028_medlog_deployment_fencing.up.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile(filepath.Join(root, "000028_medlog_deployment_fencing.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(up)
+	for _, want := range []string{
+		"attempt_id",
+		"transition_digest",
+		"owner_id",
+		"lease_expires_at",
+		"fencing_token",
+		"retry_count",
+		"next_retry_at",
+		"max_retries",
+		"medlog_deployment_intents_committed_fact_uidx",
+		"medlog_deployment_intents_attempt_uidx",
+		"medlog_outbox_deployment_committed_uidx",
+		"medlog_outbox_deployment_attempt_dedupe_uidx",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("up migration missing %q", want)
+		}
+	}
+	if strings.Contains(text, "DROP TABLE") || strings.Contains(text, "DELETE FROM") {
+		t.Fatal("up migration must be additive and data-preserving")
+	}
+	downText := string(down)
+	if !strings.Contains(downText, "Data-preserving") {
+		t.Fatal("down migration must document data-preserving downgrade")
+	}
+	if strings.Contains(downText, "DELETE FROM") {
+		t.Fatal("down migration must not delete rows")
+	}
+}
+
 func TestMigration000027IsAdditiveAndDataPreserving(t *testing.T) {
 	root := migrationRoot(t)
 	up, err := os.ReadFile(filepath.Join(root, "000027_medlog_deployment_recovery.up.sql"))

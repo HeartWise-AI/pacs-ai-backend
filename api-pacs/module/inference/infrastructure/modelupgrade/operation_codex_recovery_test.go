@@ -225,3 +225,174 @@ func TestAbortedIntermediateIntentAllowsLaterTransition(t *testing.T) {
 		t.Fatalf("quarantine=%d", total)
 	}
 }
+
+// Finding 4 (round 2): abort seq=2 twice, then commit a legitimate seq=2 transition.
+func TestManagerDoubleAbortThenCommitSameSequence(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-f4b")
+	t.Setenv("PACS_SITE_ID", "site-a")
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return "f4baaaaa-bbbb-4ccc-8ddd-" + strings.Repeat("a", 11) + string(rune('0'+ids%10))
+		},
+	}
+	repo := newOperationTestRepository()
+	writer.Operations = repo
+	dockerCalls := 0
+
+	seed := entity.InferenceModelDeploymentOperation{
+		ID: "operation-double-abort", TenantID: "tenant-1", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status: entity.InferenceModelDeploymentOperationPending,
+		Stage:  entity.InferenceModelDeploymentStageResolveActive,
+		Sequence: 1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), seed)
+	attr := medlog.DeploymentAttributionInput{
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", Origin: "authenticated",
+	}
+	if err := writer.PrepareTransition(context.Background(), seed, attr); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), seed, attr); err != nil {
+		t.Fatal(err)
+	}
+
+	// Firestore stays at sequence 1 while two seq=2 intents crash before commit.
+	seq2 := seed
+	seq2.Sequence = 2
+	seq2.Status = entity.InferenceModelDeploymentOperationRunning
+	seq2.Stage = entity.InferenceModelDeploymentStageValidate
+
+	for i := 0; i < 2; i++ {
+		if err := writer.PrepareTransition(context.Background(), seq2, attr); err != nil {
+			t.Fatalf("prepare %d: %v", i+1, err)
+		}
+		store.ClearWriterLeases()
+		// Crash before Firestore: recreate + reconcile aborts (FS still at seq 1).
+		writer2 := &medlog.DeploymentWriter{
+			Store: store, SiteID: "site-a", Operations: repo,
+			Now: writer.Now, NewID: writer.NewID,
+		}
+		if err := writer2.ReconcileInterruptedWrites(context.Background()); err != nil {
+			t.Fatalf("reconcile abort %d: %v", i+1, err)
+		}
+	}
+
+	bridge := medlogIntentBridge{writer: writer}
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls++
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+
+	// Legitimate seq=2 Firestore commit + MedLog append after two aborted attempts.
+	if err := repo.UpdateInferenceModelDeploymentOperation(context.Background(), seq2); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PrepareTransition(context.Background(), seq2, attr); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), seq2, attr); err != nil {
+		t.Fatal(err)
+	}
+	if dockerCalls != 0 {
+		t.Fatalf("dockerCalls=%d", dockerCalls)
+	}
+	rejected := 0
+	committedSeq2 := 0
+	for _, doc := range store.OutboxDocuments() {
+		if doc.Deployment == nil || doc.Deployment.OperationID != seq2.ID {
+			continue
+		}
+		if doc.Deployment.OperationSeq != 2 {
+			continue
+		}
+		switch doc.Deployment.FactKind {
+		case medlog.FactRejected:
+			rejected++
+		case medlog.FactCommitted:
+			committedSeq2++
+		}
+	}
+	if rejected != 2 || committedSeq2 != 1 {
+		t.Fatalf("seq2 rejected=%d committed=%d", rejected, committedSeq2)
+	}
+}
+
+func TestReconcileInterruptedFirestoreListingIsSystemic(t *testing.T) {
+	repo := newOperationTestRepository()
+	repo.failListNonTerminal = errors.New(apiError.FirestoreError)
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = manager.ReconcileInterrupted(context.Background())
+	if !errors.Is(err, ErrSystemicDeploymentRecovery) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestA5PathStillWritesTransitionReceipts(t *testing.T) {
+	repo := newOperationTestRepository()
+	manager, queued := newControlledOperationManager(t, repo, operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+		return UpgradeResult{
+			Active: entity.InferenceModelDeployment{
+				ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+				ImageDigest: "sha256:" + strings.Repeat("b", 64),
+			},
+		}, nil
+	}))
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "user-1", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued == nil || *queued == nil {
+		t.Fatal("expected queued run")
+	}
+	(*queued)()
+	snap := repo.snapshot(op.ID)
+	if !snap.Terminal() {
+		t.Fatalf("status=%s", snap.Status)
+	}
+	receipt, err := repo.SelectDeploymentTransitionReceipt(context.Background(), op.ID, snap.Sequence)
+	if err != nil {
+		t.Fatalf("A5 path must still write receipts: %v", err)
+	}
+	if receipt.TransitionDigest != entity.TransitionDigestFromOperation(snap) {
+		t.Fatal("receipt digest mismatch")
+	}
+}

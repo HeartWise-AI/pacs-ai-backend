@@ -763,6 +763,7 @@ func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent
 		outcome = "FAILED"
 	}
 	syncDeploymentOutcome(&doc, outcome)
+	bindAttemptIdentity(&doc, intent.AttemptID)
 	if err := doc.Validate(w.now()); err != nil {
 		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -772,7 +773,7 @@ func (w *DeploymentWriter) appendUncertainFromIntent(ctx context.Context, intent
 		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactUncertain)
+	dedupe, err := DeploymentAttemptDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactUncertain, intent.AttemptID)
 	if err != nil {
 		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)

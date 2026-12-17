@@ -70,7 +70,9 @@ const (
 		  FROM medlog_deployment_intents
 		 WHERE site_id = :site_id AND tenant_id = :tenant_id
 		   AND operation_id = :operation_id AND operation_seq = :operation_seq
-		   AND fact_kind = :fact_kind`
+		   AND fact_kind = :fact_kind
+		 ORDER BY updated_at DESC, intent_id DESC
+		 LIMIT 1`
 
 	sqlDeploymentGetIntentByEventID = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
@@ -135,6 +137,8 @@ const (
 		  FROM medlog_deployment_intents
 		 WHERE site_id = :site_id
 		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND COALESCE(last_error_code, '') <> 'RETRIES_EXHAUSTED'
+		   AND (lease_expires_at IS NULL OR lease_expires_at <= :now)
 		   AND (next_retry_at IS NULL OR next_retry_at <= :now)
 		   AND (
 		         updated_at > :after_updated_at
@@ -278,14 +282,32 @@ func NewMemoryDeploymentStore() *MemoryDeploymentStore {
 	}
 }
 
-func factKey(siteID, tenantID, operationID string, operationSeq int64, factKind string) string {
+func committedFactKey(siteID, tenantID, operationID string, operationSeq int64) string {
+	return strings.Join([]string{
+		strings.TrimSpace(siteID),
+		strings.TrimSpace(tenantID),
+		strings.TrimSpace(operationID),
+		strconv.FormatInt(operationSeq, 10),
+		FactCommitted,
+	}, "\x00")
+}
+
+func attemptFactKey(siteID, tenantID, operationID string, operationSeq int64, factKind, attemptID string) string {
 	return strings.Join([]string{
 		strings.TrimSpace(siteID),
 		strings.TrimSpace(tenantID),
 		strings.TrimSpace(operationID),
 		strconv.FormatInt(operationSeq, 10),
 		strings.TrimSpace(factKind),
+		strings.TrimSpace(attemptID),
 	}, "\x00")
+}
+
+func memoryFactKey(intent DeploymentIntent) string {
+	if intent.FactKind == FactCommitted {
+		return committedFactKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq)
+	}
+	return attemptFactKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind, intent.AttemptID)
 }
 
 func (store *MemoryDeploymentStore) Healthy(context.Context) error {
@@ -328,9 +350,11 @@ func (store *MemoryDeploymentStore) InsertIntent(_ context.Context, intent Deplo
 	if intent.MaxRetries <= 0 {
 		intent.MaxRetries = DefaultMaxRecoveryRetries
 	}
-	fk := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, intent.FactKind)
+	fk := memoryFactKey(intent)
 	if idx, ok := store.byFact[fk]; ok {
 		existing := store.intents[idx]
+		// Committed uniqueness is per sequence; attempt_id must not turn an
+		// identical replay into a conflict (idempotent prepare after ack).
 		if existing.PayloadDigest == intent.PayloadDigest {
 			return ErrDuplicateDeploymentFact
 		}
@@ -352,11 +376,28 @@ func (store *MemoryDeploymentStore) InsertIntent(_ context.Context, intent Deplo
 func (store *MemoryDeploymentStore) GetIntentByFact(_ context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	idx, ok := store.byFact[factKey(siteID, tenantID, operationID, operationSeq, factKind)]
-	if !ok {
+	if factKind == FactCommitted {
+		idx, ok := store.byFact[committedFactKey(siteID, tenantID, operationID, operationSeq)]
+		if !ok {
+			return DeploymentIntent{}, sql.ErrNoRows
+		}
+		return store.intents[idx], nil
+	}
+	// Non-committed facts may have multiple attempts; return the newest match.
+	var found *DeploymentIntent
+	for i := range store.intents {
+		intent := store.intents[i]
+		if intent.SiteID == siteID && intent.TenantID == tenantID &&
+			intent.OperationID == operationID && intent.OperationSeq == operationSeq &&
+			intent.FactKind == factKind {
+			cp := intent
+			found = &cp
+		}
+	}
+	if found == nil {
 		return DeploymentIntent{}, sql.ErrNoRows
 	}
-	return store.intents[idx], nil
+	return *found, nil
 }
 
 func (store *MemoryDeploymentStore) GetIntentByEventID(_ context.Context, eventID string) (DeploymentIntent, error) {
@@ -427,8 +468,11 @@ func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, event
 	if intent.State != IntentFirestoreAborted || intent.FactKind != FactCommitted {
 		return ErrIntentStateConflict
 	}
-	oldKey := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, FactCommitted)
-	newKey := factKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, FactRejected)
+	oldKey := committedFactKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq)
+	if intent.AttemptID == "" {
+		intent.AttemptID = uuid.NewString()
+	}
+	newKey := attemptFactKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq, FactRejected, intent.AttemptID)
 	if other, exists := store.byFact[newKey]; exists && other != idx {
 		return ErrConflictingReplay
 	}
@@ -464,7 +508,13 @@ func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, sit
 		if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
 			continue
 		}
-		if intent.NextRetryAt != nil && intent.NextRetryAt.After(now) {
+		if intent.LastErrorCode == ErrCodeRetriesExhausted {
+			continue
+		}
+		if intentLeaseHeld(intent, now) {
+			continue
+		}
+		if intent.NextRetryAt != nil && !now.IsZero() && intent.NextRetryAt.After(now) {
 			continue
 		}
 		if !afterUpdatedAt.IsZero() {

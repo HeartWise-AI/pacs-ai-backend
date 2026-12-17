@@ -328,7 +328,8 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 		if err == nil {
 			t.Fatal("expected create failure")
 		}
-		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", time.Time{})
+		store.ClearWriterLeases()
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", writer.Now())
 		blocking := false
 		for _, intent := range open {
 			if intent.State == medlog.IntentFirestoreUncertain {
@@ -471,9 +472,10 @@ func TestOperationManagerMedLogCrashBoundariesWithStartupReconcile(t *testing.T)
 				t.Fatal("expected failure")
 			}
 		}
-		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", time.Time{})
+		store.ClearWriterLeases()
+		open, _ := store.ListActionableIntents(context.Background(), writer.SiteID, 10, time.Time{}, "", writer.Now())
 		if len(open) == 0 {
-			t.Fatal("exhausted retries must leave visible recovery work")
+			t.Fatal("append failures must leave visible recovery work")
 		}
 		store.FailAppendOutbox = false
 		manager2 := recreateManager(store, repo, op.ID, dockerCalls)

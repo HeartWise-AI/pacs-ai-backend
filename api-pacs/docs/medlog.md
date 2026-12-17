@@ -416,15 +416,22 @@ the operator running the import.
 - Progress/SSE stay read-only. Remote intake still cannot mint `deployment`.
 - Local Postgres durability is required for new mutations when the MedLog
   writer is selected; Elasticsearch outage does not block deployments.
-- Crash recovery is site-scoped and paginated (migration `000027` actionable
-  index). Quarantines are operator-only. Commit proof uses immutable Firestore
-  `transition_receipts/{sequence}` digests; aborted intents retire onto
-  `fact_kind=rejected` so later transitions are not quarantined. Correlation
+- Crash recovery is site-scoped and paginated (migrations `000027`/`000028`).
+  Quarantines are operator-only. Commit proof uses one canonical Firestore
+  `transition_receipts/{sequence}` digest prepared before mutation. Active
+  writers hold leases so recovery cannot abort in-flight commits. Aborted
+  attempts use `attempt_id` (intent + outbox attempt-scoped dedupe) so multiple
+  rejections at one sequence preserve evidence. Bounded retries with backoff
+  exhaust into operator-visible
+  `RETRIES_EXHAUSTED` without starving other operations. Correlation
   denials/host observations recover their original fact meaning.
-- Startup fatals only on systemic durability failures; isolated per-operation
-  recovery gaps keep those operations blocked without stopping healthy ones.
+- Startup fatals on systemic durability or global Firestore listing failures;
+  isolated per-operation recovery gaps keep those operations blocked without
+  stopping healthy ones.
+- Transition receipts are written even when `DEPLOYMENT_AUDIT_WRITER=a5`
+  (intentional, additive, lock/history-safe).
 - Recovery state machine, failure-boundary matrix, quarantine procedure, and
   A7.4 fencing notes live in `docs/deployment-audit.md` (A7.2 section).
 - Live activation remains gated on `//go:build integration` Postgres coverage
-  (`internal/medlog/integration.sh`, migrations through `000027`) plus A7.4
+  (`internal/medlog/integration.sh`, migrations through `000028`) plus A7.4
   cutover — this PR does not enable the MedLog writer on any live site.

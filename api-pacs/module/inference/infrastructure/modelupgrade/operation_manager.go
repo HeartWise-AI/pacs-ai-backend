@@ -18,6 +18,10 @@ import (
 	"api-pacs/module/inference/domain/repository"
 )
 
+// ErrSystemicDeploymentRecovery marks startup-blocking recovery failures such as
+// a global Firestore listing outage where active-operation ownership is unknown.
+var ErrSystemicDeploymentRecovery = errors.New("systemic deployment recovery failure")
+
 type DeploymentExecutor interface {
 	Upgrade(context.Context, UpgradeRequest) (UpgradeResult, error)
 }
@@ -273,6 +277,11 @@ func (manager *OperationManager) Get(
 func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error {
 	operations, err := manager.repository.ListNonTerminalInferenceModelDeploymentOperations(ctx)
 	if err != nil {
+		// Global Firestore listing failure is systemic: ownership of active
+		// operations cannot be determined, so unsafe recovery must not proceed.
+		if err.Error() == apiError.FirestoreError {
+			return errors.Join(ErrSystemicDeploymentRecovery, err)
+		}
 		return err
 	}
 	var reconciliationErrors []error

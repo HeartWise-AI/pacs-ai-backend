@@ -173,9 +173,11 @@ func TestDeploymentWriterTerminalRetryExhaustionLeavesVisibleRecovery(t *testing
 			t.Fatal("expected failure")
 		}
 	}
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", time.Time{})
+	// Live append failures leave the intent recoverable once the writer lease expires.
+	expireLeases(t, store)
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", writer.now())
 	if len(open) == 0 {
-		t.Fatal("exhausted retries must leave visible recovery work")
+		t.Fatal("append failures must leave visible recovery work")
 	}
 	store.FailAppendOutbox = false
 	_ = store.UpdateIntentState(context.Background(), open[0].EventID, IntentFirestoreCommitted, "")

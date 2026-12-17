@@ -187,7 +187,25 @@ abort.
 
 Commit proof is an immutable Firestore receipt under
 `transition_receipts/{sequence}` written atomically with the operation
-mutation. `operation.Sequence >= intent.OperationSeq` alone is never enough.
+mutation. The receipt and the local intent share one **canonical**
+`transition_digest` prepared before mutation (operation_id, tenant_id,
+sequence, registration_id, status, stage, reason, requested and active image
+digests). `operation.Sequence >= intent.OperationSeq` alone is never enough;
+candidate digest guessing is forbidden.
+
+Active writers hold an ownership lease (`owner_id`, `lease_expires_at`,
+`fencing_token`) on the intent. Recovery never aborts while the lease is
+valid. All writer and recovery state moves use CAS and refuse to overwrite
+`acknowledged` or `quarantined`. Multiple aborted attempts at one sequence use
+distinct `attempt_id` values (migration `000028`) so rejected/uncertain outbox
+rows keep attempt-scoped dedupe keys and digests without weakening the single
+committed fact per sequence.
+
+Bounded recovery retries use `retry_count` / `next_retry_at` / `max_retries`
+with backoff. Exhausted intents become operator-visible (`RETRIES_EXHAUSTED`)
+and stay blocked without starving other work. Firestore receipts are also
+written under `DEPLOYMENT_AUDIT_WRITER=a5`: they are additive commit proofs and
+do not alter A5 outbox rows, locks, or legacy audit history.
 
 ### Transition matrix
 

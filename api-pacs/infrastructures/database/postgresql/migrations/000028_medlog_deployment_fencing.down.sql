@@ -26,3 +26,15 @@ ALTER TABLE medlog_deployment_intents
 ALTER TABLE medlog_deployment_intents
     ADD CONSTRAINT medlog_deployment_intents_fact_key
     UNIQUE (site_id, tenant_id, operation_id, operation_seq, fact_kind);
+
+-- Restore pre-000028 outbox uniqueness (one row per fact_kind at a sequence).
+DROP INDEX IF EXISTS medlog_outbox_deployment_attempt_dedupe_uidx;
+DROP INDEX IF EXISTS medlog_outbox_deployment_committed_uidx;
+
+CREATE UNIQUE INDEX IF NOT EXISTS medlog_outbox_deployment_dedupe_idx
+    ON medlog_outbox (site_id, tenant_id, operation_id, operation_seq, fact_kind)
+    WHERE event_type = 'deployment'
+      AND site_id IS NOT NULL
+      AND operation_id IS NOT NULL
+      AND operation_seq IS NOT NULL
+      AND fact_kind IS NOT NULL;

@@ -537,6 +537,7 @@ func (w *DeploymentWriter) buildRejectedFromIntent(intent DeploymentIntent) (rej
 	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactRejected
 	syncDeploymentOutcome(&doc, rejectedOutcome(doc.Deployment.Outcome))
+	bindAttemptIdentity(&doc, intent.AttemptID)
 	if err := doc.Validate(w.now()); err != nil {
 		w.markFailure(ErrCodeValidationRejected)
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -546,7 +547,7 @@ func (w *DeploymentWriter) buildRejectedFromIntent(intent DeploymentIntent) (rej
 		w.markFailure(ErrCodeValidationRejected)
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	dedupe, err := DeploymentDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactRejected)
+	dedupe, err := DeploymentAttemptDedupeKey(doc.Deployment.SiteID, doc.TenantID, doc.Deployment.OperationID, doc.Deployment.OperationSeq, FactRejected, intent.AttemptID)
 	if err != nil {
 		w.markFailure(ErrCodeValidationRejected)
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -557,6 +558,25 @@ func (w *DeploymentWriter) buildRejectedFromIntent(intent DeploymentIntent) (rej
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	return rejectedFact{doc: &doc, raw: raw, digest: digest, dedupe: dedupe}, nil
+}
+
+// bindAttemptIdentity stamps attempt_id into sealed rejected/uncertain evidence
+// so digests differ across retries without changing committed transition identity.
+func bindAttemptIdentity(doc *Document, attemptID string) {
+	if doc == nil || doc.Deployment == nil {
+		return
+	}
+	attemptID = strings.TrimSpace(attemptID)
+	if attemptID == "" {
+		return
+	}
+	if doc.Deployment.Legacy == nil {
+		doc.Deployment.Legacy = &LegacyProvenance{}
+	}
+	doc.Deployment.Legacy.LegacyEventID = attemptID
+	if doc.Deployment.Legacy.LegacySchema == "" {
+		doc.Deployment.Legacy.LegacySchema = "medlog.attempt_id/1"
+	}
 }
 
 func (w *DeploymentWriter) lookupRejectedOutboxDigest(ctx context.Context, rejected rejectedFact) (string, bool, error) {

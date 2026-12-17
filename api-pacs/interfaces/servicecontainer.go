@@ -1495,12 +1495,16 @@ func isSystemicDeploymentRecoveryFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, medlog.ErrSystemicRecovery) || errors.Is(err, medlog.ErrLocalDurability) {
+	if errors.Is(err, medlog.ErrSystemicRecovery) ||
+		errors.Is(err, medlog.ErrLocalDurability) ||
+		errors.Is(err, modelupgrade.ErrSystemicDeploymentRecovery) {
 		return true
 	}
-	// Joined multi-errors from ReconcileInterruptedWrites may wrap systemic causes.
-	return strings.Contains(err.Error(), medlog.ErrSystemicRecovery.Error()) ||
-		strings.Contains(err.Error(), medlog.ErrLocalDurability.Error())
+	msg := err.Error()
+	return strings.Contains(msg, medlog.ErrSystemicRecovery.Error()) ||
+		strings.Contains(msg, medlog.ErrLocalDurability.Error()) ||
+		strings.Contains(msg, modelupgrade.ErrSystemicDeploymentRecovery.Error()) ||
+		strings.Contains(msg, apiError.FirestoreError)
 }
 
 func modelUpgradeImageNamespace() string {

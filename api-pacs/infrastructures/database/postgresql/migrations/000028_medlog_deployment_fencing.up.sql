@@ -45,3 +45,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS medlog_deployment_intents_attempt_uidx
 CREATE INDEX IF NOT EXISTS medlog_deployment_intents_lease_retry_idx
     ON medlog_deployment_intents (site_id, next_retry_at, updated_at, intent_id)
     WHERE state NOT IN ('acknowledged', 'quarantined');
+
+-- Outbox: keep one committed fact per sequence; allow multiple rejected /
+-- uncertain attempts via attempt-scoped dedupe_key values.
+DROP INDEX IF EXISTS medlog_outbox_deployment_dedupe_idx;
+
+CREATE UNIQUE INDEX IF NOT EXISTS medlog_outbox_deployment_committed_uidx
+    ON medlog_outbox (site_id, tenant_id, operation_id, operation_seq)
+    WHERE event_type = 'deployment'
+      AND site_id IS NOT NULL
+      AND operation_id IS NOT NULL
+      AND operation_seq IS NOT NULL
+      AND fact_kind = 'committed';
+
+CREATE UNIQUE INDEX IF NOT EXISTS medlog_outbox_deployment_attempt_dedupe_uidx
+    ON medlog_outbox (dedupe_key)
+    WHERE event_type = 'deployment'
+      AND site_id IS NOT NULL
+      AND operation_id IS NOT NULL
+      AND fact_kind IN ('rejected', 'uncertain');

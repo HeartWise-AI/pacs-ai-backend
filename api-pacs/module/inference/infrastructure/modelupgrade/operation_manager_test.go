@@ -24,6 +24,8 @@ type operationTestRepository struct {
 	// commitDespiteError, when true, applies the update before returning the queued error
 	// (simulates a committed Firestore transaction with a lost response).
 	commitDespiteError bool
+	// failListNonTerminal, when set, is returned from ListNonTerminalInferenceModelDeploymentOperations.
+	failListNonTerminal error
 
 	mu           sync.Mutex
 	items        map[string]entity.InferenceModelDeploymentOperation
@@ -167,6 +169,9 @@ func (repository *operationTestRepository) ListNonTerminalInferenceModelDeployme
 ) ([]entity.InferenceModelDeploymentOperation, error) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if repository.failListNonTerminal != nil {
+		return nil, repository.failListNonTerminal
+	}
 	operations := make([]entity.InferenceModelDeploymentOperation, 0)
 	for _, operation := range repository.items {
 		if !operation.Terminal() {

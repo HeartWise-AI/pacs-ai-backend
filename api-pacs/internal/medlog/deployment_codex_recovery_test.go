@@ -312,7 +312,8 @@ func TestCorrelationDenialCrashRecoversOriginalFact(t *testing.T) {
 		t.Fatal("expected crash after intent persist")
 	}
 	writer.FailAfterPrepare = nil
-	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", time.Time{})
+	expireLeases(t, store)
+	open, _ := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", writer.now())
 	if len(open) != 1 {
 		t.Fatalf("open=%d", len(open))
 	}
