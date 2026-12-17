@@ -1,0 +1,224 @@
+name: Evaluate model release eligibility
+
+# Credential-free B2 gate (issue #824). Binds reviewed master revisions to
+# full self-hosted Unit tests evidence and synthetic model-behavior fixtures.
+# Does not publish images, touch catalog/registry credentials, or dispatch
+# the protected Publish inference model image workflow. Does not modify or
+# invoke self-hosted-unit-tests*.yml.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Reviewed master commit SHA to evaluate (defaults to github.sha)
+        required: false
+        type: string
+      ci_evidence_path:
+        description: Optional path to CI evidence JSON already in the checkout
+        required: false
+        type: string
+      behavior_evidence_path:
+        description: Optional path to behavior evidence JSON already in the checkout
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  evaluate:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve the reviewed revision
+        id: revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.reviewed_sha }}
+          FALLBACK_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "${INPUT_SHA:-}" ]]; then
+            reviewed_sha="$INPUT_SHA"
+          else
+            reviewed_sha="$FALLBACK_SHA"
+          fi
+          if [[ ! "$reviewed_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Reviewed revision must be a full 40-character commit SHA" >&2
+            exit 1
+          fi
+          echo "reviewed_sha=$reviewed_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the reviewed revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.revision.outputs.reviewed_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recheck the checked-out revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REVIEWED_SHA: ${{ steps.revision.outputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          checked_out="$(git rev-parse HEAD)"
+          if [[ "$checked_out" != "$REVIEWED_SHA" ]]; then
+            echo "Checked-out commit $checked_out does not match reviewed $REVIEWED_SHA" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            git fetch --no-tags origin master
+            if ! git merge-base --is-ancestor "$REVIEWED_SHA" origin/master; then
+              echo "Reviewed SHA is not reachable from origin/master" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Run eligibility unit tests
+        run: python3 -m unittest scripts.tests.test_evaluate_release_eligibility -v
+
+      - name: Evaluate attached evidence or record that none was provided
+        id: evaluate
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ steps.revision.outputs.reviewed_sha }}
+          INPUT_CI: ${{ inputs.ci_evidence_path }}
+          INPUT_BEHAVIOR: ${{ inputs.behavior_evidence_path }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          out_dir="$GITHUB_WORKSPACE/.model-release-eligibility"
+          mkdir -p "$out_dir"
+          {
+            echo "out_dir=$out_dir"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ -z "${INPUT_CI:-}" || -z "${INPUT_BEHAVIOR:-}" ]]; then
+            # Push/dispatch without attached evidence must not unlock publication
+            # and must not fail every master push. Record the reviewed SHA only.
+            python3 - "$out_dir/model-release-eligibility.json" "$out_dir/model-release-eligibility.md" "$REVIEWED_SHA" "$GITHUB_REPOSITORY" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          json_path, md_path, reviewed, repository = sys.argv[1:5]
+          payload = {
+              "schemaVersion": 1,
+              "kind": "model-release-eligibility",
+              "verdict": "not_evaluated",
+              "connectedSiteEligible": False,
+              "unitTestsVerified": False,
+              "source": {
+                  "repository": repository,
+                  "revision": reviewed,
+                  "mergeStrategy": None,
+              },
+              "blockingIssues": [
+                  "no CI/behavior evidence was attached to this eligibility run"
+              ],
+              "digestBinding": "pending_b3",
+              "remediation": [
+                  "Dispatch this workflow with ci_evidence_path and "
+                  "behavior_evidence_path for the reviewed master SHA, or let "
+                  "the protected publisher supply them after a successful "
+                  "unit-tests / Unit tests run."
+              ],
+          }
+          Path(json_path).write_text(
+              json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          Path(md_path).write_text(
+              "\n".join(
+                  [
+                      "## Model release eligibility",
+                      "",
+                      "- Verdict: `not_evaluated`",
+                      f"- Reviewed revision: `{reviewed}`",
+                      "- Reason: no CI/behavior evidence paths were supplied to this run",
+                      "",
+                      "Attach `ci_evidence_path` and `behavior_evidence_path` via "
+                      "`workflow_dispatch` (or a future protected publisher) to evaluate. "
+                      "Manual planner artifacts are not trusted. B2 never dispatches publish.",
+                      "",
+                  ]
+              ),
+              encoding="utf-8",
+          )
+          PY
+            echo "evidence_attached=false" >> "$GITHUB_OUTPUT"
+            echo "evaluator_exit=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ci_path="$GITHUB_WORKSPACE/$INPUT_CI"
+          behavior_path="$GITHUB_WORKSPACE/$INPUT_BEHAVIOR"
+          if [[ ! -f "$ci_path" || ! -f "$behavior_path" ]]; then
+            echo "Configured evidence paths are missing in the checkout" >&2
+            exit 1
+          fi
+          echo "evidence_attached=true" >> "$GITHUB_OUTPUT"
+
+          set +e
+          python3 scripts/evaluate_release_eligibility.py \
+            --reviewed-revision "$REVIEWED_SHA" \
+            --ci-evidence "$ci_path" \
+            --behavior-evidence "$behavior_path" \
+            --json "$out_dir/model-release-eligibility.json" \
+            --summary "$out_dir/model-release-eligibility.md"
+          status=$?
+          set -e
+          echo "evaluator_exit=$status" >> "$GITHUB_OUTPUT"
+          if [[ ! -f "$out_dir/model-release-eligibility.json" ]]; then
+            echo "Eligibility evaluator did not write evidence" >&2
+            exit 1
+          fi
+          exit 0
+
+      - name: Publish eligibility summary
+        if: always() && steps.evaluate.outputs.out_dir != ''
+        shell: bash
+        env:
+          OUT_DIR: ${{ steps.evaluate.outputs.out_dir }}
+        run: |
+          set -euo pipefail
+          if [[ -f "$OUT_DIR/model-release-eligibility.md" ]]; then
+            cat "$OUT_DIR/model-release-eligibility.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo
+            echo "B2 eligibility does not publish images. B3 binds this evidence to a signed digest; B4 registers the catalog entry."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload eligibility evidence artifact
+        if: always() && steps.evaluate.outputs.out_dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-release-eligibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .model-release-eligibility/model-release-eligibility.json
+            .model-release-eligibility/model-release-eligibility.md
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Refuse silent eligibility when evidence was attached
+        shell: bash
+        env:
+          EVALUATOR_EXIT: ${{ steps.evaluate.outputs.evaluator_exit }}
+          EVIDENCE_ATTACHED: ${{ steps.evaluate.outputs.evidence_attached }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVIDENCE_ATTACHED:-false}" != "true" ]]; then
+            echo "No evidence attached; publication remains locked (not_evaluated)."
+            exit 0
+          fi
+          if [[ "${EVALUATOR_EXIT:-1}" != "0" ]]; then
+            echo "Attached evidence did not prove eligibility (exit=${EVALUATOR_EXIT})." >&2
+            exit 1
+          fi
+          echo "Attached evidence proved eligibility; publication is still not dispatched by B2."

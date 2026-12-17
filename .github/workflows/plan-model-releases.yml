@@ -4,7 +4,8 @@ name: Plan model releases
 # Identifies affected publishable models and emits a review plan.
 # Does not publish images, touch catalog credentials, or use the
 # protected model-release runner/environment. Automatic publication
-# stays disabled until B2–B4. Manual recovery remains on
+# stays disabled until B3–B4; B2 eligibility evidence is evaluated by
+# evaluate-release-eligibility.yml. Manual recovery remains on
 # publish-model-image.yml.
 
 on:

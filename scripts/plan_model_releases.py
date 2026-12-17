@@ -3,8 +3,10 @@
 
 Credential-free. Compares an exact before/after revision range, classifies
 changed inputs, and emits a deterministic review plan. Automatic publication
-stays disabled until B2–B4; this planner never edits versions or selects a
-caller-chosen registry.
+stays disabled until B3–B4. B2 eligibility evidence
+(``--eligibility-evidence`` from ``evaluate_release_eligibility.py``) replaces
+caller-asserted Unit-tests flags when unlocking ``--allow-auto-publish``. This
+planner never edits versions or selects a caller-chosen registry.
 """
 
 from __future__ import annotations
@@ -133,6 +135,7 @@ NO_IMPACT_EXACT = frozenset(
         "scripts/requirements_demo_data_validation.txt",
         "scripts/requirements_demo_xa_reingest.txt",
         "scripts/plan_model_releases.py",
+        "scripts/evaluate_release_eligibility.py",
         "scripts/.env.demo-xa.example",
         "scripts/.env.deploy.example",
         f"{MODEL_ROOT_NAME}/tests",
@@ -1000,6 +1003,75 @@ def write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _load_eligibility_module():
+    try:
+        from scripts.evaluate_release_eligibility import (
+            eligibility_proves_publish,
+            eligibility_proves_unit_tests,
+            load_json,
+        )
+    except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent.
+        from evaluate_release_eligibility import (
+            eligibility_proves_publish,
+            eligibility_proves_unit_tests,
+            load_json,
+        )
+    return eligibility_proves_unit_tests, eligibility_proves_publish, load_json
+
+
+def resolve_eligibility_flags(
+    *,
+    head_revision: str,
+    eligibility_evidence_path: Path | None,
+    allow_auto_publish: bool,
+    unit_tests_verified: bool,
+) -> tuple[bool, bool]:
+    """Derive unit-tests / auto-publish flags from B2 evidence.
+
+    Caller-asserted ``--unit-tests-verified`` / ``--allow-auto-publish`` alone
+    cannot unlock publication. Real eligibility evidence for the planned head
+    is required whenever auto-publish is requested. When evidence is supplied,
+    it is the sole source of truth for Unit-tests verification.
+    """
+    if eligibility_evidence_path is None:
+        if allow_auto_publish:
+            raise PlanError(
+                "automatic publication requires B2 eligibility evidence for the "
+                "planned head; caller-asserted --allow-auto-publish / "
+                "--unit-tests-verified flags alone are not trusted"
+            )
+        return bool(unit_tests_verified), False
+
+    proves_unit_tests, proves_publish, load_json = _load_eligibility_module()
+    try:
+        evidence = load_json(eligibility_evidence_path)
+    except Exception as exc:  # EligibilityError or OS/JSON failures.
+        raise PlanError(f"Unable to load eligibility evidence: {exc}") from exc
+
+    head = head_revision.lower()
+    if not GIT_REVISION_PATTERN.fullmatch(head):
+        # plan_from_git resolves symbolic heads; allow non-sha here only when
+        # the evidence revision will be compared after resolution by callers.
+        head = head_revision
+
+    if not proves_unit_tests(evidence, head_revision=head):
+        raise PlanError(
+            "eligibility evidence does not prove Unit tests success for the "
+            f"planned head {head_revision}"
+        )
+
+    verified = True
+    auto = False
+    if allow_auto_publish:
+        if not proves_publish(evidence, head_revision=head):
+            raise PlanError(
+                "eligibility evidence does not prove publish eligibility for the "
+                f"planned head {head_revision}"
+            )
+        auto = True
+    return verified, auto
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, help="Exclusive base Git revision")
@@ -1025,21 +1097,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Write a Markdown summary to this path",
     )
     parser.add_argument(
+        "--eligibility-evidence",
+        dest="eligibility_evidence",
+        help=(
+            "B2 model-release-eligibility JSON for the planned head. Required "
+            "to unlock --allow-auto-publish; replaces caller-asserted "
+            "--unit-tests-verified."
+        ),
+    )
+    parser.add_argument(
         "--allow-auto-publish",
         action="store_true",
         help=(
-            "Caller-asserted: permit publishMatrix entries when models are "
-            "otherwise eligible. Default off until B2–B4; B2 must replace this "
-            "flag with real evidence. Manual planner artifacts are not trusted."
+            "Permit publishMatrix entries when B2 eligibility evidence proves "
+            "the planned head is publish-eligible. Still disabled in the B1 "
+            "planner workflow until B3–B4. Manual planner artifacts are not "
+            "trusted as eligibility evidence."
         ),
     )
     parser.add_argument(
         "--unit-tests-verified",
         action="store_true",
         help=(
-            "Caller-asserted: confirm Unit tests evidence for the planned head. "
-            "Required with --allow-auto-publish; B2 must replace this flag with "
-            "real evidence. Skipped or missing evidence cannot publish silently."
+            "Deprecated caller assertion. Ignored when --eligibility-evidence "
+            "is supplied; alone it cannot unlock --allow-auto-publish. Prefer "
+            "real Unit-tests evidence via scripts/evaluate_release_eligibility.py."
         ),
     )
     return parser.parse_args(argv)
@@ -1048,13 +1130,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
+        evidence_path = (
+            Path(args.eligibility_evidence) if args.eligibility_evidence else None
+        )
+        if evidence_path is not None or args.allow_auto_publish:
+            head_sha = resolve_revision(
+                args.head, repository_root=Path(args.repository_root)
+            )
+            unit_tests_verified, auto_publish_enabled = resolve_eligibility_flags(
+                head_revision=head_sha,
+                eligibility_evidence_path=evidence_path,
+                allow_auto_publish=args.allow_auto_publish,
+                unit_tests_verified=args.unit_tests_verified,
+            )
+        else:
+            # Dry-run / B1 review planning: never unlock publication from flags.
+            unit_tests_verified = bool(args.unit_tests_verified)
+            auto_publish_enabled = False
         plan = plan_from_git(
             args.base,
             args.head,
             repository_root=Path(args.repository_root),
             mapping_path=Path(args.mapping),
-            auto_publish_enabled=args.allow_auto_publish,
-            unit_tests_verified=args.unit_tests_verified,
+            auto_publish_enabled=auto_publish_enabled,
+            unit_tests_verified=unit_tests_verified,
         )
     except (PlanError, ModelImageRepositoryError) as exc:
         print(f"[plan-model-releases] ERROR: {exc}", file=sys.stderr)

@@ -130,15 +130,16 @@ Selection rules:
   complete immutable provenance (`modelRevision`, `weightsPath`,
   `weightsSha256`, …). Missing bumps or incomplete provenance block the plan so
   publication cannot proceed silently.
-- The CLI flags `--allow-auto-publish` and `--unit-tests-verified` are
-  **caller-asserted** only. The B1 workflow never passes them. B2 must replace
-  those flags with real Unit-tests evidence for the planned head; skipped or
-  missing evidence cannot publish silently. Artifacts from manual
-  `workflow_dispatch` planner runs are **not** trusted by B2 as release
-  eligibility evidence.
-- The planner never edits `version` or provenance. Automatic publication remains
-  disabled until B2–B4; eligible models are listed as `review_ready` for the
-  protected manual workflow below.
+- Automatic publication remains disabled in the B1 planner workflow until B3–B4.
+  B2 (`scripts/evaluate_release_eligibility.py`) replaces caller-asserted
+  `--unit-tests-verified` / `--allow-auto-publish` with real evidence: the
+  planner accepts `--eligibility-evidence` only when it proves full self-hosted
+  `unit-tests / Unit tests` success for the planned head. Caller-asserted flags
+  alone cannot unlock `--allow-auto-publish`. Skipped or missing evidence cannot
+  publish silently. Artifacts from manual `workflow_dispatch` planner runs are
+  **not** trusted as release eligibility evidence.
+- The planner never edits `version` or provenance. Without B2 evidence, eligible
+  models stay `review_ready` for the protected manual workflow below.
 - Absent history (all-zero base SHA) or a base that is not an ancestor of the
   planned head fails visibly. Manual `workflow_dispatch` runs also require the
   planned head to be reachable from `origin/master` so unreviewed commits cannot
@@ -161,6 +162,94 @@ python3 scripts/plan_model_releases.py \
 Manual recovery of catalog registration from saved release evidence stays on the
 protected `Publish inference model image` workflow (`catalog_recovery_run_id`)
 and does not rebuild.
+
+## Release eligibility evidence
+
+B2 binds a reviewed `master` revision to verifiable CI and model-behavior
+evidence before a candidate may become publish-eligible. The evaluator
+(`scripts/evaluate_release_eligibility.py`) and workflow
+(`.github/workflows/evaluate-release-eligibility.yml`) are credential-free: no
+registry login, no catalog secrets, no `pull_request` / `pull_request_target`
+triggers, and no publish dispatch. They never modify
+`self-hosted-unit-tests*.yml`.
+
+### Trusted CI identity
+
+Only the full self-hosted Unit tests job is accepted:
+
+- workflow path `.github/workflows/self-hosted-unit-tests.yml`
+- workflow name `PACS AI backend self-hosted unit tests`
+- job id/name `unit-tests` / `Unit tests` (Actions UI: `unit-tests / Unit tests`)
+- run and job conclusion `success` (not `skipped`, `cancelled`, `pending`, or partial)
+- repository `HeartWise-AI/pacs-ai-backend`
+- evidence bound to the reviewed revision (see merge strategies below)
+
+Untrusted sources include `manual-tests` workflows, planner
+`workflow_dispatch` artifacts, unrelated workflows, stale run attempts, and a
+green check suite that lacks the actual Unit tests job.
+
+### Supported merge strategies
+
+When the Unit tests run targeted a PR head rather than the merge commit, supply
+a merge-equivalence record under `ci.merge`:
+
+| Strategy | Requirement |
+| --- | --- |
+| `exact_sha` | Tested SHA equals the reviewed master SHA |
+| `merge_commit_tree_match` | Reviewed merge commit has two parents, the tested SHA is a parent, and `reviewedTree` equals `testedTree` |
+| `squash_tree_match` | Squash commit tree equals the tested tip tree |
+| `rebase_tree_match` | Rebased master tip tree equals the tested tip tree |
+
+If equivalence cannot be established, the verdict is `needs_trusted_rerun` (or
+`ineligible` when behavior also fails). Remediation: rerun the full Unit tests
+job on the exact reviewed revision in a trusted context, or attach a complete
+equivalence record.
+
+### Model behavior and scientific approval
+
+Behavior evidence covers packaged weights SHA-256, runtime identity/health,
+resource coverage (CPU always; GPU when `gpuRequired`), fixture revision/hash,
+output-schema validity, finite prediction digests, and reviewed metric bounds.
+Incorrect predictions, weight/schema mismatch, nonfinite outputs, metric
+regression, or missing required GPU coverage make the candidate ineligible.
+
+Scientific approval (`modelOwnerDecision`, threshold and dataset review) is
+recorded separately. Infrastructure can be `eligible` while
+`connectedSiteEligible` remains false until the model owner approves.
+
+### Evidence schema (B3 interface)
+
+The evaluator writes `model-release-eligibility.json` (`schemaVersion: 1`,
+`kind: model-release-eligibility`) with:
+
+- `verdict`: `eligible` | `ineligible` | `needs_trusted_rerun`
+- `unitTestsVerified`, `connectedSiteEligible`
+- `source.repository` / `source.revision` / `source.mergeStrategy`
+- `model.id` / `model.version` / optional `model.directory`
+- `candidateImage.localId` / `reference` (registry digest optional; gate works
+  without registry credentials)
+- `ci` workflow/run/job identity and conclusions
+- `behavior` fixture hash, prediction digest, hardware, metrics, weights path/sha
+- `blockingIssues`, `remediation`
+- `digestBinding: "pending_b3"` — B3 must bind this evidence to the exact
+  published digest without rebuilding
+
+Evidence never contains credentials, fixture input bytes, DICOM/pixels, or raw
+predictions (only digests/hashes). Dry-run:
+
+```bash
+python3 scripts/evaluate_release_eligibility.py \
+  --reviewed-revision <40-char-sha> \
+  --ci-evidence ci-evidence.json \
+  --behavior-evidence behavior-evidence.json \
+  --json model-release-eligibility.json \
+  --summary model-release-eligibility.md
+```
+
+A master push of `Evaluate model release eligibility` without attached evidence
+paths records `verdict: not_evaluated` and does not fail the push. Dispatch with
+both evidence paths to evaluate a candidate; an ineligible attached result fails
+the job. Publication remains a separate protected workflow.
 
 ## Official publication
 
