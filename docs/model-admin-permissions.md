@@ -42,7 +42,13 @@ updated.
 - Approvals deny when the approver subject, on-behalf-of, service id or
   delegation parent matches the requester.
 - Queued deployments re-check the recorded actor still holds deploy/move
-  before irreversible execution.
+  before irreversible execution. Machine and delegated actors re-check the
+  persisted scope snapshot (and optional live grant lookup); human actors
+  re-resolve the user assignment. Automatic `system:*` placement actors skip
+  the user lookup.
+- Service boundaries fail closed when no trusted principal is bound.
+  Registration-scoped credentials are enforced on container lifecycle, list,
+  versions, container info, GPU model rows, and deployment status/SSE.
 
 Study-service credentials (`/internal/v1/inference/...`) stay separate.
 

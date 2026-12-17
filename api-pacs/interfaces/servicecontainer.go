@@ -44,9 +44,7 @@ import (
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	dockerInferenceProxy "api-pacs/interfaces/http/rest/proxies/dockerinference"
 	orthancProxy "api-pacs/interfaces/http/rest/proxies/orthanc"
-	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
-	accessEntity "api-pacs/module/access/domain/entity"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -1214,18 +1212,7 @@ func registerHandlers() {
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
 				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
-					access, err := accessResolver.Resolve(ctx, operation.TenantID, operation.ActorUserID, "")
-					if err != nil {
-						return err
-					}
-					permission := accessEntity.PermModelsDeploy
-					if operation.KeepRunningImage && strings.TrimSpace(operation.TargetGPUUUID) != "" {
-						permission = accessEntity.PermModelsMove
-					}
-					if !access.Has(permission) {
-						return fmt.Errorf("%s", apiError.ForbiddenAccess)
-					}
-					return nil
+					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
 				},
 			},
 		)

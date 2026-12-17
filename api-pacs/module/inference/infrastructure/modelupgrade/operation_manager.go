@@ -30,8 +30,18 @@ type StartDeploymentOperation struct {
 	TenantID      string
 	ModelID       string
 	ActorUserID   string
-	Source        entity.InferenceModelDeployment
-	Target        entity.InferenceModelVersion
+	// Actor* fields capture the trusted principal for machine/delegated
+	// reauthorization at execution time.
+	ActorKind            string
+	ActorSubject         string
+	ActorScopes          []string
+	ActorSiteID          string
+	ActorServiceID       string
+	ActorOnBehalfOf      string
+	ActorRegistrationIDs []string
+	ActorExpiresAt       int64
+	Source               entity.InferenceModelDeployment
+	Target               entity.InferenceModelVersion
 	// KeepRunningImage and Automatic are described on UpgradeRequest.
 	KeepRunningImage bool
 	Automatic        bool
@@ -137,6 +147,9 @@ func (manager *OperationManager) Start(
 	now := manager.now().UnixMilli()
 	operation := entity.InferenceModelDeploymentOperation{
 		TargetGPUUUID: request.TargetGPUUUID, ID: manager.newID(), TenantID: request.TenantID, ModelID: request.ModelID, ActorUserID: request.ActorUserID,
+		ActorKind: request.ActorKind, ActorSubject: request.ActorSubject, ActorScopes: append([]string(nil), request.ActorScopes...),
+		ActorSiteID: request.ActorSiteID, ActorServiceID: request.ActorServiceID, ActorOnBehalfOf: request.ActorOnBehalfOf,
+		ActorRegistrationIDs: append([]string(nil), request.ActorRegistrationIDs...), ActorExpiresAt: request.ActorExpiresAt,
 		CatalogVersionID: request.Target.ID, RequestedVersion: request.Target.Version,
 		RequestedImage: request.Target.ImageReference, RequestedImageDigest: request.Target.ImageDigest,
 		KeepRunningImage: request.KeepRunningImage, Automatic: request.Automatic,

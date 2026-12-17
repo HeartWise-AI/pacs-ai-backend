@@ -13,6 +13,7 @@ import (
 	dockerSDK "api-pacs/infrastructures/providers/sdk/docker"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/modelmanager"
@@ -228,12 +229,25 @@ func (service *GPUAdministrationService) Snapshot(ctx context.Context, tenantID 
 	if strings.TrimSpace(tenantID) == "" || service.Models == nil {
 		return result, errors.New(apiError.MissingRecord)
 	}
+	// Admin callers bind a principal; internal wake/placement may not. When a
+	// principal is present, require models.read and honor registration scope.
+	principal, hasPrincipal := identity.FromContext(ctx)
+	if hasPrincipal {
+		if err := identity.Authorize(principal, identity.Request{
+			Action: identity.ActionRead, TenantID: tenantID, SiteID: identity.SiteID(), Now: time.Now().UTC(),
+		}); err != nil {
+			return result, err
+		}
+	}
 	models, err := service.Models.SelectInferenceModels(ctx, tenantID)
 	if err != nil && err.Error() != apiError.MissingRecord {
 		return result, err
 	}
 	if err != nil {
 		models = nil
+	}
+	if hasPrincipal {
+		models = filterModelsByRegistrationScope(ctx, models)
 	}
 	snapshot := modelmanager.Snapshot{GPUs: map[string]modelmanager.GPUSnapshot{}}
 	measurements := modelmanager.MeasurementReport{}

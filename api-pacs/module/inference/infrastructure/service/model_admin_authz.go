@@ -8,16 +8,15 @@ import (
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/access/identity"
+	"api-pacs/module/inference/domain/entity"
 )
 
 // authorizeModelAction enforces the A3 matrix at the service boundary.
-// When a principal is present it is authoritative for tenant, site and scopes.
-// Missing principals keep compatibility for direct unit tests that call the
-// service without HTTP middleware; production routes always bind one.
+// A trusted principal is required; missing principals fail closed.
 func authorizeModelAction(ctx context.Context, action identity.Action, tenantID, registrationID, requesterID string) error {
 	principal, ok := identity.FromContext(ctx)
 	if !ok {
-		return nil
+		return errors.New(apiError.UnauthorizedAccess)
 	}
 	return identity.Authorize(principal, identity.Request{
 		Action:         action,
@@ -34,7 +33,7 @@ func authorizeModelAction(ctx context.Context, action identity.Action, tenantID,
 func rejectForgedActor(ctx context.Context, actorUserID string) (string, error) {
 	principal, ok := identity.FromContext(ctx)
 	if !ok {
-		return strings.TrimSpace(actorUserID), nil
+		return "", errors.New(apiError.UnauthorizedAccess)
 	}
 	trusted := principal.EffectiveActor()
 	if trusted == "" {
@@ -44,4 +43,25 @@ func rejectForgedActor(ctx context.Context, actorUserID string) (string, error) 
 		return "", errors.New(apiError.ForbiddenAccess)
 	}
 	return trusted, nil
+}
+
+// filterModelsByRegistrationScope drops registrations outside the principal's
+// allowlist. An empty allowlist means every registration in the tenant/site.
+func filterModelsByRegistrationScope(ctx context.Context, models []entity.InferenceModel) []entity.InferenceModel {
+	principal, ok := identity.FromContext(ctx)
+	if !ok || len(principal.RegistrationIDs) == 0 {
+		return models
+	}
+	filtered := make([]entity.InferenceModel, 0, len(models))
+	for _, model := range models {
+		if principal.AllowsRegistration(model.ID) {
+			filtered = append(filtered, model)
+		}
+	}
+	return filtered
+}
+
+// authorizeReadRegistration enforces models.read for one registration.
+func authorizeReadRegistration(ctx context.Context, tenantID, registrationID string) error {
+	return authorizeModelAction(ctx, identity.ActionRead, tenantID, registrationID, "")
 }

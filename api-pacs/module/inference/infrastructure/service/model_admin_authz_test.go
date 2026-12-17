@@ -29,11 +29,23 @@ func TestRejectForgedActor(t *testing.T) {
 	actor, err = rejectForgedActor(ctx, "")
 	require.NoError(t, err)
 	require.Equal(t, "user-a", actor)
+
+	actor, err = rejectForgedActor(context.Background(), "user-a")
+	require.EqualError(t, err, apiError.UnauthorizedAccess)
+	require.Empty(t, actor)
 }
 
 func TestDeployServiceBoundaryRequiresPrincipalScope(t *testing.T) {
 	t.Setenv("PACS_SITE_ID", "site-a")
-	service := &InferenceCommandService{}
+	models := scopedModels{
+		byID: map[string]entity.InferenceModel{
+			"model-1": {ID: "model-1", TenantID: "tenant-a", ContainerID: scopedContainerA},
+		},
+		byContainer: map[string]entity.InferenceModel{
+			scopedContainerA: {ID: "model-1", TenantID: "tenant-a", ContainerID: scopedContainerA},
+		},
+	}
+	service := &InferenceCommandService{InferenceQueryRepositoryInterface: models}
 	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
 		Subject: "agent-1", Kind: identity.KindMachine, TenantID: "tenant-a", SiteID: "site-a",
 		ServiceID: "svc", Scopes: []string{accessEntity.PermModelsDeploy},
@@ -47,7 +59,7 @@ func TestDeployServiceBoundaryRequiresPrincipalScope(t *testing.T) {
 	err = service.RemoveInferenceModel(ctx, "tenant-a", "model-1")
 	require.EqualError(t, err, apiError.ForbiddenAccess)
 
-	err = service.StopInferenceModelContainer(ctx, "tenant-a", "container-1")
+	err = service.StopInferenceModelContainer(ctx, "tenant-a", scopedContainerA)
 	require.EqualError(t, err, apiError.ForbiddenAccess)
 }
 

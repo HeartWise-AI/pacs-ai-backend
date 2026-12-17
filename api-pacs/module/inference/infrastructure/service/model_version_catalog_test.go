@@ -8,6 +8,7 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
@@ -156,14 +157,14 @@ func TestDeployInferenceModelVersionCreatesDurableOperationFromRegisteredAndCata
 		InferenceModelVersionRepositoryInterface: &modelVersionCatalog{selected: version},
 	}
 
-	result, err := service.DeployInferenceModelVersion(context.Background(), types.DeployInferenceModelVersion{
-		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version", ActorUserID: "user-1",
+	result, err := service.DeployInferenceModelVersion(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsDeploy), types.DeployInferenceModelVersion{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version", ActorUserID: "test-user",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if manager.request.TenantID != "tenant-1" || manager.request.ModelID != "registration-1" ||
-		manager.request.ActorUserID != "user-1" || manager.request.Target.ID != "catalog-version" ||
+		manager.request.ActorUserID != "test-user" || manager.request.Target.ID != "catalog-version" ||
 		manager.request.Source.ContainerID != "old-container" || manager.request.Source.ImageReference != "heartwisehub/model:1.0.0" {
 		t.Fatalf("deployment request = %+v", manager.request)
 	}
@@ -179,8 +180,8 @@ func TestDeployInferenceModelVersionRejectsCrossTenantBeforeScheduling(t *testin
 		InferenceQueryRepositoryInterface:        &modelVersionQueryRepository{model: entity.InferenceModel{TenantID: "tenant-2"}},
 		InferenceModelVersionRepositoryInterface: &modelVersionCatalog{selected: validServiceModelVersion()},
 	}
-	_, err := service.DeployInferenceModelVersion(context.Background(), types.DeployInferenceModelVersion{
-		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version", ActorUserID: "user-1",
+	_, err := service.DeployInferenceModelVersion(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsDeploy), types.DeployInferenceModelVersion{
+		TenantID: "tenant-1", ModelID: "registration-1", VersionID: "catalog-version", ActorUserID: "test-user",
 	})
 	if err == nil || err.Error() != apiError.MissingRecord || manager.request.TenantID != "" {
 		t.Fatalf("cross-tenant deployment returned %v request=%+v", err, manager.request)
@@ -206,7 +207,7 @@ func TestGetInferenceModelVersionsUsesDeploymentSnapshotAndMarksActive(t *testin
 		DockerInferenceAPIInterface:              api,
 	}
 
-	versions, err := service.GetInferenceModelVersions(context.Background(), types.GetInferenceModelVersions{
+	versions, err := service.GetInferenceModelVersions(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsRead), types.GetInferenceModelVersions{
 		TenantID: "tenant-1", ModelID: "registration-1",
 	})
 	if err != nil {
@@ -236,7 +237,7 @@ func TestGetInferenceModelVersionsFallsBackToLegacyModelInfo(t *testing.T) {
 		DockerInferenceAPIInterface:              api,
 	}
 
-	versions, err := service.GetInferenceModelVersions(context.Background(), types.GetInferenceModelVersions{
+	versions, err := service.GetInferenceModelVersions(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsRead), types.GetInferenceModelVersions{
 		TenantID: "tenant-1", ModelID: "registration-1",
 	})
 	if err != nil || len(versions) != 1 || !versions[0].Active {
@@ -254,7 +255,7 @@ func TestGetInferenceModelVersionsDoesNotCrossTenantBoundary(t *testing.T) {
 		},
 		InferenceModelVersionRepositoryInterface: &modelVersionCatalog{},
 	}
-	_, err := service.GetInferenceModelVersions(context.Background(), types.GetInferenceModelVersions{
+	_, err := service.GetInferenceModelVersions(modelAdminTestPrincipal(t, "tenant-1", accessEntity.PermModelsRead), types.GetInferenceModelVersions{
 		TenantID: "tenant-1", ModelID: "registration-1",
 	})
 	if err == nil || err.Error() != apiError.MissingRecord {

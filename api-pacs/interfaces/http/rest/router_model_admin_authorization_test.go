@@ -16,8 +16,18 @@ import (
 	userServiceTypes "api-pacs/module/user/infrastructure/service/types"
 )
 
+func noContent(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+func modelAdminPermissionTestHandlers() modelAdminPermissionHandlers {
+	return modelAdminPermissionHandlers{
+		getGPUs: noContent, getGPUPlacementPlan: noContent, addModel: noContent, listModels: noContent,
+		listVersions: noContent, deployVersion: noContent, moveGPU: noContent, getDeployment: noContent,
+		streamDeploymentEvents: noContent, removeModel: noContent, updateModel: noContent,
+		restartContainer: noContent, startContainer: noContent, stopContainer: noContent, containerInfo: noContent,
+	}
+}
+
 func modelAdminRouter(role string, custom *accessEntity.CustomRole) http.Handler {
-	respond := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	middleware := &iamMiddleware.IAMMiddleware{
 		IAMCommandServiceInterface: &worklistAuthCommandService{},
 		IAMQueryServiceInterface:   &worklistAuthQueryService{role: role},
@@ -30,31 +40,40 @@ func modelAdminRouter(role string, custom *accessEntity.CustomRole) http.Handler
 	router.Route("/v1/inference", func(r chi.Router) {
 		r.Use(middleware.ModelAdminAuthGuard)
 		r.Use(middleware.PolicyAcceptanceGuard)
-		r.Use(middleware.BindSessionPrincipal)
-
-		r.With(middleware.RequirePermission(accessEntity.PermModelsRead)).Get("/gpus", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsRegister)).Post("/model/add", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsRead)).Get("/model/list", respond)
-		r.With(middleware.RequireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/model/{ID}/versions/{versionID}/deploy", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsMove)).Post("/model/{ID}/gpu-placement", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsDecommission)).Delete("/model/{ID}/remove", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/model/container/{containerID}/stop", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsPublish)).Post("/model/versions/publish", respond)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsApprove)).Post("/deployment-plans/{id}/approvals", respond)
+		mountModelAdminPermissionRoutes(
+			r,
+			middleware.BindSessionPrincipal,
+			middleware.RequirePermission,
+			middleware.RequireAnyPermission,
+			modelAdminPermissionTestHandlers(),
+		)
 	})
 	return router
 }
 
 func TestModelAdminPermissionMatrix(t *testing.T) {
 	type route = [2]string
-	readRoutes := []route{{http.MethodGet, "/v1/inference/gpus"}, {http.MethodGet, "/v1/inference/model/list"}}
+	readRoutes := []route{
+		{http.MethodGet, "/v1/inference/gpus"},
+		{http.MethodGet, "/v1/inference/gpus/placement-plan"},
+		{http.MethodGet, "/v1/inference/model/list"},
+		{http.MethodGet, "/v1/inference/model/m1/versions"},
+		{http.MethodGet, "/v1/inference/model/m1/deployments/d1"},
+		{http.MethodGet, "/v1/inference/model/m1/deployments/d1/events"},
+		{http.MethodGet, "/v1/inference/model/container/c1/info"},
+	}
 	deployRoutes := []route{{http.MethodPost, "/v1/inference/model/m1/versions/v1/deploy"}}
 	moveRoutes := []route{{http.MethodPost, "/v1/inference/model/m1/gpu-placement"}}
-	lifecycleRoutes := []route{{http.MethodPost, "/v1/inference/model/container/c1/stop"}}
+	lifecycleRoutes := []route{
+		{http.MethodPost, "/v1/inference/model/container/c1/stop"},
+		{http.MethodPost, "/v1/inference/model/container/c1/start"},
+		{http.MethodPost, "/v1/inference/model/container/c1/restart"},
+	}
 	decommissionRoutes := []route{{http.MethodDelete, "/v1/inference/model/m1/remove"}}
-	registerRoutes := []route{{http.MethodPost, "/v1/inference/model/add"}}
-	publishRoutes := []route{{http.MethodPost, "/v1/inference/model/versions/publish"}}
-	approveRoutes := []route{{http.MethodPost, "/v1/inference/deployment-plans/p1/approvals"}}
+	registerRoutes := []route{
+		{http.MethodPost, "/v1/inference/model/add"},
+		{http.MethodPut, "/v1/inference/model/m1/update"},
+	}
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		router := modelAdminRouter(iamEntity.UserRole, nil)
@@ -73,8 +92,6 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 			requireRoutes(t, router, lifecycleRoutes, http.StatusNoContent, role)
 			requireRoutes(t, router, decommissionRoutes, http.StatusNoContent, role)
 			requireRoutes(t, router, registerRoutes, http.StatusNoContent, role)
-			requireRoutes(t, router, publishRoutes, http.StatusNoContent, role)
-			requireRoutes(t, router, approveRoutes, http.StatusNoContent, role)
 		}
 	})
 
@@ -87,22 +104,20 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		requireRoutes(t, router, moveRoutes, http.StatusForbidden, "read")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusForbidden, "read")
 		requireRoutes(t, router, decommissionRoutes, http.StatusForbidden, "read")
-		requireRoutes(t, router, publishRoutes, http.StatusForbidden, "read")
+		requireRoutes(t, router, registerRoutes, http.StatusForbidden, "read")
 	})
 
-	t.Run("deploy alone cannot publish delete move or stop", func(t *testing.T) {
+	t.Run("deploy alone cannot delete move or stop", func(t *testing.T) {
 		router := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
 			Permissions: []string{accessEntity.PermModelsDeploy},
 		})
 		requireRoutes(t, router, deployRoutes, http.StatusNoContent, "deploy")
-		requireRoutes(t, router, publishRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, decommissionRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, moveRoutes, http.StatusForbidden, "deploy")
 		requireRoutes(t, router, lifecycleRoutes, http.StatusForbidden, "deploy")
-		requireRoutes(t, router, approveRoutes, http.StatusForbidden, "deploy")
 	})
 
-	t.Run("legacy models.manage keeps pre-A3 actions without publish approve", func(t *testing.T) {
+	t.Run("legacy models.manage keeps pre-A3 actions", func(t *testing.T) {
 		router := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
 			Permissions: []string{accessEntity.PermModelsManage},
 		})
@@ -112,28 +127,20 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		requireRoutes(t, router, lifecycleRoutes, http.StatusNoContent, "manage")
 		requireRoutes(t, router, decommissionRoutes, http.StatusNoContent, "manage")
 		requireRoutes(t, router, registerRoutes, http.StatusNoContent, "manage")
-		requireRoutes(t, router, publishRoutes, http.StatusForbidden, "manage")
-		requireRoutes(t, router, approveRoutes, http.StatusForbidden, "manage")
 	})
 
-	t.Run("approver and decommissioner and publisher", func(t *testing.T) {
-		approver := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
-			Permissions: []string{accessEntity.PermModelsApprove},
-		})
-		requireRoutes(t, approver, approveRoutes, http.StatusNoContent, "approver")
-		requireRoutes(t, approver, deployRoutes, http.StatusForbidden, "approver")
-
+	t.Run("decommissioner and rollback-only", func(t *testing.T) {
 		decommissioner := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
 			Permissions: []string{accessEntity.PermModelsDecommission},
 		})
 		requireRoutes(t, decommissioner, decommissionRoutes, http.StatusNoContent, "decommissioner")
 		requireRoutes(t, decommissioner, deployRoutes, http.StatusForbidden, "decommissioner")
 
-		publisher := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
-			Permissions: []string{accessEntity.PermModelsPublish},
+		rollback := modelAdminRouter(iamEntity.UserRole, &accessEntity.CustomRole{
+			Permissions: []string{accessEntity.PermModelsRollback},
 		})
-		requireRoutes(t, publisher, publishRoutes, http.StatusNoContent, "publisher")
-		requireRoutes(t, publisher, deployRoutes, http.StatusForbidden, "publisher")
+		requireRoutes(t, rollback, deployRoutes, http.StatusNoContent, "rollback")
+		requireRoutes(t, rollback, moveRoutes, http.StatusForbidden, "rollback")
 	})
 }
 
@@ -160,13 +167,13 @@ func TestModelAdminMachineTokenSiteAndAudience(t *testing.T) {
 	router := chi.NewRouter()
 	router.Route("/v1/inference", func(r chi.Router) {
 		r.Use(middleware.ModelAdminAuthGuard)
-		r.Use(middleware.BindSessionPrincipal)
-		r.With(middleware.RequirePermission(accessEntity.PermModelsDeploy)).Post("/model/{ID}/versions/{versionID}/deploy", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		})
-		r.With(middleware.RequirePermission(accessEntity.PermModelsLifecycle)).Post("/model/container/{containerID}/stop", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		})
+		mountModelAdminPermissionRoutes(
+			r,
+			middleware.BindSessionPrincipal,
+			middleware.RequirePermission,
+			middleware.RequireAnyPermission,
+			modelAdminPermissionTestHandlers(),
+		)
 	})
 
 	deploy := httptest.NewRequest(http.MethodPost, "/v1/inference/model/m1/versions/v1/deploy", nil)
@@ -186,5 +193,66 @@ func TestModelAdminMachineTokenSiteAndAudience(t *testing.T) {
 	crossSite.Header.Set("Authorization", "Bearer "+token)
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, crossSite)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+}
+
+func TestModelAdminDelegatedTokenAndExpiredSession(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	t.Setenv("PACS_SITE_MACHINE_TOKEN_KEY", "test-site-machine-key-32bytes!!")
+	key := identity.TokenKey()
+	now := time.Now().UTC()
+
+	middleware := &iamMiddleware.IAMMiddleware{
+		IAMCommandServiceInterface: &worklistAuthCommandService{},
+		IAMQueryServiceInterface:   &worklistAuthQueryService{role: iamEntity.UserRole},
+		UserQueryServiceInterface: &worklistPolicyQueryService{
+			status: userServiceTypes.PolicyStatus{EnforcementActive: true},
+		},
+		AccessResolver: &stubAccessResolver{custom: &accessEntity.CustomRole{
+			Permissions: []string{accessEntity.PermModelsDeploy},
+		}},
+	}
+	router := chi.NewRouter()
+	router.Route("/v1/inference", func(r chi.Router) {
+		r.Use(middleware.ModelAdminAuthGuard)
+		mountModelAdminPermissionRoutes(
+			r,
+			middleware.BindSessionPrincipal,
+			middleware.RequirePermission,
+			middleware.RequireAnyPermission,
+			modelAdminPermissionTestHandlers(),
+		)
+	})
+
+	delegated, err := identity.MintToken(identity.Claims{
+		Subject: "agent-1", Kind: identity.KindDelegated, TenantID: "tenant-a", SiteID: "site-a",
+		ServiceID: "svc", OnBehalfOf: "human-1", Scopes: []string{accessEntity.PermModelsDeploy},
+		ExpiresAtUnix: now.Add(5 * time.Minute).Unix(),
+	}, key, now)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/inference/model/m1/versions/v1/deploy", nil)
+	req.Header.Set("Authorization", "Bearer "+delegated)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+
+	expired, err := identity.MintToken(identity.Claims{
+		Subject: "agent-1", Kind: identity.KindMachine, TenantID: "tenant-a", SiteID: "site-a",
+		ServiceID: "svc", Scopes: []string{accessEntity.PermModelsDeploy},
+		IssuedAtUnix:  now.Add(-10 * time.Minute).Unix(),
+		ExpiresAtUnix: now.Add(-time.Minute).Unix(),
+	}, key, now.Add(-10*time.Minute))
+	require.NoError(t, err)
+	expiredReq := httptest.NewRequest(http.MethodPost, "/v1/inference/model/m1/versions/v1/deploy", nil)
+	expiredReq.Header.Set("Authorization", "Bearer "+expired)
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, expiredReq)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+
+	// Revoked/unknown session tokens are refused by ModelAdminAuthGuard.
+	revoked := httptest.NewRequest(http.MethodGet, "/v1/inference/model/list", nil)
+	revoked.Header.Set("Authorization", "Bearer revoked-session")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, revoked)
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 }

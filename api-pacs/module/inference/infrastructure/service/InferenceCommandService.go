@@ -1028,10 +1028,6 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 	ctx context.Context,
 	data types.DeployInferenceModelVersion,
 ) (types.DeployInferenceModelVersionResult, error) {
-	if service.ModelDeploymentOperations == nil || service.InferenceModelVersionRepositoryInterface == nil ||
-		service.InferenceQueryRepositoryInterface == nil {
-		return types.DeployInferenceModelVersionResult{}, errors.New(apiError.InferenceUpgradeUnavailable)
-	}
 	data.TenantID = strings.TrimSpace(data.TenantID)
 	data.ModelID = strings.TrimSpace(data.ModelID)
 	data.VersionID = strings.TrimSpace(data.VersionID)
@@ -1049,6 +1045,10 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 	}
 	if err := authorizeModelAction(ctx, action, data.TenantID, data.ModelID, ""); err != nil {
 		return types.DeployInferenceModelVersionResult{}, err
+	}
+	if service.ModelDeploymentOperations == nil || service.InferenceModelVersionRepositoryInterface == nil ||
+		service.InferenceQueryRepositoryInterface == nil {
+		return types.DeployInferenceModelVersionResult{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
 	registered, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, data.ModelID)
 	if err != nil {
@@ -1081,11 +1081,24 @@ func (service *InferenceCommandService) DeployInferenceModelVersion(
 	if strings.TrimSpace(source.ImageReference) == "" {
 		source.ImageReference = strings.TrimSpace(registered.DockerImage)
 	}
-	operation, err := service.ModelDeploymentOperations.Start(ctx, modelupgrade.StartDeploymentOperation{
+	start := modelupgrade.StartDeploymentOperation{
 		TenantID: data.TenantID, ModelID: data.ModelID, ActorUserID: data.ActorUserID,
 		Source: source, Target: version, TargetGPUUUID: data.TargetGPUUUID,
 		KeepRunningImage: data.KeepRunningImage, Automatic: data.Automatic,
-	})
+	}
+	if principal, ok := identity.FromContext(ctx); ok {
+		start.ActorKind = principal.Kind
+		start.ActorSubject = principal.Subject
+		start.ActorScopes = append([]string(nil), principal.Scopes...)
+		start.ActorSiteID = principal.SiteID
+		start.ActorServiceID = principal.ServiceID
+		start.ActorOnBehalfOf = principal.OnBehalfOf
+		start.ActorRegistrationIDs = append([]string(nil), principal.RegistrationIDs...)
+		if !principal.ExpiresAt.IsZero() {
+			start.ActorExpiresAt = principal.ExpiresAt.Unix()
+		}
+	}
+	operation, err := service.ModelDeploymentOperations.Start(ctx, start)
 	if err != nil {
 		return types.DeployInferenceModelVersionResult{}, err
 	}
@@ -1096,11 +1109,11 @@ func (service *InferenceCommandService) GetInferenceModelDeploymentOperation(
 	ctx context.Context,
 	data types.GetInferenceModelDeploymentOperation,
 ) (entity.InferenceModelDeploymentOperation, error) {
-	if service.ModelDeploymentOperations == nil {
-		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InferenceUpgradeUnavailable)
-	}
 	if err := authorizeModelAction(ctx, identity.ActionRead, data.TenantID, data.ModelID, ""); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
+	}
+	if service.ModelDeploymentOperations == nil {
+		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
 	return service.ModelDeploymentOperations.Get(ctx, data.TenantID, data.ModelID, data.DeploymentID)
 }
@@ -3931,14 +3944,11 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 
 // RestartInferenceModelContainer restarts an inference model container
 func (service *InferenceCommandService) RestartInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	if err := authorizeModelAction(ctx, identity.ActionLifecycle, tenantID, "", ""); err != nil {
-		return err
-	}
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.RestartContainer)
+	return service.withDrainedContainer(ctx, model.ContainerID, service.DockerSDKInterface.RestartContainer)
 }
 
 // activeDeploymentChecker is implemented by the deployment operation manager.
@@ -3975,17 +3985,14 @@ func (service *InferenceCommandService) refuseLifecycleDuringDeployment(ctx cont
 
 // StartInferenceModelContainer starts an inference model container
 func (service *InferenceCommandService) StartInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	if err := authorizeModelAction(ctx, identity.ActionLifecycle, tenantID, "", ""); err != nil {
-		return err
-	}
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
 	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
 		return err
 	}
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
+	err = service.DockerSDKInterface.StartContainer(ctx, model.ContainerID)
 	if err != nil {
 		return errors.New(apiError.DockerError)
 	}
@@ -4005,14 +4012,11 @@ func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.C
 
 // StopInferenceModelContainer stops an inference model container
 func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.Context, tenantID, containerID string) error {
-	if err := authorizeModelAction(ctx, identity.ActionLifecycle, tenantID, "", ""); err != nil {
-		return err
-	}
-	containerID, err := tenantModelContainerID(ctx, service.InferenceQueryRepositoryInterface, tenantID, containerID)
+	model, err := service.authorizeContainerLifecycle(ctx, tenantID, containerID)
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
+	return service.withDrainedContainer(ctx, model.ContainerID, service.DockerSDKInterface.StopContainer)
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job

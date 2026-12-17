@@ -21,6 +21,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/access/accessctx"
 	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/access/identity"
 	iamEntity "api-pacs/module/iam/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
@@ -176,6 +177,7 @@ func lifecycleRequest(method, containerRef, action string, access accessEntity.A
 	ctx = context.WithValue(ctx, iamTypes.TenantIDCtx, lifecycleCallerTenant)
 	ctx = context.WithValue(ctx, iamTypes.UserIDCtx, "user-a")
 	ctx = context.WithValue(ctx, iamTypes.RoleCtx, access.Role)
+	ctx = identity.WithPrincipal(ctx, identity.FromAccess(lifecycleCallerTenant, "user-a", "site-a", access))
 	return request.WithContext(ctx)
 }
 
@@ -204,6 +206,7 @@ func newLifecycleHarness(t *testing.T, models *lifecycleModels) (http.Handler, *
 }
 
 func TestContainerLifecycleRejectsContainersTheCallerDoesNotOwn(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	models := &lifecycleModels{}
 	handler, engine := newLifecycleHarness(t, models)
 	holders := []struct {
@@ -253,6 +256,7 @@ func TestContainerLifecycleRejectsContainersTheCallerDoesNotOwn(t *testing.T) {
 }
 
 func TestContainerLifecycleActsOnlyOnTheCallerTenantContainer(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	models := &lifecycleModels{}
 	handler, engine := newLifecycleHarness(t, models)
 	access := lifecycleAccess(iamEntity.AdminRole, false)
@@ -284,6 +288,7 @@ func TestContainerLifecycleActsOnlyOnTheCallerTenantContainer(t *testing.T) {
 }
 
 func TestContainerLifecycleDoesNotFollowAContainerIDThatChangesAfterAuthorization(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	models := &lifecycleModels{swapContainerTo: "orthanc"}
 	handler, engine := newLifecycleHarness(t, models)
 	access := lifecycleAccess(iamEntity.UserRole, true)
@@ -318,6 +323,7 @@ func TestContainerLifecycleDoesNotFollowAContainerIDThatChangesAfterAuthorizatio
 }
 
 func TestContainerLifecycleRequiresModelsLifecycle(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	models := &lifecycleModels{}
 	handler, engine := newLifecycleHarness(t, models)
 	access := lifecycleAccess(iamEntity.UserRole, false)
