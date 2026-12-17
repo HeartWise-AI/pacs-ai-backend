@@ -124,6 +124,9 @@ type OperationManager struct {
 
 	publications        chan entity.InferenceModelDeploymentOperation
 	pendingPublications sync.WaitGroup
+
+	deferredMu         sync.Mutex
+	deferredInterrupts map[string]entity.InferenceModelDeploymentOperation
 }
 
 func NewOperationManager(
@@ -161,15 +164,16 @@ func NewOperationManagerWithAudit(
 		}
 	}
 	manager := &OperationManager{
-		repository: repository,
-		executor:   executor,
-		publisher:  publisher,
-		audit:      audit,
-		config:     config,
-		now:        time.Now,
-		newID:      func() string { return ksuid.New().String() },
-		launch:     func(run func()) { go run() },
-		sleep:      time.Sleep,
+		repository:         repository,
+		executor:           executor,
+		publisher:          publisher,
+		audit:              audit,
+		config:             config,
+		now:                time.Now,
+		newID:              func() string { return ksuid.New().String() },
+		launch:             func(run func()) { go run() },
+		sleep:              time.Sleep,
+		deferredInterrupts: make(map[string]entity.InferenceModelDeploymentOperation),
 	}
 	if publisher != nil {
 		manager.publications = make(chan entity.InferenceModelDeploymentOperation, publicationQueueSize)
@@ -277,62 +281,130 @@ func (manager *OperationManager) Get(
 func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error {
 	operations, err := manager.repository.ListNonTerminalInferenceModelDeploymentOperations(ctx)
 	if err != nil {
-		// Global Firestore listing failure is systemic: ownership of active
-		// operations cannot be determined, so unsafe recovery must not proceed.
-		if err.Error() == apiError.FirestoreError {
-			return errors.Join(ErrSystemicDeploymentRecovery, err)
-		}
-		return err
+		// Global listing failure is systemic: ownership of active operations
+		// cannot be determined. Wrap the typed sentinel — never string-match
+		// FirestoreError, which also appears on isolated per-operation updates.
+		return errors.Join(ErrSystemicDeploymentRecovery, err)
 	}
 	var reconciliationErrors []error
 	for _, operation := range operations {
 		if manager.auditBlocksOperation(ctx, operation) {
 			// Keep unsafe operations blocked without failing startup for healthy ones.
+			// Remember them so background recovery can interrupt once audit resolves.
+			manager.rememberDeferredInterrupt(operation)
 			log.Printf(
 				"[model-deployment] event=interrupt_skipped_unsafe_audit deployment_id=%s",
 				operation.ID,
 			)
 			continue
 		}
-		// Capture only operations present at startup. A managed refresh pulls
-		// the registry back from this API, so it must not block HTTP startup.
-		if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
-			operation.Stage == UpgradeStagePrepare || operation.Stage == UpgradeStageActivate) {
-			manager.launch(func() { manager.recoverInterrupted(operation) })
-			continue
+		if err := manager.interruptNonTerminal(operation); err != nil {
+			reconciliationErrors = append(reconciliationErrors, err)
 		}
-		now := manager.now().UnixMilli()
-		operation.Status = entity.InferenceModelDeploymentOperationInterrupted
-		operation.ErrorCode = apiError.InferenceDeploymentInterrupted
-		operation.ErrorMessage = "The API restarted before the deployment reached a terminal state. Verify the active model before retrying."
-		operation.Sequence++
-		operation.UpdatedAt = now
-		operation.FinishedAt = now
-		prepareCtx, prepareCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-		if prepareErr := manager.prepareAudit(prepareCtx, operation); prepareErr != nil {
-			prepareCancel()
-			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit prepare: %w", operation.ID, prepareErr))
-			continue
-		}
-		prepareCancel()
-		if updateErr := manager.updateOnce(operation); updateErr != nil {
-			failCtx, failCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-			_ = manager.handleFirestoreWriteFailure(failCtx, operation, updateErr)
-			failCancel()
-			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s: %w", operation.ID, updateErr))
-			continue
-		}
-		if auditErr := manager.recordAuditWithRetry(operation); auditErr != nil {
-			reconciliationErrors = append(reconciliationErrors, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr))
-			continue
-		}
-		manager.publish(operation)
-		log.Printf(
-			"[model-deployment] event=interrupted deployment_id=%s tenant_id=%s model_id=%s",
-			operation.ID, operation.TenantID, operation.ModelID,
-		)
 	}
 	return errors.Join(reconciliationErrors...)
+}
+
+func (manager *OperationManager) rememberDeferredInterrupt(operation entity.InferenceModelDeploymentOperation) {
+	manager.deferredMu.Lock()
+	defer manager.deferredMu.Unlock()
+	if manager.deferredInterrupts == nil {
+		manager.deferredInterrupts = make(map[string]entity.InferenceModelDeploymentOperation)
+	}
+	manager.deferredInterrupts[operation.ID] = operation
+}
+
+func (manager *OperationManager) clearDeferredInterrupt(operationID string) {
+	manager.deferredMu.Lock()
+	defer manager.deferredMu.Unlock()
+	delete(manager.deferredInterrupts, operationID)
+}
+
+// ReconcileDeferredInterrupts resumes interrupt decisions only for operations
+// that were skipped at startup because audit was blocking. It never walks all
+// live non-terminal deployments, so healthy in-flight work is untouched.
+func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context) error {
+	manager.deferredMu.Lock()
+	pending := make([]entity.InferenceModelDeploymentOperation, 0, len(manager.deferredInterrupts))
+	for _, op := range manager.deferredInterrupts {
+		pending = append(pending, op)
+	}
+	manager.deferredMu.Unlock()
+
+	var joined error
+	for _, operation := range pending {
+		if manager.auditBlocksOperation(ctx, operation) {
+			continue
+		}
+		if err := manager.interruptNonTerminal(operation); err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
+		manager.clearDeferredInterrupt(operation.ID)
+	}
+	return joined
+}
+
+func (manager *OperationManager) interruptNonTerminal(operation entity.InferenceModelDeploymentOperation) error {
+	// Capture only operations present at startup. A managed refresh pulls
+	// the registry back from this API, so it must not block HTTP startup.
+	if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
+		operation.Stage == UpgradeStagePrepare || operation.Stage == UpgradeStageActivate) {
+		manager.launch(func() { manager.recoverInterrupted(operation) })
+		manager.clearDeferredInterrupt(operation.ID)
+		return nil
+	}
+	now := manager.now().UnixMilli()
+	operation.Status = entity.InferenceModelDeploymentOperationInterrupted
+	operation.ErrorCode = apiError.InferenceDeploymentInterrupted
+	operation.ErrorMessage = "The API restarted before the deployment reached a terminal state. Verify the active model before retrying."
+	operation.Sequence++
+	operation.UpdatedAt = now
+	operation.FinishedAt = now
+	prepareCtx, prepareCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	if prepareErr := manager.prepareAudit(prepareCtx, operation); prepareErr != nil {
+		prepareCancel()
+		return fmt.Errorf("deployment %s audit prepare: %w", operation.ID, prepareErr)
+	}
+	prepareCancel()
+	if updateErr := manager.updateOnce(operation); updateErr != nil {
+		failCtx, failCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		_ = manager.handleFirestoreWriteFailure(failCtx, operation, updateErr)
+		failCancel()
+		return fmt.Errorf("deployment %s: %w", operation.ID, updateErr)
+	}
+	if auditErr := manager.recordAuditWithRetry(operation); auditErr != nil {
+		return fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr)
+	}
+	manager.publish(operation)
+	log.Printf(
+		"[model-deployment] event=interrupted deployment_id=%s tenant_id=%s model_id=%s",
+		operation.ID, operation.TenantID, operation.ModelID,
+	)
+	manager.clearDeferredInterrupt(operation.ID)
+	return nil
+}
+
+// RunBackgroundRecovery periodically reconciles MedLog intents and deferred
+// interrupts. No-op when the A5 audit writer is selected (no intent writer).
+func (manager *OperationManager) RunBackgroundRecovery(ctx context.Context, interval time.Duration) {
+	if _, ok := manager.intentWriter(); !ok {
+		return
+	}
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = manager.ReconcileAuditIntents(ctx)
+			_ = manager.ReconcileDeferredInterrupts(ctx)
+		}
+	}
 }
 
 func (manager *OperationManager) recoverInterrupted(operation entity.InferenceModelDeploymentOperation) {

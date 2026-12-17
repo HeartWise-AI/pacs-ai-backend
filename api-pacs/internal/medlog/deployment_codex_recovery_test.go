@@ -98,7 +98,7 @@ func TestRecoveryRequiresTransitionReceiptProof(t *testing.T) {
 				1: {
 					OperationID: op2.ID, Sequence: 1, TenantID: op2.TenantID,
 					Status: string(other.Status), Stage: string(other.Stage),
-					ErrorCode: other.ErrorCode,
+					ErrorCode:        other.ErrorCode,
 					TransitionDigest: entity.TransitionDigestFromOperation(other),
 				},
 			},
@@ -154,7 +154,7 @@ func TestStaleWorkerCASAfterAcknowledge(t *testing.T) {
 	if got.State != IntentAcknowledged {
 		t.Fatalf("state=%s", got.State)
 	}
-	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentFirestoreCommitted, IntentAcknowledged, "")
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentFirestoreCommitted, IntentAcknowledged, "", intent.OwnerID, intent.FencingToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestListActionableIntentsSiteScopedPaginatedExcludesQuarantine(t *testing.T
 		intent := DeploymentIntent{
 			IntentID: fmt.Sprintf("%s-%s-%s-%d", site, tenant, opID, seq),
 			EventID:  fmt.Sprintf("evt-%s-%s-%s-%d", site, tenant, opID, seq),
-			SiteID: site, TenantID: tenant, OperationID: opID, OperationSeq: seq,
+			SiteID:   site, TenantID: tenant, OperationID: opID, OperationSeq: seq,
 			FactKind: FactCommitted, PayloadDigest: strings.Repeat("a", 64),
 			State: state, Document: []byte(`{}`), DedupeKey: fmt.Sprintf("dk-%s-%s-%s-%d", site, tenant, opID, seq),
 			CreatedAt: updated, UpdatedAt: updated,

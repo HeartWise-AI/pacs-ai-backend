@@ -62,7 +62,7 @@ func TestProveIntentTransitionRejectsContradictoryReceipt(t *testing.T) {
 				1: {
 					OperationID: op.ID, Sequence: 1, TenantID: op.TenantID,
 					Status: string(op.Status), Stage: string(op.Stage),
-					ErrorCode: other.ErrorCode,
+					ErrorCode:        other.ErrorCode,
 					TransitionDigest: entity.TransitionDigestFromOperation(other),
 				},
 			},
@@ -103,7 +103,7 @@ func TestStaleCASCannotOverwriteAcknowledgedOrQuarantined(t *testing.T) {
 	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
 	intent := seedIntent(t, writer, store, op)
 	store.ClearWriterLeases()
-	if _, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentPersisted, IntentAcknowledged, ""); err != nil {
+	if _, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentPersisted, IntentAcknowledged, "", intent.OwnerID, intent.FencingToken); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.MarkUncertain(context.Background(), op); err == nil {
@@ -118,10 +118,10 @@ func TestStaleCASCannotOverwriteAcknowledgedOrQuarantined(t *testing.T) {
 	opQ.ID = "operation-q"
 	intentQ := seedIntent(t, writer, store, opQ)
 	store.ClearWriterLeases()
-	if _, err := store.UpdateIntentStateCAS(context.Background(), intentQ.EventID, IntentPersisted, IntentQuarantined, ErrCodeConflictingReplay); err != nil {
+	if _, err := store.UpdateIntentStateCAS(context.Background(), intentQ.EventID, IntentPersisted, IntentQuarantined, ErrCodeConflictingReplay, intentQ.OwnerID, intentQ.FencingToken); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := store.UpdateIntentStateCAS(context.Background(), intentQ.EventID, IntentPersisted, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intentQ.EventID, IntentPersisted, IntentFirestoreUncertain, ErrCodeFirestoreUncertain, intentQ.OwnerID, intentQ.FencingToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,27 +208,20 @@ func TestRepeatedAbortAttemptsAtSameSequence(t *testing.T) {
 }
 
 func TestBoundedRecoveryRetriesAndExhaustion(t *testing.T) {
-	writer, store := testWriter(t)
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "recovery-worker"
 	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
 	intent := seedIntent(t, writer, store, op)
-	store.ClearWriterLeases()
-	// Force max_retries=2 on the intent.
 	store.mu.Lock()
 	idx := store.byEvent[intent.EventID]
 	store.intents[idx].MaxRetries = 2
 	store.mu.Unlock()
 
-	writer.Operations = nil // causes uncertain / retryable failure path for non-correlation
-	now := writer.now()
+	writer.Operations = nil
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
 	for i := 0; i < 3; i++ {
-		_ = writer.ReconcileInterruptedWrites(context.Background())
-		// Advance clock past backoff by clearing next_retry_at for the next pass.
-		store.mu.Lock()
-		if idx, ok := store.byEvent[intent.EventID]; ok {
-			store.intents[idx].NextRetryAt = nil
-			store.intents[idx].UpdatedAt = now.Add(time.Duration(i+1) * time.Second)
-		}
-		store.mu.Unlock()
+		_ = writer.RecoveryPass(context.Background())
+		advancePastLeaseAndBackoff(t, clock, writer.writerLease(), i+1)
 	}
 	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
 	if got.State != IntentQuarantined || got.LastErrorCode != ErrCodeRetriesExhausted {
@@ -239,6 +232,157 @@ func TestBoundedRecoveryRetriesAndExhaustion(t *testing.T) {
 		if row.EventID == intent.EventID {
 			t.Fatal("exhausted intent must not reappear in actionable list")
 		}
+	}
+}
+
+func TestRestartTenSecondsAfterCrashSkipsActiveLease(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "writer-a"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	if !intentLeaseHeld(intent, clock.Now()) {
+		t.Fatal("expected active lease after prepare")
+	}
+	// Simulate API restart 10s after crash: lease still valid for ~110s.
+	clock.Advance(10 * time.Second)
+	recovery := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "writer-b",
+		Lease: writer.writerLease(), Now: clock.Now, NewID: writer.NewID,
+		Operations: provingOps{},
+	}
+	if err := recovery.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentPersisted {
+		t.Fatalf("must not recover under active lease, state=%s", got.State)
+	}
+	if got.FencingToken != intent.FencingToken {
+		t.Fatalf("fencing must not bump under active lease: %d", got.FencingToken)
+	}
+}
+
+func TestAutomaticRecoveryAfterLeaseExpiration(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "writer-a"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	clock.Advance(10 * time.Second)
+	recovery := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "writer-b",
+		Lease: writer.writerLease(), Now: clock.Now, NewID: writer.NewID,
+		Operations: provingOps{},
+	}
+	_ = recovery.RecoveryPass(context.Background())
+	mid, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if mid.State != IntentPersisted {
+		t.Fatalf("premature recovery state=%s", mid.State)
+	}
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+	if err := recovery.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("auto recovery: %v", err)
+	}
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentAcknowledged {
+		t.Fatalf("expected ack after lease expiry recovery, state=%s", got.State)
+	}
+	if got.FencingToken <= intent.FencingToken {
+		t.Fatalf("recovery takeover must bump fencing: before=%d after=%d", intent.FencingToken, got.FencingToken)
+	}
+}
+
+type transientOps struct {
+	err error
+}
+
+func (t transientOps) SelectInferenceModelDeploymentOperation(context.Context, string) (entity.InferenceModelDeploymentOperation, error) {
+	if t.err != nil {
+		return entity.InferenceModelDeploymentOperation{}, t.err
+	}
+	return entity.InferenceModelDeploymentOperation{}, errors.New("FIRESTORE_ERROR")
+}
+
+func TestBackoffEligibilityAndRetrySuccess(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "recovery-worker"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	// Transient lookup failure keeps intent_persisted (no uncertain outbox) and schedules retry.
+	writer.Operations = transientOps{err: errors.New("FIRESTORE_ERROR")}
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+	if err := writer.RecoveryPass(context.Background()); err == nil {
+		t.Fatal("expected retryable recovery failure")
+	}
+	afterFail, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if afterFail.RetryCount != 1 || afterFail.NextRetryAt == nil {
+		t.Fatalf("expected scheduled retry, retry=%d next=%v", afterFail.RetryCount, afterFail.NextRetryAt)
+	}
+	if afterFail.State != IntentPersisted {
+		t.Fatalf("transient failure must not change state, got %s", afterFail.State)
+	}
+	// Still inside lease+backoff window: not eligible.
+	clock.Advance(time.Second)
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("ineligible pass must be quiet: %v", err)
+	}
+	still, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if still.RetryCount != 1 {
+		t.Fatalf("backoff must block retry, retry=%d", still.RetryCount)
+	}
+	// Become eligible and succeed without clearing NextRetryAt manually.
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 1)
+	writer.Operations = provingOps{} // MissingRecord => abort + retire
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("retry success: %v", err)
+	}
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentAcknowledged {
+		t.Fatalf("state=%s", got.State)
+	}
+}
+
+func TestRecoveryTakeoverRejectsStaleWriter(t *testing.T) {
+	original, store, clock := testWriterWithClock(t)
+	original.OwnerID = "writer-original"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	if err := original.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+		t.Fatal(err)
+	}
+	intent, _ := store.GetIntentByFact(context.Background(), "site-a", "tenant-a", op.ID, 1, FactCommitted)
+	beforeFence := intent.FencingToken
+
+	advancePastLeaseAndBackoff(t, clock, original.writerLease(), 0)
+	recovery := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "writer-recovery",
+		Lease: original.writerLease(), Now: clock.Now, NewID: original.NewID,
+		// Transient failure claims ownership without completing recovery.
+		Operations: transientOps{err: errors.New("FIRESTORE_ERROR")},
+	}
+	_ = recovery.RecoveryPass(context.Background())
+	claimed, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if claimed.OwnerID != "writer-recovery" || claimed.FencingToken <= beforeFence {
+		t.Fatalf("takeover owner=%s fence=%d want> %d", claimed.OwnerID, claimed.FencingToken, beforeFence)
+	}
+	// Original writer resumes after takeover — all protected mutations must fail.
+	if err := original.RecordTransition(context.Background(), op, sampleAttr()); err == nil {
+		t.Fatal("stale record must be rejected")
+	}
+	if err := original.AbortTransition(context.Background(), op); err == nil {
+		t.Fatal("stale abort must be rejected")
+	}
+	if err := original.MarkUncertain(context.Background(), op); err == nil {
+		t.Fatal("stale uncertain must be rejected")
+	}
+	if err := store.ScheduleRetry(context.Background(), intent.EventID, clock.Now(), ErrCodeFirestoreUncertain, "writer-original", beforeFence); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("stale schedule: %v", err)
+	}
+	fresh, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, fresh.State, IntentQuarantined, ErrCodeConflictingReplay, "writer-original", beforeFence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("stale quarantine CAS must not succeed")
 	}
 }
 
@@ -433,7 +577,7 @@ func TestRejectedOutboxCrashBeforeRetireRecoversStableIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentPersisted, IntentFirestoreAborted, "")
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, IntentPersisted, IntentFirestoreAborted, "", intent.OwnerID, intent.FencingToken)
 	if err != nil || !ok {
 		t.Fatalf("cas aborted ok=%v err=%v", ok, err)
 	}

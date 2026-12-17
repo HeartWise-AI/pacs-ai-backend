@@ -20,27 +20,65 @@ func init() {
 	logredact.SetKeyForTest("test-key-a7-2")
 }
 
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(start time.Time) *fakeClock {
+	return &fakeClock{now: start.UTC()}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 func testWriter(t *testing.T) (*DeploymentWriter, *MemoryDeploymentStore) {
+	t.Helper()
+	writer, store, _ := testWriterWithClock(t)
+	return writer, store
+}
+
+func testWriterWithClock(t *testing.T) (*DeploymentWriter, *MemoryDeploymentStore, *fakeClock) {
 	t.Helper()
 	t.Setenv("PACS_SITE_ID", "site-a")
 	store := NewMemoryDeploymentStore()
+	clock := newFakeClock(time.Unix(1700000000, 0).UTC())
 	ids := 0
 	writer := &DeploymentWriter{
 		Store:  store,
 		SiteID: "site-a",
-		Now:    func() time.Time { return time.Unix(1700000000, 0).UTC() },
+		Lease:  DefaultWriterLease,
+		Now:    clock.Now,
 		NewID: func() string {
 			ids++
 			return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", ids)
 		},
 	}
-	return writer, store
+	return writer, store, clock
 }
 
 // expireLeases simulates writer death after DefaultWriterLease so recovery may proceed.
+// Prefer advancing a fakeClock in new tests; this helper remains for older suites.
 func expireLeases(t *testing.T, store *MemoryDeploymentStore) {
 	t.Helper()
 	store.ClearWriterLeases()
+}
+
+func advancePastLeaseAndBackoff(t *testing.T, clock *fakeClock, lease time.Duration, retryCount int) {
+	t.Helper()
+	if lease <= 0 {
+		lease = DefaultWriterLease
+	}
+	clock.Advance(lease + recoveryBackoff(retryCount) + time.Second)
 }
 
 func sampleOperation(seq int64, status entity.InferenceModelDeploymentOperationStatus) entity.InferenceModelDeploymentOperation {

@@ -893,7 +893,7 @@ func (b medlogIntentBridge) MarkUncertain(ctx context.Context, op entity.Inferen
 }
 
 func (b medlogIntentBridge) ReconcileInterruptedWrites(ctx context.Context) error {
-	return b.writer.ReconcileInterruptedWrites(ctx)
+	return b.writer.RecoveryPass(ctx)
 }
 
 func (b medlogIntentBridge) BlocksUnsafeContinuation(ctx context.Context, op entity.InferenceModelDeploymentOperation) (bool, error) {

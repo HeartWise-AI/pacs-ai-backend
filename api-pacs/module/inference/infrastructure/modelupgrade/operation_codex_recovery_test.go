@@ -146,9 +146,9 @@ func TestAbortedIntermediateIntentAllowsLaterTransition(t *testing.T) {
 		ActorUserID: "user-1", CatalogVersionID: "cat",
 		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
 		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
-		Status: entity.InferenceModelDeploymentOperationRunning,
-		Stage:  entity.InferenceModelDeploymentStageValidate,
-		Sequence: 2, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		Status:               entity.InferenceModelDeploymentOperationRunning,
+		Stage:                entity.InferenceModelDeploymentStageValidate,
+		Sequence:             2, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
 		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
 	}
 	seed := base
@@ -250,9 +250,9 @@ func TestManagerDoubleAbortThenCommitSameSequence(t *testing.T) {
 		ActorUserID: "user-1", CatalogVersionID: "cat",
 		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
 		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
-		Status: entity.InferenceModelDeploymentOperationPending,
-		Stage:  entity.InferenceModelDeploymentStageResolveActive,
-		Sequence: 1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		Status:               entity.InferenceModelDeploymentOperationPending,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
 		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
 	}
 	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), seed)
@@ -362,6 +362,128 @@ func TestReconcileInterruptedFirestoreListingIsSystemic(t *testing.T) {
 	err = manager.ReconcileInterrupted(context.Background())
 	if !errors.Is(err, ErrSystemicDeploymentRecovery) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestReconcileInterruptedPerOperationFirestoreFailureIsNotSystemic(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-broken", TenantID: "tenant-a", ModelID: "registration-1",
+		Status:   entity.InferenceModelDeploymentOperationRunning,
+		Stage:    entity.InferenceModelDeploymentStageResolveActive,
+		Sequence: 1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	// Isolated per-operation update failure uses the same FirestoreError string as
+	// listing outages — classification must be typed, not string-matched.
+	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
+
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(run func()) { run() }
+
+	err = manager.ReconcileInterrupted(context.Background())
+	if err == nil {
+		t.Fatal("expected per-operation interrupt failure")
+	}
+	if errors.Is(err, ErrSystemicDeploymentRecovery) {
+		t.Fatalf("per-operation Firestore failure must not be systemic: %v", err)
+	}
+}
+
+func TestDeferredInterruptResumesAfterAuditResolves(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-deferred")
+	t.Setenv("PACS_SITE_ID", "site-a")
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "mgr-writer",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return fmt.Sprintf("dddddddd-bbbb-4ccc-8ddd-%012d", ids)
+		},
+	}
+	bridge := medlogIntentBridge{writer: writer}
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-deferred", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationRunning,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	attr := medlog.DeploymentAttributionInput{
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", Origin: "authenticated",
+	}
+	if err := writer.PrepareTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("prepare: %v last=%s", err, writer.LastErrorCode())
+	}
+	_ = writer.MarkUncertain(context.Background(), op)
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", op.TenantID, op.ID, op.Sequence, medlog.FactCommitted)
+	if err != nil || intent.State != medlog.IntentFirestoreUncertain {
+		t.Fatalf("uncertain intent=%+v err=%v", intent, err)
+	}
+
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(run func()) { run() }
+
+	if err := manager.ReconcileInterrupted(context.Background()); err != nil {
+		t.Fatalf("startup reconcile: %v", err)
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationRunning {
+		t.Fatal("unsafe audit must defer interrupt")
+	}
+	manager.deferredMu.Lock()
+	_, deferred := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if !deferred {
+		t.Fatal("expected deferred interrupt entry")
+	}
+
+	// Resolve the blocking intent locally, then resume only the deferred interrupt.
+	intent, err = store.GetIntentByFact(context.Background(), "site-a", op.TenantID, op.ID, op.Sequence, medlog.FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, intent.State, medlog.IntentAcknowledged, "", intent.OwnerID, intent.FencingToken)
+	if err != nil || !ok {
+		t.Fatalf("ack resolve ok=%v err=%v", ok, err)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("deferred: %v", err)
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationInterrupted {
+		t.Fatalf("status=%s", repo.snapshot(op.ID).Status)
 	}
 }
 

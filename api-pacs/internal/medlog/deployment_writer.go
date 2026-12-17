@@ -25,12 +25,16 @@ type DeploymentWriter struct {
 	Operations OperationSequenceReader // optional; used by reconciliation
 	SiteID     string
 	OwnerID    string
+	Lease      time.Duration // zero => DefaultWriterLease
 	Now        func() time.Time
 	NewID      func() string
 
 	unavailable atomic.Bool
 	mu          sync.Mutex
 	lastError   string
+	ownerOnce   sync.Once
+	ownerValue  string
+	recovering  atomic.Bool // single-flight for RunRecovery passes
 
 	// Test hooks for crash-boundary injection. Nil means no injection.
 	FailBeforePrepare func() error
@@ -68,13 +72,46 @@ func (w *DeploymentWriter) ownerID() string {
 	if trimmed := strings.TrimSpace(w.OwnerID); trimmed != "" {
 		return trimmed
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if trimmed := strings.TrimSpace(w.OwnerID); trimmed != "" {
-		return trimmed
+	w.ownerOnce.Do(func() {
+		w.ownerValue = w.newID()
+	})
+	return w.ownerValue
+}
+
+func (w *DeploymentWriter) writerLease() time.Duration {
+	if w.Lease > 0 {
+		return w.Lease
 	}
-	w.OwnerID = w.newID()
-	return w.OwnerID
+	return DefaultWriterLease
+}
+
+// assertLiveWriterOwnership renews the lease for the preparing writer and
+// rejects mutations after another worker has claimed recovery ownership.
+func (w *DeploymentWriter) assertLiveWriterOwnership(ctx context.Context, intent *DeploymentIntent) error {
+	if intent == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	owner := w.ownerID()
+	if intent.OwnerID != "" && intent.OwnerID != owner {
+		w.markFailure(ErrCodeLeaseHeld)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if intent.OwnerID == "" {
+		intent.OwnerID = owner
+	}
+	if intent.FencingToken <= 0 {
+		intent.FencingToken = 1
+	}
+	ok, err := w.Store.RenewWriterLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken, w.now(), w.writerLease())
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if !ok {
+		w.markFailure(ErrCodeLeaseHeld)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return nil
 }
 
 func (w *DeploymentWriter) siteID() (string, error) {
@@ -239,8 +276,11 @@ func (w *DeploymentWriter) AbortTransition(
 	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
 		return nil
 	}
+	if err := w.assertLiveWriterOwnership(ctx, &intent); err != nil {
+		return err
+	}
 	if intent.State != IntentFirestoreAborted {
-		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreAborted, "")
+		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreAborted, "", intent.OwnerID, intent.FencingToken)
 		if casErr != nil {
 			w.markFailure(ErrCodeLocalUnavailable)
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -275,7 +315,10 @@ func (w *DeploymentWriter) MarkUncertain(
 		w.markFailure(ErrCodeUnsafeContinuation)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
+	if err := w.assertLiveWriterOwnership(ctx, &intent); err != nil {
+		return err
+	}
+	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreUncertain, ErrCodeFirestoreUncertain, intent.OwnerID, intent.FencingToken)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -323,8 +366,11 @@ func (w *DeploymentWriter) RecordTransition(
 		w.markSuccess()
 		return nil
 	}
+	if err := w.assertLiveWriterOwnership(ctx, &intent); err != nil {
+		return err
+	}
 	if intent.State != IntentFirestoreCommitted && intent.State != IntentMedLogAppended {
-		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreCommitted, "")
+		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentFirestoreCommitted, "", intent.OwnerID, intent.FencingToken)
 		if casErr != nil {
 			w.markFailure(ErrCodeLocalUnavailable)
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -366,7 +412,7 @@ func (w *DeploymentWriter) RecordTransition(
 		if err := w.appendDocument(ctx, &doc, intent.PayloadDigest, intent.DedupeKey); err != nil {
 			return err
 		}
-		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "")
+		ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "", intent.OwnerID, intent.FencingToken)
 		if casErr != nil {
 			w.markFailure(ErrCodeLocalUnavailable)
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -405,7 +451,7 @@ func (w *DeploymentWriter) RecordTransition(
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 	}
-	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, IntentMedLogAppended, IntentAcknowledged, "")
+	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, IntentMedLogAppended, IntentAcknowledged, "", intent.OwnerID, intent.FencingToken)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -422,7 +468,7 @@ func (w *DeploymentWriter) RecordTransition(
 		}
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	_ = w.Store.ReleaseLease(ctx, intent.EventID)
+	_ = w.Store.ReleaseLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken)
 	w.markSuccess()
 	_ = attr // attribution already sealed into the prepared document
 	return nil
@@ -469,7 +515,7 @@ func (w *DeploymentWriter) RecordDenied(
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 	}
-	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentPersisted, IntentFirestoreCommitted, "")
+	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentPersisted, IntentFirestoreCommitted, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -494,7 +540,7 @@ func (w *DeploymentWriter) RecordDenied(
 	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
 		return err
 	}
-	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "")
+	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -502,7 +548,7 @@ func (w *DeploymentWriter) RecordDenied(
 	if !ok {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentMedLogAppended, IntentAcknowledged, "")
+	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentMedLogAppended, IntentAcknowledged, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -510,7 +556,7 @@ func (w *DeploymentWriter) RecordDenied(
 	if !ok {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	_ = w.Store.ReleaseLease(ctx, doc.EventID)
+	_ = w.Store.ReleaseLease(ctx, doc.EventID, w.ownerID(), 1)
 	w.markSuccess()
 	return nil
 }
@@ -563,7 +609,7 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 	}
-	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentPersisted, IntentFirestoreCommitted, "")
+	ok, casErr := w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentPersisted, IntentFirestoreCommitted, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -590,7 +636,7 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 	if err := w.appendDocument(ctx, doc, digest, dedupe); err != nil {
 		return err
 	}
-	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "")
+	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentFirestoreCommitted, IntentMedLogAppended, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -598,7 +644,7 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 	if !ok {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentMedLogAppended, IntentAcknowledged, "")
+	ok, casErr = w.Store.UpdateIntentStateCAS(ctx, doc.EventID, IntentMedLogAppended, IntentAcknowledged, "", w.ownerID(), 1)
 	if casErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -606,7 +652,7 @@ func (w *DeploymentWriter) RecordUnknownHostChange(
 	if !ok {
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	_ = w.Store.ReleaseLease(ctx, doc.EventID)
+	_ = w.Store.ReleaseLease(ctx, doc.EventID, w.ownerID(), 1)
 	w.markSuccess()
 	return nil
 }
@@ -643,7 +689,7 @@ func (w *DeploymentWriter) persistIntent(ctx context.Context, doc *Document, tra
 		w.markFailure(ErrCodeValidationRejected)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	leaseExpires := w.now().Add(DefaultWriterLease)
+	leaseExpires := w.now().Add(w.writerLease())
 	intent := DeploymentIntent{
 		IntentID:         w.newID(),
 		EventID:          doc.EventID,
@@ -724,7 +770,7 @@ func (w *DeploymentWriter) quarantineConflict(ctx context.Context, intent Deploy
 		log.Printf("[medlog-deployment] event=quarantine reason_code=%s site_id=%s", ErrCodeConflictingReplay, intent.SiteID)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, err := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentQuarantined, ErrCodeConflictingReplay)
+	ok, err := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, intent.State, IntentQuarantined, ErrCodeConflictingReplay, intent.OwnerID, intent.FencingToken)
 	if err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)

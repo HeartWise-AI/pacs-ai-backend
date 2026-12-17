@@ -1,6 +1,7 @@
 package medlog
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"api-pacs/module/inference/domain/entity"
 )
 
 func migrationRoot(t *testing.T) string {
@@ -154,6 +157,40 @@ func TestMigration000028IsAdditiveAndDataPreserving(t *testing.T) {
 	if strings.Contains(downText, "DELETE FROM") {
 		t.Fatal("down migration must not delete rows")
 	}
+	if strings.Contains(downText, "DROP COLUMN") {
+		t.Fatal("down migration must retain fencing/attempt columns")
+	}
+	if strings.Contains(downText, "medlog_deployment_intents_fact_key") {
+		t.Fatal("down migration must not restore incompatible non-partial uniqueness")
+	}
+	if !strings.Contains(downText, "DEPLOYMENT_AUDIT_WRITER=a5") {
+		t.Fatal("down migration must document writer rollback to a5")
+	}
+}
+
+func TestMigration000028DowngradeKeepsMultipleRejectedAttempts(t *testing.T) {
+	// Behavioral coverage: two rejected attempts at one sequence remain distinct
+	// under the post-000028 uniqueness model; downgrade must not restore the
+	// old (site,tenant,op,seq,fact_kind) unique constraint that would reject them.
+	writer, store := testWriter(t)
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	for i := 0; i < 2; i++ {
+		if err := writer.PrepareTransition(context.Background(), op, sampleAttr()); err != nil {
+			t.Fatalf("prepare %d: %v", i+1, err)
+		}
+		if err := writer.AbortTransition(context.Background(), op); err != nil {
+			t.Fatalf("abort %d: %v", i+1, err)
+		}
+	}
+	rejected := 0
+	for _, doc := range store.OutboxDocuments() {
+		if doc.Deployment != nil && doc.Deployment.FactKind == FactRejected {
+			rejected++
+		}
+	}
+	if rejected != 2 {
+		t.Fatalf("rejected=%d want 2 (downgrade must keep attempt-scoped evidence)", rejected)
+	}
 }
 
 func TestMigration000027IsAdditiveAndDataPreserving(t *testing.T) {
@@ -243,6 +280,8 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		sqlDeploymentScheduleRetry,
 		sqlDeploymentMarkRetriesExhausted,
 		sqlDeploymentReleaseLease,
+		sqlDeploymentClaimRecoveryOwnership,
+		sqlDeploymentRenewWriterLease,
 		sqlDeploymentHasBlockingIntent,
 		sqlDeploymentHasOpenIntent,
 		sqlDeploymentAppendOutbox,
@@ -259,9 +298,9 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"event_id":  "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
 		"site_id":   "site-a", "tenant_id": "tenant-a", "operation_id": "operation-1",
 		"operation_seq": int64(1), "fact_kind": FactCommitted,
-		"attempt_id": "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff",
+		"attempt_id":     "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff",
 		"payload_digest": strings.Repeat("a", 64), "transition_digest": strings.Repeat("b", 64),
-		"state": IntentPersisted,
+		"state":    IntentPersisted,
 		"document": "{}", "dedupe_key": "deploy:site-a:tenant-a:operation-1:1:committed",
 		"last_error_code": nil, "owner_id": "owner-1", "lease_expires_at": testNow,
 		"fencing_token": int64(1), "max_retries": DefaultMaxRecoveryRetries,
@@ -269,13 +308,13 @@ func TestDeploymentIntentSQLSurvivesNamedQueryCompilation(t *testing.T) {
 		"event_time": testNow, "producer": ProducerAPIPacs,
 		"deployment_payload_digest": strings.Repeat("a", 64),
 		"source":                    "{}", "request_digest": strings.Repeat("a", 64),
-		"limit":                     100,
-		"reason_code":               ErrCodeConflictingReplay,
-		"from_state":                IntentPersisted,
-		"to_state":                  IntentFirestoreCommitted,
-		"after_updated_at":          time.Time{},
-		"after_intent_id":           "",
-		"now":                       testNow,
+		"limit":            100,
+		"reason_code":      ErrCodeConflictingReplay,
+		"from_state":       IntentPersisted,
+		"to_state":         IntentFirestoreCommitted,
+		"after_updated_at": time.Time{},
+		"after_intent_id":  "",
+		"now":              testNow,
 	}
 	if len(statements) < 19 {
 		t.Fatalf("expected all named deployment SQL constants, got %d", len(statements))

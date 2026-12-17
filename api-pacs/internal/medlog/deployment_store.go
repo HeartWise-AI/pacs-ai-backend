@@ -23,12 +23,14 @@ type DeploymentStore interface {
 	GetIntentByFact(ctx context.Context, siteID, tenantID, operationID string, operationSeq int64, factKind string) (DeploymentIntent, error)
 	GetIntentByEventID(ctx context.Context, eventID string) (DeploymentIntent, error)
 	UpdateIntentState(ctx context.Context, eventID, state, errorCode string) error
-	UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error)
-	RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error
+	UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode, ownerID string, fencingToken int64) (bool, error)
+	RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey, ownerID string, fencingToken int64) error
 	ListActionableIntents(ctx context.Context, siteID string, limit int, afterUpdatedAt time.Time, afterIntentID string, now time.Time) ([]DeploymentIntent, error)
-	ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode string) error
-	MarkRetriesExhausted(ctx context.Context, eventID string, errorCode string) error
-	ReleaseLease(ctx context.Context, eventID string) error
+	ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode, ownerID string, fencingToken int64) error
+	MarkRetriesExhausted(ctx context.Context, eventID string, errorCode, ownerID string, fencingToken int64) error
+	ReleaseLease(ctx context.Context, eventID, ownerID string, fencingToken int64) error
+	ClaimRecoveryOwnership(ctx context.Context, eventID, ownerID string, now time.Time, lease time.Duration) (DeploymentIntent, bool, error)
+	RenewWriterLease(ctx context.Context, eventID, ownerID string, fencingToken int64, now time.Time, lease time.Duration) (bool, error)
 	HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	HasOpenIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error)
 	AppendOutbox(ctx context.Context, doc *Document, digest, dedupeKey string) error
@@ -107,7 +109,9 @@ const (
 		       lease_expires_at = CASE WHEN :to_state = 'acknowledged' THEN NULL ELSE lease_expires_at END,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
-		   AND state = :from_state`
+		   AND state = :from_state
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
 
 	sqlDeploymentRetireAbortedIntent = `
 		UPDATE medlog_deployment_intents
@@ -123,7 +127,9 @@ const (
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
 		   AND state = 'firestore_aborted'
-		   AND fact_kind = 'committed'`
+		   AND fact_kind = 'committed'
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
 
 	sqlDeploymentListActionableIntents = `
 		SELECT CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
@@ -155,7 +161,9 @@ const (
 		       attempts = attempts + 1,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
-		   AND state NOT IN ('acknowledged', 'quarantined')`
+		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
 
 	sqlDeploymentMarkRetriesExhausted = `
 		UPDATE medlog_deployment_intents
@@ -167,14 +175,37 @@ const (
 		       lease_expires_at = NULL,
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
-		   AND state NOT IN ('acknowledged', 'quarantined')`
+		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
 
 	sqlDeploymentReleaseLease = `
 		UPDATE medlog_deployment_intents
 		   SET owner_id = NULL,
 		       lease_expires_at = NULL,
 		       updated_at = now()
-		 WHERE event_id = CAST(:event_id AS uuid)`
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
+
+	sqlDeploymentClaimRecoveryOwnership = `
+		UPDATE medlog_deployment_intents
+		   SET owner_id = :owner_id,
+		       lease_expires_at = :lease_expires_at,
+		       fencing_token = fencing_token + 1,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND (lease_expires_at IS NULL OR lease_expires_at <= :now)`
+
+	sqlDeploymentRenewWriterLease = `
+		UPDATE medlog_deployment_intents
+		   SET lease_expires_at = :lease_expires_at,
+		       updated_at = now()
+		 WHERE event_id = CAST(:event_id AS uuid)
+		   AND state NOT IN ('acknowledged', 'quarantined')
+		   AND COALESCE(owner_id, '') = :owner_id
+		   AND fencing_token = :fencing_token`
 
 	sqlDeploymentGetOutboxDigest = `
 		SELECT deployment_payload_digest
@@ -439,14 +470,15 @@ func (store *MemoryDeploymentStore) UpdateIntentState(_ context.Context, eventID
 	return nil
 }
 
-func (store *MemoryDeploymentStore) UpdateIntentStateCAS(_ context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
+func (store *MemoryDeploymentStore) UpdateIntentStateCAS(_ context.Context, eventID, fromState, toState, errorCode, ownerID string, fencingToken int64) (bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
 	if !ok {
 		return false, sql.ErrNoRows
 	}
-	if store.intents[idx].State != fromState {
+	intent := store.intents[idx]
+	if intent.State != fromState || intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
 		return false, nil
 	}
 	store.intents[idx].State = toState
@@ -464,7 +496,7 @@ func (store *MemoryDeploymentStore) UpdateIntentStateCAS(_ context.Context, even
 	return true, nil
 }
 
-func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error {
+func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey, ownerID string, fencingToken int64) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
@@ -474,6 +506,9 @@ func (store *MemoryDeploymentStore) RetireAbortedIntent(_ context.Context, event
 	intent := store.intents[idx]
 	if intent.State != IntentFirestoreAborted || intent.FactKind != FactCommitted {
 		return ErrIntentStateConflict
+	}
+	if intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
+		return ErrStaleFencingToken
 	}
 	oldKey := committedFactKey(intent.SiteID, intent.TenantID, intent.OperationID, intent.OperationSeq)
 	if intent.AttemptID == "" {
@@ -549,7 +584,7 @@ func (store *MemoryDeploymentStore) ListActionableIntents(_ context.Context, sit
 	return out, nil
 }
 
-func (store *MemoryDeploymentStore) ScheduleRetry(_ context.Context, eventID string, now time.Time, errorCode string) error {
+func (store *MemoryDeploymentStore) ScheduleRetry(_ context.Context, eventID string, now time.Time, errorCode, ownerID string, fencingToken int64) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
@@ -559,6 +594,9 @@ func (store *MemoryDeploymentStore) ScheduleRetry(_ context.Context, eventID str
 	intent := store.intents[idx]
 	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
 		return nil
+	}
+	if intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
+		return ErrStaleFencingToken
 	}
 	intent.RetryCount++
 	next := now.Add(recoveryBackoff(intent.RetryCount))
@@ -570,7 +608,7 @@ func (store *MemoryDeploymentStore) ScheduleRetry(_ context.Context, eventID str
 	return nil
 }
 
-func (store *MemoryDeploymentStore) MarkRetriesExhausted(_ context.Context, eventID string, errorCode string) error {
+func (store *MemoryDeploymentStore) MarkRetriesExhausted(_ context.Context, eventID string, errorCode, ownerID string, fencingToken int64) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
@@ -580,6 +618,9 @@ func (store *MemoryDeploymentStore) MarkRetriesExhausted(_ context.Context, even
 	intent := store.intents[idx]
 	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
 		return nil
+	}
+	if intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
+		return ErrStaleFencingToken
 	}
 	now := time.Now().UTC()
 	intent.State = IntentQuarantined
@@ -593,17 +634,71 @@ func (store *MemoryDeploymentStore) MarkRetriesExhausted(_ context.Context, even
 	return nil
 }
 
-func (store *MemoryDeploymentStore) ReleaseLease(_ context.Context, eventID string) error {
+func (store *MemoryDeploymentStore) ReleaseLease(_ context.Context, eventID, ownerID string, fencingToken int64) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
 	if !ok {
 		return sql.ErrNoRows
 	}
+	intent := store.intents[idx]
+	if intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
+		return ErrStaleFencingToken
+	}
 	store.intents[idx].OwnerID = ""
 	store.intents[idx].LeaseExpiresAt = nil
 	store.intents[idx].UpdatedAt = time.Now().UTC()
 	return nil
+}
+
+func (store *MemoryDeploymentStore) ClaimRecoveryOwnership(_ context.Context, eventID, ownerID string, now time.Time, lease time.Duration) (DeploymentIntent, bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return DeploymentIntent{}, false, sql.ErrNoRows
+	}
+	intent := store.intents[idx]
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		return intent, false, nil
+	}
+	if intentLeaseHeld(intent, now) {
+		return intent, false, nil
+	}
+	if lease <= 0 {
+		lease = DefaultWriterLease
+	}
+	expires := now.UTC().Add(lease)
+	intent.OwnerID = strings.TrimSpace(ownerID)
+	intent.LeaseExpiresAt = &expires
+	intent.FencingToken++
+	intent.UpdatedAt = now.UTC()
+	store.intents[idx] = intent
+	return intent, true, nil
+}
+
+func (store *MemoryDeploymentStore) RenewWriterLease(_ context.Context, eventID, ownerID string, fencingToken int64, now time.Time, lease time.Duration) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	idx, ok := store.byEvent[strings.TrimSpace(eventID)]
+	if !ok {
+		return false, sql.ErrNoRows
+	}
+	intent := store.intents[idx]
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		return false, nil
+	}
+	if intent.OwnerID != strings.TrimSpace(ownerID) || intent.FencingToken != fencingToken {
+		return false, nil
+	}
+	if lease <= 0 {
+		lease = DefaultWriterLease
+	}
+	expires := now.UTC().Add(lease)
+	intent.LeaseExpiresAt = &expires
+	intent.UpdatedAt = now.UTC()
+	store.intents[idx] = intent
+	return true, nil
 }
 
 func (store *MemoryDeploymentStore) HasBlockingIntent(_ context.Context, siteID, tenantID, operationID string) (bool, error) {
@@ -741,12 +836,13 @@ func (store *MemoryDeploymentStore) IntentCount() int {
 	return len(store.intents)
 }
 
-// ClearWriterLeases drops ownership/lease fields (tests simulate writer death).
+// ClearWriterLeases expires leases without clearing owner_id (tests simulate
+// writer death after the lease duration). Ownership takeover still requires
+// ClaimRecoveryOwnership to bump fencing_token.
 func (store *MemoryDeploymentStore) ClearWriterLeases() {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	for i := range store.intents {
-		store.intents[i].OwnerID = ""
 		store.intents[i].LeaseExpiresAt = nil
 	}
 }
@@ -793,24 +889,24 @@ func (store *PostgresDeploymentStore) InsertIntent(ctx context.Context, intent D
 		intent.MaxRetries = DefaultMaxRecoveryRetries
 	}
 	_, err := store.DB.NamedExecContext(ctx, sqlDeploymentInsertIntent, map[string]interface{}{
-		"intent_id":          intent.IntentID,
-		"event_id":           intent.EventID,
-		"site_id":            intent.SiteID,
-		"tenant_id":          intent.TenantID,
-		"operation_id":       intent.OperationID,
-		"operation_seq":      intent.OperationSeq,
-		"fact_kind":          intent.FactKind,
-		"attempt_id":         intent.AttemptID,
-		"payload_digest":     intent.PayloadDigest,
-		"transition_digest":  intent.TransitionDigest,
-		"state":              intent.State,
-		"document":           string(intent.Document),
-		"dedupe_key":         intent.DedupeKey,
-		"last_error_code":    nullString(intent.LastErrorCode),
-		"owner_id":           nullString(intent.OwnerID),
-		"lease_expires_at":   intent.LeaseExpiresAt,
-		"fencing_token":      intent.FencingToken,
-		"max_retries":        intent.MaxRetries,
+		"intent_id":         intent.IntentID,
+		"event_id":          intent.EventID,
+		"site_id":           intent.SiteID,
+		"tenant_id":         intent.TenantID,
+		"operation_id":      intent.OperationID,
+		"operation_seq":     intent.OperationSeq,
+		"fact_kind":         intent.FactKind,
+		"attempt_id":        intent.AttemptID,
+		"payload_digest":    intent.PayloadDigest,
+		"transition_digest": intent.TransitionDigest,
+		"state":             intent.State,
+		"document":          string(intent.Document),
+		"dedupe_key":        intent.DedupeKey,
+		"last_error_code":   nullString(intent.LastErrorCode),
+		"owner_id":          nullString(intent.OwnerID),
+		"lease_expires_at":  intent.LeaseExpiresAt,
+		"fencing_token":     intent.FencingToken,
+		"max_retries":       intent.MaxRetries,
 	})
 	return classifyDeploymentUnique(err)
 }
@@ -849,12 +945,14 @@ func (store *PostgresDeploymentStore) UpdateIntentState(ctx context.Context, eve
 	return err
 }
 
-func (store *PostgresDeploymentStore) UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
+func (store *PostgresDeploymentStore) UpdateIntentStateCAS(ctx context.Context, eventID, fromState, toState, errorCode, ownerID string, fencingToken int64) (bool, error) {
 	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentUpdateIntentStateCAS, map[string]interface{}{
 		"event_id":        eventID,
 		"from_state":      fromState,
 		"to_state":        toState,
 		"last_error_code": nullString(errorCode),
+		"owner_id":        strings.TrimSpace(ownerID),
+		"fencing_token":   fencingToken,
 	})
 	if err != nil {
 		return false, err
@@ -866,12 +964,14 @@ func (store *PostgresDeploymentStore) UpdateIntentStateCAS(ctx context.Context, 
 	return affected > 0, nil
 }
 
-func (store *PostgresDeploymentStore) RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey string) error {
+func (store *PostgresDeploymentStore) RetireAbortedIntent(ctx context.Context, eventID, rejectedDigest string, rejectedDocument []byte, rejectedDedupeKey, ownerID string, fencingToken int64) error {
 	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentRetireAbortedIntent, map[string]interface{}{
 		"event_id":       eventID,
 		"payload_digest": rejectedDigest,
 		"document":       string(rejectedDocument),
 		"dedupe_key":     rejectedDedupeKey,
+		"owner_id":       strings.TrimSpace(ownerID),
+		"fencing_token":  fencingToken,
 	})
 	if err != nil {
 		return classifyDeploymentUnique(err)
@@ -906,24 +1006,18 @@ func (store *PostgresDeploymentStore) ListActionableIntents(ctx context.Context,
 	return rows, err
 }
 
-func (store *PostgresDeploymentStore) ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode string) error {
+func (store *PostgresDeploymentStore) ScheduleRetry(ctx context.Context, eventID string, now time.Time, errorCode, ownerID string, fencingToken int64) error {
 	intent, err := store.GetIntentByEventID(ctx, eventID)
 	if err != nil {
 		return err
 	}
 	nextRetry := now.Add(recoveryBackoff(intent.RetryCount + 1))
-	_, err = store.DB.NamedExecContext(ctx, sqlDeploymentScheduleRetry, map[string]interface{}{
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentScheduleRetry, map[string]interface{}{
 		"event_id":        eventID,
 		"next_retry_at":   nextRetry.UTC(),
 		"last_error_code": nullString(errorCode),
-	})
-	return err
-}
-
-func (store *PostgresDeploymentStore) MarkRetriesExhausted(ctx context.Context, eventID string, errorCode string) error {
-	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentMarkRetriesExhausted, map[string]interface{}{
-		"event_id":        eventID,
-		"last_error_code": nullString(errorCode),
+		"owner_id":        strings.TrimSpace(ownerID),
+		"fencing_token":   fencingToken,
 	})
 	if err != nil {
 		return err
@@ -933,16 +1027,98 @@ func (store *PostgresDeploymentStore) MarkRetriesExhausted(ctx context.Context, 
 		return err
 	}
 	if affected == 0 {
-		return ErrIntentStateConflict
+		return ErrStaleFencingToken
 	}
 	return nil
 }
 
-func (store *PostgresDeploymentStore) ReleaseLease(ctx context.Context, eventID string) error {
-	_, err := store.DB.NamedExecContext(ctx, sqlDeploymentReleaseLease, map[string]interface{}{
-		"event_id": eventID,
+func (store *PostgresDeploymentStore) MarkRetriesExhausted(ctx context.Context, eventID string, errorCode, ownerID string, fencingToken int64) error {
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentMarkRetriesExhausted, map[string]interface{}{
+		"event_id":        eventID,
+		"last_error_code": nullString(errorCode),
+		"owner_id":        strings.TrimSpace(ownerID),
+		"fencing_token":   fencingToken,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrStaleFencingToken
+	}
+	return nil
+}
+
+func (store *PostgresDeploymentStore) ReleaseLease(ctx context.Context, eventID, ownerID string, fencingToken int64) error {
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentReleaseLease, map[string]interface{}{
+		"event_id":      eventID,
+		"owner_id":      strings.TrimSpace(ownerID),
+		"fencing_token": fencingToken,
+	})
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrStaleFencingToken
+	}
+	return nil
+}
+
+func (store *PostgresDeploymentStore) ClaimRecoveryOwnership(ctx context.Context, eventID, ownerID string, now time.Time, lease time.Duration) (DeploymentIntent, bool, error) {
+	if lease <= 0 {
+		lease = DefaultWriterLease
+	}
+	expires := now.UTC().Add(lease)
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentClaimRecoveryOwnership, map[string]interface{}{
+		"event_id":         eventID,
+		"owner_id":         strings.TrimSpace(ownerID),
+		"lease_expires_at": expires,
+		"now":              now.UTC(),
+	})
+	if err != nil {
+		return DeploymentIntent{}, false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return DeploymentIntent{}, false, err
+	}
+	if affected == 0 {
+		intent, getErr := store.GetIntentByEventID(ctx, eventID)
+		return intent, false, getErr
+	}
+	intent, err := store.GetIntentByEventID(ctx, eventID)
+	if err != nil {
+		return DeploymentIntent{}, false, err
+	}
+	return intent, true, nil
+}
+
+func (store *PostgresDeploymentStore) RenewWriterLease(ctx context.Context, eventID, ownerID string, fencingToken int64, now time.Time, lease time.Duration) (bool, error) {
+	if lease <= 0 {
+		lease = DefaultWriterLease
+	}
+	expires := now.UTC().Add(lease)
+	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentRenewWriterLease, map[string]interface{}{
+		"event_id":         eventID,
+		"owner_id":         strings.TrimSpace(ownerID),
+		"fencing_token":    fencingToken,
+		"lease_expires_at": expires,
+	})
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 func (store *PostgresDeploymentStore) HasBlockingIntent(ctx context.Context, siteID, tenantID, operationID string) (bool, error) {

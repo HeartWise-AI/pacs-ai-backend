@@ -776,7 +776,9 @@ func (bridge medlogAuditBridge) MarkUncertain(
 }
 
 func (bridge medlogAuditBridge) ReconcileInterruptedWrites(ctx context.Context) error {
-	return bridge.writer.ReconcileInterruptedWrites(ctx)
+	// Single-flight recovery pass so startup and the background loop never
+	// overlap ownership of the same reconcile sweep.
+	return bridge.writer.RecoveryPass(ctx)
 }
 
 func (bridge medlogAuditBridge) BlocksUnsafeContinuation(
@@ -1464,6 +1466,12 @@ func registerHandlers() {
 				validationErr,
 			)
 		}
+		// Lifecycle-managed MedLog recovery: expired leases and due retries
+		// without requiring another API restart. No-op for the default A5 writer.
+		go modelDeploymentOperations.RunBackgroundRecovery(
+			context.Background(),
+			modelUpgradeDuration("MODEL_DEPLOYMENT_AUDIT_RECOVERY_INTERVAL_SECONDS", 15*time.Second),
+		)
 		if retention != nil {
 			retention.Busy = modelDeploymentOperations.HasActiveDeployment
 			go retention.Run(context.Background())
@@ -1495,16 +1503,9 @@ func isSystemicDeploymentRecoveryFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, medlog.ErrSystemicRecovery) ||
+	return errors.Is(err, medlog.ErrSystemicRecovery) ||
 		errors.Is(err, medlog.ErrLocalDurability) ||
-		errors.Is(err, modelupgrade.ErrSystemicDeploymentRecovery) {
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, medlog.ErrSystemicRecovery.Error()) ||
-		strings.Contains(msg, medlog.ErrLocalDurability.Error()) ||
-		strings.Contains(msg, modelupgrade.ErrSystemicDeploymentRecovery.Error()) ||
-		strings.Contains(msg, apiError.FirestoreError)
+		errors.Is(err, modelupgrade.ErrSystemicDeploymentRecovery)
 }
 
 func modelUpgradeImageNamespace() string {

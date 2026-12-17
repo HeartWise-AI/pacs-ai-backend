@@ -419,15 +419,21 @@ the operator running the import.
 - Crash recovery is site-scoped and paginated (migrations `000027`/`000028`).
   Quarantines are operator-only. Commit proof uses one canonical Firestore
   `transition_receipts/{sequence}` digest prepared before mutation. Active
-  writers hold leases so recovery cannot abort in-flight commits. Aborted
-  attempts use `attempt_id` (intent + outbox attempt-scoped dedupe) so multiple
-  rejections at one sequence preserve evidence. Bounded retries with backoff
-  exhaust into operator-visible
-  `RETRIES_EXHAUSTED` without starving other operations. Correlation
-  denials/host observations recover their original fact meaning.
-- Startup fatals on systemic durability or global Firestore listing failures;
-  isolated per-operation recovery gaps keep those operations blocked without
-  stopping healthy ones.
+  writers hold leases with monotonically increasing `fencing_token` on recovery
+  takeover so stale writers cannot mutate after claim. Aborted attempts use
+  `attempt_id` (intent + outbox attempt-scoped dedupe) so multiple rejections
+  at one sequence preserve evidence. Bounded retries with backoff exhaust into
+  operator-visible `RETRIES_EXHAUSTED` without starving other operations. A
+  cancellable background recovery loop (started with the MedLog writer)
+  consumes expired leases and due `next_retry_at` rows without another restart.
+  Correlation denials/host observations recover their original fact meaning.
+- Startup fatals only on typed systemic failures (`ErrSystemicRecovery` /
+  `ErrSystemicDeploymentRecovery` / local durability) — never by string-matching
+  `FIRESTORE_ERROR`. Isolated per-operation recovery gaps keep those operations
+  blocked without stopping healthy ones.
+- Migration `000028` downgrade is data-preserving: it drops only additive
+  indexes and retains fencing/attempt columns and evidence. Application
+  rollback is `DEPLOYMENT_AUDIT_WRITER=a5` with schema/evidence intact.
 - Transition receipts are written even when `DEPLOYMENT_AUDIT_WRITER=a5`
   (intentional, additive, lock/history-safe).
 - Recovery state machine, failure-boundary matrix, quarantine procedure, and

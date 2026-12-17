@@ -103,6 +103,13 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 }
 
 func (w *DeploymentWriter) scheduleOrExhaustRetry(ctx context.Context, intent DeploymentIntent, now time.Time, cause error) error {
+	// Reload after claim so fencing_token/owner match the recovery worker.
+	current, err := w.Store.GetIntentByEventID(ctx, intent.EventID)
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return err
+	}
+	intent = current
 	maxRetries := intent.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = DefaultMaxRecoveryRetries
@@ -112,14 +119,14 @@ func (w *DeploymentWriter) scheduleOrExhaustRetry(ctx context.Context, intent De
 		errorCode = ErrCodeLocalUnavailable
 	}
 	if intent.RetryCount >= maxRetries {
-		if markErr := w.Store.MarkRetriesExhausted(ctx, intent.EventID, ErrCodeRetriesExhausted); markErr != nil {
+		if markErr := w.Store.MarkRetriesExhausted(ctx, intent.EventID, ErrCodeRetriesExhausted, intent.OwnerID, intent.FencingToken); markErr != nil {
 			w.markFailure(ErrCodeLocalUnavailable)
 			return errors.Join(ErrRetriesExhausted, markErr)
 		}
 		w.markFailure(ErrCodeRetriesExhausted)
 		return ErrRetriesExhausted
 	}
-	if scheduleErr := w.Store.ScheduleRetry(ctx, intent.EventID, now, errorCode); scheduleErr != nil {
+	if scheduleErr := w.Store.ScheduleRetry(ctx, intent.EventID, now, errorCode, intent.OwnerID, intent.FencingToken); scheduleErr != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return scheduleErr
 	}
@@ -160,24 +167,24 @@ func (w *DeploymentWriter) reconcileOne(
 	intent DeploymentIntent,
 	now time.Time,
 ) error {
-	if intentLeaseHeld(intent, now) {
-		return ErrWriterLeaseHeld
+	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
+		return nil
 	}
+	owned, err := w.ensureRecoveryOwnership(ctx, intent, now)
+	if err != nil {
+		return err
+	}
+	intent = owned
 	switch intent.State {
-	case IntentAcknowledged:
-		return nil
-	case IntentQuarantined:
-		// Operator resolution only — never auto-overwrite.
-		return nil
 	case IntentMedLogAppended:
-		ok, err := w.casIntentState(ctx, intent.EventID, IntentMedLogAppended, IntentAcknowledged, "")
+		ok, err := w.casIntentState(ctx, intent, IntentMedLogAppended, IntentAcknowledged, "")
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return nil
 		}
-		_ = w.Store.ReleaseLease(ctx, intent.EventID)
+		_ = w.Store.ReleaseLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken)
 		return nil
 	case IntentFirestoreCommitted:
 		return w.reconcileAppend(ctx, intent)
@@ -193,13 +200,41 @@ func (w *DeploymentWriter) reconcileOne(
 	}
 }
 
+func (w *DeploymentWriter) ensureRecoveryOwnership(
+	ctx context.Context,
+	intent DeploymentIntent,
+	now time.Time,
+) (DeploymentIntent, error) {
+	if intent.OwnerID == w.ownerID() && intent.FencingToken > 0 && !intentLeaseHeld(intent, now) {
+		// Same recovery worker reclaiming after expiry — bump fencing.
+	} else if intent.OwnerID == w.ownerID() && intentLeaseHeld(intent, now) {
+		_, _ = w.Store.RenewWriterLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken, now, w.writerLease())
+		return intent, nil
+	} else if intentLeaseHeld(intent, now) {
+		return intent, ErrWriterLeaseHeld
+	}
+	claimed, ok, err := w.Store.ClaimRecoveryOwnership(ctx, intent.EventID, w.ownerID(), now, w.writerLease())
+	if err != nil {
+		w.markFailure(ErrCodeLocalUnavailable)
+		return intent, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if !ok {
+		return intent, ErrWriterLeaseHeld
+	}
+	return claimed, nil
+}
+
+func (w *DeploymentWriter) foreignLeaseHeld(intent DeploymentIntent, now time.Time) bool {
+	return intent.OwnerID != w.ownerID() && intentLeaseHeld(intent, now)
+}
+
 func (w *DeploymentWriter) reconcilePersisted(
 	ctx context.Context,
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
 	now time.Time,
 ) error {
-	if intentLeaseHeld(intent, now) {
+	if w.foreignLeaseHeld(intent, now) {
 		return ErrWriterLeaseHeld
 	}
 	if IsCorrelationOperationID(intent.OperationID) {
@@ -211,25 +246,29 @@ func (w *DeploymentWriter) reconcilePersisted(
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
-			if intentLeaseHeld(intent, now) {
+			if w.foreignLeaseHeld(intent, now) {
 				return ErrWriterLeaseHeld
 			}
 			return w.abortPersistedIntent(ctx, intent)
 		}
-		return w.markIntentUncertain(ctx, intent)
+		// Transient operation lookup failure: keep intent_persisted and let
+		// bounded retry reschedule. Do not append an uncertain fact yet.
+		w.markFailure(ErrCodeFirestoreUncertain)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if op.TenantID != intent.TenantID {
 		return w.quarantineIntent(ctx, intent)
 	}
 	proven, conflicting, proveErr := w.proveIntentTransition(ctx, operations, intent)
 	if proveErr != nil {
-		return w.markIntentUncertain(ctx, intent)
+		w.markFailure(ErrCodeFirestoreUncertain)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	if conflicting {
 		return w.quarantineIntent(ctx, intent)
 	}
 	if proven {
-		ok, casErr := w.casIntentState(ctx, intent.EventID, IntentPersisted, IntentFirestoreCommitted, "")
+		ok, casErr := w.casIntentState(ctx, intent, IntentPersisted, IntentFirestoreCommitted, "")
 		if casErr != nil {
 			return casErr
 		}
@@ -240,7 +279,7 @@ func (w *DeploymentWriter) reconcilePersisted(
 		return w.reconcileAppend(ctx, intent)
 	}
 	if op.Sequence < intent.OperationSeq {
-		if intentLeaseHeld(intent, now) {
+		if w.foreignLeaseHeld(intent, now) {
 			return ErrWriterLeaseHeld
 		}
 		return w.abortPersistedIntent(ctx, intent)
@@ -252,7 +291,7 @@ func (w *DeploymentWriter) reconcilePersisted(
 func (w *DeploymentWriter) reconcileCorrelation(ctx context.Context, intent DeploymentIntent) error {
 	// Standalone denials / host observations never touch Firestore operations.
 	// Recover the original validated fact; never invent a rejection.
-	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentFirestoreCommitted, "")
+	ok, err := w.casIntentState(ctx, intent, intent.State, IntentFirestoreCommitted, "")
 	if err != nil {
 		return err
 	}
@@ -264,7 +303,7 @@ func (w *DeploymentWriter) reconcileCorrelation(ctx context.Context, intent Depl
 }
 
 func (w *DeploymentWriter) abortPersistedIntent(ctx context.Context, intent DeploymentIntent) error {
-	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentFirestoreAborted, "")
+	ok, err := w.casIntentState(ctx, intent, intent.State, IntentFirestoreAborted, "")
 	if err != nil {
 		return err
 	}
@@ -306,14 +345,14 @@ func (w *DeploymentWriter) reconcileAborted(ctx context.Context, intent Deployme
 			}
 		}
 	}
-	if err := w.Store.RetireAbortedIntent(ctx, intent.EventID, rejected.digest, rejected.raw, rejected.dedupe); err != nil {
+	if err := w.Store.RetireAbortedIntent(ctx, intent.EventID, rejected.digest, rejected.raw, rejected.dedupe, intent.OwnerID, intent.FencingToken); err != nil {
 		if errors.Is(err, ErrIntentStateConflict) {
 			return nil
 		}
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	_ = w.Store.ReleaseLease(ctx, intent.EventID)
+	_ = w.Store.ReleaseLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken)
 	w.markSuccess()
 	return nil
 }
@@ -324,7 +363,7 @@ func (w *DeploymentWriter) reconcileUncertain(
 	intent DeploymentIntent,
 	now time.Time,
 ) error {
-	if intentLeaseHeld(intent, now) {
+	if w.foreignLeaseHeld(intent, now) {
 		return ErrWriterLeaseHeld
 	}
 	if operations == nil {
@@ -334,10 +373,10 @@ func (w *DeploymentWriter) reconcileUncertain(
 	op, err := operations.SelectInferenceModelDeploymentOperation(ctx, intent.OperationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
-			if intentLeaseHeld(intent, now) {
+			if w.foreignLeaseHeld(intent, now) {
 				return ErrWriterLeaseHeld
 			}
-			ok, casErr := w.casIntentState(ctx, intent.EventID, IntentFirestoreUncertain, IntentFirestoreAborted, "")
+			ok, casErr := w.casIntentState(ctx, intent, IntentFirestoreUncertain, IntentFirestoreAborted, "")
 			if casErr != nil {
 				return casErr
 			}
@@ -362,7 +401,7 @@ func (w *DeploymentWriter) reconcileUncertain(
 		return w.quarantineIntent(ctx, intent)
 	}
 	if proven {
-		ok, casErr := w.casIntentState(ctx, intent.EventID, IntentFirestoreUncertain, IntentFirestoreCommitted, "")
+		ok, casErr := w.casIntentState(ctx, intent, IntentFirestoreUncertain, IntentFirestoreCommitted, "")
 		if casErr != nil {
 			return casErr
 		}
@@ -373,10 +412,10 @@ func (w *DeploymentWriter) reconcileUncertain(
 		return w.reconcileAppend(ctx, intent)
 	}
 	if op.Sequence < intent.OperationSeq {
-		if intentLeaseHeld(intent, now) {
+		if w.foreignLeaseHeld(intent, now) {
 			return ErrWriterLeaseHeld
 		}
-		ok, casErr := w.casIntentState(ctx, intent.EventID, IntentFirestoreUncertain, IntentFirestoreAborted, "")
+		ok, casErr := w.casIntentState(ctx, intent, IntentFirestoreUncertain, IntentFirestoreAborted, "")
 		if casErr != nil {
 			return casErr
 		}
@@ -426,7 +465,7 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 			}
 		}
 	}
-	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentMedLogAppended, "")
+	ok, err := w.casIntentState(ctx, intent, intent.State, IntentMedLogAppended, "")
 	if err != nil {
 		return err
 	}
@@ -434,12 +473,12 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 		// Stale worker lost the race after acknowledgement or quarantine.
 		return nil
 	}
-	ok, err = w.casIntentState(ctx, intent.EventID, IntentMedLogAppended, IntentAcknowledged, "")
+	ok, err = w.casIntentState(ctx, intent, IntentMedLogAppended, IntentAcknowledged, "")
 	if err != nil {
 		return err
 	}
 	if ok {
-		_ = w.Store.ReleaseLease(ctx, intent.EventID)
+		_ = w.Store.ReleaseLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken)
 		w.markSuccess()
 	}
 	return nil
@@ -476,8 +515,8 @@ func (w *DeploymentWriter) proveIntentTransition(
 	return true, false, nil
 }
 
-func (w *DeploymentWriter) casIntentState(ctx context.Context, eventID, fromState, toState, errorCode string) (bool, error) {
-	ok, err := w.Store.UpdateIntentStateCAS(ctx, eventID, fromState, toState, errorCode)
+func (w *DeploymentWriter) casIntentState(ctx context.Context, intent DeploymentIntent, fromState, toState, errorCode string) (bool, error) {
+	ok, err := w.Store.UpdateIntentStateCAS(ctx, intent.EventID, fromState, toState, errorCode, intent.OwnerID, intent.FencingToken)
 	if err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return false, errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -490,7 +529,7 @@ func (w *DeploymentWriter) markIntentUncertain(ctx context.Context, intent Deplo
 		w.markFailure(ErrCodeUnsafeContinuation)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
+	ok, err := w.casIntentState(ctx, intent, intent.State, IntentFirestoreUncertain, ErrCodeFirestoreUncertain)
 	if err != nil {
 		return err
 	}
@@ -509,7 +548,7 @@ func (w *DeploymentWriter) quarantineIntent(ctx context.Context, intent Deployme
 		w.markFailure(ErrCodeConflictingReplay)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	ok, err := w.casIntentState(ctx, intent.EventID, intent.State, IntentQuarantined, ErrCodeConflictingReplay)
+	ok, err := w.casIntentState(ctx, intent, intent.State, IntentQuarantined, ErrCodeConflictingReplay)
 	if err != nil {
 		return err
 	}

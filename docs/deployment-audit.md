@@ -195,17 +195,26 @@ candidate digest guessing is forbidden.
 
 Active writers hold an ownership lease (`owner_id`, `lease_expires_at`,
 `fencing_token`) on the intent. Recovery never aborts while the lease is
-valid. All writer and recovery state moves use CAS and refuse to overwrite
-`acknowledged` or `quarantined`. Multiple aborted attempts at one sequence use
-distinct `attempt_id` values (migration `000028`) so rejected/uncertain outbox
-rows keep attempt-scoped dedupe keys and digests without weakening the single
-committed fact per sequence.
+valid. Claiming recovery ownership after expiry bumps `fencing_token`
+monotonically; every protected mutation (CAS, retry schedule, lease release,
+retire, quarantine) validates `owner_id` + `fencing_token` so a stale writer
+cannot commit after takeover. Lease renewal keeps long mutations live without
+yielding ownership. Multiple aborted attempts at one sequence use distinct
+`attempt_id` values (migration `000028`) so rejected/uncertain outbox rows keep
+attempt-scoped dedupe keys and digests without weakening the single committed
+fact per sequence.
 
 Bounded recovery retries use `retry_count` / `next_retry_at` / `max_retries`
-with backoff. Exhausted intents become operator-visible (`RETRIES_EXHAUSTED`)
-and stay blocked without starving other work. Firestore receipts are also
-written under `DEPLOYMENT_AUDIT_WRITER=a5`: they are additive commit proofs and
-do not alter A5 outbox rows, locks, or legacy audit history.
+with backoff. A lifecycle-owned background recovery loop (MedLog writer only)
+reconciles expired leases and due retries without requiring another API
+restart; passes are single-flight and never replay Docker, routing, or
+inference. Interrupt decisions skipped at startup because audit was blocking
+are remembered and resumed only after that operation's audit resolves —
+healthy live deployments are not periodically interrupted. Exhausted intents
+become operator-visible (`RETRIES_EXHAUSTED`) and stay blocked without
+starving other work. Firestore receipts are also written under
+`DEPLOYMENT_AUDIT_WRITER=a5`: they are additive commit proofs and do not alter
+A5 outbox rows, locks, or legacy audit history.
 
 ### Transition matrix
 
