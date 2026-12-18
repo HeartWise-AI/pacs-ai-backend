@@ -68,10 +68,11 @@ CREATE INDEX IF NOT EXISTS ingestion_processing_job_activations_tenant_activatio
     ON ingestion_processing_job_activations (tenant_id, activation_id)
     WHERE activation_id <> '';
 
--- Rebuild the job trigger so terminal human-output events carry the active
--- attempt binding only (never inherit a prior attempt when the active pointer
--- or binding is missing). Start events still fire before dispatch; the durable
--- link is parent_event_id on human-output.
+-- Rebuild the job trigger so terminal human-output events attribute by the
+-- completing attempt's exact attempt_id (job_id || ':' || study_service_job_id).
+-- Missing or empty study_service_job_id yields explicit unknown — never inherit
+-- a prior attempt via the active pointer. Start events still fire before
+-- dispatch; the durable link is parent_event_id on human-output.
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
     old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;
@@ -81,6 +82,7 @@ DECLARE
     src jsonb;
     binding jsonb;
     start_id uuid;
+    ss_job_id text := NULLIF(BTRIM(COALESCE(NEW.study_service_job_id, '')), '');
 BEGIN
     IF TG_OP = 'UPDATE' AND old_status IS NOT DISTINCT FROM new_status THEN
         RETURN NEW;
@@ -105,20 +107,20 @@ BEGIN
           LEFT JOIN ingestion_candidates c ON c.id = NEW.candidate_id
           LEFT JOIN ingestion_processing_runs r ON r.id = NEW.processing_run_id;
 
-        SELECT jsonb_strip_nulls(jsonb_build_object(
-            'x-activation_id', NULLIF(a.activation_id, ''),
-            'x-activation_seq', NULLIF(a.activation_seq, 0),
-            'x-registration_id', NULLIF(a.registration_id, ''),
-            'x-image_digest', NULLIF(a.image_digest, ''),
-            'x-operation_id', NULLIF(a.operation_id, ''),
-            'x-generation', NULLIF(a.generation, 0),
-            'x-catalog_version_id', NULLIF(a.catalog_version_id, ''),
-            'x-activation_provenance', a.provenance))
-          INTO binding
-          FROM ingestion_processing_job_active_attempts active
-          JOIN ingestion_processing_job_activations a
-            ON a.job_id = active.job_id AND a.attempt = active.attempt
-         WHERE active.job_id = NEW.id;
+        IF ss_job_id IS NOT NULL THEN
+            SELECT jsonb_strip_nulls(jsonb_build_object(
+                'x-activation_id', NULLIF(a.activation_id, ''),
+                'x-activation_seq', NULLIF(a.activation_seq, 0),
+                'x-registration_id', NULLIF(a.registration_id, ''),
+                'x-image_digest', NULLIF(a.image_digest, ''),
+                'x-operation_id', NULLIF(a.operation_id, ''),
+                'x-generation', NULLIF(a.generation, 0),
+                'x-catalog_version_id', NULLIF(a.catalog_version_id, ''),
+                'x-activation_provenance', a.provenance))
+              INTO binding
+              FROM ingestion_processing_job_activations a
+             WHERE a.attempt_id = NEW.id || ':' || ss_job_id;
+        END IF;
 
         IF binding IS NULL THEN
             binding := '{"x-activation_provenance":"unknown"}'::jsonb;

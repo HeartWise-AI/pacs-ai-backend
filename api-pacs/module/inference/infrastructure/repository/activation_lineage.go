@@ -67,7 +67,8 @@ VALUES (:job_id, :attempt, :attempt_id)
 ON CONFLICT (job_id) DO UPDATE
     SET attempt = EXCLUDED.attempt,
         attempt_id = EXCLUDED.attempt_id,
-        bound_at = now()`
+        bound_at = now()
+  WHERE ingestion_processing_job_active_attempts.attempt <= EXCLUDED.attempt`
 
 const clearActiveJobAttemptSQL = `
 DELETE FROM ingestion_processing_job_active_attempts

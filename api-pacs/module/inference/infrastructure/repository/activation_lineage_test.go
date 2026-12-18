@@ -51,7 +51,7 @@ func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {
 		"CREATE TABLE IF NOT EXISTS ingestion_processing_job_active_attempts",
 		"CREATE OR REPLACE FUNCTION medlog_processing_job_events()",
 		"x-activation_provenance",
-		"ingestion_processing_job_active_attempts active",
+		"a.attempt_id = NEW.id || ':' || ss_job_id",
 		"attempt_id",
 	} {
 		if !strings.Contains(up, required) {
@@ -60,6 +60,9 @@ func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {
 	}
 	if strings.Contains(up, "ORDER BY a.attempt DESC") {
 		t.Fatal("trigger must not select latest attempt by job_id alone")
+	}
+	if strings.Contains(up, "FROM ingestion_processing_job_active_attempts active") {
+		t.Fatal("terminal binding must use exact attempt_id, not the active pointer")
 	}
 	forbidden := []string{
 		"ALTER TABLE ingestion_processing_jobs",
@@ -137,6 +140,7 @@ func TestJobActivationAllocationIsAtomicAndIdempotent(t *testing.T) {
 	require.Contains(t, allocateJobActivationAttemptSQL, "ON CONFLICT (job_id) DO UPDATE")
 	require.Contains(t, clearActiveJobAttemptSQL, "DELETE FROM ingestion_processing_job_active_attempts")
 	require.Contains(t, upsertActiveJobAttemptSQL, "ingestion_processing_job_active_attempts")
+	require.Contains(t, upsertActiveJobAttemptSQL, "WHERE ingestion_processing_job_active_attempts.attempt <= EXCLUDED.attempt")
 	require.NotContains(t, allocateJobActivationAttemptSQL, "MAX(attempt)")
 }
 

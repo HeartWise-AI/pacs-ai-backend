@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +59,10 @@ func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraReposi
 	}
 	for _, existing := range m.jobBindings {
 		if existing.AttemptID == binding.AttemptID {
-			m.activeJob[binding.JobID] = existing
+			// Never regress the active pointer to an older attempt.
+			if current, ok := m.activeJob[binding.JobID]; !ok || current.Attempt <= existing.Attempt {
+				m.activeJob[binding.JobID] = existing
+			}
 			return nil
 		}
 	}
@@ -86,6 +91,26 @@ func (m *memoryActivationLineage) ActiveBinding(jobID string) (infraRepository.J
 	defer m.mu.Unlock()
 	binding, ok := m.activeJob[jobID]
 	return binding, ok
+}
+
+// resolveAttemptAttribution mirrors the 000029 terminal trigger: look up by
+// exact attempt_id, never inherit via the active pointer.
+func (m *memoryActivationLineage) resolveAttemptAttribution(jobID, studyServiceJobID string) (activationID, provenance string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	attemptID := IngestionAttemptID(jobID, studyServiceJobID)
+	if attemptID == "" {
+		return "", entity.ActivationProvenanceUnknown
+	}
+	for _, binding := range m.jobBindings {
+		if binding.AttemptID == attemptID {
+			if binding.ActivationID == "" || binding.Provenance != entity.ActivationProvenanceTrusted {
+				return "", entity.ActivationProvenanceUnknown
+			}
+			return binding.ActivationID, entity.ActivationProvenanceTrusted
+		}
+	}
+	return "", entity.ActivationProvenanceUnknown
 }
 
 func (m *memoryActivationLineage) SelectDeploymentActivation(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
@@ -496,11 +521,53 @@ func TestIngestionAttemptsPreserveOwnActivationOnOutOfOrderCompletion(t *testing
 	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-2", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
 	}))
+	// Out-of-order rebind of the older attempt must not regress the active pointer.
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}))
 	require.Equal(t, "act-2", store.activeJob["job-1"].ActivationID)
-	require.Equal(t, "act-1", store.jobBindings[0].ActivationID)
-	require.Equal(t, "act-2", store.jobBindings[1].ActivationID)
-	require.Equal(t, "job-1:ss-1", store.jobBindings[0].AttemptID)
-	require.Equal(t, "job-1:ss-2", store.jobBindings[1].AttemptID)
+	require.Equal(t, "job-1:ss-2", store.activeJob["job-1"].AttemptID)
+
+	// Completion attribution is by exact attempt_id, independent of arrival order / active pointer.
+	for _, tc := range []struct {
+		ssID, wantID, wantProv string
+	}{
+		{"ss-1", "act-1", entity.ActivationProvenanceTrusted},
+		{"ss-2", "act-2", entity.ActivationProvenanceTrusted},
+		{"ss-3", "", entity.ActivationProvenanceUnknown},
+	} {
+		gotID, gotProv := store.resolveAttemptAttribution("job-1", tc.ssID)
+		require.Equal(t, tc.wantID, gotID, "ss=%s", tc.ssID)
+		require.Equal(t, tc.wantProv, gotProv, "ss=%s", tc.ssID)
+	}
+
+	upPath := filepath.Join("..", "..", "..", "..", "infrastructures", "database", "postgresql", "migrations",
+		"000029_prediction_activation_lineage.up.sql")
+	raw, err := os.ReadFile(upPath)
+	require.NoError(t, err)
+	up := string(raw)
+	require.Contains(t, up, "a.attempt_id = NEW.id || ':' || ss_job_id")
+	require.Contains(t, up, "NULLIF(BTRIM(COALESCE(NEW.study_service_job_id, '')), '')")
+	require.NotContains(t, up, "FROM ingestion_processing_job_active_attempts active")
+}
+
+func TestActivePointerDoesNotRegressOnOlderAttemptRebind(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-2", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
+	}))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}))
+	active, ok := store.ActiveBinding("job-1")
+	require.True(t, ok)
+	require.Equal(t, "act-2", active.ActivationID)
+	require.Equal(t, "job-1:ss-2", active.AttemptID)
+	require.Equal(t, 2, active.Attempt)
 }
 
 func TestTenantIsolationAndWrongScopeLookup(t *testing.T) {
