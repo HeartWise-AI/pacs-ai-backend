@@ -5,13 +5,13 @@
 --
 -- Refuses to drop while any cutover is in progress/active or while MedLog
 -- deployment evidence / unresolved intents remain.
+-- medlog_chain is shared with clinical MedLog; clinical-only chain heads must
+-- not block cutover downgrade when there is no deployment audit cutover activity.
 
 DO $$
 DECLARE
-    genesis_hash text := repeat('0', 64);
     non_inactive bigint;
     deployment_rows bigint;
-    advanced_chain bigint;
     unresolved_intents bigint;
 BEGIN
     IF to_regclass('public.deployment_audit_cutover') IS NOT NULL THEN
@@ -31,17 +31,6 @@ BEGIN
         IF deployment_rows > 0 THEN
             RAISE EXCEPTION
                 'refusing 000030 downgrade: MedLog deployment outbox evidence exists';
-        END IF;
-    END IF;
-
-    IF to_regclass('public.medlog_chain') IS NOT NULL THEN
-        SELECT COUNT(*) INTO advanced_chain
-          FROM medlog_chain
-         WHERE last_seq > 0
-            OR (last_hash IS DISTINCT FROM genesis_hash AND last_hash <> '');
-        IF advanced_chain > 0 THEN
-            RAISE EXCEPTION
-                'refusing 000030 downgrade: advanced MedLog chain evidence exists';
         END IF;
     END IF;
 

@@ -59,6 +59,60 @@ func TestRequireDisposableCutoverDBRejectsUnmarkedDatabase(t *testing.T) {
 	}
 }
 
+func TestAssertSafeToBootstrapCutoverPGRejectsNonEmptyUnmarked(t *testing.T) {
+	t.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sqlxDB := sqlx.NewDb(db, "sqlmock")
+	dsn := "postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable"
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = 'public'
+		   AND table_name = $1`)).
+		WithArgs(disposableMarkerTable).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), sqlxDB, dsn); err == nil {
+		t.Fatal("non-empty unmarked public schema must refuse bootstrap")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssertSafeToBootstrapCutoverPGAllowsEmptyPublic(t *testing.T) {
+	t.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sqlxDB := sqlx.NewDb(db, "sqlmock")
+	dsn := "postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable"
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = 'public'
+		   AND table_name = $1`)).
+		WithArgs(disposableMarkerTable).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), sqlxDB, dsn); err != nil {
+		t.Fatalf("empty public schema must allow bootstrap: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNormalizeCutoverSiteIDRejectsBlankUnknown(t *testing.T) {
 	for _, site := range []string{"", " ", "unknown", "UNKNOWN", " Unknown "} {
 		if _, err := NormalizeCutoverSiteID(site); err == nil {

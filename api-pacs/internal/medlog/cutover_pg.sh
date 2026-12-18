@@ -37,6 +37,31 @@ psql_apply() {
   fi
 }
 
+# Refuse bootstrap/migrations unless the DB is empty or already marked disposable.
+# Must run BEFORE cutover_pg_bootstrap.sql (which creates the marker).
+require_safe_to_bootstrap() {
+  local dsn=$1
+  local public_tables marker_present
+  public_tables=$(psql -v ON_ERROR_STOP=1 -At "$dsn" -c "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")
+  marker_present=$(psql -v ON_ERROR_STOP=1 -At "$dsn" -c "
+    SELECT COUNT(*) FROM information_schema.tables
+     WHERE table_schema = 'public' AND table_name = 'cutover_pg_disposable_marker'")
+  if [[ "$marker_present" == "1" ]]; then
+    local marker
+    marker=$(psql -v ON_ERROR_STOP=1 -At "$dsn" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
+    if [[ "$marker" == "MEDLOG_CUTOVER_PG_DISPOSABLE" ]]; then
+      return 0
+    fi
+    echo "cutover_pg.sh: marker table present without disposable sentinel; refusing" >&2
+    exit 1
+  fi
+  if [[ "$public_tables" == "0" ]]; then
+    return 0
+  fi
+  echo "cutover_pg.sh: public schema is not empty and not marked disposable; refusing bootstrap" >&2
+  exit 1
+}
+
 if [[ -z "$DSN" ]]; then
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   docker run -d --name "$CONTAINER" \
@@ -59,10 +84,11 @@ else
   require_loopback_dsn "$DSN"
 fi
 
+require_safe_to_bootstrap "$DSN"
 psql_apply "$(dirname "$0")/cutover_pg_bootstrap.sql"
 marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
 if [[ "$marker" != "MEDLOG_CUTOVER_PG_DISPOSABLE" ]]; then
-  echo "cutover_pg.sh: disposable marker missing; refusing to continue" >&2
+  echo "cutover_pg.sh: disposable marker missing after bootstrap; refusing to continue" >&2
   exit 1
 fi
 

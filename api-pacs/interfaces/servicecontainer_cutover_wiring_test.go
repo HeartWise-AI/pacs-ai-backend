@@ -67,23 +67,23 @@ func TestNewDeploymentCutoverServiceWiresPostgresTypes(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	sqlxDB := sqlx.NewDb(db, "sqlmock")
 
-	svc := NewDeploymentCutoverService(sqlxDB, "site-a")
+	svc := NewDeploymentCutoverService(sqlxDB, "Site-Mixed-01")
 	require.NotNil(t, svc)
-	require.Equal(t, "site-a", svc.SiteID)
+	require.Equal(t, "site-mixed-01", svc.SiteID)
 
 	_, ok := svc.Store.(*medlog.PostgresCutoverStore)
 	require.True(t, ok, "cutover store must be PostgresCutoverStore")
 	_, ok = svc.A5.(*deploymentaudit.PreflightInspector)
 	require.True(t, ok, "A5 preflight must be PreflightInspector")
 
-	history := NewDeploymentAuditHistoryStore(sqlxDB, medlog.WriterA5, "site-a", svc)
+	history := NewDeploymentAuditHistoryStore(sqlxDB, medlog.WriterA5, "Site-Mixed-01", svc)
 	mode, ok := history.(*deploymentaudit.ModeHistoryStore)
 	require.True(t, ok)
 	_, ok = mode.A5.(*deploymentaudit.PostgresStore)
 	require.True(t, ok)
 	medHist, ok := mode.MedLog.(*medlog.DeploymentHistoryStore)
 	require.True(t, ok)
-	require.Equal(t, "site-a", medHist.SiteID)
+	require.Equal(t, "site-mixed-01", medHist.SiteID)
 	require.NotNil(t, mode.GateActive)
 	_ = mock
 }

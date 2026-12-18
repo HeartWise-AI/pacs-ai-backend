@@ -59,6 +59,37 @@ func RequireDisposableCutoverDB(ctx context.Context, db *sqlx.DB, dsn string) er
 	return nil
 }
 
+// AssertSafeToBootstrapCutoverPG allows bootstrap only when the public schema
+// is empty or already contains the disposable marker sentinel. Must be called
+// BEFORE applying cutover_pg_bootstrap.sql.
+func AssertSafeToBootstrapCutoverPG(ctx context.Context, db *sqlx.DB, dsn string) error {
+	if err := ValidateDisposableCutoverDSN(dsn); err != nil {
+		return err
+	}
+	if db == nil {
+		return ErrCutoverPGNotDisposable
+	}
+	var markerTables int
+	if err := db.QueryRowxContext(ctx, `
+		SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = 'public'
+		   AND table_name = $1`, disposableMarkerTable).Scan(&markerTables); err != nil {
+		return ErrCutoverPGNotDisposable
+	}
+	if markerTables > 0 {
+		return RequireDisposableCutoverDB(ctx, db, dsn)
+	}
+	var publicTables int
+	if err := db.QueryRowxContext(ctx, `
+		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`).Scan(&publicTables); err != nil {
+		return ErrCutoverPGNotDisposable
+	}
+	if publicTables != 0 {
+		return ErrCutoverPGNotDisposable
+	}
+	return nil
+}
+
 func cutoverPGHost(dsn string) (string, error) {
 	dsn = strings.TrimSpace(dsn)
 	if dsn == "" {

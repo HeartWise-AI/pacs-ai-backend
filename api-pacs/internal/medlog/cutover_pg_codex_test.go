@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 
 	"api-pacs/internal/deploymentaudit"
@@ -35,9 +36,98 @@ func TestCutoverPGRejectsMissingDestructiveOptIn(t *testing.T) {
 	prev := os.Getenv(EnvAllowDestructiveCutoverPG)
 	t.Cleanup(func() { _ = os.Setenv(EnvAllowDestructiveCutoverPG, prev) })
 	_ = os.Setenv(EnvAllowDestructiveCutoverPG, "")
+
+	// Real entry path used by openCutoverPG / cutoverPGDSN before any SQL.
 	if err := ValidateDisposableCutoverDSN(dsn); err == nil {
 		t.Fatal("missing opt-in must fail before open")
 	}
+	_ = os.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	_ = stdlib.GetDefaultDriver()
+	db, err := sqlx.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Setenv(EnvAllowDestructiveCutoverPG, "")
+	if err := RequireDisposableCutoverDB(context.Background(), db, dsn); err == nil {
+		t.Fatal("RequireDisposableCutoverDB without opt-in must fail")
+	}
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), db, dsn); err == nil {
+		t.Fatal("AssertSafeToBootstrapCutoverPG without opt-in must fail")
+	}
+}
+
+func TestCutoverPGRejectsUnmarkedRealDatabase(t *testing.T) {
+	admin := openCutoverPG(t)
+	suffix := uuid.NewString()[:8]
+	dbName := "cutover_pg_u" + suffix
+	for _, r := range dbName {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			t.Fatalf("unsafe temp db name %s", dbName)
+		}
+	}
+	if _, err := admin.Exec("CREATE DATABASE " + dbName); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)")
+	})
+
+	base := cutoverPGDSN(t)
+	unmarkedDSN := rewritePostgresDBName(t, base, dbName)
+	_ = stdlib.GetDefaultDriver()
+	db, err := sqlx.Open("pgx", unmarkedDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE public.keep_out (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireDisposableCutoverDB(context.Background(), db, unmarkedDSN); err == nil {
+		t.Fatal("unmarked database must fail RequireDisposableCutoverDB")
+	}
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), db, unmarkedDSN); err == nil {
+		t.Fatal("non-empty unmarked database must refuse bootstrap")
+	}
+}
+
+func rewritePostgresDBName(t *testing.T, dsn, dbName string) string {
+	t.Helper()
+	if strings.Contains(dsn, "://") {
+		before, after, ok := strings.Cut(dsn, "?")
+		path := before
+		query := ""
+		if ok {
+			query = "?" + after
+		}
+		idx := strings.LastIndex(path, "/")
+		if idx < 0 {
+			t.Fatal("dsn missing database path")
+		}
+		return path[:idx+1] + dbName + query
+	}
+	parts := strings.Fields(dsn)
+	out := make([]string, 0, len(parts))
+	replaced := false
+	for _, part := range parts {
+		if strings.HasPrefix(part, "dbname=") {
+			out = append(out, "dbname="+dbName)
+			replaced = true
+			continue
+		}
+		out = append(out, part)
+	}
+	if !replaced {
+		out = append(out, "dbname="+dbName)
+	}
+	return strings.Join(out, " ")
 }
 
 func TestCutoverPGWrongSiteA5FencedWhenAnyGateNonInactive(t *testing.T) {
@@ -255,8 +345,11 @@ func TestCutoverPGHistorySkipsUnsealedAndRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	raw := sealedDeploymentRaw(t, A5KindTransition, 1)
-	_, err := db.Exec(`
+	raw1 := sealedDeploymentRaw(t, A5KindTransition, 1)
+	raw3 := sealedDeploymentRaw(t, A5KindTransition, 3)
+	rawPending := sealedDeploymentRaw(t, A5KindTransition, 2)
+	var seqSealed1, seqRejected, seqPending, seqSealedAfter int64
+	err := db.QueryRow(`
 		INSERT INTO medlog_outbox (
 			event_id, tenant_id, event_type, run_id, event_time, producer,
 			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
@@ -265,14 +358,14 @@ func TestCutoverPGHistorySkipsUnsealedAndRejected(t *testing.T) {
 			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
 			$3, 'op-hist-1', 1, 'committed', $4,
 			'{}'::jsonb, $5, $4, CAST($6 AS jsonb), $7, 1, $8
-		)`,
+		) RETURNING seq`,
 		uuid.NewString(), "deploy:op:op-hist-1", site, strings.Repeat("c", 64),
-		"dedupe-1", string(raw), strings.Repeat("ab", 32), GenesisHash,
-	)
+		"dedupe-1", string(raw1), strings.Repeat("ab", 32), GenesisHash,
+	).Scan(&seqSealed1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`
+	err = db.QueryRow(`
 		INSERT INTO medlog_outbox (
 			event_id, tenant_id, event_type, run_id, event_time, producer,
 			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
@@ -281,13 +374,28 @@ func TestCutoverPGHistorySkipsUnsealedAndRejected(t *testing.T) {
 			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
 			$3, 'op-hist-2', 1, 'committed', $4,
 			'{}'::jsonb, $5, $4, NULL, NULL, NULL, NULL, now()
-		)`,
+		) RETURNING seq`,
 		uuid.NewString(), "deploy:op:op-hist-2", site, strings.Repeat("c", 64), "dedupe-2",
-	)
+	).Scan(&seqRejected)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`
+	err = db.QueryRow(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest, document, hash, chain_seq, prev_hash
+		) VALUES (
+			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
+			$3, 'op-hist-pending', 1, 'committed', $4,
+			'{}'::jsonb, $5, $4, NULL, NULL, NULL, NULL
+		) RETURNING seq`,
+		uuid.NewString(), "deploy:op:op-hist-pending", site, strings.Repeat("c", 64), "dedupe-pending",
+	).Scan(&seqPending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.QueryRow(`
 		INSERT INTO medlog_outbox (
 			event_id, tenant_id, event_type, run_id, event_time, producer,
 			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
@@ -295,12 +403,16 @@ func TestCutoverPGHistorySkipsUnsealedAndRejected(t *testing.T) {
 		) VALUES (
 			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
 			$3, 'op-hist-3', 1, 'committed', $4,
-			'{}'::jsonb, $5, $4, NULL, NULL, NULL, NULL
-		)`,
-		uuid.NewString(), "deploy:op:op-hist-3", site, strings.Repeat("c", 64), "dedupe-3",
-	)
+			'{}'::jsonb, $5, $4, CAST($6 AS jsonb), $7, 3, $8
+		) RETURNING seq`,
+		uuid.NewString(), "deploy:op:op-hist-3", site, strings.Repeat("c", 64),
+		"dedupe-3", string(raw3), strings.Repeat("cd", 32), GenesisHash,
+	).Scan(&seqSealedAfter)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !(seqSealed1 < seqRejected && seqRejected < seqPending && seqPending < seqSealedAfter) {
+		t.Fatalf("unexpected seq order %d %d %d %d", seqSealed1, seqRejected, seqPending, seqSealedAfter)
 	}
 
 	hist := &DeploymentHistoryStore{DB: db, SiteID: site}
@@ -308,8 +420,117 @@ func TestCutoverPGHistorySkipsUnsealedAndRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Horizon caps below pending: sealed-after-pending must not appear yet;
+	// rejected never blocks; cursor must not advance past pending.
 	if len(page.Events) != 1 {
-		t.Fatalf("events=%d", len(page.Events))
+		t.Fatalf("events=%d want 1 (horizon before pending)", len(page.Events))
+	}
+	if page.NextCursor != "" && page.NextCursor >= fmt.Sprintf("%d", seqPending) {
+		t.Fatalf("cursor %q must stay below pending seq %d", page.NextCursor, seqPending)
+	}
+	cursor := page.NextCursor
+	if cursor == "" {
+		cursor = fmt.Sprintf("%d", seqSealed1)
+	}
+	page2, err := hist.ListByTenant(context.Background(), "tenant-a", cursor, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Events) != 0 {
+		t.Fatalf("page after cursor must wait for pending seal, got %d", len(page2.Events))
+	}
+
+	_, err = db.Exec(`
+		UPDATE medlog_outbox
+		   SET document = CAST($1 AS jsonb), hash = $2, chain_seq = 2, prev_hash = $3
+		 WHERE seq = $4`,
+		string(rawPending), strings.Repeat("ef", 32), GenesisHash, seqPending,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page3, err := hist.ListByTenant(context.Background(), "tenant-a", cursor, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page3.Events) != 2 {
+		t.Fatalf("after seal expect pending+later sealed, got %d", len(page3.Events))
+	}
+	full, err := hist.ListByTenant(context.Background(), "tenant-a", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Events) != 3 {
+		t.Fatalf("full page expect 3 sealed rows, got %d", len(full.Events))
+	}
+	cleanCutoverSite(t, db, site)
+}
+
+func TestCutoverPGMixedCaseSiteIDHistory(t *testing.T) {
+	db := openCutoverPG(t)
+	mixed := "Site-Mixed-01"
+	normalized, err := NormalizeCutoverSiteID(mixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanCutoverSite(t, db, normalized)
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
+	if _, err := db.Exec(`DELETE FROM medlog_deployment_intents`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM medlog_outbox WHERE event_type='deployment'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM medlog_chain`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	svc := &CutoverService{
+		Store:  &PostgresCutoverStore{DB: db},
+		A5:     &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		SiteID: mixed,
+		Now:    func() time.Time { return now },
+	}
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	raw := sealedDeploymentRaw(t, A5KindTransition, 1)
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest, document, hash, chain_seq, prev_hash
+		) VALUES (
+			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
+			$3, 'op-mixed', 1, 'committed', $4,
+			'{}'::jsonb, $5, $4, CAST($6 AS jsonb), $7, 1, $8
+		)`,
+		uuid.NewString(), "deploy:op:op-mixed", normalized, strings.Repeat("c", 64),
+		"dedupe-mixed", string(raw), strings.Repeat("ab", 32), GenesisHash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist := &DeploymentHistoryStore{DB: db, SiteID: mixed}
+	page, err := hist.ListByTenant(context.Background(), "tenant-a", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("mixed-case site history empty: events=%d", len(page.Events))
+	}
+	wrong := &DeploymentHistoryStore{DB: db, SiteID: "Other-Site-99"}
+	miss, err := wrong.ListByTenant(context.Background(), "tenant-a", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(miss.Events) != 0 {
+		t.Fatalf("wrong site must not see events, got %d", len(miss.Events))
 	}
 }
 
@@ -446,24 +667,41 @@ func TestCutoverPGDisabledFenceTriggerBlocksActivation(t *testing.T) {
 	requireEmptyA5(t, db)
 	requireEmptyGates(t, db)
 	store := &PostgresCutoverStore{DB: db}
+	now := time.Now().UTC()
 	svc := &CutoverService{
 		Store: store, A5: &deploymentaudit.MemoryPreflight{SchemaPresent: true},
-		SiteID: site, Now: func() time.Time { return time.Now().UTC() },
+		SiteID: site, Now: func() time.Time { return now },
 	}
+	token := uuid.NewString()
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatalf("BeginQuiesce with fences enabled: %v", err)
+	}
+
 	_, err := db.Exec(`ALTER TABLE medlog_deployment_intents DISABLE TRIGGER trigger_medlog_deployment_intents_cutover_gate`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.Exec(`ALTER TABLE medlog_deployment_intents ENABLE TRIGGER trigger_medlog_deployment_intents_cutover_gate`)
+		cleanCutoverSite(t, db, site)
+		requireEmptyGates(t, db)
 	})
 	ok, err := store.FenceTriggersReady(context.Background())
 	if err != nil || ok {
 		t.Fatalf("disabled trigger must fail readiness ok=%v err=%v", ok, err)
 	}
+	_, err = svc.Activate(context.Background(), token)
+	if err == nil || err.Error() != ReasonFenceTriggersMissing {
+		t.Fatalf("Activate with disabled fence must fail, err=%v", err)
+	}
+
+	_, err = store.AbortQuiesce(context.Background(), site, token, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = svc.BeginQuiesce(context.Background(), uuid.NewString())
 	if err == nil || err.Error() != ReasonFenceTriggersMissing {
-		t.Fatalf("BeginQuiesce err=%v", err)
+		t.Fatalf("BeginQuiesce with disabled fence must fail, err=%v", err)
 	}
 }
 
@@ -533,11 +771,20 @@ func TestCutoverPGDowngradeGuardedAndReapply(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM medlog_outbox WHERE event_type='deployment'`); err != nil {
 		t.Fatal(err)
 	}
+	// Clinical-only medlog_chain must not block cutover downgrade.
 	if _, err := db.Exec(`DELETE FROM medlog_chain`); err != nil {
 		t.Fatal(err)
 	}
+	_, err = db.Exec(`INSERT INTO medlog_chain (tenant_id, last_seq, last_hash) VALUES ($1, 9, $2)`,
+		"tenant-clinical-only", strings.Repeat("c", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM medlog_chain WHERE tenant_id=$1`, "tenant-clinical-only")
+	})
 	if _, err := db.Exec(string(downSQL)); err != nil {
-		t.Fatalf("downgrade must succeed when inactive/empty: %v", err)
+		t.Fatalf("downgrade must succeed with clinical-only chain: %v", err)
 	}
 	if _, err := db.Exec(string(upSQL)); err != nil {
 		t.Fatalf("reapply up: %v", err)

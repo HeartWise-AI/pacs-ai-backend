@@ -24,4 +24,7 @@ func TestClinicalCountsExcludeDeploymentAfterCutoverHelpers(t *testing.T) {
 	if !strings.Contains(sqlDeploymentHistoryByTenant, "event_type = 'deployment'") {
 		t.Fatal("history query must filter deployment rows only")
 	}
+	if !strings.Contains(sqlDeploymentHistoryByTenant, "SELECT MIN(pending.seq)") {
+		t.Fatal("history query must cap visibility below earliest pending seq")
+	}
 }

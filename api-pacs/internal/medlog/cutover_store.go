@@ -190,11 +190,11 @@ const (
 		 JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE n.nspname = 'public'
 		   AND NOT t.tgisinternal
-		   AND t.tgenabled <> 'D'
-		   AND t.tgname IN (
-		         'trigger_deployment_audit_outbox_cutover_gate',
-		         'trigger_medlog_outbox_deployment_cutover_gate',
-		         'trigger_medlog_deployment_intents_cutover_gate'
+		   AND t.tgenabled IN ('O', 'A')
+		   AND (c.relname, t.tgname) IN (
+		         ('deployment_audit_outbox', 'trigger_deployment_audit_outbox_cutover_gate'),
+		         ('medlog_outbox', 'trigger_medlog_outbox_deployment_cutover_gate'),
+		         ('medlog_deployment_intents', 'trigger_medlog_deployment_intents_cutover_gate')
 		       )`
 
 	sqlCutoverAnyNonInactive = `

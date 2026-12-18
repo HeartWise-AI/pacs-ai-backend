@@ -15,10 +15,11 @@ import (
 
 const (
 	// Tenant scope matches the A5 HistoryLister contract (tenant-authorized API).
-	// When SiteID is set (PACS_SITE_ID), also filter by site for multi-site DBs.
-	// Only sealed, non-rejected rows are history-visible. Unsealed (NULL
-	// document / pending) and rejected rows are skipped without failing the
-	// page; once sealed they appear under deterministic seq cursors.
+	// When SiteID is set (PACS_SITE_ID), also filter by normalized site.
+	// Only sealed, non-rejected rows are history-visible. Visibility is capped
+	// below the earliest pending (non-rejected, unsealed) seq so a cursor never
+	// advances past a row that will later seal. Rejected rows are skipped and
+	// never block the horizon. Ordered ascending by insertion seq.
 	sqlDeploymentHistoryByTenant = `
 		SELECT seq, document
 		  FROM medlog_outbox
@@ -28,6 +29,14 @@ const (
 		   AND document IS NOT NULL
 		   AND rejected_at IS NULL
 		   AND seq > :after_seq
+		   AND seq < COALESCE((
+		         SELECT MIN(pending.seq) FROM medlog_outbox pending
+		          WHERE pending.tenant_id = :tenant_id
+		            AND pending.event_type = 'deployment'
+		            AND pending.rejected_at IS NULL
+		            AND (pending.hash IS NULL OR pending.document IS NULL)
+		            AND (CAST(:site_id AS text) IS NULL OR pending.site_id = :site_id)
+		       ), 9223372036854775807)
 		   AND (CAST(:site_id AS text) IS NULL OR site_id = :site_id)
 		 ORDER BY seq
 		 LIMIT :limit`
@@ -61,7 +70,11 @@ func (store *DeploymentHistoryStore) ListByTenant(
 	}
 	var siteID interface{}
 	if trimmed := strings.TrimSpace(store.SiteID); trimmed != "" {
-		siteID = trimmed
+		normalized, normErr := NormalizeCutoverSiteID(trimmed)
+		if normErr != nil {
+			return deploymentaudit.HistoryPage{}, normErr
+		}
+		siteID = normalized
 	}
 	compiled, args, err := sqlx.Named(sqlDeploymentHistoryByTenant, map[string]interface{}{
 		"tenant_id": tenantID,
