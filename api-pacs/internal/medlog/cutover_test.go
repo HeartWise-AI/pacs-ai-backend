@@ -292,6 +292,9 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlAdmissionConfirm,
 		sqlAdmissionComplete,
 		sqlAdmissionAbort,
+		sqlAdmissionReject,
+		sqlAdmissionResolve,
+		sqlAdmissionGet,
 	}
 	args := map[string]interface{}{
 		"site_id": "site-a", "token": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -306,6 +309,8 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 	_ = sqlCutoverAnyDurable
 	_ = sqlAdmissionHasOpen
 	_ = sqlAdmissionPurgeExpired
+	_ = sqlAdmissionListUncertain
+	_ = sqlCutoverSchemaInspect
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)
 		if err != nil {

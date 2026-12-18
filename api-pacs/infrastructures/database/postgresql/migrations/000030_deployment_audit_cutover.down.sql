@@ -70,6 +70,7 @@ BEGIN
     EXECUTE 'DROP FUNCTION IF EXISTS medlog_cutover_require_active_site(text)';
     EXECUTE 'DROP TRIGGER IF EXISTS trigger_deployment_audit_outbox_cutover_gate ON deployment_audit_outbox';
     EXECUTE 'DROP FUNCTION IF EXISTS deployment_audit_outbox_cutover_gate()';
+    EXECUTE 'DROP INDEX IF EXISTS deployment_audit_admission_uncertain_idx';
     EXECUTE 'DROP INDEX IF EXISTS deployment_audit_admission_open_expires_idx';
     EXECUTE 'DROP INDEX IF EXISTS deployment_audit_admission_open_operation_uidx';
     EXECUTE 'DROP TABLE IF EXISTS deployment_audit_admission';

@@ -1579,9 +1579,9 @@ func registerHandlers() {
 				validationErr,
 			)
 		}
-		// Lifecycle-managed MedLog recovery: expired leases and due retries
-		// without requiring another API restart. Cancelled via StopBackgroundRecovery
-		// on orderly shutdown. No-op for the default A5 writer.
+		// Lifecycle-managed recovery: MedLog intents and A5 admission cleanup
+		// (uncertain / completion orphans) without requiring another API restart.
+		// Cancelled via StopBackgroundRecovery on orderly shutdown.
 		recoveryCtx, stopDeploymentRecovery := context.WithCancel(context.Background())
 		registerBackgroundCancel(stopDeploymentRecovery)
 		modelDeploymentOperations.StartBackgroundRecovery(

@@ -14,12 +14,18 @@ import (
 )
 
 const (
-	sqlCutoverSchemaReady = `
-		SELECT COUNT(*) FROM information_schema.tables
-		 WHERE table_schema = 'public'
-		   AND table_name IN (
-		         'deployment_audit_cutover', 'deployment_audit_admission'
-		       )`
+	sqlCutoverSchemaInspect = `
+		SELECT
+		  EXISTS (
+		      SELECT 1 FROM information_schema.tables
+		       WHERE table_schema = 'public'
+		         AND table_name = 'deployment_audit_cutover'
+		  ) AS cutover_present,
+		  EXISTS (
+		      SELECT 1 FROM information_schema.tables
+		       WHERE table_schema = 'public'
+		         AND table_name = 'deployment_audit_admission'
+		  ) AS admission_present`
 
 	sqlMedLogSchemaReady = `
 		SELECT COUNT(*) FROM information_schema.tables
@@ -251,46 +257,95 @@ const (
 		           )
 		)`
 
+	// Only pre-create admitted rows TTL-expire. Uncertain outcomes never expire.
 	sqlAdmissionPurgeExpired = `
 		UPDATE deployment_audit_admission
-		   SET completed_at = clock_timestamp()
+		   SET completed_at = clock_timestamp(),
+		       outcome = 'abandoned'
 		 WHERE completed_at IS NULL
+		   AND outcome = 'admitted'
 		   AND expires_at <= clock_timestamp()`
 
 	sqlAdmissionHasOpen = `
 		SELECT EXISTS (
 		    SELECT 1 FROM deployment_audit_admission
 		     WHERE completed_at IS NULL
-		       AND expires_at > clock_timestamp()
+		       AND (
+		             outcome = 'firestore_uncertain'
+		          OR (
+		               outcome = 'admitted'
+		           AND expires_at > clock_timestamp()
+		             )
+		           )
 		)`
 
 	sqlAdmissionInsert = `
 		INSERT INTO deployment_audit_admission (
-		    operation_id, writer_mode, admitted_at, expires_at
+		    operation_id, writer_mode, outcome, admitted_at, expires_at
 		) VALUES (
-		    :operation_id, :writer_mode, :now, :expires_at
+		    :operation_id, :writer_mode, 'admitted', :now, :expires_at
 		)`
 
 	sqlAdmissionConfirm = `
 		UPDATE deployment_audit_admission
-		   SET expires_at = :expires_at
+		   SET expires_at = :expires_at,
+		       outcome = 'firestore_uncertain'
 		 WHERE operation_id = :operation_id
 		   AND completed_at IS NULL
+		   AND outcome = 'admitted'
 		   AND expires_at > clock_timestamp()
 		RETURNING expires_at`
 
 	sqlAdmissionComplete = `
 		UPDATE deployment_audit_admission
-		   SET completed_at = clock_timestamp()
+		   SET completed_at = clock_timestamp(),
+		       outcome = 'committed_audited'
 		 WHERE operation_id = :operation_id
 		   AND completed_at IS NULL
-		   AND expires_at > clock_timestamp()`
+		   AND outcome IN ('admitted', 'firestore_uncertain')`
 
+	// Abort only pre-create admitted rows. Uncertain stays open (0 rows).
 	sqlAdmissionAbort = `
 		UPDATE deployment_audit_admission
-		   SET completed_at = clock_timestamp()
+		   SET completed_at = clock_timestamp(),
+		       outcome = 'abandoned'
 		 WHERE operation_id = :operation_id
-		   AND completed_at IS NULL`
+		   AND completed_at IS NULL
+		   AND outcome = 'admitted'`
+
+	sqlAdmissionReject = `
+		UPDATE deployment_audit_admission
+		   SET completed_at = clock_timestamp(),
+		       outcome = 'definitively_rejected'
+		 WHERE operation_id = :operation_id
+		   AND completed_at IS NULL
+		   AND outcome IN ('admitted', 'firestore_uncertain')`
+
+	sqlAdmissionResolve = `
+		UPDATE deployment_audit_admission
+		   SET completed_at = clock_timestamp(),
+		       outcome = 'operator_resolved'
+		 WHERE operation_id = :operation_id
+		   AND completed_at IS NULL
+		   AND outcome = 'firestore_uncertain'`
+
+	sqlAdmissionListUncertain = `
+		SELECT CAST(admission_id AS text) AS admission_id,
+		       operation_id, writer_mode, outcome,
+		       admitted_at, expires_at, completed_at
+		  FROM deployment_audit_admission
+		 WHERE completed_at IS NULL
+		   AND outcome = 'firestore_uncertain'
+		 ORDER BY admitted_at`
+
+	sqlAdmissionGet = `
+		SELECT CAST(admission_id AS text) AS admission_id,
+		       operation_id, writer_mode, outcome,
+		       admitted_at, expires_at, completed_at
+		  FROM deployment_audit_admission
+		 WHERE operation_id = :operation_id
+		 ORDER BY admitted_at DESC
+		 LIMIT 1`
 
 	sqlCutoverAnyDurable = `
 		SELECT EXISTS (
@@ -341,12 +396,25 @@ func (store *PostgresCutoverStore) Healthy(ctx context.Context) error {
 	return store.DB.QueryRowxContext(ctx, `SELECT 1`).Scan(&one)
 }
 
+func (store *PostgresCutoverStore) InspectCutoverSchema(ctx context.Context) (CutoverSchemaInspection, error) {
+	var insp CutoverSchemaInspection
+	if err := store.DB.QueryRowxContext(ctx, sqlCutoverSchemaInspect).Scan(
+		&insp.CutoverPresent, &insp.AdmissionPresent,
+	); err != nil {
+		return CutoverSchemaInspection{}, err
+	}
+	return insp, nil
+}
+
 func (store *PostgresCutoverStore) SchemaReady(ctx context.Context) (bool, error) {
-	var count int
-	if err := store.DB.QueryRowxContext(ctx, sqlCutoverSchemaReady).Scan(&count); err != nil {
+	insp, err := store.InspectCutoverSchema(ctx)
+	if err != nil {
 		return false, err
 	}
-	return count >= 2, nil
+	if insp.Partial() {
+		return false, errors.New(ReasonCutoverSchemaInconsistent)
+	}
+	return insp.Ready(), nil
 }
 
 func (store *PostgresCutoverStore) MedLogSchemaReady(ctx context.Context) (bool, error) {
@@ -908,10 +976,59 @@ func (store *PostgresCutoverStore) AbortDeploymentStart(ctx context.Context, ope
 		return nil
 	}
 	return store.withSitesLock(ctx, func(tx *sqlx.Tx) error {
+		// Only abandons outcome=admitted. Uncertain rows are intentionally left open.
 		_, err := tx.NamedExecContext(ctx, sqlAdmissionAbort, map[string]interface{}{
 			"operation_id": operationID,
 		})
 		return err
+	})
+}
+
+func (store *PostgresCutoverStore) RejectDeploymentStart(ctx context.Context, operationID string, now time.Time) error {
+	_ = now
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	return store.withSitesLock(ctx, func(tx *sqlx.Tx) error {
+		res, err := tx.NamedExecContext(ctx, sqlAdmissionReject, map[string]interface{}{
+			"operation_id": operationID,
+		})
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New(ReasonAdmissionExpired)
+		}
+		return nil
+	})
+}
+
+func (store *PostgresCutoverStore) ResolveAdmission(ctx context.Context, operationID string, now time.Time) error {
+	_ = now
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	return store.withSitesLock(ctx, func(tx *sqlx.Tx) error {
+		res, err := tx.NamedExecContext(ctx, sqlAdmissionResolve, map[string]interface{}{
+			"operation_id": operationID,
+		})
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New(ReasonAdmissionExpired)
+		}
+		return nil
 	})
 }
 
@@ -922,6 +1039,42 @@ func (store *PostgresCutoverStore) HasOpenAdmission(ctx context.Context, now tim
 		return false, err
 	}
 	return open, nil
+}
+
+func (store *PostgresCutoverStore) ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error) {
+	rows, err := store.DB.QueryxContext(ctx, sqlAdmissionListUncertain)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AdmissionRecord, 0)
+	for rows.Next() {
+		var row AdmissionRecord
+		if err := rows.StructScan(&row); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (store *PostgresCutoverStore) GetAdmission(ctx context.Context, operationID string) (AdmissionRecord, error) {
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return AdmissionRecord{}, sql.ErrNoRows
+	}
+	compiled, args, err := sqlx.Named(sqlAdmissionGet, map[string]interface{}{
+		"operation_id": operationID,
+	})
+	if err != nil {
+		return AdmissionRecord{}, err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var row AdmissionRecord
+	if err := store.DB.QueryRowxContext(ctx, compiled, args...).StructScan(&row); err != nil {
+		return AdmissionRecord{}, err
+	}
+	return row, nil
 }
 
 type gateQuerier interface {
@@ -965,17 +1118,24 @@ func (store *PostgresCutoverStore) scanGate(
 }
 
 type memoryAdmission struct {
+	AdmissionID string
 	OperationID string
 	WriterMode  string
+	Outcome     string
+	AdmittedAt  time.Time
 	ExpiresAt   time.Time
 	CompletedAt *time.Time
 }
 
 // MemoryCutoverStore is an in-process gate for synthetic tests.
 type MemoryCutoverStore struct {
-	mu                 sync.Mutex
-	SchemaOK           bool
-	SchemaErr          error
+	mu        sync.Mutex
+	SchemaOK  bool
+	SchemaErr error
+	// CutoverPresent / AdmissionPresent override SchemaOK for partial-schema tests.
+	// nil means derive from SchemaOK (both present when SchemaOK, both absent otherwise).
+	CutoverPresent     *bool
+	AdmissionPresent   *bool
 	MedLogSchemaOK     bool
 	HealthyErr         error
 	GateBySite         map[string]CutoverGate
@@ -1010,11 +1170,37 @@ func (m *MemoryCutoverStore) Healthy(context.Context) error {
 	return nil
 }
 
+func (m *MemoryCutoverStore) schemaInspectionLocked() CutoverSchemaInspection {
+	cutover, admission := m.SchemaOK, m.SchemaOK
+	if m.CutoverPresent != nil {
+		cutover = *m.CutoverPresent
+	}
+	if m.AdmissionPresent != nil {
+		admission = *m.AdmissionPresent
+	}
+	return CutoverSchemaInspection{CutoverPresent: cutover, AdmissionPresent: admission}
+}
+
+func (m *MemoryCutoverStore) InspectCutoverSchema(context.Context) (CutoverSchemaInspection, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.SchemaErr != nil {
+		return CutoverSchemaInspection{}, m.SchemaErr
+	}
+	return m.schemaInspectionLocked(), nil
+}
+
 func (m *MemoryCutoverStore) SchemaReady(context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.SchemaErr != nil {
 		return false, m.SchemaErr
 	}
-	return m.SchemaOK, nil
+	insp := m.schemaInspectionLocked()
+	if insp.Partial() {
+		return false, errors.New(ReasonCutoverSchemaInconsistent)
+	}
+	return insp.Ready(), nil
 }
 
 func (m *MemoryCutoverStore) MedLogSchemaReady(context.Context) (bool, error) {
@@ -1062,9 +1248,20 @@ func (m *MemoryCutoverStore) PeekGate(_ context.Context, siteID string, now time
 
 func (m *MemoryCutoverStore) purgeExpiredAdmissionsLocked(now time.Time) {
 	for id, adm := range m.Admissions {
-		if adm.CompletedAt == nil && !adm.ExpiresAt.After(now) {
+		if adm.CompletedAt != nil {
+			continue
+		}
+		if adm.Outcome == "" {
+			adm.Outcome = AdmissionOutcomeAdmitted
+		}
+		// Uncertain outcomes never TTL-expire.
+		if adm.Outcome == AdmissionOutcomeFirestoreUncertain {
+			continue
+		}
+		if adm.Outcome == AdmissionOutcomeAdmitted && !adm.ExpiresAt.After(now) {
 			done := now
 			adm.CompletedAt = &done
+			adm.Outcome = AdmissionOutcomeAbandoned
 			m.Admissions[id] = adm
 		}
 	}
@@ -1073,7 +1270,17 @@ func (m *MemoryCutoverStore) purgeExpiredAdmissionsLocked(now time.Time) {
 func (m *MemoryCutoverStore) hasOpenAdmissionLocked(now time.Time) bool {
 	m.purgeExpiredAdmissionsLocked(now)
 	for _, adm := range m.Admissions {
-		if adm.CompletedAt == nil && adm.ExpiresAt.After(now) {
+		if adm.CompletedAt != nil {
+			continue
+		}
+		outcome := adm.Outcome
+		if outcome == "" {
+			outcome = AdmissionOutcomeAdmitted
+		}
+		if outcome == AdmissionOutcomeFirestoreUncertain {
+			return true
+		}
+		if outcome == AdmissionOutcomeAdmitted && adm.ExpiresAt.After(now) {
 			return true
 		}
 	}
@@ -1345,8 +1552,11 @@ func (m *MemoryCutoverStore) AdmitDeploymentStart(
 		ttl = AdmissionLeaseTTL
 	}
 	m.Admissions[operationID] = memoryAdmission{
+		AdmissionID: operationID,
 		OperationID: operationID,
 		WriterMode:  writerMode,
+		Outcome:     AdmissionOutcomeAdmitted,
+		AdmittedAt:  now,
 		ExpiresAt:   now.Add(ttl),
 	}
 	return nil
@@ -1367,7 +1577,14 @@ func (m *MemoryCutoverStore) ConfirmDeploymentStart(
 	}
 	m.purgeExpiredAdmissionsLocked(now)
 	adm, ok := m.Admissions[operationID]
-	if !ok || adm.CompletedAt != nil || !adm.ExpiresAt.After(now) {
+	if !ok || adm.CompletedAt != nil {
+		return time.Time{}, errors.New(ReasonAdmissionExpired)
+	}
+	outcome := adm.Outcome
+	if outcome == "" {
+		outcome = AdmissionOutcomeAdmitted
+	}
+	if outcome != AdmissionOutcomeAdmitted || !adm.ExpiresAt.After(now) {
 		return time.Time{}, errors.New(ReasonAdmissionExpired)
 	}
 	for _, gate := range m.GateBySite {
@@ -1404,6 +1621,7 @@ func (m *MemoryCutoverStore) ConfirmDeploymentStart(
 		ttl = AdmissionLeaseTTL
 	}
 	adm.ExpiresAt = now.Add(ttl)
+	adm.Outcome = AdmissionOutcomeFirestoreUncertain
 	m.Admissions[operationID] = adm
 	return adm.ExpiresAt, nil
 }
@@ -1418,11 +1636,19 @@ func (m *MemoryCutoverStore) CompleteDeploymentStart(_ context.Context, operatio
 	}
 	m.purgeExpiredAdmissionsLocked(now)
 	adm, ok := m.Admissions[operationID]
-	if !ok || adm.CompletedAt != nil || !adm.ExpiresAt.After(now) {
+	if !ok || adm.CompletedAt != nil {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	outcome := adm.Outcome
+	if outcome == "" {
+		outcome = AdmissionOutcomeAdmitted
+	}
+	if outcome != AdmissionOutcomeAdmitted && outcome != AdmissionOutcomeFirestoreUncertain {
 		return errors.New(ReasonAdmissionExpired)
 	}
 	done := now
 	adm.CompletedAt = &done
+	adm.Outcome = AdmissionOutcomeCommittedAudited
 	m.Admissions[operationID] = adm
 	return nil
 }
@@ -1436,11 +1662,65 @@ func (m *MemoryCutoverStore) AbortDeploymentStart(_ context.Context, operationID
 		return nil
 	}
 	adm, ok := m.Admissions[operationID]
-	if !ok {
+	if !ok || adm.CompletedAt != nil {
+		return nil
+	}
+	outcome := adm.Outcome
+	if outcome == "" {
+		outcome = AdmissionOutcomeAdmitted
+	}
+	// Uncertain admissions must not be released by deferred abort.
+	if outcome != AdmissionOutcomeAdmitted {
 		return nil
 	}
 	done := now
 	adm.CompletedAt = &done
+	adm.Outcome = AdmissionOutcomeAbandoned
+	m.Admissions[operationID] = adm
+	return nil
+}
+
+func (m *MemoryCutoverStore) RejectDeploymentStart(_ context.Context, operationID string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Writes++
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	adm, ok := m.Admissions[operationID]
+	if !ok || adm.CompletedAt != nil {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	outcome := adm.Outcome
+	if outcome == "" {
+		outcome = AdmissionOutcomeAdmitted
+	}
+	if outcome != AdmissionOutcomeAdmitted && outcome != AdmissionOutcomeFirestoreUncertain {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	done := now
+	adm.CompletedAt = &done
+	adm.Outcome = AdmissionOutcomeDefinitivelyRejected
+	m.Admissions[operationID] = adm
+	return nil
+}
+
+func (m *MemoryCutoverStore) ResolveAdmission(_ context.Context, operationID string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Writes++
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	adm, ok := m.Admissions[operationID]
+	if !ok || adm.CompletedAt != nil || adm.Outcome != AdmissionOutcomeFirestoreUncertain {
+		return errors.New(ReasonAdmissionExpired)
+	}
+	done := now
+	adm.CompletedAt = &done
+	adm.Outcome = AdmissionOutcomeOperatorResolved
 	m.Admissions[operationID] = adm
 	return nil
 }
@@ -1449,6 +1729,45 @@ func (m *MemoryCutoverStore) HasOpenAdmission(_ context.Context, now time.Time) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.hasOpenAdmissionLocked(now), nil
+}
+
+func (m *MemoryCutoverStore) ListUncertainAdmissions(context.Context) ([]AdmissionRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]AdmissionRecord, 0)
+	for _, adm := range m.Admissions {
+		if adm.CompletedAt == nil && adm.Outcome == AdmissionOutcomeFirestoreUncertain {
+			out = append(out, AdmissionRecord{
+				AdmissionID: adm.AdmissionID,
+				OperationID: adm.OperationID,
+				WriterMode:  adm.WriterMode,
+				Outcome:     adm.Outcome,
+				AdmittedAt:  adm.AdmittedAt,
+				ExpiresAt:   adm.ExpiresAt,
+				CompletedAt: adm.CompletedAt,
+			})
+		}
+	}
+	return out, nil
+}
+
+func (m *MemoryCutoverStore) GetAdmission(_ context.Context, operationID string) (AdmissionRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	operationID = strings.TrimSpace(operationID)
+	adm, ok := m.Admissions[operationID]
+	if !ok {
+		return AdmissionRecord{}, sql.ErrNoRows
+	}
+	return AdmissionRecord{
+		AdmissionID: adm.AdmissionID,
+		OperationID: adm.OperationID,
+		WriterMode:  adm.WriterMode,
+		Outcome:     adm.Outcome,
+		AdmittedAt:  adm.AdmittedAt,
+		ExpiresAt:   adm.ExpiresAt,
+		CompletedAt: adm.CompletedAt,
+	}, nil
 }
 
 var (

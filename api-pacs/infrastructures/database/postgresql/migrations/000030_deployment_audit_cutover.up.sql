@@ -56,11 +56,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS deployment_audit_cutover_single_non_inactive_i
     ON deployment_audit_cutover ((1))
     WHERE state <> 'inactive';
 
--- In-flight Start admission (crash-safe via expires_at lease).
+-- In-flight Start admission (crash-safe via expires_at lease for pre-create
+-- 'admitted' rows only). outcome distinguishes:
+--   admitted              — Firestore create not attempted; may TTL-expire
+--   firestore_uncertain   — create attempted / about to run; never TTL-expire;
+--                           blocks BeginQuiesce/Activate/downgrade until
+--                           reconciled or operator-resolved
+--   abandoned             — safe pre-create abort or TTL sweep
+--   definitively_rejected — Firestore proved no commit
+--   committed_audited     — initial audit durable; Start completed
+--   operator_resolved     — explicit operator escalation cleared the lease
 CREATE TABLE IF NOT EXISTS deployment_audit_admission (
     admission_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     operation_id varchar(128) NOT NULL CHECK (operation_id <> ''),
     writer_mode varchar(16) NOT NULL CHECK (writer_mode IN ('a5', 'medlog')),
+    outcome varchar(32) NOT NULL DEFAULT 'admitted'
+        CHECK (outcome IN (
+            'admitted',
+            'firestore_uncertain',
+            'abandoned',
+            'definitively_rejected',
+            'committed_audited',
+            'operator_resolved'
+        )),
     admitted_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     completed_at timestamptz NULL
@@ -72,7 +90,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS deployment_audit_admission_open_operation_uidx
 
 CREATE INDEX IF NOT EXISTS deployment_audit_admission_open_expires_idx
     ON deployment_audit_admission (expires_at)
-    WHERE completed_at IS NULL;
+    WHERE completed_at IS NULL AND outcome = 'admitted';
+
+CREATE INDEX IF NOT EXISTS deployment_audit_admission_uncertain_idx
+    ON deployment_audit_admission (admitted_at)
+    WHERE completed_at IS NULL AND outcome = 'firestore_uncertain';
 
 -- Atomic A5 fence: when ANY effective non-inactive gate exists, block EVERY
 -- A5 insert (including blank/unknown and wrong explicit site_id). Expired

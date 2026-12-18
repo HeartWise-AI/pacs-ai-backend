@@ -23,44 +23,90 @@ const (
 
 // Cutover / readiness reason codes (allowlisted; never raw input).
 const (
-	ReasonCutoverReady           = "READY"
-	ReasonCutoverSchemaMissing   = "CUTOVER_SCHEMA_MISSING"
-	ReasonMedLogSchemaMissing    = "MEDLOG_SCHEMA_MISSING"
-	ReasonMedLogNotDurable       = "MEDLOG_LOCAL_DURABILITY"
-	ReasonMedLogUnresolvedIntent = "MEDLOG_UNRESOLVED_INTENTS"
-	ReasonMedLogChainInvalid     = "MEDLOG_CHAIN_INVALID"
-	ReasonMedLogV3ReaderFailed   = "MEDLOG_V3_READER_FAILED"
-	ReasonA5NotReady             = "A5_NOT_READY"
-	ReasonQuiesceRequired        = "QUIESCE_REQUIRED"
-	ReasonQuiesceConflict        = "QUIESCE_CONFLICT"
-	ReasonQuiesceExpired         = "QUIESCE_EXPIRED"
-	ReasonActivationBlocked      = "ACTIVATION_BLOCKED"
-	ReasonWriterMisconfigured    = "WRITER_MISCONFIGURED"
-	ReasonWriterFenced           = "WRITER_FENCED"
-	ReasonHistorySplit           = "HISTORY_SPLIT"
-	ReasonRollbackReview         = "ROLLBACK_REVIEW_REQUIRED"
-	ReasonAlreadyActive          = "CUTOVER_ALREADY_ACTIVE"
-	ReasonNotActive              = "CUTOVER_NOT_ACTIVE"
-	ReasonAbortUnsafe            = "ABORT_UNSAFE"
-	ReasonStoreInaccessible      = "STORE_INACCESSIBLE"
-	ReasonSiteRequired           = "SITE_REQUIRED"
-	ReasonCheckFailed            = "CHECK_FAILED"
-	ReasonUnresolvedIntegrity    = "MEDLOG_UNRESOLVED_INTEGRITY"
-	ReasonFenceTriggersMissing   = "CUTOVER_FENCE_TRIGGERS_MISSING"
-	ReasonSiteCutoverConflict    = "SITE_CUTOVER_CONFLICT"
-	ReasonAdmissionInFlight      = "CUTOVER_ADMISSION_IN_FLIGHT"
-	ReasonAdmissionExpired       = "CUTOVER_ADMISSION_EXPIRED"
+	ReasonCutoverReady              = "READY"
+	ReasonCutoverSchemaMissing      = "CUTOVER_SCHEMA_MISSING"
+	ReasonCutoverSchemaInconsistent = "CUTOVER_SCHEMA_INCONSISTENT"
+	ReasonMedLogSchemaMissing       = "MEDLOG_SCHEMA_MISSING"
+	ReasonAdmissionUncertain        = "CUTOVER_ADMISSION_UNCERTAIN"
+	ReasonMedLogNotDurable          = "MEDLOG_LOCAL_DURABILITY"
+	ReasonMedLogUnresolvedIntent    = "MEDLOG_UNRESOLVED_INTENTS"
+	ReasonMedLogChainInvalid        = "MEDLOG_CHAIN_INVALID"
+	ReasonMedLogV3ReaderFailed      = "MEDLOG_V3_READER_FAILED"
+	ReasonA5NotReady                = "A5_NOT_READY"
+	ReasonQuiesceRequired           = "QUIESCE_REQUIRED"
+	ReasonQuiesceConflict           = "QUIESCE_CONFLICT"
+	ReasonQuiesceExpired            = "QUIESCE_EXPIRED"
+	ReasonActivationBlocked         = "ACTIVATION_BLOCKED"
+	ReasonWriterMisconfigured       = "WRITER_MISCONFIGURED"
+	ReasonWriterFenced              = "WRITER_FENCED"
+	ReasonHistorySplit              = "HISTORY_SPLIT"
+	ReasonRollbackReview            = "ROLLBACK_REVIEW_REQUIRED"
+	ReasonAlreadyActive             = "CUTOVER_ALREADY_ACTIVE"
+	ReasonNotActive                 = "CUTOVER_NOT_ACTIVE"
+	ReasonAbortUnsafe               = "ABORT_UNSAFE"
+	ReasonStoreInaccessible         = "STORE_INACCESSIBLE"
+	ReasonSiteRequired              = "SITE_REQUIRED"
+	ReasonCheckFailed               = "CHECK_FAILED"
+	ReasonUnresolvedIntegrity       = "MEDLOG_UNRESOLVED_INTEGRITY"
+	ReasonFenceTriggersMissing      = "CUTOVER_FENCE_TRIGGERS_MISSING"
+	ReasonSiteCutoverConflict       = "SITE_CUTOVER_CONFLICT"
+	ReasonAdmissionInFlight         = "CUTOVER_ADMISSION_IN_FLIGHT"
+	ReasonAdmissionExpired          = "CUTOVER_ADMISSION_EXPIRED"
 )
 
 // AdmissionLeaseTTL bounds an in-flight OperationManager.Start from Admit
-// through durable initial audit (or Abort). Expired leases are swept so a
-// crashed Start cannot block cutover indefinitely.
+// through Confirm (pre-create). Only outcome=admitted rows TTL-expire.
+// firestore_uncertain rows never expire freely — they block cutover until
+// reconciled or operator-resolved.
 const AdmissionLeaseTTL = 2 * time.Minute
 
 // AdmissionFirestoreSafetyMargin is subtracted from the confirmed lease expiry
 // when capping CreateInferenceModelDeploymentOperation so a slow Firestore
 // call cannot outlive the admission window.
 const AdmissionFirestoreSafetyMargin = 2 * time.Second
+
+// Admission outcome values (deployment_audit_admission.outcome).
+const (
+	AdmissionOutcomeAdmitted             = "admitted"
+	AdmissionOutcomeFirestoreUncertain   = "firestore_uncertain"
+	AdmissionOutcomeAbandoned            = "abandoned"
+	AdmissionOutcomeDefinitivelyRejected = "definitively_rejected"
+	AdmissionOutcomeCommittedAudited     = "committed_audited"
+	AdmissionOutcomeOperatorResolved     = "operator_resolved"
+)
+
+// CutoverSchemaInspection distinguishes legacy-absent, complete, and partial
+// cutover schema. Partial/inaccessible must fail closed for mutations.
+type CutoverSchemaInspection struct {
+	CutoverPresent   bool
+	AdmissionPresent bool
+}
+
+// Ready is true when both cutover tables exist.
+func (i CutoverSchemaInspection) Ready() bool {
+	return i.CutoverPresent && i.AdmissionPresent
+}
+
+// LegacyAbsent is true when neither cutover table exists (pre-000030).
+func (i CutoverSchemaInspection) LegacyAbsent() bool {
+	return !i.CutoverPresent && !i.AdmissionPresent
+}
+
+// Partial is true when exactly one of the cutover tables exists.
+func (i CutoverSchemaInspection) Partial() bool {
+	return i.CutoverPresent != i.AdmissionPresent
+}
+
+// AdmissionRecord is a durable Start admission row.
+type AdmissionRecord struct {
+	AdmissionID string     `db:"admission_id"`
+	OperationID string     `db:"operation_id"`
+	WriterMode  string     `db:"writer_mode"`
+	Outcome     string     `db:"outcome"`
+	AdmittedAt  time.Time  `db:"admitted_at"`
+	ExpiresAt   time.Time  `db:"expires_at"`
+	CompletedAt *time.Time `db:"completed_at"`
+}
 
 // CutoverGate is the durable site cutover record.
 type CutoverGate struct {
@@ -97,6 +143,10 @@ func (g CutoverGate) MedLogWritesAllowed() bool {
 // CutoverStore persists the site cutover gate and readiness queries.
 type CutoverStore interface {
 	Healthy(ctx context.Context) error
+	// InspectCutoverSchema reports which cutover tables exist. DB errors fail closed.
+	InspectCutoverSchema(ctx context.Context) (CutoverSchemaInspection, error)
+	// SchemaReady is true only when both cutover tables exist. Legacy absent
+	// returns (false, nil). Partial/inaccessible returns an error (fail closed).
 	SchemaReady(ctx context.Context) (bool, error)
 	MedLogSchemaReady(ctx context.Context) (bool, error)
 	GetGate(ctx context.Context, siteID string) (CutoverGate, error)
@@ -121,12 +171,22 @@ type CutoverStore interface {
 	AnyNonInactiveGate(ctx context.Context) (bool, error)
 	AnyDurableCutoverGate(ctx context.Context) (bool, error)
 	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) error
-	// ConfirmDeploymentStart renews an open unexpired lease under __sites__ and
-	// returns the absolute lease expiry for Firestore deadline capping.
+	// ConfirmDeploymentStart renews an open unexpired admitted lease, marks
+	// outcome=firestore_uncertain under __sites__, and returns the absolute
+	// lease expiry for Firestore deadline capping.
 	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	// AbortDeploymentStart abandons only pre-create admitted rows. Uncertain
+	// outcomes are left open (no-op) so cutover cannot proceed unsafely.
 	AbortDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	// RejectDeploymentStart closes an uncertain admission after a definitive
+	// Firestore rejection proving no operation was committed.
+	RejectDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	// ResolveAdmission closes an uncertain admission after explicit operator review.
+	ResolveAdmission(ctx context.Context, operationID string, now time.Time) error
 	HasOpenAdmission(ctx context.Context, now time.Time) (bool, error)
+	ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error)
+	GetAdmission(ctx context.Context, operationID string) (AdmissionRecord, error)
 }
 
 // DeploymentStartAdmission covers permission-validated Start through durable
@@ -137,6 +197,9 @@ type DeploymentStartAdmission interface {
 	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string) error
 	AbortDeploymentStart(ctx context.Context, operationID string) error
+	RejectDeploymentStart(ctx context.Context, operationID string) error
+	ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error)
+	ResolveAdmission(ctx context.Context, operationID string) error
 }
 
 // A5Preflight is the read-only A5 inspector used by cutover.
@@ -221,6 +284,10 @@ func (s *CutoverService) Preflight(ctx context.Context, writerEnv string) (Cutov
 
 	schemaOK, err := s.Store.SchemaReady(ctx)
 	if err != nil {
+		if err.Error() == ReasonCutoverSchemaInconsistent {
+			report.ReasonCodes = []string{ReasonCutoverSchemaInconsistent}
+			return report, nil
+		}
 		report.ReasonCodes = []string{ReasonStoreInaccessible}
 		return report, nil
 	}
@@ -393,7 +460,13 @@ func (s *CutoverService) BeginQuiesce(ctx context.Context, token string) (Cutove
 		return CutoverGate{}, errReason(ReasonStoreInaccessible)
 	}
 	schemaOK, err := s.Store.SchemaReady(ctx)
-	if err != nil || !schemaOK {
+	if err != nil {
+		if err.Error() == ReasonCutoverSchemaInconsistent {
+			return CutoverGate{}, errReason(ReasonCutoverSchemaInconsistent)
+		}
+		return CutoverGate{}, errReason(ReasonCutoverSchemaMissing)
+	}
+	if !schemaOK {
 		return CutoverGate{}, errReason(ReasonCutoverSchemaMissing)
 	}
 	a5, err := s.A5.InspectSite(ctx, siteID)
@@ -528,9 +601,10 @@ func (s *CutoverService) Rollback(ctx context.Context) (CutoverGate, error) {
 
 // AssertWriterAllowed enforces single-writer fencing for the configured mode.
 // A5 writers are refused whenever ANY gate is non-inactive (including a
-// different explicit PACS_SITE_ID). Only a confirmed missing cutover table
-// (SchemaReady false, nil error) is treated as pre-000030; other DB errors
-// fail closed. MedLog always requires a concrete non-unknown site ID.
+// different explicit PACS_SITE_ID). Only a confirmed legacy-absent schema
+// (neither cutover table, nil error) is treated as pre-000030; partial,
+// inaccessible, or inconsistent schema fail closed. MedLog always requires a
+// concrete non-unknown site ID.
 func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection string) error {
 	if s == nil || s.Store == nil {
 		if selection == WriterA5 {
@@ -591,23 +665,32 @@ func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) 
 // stale A5 history is never served after another site cut over. Quiescing
 // alone keeps A5 history; unset site with any non-inactive gate fails closed
 // away from A5 via AnyNonInactiveGate.
+//
+// When deployment_audit_cutover exists with a durable gate but
+// deployment_audit_admission is missing (partial schema), MedLog history is
+// still authoritative while mutations fail closed via SchemaReady.
 func (s *CutoverService) AuthoritativeMedLogHistory(ctx context.Context) (bool, error) {
 	if s == nil || s.Store == nil {
 		return false, errReason(ReasonStoreInaccessible)
 	}
-	schemaOK, err := s.Store.SchemaReady(ctx)
+	insp, err := s.Store.InspectCutoverSchema(ctx)
 	if err != nil {
 		return false, errReason(ReasonStoreInaccessible)
 	}
-	if !schemaOK {
+	if insp.LegacyAbsent() {
 		return false, nil
 	}
-	durable, err := s.Store.AnyDurableCutoverGate(ctx)
-	if err != nil {
-		return false, err
+	if insp.CutoverPresent {
+		durable, durableErr := s.Store.AnyDurableCutoverGate(ctx)
+		if durableErr != nil {
+			return false, durableErr
+		}
+		if durable {
+			return true, nil
+		}
 	}
-	if durable {
-		return true, nil
+	if insp.Partial() {
+		return false, errReason(ReasonCutoverSchemaInconsistent)
 	}
 	site := strings.ToLower(strings.TrimSpace(s.SiteID))
 	if site == "" || site == "unknown" {
@@ -619,15 +702,22 @@ func (s *CutoverService) AuthoritativeMedLogHistory(ctx context.Context) (bool, 
 // A5ForwarderRetired is true when ANY durable cutover (active/rollback_review)
 // exists in the DB, even if this replica's explicit PACS_SITE_ID conflicts.
 // Env DEPLOYMENT_AUDIT_WRITER=medlog alone never retires the forwarder.
+// Durable gates remain authoritative under partial schema (cutover present).
 func (s *CutoverService) A5ForwarderRetired(ctx context.Context) (bool, error) {
 	if s == nil || s.Store == nil {
 		return false, nil
 	}
-	schemaOK, err := s.Store.SchemaReady(ctx)
+	insp, err := s.Store.InspectCutoverSchema(ctx)
 	if err != nil {
 		return false, err
 	}
-	if !schemaOK {
+	if insp.LegacyAbsent() {
+		return false, nil
+	}
+	if !insp.CutoverPresent {
+		if insp.Partial() {
+			return false, errReason(ReasonCutoverSchemaInconsistent)
+		}
 		return false, nil
 	}
 	return s.Store.AnyDurableCutoverGate(ctx)
@@ -700,6 +790,41 @@ func (s *CutoverService) AbortDeploymentStart(ctx context.Context, operationID s
 	return s.Store.AbortDeploymentStart(ctx, operationID, s.now())
 }
 
+func (s *CutoverService) RejectDeploymentStart(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	if err := s.Store.RejectDeploymentStart(ctx, operationID, s.now()); err != nil {
+		return mapCutoverErr(err)
+	}
+	return nil
+}
+
+func (s *CutoverService) ResolveAdmission(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := s.Store.ResolveAdmission(ctx, operationID, s.now()); err != nil {
+		return mapCutoverErr(err)
+	}
+	return nil
+}
+
+func (s *CutoverService) ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return s.Store.ListUncertainAdmissions(ctx)
+}
+
 var _ DeploymentStartAdmission = (*CutoverService)(nil)
 
 func mapCutoverErr(err error) error {
@@ -710,8 +835,12 @@ func mapCutoverErr(err error) error {
 	switch {
 	case strings.Contains(msg, ReasonAdmissionInFlight):
 		return errReason(ReasonAdmissionInFlight)
+	case strings.Contains(msg, ReasonAdmissionUncertain):
+		return errReason(ReasonAdmissionUncertain)
 	case strings.Contains(msg, ReasonAdmissionExpired):
 		return errReason(ReasonAdmissionExpired)
+	case strings.Contains(msg, ReasonCutoverSchemaInconsistent):
+		return errReason(ReasonCutoverSchemaInconsistent)
 	case strings.Contains(msg, ReasonQuiesceConflict), strings.Contains(msg, "quiesce conflict"):
 		return errReason(ReasonQuiesceConflict)
 	case strings.Contains(msg, ReasonAlreadyActive):

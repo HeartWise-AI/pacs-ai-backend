@@ -18,6 +18,9 @@ type operationTestRepository struct {
 	failUpdates int
 	// failCreate, when set, is returned from CreateInferenceModelDeploymentOperation.
 	failCreate error
+	// commitCreateDespiteError, when true with failCreate, applies the create
+	// before returning failCreate (committed write with lost/timeout response).
+	commitCreateDespiteError bool
 	// failUpdateErr overrides the default FirestoreError for failUpdates.
 	failUpdateErr error
 	// failUpdateQueue returns errors in order for successive update attempts.
@@ -126,8 +129,9 @@ func (repository *operationTestRepository) CreateInferenceModelDeploymentOperati
 ) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
-	if repository.failCreate != nil {
-		return repository.failCreate
+	queued := repository.failCreate
+	if queued != nil && !repository.commitCreateDespiteError {
+		return queued
 	}
 	key := operationTestKey(operation.TenantID, operation.ModelID)
 	if _, exists := repository.active[key]; exists {
@@ -136,6 +140,9 @@ func (repository *operationTestRepository) CreateInferenceModelDeploymentOperati
 	repository.items[operation.ID] = operation
 	repository.active[key] = operation.ID
 	repository.storeReceiptLocked(operation)
+	if queued != nil {
+		return queued
+	}
 	return nil
 }
 
