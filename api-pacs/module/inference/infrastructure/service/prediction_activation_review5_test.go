@@ -35,15 +35,19 @@ func TestAlreadyPresentDoesNotFabricateActivationLineage(t *testing.T) {
 	f.runRepo.execution.StudyServiceJobID = &ssJob
 	f.sealUnknownTerminal(f.runRepo.execution)
 
-	// Recreate service without A's in-memory deployment snapshot; promote B.
 	deploymentB := &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-b", ActivationSeq: 2,
 		ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
+	}
+	deploymentC := &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-c", ActivationSeq: 3,
+		ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
 	}
 	dispatcher := &legacyRetryDispatcher{
 		guardedProcessingDispatcher: &guardedProcessingDispatcher{},
 		deployment:                  deploymentB,
 		responses: []serviceTypes.DispatchStudyResponse{
+			{JobID: ssJob, AlreadyPresent: true},
 			{JobID: ssJob, AlreadyPresent: true},
 		},
 	}
@@ -61,7 +65,7 @@ func TestAlreadyPresentDoesNotFabricateActivationLineage(t *testing.T) {
 	f.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusPending
 
 	require.NoError(t, recreated.dispatchRetrievedCandidateToStudyService(
-		context.Background(), f.job, f.candidate, "run-1", "request-already-present",
+		context.Background(), f.job, f.candidate, "run-1", "request-already-present-b",
 	))
 	require.Equal(t, 1, dispatcher.dispatchCalls)
 	require.Empty(t, f.store.jobBindings, "AlreadyPresent must not mint lineage from deployment B")
@@ -71,6 +75,21 @@ func TestAlreadyPresentDoesNotFabricateActivationLineage(t *testing.T) {
 	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
 	require.Empty(t, view.ActivationID)
 	require.NotEqual(t, "act-b", view.ActivationID)
+	require.NotEqual(t, "act-c", view.ActivationID)
+
+	// Same-digest rollback C: still unknown, never attributed to C.
+	dispatcher.deployment = deploymentC
+	f.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusPending
+	require.NoError(t, recreated.dispatchRetrievedCandidateToStudyService(
+		context.Background(), f.job, f.candidate, "run-1", "request-already-present-c",
+	))
+	require.Equal(t, 2, dispatcher.dispatchCalls)
+	require.Empty(t, f.store.jobBindings, "AlreadyPresent must not mint lineage from rollback C")
+
+	view, err = recreated.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+	require.NoError(t, err)
+	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
+	require.Empty(t, view.ActivationID)
 	require.NotEqual(t, "act-c", view.ActivationID)
 	require.Equal(t, 1, f.store.terminalClinicalEvents)
 	require.Zero(t, f.docker.Calls())
@@ -101,10 +120,17 @@ func TestAlreadyPresentPreservesVerifiedActivationAUnderB(t *testing.T) {
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-b", ActivationSeq: 2,
 		ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
 	}
+	deploymentC := &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-c", ActivationSeq: 3,
+		ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
+	}
 	dispatcher := &legacyRetryDispatcher{
 		guardedProcessingDispatcher: &guardedProcessingDispatcher{},
 		deployment:                  deploymentB,
-		responses:                   []serviceTypes.DispatchStudyResponse{{JobID: ssJob, AlreadyPresent: true}},
+		responses: []serviceTypes.DispatchStudyResponse{
+			{JobID: ssJob, AlreadyPresent: true},
+			{JobID: ssJob, AlreadyPresent: true},
+		},
 	}
 	f.service.ProcessingDispatcherInterface = dispatcher
 	configureReadyInferenceContainer(f.service)
@@ -113,7 +139,7 @@ func TestAlreadyPresentPreservesVerifiedActivationAUnderB(t *testing.T) {
 	f.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusPending
 
 	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
-		context.Background(), f.job, f.candidate, "run-1", "request-already-present-a",
+		context.Background(), f.job, f.candidate, "run-1", "request-already-present-a-b",
 	))
 	require.Len(t, f.store.jobBindings, 1)
 	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
@@ -123,6 +149,22 @@ func TestAlreadyPresentPreservesVerifiedActivationAUnderB(t *testing.T) {
 	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
 	require.Equal(t, "act-dispatch", view.ActivationID)
 	require.NotEqual(t, "act-b", view.ActivationID)
+	require.NotEqual(t, "act-c", view.ActivationID)
+
+	// Same-digest rollback C must keep A; digest identity must not rewrite lineage.
+	dispatcher.deployment = deploymentC
+	f.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusPending
+	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
+		context.Background(), f.job, f.candidate, "run-1", "request-already-present-a-c",
+	))
+	require.Equal(t, 2, dispatcher.dispatchCalls)
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+
+	view, err = f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+	require.NoError(t, err)
+	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
+	require.Equal(t, "act-dispatch", view.ActivationID)
 	require.NotEqual(t, "act-c", view.ActivationID)
 	require.Equal(t, 1, f.store.terminalClinicalEvents)
 	require.Zero(t, f.docker.Calls())
@@ -176,6 +218,37 @@ func TestLegacyDispatchIgnoresCoexistingProcessingRunRow(t *testing.T) {
 	require.Equal(t, "ss-legacy-2", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.runAwareJob.Status)
 	require.Equal(t, "ss-run", trimmedPointerValue(f.queryRepo.runAwareJob.StudyServiceJobID))
+}
+
+func TestLegacyFailedDispatchIgnoresCoexistingProcessingRunRow(t *testing.T) {
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+	f.request.ProcessingRunID = nil
+	runID := "run-newer"
+	f.queryRepo.missing = false
+	f.queryRepo.job = entity.InferenceIngestionProcessingJob{
+		ID: "legacy-exec", CandidateID: f.candidate.ID, TenantID: f.candidate.TenantID,
+		ModelName: f.job.ModelName, Status: entity.InferenceIngestionProcessingJobStatusPending,
+	}
+	f.queryRepo.runAwareJob = entity.InferenceIngestionProcessingJob{
+		ID: "run-exec", ProcessingRunID: &runID, CandidateID: f.candidate.ID, TenantID: f.candidate.TenantID,
+		ModelName: f.job.ModelName, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		StudyServiceJobID: stringPointer("ss-run"),
+	}
+	f.cmdRepo.insertErr = errors.New(apiError.DuplicateRecord)
+	f.cmdRepo.query = f.queryRepo
+
+	f.service.recordFailedProcessingDispatchWithAttention(
+		context.Background(), f.candidate, f.job, f.request,
+		errors.New("study-service refused legacy dispatch"),
+		entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
+	)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
+	require.Equal(t, "study-service refused legacy dispatch", trimmedPointerValue(f.queryRepo.job.ErrorMessage))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.queryRepo.runAwareJob.Status)
+	require.Equal(t, "ss-run", trimmedPointerValue(f.queryRepo.runAwareJob.StudyServiceJobID))
+	require.Nil(t, f.queryRepo.runAwareJob.ErrorMessage)
+	require.Len(t, f.cmdRepo.executionUpdates, 1)
+	require.Equal(t, "legacy-exec", f.cmdRepo.executionUpdates[0].ID)
 }
 
 func TestStaleLegacyCallbackCannotOverwriteProcessingRunCorrelation(t *testing.T) {

@@ -182,6 +182,9 @@ func (r *raceDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(da
 		if data.StudyServiceJobID != nil {
 			r.query.job.StudyServiceJobID = data.StudyServiceJobID
 		}
+		if data.ErrorMessage != nil {
+			r.query.job.ErrorMessage = data.ErrorMessage
+		}
 		if data.Status.IsTerminal() && !wasTerminal && r.onTerminal != nil {
 			r.onTerminal(r.query.job)
 		}

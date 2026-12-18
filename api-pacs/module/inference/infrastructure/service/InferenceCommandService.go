@@ -3428,7 +3428,7 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 	}
 
 	if err.Error() == apiError.DuplicateRecord {
-		existing, queryErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, job.ModelName)
+		existing, queryErr := service.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(candidate.ID, job.ModelName)
 		if queryErr != nil {
 			log.Printf("[Ingestion dispatch] cannot load duplicate failed processing dispatch candidate_id=%s ingestion_job_id=%s err=%v",
 				candidate.ID,
