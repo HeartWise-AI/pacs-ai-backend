@@ -3148,8 +3148,9 @@ func (service *InferenceCommandService) markQueuedProcessingDispatch(
 
 // alreadyPresentModelVersion decides the model_version write for AlreadyPresent
 // dispatches. Only an execution already correlated to the exact study-service
-// job ID, with a non-empty original model_version, counts as verified evidence.
-// A planned ModelVersion on an uncorrelated PENDING row is never trusted.
+// job ID, with a non-empty original model_version, counts as verified version
+// evidence. Job correlation is handled separately so reconciliation can still
+// recover a reused job when the original version remains unknown.
 func alreadyPresentModelVersion(
 	existing entity.InferenceIngestionProcessingJob,
 	job entity.InferenceIngestionJob,
@@ -3157,12 +3158,14 @@ func alreadyPresentModelVersion(
 ) (*string, error) {
 	correlatedSS := trimmedPointerValue(existing.StudyServiceJobID)
 	requestedSS := strings.TrimSpace(studyServiceJobID)
-	if correlatedSS == "" || requestedSS == "" || correlatedSS != requestedSS {
+	if requestedSS == "" || correlatedSS == "" || correlatedSS != requestedSS {
 		return nil, errAlreadyPresentModelVersionUnknown
 	}
 	existingVersion := trimmedPointerValue(existing.ModelVersion)
 	if existingVersion == "" {
-		return nil, errAlreadyPresentModelVersionUnknown
+		// Correlated, but original version is still unknown — do not inherit
+		// the currently deployed / planned request version.
+		return nil, nil
 	}
 	requestVersion := strings.TrimSpace(job.ModelVersion)
 	if requestVersion != "" && requestVersion != existingVersion {
@@ -3171,23 +3174,55 @@ func alreadyPresentModelVersion(
 	return nil, nil
 }
 
-// abandonUnverifiedAlreadyPresentVersion clears a planned model_version that was
-// never correlated, so a later legitimate original callback is not rejected for
-// a fabricated version, then returns the AlreadyPresent version error.
-func (service *InferenceCommandService) abandonUnverifiedAlreadyPresentVersion(
+// persistAlreadyPresentJobCorrelationWithoutVersion durably records the reused
+// study-service job ID and clears only unverified planned model_version. It
+// never fabricates activation lineage and never overwrites a conflicting
+// correlation or concurrent callback evidence.
+func (service *InferenceCommandService) persistAlreadyPresentJobCorrelationWithoutVersion(
 	existing entity.InferenceIngestionProcessingJob,
-	versionErr error,
+	modality *string,
+	studyServiceJobID string,
 ) error {
-	if versionErr == nil {
+	studyServiceJobID = strings.TrimSpace(studyServiceJobID)
+	if studyServiceJobID == "" {
+		return errAlreadyPresentModelVersionUnknown
+	}
+	priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
+	if priorSSJob != "" {
+		if priorSSJob != studyServiceJobID {
+			return errAlreadyPresentModelVersionUnknown
+		}
+		if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
+			return nil
+		}
+		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, nil, modality, studyServiceJobID, false)
+		if markErr != nil {
+			return fmt.Errorf("cannot queue already-present execution with unknown model version: %w", markErr)
+		}
+		if !updated {
+			return nil
+		}
 		return nil
 	}
-	if trimmedPointerValue(existing.StudyServiceJobID) != "" {
-		return versionErr
+	if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
+		return nil
 	}
-	if clearErr := service.InferenceCommandRepositoryInterface.ClearUncorrelatedPlannedModelVersion(existing.ID); clearErr != nil {
-		return fmt.Errorf("%w: clear planned model version: %v", versionErr, clearErr)
+	if service.dispatchPersistGate != nil {
+		service.dispatchPersistGate()
 	}
-	return versionErr
+	updated, err := service.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+		repositoryTypes.MarkQueuedProcessingDispatch{
+			ID: existing.ID, Modality: modality, StudyServiceJobID: &studyServiceJobID,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("cannot correlate already-present job without version evidence: %w", err)
+	}
+	if !updated {
+		// Concurrent callback/update advanced the row; leave its evidence intact.
+		return nil
+	}
+	return nil
 }
 
 var (
@@ -3224,8 +3259,11 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		modelVersion := nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion))
 		if alreadyPresent {
 			preserved, versionErr := alreadyPresentModelVersion(existing, job, studyServiceJobID)
-			if versionErr != nil {
-				return service.abandonUnverifiedAlreadyPresentVersion(existing, versionErr)
+			if errors.Is(versionErr, errAlreadyPresentModelVersionConflict) {
+				return versionErr
+			}
+			if errors.Is(versionErr, errAlreadyPresentModelVersionUnknown) {
+				return service.persistAlreadyPresentJobCorrelationWithoutVersion(existing, modality, studyServiceJobID)
 			}
 			modelVersion = preserved
 		} else {
@@ -3352,8 +3390,11 @@ func (service *InferenceCommandService) reconcileAlreadyPresentLegacyDispatch(
 	}
 
 	preserved, versionErr := alreadyPresentModelVersion(existing, job, studyServiceJobID)
-	if versionErr != nil {
-		return service.abandonUnverifiedAlreadyPresentVersion(existing, versionErr)
+	if errors.Is(versionErr, errAlreadyPresentModelVersionConflict) {
+		return versionErr
+	}
+	if errors.Is(versionErr, errAlreadyPresentModelVersionUnknown) {
+		return service.persistAlreadyPresentJobCorrelationWithoutVersion(existing, modality, studyServiceJobID)
 	}
 	if service.dispatchPersistGate != nil {
 		service.dispatchPersistGate()

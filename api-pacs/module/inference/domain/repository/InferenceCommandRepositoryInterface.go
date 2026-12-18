@@ -40,8 +40,9 @@ type InferenceCommandRepositoryInterface interface {
 	MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
 	// CorrelateInferenceIngestionProcessingStudyServiceJob sets study_service_job_id only when empty.
 	CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error
-	// ClearUncorrelatedPlannedModelVersion clears model_version only when study_service_job_id is still empty.
-	ClearUncorrelatedPlannedModelVersion(jobID string) error
+	// MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion queues a pending
+	// uncorrelated execution for an AlreadyPresent reuse while clearing planned model_version.
+	MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
 	// InsertOnboardingModelQuestionnaireAnswer inserts an onboarding model questionnaire answer
 	InsertOnboardingModelQuestionnaireAnswer(ctx context.Context, data types.AddOnboardingModelQuestionnaireAnswer) error
 	// UpdateInferenceModel updates an inference model

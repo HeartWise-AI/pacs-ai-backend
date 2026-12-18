@@ -39,15 +39,15 @@ func TestAlreadyPresentUncorrelatedPendingClearsPlannedVersionForOriginalCallbac
 	f.job.ContainerID = "container-1"
 	f.job.DICOMModality = "XA"
 
-	err := f.service.dispatchRetrievedCandidateToStudyService(
+	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
 		context.Background(), f.job, f.candidate, "run-1", "request-already-present-uncorrelated",
-	)
-	require.ErrorIs(t, err, errAlreadyPresentModelVersionUnknown)
+	))
 	require.Nil(t, f.runRepo.execution.ModelVersion,
-		"fail-closed must clear planned V2 so a real V1 callback is not rejected")
+		"planned V2 must be cleared so a real V1 callback is not rejected")
+	require.Equal(t, ssJob, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID),
+		"AlreadyPresent must durably correlate the reused job for reconciliation")
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.runRepo.execution.Status)
 	require.Empty(t, f.store.jobBindings)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, f.runRepo.execution.Status)
-	require.Empty(t, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
 
 	callback := f.processingCallback("completed", ssJob)
 	callback.ModelVersion = v1
@@ -82,7 +82,7 @@ func TestAlreadyPresentUncorrelatedPendingClearsPlannedVersionForOriginalCallbac
 	require.Zero(t, f.docker.Calls())
 }
 
-func TestAlreadyPresentMatchingPlannedVersionWithoutCorrelationFailsClosed(t *testing.T) {
+func TestAlreadyPresentMatchingPlannedVersionWithoutCorrelationClearsAndCorrelates(t *testing.T) {
 	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
 	v2 := "2.0.0"
 	f.job.ModelVersion = v2
@@ -90,13 +90,13 @@ func TestAlreadyPresentMatchingPlannedVersionWithoutCorrelationFailsClosed(t *te
 	f.runRepo.execution.StudyServiceJobID = nil
 
 	ssJob := f.response.JobID
-	err := f.service.recordQueuedProcessingDispatch(
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: ssJob, AlreadyPresent: true},
-	)
-	require.ErrorIs(t, err, errAlreadyPresentModelVersionUnknown)
+	))
 	require.Nil(t, f.runRepo.execution.ModelVersion)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, f.runRepo.execution.Status)
+	require.Equal(t, ssJob, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.runRepo.execution.Status)
 	require.Empty(t, f.store.jobBindings)
 }
 
@@ -143,7 +143,6 @@ func TestLegacyFailedEmptyStudyServiceJobIDOrphanedDispatchThroughEntryPoint(t *
 	failed := entity.InferenceIngestionProcessingJob{
 		ID: "legacy-exec", CandidateID: f.candidate.ID, TenantID: f.candidate.TenantID,
 		ModelName: f.job.ModelName, Status: entity.InferenceIngestionProcessingJobStatusFailed,
-		// Empty study_service_job_id from an earlier dispatch failure is not idempotency proof.
 		StudyServiceJobID: nil,
 	}
 	query := &sequencedLegacyQueryRepository{
@@ -197,13 +196,13 @@ func TestAlreadyPresentLegacyUncorrelatedPendingClearsPlannedVersion(t *testing.
 	}
 	f.cmdRepo.query = f.queryRepo
 
-	err := f.service.recordQueuedProcessingDispatch(
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: "ss-reused", AlreadyPresent: true},
-	)
-	require.ErrorIs(t, err, errAlreadyPresentModelVersionUnknown)
+	))
 	require.Nil(t, f.queryRepo.job.ModelVersion)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, f.queryRepo.job.Status)
+	require.Equal(t, "ss-reused", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.queryRepo.job.Status)
 	require.Empty(t, f.cmdRepo.executionInserts)
 	require.Empty(t, f.store.jobBindings)
 }

@@ -423,28 +423,30 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) MarkInferenceIngesti
 	}
 }
 
-func (repository *InferenceCommandRepositoryCircuitBreaker) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data types.MarkQueuedProcessingDispatch,
+) (bool, error) {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
-	hystrix.ConfigureCommand("clear_uncorrelated_planned_model_version", config.Settings())
-	errors := hystrix.Go("clear_uncorrelated_planned_model_version", func() error {
-		err := repository.InferenceCommandRepositoryInterface.ClearUncorrelatedPlannedModelVersion(jobID)
+	hystrix.ConfigureCommand("mark_queued_already_present_unknown_version", config.Settings())
+	errors := hystrix.Go("mark_queued_already_present_unknown_version", func() error {
+		updated, err := repository.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(data)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
-		output <- true
+		output <- updated
 		return nil
 	}, nil)
 
 	select {
-	case <-output:
-		return nil
+	case updated := <-output:
+		return updated, nil
 	case err := <-errChan:
-		return err
+		return false, err
 	case err := <-errors:
-		return err
+		return false, err
 	}
 }
 

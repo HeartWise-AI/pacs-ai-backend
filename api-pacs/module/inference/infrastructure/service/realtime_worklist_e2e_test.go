@@ -267,17 +267,35 @@ func (state *realtimeWorklistE2EState) CorrelateInferenceIngestionProcessingStud
 	return nil
 }
 
-func (state *realtimeWorklistE2EState) ClearUncorrelatedPlannedModelVersion(jobID string) error {
-	execution, exists := state.executions[jobID]
+func (state *realtimeWorklistE2EState) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	execution, exists := state.executions[data.ID]
 	if !exists {
-		return errors.New(apiError.MissingRecord)
+		return false, errors.New(apiError.MissingRecord)
 	}
-	if trimmedPointerValue(execution.StudyServiceJobID) == "" {
-		execution.ModelVersion = nil
-		execution.UpdatedAt = time.Now().UTC()
-		state.executions[jobID] = execution
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
 	}
-	return nil
+	if studyServiceJobID == "" ||
+		execution.Status != entity.InferenceIngestionProcessingJobStatusPending ||
+		trimmedPointerValue(execution.StudyServiceJobID) != "" {
+		return false, nil
+	}
+	execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
+	ss := studyServiceJobID
+	execution.StudyServiceJobID = &ss
+	execution.ModelVersion = nil
+	if data.Modality != nil {
+		execution.Modality = data.Modality
+	}
+	execution.UpdatedAt = time.Now().UTC()
+	state.executions[data.ID] = execution
+	if state.dispatchUpdates != nil {
+		state.dispatchUpdates <- data.ID
+	}
+	return true, nil
 }
 
 func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {

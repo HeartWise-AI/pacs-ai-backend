@@ -195,13 +195,19 @@ UPDATE ingestion_processing_jobs
          OR study_service_job_id = CAST(:study_service_job_id AS text)
        )`
 
-// clearUncorrelatedPlannedModelVersionSQL drops a planned model_version that was
-// never correlated to a study-service job, so AlreadyPresent fail-closed does not
-// lock a fabricated version onto the execution.
-const clearUncorrelatedPlannedModelVersionSQL = `
+// markQueuedAlreadyPresentUnknownVersionSQL durably correlates a reused
+// study-service job when original model_version evidence is absent: queue the
+// still-pending row, bind study_service_job_id, and clear only unverified
+// planned model_version. It never overwrites a bound job ID or non-pending row.
+const markQueuedAlreadyPresentUnknownVersionSQL = `
 UPDATE ingestion_processing_jobs
-   SET model_version = NULL
+   SET status = 'queued',
+       study_service_job_id = CAST(:study_service_job_id AS text),
+       model_version = NULL,
+       modality = COALESCE(:modality, modality),
+       error_message = NULL
  WHERE id = :id
+   AND status = 'pending'
    AND (study_service_job_id IS NULL OR BTRIM(study_service_job_id) = '')`
 
 // ErrActivationMirrorUnavailable reports a missing Postgres mirror dependency.
@@ -780,20 +786,37 @@ func (repository *InferenceCommandRepository) CorrelateInferenceIngestionProcess
 	return err
 }
 
-// ClearUncorrelatedPlannedModelVersion drops model_version only while the
-// execution remains uncorrelated to a study-service job.
-func (repository *InferenceCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+// MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion
+// correlates a reused study-service job while clearing unverified planned
+// model_version. Returns false when the row is no longer a pending
+// uncorrelated execution (concurrent callback/update wins).
+func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data types.MarkQueuedProcessingDispatch,
+) (bool, error) {
 	if repository.PostgresSQLDBHandlerInterface == nil {
-		return errors.New(apiError.DatabaseError)
+		return false, errors.New(apiError.DatabaseError)
 	}
-	jobID = strings.TrimSpace(jobID)
-	if jobID == "" {
-		return errors.New(apiError.InvalidPayload)
+	data.ID = strings.TrimSpace(data.ID)
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
 	}
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(clearUncorrelatedPlannedModelVersionSQL, map[string]interface{}{
-		"id": jobID,
+	if data.ID == "" || studyServiceJobID == "" {
+		return false, errors.New(apiError.InvalidPayload)
+	}
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(markQueuedAlreadyPresentUnknownVersionSQL, map[string]interface{}{
+		"id":                   data.ID,
+		"modality":             nullableStringValue(data.Modality),
+		"study_service_job_id": studyServiceJobID,
 	})
-	return err
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 // CompileActivationLineageNamedSQL exercises sqlx.Named on every A7.3 constant.
@@ -811,7 +834,7 @@ func CompileActivationLineageNamedSQL() error {
 		markQueuedFromFailedRetrySQL,
 		correlateStudyServiceJobSQL,
 		updateProcessingJobSQL,
-		clearUncorrelatedPlannedModelVersionSQL,
+		markQueuedAlreadyPresentUnknownVersionSQL,
 	} {
 		if _, _, err := sqlx.Named(query, map[string]interface{}{
 			"activation_id":               "a",

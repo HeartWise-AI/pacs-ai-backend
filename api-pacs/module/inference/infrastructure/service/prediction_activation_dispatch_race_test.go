@@ -96,6 +96,29 @@ func (r *raceDispatchRunRepository) ListProcessingRunExecutions(context.Context,
 	return []entity.InferenceIngestionProcessingJob{r.execution}, nil
 }
 
+func (r *raceDispatchRunRepository) ListProcessingRunsForReconciliation(
+	context.Context, repositoryTypes.ListInferenceIngestionProcessingRunsForReconciliation,
+) ([]entity.InferenceIngestionProcessingRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return []entity.InferenceIngestionProcessingRun{r.run}, nil
+}
+
+func (r *raceDispatchRunRepository) RecordProcessingRunReconciliationAttempt(
+	_ context.Context,
+	data repositoryTypes.RecordInferenceIngestionProcessingRunReconciliationAttempt,
+) (entity.InferenceIngestionProcessingRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if data.Succeeded {
+		r.run.ReconciliationFailureCount = 0
+	} else {
+		r.run.ReconciliationFailureCount++
+	}
+	r.run.LastReconciliationAt = &data.AttemptedAt
+	return r.run, nil
+}
+
 func (r *raceDispatchRunRepository) UpdateProcessingRunAggregate(
 	_ context.Context,
 	data repositoryTypes.UpdateInferenceIngestionProcessingRunAggregate,
@@ -395,21 +418,50 @@ func (r *raceDispatchCommandRepository) CorrelateInferenceIngestionProcessingStu
 	return nil
 }
 
-func (r *raceDispatchCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	jobID = strings.TrimSpace(jobID)
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if strings.TrimSpace(data.ID) == "" || studyServiceJobID == "" {
+		return false, nil
+	}
+	apply := func(job *entity.InferenceIngestionProcessingJob) bool {
+		if job.ID != data.ID || job.Status != entity.InferenceIngestionProcessingJobStatusPending {
+			return false
+		}
+		if trimmedPointerValue(job.StudyServiceJobID) != "" {
+			return false
+		}
+		job.Status = entity.InferenceIngestionProcessingJobStatusQueued
+		ss := studyServiceJobID
+		job.StudyServiceJobID = &ss
+		job.ModelVersion = nil
+		if data.Modality != nil {
+			job.Modality = data.Modality
+		}
+		return true
+	}
+	updated := false
 	if r.runRepo != nil {
 		r.runRepo.mu.Lock()
-		if r.runRepo.execution.ID == jobID && trimmedPointerValue(r.runRepo.execution.StudyServiceJobID) == "" {
-			r.runRepo.execution.ModelVersion = nil
-		}
+		updated = apply(&r.runRepo.execution) || updated
 		r.runRepo.mu.Unlock()
 	}
-	if r.query != nil && r.query.job.ID == jobID && trimmedPointerValue(r.query.job.StudyServiceJobID) == "" {
-		r.query.job.ModelVersion = nil
+	if r.query != nil {
+		updated = apply(&r.query.job) || updated
 	}
-	return nil
+	if updated {
+		r.executionUpdates = append(r.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+			ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+			Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID, ModelVersion: nil,
+		})
+	}
+	return updated, nil
 }
 
 type raceDispatchQueryRepository struct {
@@ -521,7 +573,8 @@ func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessin
 	runRepo := &raceDispatchRunRepository{
 		run: entity.InferenceIngestionProcessingRun{
 			ID: processingRunID, TenantID: "tenant-a", StudyInstanceUID: "study-1",
-			Phase: entity.InferenceIngestionProcessingRunPhaseProcessing,
+			Phase:      entity.InferenceIngestionProcessingRunPhaseProcessing,
+			RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto,
 		},
 		execution: entity.InferenceIngestionProcessingJob{
 			ID: executionID, ProcessingRunID: &processingRunID, CandidateID: "cand-1",

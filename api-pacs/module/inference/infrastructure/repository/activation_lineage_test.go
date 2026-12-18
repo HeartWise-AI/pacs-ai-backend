@@ -36,9 +36,9 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 		"selectByRun":       selectPredictionActivationByRunSQL,
 		"markQueuedPending": markQueuedIfPendingSQL,
 		"markQueuedFailed":  markQueuedFromFailedRetrySQL,
-		"correlateStudyJob": correlateStudyServiceJobSQL,
-		"updateProcessing":  updateProcessingJobSQL,
-		"clearPlannedVersion": clearUncorrelatedPlannedModelVersionSQL,
+		"correlateStudyJob":      correlateStudyServiceJobSQL,
+		"updateProcessing":       updateProcessingJobSQL,
+		"alreadyPresentUnknown":  markQueuedAlreadyPresentUnknownVersionSQL,
 	} {
 		if strings.Contains(query, "::") {
 			t.Fatalf("%s contains :: cast (use CAST(... AS ...)): %s", name, query)
@@ -50,15 +50,18 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 	require.Contains(t, markQueuedFromFailedRetrySQL, "j.processing_run_id IS NULL")
 	require.Contains(t, updateProcessingJobSQL, "study_service_job_id = CAST(:study_service_job_id AS text)")
 	require.Contains(t, updateProcessingJobSQL, "CAST(:study_service_job_id AS text) IS NULL")
+	require.Contains(t, markQueuedAlreadyPresentUnknownVersionSQL, "model_version = NULL")
+	require.Contains(t, markQueuedAlreadyPresentUnknownVersionSQL, "status = 'pending'")
+	require.Contains(t, markQueuedAlreadyPresentUnknownVersionSQL, "study_service_job_id IS NULL")
 }
 
 func TestNamedSQLReboundRejectsBareUntypedNullParameters(t *testing.T) {
 	namedQueries := map[string]string{
-		"markQueuedPending":   markQueuedIfPendingSQL,
-		"markQueuedFailed":    markQueuedFromFailedRetrySQL,
-		"correlateStudyJob":   correlateStudyServiceJobSQL,
-		"updateProcessing":    updateProcessingJobSQL,
-		"clearPlannedVersion": clearUncorrelatedPlannedModelVersionSQL,
+		"markQueuedPending":     markQueuedIfPendingSQL,
+		"markQueuedFailed":      markQueuedFromFailedRetrySQL,
+		"correlateStudyJob":     correlateStudyServiceJobSQL,
+		"updateProcessing":      updateProcessingJobSQL,
+		"alreadyPresentUnknown": markQueuedAlreadyPresentUnknownVersionSQL,
 	}
 	params := map[string]interface{}{
 		"id": "job", "model_version": "v", "modality": "XA",

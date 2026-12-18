@@ -94,11 +94,31 @@ func (t *processingJobDispatchPersistTracker) CorrelateInferenceIngestionProcess
 	return nil
 }
 
-func (t *processingJobDispatchPersistTracker) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+func (t *processingJobDispatchPersistTracker) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.StudyServiceJobIDByID != nil && strings.TrimSpace(t.StudyServiceJobIDByID[jobID]) != "" {
-		return nil
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
 	}
-	return nil
+	if strings.TrimSpace(data.ID) == "" || studyServiceJobID == "" {
+		return false, nil
+	}
+	if t.StudyServiceJobIDByID != nil && strings.TrimSpace(t.StudyServiceJobIDByID[data.ID]) != "" {
+		return false, nil
+	}
+	if t.StatusByID != nil {
+		status, ok := t.StatusByID[data.ID]
+		if ok && status != entity.InferenceIngestionProcessingJobStatusPending {
+			return false, nil
+		}
+		t.StatusByID[data.ID] = entity.InferenceIngestionProcessingJobStatusQueued
+	}
+	if t.StudyServiceJobIDByID != nil {
+		t.StudyServiceJobIDByID[data.ID] = studyServiceJobID
+	}
+	t.QueuedIfPendingCalls = append(t.QueuedIfPendingCalls, data)
+	return true, nil
 }

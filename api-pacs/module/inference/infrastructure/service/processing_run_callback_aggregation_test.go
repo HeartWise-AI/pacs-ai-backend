@@ -131,8 +131,14 @@ func (repository *processingRunCallbackCommandRepository) CorrelateInferenceInge
 	return nil
 }
 
-func (repository *processingRunCallbackCommandRepository) ClearUncorrelatedPlannedModelVersion(string) error {
-	return nil
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID, ModelVersion: nil,
+	})
+	return true, nil
 }
 
 func orderedProcessingCallbackFixture(

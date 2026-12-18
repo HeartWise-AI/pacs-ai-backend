@@ -184,23 +184,45 @@ func (repository *recoveryCommandRepository) CorrelateInferenceIngestionProcessi
 	return nil
 }
 
-func (repository *recoveryCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+func (repository *recoveryCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if strings.TrimSpace(data.ID) == "" || studyServiceJobID == "" {
+		return false, nil
+	}
 	repository.runs.mu.Lock()
 	defer repository.runs.mu.Unlock()
 	for runID, executions := range repository.runs.executions {
 		for index := range executions {
-			if executions[index].ID != jobID {
+			if executions[index].ID != data.ID {
 				continue
 			}
-			if trimmedPointerValue(executions[index].StudyServiceJobID) == "" {
-				executions[index].ModelVersion = nil
-				executions[index].UpdatedAt = time.Now()
-				repository.runs.executions[runID] = executions
+			if executions[index].Status != entity.InferenceIngestionProcessingJobStatusPending {
+				return false, nil
 			}
-			return nil
+			if trimmedPointerValue(executions[index].StudyServiceJobID) != "" {
+				return false, nil
+			}
+			executions[index].Status = entity.InferenceIngestionProcessingJobStatusQueued
+			ss := studyServiceJobID
+			executions[index].StudyServiceJobID = &ss
+			executions[index].ModelVersion = nil
+			if data.Modality != nil {
+				executions[index].Modality = data.Modality
+			}
+			executions[index].UpdatedAt = time.Now()
+			repository.runs.executions[runID] = executions
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 
 type recoveryQueryRepository struct {

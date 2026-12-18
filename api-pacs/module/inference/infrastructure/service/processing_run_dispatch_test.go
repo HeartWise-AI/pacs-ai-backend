@@ -104,8 +104,26 @@ func (repository *guardedDispatchCommandRepository) CorrelateInferenceIngestionP
 	return repository.processingJobDispatchPersistTracker.CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID)
 }
 
-func (repository *guardedDispatchCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
-	return repository.processingJobDispatchPersistTracker.ClearUncorrelatedPlannedModelVersion(jobID)
+func (repository *guardedDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	if repository.executionUpdateErr != nil {
+		return false, repository.executionUpdateErr
+	}
+	updated, err := repository.processingJobDispatchPersistTracker.MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(data)
+	if err != nil {
+		return false, err
+	}
+	if updated {
+		repository.executionUpdates = append(repository.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+			ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+			Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID, ModelVersion: nil,
+		})
+	}
+	return updated, nil
 }
 
 type guardedProcessingDispatcher struct {
@@ -569,11 +587,10 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 	processingRunID := "run-1"
 	processingExecutionID := "execution-1"
 	modelVersion := "1.0.0"
-	studyServiceJobID := "study-job-1"
+	// Lost first response: local execution has no study_service_job_id yet.
 	runRepository := &committedExecutionRepository{execution: entity.InferenceIngestionProcessingJob{
 		ID: processingExecutionID, ProcessingRunID: &processingRunID,
 		Status: entity.InferenceIngestionProcessingJobStatusPending, ModelVersion: &modelVersion,
-		StudyServiceJobID: &studyServiceJobID,
 	}}
 	commandRepository := &guardedDispatchCommandRepository{}
 	dispatchCalls := make(chan serviceTypes.DispatchStudyRequest, 2)
@@ -583,7 +600,7 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 			&DispatchStudyHTTPError{StatusCode: http.StatusServiceUnavailable}, nil,
 		},
 		dispatchResponses: []serviceTypes.DispatchStudyResponse{{}, {
-			JobID: studyServiceJobID, AlreadyPresent: true,
+			JobID: "study-job-1", AlreadyPresent: true,
 			ProcessingRunID: &processingRunID, ProcessingExecutionID: &processingExecutionID,
 		}},
 	}
@@ -616,6 +633,8 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 	require.Len(t, commandRepository.executionUpdates, 1)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, commandRepository.executionUpdates[0].Status)
 	require.Equal(t, "study-job-1", *commandRepository.executionUpdates[0].StudyServiceJobID)
+	require.Nil(t, commandRepository.executionUpdates[0].ModelVersion,
+		"planned version is not trusted original evidence on AlreadyPresent replay")
 }
 
 func TestManualDispatchRejectsForeignCorrelationWithoutPersistingJob(t *testing.T) {
