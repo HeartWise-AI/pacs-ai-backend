@@ -35,6 +35,7 @@ type coordinatorDocker struct {
 	activeInfo   docker.GetContainerInfoResult
 	activeErr    error
 	pullErr      error
+	pulled       string
 	candidateID  string
 	bootstrap    docker.CreateContainer
 	pullStarted  chan struct{}
@@ -45,8 +46,9 @@ type coordinatorDocker struct {
 	infos  map[string]docker.GetContainerInfoResult
 }
 
-func (fake *coordinatorDocker) PullImage(context.Context, string) error {
+func (fake *coordinatorDocker) PullImage(_ context.Context, reference string) error {
 	fake.record("docker.pull")
+	fake.pulled = reference
 	if fake.pullStarted != nil {
 		close(fake.pullStarted)
 	}
@@ -1061,5 +1063,67 @@ func assertEventsEndWith(t *testing.T, events []string, suffix ...string) {
 	t.Helper()
 	if len(events) < len(suffix) || !reflect.DeepEqual(events[len(events)-len(suffix):], suffix) {
 		t.Fatalf("events %v do not end with %v", events, suffix)
+	}
+}
+
+func TestUpgradeCoordinatorRejectsWhenReleaseEvidenceRequiredAndVerifierNil(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.coordinator.config.RequireReleaseEvidenceVerification = true
+	fixture.coordinator.config.ReleaseEvidenceVerifier = nil
+
+	_, err := fixture.upgrade(t)
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStagePull)
+	if !errors.Is(upgradeErr.Err, ErrReleaseEvidenceVerifierUnavailable) {
+		t.Fatalf("upgrade error = %v", upgradeErr.Err)
+	}
+	assertEventAbsent(t, *fixture.events, "docker.pull")
+	assertEventAbsent(t, *fixture.events, "docker.create")
+	assertEventAbsent(t, *fixture.events, "docker.create-bootstrap")
+	if fixture.docker.pulled != "" || fixture.docker.created.Name != "" {
+		t.Fatalf("untrusted image reached docker: pulled=%q created=%+v", fixture.docker.pulled, fixture.docker.created)
+	}
+}
+
+func TestUpgradeCoordinatorRejectsWhenReleaseEvidenceVerifierRejects(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	fixture.coordinator.config.RequireReleaseEvidenceVerification = true
+	fixture.coordinator.config.ReleaseEvidenceVerifier = &staticReleaseEvidenceVerifier{
+		err: errors.New("unexpected signer"),
+	}
+
+	_, err := fixture.upgrade(t)
+	upgradeErr := assertUpgradeStage(t, err, UpgradeStagePull)
+	if !errors.Is(upgradeErr.Err, ErrReleaseEvidenceRejected) {
+		t.Fatalf("upgrade error = %v", upgradeErr.Err)
+	}
+	assertEventAbsent(t, *fixture.events, "docker.pull")
+	assertEventAbsent(t, *fixture.events, "docker.create")
+	if fixture.docker.pulled != "" {
+		t.Fatalf("rejected verification still pulled %q", fixture.docker.pulled)
+	}
+}
+
+func TestUpgradeCoordinatorPullsImmutableDigestAfterReleaseEvidenceVerifies(t *testing.T) {
+	fixture := newCoordinatorFixture(t)
+	verifier := &staticReleaseEvidenceVerifier{}
+	fixture.coordinator.config.RequireReleaseEvidenceVerification = true
+	fixture.coordinator.config.ReleaseEvidenceVerifier = verifier
+
+	result, err := fixture.upgrade(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPull := "heartwisehub/model@" + testDigest
+	if fixture.docker.pulled != wantPull {
+		t.Fatalf("pulled %q, want immutable digest reference %q", fixture.docker.pulled, wantPull)
+	}
+	if verifier.calls != 1 {
+		t.Fatalf("verifier calls = %d", verifier.calls)
+	}
+	if verifier.lastReq.PackagedWeights != testWeightsSHA || verifier.lastReq.Platform != "linux/amd64" {
+		t.Fatalf("verifier request = %+v", verifier.lastReq)
+	}
+	if result.Active.ContainerID != testCandidateID {
+		t.Fatalf("active container = %q", result.Active.ContainerID)
 	}
 }

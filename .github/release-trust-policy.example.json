@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "requireSignature": true,
+  "allowUnsignedLegacy": false,
+  "allowedPlatforms": ["linux/amd64"],
+  "rejectCandidateForStable": true,
+  "revokedDigests": [],
+  "acceptedRetiredDigests": [],
+  "identity": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "repository": "HeartWise-AI/pacs-ai-backend",
+    "workflowPath": ".github/workflows/publish-model-image.yml",
+    "ref": "refs/heads/master"
+  },
+  "scan": {
+    "policyId": "default-v1",
+    "blockSeverities": ["CRITICAL", "HIGH"],
+    "requireScannerEvidence": true,
+    "maxExceptionDays": 90
+  }
+}
