@@ -34,6 +34,12 @@ type InferenceCommandRepositoryInterface interface {
 	InsertInferenceIngestionProcessingJob(data types.AddInferenceIngestionProcessingJob) error
 	// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
 	UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error
+	// MarkInferenceIngestionProcessingJobQueuedIfPending atomically queues a still-pending execution.
+	MarkInferenceIngestionProcessingJobQueuedIfPending(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
+	// MarkInferenceIngestionProcessingJobQueuedFromFailedRetry atomically re-queues a failed execution for a distinct study-service job.
+	MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
+	// CorrelateInferenceIngestionProcessingStudyServiceJob sets study_service_job_id only when empty.
+	CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error
 	// InsertOnboardingModelQuestionnaireAnswer inserts an onboarding model questionnaire answer
 	InsertOnboardingModelQuestionnaireAnswer(ctx context.Context, data types.AddOnboardingModelQuestionnaireAnswer) error
 	// UpdateInferenceModel updates an inference model

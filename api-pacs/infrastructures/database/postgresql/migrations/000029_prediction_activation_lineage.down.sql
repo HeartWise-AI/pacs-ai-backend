@@ -60,4 +60,5 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- Intentionally keep model_deployment_activations, ingestion_processing_job_activations,
--- ingestion_processing_job_attempt_counters, and ingestion_processing_job_active_attempts.
+-- ingestion_processing_job_attempt_counters, ingestion_processing_job_active_attempts,
+-- and medlog_event_attempt_links so sealed-event correlation survives downgrade.

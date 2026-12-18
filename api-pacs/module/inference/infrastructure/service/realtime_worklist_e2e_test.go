@@ -206,6 +206,67 @@ func (state *realtimeWorklistE2EState) UpdateInferenceIngestionProcessingJob(dat
 	return nil
 }
 
+func (state *realtimeWorklistE2EState) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	execution, exists := state.executions[data.ID]
+	if !exists || execution.Status != entity.InferenceIngestionProcessingJobStatusPending {
+		return false, nil
+	}
+	execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
+	execution.ModelVersion = data.ModelVersion
+	execution.Modality = data.Modality
+	execution.StudyServiceJobID = data.StudyServiceJobID
+	execution.UpdatedAt = time.Now().UTC()
+	state.executions[data.ID] = execution
+	if state.dispatchUpdates != nil {
+		state.dispatchUpdates <- data.ID
+	}
+	return true, nil
+}
+
+func (state *realtimeWorklistE2EState) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	execution, exists := state.executions[data.ID]
+	if !exists || execution.Status != entity.InferenceIngestionProcessingJobStatusFailed {
+		return false, nil
+	}
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	prior := trimmedPointerValue(execution.StudyServiceJobID)
+	if prior != "" && prior == studyServiceJobID {
+		return false, nil
+	}
+	execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
+	execution.ModelVersion = data.ModelVersion
+	execution.Modality = data.Modality
+	execution.StudyServiceJobID = data.StudyServiceJobID
+	execution.ErrorMessage = nil
+	execution.UpdatedAt = time.Now().UTC()
+	state.executions[data.ID] = execution
+	if state.dispatchUpdates != nil {
+		state.dispatchUpdates <- data.ID
+	}
+	return true, nil
+}
+
+func (state *realtimeWorklistE2EState) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
+	execution, exists := state.executions[jobID]
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if trimmedPointerValue(execution.StudyServiceJobID) == "" {
+		ss := strings.TrimSpace(studyServiceJobID)
+		execution.StudyServiceJobID = &ss
+		execution.UpdatedAt = time.Now().UTC()
+		state.executions[jobID] = execution
+	}
+	return nil
+}
+
 func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {
 	return nil
 }

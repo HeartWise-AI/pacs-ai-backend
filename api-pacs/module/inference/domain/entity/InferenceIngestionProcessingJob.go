@@ -83,6 +83,10 @@ func (status InferenceIngestionProcessingJobStatus) CanTransitionTo(next Inferen
 			next == InferenceIngestionProcessingJobStatusFailed ||
 			next == InferenceIngestionProcessingJobStatusCancelled ||
 			next == InferenceIngestionProcessingJobStatusSkipped
+	case InferenceIngestionProcessingJobStatusFailed:
+		// Genuine new dispatch attempts may re-queue after failure. Callers must
+		// still require a distinct study_service_job_id before applying this.
+		return next == InferenceIngestionProcessingJobStatusQueued
 	default:
 		return false
 	}

@@ -373,6 +373,81 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceInges
 	}
 }
 
+func (repository *InferenceCommandRepositoryCircuitBreaker) MarkInferenceIngestionProcessingJobQueuedIfPending(data types.MarkQueuedProcessingDispatch) (bool, error) {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("mark_queued_if_pending_processing_job", config.Settings())
+	errors := hystrix.Go("mark_queued_if_pending_processing_job", func() error {
+		updated, err := repository.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedIfPending(data)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- updated
+		return nil
+	}, nil)
+
+	select {
+	case updated := <-output:
+		return updated, nil
+	case err := <-errChan:
+		return false, err
+	case err := <-errors:
+		return false, err
+	}
+}
+
+func (repository *InferenceCommandRepositoryCircuitBreaker) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data types.MarkQueuedProcessingDispatch) (bool, error) {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("mark_queued_from_failed_retry_processing_job", config.Settings())
+	errors := hystrix.Go("mark_queued_from_failed_retry_processing_job", func() error {
+		updated, err := repository.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- updated
+		return nil
+	}, nil)
+
+	select {
+	case updated := <-output:
+		return updated, nil
+	case err := <-errChan:
+		return false, err
+	case err := <-errors:
+		return false, err
+	}
+}
+
+func (repository *InferenceCommandRepositoryCircuitBreaker) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("correlate_processing_study_service_job", config.Settings())
+	errors := hystrix.Go("correlate_processing_study_service_job", func() error {
+		err := repository.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- true
+		return nil
+	}, nil)
+
+	select {
+	case <-output:
+		return nil
+	case err := <-errChan:
+		return err
+	case err := <-errors:
+		return err
+	}
+}
+
 // UpsertIngestionCandidate is the decorator for the inference command repository to upsert ingestion candidate
 func (repository *InferenceCommandRepositoryCircuitBreaker) UpsertIngestionCandidate(data types.UpsertIngestionCandidate) error {
 	output := make(chan bool, 1)

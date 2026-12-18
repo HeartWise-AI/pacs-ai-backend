@@ -96,6 +96,9 @@ type InferenceCommandService struct {
 	// ModelDecommissionPolicy fails closed by default. A3/A5 own authorization
 	// and audit wiring; A2 only exposes preview and refuses destructive removal.
 	ModelDecommissionPolicy *ModelDecommissionPolicy
+	// dispatchPersistGate is an optional test hook invoked after activation
+	// binding and before the conditional queued status write.
+	dispatchPersistGate func()
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -2819,7 +2822,7 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 				)
 				return correlationErr
 			}
-			if recordErr := service.recordQueuedProcessingDispatch(ctx, candidate, job, dispatchRequest, dispatchResponse); recordErr != nil {
+			if recordErr := service.persistAcceptedDispatchState(ctx, candidate, job, dispatchRequest, dispatchResponse); recordErr != nil {
 				persistErr := fmt.Errorf("study-service accepted job but Go could not persist dispatch state: %w", recordErr)
 				ObserveStudyServiceDispatchAttempt("persistence_error", attemptDuration)
 				if candidateErr := service.persistDispatchFailure(candidate.ID, persistErr); candidateErr != nil {
@@ -3071,6 +3074,47 @@ func (service *InferenceCommandService) persistDispatchFailure(candidateID strin
 	})
 }
 
+// acceptedDispatchPersistAttempts bounds binding/status recovery after
+// study-service has already accepted a job. Retries never redispatch.
+const acceptedDispatchPersistAttempts = 3
+
+func (service *InferenceCommandService) persistAcceptedDispatchState(
+	ctx context.Context,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	dispatchRequest types.DispatchStudyRequest,
+	dispatchResponse types.DispatchStudyResponse,
+) error {
+	var lastErr error
+	for attempt := 0; attempt < acceptedDispatchPersistAttempts; attempt++ {
+		if err := service.recordQueuedProcessingDispatch(ctx, candidate, job, dispatchRequest, dispatchResponse); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+func (service *InferenceCommandService) markQueuedProcessingDispatch(
+	jobID string,
+	job entity.InferenceIngestionJob,
+	dispatchRequest types.DispatchStudyRequest,
+	studyServiceJobID string,
+	fromFailed bool,
+) (bool, error) {
+	payload := repositoryTypes.MarkQueuedProcessingDispatch{
+		ID:                jobID,
+		ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+		Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
+		StudyServiceJobID: &studyServiceJobID,
+	}
+	if fromFailed {
+		return service.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(payload)
+	}
+	return service.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedIfPending(payload)
+}
+
 func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx context.Context, candidate entity.InferenceIngestionCandidate, job entity.InferenceIngestionJob, dispatchRequest types.DispatchStudyRequest, dispatchResponse types.DispatchStudyResponse) error {
 	studyServiceJobID := strings.TrimSpace(dispatchResponse.JobID)
 	if studyServiceJobID == "" {
@@ -3092,30 +3136,38 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
 			return err
 		}
-		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
-			if trimmedPointerValue(existing.StudyServiceJobID) == "" {
-				if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-					ID:                existing.ID,
-					Status:            existing.Status,
-					ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-					Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-					StudyServiceJobID: &studyServiceJobID,
-					ErrorMessage:      nil,
-				}); err != nil {
-					return fmt.Errorf("cannot persist study-service job correlation after early callback: %w", err)
+		if service.dispatchPersistGate != nil {
+			service.dispatchPersistGate()
+		}
+
+		priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
+		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
+			if priorSSJob != "" && priorSSJob == studyServiceJobID {
+				// Late response for the same failed attempt: keep FAILED.
+				return nil
+			}
+			updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, true)
+			if markErr != nil {
+				return fmt.Errorf("cannot re-queue failed execution for new attempt: %w", markErr)
+			}
+			if !updated {
+				if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
+					return fmt.Errorf("cannot persist study-service job correlation after failed retry race: %w", corrErr)
 				}
 			}
 			return nil
 		}
-		if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		}); err != nil {
-			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
+
+		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, false)
+		if markErr != nil {
+			return fmt.Errorf("cannot persist correlated queued execution: %w", markErr)
+		}
+		if !updated {
+			// Another writer advanced status (running/terminal). Never regress;
+			// only fill empty study_service_job_id correlation.
+			if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
+				return fmt.Errorf("cannot persist study-service job correlation after early callback: %w", corrErr)
+			}
 		}
 		return nil
 	}
@@ -3144,28 +3196,40 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			return fmt.Errorf("cannot load duplicate queued processing dispatch: %w", queryErr)
 		}
 
-		// Always persist this dispatch's attempt binding, including when an early
-		// callback already advanced the job past queued/failed recovery.
 		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
 			return bindErr
 		}
-		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			return nil
-		}
-		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
-			return nil
+		if service.dispatchPersistGate != nil {
+			service.dispatchPersistGate()
 		}
 
-		updateErr := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		})
-		if updateErr != nil {
-			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
+		priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
+		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
+			if priorSSJob != "" && priorSSJob == studyServiceJobID {
+				return nil
+			}
+			updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, true)
+			if markErr != nil {
+				return fmt.Errorf("cannot re-queue failed duplicate dispatch: %w", markErr)
+			}
+			if !updated {
+				if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
+					return fmt.Errorf("cannot persist study-service job correlation after failed duplicate race: %w", corrErr)
+				}
+			}
+			return nil
+		}
+		if priorSSJob != "" && existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
+			return nil
+		}
+		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, false)
+		if markErr != nil {
+			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", markErr)
+		}
+		if !updated {
+			if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
+				return fmt.Errorf("cannot persist study-service job correlation after duplicate dispatch race: %w", corrErr)
+			}
 		}
 		return nil
 	}

@@ -24,13 +24,24 @@ import (
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
+type memoryEventAttemptLink struct {
+	EventID           string
+	TenantID          string
+	RunID             string
+	JobID             string
+	StudyServiceJobID string
+	AttemptID         string
+}
+
 type memoryActivationLineage struct {
 	mu                     sync.Mutex
 	activations            map[string]entity.DeploymentActivation
 	jobBindings            []infraRepository.JobActivationBinding
 	activeJob              map[string]infraRepository.JobActivationBinding
 	runEvidence            map[string]infraRepository.PredictionActivationEvidence
+	eventLinks             map[string]memoryEventAttemptLink
 	bindErr                error
+	bindFailuresRemaining  int
 	terminalClinicalEvents int
 }
 
@@ -39,6 +50,7 @@ func newMemoryActivationLineage() *memoryActivationLineage {
 		activations: map[string]entity.DeploymentActivation{},
 		activeJob:   map[string]infraRepository.JobActivationBinding{},
 		runEvidence: map[string]infraRepository.PredictionActivationEvidence{},
+		eventLinks:  map[string]memoryEventAttemptLink{},
 	}
 }
 
@@ -69,6 +81,10 @@ func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraReposi
 	}
 	// New attempt: clear prior active before allocate so a failed bind cannot inherit.
 	delete(m.activeJob, binding.JobID)
+	if m.bindFailuresRemaining > 0 {
+		m.bindFailuresRemaining--
+		return errors.New("mirror unavailable")
+	}
 	if m.bindErr != nil {
 		return m.bindErr
 	}
@@ -133,7 +149,26 @@ func (m *memoryActivationLineage) SelectPredictionActivationByRun(tenantID, runI
 			RunID: runID, Provenance: entity.ActivationProvenanceUnknown,
 		}, nil
 	}
+	// Mirror production COALESCE(link.*, source.*): sealed events clear source to
+	// NULL, but durable medlog_event_attempt_links still supply correlation.
+	if link, found := m.eventLinks[evidence.EventID]; found {
+		if strings.TrimSpace(evidence.SourceJobID) == "" {
+			evidence.SourceJobID = link.JobID
+		}
+		if strings.TrimSpace(evidence.StudyServiceJobID) == "" {
+			evidence.StudyServiceJobID = link.StudyServiceJobID
+		}
+	}
 	return evidence, nil
+}
+
+func (m *memoryActivationLineage) recordEventAttemptLink(link memoryEventAttemptLink) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.eventLinks == nil {
+		m.eventLinks = map[string]memoryEventAttemptLink{}
+	}
+	m.eventLinks[link.EventID] = link
 }
 
 func (m *memoryActivationLineage) SelectJobActivationByAttemptID(attemptID string) (infraRepository.JobActivationBinding, error) {
@@ -254,10 +289,10 @@ func lineageService(model entity.InferenceModel, recorder *executionRecorder, jo
 		ID: model.ContainerID, Name: "/" + model.Name, ImageID: model.Deployment.LocalImageID,
 	}
 	return &InferenceCommandService{
-		InferenceQuotaManagerInterface: &recordingInferenceQuotaManager{},
-		ModelManager:                   &journalPredictor{journal: journal},
-		MedLog:                         recorder,
-		DockerSDKInterface:             &managedGatewayDockerSDK{info: info},
+		InferenceQuotaManagerInterface:    &recordingInferenceQuotaManager{},
+		ModelManager:                      &journalPredictor{journal: journal},
+		MedLog:                            recorder,
+		DockerSDKInterface:                &managedGatewayDockerSDK{info: info},
 		InferenceQueryRepositoryInterface: &managedGatewayRepository{model: model},
 	}
 }
@@ -292,7 +327,7 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	startedA := make(chan struct{})
 	recorderA := &persistingExecutionRecorder{
 		executionRecorder: executionRecorder{journal: &journalA},
-		store: store, tenant: "tenant-a", runName: "predict-a",
+		store:             store, tenant: "tenant-a", runName: "predict-a",
 	}
 	serviceA := lineageService(activationA, &recorderA.executionRecorder, &journalA)
 	serviceA.MedLog = recorderA
@@ -315,7 +350,7 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	var journalB []string
 	recorderB := &persistingExecutionRecorder{
 		executionRecorder: executionRecorder{journal: &journalB},
-		store: store, tenant: "tenant-a", runName: "predict-b",
+		store:             store, tenant: "tenant-a", runName: "predict-b",
 	}
 	serviceB := lineageService(activationB, &recorderB.executionRecorder, &journalB)
 	serviceB.MedLog = recorderB
@@ -333,7 +368,7 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	var journalC []string
 	recorderC := &persistingExecutionRecorder{
 		executionRecorder: executionRecorder{journal: &journalC},
-		store: store, tenant: "tenant-a", runName: "predict-c",
+		store:             store, tenant: "tenant-a", runName: "predict-c",
 	}
 	serviceC := lineageService(activationC, &recorderC.executionRecorder, &journalC)
 	serviceC.MedLog = recorderC
@@ -562,7 +597,9 @@ func TestIngestionAttemptsPreserveOwnActivationOnOutOfOrderCompletion(t *testing
 	raw, err := os.ReadFile(upPath)
 	require.NoError(t, err)
 	up := string(raw)
-	require.Contains(t, up, "a.attempt_id = NEW.id || ':' || ss_job_id")
+	require.Contains(t, up, "attempt_key := NEW.id || ':' || ss_job_id")
+	require.Contains(t, up, "WHERE a.attempt_id = attempt_key")
+	require.Contains(t, up, "INSERT INTO medlog_event_attempt_links")
 	require.Contains(t, up, "NULLIF(BTRIM(COALESCE(NEW.study_service_job_id, '')), '')")
 	require.NotContains(t, up, "FROM ingestion_processing_job_active_attempts active")
 }

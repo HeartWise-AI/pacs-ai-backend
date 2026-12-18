@@ -293,6 +293,15 @@ type UpdateInferenceIngestionProcessingJob struct {
 	CompletedAt       *time.Time
 }
 
+// MarkQueuedProcessingDispatch is the allowlisted payload for atomic
+// pending→queued or failed→queued dispatch persistence.
+type MarkQueuedProcessingDispatch struct {
+	ID                string
+	ModelVersion      *string
+	Modality          *string
+	StudyServiceJobID *string
+}
+
 type FailPendingInferenceIngestionProcessingJob struct {
 	ID              string
 	ProcessingRunID string

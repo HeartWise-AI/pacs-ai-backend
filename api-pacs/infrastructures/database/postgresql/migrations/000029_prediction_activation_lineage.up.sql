@@ -78,11 +78,31 @@ ALTER TABLE ingestion_processing_job_active_attempts
 ALTER TABLE ingestion_processing_job_activations
     ALTER COLUMN attempt_id TYPE text;
 
+-- Durable event→attempt correlation that survives MedLog sealing (source=NULL).
+-- medlog_outbox schema and SELECT * remain unchanged.
+CREATE TABLE IF NOT EXISTS medlog_event_attempt_links (
+    event_id uuid PRIMARY KEY REFERENCES medlog_outbox (event_id) ON DELETE CASCADE,
+    tenant_id varchar(128) NOT NULL,
+    run_id varchar(128) NOT NULL,
+    job_id varchar(50) NOT NULL,
+    study_service_job_id text NOT NULL DEFAULT '',
+    attempt_id text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS medlog_event_attempt_links_tenant_run_idx
+    ON medlog_event_attempt_links (tenant_id, run_id);
+
+CREATE INDEX IF NOT EXISTS medlog_event_attempt_links_attempt_idx
+    ON medlog_event_attempt_links (attempt_id)
+    WHERE attempt_id <> '';
+
 -- Rebuild the job trigger so terminal human-output events attribute by the
 -- completing attempt's exact attempt_id (job_id || ':' || study_service_job_id).
 -- Missing or empty study_service_job_id yields explicit unknown — never inherit
 -- a prior attempt via the active pointer. Start events still fire before
--- dispatch; the durable link is parent_event_id on human-output.
+-- dispatch; the durable link is parent_event_id on human-output plus
+-- medlog_event_attempt_links for post-seal recovery.
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
     old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;
@@ -92,7 +112,9 @@ DECLARE
     src jsonb;
     binding jsonb;
     start_id uuid;
+    terminal_event_id uuid;
     ss_job_id text := NULLIF(BTRIM(COALESCE(NEW.study_service_job_id, '')), '');
+    attempt_key text := '';
 BEGIN
     IF TG_OP = 'UPDATE' AND old_status IS NOT DISTINCT FROM new_status THEN
         RETURN NEW;
@@ -118,6 +140,7 @@ BEGIN
           LEFT JOIN ingestion_processing_runs r ON r.id = NEW.processing_run_id;
 
         IF ss_job_id IS NOT NULL THEN
+            attempt_key := NEW.id || ':' || ss_job_id;
             SELECT jsonb_strip_nulls(jsonb_build_object(
                 'x-activation_id', NULLIF(a.activation_id, ''),
                 'x-activation_seq', NULLIF(a.activation_seq, 0),
@@ -129,7 +152,7 @@ BEGIN
                 'x-activation_provenance', a.provenance))
               INTO binding
               FROM ingestion_processing_job_activations a
-             WHERE a.attempt_id = NEW.id || ':' || ss_job_id;
+             WHERE a.attempt_id = attempt_key;
         END IF;
 
         IF binding IS NULL THEN
@@ -157,7 +180,20 @@ BEGIN
                 NEW.id,
                 start_id,
                 src || jsonb_build_object('local', binding)
-            );
+            )
+            RETURNING event_id INTO terminal_event_id;
+
+            INSERT INTO medlog_event_attempt_links (
+                event_id, tenant_id, run_id, job_id, study_service_job_id, attempt_id
+            ) VALUES (
+                terminal_event_id,
+                NEW.tenant_id,
+                NEW.id,
+                NEW.id,
+                COALESCE(ss_job_id, ''),
+                attempt_key
+            )
+            ON CONFLICT (event_id) DO NOTHING;
         END IF;
     EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'medlog: cannot log job % (%): %', NEW.id, new_status, SQLERRM;

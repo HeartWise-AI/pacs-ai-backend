@@ -100,6 +100,30 @@ func (repository *processingRunCallbackCommandRepository) UpdateInferenceIngesti
 	return nil
 }
 
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	return true, nil
+}
+
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	return true, nil
+}
+
+func (repository *processingRunCallbackCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(string, string) error {
+	return nil
+}
+
 func orderedProcessingCallbackFixture(
 	status entity.InferenceIngestionProcessingJobStatus,
 	lastEventID *string,

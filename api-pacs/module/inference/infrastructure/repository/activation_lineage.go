@@ -15,6 +15,7 @@ import (
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/infrastructure/repository/types"
 )
 
 // Named SQL for A7.3 activation lineage. Never use :: casts — sqlx.Named
@@ -94,23 +95,66 @@ SELECT a.job_id, a.attempt, a.attempt_id, a.tenant_id, a.activation_id, a.activa
  LIMIT 1`
 
 const selectPredictionActivationByRunSQL = `
-SELECT CAST(document #>> '{x,x-activation_id}' AS text) AS activation_id,
-       CAST(document #>> '{x,x-activation_provenance}' AS text) AS provenance,
-       CAST(document #>> '{x,x-registration_id}' AS text) AS registration_id,
-       CAST(document #>> '{x,x-image_digest}' AS text) AS image_digest,
-       CAST(source #>> '{study_service_job_id}' AS text) AS study_service_job_id,
-       CAST(source #>> '{job_id}' AS text) AS source_job_id,
-       run_id,
-       event_type,
-       CAST(event_id AS text) AS event_id,
-       CAST(CASE WHEN document IS NULL THEN true ELSE false END AS boolean) AS unsealed,
-       CAST(CASE WHEN rejected_at IS NOT NULL THEN true ELSE false END AS boolean) AS rejected
-  FROM medlog_outbox
- WHERE tenant_id = :tenant_id
-   AND run_id = :run_id
-   AND event_type IN ('inference-start', 'human-output')
- ORDER BY seq DESC
+SELECT CAST(o.document #>> '{x,x-activation_id}' AS text) AS activation_id,
+       CAST(o.document #>> '{x,x-activation_provenance}' AS text) AS provenance,
+       CAST(o.document #>> '{x,x-registration_id}' AS text) AS registration_id,
+       CAST(o.document #>> '{x,x-image_digest}' AS text) AS image_digest,
+       COALESCE(
+           NULLIF(BTRIM(link.study_service_job_id), ''),
+           CAST(o.source #>> '{study_service_job_id}' AS text)
+       ) AS study_service_job_id,
+       COALESCE(
+           NULLIF(BTRIM(link.job_id), ''),
+           CAST(o.source #>> '{job_id}' AS text)
+       ) AS source_job_id,
+       o.run_id,
+       o.event_type,
+       CAST(o.event_id AS text) AS event_id,
+       CAST(CASE WHEN o.document IS NULL THEN true ELSE false END AS boolean) AS unsealed,
+       CAST(CASE WHEN o.rejected_at IS NOT NULL THEN true ELSE false END AS boolean) AS rejected
+  FROM medlog_outbox o
+  LEFT JOIN medlog_event_attempt_links link ON link.event_id = o.event_id
+ WHERE o.tenant_id = :tenant_id
+   AND o.run_id = :run_id
+   AND o.event_type IN ('inference-start', 'human-output')
+ ORDER BY o.seq DESC
  LIMIT 1`
+
+// Conditional dispatch persistence: never regress terminal/running status.
+const markQueuedIfPendingSQL = `
+UPDATE ingestion_processing_jobs
+   SET status = 'queued',
+       model_version = COALESCE(:model_version, model_version),
+       modality = COALESCE(:modality, modality),
+       study_service_job_id = COALESCE(:study_service_job_id, study_service_job_id),
+       error_message = NULL
+ WHERE id = :id
+   AND status = 'pending'`
+
+const markQueuedFromFailedRetrySQL = `
+UPDATE ingestion_processing_jobs
+   SET status = 'queued',
+       model_version = COALESCE(:model_version, model_version),
+       modality = COALESCE(:modality, modality),
+       study_service_job_id = :study_service_job_id,
+       error_message = NULL,
+       started_at = NULL,
+       completed_at = NULL,
+       last_event_id = NULL,
+       last_event_sequence = NULL
+ WHERE id = :id
+   AND status = 'failed'
+   AND (
+         study_service_job_id IS NULL
+         OR BTRIM(study_service_job_id) = ''
+         OR study_service_job_id IS DISTINCT FROM :study_service_job_id
+       )`
+
+const correlateStudyServiceJobSQL = `
+UPDATE ingestion_processing_jobs
+   SET study_service_job_id = :study_service_job_id
+ WHERE id = :id
+   AND (study_service_job_id IS NULL OR BTRIM(study_service_job_id) = '')`
 
 // ErrActivationMirrorUnavailable reports a missing Postgres mirror dependency.
 // Callers must not roll back an already-committed Firestore activation for it.
@@ -191,9 +235,13 @@ func (repository *InferenceCommandRepository) RecordDeploymentActivation(activat
 
 // SelectDeploymentActivation returns one activation scoped to tenant and
 // registration. Wrong-scope and missing rows both return MissingRecord.
-// When the Postgres mirror misses (or is unavailable), authorized recovery
+// When the Postgres mirror misses (sql.ErrNoRows / MissingRecord) OR any
+// Postgres read error occurs (connection/query outage), authorized recovery
 // reads the Firestore activations/{activationID} subcollection written in the
-// registration swap transaction, then best-effort backfills Postgres.
+// registration swap transaction. After a verified Firestore hit, Postgres is
+// repaired with a synchronous best-effort backfill (RecordDeploymentActivation
+// on the shared DB handler; failures are logged and ignored so lookup still
+// returns the verified Firestore activation).
 func (repository *InferenceCommandRepository) SelectDeploymentActivation(
 	tenantID, registrationID, activationID string,
 ) (entity.DeploymentActivation, error) {
@@ -206,9 +254,7 @@ func (repository *InferenceCommandRepository) SelectDeploymentActivation(
 		if err == nil {
 			return activation, nil
 		}
-		if err.Error() != apiError.MissingRecord {
-			return entity.DeploymentActivation{}, err
-		}
+		// Fall through to Firestore for missing rows and mirror read outages.
 	}
 	activation, err := repository.selectDeploymentActivationFromFirestore(tenantID, registrationID, activationID)
 	if err != nil {
@@ -218,6 +264,9 @@ func (repository *InferenceCommandRepository) SelectDeploymentActivation(
 	return activation, nil
 }
 
+// bestEffortBackfillDeploymentActivation synchronously mirrors a verified
+// Firestore activation into Postgres. It does not use a separate context
+// timeout; callers treat mirror write failures as non-fatal.
 func (repository *InferenceCommandRepository) bestEffortBackfillDeploymentActivation(activation entity.DeploymentActivation) {
 	if repository.PostgresSQLDBHandlerInterface == nil {
 		return
@@ -595,6 +644,87 @@ func (repository *InferenceCommandRepository) SelectPredictionActivationByRun(
 	return evidence, nil
 }
 
+// MarkInferenceIngestionProcessingJobQueuedIfPending atomically moves a still-
+// pending execution to queued. Returns false when another writer already
+// advanced the row (running/terminal) so dispatch cannot regress status.
+func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data types.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	data.ID = strings.TrimSpace(data.ID)
+	if data.ID == "" {
+		return false, errors.New(apiError.InvalidPayload)
+	}
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(markQueuedIfPendingSQL, map[string]interface{}{
+		"id":                   data.ID,
+		"model_version":        nullableStringValue(data.ModelVersion),
+		"modality":             nullableStringValue(data.Modality),
+		"study_service_job_id": nullableStringValue(data.StudyServiceJobID),
+	})
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// MarkInferenceIngestionProcessingJobQueuedFromFailedRetry atomically re-queues
+// a failed execution for a distinct study-service job ID. Same-attempt late
+// responses (matching study_service_job_id) leave FAILED untouched.
+func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data types.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	data.ID = strings.TrimSpace(data.ID)
+	studyServiceJobID := ""
+	if data.StudyServiceJobID != nil {
+		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if data.ID == "" || studyServiceJobID == "" {
+		return false, errors.New(apiError.InvalidPayload)
+	}
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(markQueuedFromFailedRetrySQL, map[string]interface{}{
+		"id":                   data.ID,
+		"model_version":        nullableStringValue(data.ModelVersion),
+		"modality":             nullableStringValue(data.Modality),
+		"study_service_job_id": studyServiceJobID,
+	})
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// CorrelateInferenceIngestionProcessingStudyServiceJob sets study_service_job_id
+// only when it is still empty. It never changes status, event markers, errors,
+// or an already-bound study-service job ID.
+func (repository *InferenceCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(
+	jobID, studyServiceJobID string,
+) error {
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	jobID, studyServiceJobID = strings.TrimSpace(jobID), strings.TrimSpace(studyServiceJobID)
+	if jobID == "" || studyServiceJobID == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	_, err := repository.PostgresSQLDBHandlerInterface.Execute(correlateStudyServiceJobSQL, map[string]interface{}{
+		"id": jobID, "study_service_job_id": studyServiceJobID,
+	})
+	return err
+}
+
 // CompileActivationLineageNamedSQL exercises sqlx.Named on every A7.3 constant.
 func CompileActivationLineageNamedSQL() error {
 	for _, query := range []string{
@@ -606,6 +736,9 @@ func CompileActivationLineageNamedSQL() error {
 		selectJobActivationByAttemptIDSQL,
 		selectActiveJobActivationSQL,
 		selectPredictionActivationByRunSQL,
+		markQueuedIfPendingSQL,
+		markQueuedFromFailedRetrySQL,
+		correlateStudyServiceJobSQL,
 	} {
 		if _, _, err := sqlx.Named(query, map[string]interface{}{
 			"activation_id":               "a",
@@ -628,6 +761,9 @@ func CompileActivationLineageNamedSQL() error {
 			"attempt_id":                  "attempt-1",
 			"provenance":                  "trusted",
 			"run_id":                      "run",
+			"id":                          "job",
+			"modality":                    "XA",
+			"study_service_job_id":        "ss-1",
 		}); err != nil {
 			return err
 		}

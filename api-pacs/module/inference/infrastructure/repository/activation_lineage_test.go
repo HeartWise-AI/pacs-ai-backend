@@ -33,6 +33,9 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 		"selectByAttemptID": selectJobActivationByAttemptIDSQL,
 		"selectActive":      selectActiveJobActivationSQL,
 		"selectByRun":       selectPredictionActivationByRunSQL,
+		"markQueuedPending": markQueuedIfPendingSQL,
+		"markQueuedFailed":  markQueuedFromFailedRetrySQL,
+		"correlateStudyJob": correlateStudyServiceJobSQL,
 	} {
 		if strings.Contains(query, "::") {
 			t.Fatalf("%s contains :: cast (use CAST(... AS ...)): %s", name, query)
@@ -53,9 +56,13 @@ func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {
 		"CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations",
 		"CREATE TABLE IF NOT EXISTS ingestion_processing_job_attempt_counters",
 		"CREATE TABLE IF NOT EXISTS ingestion_processing_job_active_attempts",
+		"CREATE TABLE IF NOT EXISTS medlog_event_attempt_links",
 		"CREATE OR REPLACE FUNCTION medlog_processing_job_events()",
 		"x-activation_provenance",
-		"a.attempt_id = NEW.id || ':' || ss_job_id",
+		"WHERE a.attempt_id = attempt_key",
+		"attempt_key := NEW.id || ':' || ss_job_id",
+		"RETURNING event_id INTO terminal_event_id",
+		"INSERT INTO medlog_event_attempt_links",
 		"attempt_id",
 	} {
 		if !strings.Contains(up, required) {
@@ -88,6 +95,8 @@ func TestMigration000029DownPreservesActivationTables(t *testing.T) {
 	require.NotContains(t, down, "DROP TABLE")
 	require.NotContains(t, strings.ToLower(down), "drop table if exists model_deployment_activations")
 	require.NotContains(t, strings.ToLower(down), "drop table if exists ingestion_processing_job_activations")
+	require.NotContains(t, strings.ToLower(down), "drop table if exists medlog_event_attempt_links")
+	require.Contains(t, down, "medlog_event_attempt_links")
 	require.Contains(t, down, "VALUES (NEW.tenant_id, 'human-output', NEW.id, start_id, src)")
 
 	upRaw, err := os.ReadFile(filepath.Join(root, "000029_prediction_activation_lineage.up.sql"))
@@ -95,6 +104,7 @@ func TestMigration000029DownPreservesActivationTables(t *testing.T) {
 	up := string(upRaw)
 	require.Contains(t, up, "CREATE TABLE IF NOT EXISTS model_deployment_activations")
 	require.Contains(t, up, "CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations")
+	require.Contains(t, up, "CREATE TABLE IF NOT EXISTS medlog_event_attempt_links")
 	require.Contains(t, up, "CREATE OR REPLACE FUNCTION medlog_processing_job_events()")
 }
 
@@ -109,7 +119,9 @@ func TestRecordDeploymentActivationRequiresPostgres(t *testing.T) {
 
 func TestSelectPredictionActivationByRunSQLDoesNotScanOlderEvents(t *testing.T) {
 	require.Contains(t, selectPredictionActivationByRunSQL, "LIMIT 1")
-	require.Contains(t, selectPredictionActivationByRunSQL, "ORDER BY seq DESC")
+	require.Contains(t, selectPredictionActivationByRunSQL, "ORDER BY o.seq DESC")
+	require.Contains(t, selectPredictionActivationByRunSQL, "LEFT JOIN medlog_event_attempt_links link")
+	require.Contains(t, selectPredictionActivationByRunSQL, "COALESCE")
 	require.NotContains(t, selectPredictionActivationByRunSQL, "LIMIT 20")
 	require.NotContains(t, selectPredictionActivationByRunSQL, "AND document IS NOT NULL")
 	require.Contains(t, selectPredictionActivationByRunSQL, "unsealed")
@@ -197,17 +209,99 @@ func (h *outboxActivationHandler) QueryRow(_ string, model interface{}, bindMode
 	return nil
 }
 
+type eventAttemptLinkRow struct {
+	EventID           string
+	JobID             string
+	StudyServiceJobID string
+}
+
+type outboxActivationHandlerWithLinks struct {
+	outboxActivationHandler
+	links map[string]eventAttemptLinkRow
+}
+
+func (h *outboxActivationHandlerWithLinks) QueryRow(_ string, model interface{}, bindModel interface{}) error {
+	params, _ := model.(map[string]interface{})
+	runID, _ := params["run_id"].(string)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var latest *outboxEventRow
+	for i := range h.events {
+		event := &h.events[i]
+		if event.RunID != runID {
+			continue
+		}
+		if latest == nil || event.Seq > latest.Seq {
+			latest = event
+		}
+	}
+	if latest == nil {
+		return sql.ErrNoRows
+	}
+	target, ok := bindModel.(*predictionActivationOutboxRow)
+	if !ok {
+		return sql.ErrNoRows
+	}
+	target.ActivationID = latest.ActivationID
+	target.Provenance = latest.Provenance
+	target.RegistrationID = latest.RegistrationID
+	target.ImageDigest = latest.ImageDigest
+	target.StudyServiceJobID = latest.StudyServiceJobID
+	target.SourceJobID = latest.SourceJobID
+	target.RunID = latest.RunID
+	target.EventType = latest.EventType
+	target.EventID = latest.EventID
+	target.Unsealed = latest.Unsealed
+	target.Rejected = latest.Rejected
+	// Simulate SELECT COALESCE(link.*, source.*) after sealing cleared source.
+	if link, ok := h.links[latest.EventID]; ok {
+		if !target.SourceJobID.Valid || target.SourceJobID.String == "" {
+			target.SourceJobID = sql.NullString{String: link.JobID, Valid: link.JobID != ""}
+		}
+		if !target.StudyServiceJobID.Valid || target.StudyServiceJobID.String == "" {
+			target.StudyServiceJobID = sql.NullString{String: link.StudyServiceJobID, Valid: link.StudyServiceJobID != ""}
+		}
+	}
+	return nil
+}
+
+func TestSelectPredictionActivationByRunRecoversCorrelationAfterSeal(t *testing.T) {
+	handler := &outboxActivationHandlerWithLinks{
+		outboxActivationHandler: outboxActivationHandler{events: []outboxEventRow{{
+			Seq: 1, RunID: "job-1", EventType: "human-output", EventID: "evt-1",
+			// Sealed: source = NULL, so job correlation columns from source are empty.
+		}}},
+		links: map[string]eventAttemptLinkRow{
+			"evt-1": {EventID: "evt-1", JobID: "job-1", StudyServiceJobID: "ss-1"},
+		},
+	}
+	repository := &InferenceCommandRepository{PostgresSQLDBHandlerInterface: handler}
+	evidence, err := repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Equal(t, "evt-1", evidence.EventID)
+	require.Equal(t, "job-1", evidence.SourceJobID)
+	require.Equal(t, "ss-1", evidence.StudyServiceJobID)
+	require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
+
+	// Missing link keeps correlation empty → lookup stays unknown.
+	handler.links = nil
+	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Empty(t, evidence.SourceJobID)
+	require.Empty(t, evidence.StudyServiceJobID)
+}
+
 func TestSelectPredictionActivationByRunPrefersLatestEvenWhenUnsealed(t *testing.T) {
 	handler := &outboxActivationHandler{events: []outboxEventRow{
 		{
 			Seq: 1, RunID: "job-1", EventType: "human-output", EventID: "evt-a",
-			ActivationID: sql.NullString{String: "act-a", Valid: true},
-			Provenance:   sql.NullString{String: entity.ActivationProvenanceTrusted, Valid: true},
+			ActivationID:   sql.NullString{String: "act-a", Valid: true},
+			Provenance:     sql.NullString{String: entity.ActivationProvenanceTrusted, Valid: true},
 			RegistrationID: sql.NullString{String: "reg-1", Valid: true},
 		},
 		{
 			Seq: 2, RunID: "job-1", EventType: "human-output", EventID: "evt-b",
-			Unsealed: true,
+			Unsealed:          true,
 			StudyServiceJobID: sql.NullString{String: "ss-b", Valid: true},
 			SourceJobID:       sql.NullString{String: "job-1", Valid: true},
 		},

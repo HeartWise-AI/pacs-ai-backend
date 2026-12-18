@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -98,6 +99,87 @@ func (repository *recoveryCommandRepository) UpdateInferenceIngestionProcessingJ
 			}
 		}
 		repository.runs.executions[runID] = executions
+	}
+	return nil
+}
+
+func (repository *recoveryCommandRepository) applyQueuedMark(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+	requireFailed bool,
+) (bool, error) {
+	repository.runs.mu.Lock()
+	defer repository.runs.mu.Unlock()
+	for runID, executions := range repository.runs.executions {
+		for index := range executions {
+			if executions[index].ID != data.ID {
+				continue
+			}
+			current := executions[index]
+			if requireFailed {
+				if current.Status != entity.InferenceIngestionProcessingJobStatusFailed {
+					return false, nil
+				}
+				prior := trimmedPointerValue(current.StudyServiceJobID)
+				incoming := ""
+				if data.StudyServiceJobID != nil {
+					incoming = strings.TrimSpace(*data.StudyServiceJobID)
+				}
+				if prior != "" && prior == incoming {
+					return false, nil
+				}
+			} else if current.Status != entity.InferenceIngestionProcessingJobStatusPending {
+				return false, nil
+			}
+			executions[index].Status = entity.InferenceIngestionProcessingJobStatusQueued
+			executions[index].ModelVersion = data.ModelVersion
+			executions[index].Modality = data.Modality
+			executions[index].StudyServiceJobID = data.StudyServiceJobID
+			executions[index].UpdatedAt = time.Now()
+			repository.runs.executions[runID] = executions
+			repository.executionUpdates = append(repository.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+				ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+				ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+			})
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (repository *recoveryCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	return repository.applyQueuedMark(data, false)
+}
+
+func (repository *recoveryCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	return repository.applyQueuedMark(data, true)
+}
+
+func (repository *recoveryCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
+	repository.runs.mu.Lock()
+	defer repository.runs.mu.Unlock()
+	for runID, executions := range repository.runs.executions {
+		for index := range executions {
+			if executions[index].ID != jobID {
+				continue
+			}
+			if trimmedPointerValue(executions[index].StudyServiceJobID) == "" {
+				ss := strings.TrimSpace(studyServiceJobID)
+				executions[index].StudyServiceJobID = &ss
+				executions[index].UpdatedAt = time.Now()
+				repository.runs.executions[runID] = executions
+			}
+			return nil
+		}
 	}
 	return nil
 }

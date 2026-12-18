@@ -32,11 +32,13 @@ func (repository *committedExecutionRepository) SelectProcessingRunExecution(con
 
 type guardedDispatchCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
+	processingJobDispatchPersistTracker
 	dispatchStateUpdates []repositoryTypes.UpdateCandidateDispatchState
 	executionUpdates     []repositoryTypes.UpdateInferenceIngestionProcessingJob
 	executionUpdateErr   error
 	executionInserts     []repositoryTypes.AddInferenceIngestionProcessingJob
 	executionInsertErr   error
+	beforeQueuedUpdate   func()
 }
 
 func (repository *guardedDispatchCommandRepository) UpdateCandidateDispatchState(data repositoryTypes.UpdateCandidateDispatchState) error {
@@ -52,6 +54,54 @@ func (repository *guardedDispatchCommandRepository) UpdateInferenceIngestionProc
 func (repository *guardedDispatchCommandRepository) InsertInferenceIngestionProcessingJob(data repositoryTypes.AddInferenceIngestionProcessingJob) error {
 	repository.executionInserts = append(repository.executionInserts, data)
 	return repository.executionInsertErr
+}
+
+func (repository *guardedDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	if repository.executionUpdateErr != nil {
+		return false, repository.executionUpdateErr
+	}
+	updated, err := repository.processingJobDispatchPersistTracker.MarkInferenceIngestionProcessingJobQueuedIfPending(data)
+	if err != nil {
+		return false, err
+	}
+	if updated {
+		repository.executionUpdates = append(repository.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+			ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+			ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+		})
+	}
+	return updated, nil
+}
+
+func (repository *guardedDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if repository.beforeQueuedUpdate != nil {
+		repository.beforeQueuedUpdate()
+	}
+	if repository.executionUpdateErr != nil {
+		return false, repository.executionUpdateErr
+	}
+	updated, err := repository.processingJobDispatchPersistTracker.MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data)
+	if err != nil {
+		return false, err
+	}
+	if updated {
+		repository.executionUpdates = append(repository.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+			ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+			ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+		})
+	}
+	return updated, nil
+}
+
+func (repository *guardedDispatchCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
+	return repository.processingJobDispatchPersistTracker.CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID)
 }
 
 type guardedProcessingDispatcher struct {

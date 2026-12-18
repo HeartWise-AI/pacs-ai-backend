@@ -148,3 +148,101 @@ func TestActivationMirrorFailurePreservesFirestoreFallbackAndBackfill(t *testing
 	require.Equal(t, "act-live", fromPostgres.ActivationID)
 	require.Equal(t, activation.OperationID, fromPostgres.OperationID)
 }
+
+func TestSelectDeploymentActivationFallsBackOnPostgresReadError(t *testing.T) {
+	activation := entity.DeploymentActivation{
+		ActivationID: "act-live", ActivationSeq: 4, TenantID: "tenant-a", RegistrationID: "reg-1",
+		OperationID: "op-1", Generation: 4, ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
+		ActivatedAt: time.Now().Unix(),
+	}
+	firestore := map[string]entity.DeploymentActivation{
+		"tenant-a/reg-1/act-live": activation,
+	}
+	backfill := newMemoryActivationMirrorDB()
+	dual := &postgresReadErrorThenBackfillHandler{
+		db: backfill, readErr: errors.New("connection reset by peer"),
+	}
+	repository := &InferenceCommandRepository{
+		PostgresSQLDBHandlerInterface: dual,
+		firestoreActivationLookup: func(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
+			got, ok := firestore[tenantID+"/"+registrationID+"/"+activationID]
+			if !ok {
+				return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+			}
+			return got, nil
+		},
+	}
+
+	got, err := repository.SelectDeploymentActivation("tenant-a", "reg-1", "act-live")
+	require.NoError(t, err)
+	require.Equal(t, "act-live", got.ActivationID)
+	require.Equal(t, activation.ImageDigest, got.ImageDigest)
+
+	// Synchronous best-effort backfill must have written the verified activation.
+	fromPostgres, err := repository.selectDeploymentActivationFromPostgres("tenant-a", "reg-1", "act-live")
+	require.NoError(t, err)
+	require.Equal(t, activation.ActivationSeq, fromPostgres.ActivationSeq)
+
+	// Missing-row fallback still works (sql.ErrNoRows → Firestore).
+	dual.readErr = sql.ErrNoRows
+	dual.db.rows = map[string]entity.DeploymentActivation{}
+	got, err = repository.SelectDeploymentActivation("tenant-a", "reg-1", "act-missing")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	firestore["tenant-a/reg-1/act-missing"] = entity.DeploymentActivation{
+		ActivationID: "act-missing", ActivationSeq: 1, TenantID: "tenant-a", RegistrationID: "reg-1",
+		ImageDigest: "sha256:miss", ActivatedAt: time.Now().Unix(),
+	}
+	got, err = repository.SelectDeploymentActivation("tenant-a", "reg-1", "act-missing")
+	require.NoError(t, err)
+	require.Equal(t, "act-missing", got.ActivationID)
+}
+
+// postgresReadErrorThenBackfillHandler injects a non-ErrNoRows read failure until a
+// row exists (modeling an outage that later recovers via synchronous backfill).
+type postgresReadErrorThenBackfillHandler struct {
+	postgresqlTypes.PostgresSQLDBHandlerInterface
+	db      *memoryActivationMirrorDB
+	readErr error
+}
+
+func (h *postgresReadErrorThenBackfillHandler) Begin() (*sqlx.Tx, error) { return nil, sql.ErrConnDone }
+func (h *postgresReadErrorThenBackfillHandler) Connect(postgresqlTypes.ConnectionParams) error {
+	return nil
+}
+func (h *postgresReadErrorThenBackfillHandler) Query(string, interface{}, interface{}) error {
+	return h.readErr
+}
+func (h *postgresReadErrorThenBackfillHandler) QueryRow(_ string, model interface{}, bindModel interface{}) error {
+	params, _ := model.(map[string]interface{})
+	tenantID, _ := params["tenant_id"].(string)
+	registrationID, _ := params["registration_id"].(string)
+	activationID, _ := params["activation_id"].(string)
+	h.db.mu.Lock()
+	activation, ok := h.db.rows[h.db.key(tenantID, registrationID, activationID)]
+	h.db.mu.Unlock()
+	if ok {
+		row, ok := bindModel.(*deploymentActivationRow)
+		if !ok {
+			return sql.ErrNoRows
+		}
+		*row = deploymentActivationRow{
+			ActivationID: activation.ActivationID, TenantID: activation.TenantID,
+			RegistrationID: activation.RegistrationID, ActivationSeq: activation.ActivationSeq,
+			OperationID: activation.OperationID, Generation: activation.Generation,
+			CatalogVersionID: activation.CatalogVersionID, ImageDigest: activation.ImageDigest,
+			ImageReference: activation.ImageReference, LocalImageID: activation.LocalImageID,
+			ContainerID: activation.ContainerID, ModelName: activation.ModelName,
+			ModelVersion: activation.ModelVersion, RestoredFromActivationID: activation.RestoredFromActivationID,
+			ActivatedAtUnix: activation.ActivatedAt,
+		}
+		return nil
+	}
+	if h.readErr != nil {
+		return h.readErr
+	}
+	return sql.ErrNoRows
+}
+func (h *postgresReadErrorThenBackfillHandler) Execute(_ string, model interface{}) (sql.Result, error) {
+	return (&memoryActivationMirrorHandler{db: h.db}).Execute("", model)
+}

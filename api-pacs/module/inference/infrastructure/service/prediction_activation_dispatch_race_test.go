@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -71,9 +72,9 @@ func (sdk *countingDockerSDK) RenameContainer(context.Context, string, string) e
 
 type raceDispatchRunRepository struct {
 	domainRepository.InferenceProcessingRunRepositoryInterface
-	mu        sync.Mutex
-	run       entity.InferenceIngestionProcessingRun
-	execution entity.InferenceIngestionProcessingJob
+	mu         sync.Mutex
+	run        entity.InferenceIngestionProcessingRun
+	execution  entity.InferenceIngestionProcessingJob
 	onTerminal func(job entity.InferenceIngestionProcessingJob)
 }
 
@@ -127,15 +128,16 @@ func (r *raceDispatchRunRepository) ApplyProcessingRunExecutionTransition(
 
 type raceDispatchCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
-	mu               sync.Mutex
-	executionUpdates []repositoryTypes.UpdateInferenceIngestionProcessingJob
-	executionInserts []repositoryTypes.AddInferenceIngestionProcessingJob
-	updateErr        error
-	insertErr        error
-	query            *raceDispatchQueryRepository
-	runRepo          *raceDispatchRunRepository
-	afterInsert      func(repositoryTypes.AddInferenceIngestionProcessingJob)
-	onTerminal       func(job entity.InferenceIngestionProcessingJob)
+	mu                 sync.Mutex
+	executionUpdates   []repositoryTypes.UpdateInferenceIngestionProcessingJob
+	executionInserts   []repositoryTypes.AddInferenceIngestionProcessingJob
+	updateErr          error
+	insertErr          error
+	query              *raceDispatchQueryRepository
+	runRepo            *raceDispatchRunRepository
+	afterInsert        func(repositoryTypes.AddInferenceIngestionProcessingJob)
+	onTerminal         func(job entity.InferenceIngestionProcessingJob)
+	beforeQueuedUpdate func()
 }
 
 func (r *raceDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
@@ -193,6 +195,95 @@ func (r *raceDispatchCommandRepository) UpdateCandidateDispatchState(repositoryT
 	return nil
 }
 
+func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if r.beforeQueuedUpdate != nil {
+		r.beforeQueuedUpdate()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updateErr != nil {
+		return false, r.updateErr
+	}
+	status := entity.InferenceIngestionProcessingJobStatusPending
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		status = r.runRepo.execution.Status
+		r.runRepo.mu.Unlock()
+	}
+	if status != entity.InferenceIngestionProcessingJobStatusPending {
+		return false, nil
+	}
+	r.executionUpdates = append(r.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		r.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
+		if data.StudyServiceJobID != nil {
+			r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+		}
+		r.runRepo.mu.Unlock()
+	}
+	return true, nil
+}
+
+func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	if r.beforeQueuedUpdate != nil {
+		r.beforeQueuedUpdate()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updateErr != nil {
+		return false, r.updateErr
+	}
+	if r.runRepo == nil {
+		return true, nil
+	}
+	r.runRepo.mu.Lock()
+	defer r.runRepo.mu.Unlock()
+	if r.runRepo.execution.Status != entity.InferenceIngestionProcessingJobStatusFailed {
+		return false, nil
+	}
+	prior := trimmedPointerValue(r.runRepo.execution.StudyServiceJobID)
+	incoming := ""
+	if data.StudyServiceJobID != nil {
+		incoming = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if prior != "" && prior == incoming {
+		return false, nil
+	}
+	r.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
+	r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+	r.executionUpdates = append(r.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	return true, nil
+}
+
+func (r *raceDispatchCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		if trimmedPointerValue(r.runRepo.execution.StudyServiceJobID) == "" {
+			ss := strings.TrimSpace(studyServiceJobID)
+			r.runRepo.execution.StudyServiceJobID = &ss
+		}
+		r.runRepo.mu.Unlock()
+	}
+	if r.query != nil && trimmedPointerValue(r.query.job.StudyServiceJobID) == "" {
+		ss := strings.TrimSpace(studyServiceJobID)
+		r.query.job.StudyServiceJobID = &ss
+	}
+	return nil
+}
+
 type raceDispatchQueryRepository struct {
 	domainRepository.InferenceQueryRepositoryInterface
 	mu        sync.Mutex
@@ -237,10 +328,20 @@ func (f *raceDispatchFixtureState) sealUnknownTerminal(job entity.InferenceInges
 	if existing, ok := f.store.runEvidence[key]; ok && existing.EventType == "human-output" {
 		return
 	}
+	eventID := "evt-" + job.ID
+	// Production sealing clears source to NULL. Correlation survives only via
+	// medlog_event_attempt_links written atomically with the outbox insert.
+	if f.store.eventLinks == nil {
+		f.store.eventLinks = map[string]memoryEventAttemptLink{}
+	}
+	f.store.eventLinks[eventID] = memoryEventAttemptLink{
+		EventID: eventID, TenantID: job.TenantID, RunID: job.ID,
+		JobID: job.ID, StudyServiceJobID: ssJob, AttemptID: IngestionAttemptID(job.ID, ssJob),
+	}
 	f.store.runEvidence[key] = infraRepository.PredictionActivationEvidence{
-		RunID: job.ID, EventID: "evt-" + job.ID, EventType: "human-output",
-		Provenance:        entity.ActivationProvenanceUnknown,
-		StudyServiceJobID: ssJob, SourceJobID: job.ID,
+		RunID: job.ID, EventID: eventID, EventType: "human-output",
+		Provenance: entity.ActivationProvenanceUnknown,
+		// source = NULL after sealing — do not retain job_id / study_service_job_id.
 	}
 	f.store.terminalClinicalEvents++
 }
@@ -256,7 +357,7 @@ func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessin
 	processingRunID := "run-1"
 	executionID := "exec-1"
 	fixture := &raceDispatchFixtureState{
-		store: store,
+		store:  store,
 		docker: &countingDockerSDK{},
 		candidate: entity.InferenceIngestionCandidate{
 			ID: "cand-1", TenantID: "tenant-a", StudyInstanceUID: "study-1", IngestionJobID: "ingestion-1",
@@ -455,46 +556,6 @@ func TestNonProcessingRunInsertBindWindowReconcilesEarlyCallback(t *testing.T) {
 	require.Zero(t, f.docker.Calls())
 }
 
-func TestRecordQueuedDispatchRetriesAfterBindingFailure(t *testing.T) {
-	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
-	f.store.bindErr = errors.New("mirror unavailable")
-
-	err := f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response)
-	require.Error(t, err)
-	require.Empty(t, f.store.jobBindings)
-	require.Empty(t, f.cmdRepo.executionUpdates, "status must not advance when bind fails first")
-
-	f.store.bindErr = nil
-	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
-	require.Len(t, f.store.jobBindings, 1)
-	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
-	require.Len(t, f.cmdRepo.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.cmdRepo.executionUpdates[0].Status)
-
-	f.store.bindErr = errors.New("mirror unavailable")
-	response2 := serviceTypes.DispatchStudyResponse{JobID: "ss-job-2"}
-	err = f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, response2)
-	require.Error(t, err)
-	_, ok := f.store.ActiveBinding("exec-1")
-	require.False(t, ok)
-
-	// Terminal evidence for the unbound attempt must stay unknown — never inherit
-	// attempt 1's activation while attempt 2's binding is missing.
-	f.store.mu.Lock()
-	f.store.runEvidence["tenant-a/exec-1"] = infraRepository.PredictionActivationEvidence{
-		RunID: "exec-1", EventID: "evt-exec-1", EventType: "human-output",
-		Provenance: entity.ActivationProvenanceUnknown,
-		StudyServiceJobID: "ss-job-2", SourceJobID: "exec-1",
-	}
-	f.store.terminalClinicalEvents++
-	f.store.mu.Unlock()
-	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
-	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
-	require.Empty(t, view.ActivationID)
-	require.Zero(t, f.docker.Calls())
-}
-
 func TestLookupDoesNotLeakEventMetadataForRestrictedUnknown(t *testing.T) {
 	t.Setenv("PACS_SITE_ID", "site-a")
 	store := newMemoryActivationLineage()
@@ -571,7 +632,7 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 	// Explicit unknown for B.
 	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
 		RunID: "job-1", EventID: "evt-b", EventType: "human-output",
-		Provenance: entity.ActivationProvenanceUnknown,
+		Provenance:        entity.ActivationProvenanceUnknown,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
 	assertNoInheritance(t)
@@ -583,7 +644,7 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
 		RunID: "job-1", EventID: "evt-b", EventType: "human-output",
 		ActivationID: "act-b", RegistrationID: "reg-1",
-		Provenance: entity.ActivationProvenanceTrusted,
+		Provenance:        entity.ActivationProvenanceTrusted,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
 	for i := 0; i < 3; i++ {
