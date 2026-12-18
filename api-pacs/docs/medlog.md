@@ -391,7 +391,7 @@ Operator procedure:
 3. Apply the `000025` down migration (indexes/constraints only, as above).
 4. Column `DROP` is a separate, explicit operator step after archive.
 
-### Interface A7.2 will consume
+### Interface A7.2 consumes
 
 ```go
 doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
@@ -401,8 +401,46 @@ doc, err := medlog.BuildDeployment(draft, principal, receivedTime)
 //   deployment_payload_digest = medlog.DeploymentPayloadDigest(doc.Deployment)
 ```
 
-`BuildDeployment` is synchronous and validating. It does not write the outbox.
-A7.2 owns durable persistence, fail-closed mutation gating, succession checks,
-and recovery. Legacy A5 import uses `LegacyImport` + `ImportedAttribution`
-(origin `imported`) so historical actors are pseudonymized rather than
-attributed to the operator running the import.
+`BuildDeployment` is synchronous and validating. A7.2's `medlog.DeploymentWriter`
+persists a durable intent (migration `000026`), appends the validated document
+to `medlog_outbox`, and reconciles interrupted writes. The MedLog worker seals
+deployment rows into the **existing** per-tenant chain (no second audit chain).
+Legacy A5 import uses `LegacyImport` + `ImportedAttribution` (origin
+`imported`) so historical actors are pseudonymized rather than attributed to
+the operator running the import.
+
+### A7.2 writer selection and recovery
+
+- Env: `DEPLOYMENT_AUDIT_WRITER=a5|medlog` (default **`a5`**). Unknown values
+  fail closed. No silent fallback between writers.
+- Progress/SSE stay read-only. Remote intake still cannot mint `deployment`.
+- Local Postgres durability is required for new mutations when the MedLog
+  writer is selected; Elasticsearch outage does not block deployments.
+- Crash recovery is site-scoped and paginated (migrations `000027`/`000028`).
+  Quarantines are operator-only. Commit proof uses one canonical Firestore
+  `transition_receipts/{sequence}` digest prepared before mutation. Active
+  writers hold leases with monotonically increasing `fencing_token` on recovery
+  takeover so stale writers cannot mutate after claim. Aborted attempts use
+  `attempt_id` (intent + outbox attempt-scoped dedupe) so multiple rejections
+  at one sequence preserve evidence. Bounded retries with backoff exhaust into
+  operator-visible `RETRIES_EXHAUSTED` without starving other operations. A
+  cancellable background recovery loop (started with the MedLog writer, stopped
+  on process shutdown) consumes expired leases and due `next_retry_at` rows
+  without another restart; each pass is timeout-bounded. Deferred interrupt
+  recovery reloads live Firestore state before side effects and keeps tracking
+  until interrupt persistence succeeds. Correlation denials/host observations
+  recover their original fact meaning.
+- Startup fatals only on typed systemic failures (`ErrSystemicRecovery` /
+  `ErrSystemicDeploymentRecovery` / local durability) — never by string-matching
+  `FIRESTORE_ERROR`. Isolated per-operation recovery gaps keep those operations
+  blocked without stopping healthy ones.
+- Migration `000028` downgrade is data-preserving: it drops only additive
+  indexes and retains fencing/attempt columns and evidence. Application
+  rollback is `DEPLOYMENT_AUDIT_WRITER=a5` with schema/evidence intact.
+- Transition receipts are written even when `DEPLOYMENT_AUDIT_WRITER=a5`
+  (intentional, additive, lock/history-safe).
+- Recovery state machine, failure-boundary matrix, quarantine procedure, and
+  A7.4 fencing notes live in `docs/deployment-audit.md` (A7.2 section).
+- Live activation remains gated on `//go:build integration` Postgres coverage
+  (`internal/medlog/integration.sh`, migrations through `000028`) plus A7.4
+  cutover — this PR does not enable the MedLog writer on any live site.

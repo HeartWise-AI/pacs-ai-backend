@@ -3,6 +3,8 @@
 package medlog
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +219,74 @@ func TestMedLogJobCoverageExcludesEarlyDeploymentSinceWindow(t *testing.T) {
 	}
 	if withoutStart != 1 {
 		t.Fatalf("control JobsWithoutStart=%d want 1", withoutStart)
+	}
+}
+
+// TestMedLogDeploymentMigration026Constraints exercises intent uniqueness and
+// conflicting-replay digest lookup for migration 000026 without touching the
+// shared tenants used by TestMedLogEndToEnd.
+func TestMedLogDeploymentMigration026Constraints(t *testing.T) {
+	db := itDB(t)
+	tenant := "it-intent-" + uuid.NewString()[:8]
+	cleanupTenantMedlog(t, tenant)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM medlog_deployment_intents WHERE tenant_id = $1`, tenant)
+		_, _ = db.Exec(`DELETE FROM medlog_deployment_quarantine_metrics WHERE site_id = $1`, "it-site-026")
+	})
+	site := "it-site-026"
+	op := "operation-it-026"
+	digestA := strings.Repeat("a", 64)
+	digestB := strings.Repeat("b", 64)
+	eventA := uuid.NewString()
+	eventB := uuid.NewString()
+	now := time.Now().UTC()
+
+	_, err := db.Exec(`
+		INSERT INTO medlog_deployment_intents (
+			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
+			fact_kind, payload_digest, state, document, dedupe_key
+		) VALUES ($1, $2, $3, $4, $5, 1, 'committed', $6, 'intent_persisted', '{}'::jsonb, $7)`,
+		uuid.NewString(), eventA, site, tenant, op, digestA,
+		"deploy:"+site+":"+tenant+":"+op+":1:committed")
+	if err != nil {
+		t.Fatalf("insert intent: %v", err)
+	}
+
+	_, err = db.Exec(`
+		INSERT INTO medlog_deployment_intents (
+			intent_id, event_id, site_id, tenant_id, operation_id, operation_seq,
+			fact_kind, payload_digest, state, document, dedupe_key
+		) VALUES ($1, $2, $3, $4, $5, 1, 'committed', $6, 'intent_persisted', '{}'::jsonb, $7)`,
+		uuid.NewString(), eventB, site, tenant, op, digestB,
+		"deploy:"+site+":"+tenant+":"+op+":1:committed")
+	if err == nil {
+		t.Fatal("duplicate intent fact key accepted")
+	}
+
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest
+		) VALUES ($1, $2, 'deployment', $3, $4, 'api-pacs', $5, $6, 1, 'committed', $7)`,
+		eventA, tenant, "deploy:op:"+op, now, site, op, digestA)
+	if err != nil {
+		t.Fatalf("insert outbox: %v", err)
+	}
+
+	store := &PostgresDeploymentStore{DB: db}
+	doc := &Document{
+		EventID: uuid.NewString(), TenantID: tenant, EventType: Deployment,
+		RunID: "deploy:op:" + op, EventTime: now.Format(time.RFC3339Nano),
+		Deployment: &DeploymentPayload{
+			SiteID: site, OperationID: op, OperationSeq: 1, FactKind: FactCommitted,
+		},
+	}
+	err = store.AppendOutbox(context.Background(), doc, digestB, "deploy:"+site+":"+tenant+":"+op+":1:committed")
+	if !errors.Is(err, ErrConflictingReplay) {
+		t.Fatalf("conflicting digest: err=%v", err)
+	}
+	err = store.AppendOutbox(context.Background(), doc, digestA, "deploy:"+site+":"+tenant+":"+op+":1:committed")
+	if !errors.Is(err, ErrDuplicateDeploymentFact) {
+		t.Fatalf("identical digest replay: err=%v", err)
 	}
 }

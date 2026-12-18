@@ -164,11 +164,11 @@ type DeploymentProducerStatus struct {
 // execute and rollback stay reserved until a deterministic A5 mapping emits them.
 func DeploymentProducerTable() []DeploymentProducerStatus {
 	return []DeploymentProducerStatus{
-		{Action: ActionTransition, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition", Exists: true},
-		{Action: ActionDenied, Producer: "api-pacs/deploymentaudit.Recorder.RecordDenied", Exists: true},
-		{Action: ActionCancelled, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (interrupted)", Exists: true},
-		{Action: ActionCleanupWarning, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (cleanup)", Exists: true},
-		{Action: ActionHostObserve, Producer: "api-pacs/deploymentaudit.Recorder.RecordUnknownHostChange", Exists: true},
+		{Action: ActionTransition, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionDenied, Producer: "api-pacs/deploymentaudit.Recorder.RecordDenied|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionCancelled, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (interrupted)|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionCleanupWarning, Producer: "api-pacs/deploymentaudit.Recorder.RecordTransition (cleanup)|medlog.DeploymentWriter", Exists: true},
+		{Action: ActionHostObserve, Producer: "api-pacs/deploymentaudit.Recorder.RecordUnknownHostChange|medlog.DeploymentWriter", Exists: true},
 		{Action: ActionExecute, Exists: false},
 		{Action: ActionRollback, Exists: false},
 		{Action: ActionPlanCreate, Exists: false},
@@ -341,12 +341,28 @@ func DeploymentRunID(operationID, correlationID string) (string, error) {
 	}
 }
 
-// DeploymentDedupeKey is the durable uniqueness key for one logical fact.
+// DeploymentDedupeKey is the durable uniqueness key for one logical committed fact.
 // It must fit medlog_outbox.dedupe_key varchar(200).
 func DeploymentDedupeKey(siteID, tenantID, operationID string, operationSeq int64, factKind string) (string, error) {
 	key := fmt.Sprintf("deploy:%s:%s:%s:%d:%s",
 		strings.TrimSpace(siteID), strings.TrimSpace(tenantID),
 		strings.TrimSpace(operationID), operationSeq, strings.TrimSpace(factKind))
+	if len(key) > maxDedupeKeyLen {
+		return "", invalid("dedupe key exceeds %d bytes", maxDedupeKeyLen)
+	}
+	return key, nil
+}
+
+// DeploymentAttemptDedupeKey uniquely identifies one rejected/uncertain attempt
+// so multiple aborts at the same sequence preserve distinct outbox evidence.
+func DeploymentAttemptDedupeKey(siteID, tenantID, operationID string, operationSeq int64, factKind, attemptID string) (string, error) {
+	attemptID = strings.TrimSpace(attemptID)
+	if attemptID == "" {
+		return "", invalid("attempt_id is required for non-committed deployment facts")
+	}
+	key := fmt.Sprintf("deploy:%s:%s:%s:%d:%s:%s",
+		strings.TrimSpace(siteID), strings.TrimSpace(tenantID),
+		strings.TrimSpace(operationID), operationSeq, strings.TrimSpace(factKind), attemptID)
 	if len(key) > maxDedupeKeyLen {
 		return "", invalid("dedupe key exceeds %d bytes", maxDedupeKeyLen)
 	}

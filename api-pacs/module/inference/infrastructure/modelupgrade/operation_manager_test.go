@@ -3,6 +3,7 @@ package modelupgrade
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -15,11 +16,23 @@ import (
 type operationTestRepository struct {
 	// failUpdates makes the next n updates fail as a transient Firestore error.
 	failUpdates int
+	// failCreate, when set, is returned from CreateInferenceModelDeploymentOperation.
+	failCreate error
+	// failUpdateErr overrides the default FirestoreError for failUpdates.
+	failUpdateErr error
+	// failUpdateQueue returns errors in order for successive update attempts.
+	failUpdateQueue []error
+	// commitDespiteError, when true, applies the update before returning the queued error
+	// (simulates a committed Firestore transaction with a lost response).
+	commitDespiteError bool
+	// failListNonTerminal, when set, is returned from ListNonTerminalInferenceModelDeploymentOperations.
+	failListNonTerminal error
 
 	mu           sync.Mutex
 	items        map[string]entity.InferenceModelDeploymentOperation
 	active       map[string]string
 	updateCounts map[string]int
+	receipts     map[string]map[int64]entity.DeploymentTransitionReceipt
 }
 
 func newOperationTestRepository() *operationTestRepository {
@@ -27,7 +40,82 @@ func newOperationTestRepository() *operationTestRepository {
 		items:        make(map[string]entity.InferenceModelDeploymentOperation),
 		active:       make(map[string]string),
 		updateCounts: make(map[string]int),
+		receipts:     make(map[string]map[int64]entity.DeploymentTransitionReceipt),
 	}
+}
+
+// strictOperationTestRepository mirrors production Firestore transition checks
+// (validateDeploymentOperationUpdate) plus entity.Validate on create/update.
+type strictOperationTestRepository struct {
+	*operationTestRepository
+}
+
+func newStrictOperationTestRepository() *strictOperationTestRepository {
+	return &strictOperationTestRepository{operationTestRepository: newOperationTestRepository()}
+}
+
+func (repository *strictOperationTestRepository) CreateInferenceModelDeploymentOperation(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := operation.Validate(); err != nil {
+		return errors.New(apiError.InvalidPayload)
+	}
+	return repository.operationTestRepository.CreateInferenceModelDeploymentOperation(ctx, operation)
+}
+
+func (repository *strictOperationTestRepository) UpdateInferenceModelDeploymentOperation(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := operation.Validate(); err != nil {
+		return errors.New(apiError.InvalidPayload)
+	}
+	repository.mu.Lock()
+	current, exists := repository.items[operation.ID]
+	repository.mu.Unlock()
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if err := enforceProductionTransitionInvariants(current, operation); err != nil {
+		return err
+	}
+	return repository.operationTestRepository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+}
+
+// enforceProductionTransitionInvariants mirrors repository.validateDeploymentOperationUpdate.
+func enforceProductionTransitionInvariants(
+	current entity.InferenceModelDeploymentOperation,
+	next entity.InferenceModelDeploymentOperation,
+) error {
+	if current.Terminal() || current.ID != next.ID || current.TenantID != next.TenantID || current.ModelID != next.ModelID ||
+		current.ActorUserID != next.ActorUserID || current.CatalogVersionID != next.CatalogVersionID ||
+		current.RequestedVersion != next.RequestedVersion || current.RequestedImage != next.RequestedImage ||
+		current.RequestedImageDigest != next.RequestedImageDigest || !reflect.DeepEqual(current.Source, next.Source) ||
+		current.ActorKind != next.ActorKind || current.ActorSubject != next.ActorSubject ||
+		current.ActorSiteID != next.ActorSiteID || current.ActorServiceID != next.ActorServiceID ||
+		current.ActorOnBehalfOf != next.ActorOnBehalfOf || current.ActorExpiresAt != next.ActorExpiresAt ||
+		current.AuthorizedAction != next.AuthorizedAction ||
+		!reflect.DeepEqual(current.ActorScopes, next.ActorScopes) ||
+		!reflect.DeepEqual(current.ActorRegistrationIDs, next.ActorRegistrationIDs) ||
+		current.RequestingHuman != next.RequestingHuman || current.AgentID != next.AgentID ||
+		current.EffectivePrincipal != next.EffectivePrincipal || current.ApproverID != next.ApproverID ||
+		current.DelegatedHuman != next.DelegatedHuman || current.AttributionOrigin != next.AttributionOrigin ||
+		next.Sequence != current.Sequence+1 || next.CreatedAt != current.CreatedAt || next.UpdatedAt < current.UpdatedAt {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	if current.StartedAt > 0 && next.StartedAt != current.StartedAt {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	if current.Status == entity.InferenceModelDeploymentOperationPending {
+		if next.Status != entity.InferenceModelDeploymentOperationRunning && !next.Terminal() {
+			return errors.New(apiError.InferenceUpgradeConflict)
+		}
+	} else if current.Status == entity.InferenceModelDeploymentOperationRunning &&
+		next.Status != entity.InferenceModelDeploymentOperationRunning && !next.Terminal() {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	return nil
 }
 
 func operationTestKey(tenantID, modelID string) string { return tenantID + "\x00" + modelID }
@@ -38,12 +126,16 @@ func (repository *operationTestRepository) CreateInferenceModelDeploymentOperati
 ) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if repository.failCreate != nil {
+		return repository.failCreate
+	}
 	key := operationTestKey(operation.TenantID, operation.ModelID)
 	if _, exists := repository.active[key]; exists {
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}
 	repository.items[operation.ID] = operation
 	repository.active[key] = operation.ID
+	repository.storeReceiptLocked(operation)
 	return nil
 }
 
@@ -53,9 +145,17 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 ) error {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
-	if repository.failUpdates > 0 && operation.Terminal() {
+	var queued error
+	if len(repository.failUpdateQueue) > 0 && operation.Terminal() {
+		queued = repository.failUpdateQueue[0]
+		repository.failUpdateQueue = repository.failUpdateQueue[1:]
+	} else if repository.failUpdates > 0 && operation.Terminal() {
 		repository.failUpdates--
-		return errors.New(apiError.FirestoreError)
+		if repository.failUpdateErr != nil {
+			queued = repository.failUpdateErr
+		} else {
+			queued = errors.New(apiError.FirestoreError)
+		}
 	}
 	current, exists := repository.items[operation.ID]
 	if !exists {
@@ -64,12 +164,60 @@ func (repository *operationTestRepository) UpdateInferenceModelDeploymentOperati
 	if operation.Sequence != current.Sequence+1 {
 		return errors.New(apiError.InferenceUpgradeConflict)
 	}
-	repository.items[operation.ID] = operation
-	repository.updateCounts[operation.ID]++
-	if operation.Terminal() {
-		delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
+	apply := queued == nil || repository.commitDespiteError
+	if apply {
+		repository.items[operation.ID] = operation
+		repository.updateCounts[operation.ID]++
+		repository.storeReceiptLocked(operation)
+		if operation.Terminal() {
+			delete(repository.active, operationTestKey(operation.TenantID, operation.ModelID))
+		}
+	}
+	if queued != nil {
+		return queued
 	}
 	return nil
+}
+
+func (repository *operationTestRepository) storeReceiptLocked(operation entity.InferenceModelDeploymentOperation) {
+	if repository.receipts[operation.ID] == nil {
+		repository.receipts[operation.ID] = make(map[int64]entity.DeploymentTransitionReceipt)
+	}
+	activeDigest := ""
+	if operation.Active != nil {
+		activeDigest = operation.Active.ImageDigest
+	}
+	repository.receipts[operation.ID][operation.Sequence] = entity.DeploymentTransitionReceipt{
+		OperationID:      operation.ID,
+		Sequence:         operation.Sequence,
+		TenantID:         operation.TenantID,
+		RegistrationID:   operation.ModelID,
+		Status:           string(operation.Status),
+		Stage:            string(operation.Stage),
+		ErrorCode:        operation.ErrorCode,
+		RequestedDigest:  operation.RequestedImageDigest,
+		ActiveDigest:     activeDigest,
+		TransitionDigest: entity.TransitionDigestFromOperation(operation),
+		UpdatedAt:        operation.UpdatedAt,
+	}
+}
+
+func (repository *operationTestRepository) SelectDeploymentTransitionReceipt(
+	_ context.Context,
+	operationID string,
+	sequence int64,
+) (entity.DeploymentTransitionReceipt, error) {
+	repository.mu.Lock()
+	defer repository.mu.Unlock()
+	bySeq, ok := repository.receipts[operationID]
+	if !ok {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.MissingRecord)
+	}
+	receipt, ok := bySeq[sequence]
+	if !ok {
+		return entity.DeploymentTransitionReceipt{}, errors.New(apiError.MissingRecord)
+	}
+	return receipt, nil
 }
 
 func (repository *operationTestRepository) updateCountFor(id string) int {
@@ -96,6 +244,9 @@ func (repository *operationTestRepository) ListNonTerminalInferenceModelDeployme
 ) ([]entity.InferenceModelDeploymentOperation, error) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
+	if repository.failListNonTerminal != nil {
+		return nil, repository.failListNonTerminal
+	}
 	operations := make([]entity.InferenceModelDeploymentOperation, 0)
 	for _, operation := range repository.items {
 		if !operation.Terminal() {

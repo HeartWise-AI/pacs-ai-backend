@@ -11,15 +11,18 @@ package rest
 
 import (
 	"api-pacs/internal/logredact"
+	"context"
 	"expvar"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -850,9 +853,69 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
-	err := server.ListenAndServe()
-	if err != nil {
+	shutdown := make(chan struct{})
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		close(shutdown)
+	}()
+	if err := serveHTTPWithShutdown(server, shutdown, 15*time.Second, interfaces.StopBackgroundServices); err != nil {
 		log.Fatalf("[SERVER] REST server failed %v", err)
+	}
+}
+
+// serveHTTPWithShutdown serves until shutdown is signaled, then waits for
+// onShutdown and server.Shutdown (or their timeout) before returning. Callers
+// must treat http.ErrServerClosed as success when shutdown was requested.
+func serveHTTPWithShutdown(
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	return serveHTTPWithShutdownFn(server.ListenAndServe, server, shutdown, shutdownTimeout, onShutdown)
+}
+
+// serveHTTPWithShutdownFn is the testable core of Serve: it runs serveFn
+// (typically ListenAndServe or Serve on a listener). When shutdown is signaled
+// it waits for onShutdown + server.Shutdown. Bind/startup failures return
+// immediately without waiting for a signal that will never arrive.
+func serveHTTPWithShutdownFn(
+	serveFn func() error,
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- serveFn() }()
+
+	select {
+	case err := <-serveErr:
+		// ListenAndServe failed or returned without a shutdown request
+		// (e.g. bind error). Fail fast; do not wait on the signal channel.
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	case <-shutdown:
+		if onShutdown != nil {
+			onShutdown()
+		}
+		if shutdownTimeout <= 0 {
+			shutdownTimeout = 15 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[SERVER] REST shutdown incomplete: %v", err)
+		}
+		err := <-serveErr
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
 	}
 }
 

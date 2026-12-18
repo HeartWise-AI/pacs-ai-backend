@@ -26,6 +26,9 @@ docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inferen
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000023_model_deployment_predecessors.up.sql"
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000024_deployment_audit_outbox.up.sql"
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000025_medlog_deployment_events.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000026_medlog_deployment_writer.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000027_medlog_deployment_recovery.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000028_medlog_deployment_fencing.up.sql"
 docker run --rm --network $NET -v "$ROOT/elasticsearch/setup-security.sh:/s.sh:ro" -e ELASTIC_PASSWORD=$ADMIN \
   -e KIBANA_SYSTEM_PASSWORD=kib$RANDOM -e ELASTICSEARCH_API_PACS_USERNAME=api_pacs -e ELASTICSEARCH_API_PACS_PASSWORD=$API \
   --entrypoint sh docker.elastic.co/elasticsearch/elasticsearch:8.7.1 /s.sh | tail -1
