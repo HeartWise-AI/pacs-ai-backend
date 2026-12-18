@@ -35,6 +35,12 @@ func (f *flakyCompleteAdmission) CompleteDeploymentStart(ctx context.Context, op
 	f.completes.Add(1)
 	return f.inner.CompleteDeploymentStart(ctx, operationID)
 }
+func (f *flakyCompleteAdmission) YieldDeploymentStart(ctx context.Context, operationID string) error {
+	return f.inner.YieldDeploymentStart(ctx, operationID)
+}
+func (f *flakyCompleteAdmission) CompleteRecoveredDeploymentStart(ctx context.Context, operationID string) error {
+	return f.inner.CompleteRecoveredDeploymentStart(ctx, operationID)
+}
 func (f *flakyCompleteAdmission) AbortDeploymentStart(ctx context.Context, operationID string) error {
 	return f.inner.AbortDeploymentStart(ctx, operationID)
 }
@@ -182,6 +188,15 @@ func TestR41CrashAfterFirestoreCommitBeforeAudit(t *testing.T) {
 	recreated.now = manager.now
 	recreated.sleep = func(time.Duration) {}
 	recreated.launch = func(func()) {}
+	// Until the lease expires this could still be a healthy peer.
+	if err := recreated.ReconcileInterrupted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repo.snapshot(op.ID).Sequence != 1 || audit.writes.Load() != 0 {
+		t.Fatal("startup took over a live admission")
+	}
+	later := svc.Now().Add(medlog.AdmissionLeaseTTL + time.Second)
+	svc.Now = func() time.Time { return later }
 	if err := recreated.ReconcileInterrupted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +205,10 @@ func TestR41CrashAfterFirestoreCommitBeforeAudit(t *testing.T) {
 		t.Fatalf("recovery must terminalize orphan: %+v", snap)
 	}
 	assertAdmissionOutcome(t, store, op.ID, medlog.AdmissionOutcomeCommittedAudited)
+	if err := recreated.ReconcileUncertainAdmissions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertRecoveredStartHistory(t, audit, op)
 	if docker.Load() != 0 {
 		t.Fatalf("docker replay=%d", docker.Load())
 	}
@@ -467,6 +486,12 @@ func (c *cancelOnCompleteAdmission) CompleteDeploymentStart(ctx context.Context,
 	c.cancel()
 	return c.inner.CompleteDeploymentStart(ctx, operationID)
 }
+func (c *cancelOnCompleteAdmission) YieldDeploymentStart(ctx context.Context, operationID string) error {
+	return c.inner.YieldDeploymentStart(ctx, operationID)
+}
+func (c *cancelOnCompleteAdmission) CompleteRecoveredDeploymentStart(ctx context.Context, operationID string) error {
+	return c.inner.CompleteRecoveredDeploymentStart(ctx, operationID)
+}
 func (c *cancelOnCompleteAdmission) AbortDeploymentStart(ctx context.Context, operationID string) error {
 	return c.inner.AbortDeploymentStart(ctx, operationID)
 }
@@ -510,4 +535,108 @@ func TestR42RepeatedRecoveryIdempotent(t *testing.T) {
 		t.Fatal("repeated recovery must not advance sequence again")
 	}
 	_ = svc
+}
+
+func assertRecoveredStartHistory(t *testing.T, audit *fencedA5Bridge, op entity.InferenceModelDeploymentOperation) {
+	t.Helper()
+	docs, err := audit.store.GetByOperation(context.Background(), op.TenantID, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 || docs[0].OperationSeq != 1 || docs[0].Outcome != string(entity.InferenceModelDeploymentOperationPending) ||
+		docs[1].OperationSeq != 2 || docs[1].Outcome != string(entity.InferenceModelDeploymentOperationInterrupted) {
+		t.Fatal("expected exactly one pending event followed by one interruption")
+	}
+}
+
+// Pause after the durable create, before Start can see its response.
+type pausedAdmissionRepository struct {
+	*operationTestRepository
+	created chan struct{}
+	resume  chan struct{}
+}
+
+func (r *pausedAdmissionRepository) CreateInferenceModelDeploymentOperation(ctx context.Context, op entity.InferenceModelDeploymentOperation) error {
+	if err := r.operationTestRepository.CreateInferenceModelDeploymentOperation(ctx, op); err != nil {
+		return err
+	}
+	close(r.created)
+	select {
+	case <-r.resume:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestRecoveryLeavesHealthyAdmissionToStartingOwner(t *testing.T) {
+	store, svc, repo, manager, audit, docker := newR4A5Stack(t)
+	peer, _, _, _ := newAdmittedA5Manager(t, svc, repo)
+	peer.audit = audit
+	paused := &pausedAdmissionRepository{repo, make(chan struct{}), make(chan struct{})}
+	manager.repository = paused
+	manager.config.PersistenceTimeout = 10 * time.Second
+	const id = "op-healthy-owner"
+	manager.newID = func() string { return id }
+	manager.launch = func(run func()) { run() }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.Start(ctx, operationTestRequest())
+		done <- err
+	}()
+	select {
+	case <-paused.created:
+	case err := <-done:
+		t.Fatalf("start exited before commit: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("start did not reach commit")
+	}
+	for _, m := range []*OperationManager{manager, peer} {
+		if err := m.ReconcileUncertainAdmissions(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.ReconcileInterrupted(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAdmissionOutcome(t, store, id, medlog.AdmissionOutcomeFirestoreUncertain)
+	if repo.snapshot(id).Sequence != 1 || audit.writes.Load() != 0 || docker.Load() != 0 {
+		t.Fatal("recovery interrupted a healthy start")
+	}
+	close(paused.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	assertAdmissionOutcome(t, store, id, medlog.AdmissionOutcomeCommittedAudited)
+	if docker.Load() != 1 || repo.snapshot(id).Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatal("owner must execute exactly once and complete")
+	}
+}
+
+func TestDeferredRecoveryAuditsLostCreateBeforeInterrupt(t *testing.T) {
+	store, _, repo, manager, audit, docker := newR4A5Stack(t)
+	const id = "op-deferred-create"
+	manager.newID = func() string { return id }
+	repo.failCreate = context.DeadlineExceeded
+	repo.commitCreateDespiteError = true
+	ctx := context.Background()
+	if _, err := manager.Start(ctx, operationTestRequest()); err == nil {
+		t.Fatal("expected lost create response")
+	}
+	// Match the order used by the background worker, including a second pass.
+	for i := 0; i < 2; i++ {
+		if err := manager.ReconcileDeferredInterrupts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.ReconcileUncertainAdmissions(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAdmissionOutcome(t, store, id, medlog.AdmissionOutcomeCommittedAudited)
+	assertRecoveredStartHistory(t, audit, repo.snapshot(id))
+	if docker.Load() != 0 {
+		t.Fatal("orphan recovery must never launch an executor")
+	}
 }

@@ -264,16 +264,32 @@ func (manager *OperationManager) Start(
 	if err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
+	// Protect the entire handoff, including the window between Firestore
+	// commit and the initial audit. The executor inherits ownership on success.
+	manager.markActiveRun(operation.ID)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			manager.clearActiveRun(operation.ID)
+		}
+	}()
 	// firestoreAttempted is set once Confirm marks outcome=firestore_uncertain.
 	// Deferred abort only abandons pre-create admitted rows; uncertain outcomes
 	// must remain open until reconciled or operator-resolved.
 	firestoreAttempted := false
 	if admitted {
 		defer func() {
-			if admitted && !firestoreAttempted {
-				abortCtx, abortCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-				_ = manager.abortStartAdmission(abortCtx, operation.ID)
-				abortCancel()
+			if !admitted {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+			defer cancel()
+			if firestoreAttempted {
+				// Never close an uncertain admission. If yielding fails, recovery
+				// will pick it up after the original owner's lease expires.
+				_ = manager.config.Admission.YieldDeploymentStart(cleanupCtx, operation.ID)
+			} else {
+				_ = manager.abortStartAdmission(cleanupCtx, operation.ID)
 			}
 		}()
 	}
@@ -361,7 +377,7 @@ func (manager *OperationManager) Start(
 		"[model-deployment] event=accepted deployment_id=%s tenant_id=%s model_id=%s version_id=%s actor_user_id=%s",
 		operation.ID, operation.TenantID, operation.ModelID, operation.CatalogVersionID, operation.ActorUserID,
 	)
-	manager.markActiveRun(operation.ID)
+	handedOff = true
 	manager.launch(func() {
 		defer manager.clearActiveRun(operation.ID)
 		manager.run(operation)
@@ -400,8 +416,25 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		// FirestoreError, which also appears on isolated per-operation updates.
 		return errors.Join(ErrSystemicDeploymentRecovery, err)
 	}
+	// Reserve uncertain starts for the ordered recovery path. Ordinary
+	// interruption would otherwise advance Firestore before auditing seq 1.
+	uncertain, err := manager.uncertainStarts(ctx)
+	if err != nil {
+		// Retry the ownership check on the next pass, without advancing
+		// operations while the admission table is unavailable.
+		for _, operation := range operations {
+			manager.rememberDeferredInterrupt(operation)
+		}
+		return err
+	}
 	var reconciliationErrors []error
 	for _, operation := range operations {
+		if manager.config.Admission != nil && manager.isActiveRun(operation.ID) {
+			continue
+		}
+		if _, reserved := uncertain[operation.ID]; reserved {
+			continue
+		}
 		if manager.auditBlocksOperation(ctx, operation) {
 			// Keep unsafe operations blocked without failing startup for healthy ones.
 			// Remember them so background recovery can interrupt once audit resolves.
@@ -423,13 +456,11 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 			manager.rememberDeferredInterrupt(operation)
 			continue
 		}
-		// Release matching uncertain admission after a durable interrupt.
-		completeCtx, completeCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-		_ = manager.completeStartAdmission(completeCtx, operation.ID)
-		completeCancel()
 	}
-	if uncertainErr := manager.ReconcileUncertainAdmissions(ctx); uncertainErr != nil {
-		reconciliationErrors = append(reconciliationErrors, uncertainErr)
+	for _, adm := range uncertain {
+		if err := manager.reconcileOneUncertainAdmission(ctx, adm); err != nil {
+			reconciliationErrors = append(reconciliationErrors, err)
+		}
 	}
 	return errors.Join(reconciliationErrors...)
 }
@@ -515,8 +546,21 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 	}
 	manager.deferredMu.Unlock()
 
+	if len(pending) == 0 {
+		return nil
+	}
+	uncertain, err := manager.uncertainStarts(ctx)
+	if err != nil {
+		return err
+	}
 	var joined error
 	for _, deferred := range pending {
+		if adm, reserved := uncertain[deferred.ID]; reserved {
+			if err := manager.reconcileOneUncertainAdmission(ctx, adm); err != nil {
+				joined = errors.Join(joined, err)
+			}
+			continue
+		}
 		live, err := manager.repository.SelectInferenceModelDeploymentOperation(ctx, deferred.ID)
 		if err != nil {
 			if err.Error() == apiError.MissingRecord {
@@ -570,9 +614,6 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 			continue
 		}
 		if done {
-			completeCtx, completeCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-			_ = manager.completeStartAdmission(completeCtx, live.ID)
-			completeCancel()
 			manager.clearDeferredInterrupt(live.ID)
 		}
 	}
@@ -1138,6 +1179,23 @@ func (manager *OperationManager) rejectStartAdmission(ctx context.Context, opera
 	return manager.config.Admission.RejectDeploymentStart(ctx, operationID)
 }
 
+// Keep even unexpired admissions in the index so generic startup and
+// deferred handlers cannot bypass the owner's lease.
+func (manager *OperationManager) uncertainStarts(ctx context.Context) (map[string]medlog.AdmissionRecord, error) {
+	if manager.config.Admission == nil {
+		return nil, nil
+	}
+	rows, err := manager.config.Admission.ListUncertainAdmissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]medlog.AdmissionRecord, len(rows))
+	for _, adm := range rows {
+		index[adm.OperationID] = adm
+	}
+	return index, nil
+}
+
 // ReconcileUncertainAdmissions cleans up firestore_uncertain admissions using
 // durable Firestore receipts/operations. A missing operation does NOT prove
 // that a commit cannot still arrive — those rows stay unresolved and continue
@@ -1163,6 +1221,11 @@ func (manager *OperationManager) reconcileOneUncertainAdmission(
 	ctx context.Context,
 	adm medlog.AdmissionRecord,
 ) error {
+	// Confirmation precedes Firestore create, so an uncertain row alone
+	// is not proof of a crash. Only the store clock can retire the owner.
+	if !adm.RecoveryReady || manager.isActiveRun(adm.OperationID) {
+		return nil
+	}
 	live, err := manager.repository.SelectInferenceModelDeploymentOperation(ctx, adm.OperationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
@@ -1199,7 +1262,7 @@ func (manager *OperationManager) reconcileOneUncertainAdmission(
 		return auditErr
 	}
 	completeCtx, completeCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
-	completeErr := manager.completeStartAdmission(completeCtx, adm.OperationID)
+	completeErr := manager.config.Admission.CompleteRecoveredDeploymentStart(completeCtx, adm.OperationID)
 	completeCancel()
 	if completeErr != nil {
 		return completeErr

@@ -219,7 +219,11 @@ func TestCutoverPGUncertainAdmissionBlocksDowngradeAndQuiesce(t *testing.T) {
 	if _, err := store.ConfirmDeploymentStart(context.Background(), "op-unc-pg", WriterA5, now, AdmissionLeaseTTL); err != nil {
 		t.Fatal(err)
 	}
-	// Advance wall clock past lease — uncertain must remain open.
+	// Advance the actual database lease, not just the caller's clock.
+	if _, err := db.Exec(`UPDATE deployment_audit_admission SET expires_at = clock_timestamp() - interval '1 second'
+		WHERE operation_id = 'op-unc-pg'`); err != nil {
+		t.Fatal(err)
+	}
 	later := now.Add(AdmissionLeaseTTL + time.Hour)
 	open, err := store.HasOpenAdmission(context.Background(), later)
 	if err != nil || !open {
@@ -248,5 +252,73 @@ func TestCutoverPGUncertainAdmissionBlocksDowngradeAndQuiesce(t *testing.T) {
 	open, err = store.HasOpenAdmission(context.Background(), later)
 	if err != nil || open {
 		t.Fatalf("after resolve open=%v err=%v", open, err)
+	}
+}
+
+func TestCutoverPGStartOwnershipAndRecoveryAreExclusive(t *testing.T) {
+	db := openCutoverPG(t)
+	requireEmptyGates(t, db)
+	store := &PostgresCutoverStore{DB: db}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for _, mode := range []string{"complete", "yield", "expire"} {
+		t.Run(mode, func(t *testing.T) {
+			id := uuid.NewString()
+			if err := store.AdmitDeploymentStart(ctx, id, WriterA5, now, AdmissionLeaseTTL); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ConfirmDeploymentStart(ctx, id, WriterA5, now, AdmissionLeaseTTL); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wantReady bool) {
+				t.Helper()
+				rows, err := store.ListUncertainAdmissions(ctx, now.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if row.OperationID == id {
+						if row.RecoveryReady != wantReady {
+							t.Fatalf("recovery readiness = %v, want %v", row.RecoveryReady, wantReady)
+						}
+						return
+					}
+				}
+				t.Fatal("missing uncertain admission")
+			}
+			check(false)
+			if err := store.CompleteRecoveredDeploymentStart(ctx, id, now); err == nil {
+				t.Fatal("recovery closed a live start")
+			}
+			switch mode {
+			case "complete":
+				if err := store.CompleteDeploymentStart(ctx, id, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.CompleteRecoveredDeploymentStart(ctx, id, now); err == nil {
+					t.Fatal("recovery completed the owner's admission twice")
+				}
+				return
+			case "yield":
+				if err := store.YieldDeploymentStart(ctx, id, now); err != nil {
+					t.Fatal(err)
+				}
+			case "expire":
+				if _, err := db.Exec(`UPDATE deployment_audit_admission
+					SET expires_at = clock_timestamp() - interval '1 second' WHERE operation_id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(true)
+			if err := store.CompleteDeploymentStart(ctx, id, now); err == nil {
+				t.Fatal("stale owner can still launch")
+			}
+			if open, err := store.HasOpenAdmission(ctx, now); err != nil || !open {
+				t.Fatalf("uncertain evidence lost before recovery: open=%v err=%v", open, err)
+			}
+			if err := store.CompleteRecoveredDeploymentStart(ctx, id, now); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

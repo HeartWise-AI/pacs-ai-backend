@@ -106,6 +106,9 @@ type AdmissionRecord struct {
 	AdmittedAt  time.Time  `db:"admitted_at"`
 	ExpiresAt   time.Time  `db:"expires_at"`
 	CompletedAt *time.Time `db:"completed_at"`
+	// RecoveryReady is evaluated by the store when listing uncertain starts.
+	// Lease expiry transfers ownership but never releases the cutover fence.
+	RecoveryReady bool `db:"recovery_ready"`
 }
 
 // CutoverGate is the durable site cutover record.
@@ -176,6 +179,8 @@ type CutoverStore interface {
 	// lease expiry for Firestore deadline capping.
 	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	YieldDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	CompleteRecoveredDeploymentStart(ctx context.Context, operationID string, now time.Time) error
 	// AbortDeploymentStart abandons only pre-create admitted rows. Uncertain
 	// outcomes are left open (no-op) so cutover cannot proceed unsafely.
 	AbortDeploymentStart(ctx context.Context, operationID string, now time.Time) error
@@ -185,7 +190,7 @@ type CutoverStore interface {
 	// ResolveAdmission closes an uncertain admission after explicit operator review.
 	ResolveAdmission(ctx context.Context, operationID string, now time.Time) error
 	HasOpenAdmission(ctx context.Context, now time.Time) (bool, error)
-	ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error)
+	ListUncertainAdmissions(ctx context.Context, now time.Time) ([]AdmissionRecord, error)
 	GetAdmission(ctx context.Context, operationID string) (AdmissionRecord, error)
 }
 
@@ -196,6 +201,8 @@ type DeploymentStartAdmission interface {
 	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string) error
 	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string) error
+	YieldDeploymentStart(ctx context.Context, operationID string) error
+	CompleteRecoveredDeploymentStart(ctx context.Context, operationID string) error
 	AbortDeploymentStart(ctx context.Context, operationID string) error
 	RejectDeploymentStart(ctx context.Context, operationID string) error
 	ListUncertainAdmissions(ctx context.Context) ([]AdmissionRecord, error)
@@ -779,6 +786,27 @@ func (s *CutoverService) CompleteDeploymentStart(ctx context.Context, operationI
 	return nil
 }
 
+// YieldDeploymentStart relinquishes a failed Start's lease without clearing
+// the uncertain admission. A late Firestore commit still needs reconciliation.
+func (s *CutoverService) YieldDeploymentStart(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	return s.Store.YieldDeploymentStart(ctx, operationID, s.now())
+}
+
+// CompleteRecoveredDeploymentStart closes an audited orphan only after the
+// original owner has yielded or expired and can no longer launch the executor.
+func (s *CutoverService) CompleteRecoveredDeploymentStart(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := s.Store.CompleteRecoveredDeploymentStart(ctx, operationID, s.now()); err != nil {
+		return mapCutoverErr(err)
+	}
+	return nil
+}
+
 func (s *CutoverService) AbortDeploymentStart(ctx context.Context, operationID string) error {
 	if s == nil || s.Store == nil {
 		return nil
@@ -822,7 +850,7 @@ func (s *CutoverService) ListUncertainAdmissions(ctx context.Context) ([]Admissi
 	if s == nil || s.Store == nil {
 		return nil, errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	return s.Store.ListUncertainAdmissions(ctx)
+	return s.Store.ListUncertainAdmissions(ctx, s.now())
 }
 
 var _ DeploymentStartAdmission = (*CutoverService)(nil)

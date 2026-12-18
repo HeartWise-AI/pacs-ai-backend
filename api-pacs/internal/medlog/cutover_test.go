@@ -291,6 +291,8 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlAdmissionInsert,
 		sqlAdmissionConfirm,
 		sqlAdmissionComplete,
+		sqlAdmissionCompleteRecovered,
+		sqlAdmissionYield,
 		sqlAdmissionAbort,
 		sqlAdmissionReject,
 		sqlAdmissionResolve,
