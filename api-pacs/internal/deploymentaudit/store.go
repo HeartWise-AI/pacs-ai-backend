@@ -316,7 +316,7 @@ func (store *PostgresStore) Append(ctx context.Context, doc Document) (StoredEve
 		&row.Kind, &row.OccurredAt, &row.Document, &row.ChainSeq, &row.PrevHash, &row.Hash, &row.CreatedAt,
 	)
 	if err != nil {
-		return StoredEvent{}, classifyUniqueViolation(err)
+		return StoredEvent{}, classifyAppendError(err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE deployment_audit_chain
@@ -433,6 +433,26 @@ func (store *PostgresStore) GetByOperation(ctx context.Context, tenantID, operat
 		out = append(out, doc)
 	}
 	return out, nil
+}
+
+// ErrWriterFenced is returned when the PostgreSQL cutover trigger rejects an
+// A5 outbox insert (gate not inactive). Stale binaries without the Go fence
+// still hit this path.
+var ErrWriterFenced = errors.New("A5_WRITER_FENCED")
+
+func classifyAppendError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "A5_WRITER_FENCED") {
+		return ErrWriterFenced
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23514" && strings.Contains(pgErr.Message, "A5_WRITER_FENCED") {
+		return ErrWriterFenced
+	}
+	return classifyUniqueViolation(err)
 }
 
 func classifyUniqueViolation(err error) error {

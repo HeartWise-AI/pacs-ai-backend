@@ -293,6 +293,15 @@ type UpdateInferenceIngestionProcessingJob struct {
 	CompletedAt       *time.Time
 }
 
+// MarkQueuedProcessingDispatch is the allowlisted payload for atomic
+// pending→queued or failed→queued dispatch persistence.
+type MarkQueuedProcessingDispatch struct {
+	ID                string
+	ModelVersion      *string
+	Modality          *string
+	StudyServiceJobID *string
+}
+
 type FailPendingInferenceIngestionProcessingJob struct {
 	ID              string
 	ProcessingRunID string
@@ -411,19 +420,26 @@ type ReplaceInferenceModelRegistration struct {
 	ExpectedContainerID    string
 	ExpectedImageReference string
 	Deployment             entity.InferenceModelDeployment
+	// OperationID is the activating deployment operation. The repository stamps
+	// it onto the committed activation identity (A7.3).
+	OperationID string
 	// KeepsRunningImage marks a move of the running image to another GPU. Such
 	// an image may be a local build, which has no registry digest.
 	KeepsRunningImage bool
 }
 
 // RestoreInferenceModelRegistration atomically restores the rollback baseline
-// if the candidate is still the registered deployment.
+// if the candidate is still the registered deployment. The repository mints a
+// new activation identity even when the restored digest matches a prior one.
 type RestoreInferenceModelRegistration struct {
 	ID                     string
 	TenantID               string
 	ExpectedContainerID    string
 	ExpectedImageReference string
 	Previous               entity.InferenceModelDeployment
+	// OperationID is the failed upgrade operation that is restoring the
+	// earlier image. Empty is allowed for non-operation restores.
+	OperationID string
 }
 
 type UpdateInferenceIngestionJob struct {

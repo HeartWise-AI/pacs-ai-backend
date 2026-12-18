@@ -11,15 +11,18 @@ package rest
 
 import (
 	"api-pacs/internal/logredact"
+	"context"
 	"expvar"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -87,24 +90,26 @@ func mountInferenceFeedbackRoutes(r chi.Router, vote func(http.Handler) http.Han
 
 // modelAdminPermissionHandlers are the A3 model-administration HTTP handlers.
 type modelAdminPermissionHandlers struct {
-	getGPUs                http.HandlerFunc
-	getGPUPlacementPlan    http.HandlerFunc
-	addModel               http.HandlerFunc
-	listModels             http.HandlerFunc
-	listVersions           http.HandlerFunc
-	listDeploymentAudit    http.HandlerFunc
-	deployVersion          http.HandlerFunc
-	moveGPU                http.HandlerFunc
-	getDeployment          http.HandlerFunc
-	streamDeploymentEvents http.HandlerFunc
-	previewDecommission    http.HandlerFunc
-	decommissionModel      http.HandlerFunc
-	removeModel            http.HandlerFunc
-	updateModel            http.HandlerFunc
-	restartContainer       http.HandlerFunc
-	startContainer         http.HandlerFunc
-	stopContainer          http.HandlerFunc
-	containerInfo          http.HandlerFunc
+	getGPUs                   http.HandlerFunc
+	getGPUPlacementPlan       http.HandlerFunc
+	addModel                  http.HandlerFunc
+	listModels                http.HandlerFunc
+	listVersions              http.HandlerFunc
+	listDeploymentAudit       http.HandlerFunc
+	getPredictionActivation   http.HandlerFunc
+	getDeploymentActivation   http.HandlerFunc
+	deployVersion             http.HandlerFunc
+	moveGPU                   http.HandlerFunc
+	getDeployment             http.HandlerFunc
+	streamDeploymentEvents    http.HandlerFunc
+	previewDecommission       http.HandlerFunc
+	decommissionModel         http.HandlerFunc
+	removeModel               http.HandlerFunc
+	updateModel               http.HandlerFunc
+	restartContainer          http.HandlerFunc
+	startContainer            http.HandlerFunc
+	stopContainer             http.HandlerFunc
+	containerInfo             http.HandlerFunc
 }
 
 // mountModelAdminGPURoutes mounts GPU observation under the inference root.
@@ -137,9 +142,11 @@ func mountModelAdminModelRoutes(
 		r.With(requirePermission(accessEntity.PermModelsRegister)).Post("/add", handlers.addModel)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/list", handlers.listModels)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/deployment-audit", handlers.listDeploymentAudit)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/prediction-activation", handlers.getPredictionActivation)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", handlers.listVersions)
 		r.With(requireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", handlers.deployVersion)
 		r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/activations/{activationID}", handlers.getDeploymentActivation)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", handlers.getDeployment)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", handlers.streamDeploymentEvents)
 		r.With(requireAnyPermission(accessEntity.PermModelsRead, accessEntity.PermModelsDecommission)).Get("/{ID}/decommission/preview", handlers.previewDecommission)
@@ -378,6 +385,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
 	deploymentAuditController := interfaces.ServiceContainer().RegisterDeploymentAuditController()
+	predictionActivationController := interfaces.ServiceContainer().RegisterPredictionActivationController()
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -482,8 +490,10 @@ func (router *router) InitRouter() *chi.Mux {
 					addModel:               inferenceCommandController.AddInferenceModel,
 					listModels:             inferenceQueryController.GetInferenceModels,
 					listVersions:           inferenceQueryController.GetInferenceModelVersions,
-					listDeploymentAudit:    deploymentAuditController.ListDeploymentAudit,
-					deployVersion:          inferenceCommandController.DeployInferenceModelVersion,
+					listDeploymentAudit:     deploymentAuditController.ListDeploymentAudit,
+					getPredictionActivation: predictionActivationController.GetPredictionActivation,
+					getDeploymentActivation: predictionActivationController.GetDeploymentActivation,
+					deployVersion:           inferenceCommandController.DeployInferenceModelVersion,
 					moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
 					getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
 					streamDeploymentEvents: inferenceCommandController.StreamInferenceModelDeploymentEvents,
@@ -850,9 +860,69 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
-	err := server.ListenAndServe()
-	if err != nil {
+	shutdown := make(chan struct{})
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		close(shutdown)
+	}()
+	if err := serveHTTPWithShutdown(server, shutdown, 15*time.Second, interfaces.StopBackgroundServices); err != nil {
 		log.Fatalf("[SERVER] REST server failed %v", err)
+	}
+}
+
+// serveHTTPWithShutdown serves until shutdown is signaled, then waits for
+// onShutdown and server.Shutdown (or their timeout) before returning. Callers
+// must treat http.ErrServerClosed as success when shutdown was requested.
+func serveHTTPWithShutdown(
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	return serveHTTPWithShutdownFn(server.ListenAndServe, server, shutdown, shutdownTimeout, onShutdown)
+}
+
+// serveHTTPWithShutdownFn is the testable core of Serve: it runs serveFn
+// (typically ListenAndServe or Serve on a listener). When shutdown is signaled
+// it waits for onShutdown + server.Shutdown. Bind/startup failures return
+// immediately without waiting for a signal that will never arrive.
+func serveHTTPWithShutdownFn(
+	serveFn func() error,
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- serveFn() }()
+
+	select {
+	case err := <-serveErr:
+		// ListenAndServe failed or returned without a shutdown request
+		// (e.g. bind error). Fail fast; do not wait on the signal channel.
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	case <-shutdown:
+		if onShutdown != nil {
+			onShutdown()
+		}
+		if shutdownTimeout <= 0 {
+			shutdownTimeout = 15 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[SERVER] REST shutdown incomplete: %v", err)
+		}
+		err := <-serveErr
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
 	}
 }
 

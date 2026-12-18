@@ -146,15 +146,24 @@ func (w *Worker) Chain(ctx context.Context) (int, error) {
 			}
 			heads[row.TenantID] = h
 		}
-		document, err := Build(row, received)
+		document, err := buildOutboxDocument(row, received)
 		if err == nil && document.ParentEventID != "" {
 			err = parentInChain(ctx, tx, row)
 		}
 		if err != nil {
-			if _, uerr := tx.ExecContext(ctx, `UPDATE medlog_outbox SET rejected_at = now(), last_error = $2 WHERE seq = $1`, row.Seq, truncate(err.Error())); uerr != nil {
+			errText := truncate(err.Error())
+			if row.EventType == Deployment {
+				// Deployment sealing failures store an allowlisted code only.
+				errText = ErrCodeValidationRejected
+			}
+			if _, uerr := tx.ExecContext(ctx, `UPDATE medlog_outbox SET rejected_at = now(), last_error = $2 WHERE seq = $1`, row.Seq, errText); uerr != nil {
 				return 0, uerr
 			}
-			log.Printf("[medlog] event %s set aside: %v", row.EventID, err)
+			if row.EventType == Deployment {
+				log.Printf("[medlog] deployment event set aside reason_code=%s", ErrCodeValidationRejected)
+			} else {
+				log.Printf("[medlog] event %s set aside: %v", row.EventID, err)
+			}
 			continue
 		}
 		raw, err := Seal(document, h.seq+1, h.hash)
@@ -182,6 +191,47 @@ func (w *Worker) Chain(ctx context.Context) (int, error) {
 		}
 	}
 	return chained, tx.Commit()
+}
+
+// buildOutboxDocument turns an unchained outbox row into a document ready to seal.
+// Deployment rows carry a validated BuildDeployment document in source.
+func buildOutboxDocument(row OutboxRow, received time.Time) (*Document, error) {
+	if row.EventType == Deployment {
+		return buildDeploymentOutboxDocument(row, received)
+	}
+	return Build(row, received)
+}
+
+func buildDeploymentOutboxDocument(row OutboxRow, received time.Time) (*Document, error) {
+	if len(row.Source) == 0 {
+		return nil, invalid("deployment outbox source is required")
+	}
+	var document Document
+	if err := json.Unmarshal(row.Source, &document); err != nil {
+		return nil, invalid("unreadable deployment source")
+	}
+	if document.EventType != Deployment || document.Deployment == nil {
+		return nil, invalid("deployment outbox source is invalid")
+	}
+	if document.EventID != "" && !strings.EqualFold(document.EventID, row.EventID) {
+		return nil, invalid("deployment event_id does not match outbox row")
+	}
+	if document.TenantID != "" && document.TenantID != row.TenantID {
+		return nil, invalid("deployment tenant_id does not match outbox row")
+	}
+	if document.EventID == "" {
+		document.EventID = strings.ToLower(row.EventID)
+	}
+	if document.TenantID == "" {
+		document.TenantID = row.TenantID
+	}
+	if document.ReceivedTime == "" {
+		document.ReceivedTime = FormatTime(received.UTC())
+	}
+	if err := document.Validate(received); err != nil {
+		return nil, err
+	}
+	return &document, nil
 }
 
 // parentInChain makes sure a parent is in the same tenant and was not set aside.

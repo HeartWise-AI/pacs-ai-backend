@@ -114,7 +114,7 @@ func TestMedLogCentralIntake(t *testing.T) {
 	// A user label on job-c's run, sent by study-service (parent named by run).
 	label := IntakeEvent{EventID: "99999999-9999-4999-8999-999999999999", EventType: UserFeedback, RunID: "job-c",
 		EventTime: at(9 * time.Second), TenantID: centralTenant, UserID: "uid-c",
-		Parent: &IntakeParent{RunID: "job-c", EventType: HumanOutput},
+		Parent:   &IntakeParent{RunID: "job-c", EventType: HumanOutput},
 		Feedback: &IntakeFeedback{Rating: "none", Action: "label-set", Reasons: []string{"post pci"}}}
 	if results, err := intake.Accept(ctx, "study-service", []IntakeEvent{label}); err != nil || results[0].Outcome != "created" {
 		t.Fatalf("label: %+v %v", results, err)

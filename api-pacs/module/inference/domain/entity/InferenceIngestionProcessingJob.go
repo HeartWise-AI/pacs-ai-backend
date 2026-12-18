@@ -84,6 +84,9 @@ func (status InferenceIngestionProcessingJobStatus) CanTransitionTo(next Inferen
 			next == InferenceIngestionProcessingJobStatusCancelled ||
 			next == InferenceIngestionProcessingJobStatusSkipped
 	default:
+		// FAILED/COMPLETED/SKIPPED/CANCELLED are terminal for the general
+		// callback and reconciliation state machine. Legacy failed-job retries
+		// reopen only via MarkInferenceIngestionProcessingJobQueuedFromFailedRetry.
 		return false
 	}
 }

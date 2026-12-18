@@ -173,17 +173,17 @@ type registrationCommandRepository struct {
 func (repository *registrationCommandRepository) RestoreInferenceModelRegistration(
 	_ context.Context,
 	data repositoryTypes.RestoreInferenceModelRegistration,
-) error {
+) (entity.InferenceModelDeployment, error) {
 	repository.receivedRestore = data
-	return repository.err
+	return repository.result, repository.err
 }
 
 func (repository *registrationCommandRepository) ReplaceInferenceModelRegistration(
 	_ context.Context,
 	data repositoryTypes.ReplaceInferenceModelRegistration,
-) (entity.InferenceModelDeployment, error) {
+) (entity.InferenceModelDeployment, entity.InferenceModelDeployment, error) {
 	repository.received = data
-	return repository.result, repository.err
+	return repository.result, data.Deployment, repository.err
 }
 
 func TestRegistrationCircuitBreakerDelegatesRollback(t *testing.T) {
@@ -200,7 +200,7 @@ func TestRegistrationCircuitBreakerDelegatesRollback(t *testing.T) {
 	inner := &registrationCommandRepository{}
 	decorator := InferenceCommandRepositoryCircuitBreaker{InferenceCommandRepositoryInterface: inner}
 
-	if err := decorator.RestoreInferenceModelRegistration(context.Background(), data); err != nil {
+	if _, err := decorator.RestoreInferenceModelRegistration(context.Background(), data); err != nil {
 		t.Fatal(err)
 	}
 	if inner.receivedRestore.ID != data.ID || inner.receivedRestore.Previous.ContainerID != data.Previous.ContainerID {
@@ -208,7 +208,7 @@ func TestRegistrationCircuitBreakerDelegatesRollback(t *testing.T) {
 	}
 
 	inner.err = errors.New(apiError.InferenceUpgradeConflict)
-	if err := decorator.RestoreInferenceModelRegistration(context.Background(), data); err == nil || err.Error() != apiError.InferenceUpgradeConflict {
+	if _, err := decorator.RestoreInferenceModelRegistration(context.Background(), data); err == nil || err.Error() != apiError.InferenceUpgradeConflict {
 		t.Fatalf("rollback error was not preserved: %v", err)
 	}
 }
@@ -219,16 +219,19 @@ func TestRegistrationCircuitBreakerReturnsRollbackBaseline(t *testing.T) {
 	inner := &registrationCommandRepository{result: baseline}
 	decorator := InferenceCommandRepositoryCircuitBreaker{InferenceCommandRepositoryInterface: inner}
 
-	result, err := decorator.ReplaceInferenceModelRegistration(context.Background(), data)
+	previous, committed, err := decorator.ReplaceInferenceModelRegistration(context.Background(), data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ContainerID != baseline.ContainerID || inner.received.ID != data.ID {
-		t.Fatalf("replacement result was not preserved: %+v", result)
+	if previous.ContainerID != baseline.ContainerID || inner.received.ID != data.ID {
+		t.Fatalf("replacement result was not preserved: %+v", previous)
+	}
+	if committed.ContainerID != data.Deployment.ContainerID {
+		t.Fatalf("committed deployment was not preserved: %+v", committed)
 	}
 
 	inner.err = errors.New(apiError.InferenceUpgradeConflict)
-	if _, err = decorator.ReplaceInferenceModelRegistration(context.Background(), data); err == nil || err.Error() != apiError.InferenceUpgradeConflict {
+	if _, _, err = decorator.ReplaceInferenceModelRegistration(context.Background(), data); err == nil || err.Error() != apiError.InferenceUpgradeConflict {
 		t.Fatalf("replacement error was not preserved: %v", err)
 	}
 }

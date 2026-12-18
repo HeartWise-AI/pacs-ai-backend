@@ -48,6 +48,7 @@ import (
 	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -77,6 +78,7 @@ import (
 	userRepository "api-pacs/module/user/infrastructure/repository"
 	userService "api-pacs/module/user/infrastructure/service"
 	userREST "api-pacs/module/user/interfaces/http/rest"
+	"github.com/jmoiron/sqlx"
 )
 
 // ServiceContainerInterface contains the dependency injected instances
@@ -95,6 +97,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
 	RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController
+	RegisterPredictionActivationController() *inferenceREST.PredictionActivationController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -571,6 +574,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		MedLog:                                  medLogRecorder(),
+		ActivationLineage:                       commandRepository,
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -627,15 +631,85 @@ func MedLogWorker() *medlog.Worker {
 
 // deploymentAuditRecorder persists append-only deployment history locally.
 // Without Postgres it still returns a recorder that refuses mutations so
-// deployments cannot run unaudited (#822).
+// deployments cannot run unaudited (#822). Writer selection is explicit via
+// DEPLOYMENT_AUDIT_WRITER (default a5); there is no silent fallback.
+// A7.4 fences A5 once cutover quiesces/activates and refuses MedLog writes
+// until the site gate is active.
 func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
+	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	if err != nil {
+		log.Printf("[SERVER] deployment audit writer misconfigured reason_code=%s", medlog.ErrCodeWriterMisconfigured)
+		return unavailableAuditRecorder{}
+	}
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return unavailableAuditRecorder{}
 	}
-	return operationAuditBridge{recorder: &deploymentaudit.Recorder{
-		Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
-		SiteID: deploymentaudit.SiteID(),
-	}}
+	gate := deploymentCutoverService()
+	switch selection {
+	case medlog.WriterMedLog:
+		log.Printf("[SERVER] deployment audit writer=medlog (A7.4 gated cutover)")
+		inner := &medlog.DeploymentWriter{
+			Store:  &medlog.PostgresDeploymentStore{DB: postgresqlDBHanddler.Conn},
+			SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+			Operations: &inferenceRepository.InferenceModelDeploymentOperationRepository{
+				FirebaseAdminSDK: firebaseAdminSDK,
+			},
+		}
+		return medlogAuditBridge{writer: &medlog.FencedDeploymentWriter{
+			Writer: inner, Gate: gate, Selection: medlog.WriterMedLog,
+		}}
+	default:
+		return operationAuditBridge{recorder: &deploymentaudit.FencedRecorder{
+			Recorder: &deploymentaudit.Recorder{
+				Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+				SiteID: deploymentaudit.SiteID(),
+			},
+			Gate:      gate,
+			Selection: medlog.WriterA5,
+		}}
+	}
+}
+
+// deploymentCutoverService is the A7.4 preflight / quiesce / activate gate.
+func deploymentCutoverService() *medlog.CutoverService {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return NewDeploymentCutoverService(postgresqlDBHanddler.Conn, strings.TrimSpace(os.Getenv("PACS_SITE_ID")))
+}
+
+// NewDeploymentCutoverService builds the production cutover gate used by
+// servicecontainer and CLI. Exported for wiring tests without a live DB.
+func NewDeploymentCutoverService(db *sqlx.DB, siteID string) *medlog.CutoverService {
+	if db == nil {
+		return nil
+	}
+	return &medlog.CutoverService{
+		Store:  &medlog.PostgresCutoverStore{DB: db},
+		A5:     &deploymentaudit.PreflightInspector{DB: db},
+		SiteID: strings.ToLower(strings.TrimSpace(siteID)),
+	}
+}
+
+// NewDeploymentAuditHistoryStore builds mode-aware history from durable gate
+// state. MedLog is authoritative when the gate is active or rollback_review.
+func NewDeploymentAuditHistoryStore(db *sqlx.DB, selection string, siteID string, gate *medlog.CutoverService) deploymentaudit.HistoryLister {
+	if db == nil {
+		return nil
+	}
+	a5 := &deploymentaudit.PostgresStore{DB: db}
+	med := &medlog.DeploymentHistoryStore{DB: db, SiteID: strings.ToLower(strings.TrimSpace(siteID))}
+	return &deploymentaudit.ModeHistoryStore{
+		Mode:   selection,
+		A5:     a5,
+		MedLog: med,
+		GateActive: func(ctx context.Context) (bool, error) {
+			if gate == nil {
+				return false, nil
+			}
+			return gate.AuthoritativeMedLogHistory(ctx)
+		},
+	}
 }
 
 // unavailableAuditRecorder fails closed when the local audit outbox cannot be
@@ -667,7 +741,12 @@ func (unavailableAuditRecorder) RecordUnknownHostChange(
 }
 
 type operationAuditBridge struct {
-	recorder *deploymentaudit.Recorder
+	recorder interface {
+		RequireAvailable() error
+		RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, deploymentaudit.Attribution) error
+		RecordDenied(context.Context, string, string, string, deploymentaudit.Attribution) error
+		RecordUnknownHostChange(context.Context, string, string, string, deploymentaudit.ArtifactIdentity) error
+	}
 }
 
 func (bridge operationAuditBridge) RequireAvailable() error {
@@ -716,12 +795,116 @@ func (bridge operationAuditBridge) RecordUnknownHostChange(
 	})
 }
 
-// DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
+type medlogDeploymentAuditWriter interface {
+	RequireAvailable() error
+	PrepareTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	AbortTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	MarkUncertain(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	BlocksUnsafeContinuation(context.Context, inferenceEntity.InferenceModelDeploymentOperation) (bool, error)
+	RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	RecordDenied(context.Context, string, string, string, medlog.DeploymentAttributionInput) error
+	RecordUnknownHostChange(context.Context, string, string, string, inferenceEntity.InferenceModelDeployment) error
+	RecoveryPass(context.Context) error
+}
+
+type medlogAuditBridge struct {
+	writer medlogDeploymentAuditWriter
+}
+
+func (bridge medlogAuditBridge) RequireAvailable() error {
+	return bridge.writer.RequireAvailable()
+}
+
+func medlogAttr(attr modelupgrade.DeploymentAuditAttribution) medlog.DeploymentAttributionInput {
+	return medlog.DeploymentAttributionInput{
+		RequestingHuman:    attr.RequestingHuman,
+		AgentID:            attr.AgentID,
+		EffectivePrincipal: attr.EffectivePrincipal,
+		ApproverID:         attr.ApproverID,
+		DelegatedHuman:     attr.DelegatedHuman,
+		Origin:             attr.Origin,
+	}
+}
+
+func (bridge medlogAuditBridge) PrepareTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.PrepareTransition(ctx, operation, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) AbortTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) error {
+	return bridge.writer.AbortTransition(ctx, operation)
+}
+
+func (bridge medlogAuditBridge) MarkUncertain(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) error {
+	return bridge.writer.MarkUncertain(ctx, operation)
+}
+
+func (bridge medlogAuditBridge) ReconcileInterruptedWrites(ctx context.Context) error {
+	// Single-flight recovery pass so startup and the background loop never
+	// overlap ownership of the same reconcile sweep.
+	return bridge.writer.RecoveryPass(ctx)
+}
+
+func (bridge medlogAuditBridge) BlocksUnsafeContinuation(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+) (bool, error) {
+	return bridge.writer.BlocksUnsafeContinuation(ctx, operation)
+}
+
+func (bridge medlogAuditBridge) RecordTransition(
+	ctx context.Context,
+	operation inferenceEntity.InferenceModelDeploymentOperation,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.RecordTransition(ctx, operation, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) RecordDenied(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	attr modelupgrade.DeploymentAuditAttribution,
+) error {
+	return bridge.writer.RecordDenied(ctx, tenantID, registrationID, reasonCode, medlogAttr(attr))
+}
+
+func (bridge medlogAuditBridge) RecordUnknownHostChange(
+	ctx context.Context,
+	tenantID, registrationID, reasonCode string,
+	observed inferenceEntity.InferenceModelDeployment,
+) error {
+	return bridge.writer.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed)
+}
+
+// DeploymentAuditWorker ships sealed A5 deployment audit events to Elasticsearch.
+// After an A7.4 MedLog cutover the A5 forwarder is retired; clinical MedLog
+// shipping continues via MedLogWorker.
 func DeploymentAuditWorker() *deploymentaudit.Worker {
 	m.Lock()
 	defer m.Unlock()
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
 		return nil
+	}
+	if _, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv)); err != nil {
+		log.Println("[deployment-audit] A5 forwarder unavailable: invalid writer selection")
+		return nil
+	}
+	// Retire only after durable cutover in the DB — never solely from env=medlog.
+	if gate := deploymentCutoverService(); gate != nil {
+		retired, snapErr := gate.A5ForwarderRetired(context.Background())
+		if snapErr == nil && retired {
+			log.Printf("[deployment-audit] A5 forwarder retired reason_code=%s", medlog.ReasonWriterFenced)
+			return nil
+		}
 	}
 	return &deploymentaudit.Worker{
 		Store:   &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
@@ -729,17 +912,37 @@ func DeploymentAuditWorker() *deploymentaudit.Worker {
 	}
 }
 
-// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events.
-func DeploymentAuditHistoryStore() deploymentaudit.Store {
+// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events
+// from the authoritative local store derived from the durable cutover gate.
+func DeploymentAuditHistoryStore() deploymentaudit.HistoryLister {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return nil
 	}
-	return &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+	selection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	return NewDeploymentAuditHistoryStore(
+		postgresqlDBHanddler.Conn,
+		selection,
+		strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+		deploymentCutoverService(),
+	)
 }
 
 // RegisterDeploymentAuditController serves GET .../model/deployment-audit.
 func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
 	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
+}
+
+// DeploymentCutoverService exposes the A7.4 operator gate for CLI commands.
+func DeploymentCutoverService() *medlog.CutoverService {
+	return deploymentCutoverService()
+}
+
+// RegisterPredictionActivationController serves A7.3 prediction-to-activation
+// lineage lookups under models.read.
+func (k *kernel) RegisterPredictionActivationController() *inferenceREST.PredictionActivationController {
+	return &inferenceREST.PredictionActivationController{
+		Lookup: k.inferenceCommandServiceContainer(),
+	}
 }
 
 // configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.
@@ -1267,7 +1470,10 @@ func registerHandlers() {
 			log.Fatalf("[SERVER] invalid model upgrade validation configuration: %v", validationErr)
 		}
 		modelQueryRepository := &inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebaseAdminSDK}
-		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{FirebaseAdminSDK: firebaseAdminSDK}
+		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{
+			FirebaseAdminSDK:              firebaseAdminSDK,
+			PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+		}
 		modelVersionRepository := &inferenceRepository.InferenceModelVersionRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		ingestionJobPropagator, propagationErr := modelupgrade.NewIngestionJobPropagator(
 			postgresqlDBHanddler,
@@ -1324,6 +1530,7 @@ func registerHandlers() {
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
 		accessResolver := k.accessServiceContainer()
+		deploymentWriterSelection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1336,6 +1543,8 @@ func registerHandlers() {
 				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
 					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
 				},
+				Admission:           deploymentCutoverService(),
+				AdmissionWriterMode: deploymentWriterSelection,
 			},
 		)
 		if validationErr != nil {
@@ -1345,11 +1554,40 @@ func registerHandlers() {
 			context.Background(),
 			modelUpgradeDuration("MODEL_DEPLOYMENT_RECONCILIATION_TIMEOUT_SECONDS", 30*time.Second),
 		)
+		// Close open MedLog intents before interrupting non-terminal operations.
+		// ReconcileInterrupted advances Sequence and prepareAudit fails closed on
+		// any remaining open intent for the same operation.
+		validationErr = modelDeploymentOperations.ReconcileAuditIntents(reconcileDeploymentsCtx)
+		if validationErr != nil {
+			if isSystemicDeploymentRecoveryFailure(validationErr) {
+				cancelDeploymentReconciliation()
+				log.Fatalf("[SERVER] model deployment audit reconciliation failed: %v", validationErr)
+			}
+			log.Printf(
+				"[SERVER] model deployment audit reconciliation incomplete (unsafe operations remain blocked): %v",
+				validationErr,
+			)
+		}
 		validationErr = modelDeploymentOperations.ReconcileInterrupted(reconcileDeploymentsCtx)
 		cancelDeploymentReconciliation()
 		if validationErr != nil {
-			log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+			if isSystemicDeploymentRecoveryFailure(validationErr) {
+				log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+			}
+			log.Printf(
+				"[SERVER] model deployment interrupt reconciliation incomplete: %v",
+				validationErr,
+			)
 		}
+		// Lifecycle-managed recovery: MedLog intents and A5 admission cleanup
+		// (uncertain / completion orphans) without requiring another API restart.
+		// Cancelled via StopBackgroundRecovery on orderly shutdown.
+		recoveryCtx, stopDeploymentRecovery := context.WithCancel(context.Background())
+		registerBackgroundCancel(stopDeploymentRecovery)
+		modelDeploymentOperations.StartBackgroundRecovery(
+			recoveryCtx,
+			modelUpgradeDuration("MODEL_DEPLOYMENT_AUDIT_RECOVERY_INTERVAL_SECONDS", 15*time.Second),
+		)
 		if retention != nil {
 			retention.Busy = modelDeploymentOperations.HasActiveDeployment
 			go retention.Run(context.Background())
@@ -1375,6 +1613,44 @@ func modelRegistrationImageNamespaces() string {
 		return value
 	}
 	return modelUpgradeImageNamespace()
+}
+
+func isSystemicDeploymentRecoveryFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, medlog.ErrSystemicRecovery) ||
+		errors.Is(err, medlog.ErrLocalDurability) ||
+		errors.Is(err, modelupgrade.ErrSystemicDeploymentRecovery)
+}
+
+var (
+	backgroundCancelsMu sync.Mutex
+	backgroundCancels   []context.CancelFunc
+)
+
+func registerBackgroundCancel(cancel context.CancelFunc) {
+	if cancel == nil {
+		return
+	}
+	backgroundCancelsMu.Lock()
+	defer backgroundCancelsMu.Unlock()
+	backgroundCancels = append(backgroundCancels, cancel)
+}
+
+// StopBackgroundServices cancels lifecycle-managed background work (MedLog
+// recovery and other registered loops) during orderly process shutdown.
+func StopBackgroundServices() {
+	backgroundCancelsMu.Lock()
+	cancels := append([]context.CancelFunc(nil), backgroundCancels...)
+	backgroundCancels = nil
+	backgroundCancelsMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if modelDeploymentOperations != nil {
+		modelDeploymentOperations.StopBackgroundRecovery()
+	}
 }
 
 func modelUpgradeImageNamespace() string {

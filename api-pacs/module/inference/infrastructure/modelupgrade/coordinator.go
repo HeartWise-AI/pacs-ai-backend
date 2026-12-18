@@ -45,6 +45,9 @@ type UpgradeError struct {
 	Err               error
 	RollbackAttempted bool
 	RollbackErr       error
+	// RestoredActivation is set when rollback reminted an activation for the
+	// restored earlier image within this failed operation (A7.3).
+	RestoredActivation *entity.InferenceModelDeployment
 }
 
 func (err *UpgradeError) Error() string {
@@ -158,8 +161,11 @@ type UpgradeRegistrationRepository interface {
 	ReplaceInferenceModelRegistration(
 		context.Context,
 		repositoryTypes.ReplaceInferenceModelRegistration,
-	) (entity.InferenceModelDeployment, error)
-	RestoreInferenceModelRegistration(context.Context, repositoryTypes.RestoreInferenceModelRegistration) error
+	) (previous, committed entity.InferenceModelDeployment, err error)
+	RestoreInferenceModelRegistration(
+		context.Context,
+		repositoryTypes.RestoreInferenceModelRegistration,
+	) (committed entity.InferenceModelDeployment, err error)
 }
 
 type LinkedIngestionJobPropagator interface {
@@ -596,10 +602,10 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
 		)
 	}
-	previous, err := coordinator.registrations.ReplaceInferenceModelRegistration(ctx, repositoryTypes.ReplaceInferenceModelRegistration{
+	previous, deployment, err := coordinator.registrations.ReplaceInferenceModelRegistration(ctx, repositoryTypes.ReplaceInferenceModelRegistration{
 		ID: request.ModelID, TenantID: request.TenantID,
 		ExpectedContainerID: registered.ContainerID, ExpectedImageReference: registered.DockerImage,
-		Deployment: deployment, KeepsRunningImage: running != nil,
+		Deployment: deployment, OperationID: request.OperationID, KeepsRunningImage: running != nil,
 	})
 	if err != nil {
 		rollbackErr := errors.Join(
@@ -621,8 +627,8 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		}
 	}
 	if err != nil {
-		rollbackErr := coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing, ingestionPlan)
-		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollbackErr)
+		restored, rollbackErr := coordinator.rollbackActivated(ctx, request, registered, deployment, previous, candidateID, bootstrapMissing, ingestionPlan)
+		return UpgradeResult{}, upgradeRollbackFailureWithActivation(UpgradeStageActivate, err, rollbackErr, restored)
 	}
 
 	result := UpgradeResult{
@@ -791,35 +797,36 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	candidateID string,
 	bootstrapMissing bool,
 	ingestionPlan *IngestionJobPropagationPlan,
-) error {
+) (*entity.InferenceModelDeployment, error) {
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
 	if err := coordinator.manager.BlockAndDrain(rollbackCtx, candidateID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := coordinator.manager.ReplaceDrained(candidateID, registered.ContainerID); err != nil {
-		return err
+		return nil, err
 	}
 	if !bootstrapMissing {
 		if err := coordinator.manager.PrepareBlocked(rollbackCtx, registered.ContainerID); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := coordinator.registrations.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{
+	restored, err := coordinator.registrations.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{
 		ID: request.ModelID, TenantID: request.TenantID,
 		ExpectedContainerID: candidate.ContainerID, ExpectedImageReference: candidate.ImageReference,
-		Previous: previous,
-	}); err != nil {
-		return err
+		Previous: previous, OperationID: request.OperationID,
+	})
+	if err != nil {
+		return nil, err
 	}
 	if !bootstrapMissing {
 		if err := coordinator.manager.Unblock(registered.ContainerID); err != nil {
-			return err
+			return &restored, err
 		}
 	}
 	// Resume the original jobs only after the old registration is restored.
 	// An uncertain rollback must leave them paused for reconciliation.
-	return errors.Join(
+	return &restored, errors.Join(
 		coordinator.removeCandidate(rollbackCtx, candidateID),
 		coordinator.restoreIngestionJobs(ctx, ingestionPlan),
 	)
@@ -880,8 +887,15 @@ func upgradeFailure(stage UpgradeStage, err, rollbackErr error) error {
 }
 
 func upgradeRollbackFailure(stage UpgradeStage, err, rollbackErr error) error {
+	return upgradeRollbackFailureWithActivation(stage, err, rollbackErr, nil)
+}
+
+func upgradeRollbackFailureWithActivation(
+	stage UpgradeStage, err, rollbackErr error, restored *entity.InferenceModelDeployment,
+) error {
 	upgradeErr := upgradeFailure(stage, err, rollbackErr).(*UpgradeError)
 	upgradeErr.RollbackAttempted = true
+	upgradeErr.RestoredActivation = restored
 	return upgradeErr
 }
 

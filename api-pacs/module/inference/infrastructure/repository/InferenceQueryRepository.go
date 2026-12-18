@@ -251,6 +251,35 @@ LIMIT 1`, processingJob.GetModelName())
 	return processingJob, nil
 }
 
+// SelectLegacyInferenceIngestionProcessingJobByCandidateModel gets the legacy
+// (processing_run_id IS NULL) processing job for candidate/model. Processing-run
+// rows for the same candidate/model are ignored.
+func (repository *InferenceQueryRepository) SelectLegacyInferenceIngestionProcessingJobByCandidateModel(
+	candidateID, modelName string,
+) (entity.InferenceIngestionProcessingJob, error) {
+	var processingJob entity.InferenceIngestionProcessingJob
+
+	stmt := fmt.Sprintf(`SELECT jobs.* FROM %s jobs
+WHERE jobs.candidate_id = :candidate_id
+  AND jobs.model_name = :model_name
+  AND jobs.processing_run_id IS NULL
+ORDER BY jobs.updated_at DESC, jobs.id DESC
+LIMIT 1`, processingJob.GetModelName())
+
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(stmt, map[string]interface{}{
+		"candidate_id": candidateID,
+		"model_name":   modelName,
+	}, &processingJob)
+	if err != nil {
+		log.Println(err)
+		if err == sql.ErrNoRows {
+			return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+		}
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.DatabaseError)
+	}
+	return processingJob, nil
+}
+
 // ListInferenceIngestionCandidates lists ingestion candidates with operator debug filters
 func (repository *InferenceQueryRepository) ListInferenceIngestionCandidates(data types.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
 	var candidate entity.InferenceIngestionCandidate

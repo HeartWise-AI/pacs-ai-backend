@@ -16,6 +16,9 @@ func TestSearchQueryIsTenantScopedAndMatchesPseudonyms(t *testing.T) {
 	if !strings.Contains(all, `{"term":{"tenant_id":"tenant-a"}}`) || strings.Contains(all, "should") {
 		t.Fatalf("default view query: %s", all)
 	}
+	if !strings.Contains(all, `"event_type":"deployment"`) || !strings.Contains(all, "must_not") {
+		t.Fatalf("clinical usage search must exclude deployment: %s", all)
+	}
 	study := "1.2.826.0.1.3680043.8.498.31"
 	byStudy := string(SearchQuery("tenant-a", study, from, to, 50))
 	if !strings.Contains(byStudy, logredact.Pseudonym("tenant-a", logredact.KindStudy, study)) {

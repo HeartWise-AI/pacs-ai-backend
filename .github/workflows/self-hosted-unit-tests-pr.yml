@@ -127,6 +127,85 @@ jobs:
     if: needs.current-head.outputs.eligible == 'true'
     uses: HeartWise-AI/pacs-ai-backend/.github/workflows/self-hosted-unit-tests.yml@master
 
+  # Isolated disposable PostgreSQL for A7.4 cutover fencing / preflight /
+  # atomic rollback proofs. Does not rename or replace required checks.
+  # Never connects to a deployed database or live site.
+  postgres-cutover:
+    needs: current-head
+    if: needs.current-head.outputs.eligible == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17.2
+        env:
+          POSTGRES_PASSWORD: it
+          POSTGRES_DB: inference_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d inference_db"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out the eligible pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: api-pacs/go.mod
+          cache-dependency-path: api-pacs/go.sum
+      - name: Install psql client
+        run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Apply cutover migrations on disposable Postgres
+        env:
+          MEDLOG_IT_PG_DSN: postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable
+          MEDLOG_IT_ALLOW_DESTRUCTIVE: "1"
+          # CI owns this ephemeral service container; never set on inherited DSNs.
+          MEDLOG_IT_PROVISION_MARKER: "1"
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE"
+          MIG="$ROOT/api-pacs/infrastructures/database/postgresql/migrations"
+          DSN="$MEDLOG_IT_PG_DSN"
+          # Provision only when every non-system schema is empty OR already marked.
+          marker_present=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'cutover_pg_disposable_marker'")
+          if [[ "$marker_present" == "1" ]]; then
+            marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
+            test "$marker" = "MEDLOG_CUTOVER_PG_DISPOSABLE"
+          else
+            user_tables=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT COUNT(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")
+            if [[ "$user_tables" != "0" ]]; then
+              echo "refusing cutover bootstrap: non-system schemas are not empty and not marked disposable" >&2
+              exit 1
+            fi
+            test "${MEDLOG_IT_PROVISION_MARKER}" = "1"
+          fi
+          psql -v ON_ERROR_STOP=1 "$DSN" -f "$ROOT/api-pacs/internal/medlog/cutover_pg_bootstrap.sql"
+          marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
+          test "$marker" = "MEDLOG_CUTOVER_PG_DISPOSABLE"
+          for n in 019 020 021 022 024 025 026 027 028 030; do
+            file=$(ls "$MIG"/000${n}_*.up.sql | head -1)
+            echo "apply $(basename "$file")"
+            psql -v ON_ERROR_STOP=1 "$DSN" -f "$file"
+          done
+      - name: Run cutover PostgreSQL integration tests
+        working-directory: api-pacs
+        env:
+          GOFLAGS: -mod=readonly
+          MEDLOG_IT_PG_DSN: postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable
+          MEDLOG_IT_ALLOW_DESTRUCTIVE: "1"
+        run: >-
+          go test -tags=cutover_pg -race -count=1 -p 1
+          ./internal/medlog/ ./internal/deploymentaudit/
+          -run 'TestCutoverPG|TestPreflightPG'
+
   manual-tests:
     if: github.event_name == 'workflow_dispatch'
     uses: HeartWise-AI/pacs-ai-backend/.github/workflows/self-hosted-unit-tests.yml@master

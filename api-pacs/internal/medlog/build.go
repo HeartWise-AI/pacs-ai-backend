@@ -153,7 +153,11 @@ type OutboxRow struct {
 }
 
 // Build turns an outbox row into a document, without its chain fields.
+// Deployment rows are built by BuildDeployment (A7.1/A7.2), not this path.
 func Build(row OutboxRow, received time.Time) (*Document, error) {
+	if row.EventType == Deployment {
+		return nil, invalid("deployment events must use BuildDeployment")
+	}
 	var source Source
 	if len(row.Source) > 0 {
 		if err := json.Unmarshal(row.Source, &source); err != nil {
