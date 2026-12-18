@@ -3,6 +3,7 @@ package modelupgrade
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,80 @@ func newOperationTestRepository() *operationTestRepository {
 		updateCounts: make(map[string]int),
 		receipts:     make(map[string]map[int64]entity.DeploymentTransitionReceipt),
 	}
+}
+
+// strictOperationTestRepository mirrors production Firestore transition checks
+// (validateDeploymentOperationUpdate) plus entity.Validate on create/update.
+type strictOperationTestRepository struct {
+	*operationTestRepository
+}
+
+func newStrictOperationTestRepository() *strictOperationTestRepository {
+	return &strictOperationTestRepository{operationTestRepository: newOperationTestRepository()}
+}
+
+func (repository *strictOperationTestRepository) CreateInferenceModelDeploymentOperation(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := operation.Validate(); err != nil {
+		return errors.New(apiError.InvalidPayload)
+	}
+	return repository.operationTestRepository.CreateInferenceModelDeploymentOperation(ctx, operation)
+}
+
+func (repository *strictOperationTestRepository) UpdateInferenceModelDeploymentOperation(
+	ctx context.Context,
+	operation entity.InferenceModelDeploymentOperation,
+) error {
+	if err := operation.Validate(); err != nil {
+		return errors.New(apiError.InvalidPayload)
+	}
+	repository.mu.Lock()
+	current, exists := repository.items[operation.ID]
+	repository.mu.Unlock()
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if err := enforceProductionTransitionInvariants(current, operation); err != nil {
+		return err
+	}
+	return repository.operationTestRepository.UpdateInferenceModelDeploymentOperation(ctx, operation)
+}
+
+// enforceProductionTransitionInvariants mirrors repository.validateDeploymentOperationUpdate.
+func enforceProductionTransitionInvariants(
+	current entity.InferenceModelDeploymentOperation,
+	next entity.InferenceModelDeploymentOperation,
+) error {
+	if current.Terminal() || current.ID != next.ID || current.TenantID != next.TenantID || current.ModelID != next.ModelID ||
+		current.ActorUserID != next.ActorUserID || current.CatalogVersionID != next.CatalogVersionID ||
+		current.RequestedVersion != next.RequestedVersion || current.RequestedImage != next.RequestedImage ||
+		current.RequestedImageDigest != next.RequestedImageDigest || !reflect.DeepEqual(current.Source, next.Source) ||
+		current.ActorKind != next.ActorKind || current.ActorSubject != next.ActorSubject ||
+		current.ActorSiteID != next.ActorSiteID || current.ActorServiceID != next.ActorServiceID ||
+		current.ActorOnBehalfOf != next.ActorOnBehalfOf || current.ActorExpiresAt != next.ActorExpiresAt ||
+		current.AuthorizedAction != next.AuthorizedAction ||
+		!reflect.DeepEqual(current.ActorScopes, next.ActorScopes) ||
+		!reflect.DeepEqual(current.ActorRegistrationIDs, next.ActorRegistrationIDs) ||
+		current.RequestingHuman != next.RequestingHuman || current.AgentID != next.AgentID ||
+		current.EffectivePrincipal != next.EffectivePrincipal || current.ApproverID != next.ApproverID ||
+		current.DelegatedHuman != next.DelegatedHuman || current.AttributionOrigin != next.AttributionOrigin ||
+		next.Sequence != current.Sequence+1 || next.CreatedAt != current.CreatedAt || next.UpdatedAt < current.UpdatedAt {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	if current.StartedAt > 0 && next.StartedAt != current.StartedAt {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	if current.Status == entity.InferenceModelDeploymentOperationPending {
+		if next.Status != entity.InferenceModelDeploymentOperationRunning && !next.Terminal() {
+			return errors.New(apiError.InferenceUpgradeConflict)
+		}
+	} else if current.Status == entity.InferenceModelDeploymentOperationRunning &&
+		next.Status != entity.InferenceModelDeploymentOperationRunning && !next.Terminal() {
+		return errors.New(apiError.InferenceUpgradeConflict)
+	}
+	return nil
 }
 
 func operationTestKey(tenantID, modelID string) string { return tenantID + "\x00" + modelID }

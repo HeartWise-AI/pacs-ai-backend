@@ -368,6 +368,47 @@ func (manager *OperationManager) rememberDeferredTerminal(operation entity.Infer
 	manager.deferredTerminals[operation.ID] = operation
 }
 
+// preserveDurableOperationIdentity copies immutable Firestore identity fields
+// from the current durable operation onto dst. Sequence/status/stage/error and
+// other mutable transition fields are left to the caller. Matches the contract
+// enforced by validateDeploymentOperationUpdate in the Firestore repository.
+func preserveDurableOperationIdentity(
+	dst *entity.InferenceModelDeploymentOperation,
+	current entity.InferenceModelDeploymentOperation,
+) {
+	if dst == nil {
+		return
+	}
+	dst.ID = current.ID
+	dst.TenantID = current.TenantID
+	dst.ModelID = current.ModelID
+	dst.ActorUserID = current.ActorUserID
+	dst.ActorKind = current.ActorKind
+	dst.ActorSubject = current.ActorSubject
+	dst.ActorScopes = append([]string(nil), current.ActorScopes...)
+	dst.ActorSiteID = current.ActorSiteID
+	dst.ActorServiceID = current.ActorServiceID
+	dst.ActorOnBehalfOf = current.ActorOnBehalfOf
+	dst.ActorRegistrationIDs = append([]string(nil), current.ActorRegistrationIDs...)
+	dst.ActorExpiresAt = current.ActorExpiresAt
+	dst.AuthorizedAction = current.AuthorizedAction
+	dst.RequestingHuman = current.RequestingHuman
+	dst.AgentID = current.AgentID
+	dst.EffectivePrincipal = current.EffectivePrincipal
+	dst.ApproverID = current.ApproverID
+	dst.DelegatedHuman = current.DelegatedHuman
+	dst.AttributionOrigin = current.AttributionOrigin
+	dst.CatalogVersionID = current.CatalogVersionID
+	dst.RequestedVersion = current.RequestedVersion
+	dst.RequestedImage = current.RequestedImage
+	dst.RequestedImageDigest = current.RequestedImageDigest
+	dst.Source = current.Source
+	dst.CreatedAt = current.CreatedAt
+	if current.StartedAt != 0 {
+		dst.StartedAt = current.StartedAt
+	}
+}
+
 func (manager *OperationManager) clearDeferredInterrupt(operationID string) {
 	manager.deferredMu.Lock()
 	defer manager.deferredMu.Unlock()
@@ -416,6 +457,10 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 		proven, hasProven := manager.deferredTerminals[live.ID]
 		manager.deferredMu.Unlock()
 		if hasProven && proven.Terminal() && live.Sequence == proven.Sequence-1 {
+			// Align immutable identity with live Firestore before retrying so a
+			// stale in-memory snapshot cannot violate StartedAt/CreatedAt/etc.
+			preserveDurableOperationIdentity(&proven, live)
+			proven.Sequence = live.Sequence + 1
 			// Persist the runtime-proven terminal outcome; never invent success.
 			if err := manager.persistTerminal(proven); err != nil {
 				joined = errors.Join(joined, err)
@@ -741,15 +786,15 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	if errors.As(err, &upgradeErr) {
 		stage = upgradeErr.Stage
 	}
-	// Re-read durable sequence so a successful Firestore stage update that
-	// failed MedLog append cannot reuse a stale in-memory sequence.
+	// Re-read durable state so a successful Firestore stage update that
+	// failed MedLog append cannot reuse a stale in-memory sequence or drop
+	// immutable fields (StartedAt, CreatedAt, identity) required by the
+	// Firestore transition contract.
 	if current, readErr := manager.repository.SelectInferenceModelDeploymentOperation(
 		context.Background(), operation.ID,
 	); readErr == nil {
+		preserveDurableOperationIdentity(operation, current)
 		operation.Sequence = current.Sequence
-		if current.TenantID != "" {
-			operation.TenantID = current.TenantID
-		}
 	}
 	now := manager.now().UnixMilli()
 	operation.Stage = stage

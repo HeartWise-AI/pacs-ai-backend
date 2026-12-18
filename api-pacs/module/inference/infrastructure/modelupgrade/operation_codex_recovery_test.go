@@ -1156,7 +1156,7 @@ func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
 			return fmt.Sprintf("cccccccc-bbbb-4ccc-8ddd-%012d", ids)
 		},
 	}
-	repo := newOperationTestRepository()
+	repo := newStrictOperationTestRepository()
 	writer.Operations = repo
 	bridge := medlogIntentBridge{writer: writer}
 
@@ -1205,12 +1205,21 @@ func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
 	if snap.Status != entity.InferenceModelDeploymentOperationRunning || snap.Sequence != 2 {
 		t.Fatalf("expected RUNNING seq=2 after append failure, got status=%s seq=%d", snap.Status, snap.Sequence)
 	}
+	if snap.StartedAt == 0 {
+		t.Fatal("RUNNING seq=2 must set nonzero StartedAt")
+	}
+	wantStartedAt := snap.StartedAt
+	wantCreatedAt := snap.CreatedAt
 	manager.deferredMu.Lock()
-	_, deferred := manager.deferredInterrupts[op.ID]
-	_, proven := manager.deferredTerminals[op.ID]
+	provenSnap, deferred := manager.deferredInterrupts[op.ID]
+	proven, hasProven := manager.deferredTerminals[op.ID]
 	manager.deferredMu.Unlock()
-	if !deferred || !proven {
+	if !deferred || !hasProven {
 		t.Fatal("persistTerminal failure must register deferred terminal recovery")
+	}
+	if proven.StartedAt != wantStartedAt || provenSnap.StartedAt != wantStartedAt {
+		t.Fatalf("deferred FAILED snapshot dropped StartedAt: proven=%d deferred=%d want=%d",
+			proven.StartedAt, provenSnap.StartedAt, wantStartedAt)
 	}
 	if manager.isActiveRun(op.ID) {
 		t.Fatal("active run must be cleared before deferred recovery")
@@ -1227,9 +1236,17 @@ func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
 		t.Fatalf("deferred: %v", err)
 	}
 	snap = repo.snapshot(op.ID)
-	if !snap.Terminal() || (snap.Status != entity.InferenceModelDeploymentOperationFailed &&
-		snap.Status != entity.InferenceModelDeploymentOperationInterrupted) {
-		t.Fatalf("expected durable terminal, got %+v", snap)
+	if snap.Status != entity.InferenceModelDeploymentOperationFailed || !snap.Terminal() {
+		t.Fatalf("expected durable FAILED, got %+v", snap)
+	}
+	if snap.StartedAt != wantStartedAt {
+		t.Fatalf("StartedAt must survive recovery: got=%d want=%d", snap.StartedAt, wantStartedAt)
+	}
+	if snap.CreatedAt != wantCreatedAt {
+		t.Fatalf("CreatedAt must survive recovery: got=%d want=%d", snap.CreatedAt, wantCreatedAt)
+	}
+	if err := snap.Validate(); err != nil {
+		t.Fatalf("recovered terminal Validate: %v", err)
 	}
 	repo.mu.Lock()
 	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
@@ -1244,7 +1261,6 @@ func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
 	if len(docsAfter) <= docsBeforeRecover {
 		t.Fatal("expected terminal audit fact after recovery")
 	}
-	// Idempotent re-reconcile must not duplicate facts.
 	docsCount := len(docsAfter)
 	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1263,7 +1279,7 @@ func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
 }
 
 func TestDeferredTerminalAfterFailurePersistFirestoreError(t *testing.T) {
-	repo := newOperationTestRepository()
+	repo := newStrictOperationTestRepository()
 	var dockerCalls atomic.Int32
 	manager, err := NewOperationManagerWithAudit(
 		repo,
@@ -1304,12 +1320,18 @@ func TestDeferredTerminalAfterFailurePersistFirestoreError(t *testing.T) {
 	if !ok || proven.Status != entity.InferenceModelDeploymentOperationFailed {
 		t.Fatalf("expected proven FAILED snapshot, got ok=%v status=%s", ok, proven.Status)
 	}
+	if err := proven.Validate(); err != nil {
+		t.Fatalf("proven FAILED Validate: %v", err)
+	}
 	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
 		t.Fatalf("deferred: %v", err)
 	}
 	snap := repo.snapshot(op.ID)
 	if snap.Status != entity.InferenceModelDeploymentOperationFailed || !snap.Terminal() {
 		t.Fatalf("status=%s", snap.Status)
+	}
+	if err := snap.Validate(); err != nil {
+		t.Fatalf("recovered Validate: %v", err)
 	}
 	repo.mu.Lock()
 	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
@@ -1327,12 +1349,31 @@ func TestDeferredTerminalAfterFailurePersistFirestoreError(t *testing.T) {
 }
 
 func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
-	repo := newOperationTestRepository()
+	logredact.SetKeyForTest("test-key-codex-deferred-terminal-complete")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return fmt.Sprintf("dddddddd-bbbb-4ccc-8ddd-%012d", ids)
+		},
+	}
+	repo := newStrictOperationTestRepository()
+	writer.Operations = repo
+	bridge := medlogIntentBridge{writer: writer}
+
 	var dockerCalls atomic.Int32
 	manager, err := NewOperationManagerWithAudit(
 		repo,
-		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+		operationTestExecutor(func(ctx context.Context, request UpgradeRequest) (UpgradeResult, error) {
 			dockerCalls.Add(1)
+			if err := request.OnStage(ctx, UpgradeStageResolveActive); err != nil {
+				return UpgradeResult{}, err
+			}
 			return UpgradeResult{
 				Active: entity.InferenceModelDeployment{
 					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
@@ -1341,7 +1382,7 @@ func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
 			}, nil
 		}),
 		nil,
-		availableTestAudit{},
+		bridge,
 		OperationManagerConfig{
 			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
 			TerminalRetryDelays: []time.Duration{},
@@ -1356,20 +1397,42 @@ func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
 	var queued func()
 	manager.launch = func(run func()) { queued = run }
 
-	op, err := manager.Start(context.Background(), operationTestRequest())
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "user-1", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
 	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
 	queued()
-	if repo.snapshot(op.ID).Terminal() {
+	runningOrPending := repo.snapshot(op.ID)
+	if runningOrPending.Terminal() {
 		t.Fatal("expected non-terminal after completion persist failure")
 	}
+	if runningOrPending.Status != entity.InferenceModelDeploymentOperationRunning || runningOrPending.StartedAt == 0 {
+		t.Fatalf("expected RUNNING with StartedAt after OnStage, got status=%s started=%d",
+			runningOrPending.Status, runningOrPending.StartedAt)
+	}
+	wantStartedAt := runningOrPending.StartedAt
 	manager.deferredMu.Lock()
 	proven, ok := manager.deferredTerminals[op.ID]
 	manager.deferredMu.Unlock()
 	if !ok || proven.Status != entity.InferenceModelDeploymentOperationCompleted {
 		t.Fatalf("expected proven COMPLETED snapshot, got ok=%v status=%s", ok, proven.Status)
+	}
+	if proven.StartedAt != wantStartedAt {
+		t.Fatalf("COMPLETED snapshot StartedAt=%d want=%d", proven.StartedAt, wantStartedAt)
+	}
+	if err := proven.Validate(); err != nil {
+		t.Fatalf("proven COMPLETED Validate: %v", err)
+	}
+	docsBefore := len(store.OutboxDocuments())
+	_ = writer.RequireAvailable()
+	store.ClearWriterLeases()
+	// Orphaned seq=3 prepare from the failed persistTerminal must not block recovery.
+	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
+		t.Fatalf("audit: %v", err)
 	}
 	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
 		t.Fatalf("deferred: %v", err)
@@ -1378,8 +1441,14 @@ func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
 	if snap.Status != entity.InferenceModelDeploymentOperationCompleted || !snap.Terminal() {
 		t.Fatalf("must preserve proven completion, got status=%s", snap.Status)
 	}
+	if snap.StartedAt != wantStartedAt {
+		t.Fatalf("StartedAt must survive completion recovery: got=%d want=%d", snap.StartedAt, wantStartedAt)
+	}
 	if snap.Active == nil || snap.Active.ContainerID != "new" {
 		t.Fatalf("active=%+v", snap.Active)
+	}
+	if err := snap.Validate(); err != nil {
+		t.Fatalf("recovered COMPLETED Validate: %v", err)
 	}
 	repo.mu.Lock()
 	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
@@ -1390,8 +1459,18 @@ func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
 	if dockerCalls.Load() != 1 {
 		t.Fatalf("docker calls=%d", dockerCalls.Load())
 	}
+	if len(store.OutboxDocuments()) <= docsBefore {
+		t.Fatal("expected terminal audit fact after recovery")
+	}
+	docsCount := len(store.OutboxDocuments())
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.OutboxDocuments()) != docsCount {
+		t.Fatalf("duplicate audit facts: before=%d after=%d", docsCount, len(store.OutboxDocuments()))
+	}
 	manager.newID = func() string { return "operation-deferred-complete-persist-2" }
-	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+	if _, err := manager.Start(ctx, operationTestRequest()); err != nil {
 		t.Fatalf("subsequent: %v", err)
 	}
 }
