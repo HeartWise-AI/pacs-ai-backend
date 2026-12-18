@@ -12,34 +12,45 @@ const (
 
 // InferenceModel holds the inference model entity fields
 type InferenceModel struct {
-	PreferredGPUUUID    string                    `firestore:"preferred_gpu_uuid,omitempty"`
-	ID                  string                    `firestore:"id,omitempty"`
-	TenantID            string                    `firestore:"tenant_id"`
-	ContainerID         string                    `firestore:"container_id"`
-	Name                string                    `firestore:"name"`
-	DockerImage         string                    `firestore:"docker_image"`
-	Deployment          *InferenceModelDeployment `firestore:"deployment,omitempty"`
-	Envs                []string                  `firestore:"envs"`
-	DisallowedDICOMTags []string                  `firestore:"disallowed_dicom_tags"`
-	OutputMode          OutputMode                `firestore:"output_mode"`
-	CreatedAt           int                       `firestore:"created_at"`
-	UpdatedAt           int                       `firestore:"updated_at"`
+	PreferredGPUUUID string `firestore:"preferred_gpu_uuid,omitempty"`
+	ID               string `firestore:"id,omitempty"`
+	TenantID         string `firestore:"tenant_id"`
+	ContainerID      string `firestore:"container_id"`
+	Name             string `firestore:"name"`
+	DockerImage      string `firestore:"docker_image"`
+	Deployment       *InferenceModelDeployment `firestore:"deployment,omitempty"`
+	// ActivationSeqCounter is the monotonic per-registration activation
+	// sequence. It lives on the registration document so a legacy restore that
+	// deletes deployment cannot lose the counter (A7.3).
+	ActivationSeqCounter int64      `firestore:"activation_seq_counter,omitempty"`
+	Envs                 []string   `firestore:"envs"`
+	DisallowedDICOMTags  []string   `firestore:"disallowed_dicom_tags"`
+	OutputMode           OutputMode `firestore:"output_mode"`
+	CreatedAt            int        `firestore:"created_at"`
+	UpdatedAt            int        `firestore:"updated_at"`
 }
 
 // InferenceModelDeployment identifies the exact artifact backing a model
 // registration. Legacy records may not have this snapshot until upgraded.
 type InferenceModelDeployment struct {
-	GPUUUID          string                    `firestore:"gpu_uuid,omitempty" json:"gpuUuid,omitempty"`
-	ContainerID      string                    `firestore:"container_id" json:"containerId"`
-	CatalogVersionID string                    `firestore:"catalog_version_id,omitempty" json:"catalogVersionId,omitempty"`
-	ArtifactModelID  string                    `firestore:"artifact_model_id,omitempty" json:"artifactModelId,omitempty"`
-	ImageReference   string                    `firestore:"image_reference" json:"imageReference"`
-	ImageDigest      string                    `firestore:"image_digest" json:"imageDigest"`
-	LocalImageID     string                    `firestore:"local_image_id" json:"localImageId"`
-	ModelVersion     string                    `firestore:"model_version" json:"modelVersion"`
-	ModelName        string                    `firestore:"model_name,omitempty" json:"modelName,omitempty"`
-	Provenance       *InferenceModelProvenance `firestore:"provenance,omitempty" json:"provenance,omitempty"`
-	DeployedAt       int64                     `firestore:"deployed_at" json:"deployedAt"`
+	GPUUUID          string `firestore:"gpu_uuid,omitempty" json:"gpuUuid,omitempty"`
+	ContainerID      string `firestore:"container_id" json:"containerId"`
+	CatalogVersionID string `firestore:"catalog_version_id,omitempty" json:"catalogVersionId,omitempty"`
+	ArtifactModelID  string `firestore:"artifact_model_id,omitempty" json:"artifactModelId,omitempty"`
+	ImageReference   string `firestore:"image_reference" json:"imageReference"`
+	ImageDigest      string `firestore:"image_digest" json:"imageDigest"`
+	LocalImageID     string `firestore:"local_image_id" json:"localImageId"`
+	ModelVersion     string `firestore:"model_version" json:"modelVersion"`
+	ModelName        string `firestore:"model_name,omitempty" json:"modelName,omitempty"`
+	// ActivationID / ActivationSeq identify one successful registration switch.
+	// A rollback that restores an earlier digest mints a new identity (A7.3).
+	ActivationID             string                    `firestore:"activation_id,omitempty" json:"activationId,omitempty"`
+	ActivationSeq            int64                     `firestore:"activation_seq,omitempty" json:"activationSeq,omitempty"`
+	OperationID              string                    `firestore:"operation_id,omitempty" json:"operationId,omitempty"`
+	Generation               int64                     `firestore:"generation,omitempty" json:"generation,omitempty"`
+	RestoredFromActivationID string                    `firestore:"restored_from_activation_id,omitempty" json:"restoredFromActivationId,omitempty"`
+	Provenance               *InferenceModelProvenance `firestore:"provenance,omitempty" json:"provenance,omitempty"`
+	DeployedAt               int64                     `firestore:"deployed_at" json:"deployedAt"`
 }
 
 // InferenceModelProvenance is the immutable weights and source identity copied

@@ -21,7 +21,9 @@ func noContent(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.Stat
 func modelAdminPermissionTestHandlers() modelAdminPermissionHandlers {
 	return modelAdminPermissionHandlers{
 		getGPUs: noContent, getGPUPlacementPlan: noContent, addModel: noContent, listModels: noContent,
-		listVersions: noContent, listDeploymentAudit: noContent, deployVersion: noContent, moveGPU: noContent,
+		listVersions: noContent, listDeploymentAudit: noContent,
+		getPredictionActivation: noContent, getDeploymentActivation: noContent,
+		deployVersion: noContent, moveGPU: noContent,
 		getDeployment: noContent, streamDeploymentEvents: noContent,
 		previewDecommission: noContent, decommissionModel: noContent,
 		removeModel: noContent, updateModel: noContent,
@@ -60,7 +62,9 @@ func TestModelAdminPermissionMatrix(t *testing.T) {
 		{http.MethodGet, "/v1/inference/gpus/placement-plan"},
 		{http.MethodGet, "/v1/inference/model/list"},
 		{http.MethodGet, "/v1/inference/model/deployment-audit"},
+		{http.MethodGet, "/v1/inference/model/prediction-activation"},
 		{http.MethodGet, "/v1/inference/model/m1/versions"},
+		{http.MethodGet, "/v1/inference/model/m1/activations/a1"},
 		{http.MethodGet, "/v1/inference/model/m1/deployments/d1"},
 		{http.MethodGet, "/v1/inference/model/m1/deployments/d1/events"},
 		{http.MethodGet, "/v1/inference/model/container/c1/info"},

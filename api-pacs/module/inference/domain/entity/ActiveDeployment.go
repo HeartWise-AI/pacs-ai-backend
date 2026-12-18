@@ -31,6 +31,9 @@ func StudyServiceJobFromContext(ctx context.Context) (string, bool) {
 
 // ActiveDeployment is the internal, tenant-scoped execution contract. ContainerID
 // is immutable: a queued job must never resolve a mutable Docker name again.
+// Activation fields are additive (A7.3): older study-service clients may omit
+// them; PinPreparedDeployment treats an empty expected ActivationID as unknown
+// and fills the server-resolved identity after a successful pin.
 type ActiveDeployment struct {
 	TenantID         string `json:"tenantId"`
 	RegistrationID   string `json:"registrationId"`
@@ -41,6 +44,10 @@ type ActiveDeployment struct {
 	ContainerID      string `json:"containerId"`
 	LocalImageID     string `json:"localImageId"`
 	State            string `json:"state"`
+	ActivationID     string `json:"activationId,omitempty"`
+	ActivationSeq    int64  `json:"activationSeq,omitempty"`
+	OperationID      string `json:"operationId,omitempty"`
+	Generation       int64  `json:"generation,omitempty"`
 }
 
 type ActiveDeploymentRegistry struct {

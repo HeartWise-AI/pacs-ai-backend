@@ -70,8 +70,12 @@ type InferenceModelDeploymentOperation struct {
 	// image was kept, "registered" when the catalog version was deployed.
 	ImageSource          string                                  `firestore:"image_source,omitempty" json:"imageSource,omitempty"`
 	ImageDrift           bool                                    `firestore:"image_drift,omitempty" json:"imageDrift,omitempty"`
-	Source               InferenceModelDeployment                `firestore:"source" json:"source"`
-	Active               *InferenceModelDeployment               `firestore:"active,omitempty" json:"active,omitempty"`
+	Source InferenceModelDeployment  `firestore:"source" json:"source"`
+	Active *InferenceModelDeployment `firestore:"active,omitempty" json:"active,omitempty"`
+	// RestoredActivation records the new activation minted when a failed
+	// upgrade restores an earlier image within the same operation (A7.3).
+	// It is never the failed candidate target.
+	RestoredActivation   *InferenceModelDeployment               `firestore:"restored_activation,omitempty" json:"restoredActivation,omitempty"`
 	ContainerName        string                                  `firestore:"container_name,omitempty" json:"containerName,omitempty"`
 	UpdatedIngestionJobs int                                     `firestore:"updated_ingestion_jobs,omitempty" json:"updatedIngestionJobs,omitempty"`
 	CleanupWarning       string                                  `firestore:"cleanup_warning,omitempty" json:"cleanupWarning,omitempty"`

@@ -385,7 +385,7 @@ func (m *migration) recoverActivation(ctx context.Context, entry planEntry, resu
 		return errors.New("registration tenant changed during activation recovery")
 	}
 	if current.ContainerID == result.Active.ContainerID {
-		err = m.commands.RestoreInferenceModelRegistration(ctx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
+		_, err = m.commands.RestoreInferenceModelRegistration(ctx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
 		if err != nil {
 			return err
 		}
@@ -418,7 +418,7 @@ func (m *migration) stabilize(ctx context.Context, entry planEntry, result model
 		}
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
-		rollbackErr := m.commands.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
+		_, rollbackErr := m.commands.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
 		rollbackErr = errors.Join(rollbackErr, m.engine().ContainerStop(rollbackCtx, result.Active.ContainerID, nil))
 		if candidate, inspectErr := m.engine().ContainerInspect(rollbackCtx, result.Active.ContainerID); inspectErr == nil {
 			for network := range candidate.NetworkSettings.Networks {

@@ -882,6 +882,12 @@ func validateDeploymentPayload(p *DeploymentPayload) error {
 			return invalid("deployment.%s too long", field.name)
 		}
 	}
+	if p.ActivationID != "" && p.ActivationSeq <= 0 {
+		return invalid("deployment.activation_id requires activation_seq > 0")
+	}
+	if p.ActivationID == "" && p.ActivationSeq != 0 {
+		return invalid("deployment.activation_seq requires activation_id")
+	}
 	if p.Source != nil {
 		if err := validateArtifact("source", *p.Source); err != nil {
 			return err

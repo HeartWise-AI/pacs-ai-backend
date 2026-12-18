@@ -87,6 +87,9 @@ type InferenceCommandService struct {
 	// the AI usage log. Jobs are logged by the database trigger of migration
 	// 000019. Nil skips it.
 	MedLog MedLogRecorder
+	// ActivationLineage persists and looks up A7.3 activation bindings. Nil
+	// leaves ingestion bindings unrecorded and historical lookup unavailable.
+	ActivationLineage ActivationLineageStore
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
@@ -180,7 +183,7 @@ func (l *executionLog) runID() string {
 }
 
 // directPredictionLog prepares the log of a direct /predict execution.
-func (service *InferenceCommandService) directPredictionLog(tenantID, containerName string, userID *string, data types.PredictInferenceModel) *executionLog {
+func (service *InferenceCommandService) directPredictionLog(tenantID, containerName string, userID *string, data types.PredictInferenceModel, binding medlog.ActivationBinding) *executionLog {
 	if service.MedLog == nil {
 		return nil
 	}
@@ -194,6 +197,7 @@ func (service *InferenceCommandService) directPredictionLog(tenantID, containerN
 	if userID != nil {
 		source.UserID = *userID
 	}
+	medlog.BindActivationOntoSource(&source, binding)
 	return &executionLog{recorder: service.MedLog, tenantID: tenantID, runPrefix: medlog.RunPrefixDirectPredict, source: source}
 }
 
@@ -3093,11 +3097,13 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		}); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
 		}
+		service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment)
 		return nil
 	}
 
+	jobID := generateID()
 	err := service.InferenceCommandRepositoryInterface.InsertInferenceIngestionProcessingJob(repositoryTypes.AddInferenceIngestionProcessingJob{
-		ID:                generateID(),
+		ID:                jobID,
 		CandidateID:       candidate.ID,
 		TenantID:          candidate.TenantID,
 		ModelName:         job.ModelName,
@@ -3107,6 +3113,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		StudyServiceJobID: &studyServiceJobID,
 	})
 	if err == nil {
+		service.bindQueuedJobActivation(jobID, candidate.TenantID, dispatchRequest.Deployment)
 		return nil
 	}
 
@@ -3131,6 +3138,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
 		}
+		service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment)
 		return nil
 	}
 
@@ -3875,7 +3883,8 @@ func (service *InferenceCommandService) runDirectPrediction(
 	data types.PredictInferenceModel,
 	predictRequest dockerInferenceTypes.PredictRequest,
 ) (dockerInferenceTypes.PredictResponse, error) {
-	execution := service.directPredictionLog(tenantID, containerName, userID, data)
+	binding := service.resolveExecutionActivation(ctx, tenantID, containerID)
+	execution := service.directPredictionLog(tenantID, containerName, userID, data, binding)
 	result, err := service.predictInferenceModelWithQuota(ctx, tenantID, containerID, containerName, userID, predictRequest, execution.start)
 	execution.finish(ctx, err)
 	if err != nil {
@@ -3883,6 +3892,36 @@ func (service *InferenceCommandService) runDirectPrediction(
 	}
 	result.MedLogRunID = execution.runID()
 	return result, nil
+}
+
+// resolveExecutionActivation captures the server-side activation identity at
+// container selection time from the registration snapshot already loaded for
+// the chosen container. It does not re-inspect Docker (pin/activeDeployment
+// own runtime verification). Legacy registrations without an activation stamp
+// return explicit unknown provenance.
+func (service *InferenceCommandService) resolveExecutionActivation(ctx context.Context, tenantID, containerID string) medlog.ActivationBinding {
+	unknown := medlog.ActivationBinding{Provenance: medlog.ActivationProvenanceUnknown}
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(containerID) == "" ||
+		service.InferenceQueryRepositoryInterface == nil {
+		return unknown
+	}
+	model, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByContainer(ctx, tenantID, containerID)
+	if err != nil || model.TenantID != tenantID {
+		return unknown
+	}
+	binding := unknown
+	binding.RegistrationID = model.ID
+	if d := model.Deployment; d != nil {
+		return ActivationBindingFromDeployment(entity.ActiveDeployment{
+			TenantID: model.TenantID, RegistrationID: model.ID,
+			ModelName: d.ModelName, ModelVersion: d.ModelVersion,
+			CatalogVersionID: d.CatalogVersionID, ImageDigest: d.ImageDigest,
+			ContainerID: d.ContainerID, LocalImageID: d.LocalImageID, State: "READY",
+			ActivationID: d.ActivationID, ActivationSeq: d.ActivationSeq,
+			OperationID: d.OperationID, Generation: d.Generation,
+		})
+	}
+	return binding
 }
 
 func (service *InferenceCommandService) predictInferenceModelWithQuota(
@@ -3936,19 +3975,26 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.InvalidPayload)
 	}
 	execution := service.gatewayCallLog(ctx, tenantID, containerRef)
+	var resolved entity.ActiveDeployment
+	var haveResolved bool
 	if deployment, ok := entity.ExpectedDeployment(ctx); ok {
-		pinned, err := service.PinPreparedDeployment(ctx, tenantID, deployment)
+		pinned, err := service.ResolvePinnedDeployment(ctx, tenantID, deployment)
 		if err != nil {
 			if execution != nil && err.Error() == apiError.InferenceUpgradeConflict {
 				// The caller asked for a deployment that is no longer active:
-				// its job fails here, so the log says so.
+				// its job fails here, so the log says so. Do not trust the
+				// caller's activation identity as evidence.
 				execution.setLocal("x-error_code", "inference-upgrade-conflict")
+				medlog.BindActivationOntoSource(&execution.source, medlog.ActivationBinding{
+					Provenance: medlog.ActivationProvenanceUnknown,
+				})
 				execution.start(ctx)
 				execution.finish(ctx, err)
 			}
 			return dockerInferenceTypes.PredictResponse{}, err
 		}
-		containerRef = pinned
+		containerRef = pinned.ContainerID
+		resolved, haveResolved = pinned, true
 	}
 
 	containerInfo, err := service.resolvePreparedInferenceContainer(ctx, tenantID, containerRef)
@@ -3959,6 +4005,15 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	containerName := strings.TrimPrefix(strings.TrimSpace(containerInfo.Name), "/")
 	if containerID == "" || containerName == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
+	}
+
+	if !haveResolved {
+		resolvedBinding := service.resolveExecutionActivation(ctx, tenantID, containerID)
+		if execution != nil {
+			medlog.BindActivationOntoSource(&execution.source, resolvedBinding)
+		}
+	} else if execution != nil {
+		medlog.BindActivationOntoSource(&execution.source, ActivationBindingFromDeployment(resolved))
 	}
 
 	if execution != nil {

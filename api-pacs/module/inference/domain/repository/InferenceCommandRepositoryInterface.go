@@ -46,10 +46,13 @@ type InferenceCommandRepositoryInterface interface {
 	UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error
 	// UpdateInferenceIngestionJobLastExecutedAt updates last executed at of infererence ingestion job
 	UpdateInferenceIngestionJobLastExecutedAt(ID string) error
-	// ReplaceInferenceModelRegistration atomically replaces an expected active deployment.
-	ReplaceInferenceModelRegistration(ctx context.Context, data types.ReplaceInferenceModelRegistration) (entity.InferenceModelDeployment, error)
-	// RestoreInferenceModelRegistration atomically restores a previously captured deployment.
-	RestoreInferenceModelRegistration(ctx context.Context, data types.RestoreInferenceModelRegistration) error
+	// ReplaceInferenceModelRegistration atomically replaces an expected active
+	// deployment and mints a new activation identity. previous is the rollback
+	// baseline; committed is the stamped active deployment.
+	ReplaceInferenceModelRegistration(ctx context.Context, data types.ReplaceInferenceModelRegistration) (previous, committed entity.InferenceModelDeployment, err error)
+	// RestoreInferenceModelRegistration atomically restores a previously
+	// captured deployment and mints a distinct activation for the restoration.
+	RestoreInferenceModelRegistration(ctx context.Context, data types.RestoreInferenceModelRegistration) (committed entity.InferenceModelDeployment, err error)
 	// UpsertIngestionCandidate upserts an ingestion candidate
 	UpsertIngestionCandidate(data types.UpsertIngestionCandidate) error
 	// UpsertIngestionCandidates atomically creates or refreshes a complete

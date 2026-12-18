@@ -90,24 +90,26 @@ func mountInferenceFeedbackRoutes(r chi.Router, vote func(http.Handler) http.Han
 
 // modelAdminPermissionHandlers are the A3 model-administration HTTP handlers.
 type modelAdminPermissionHandlers struct {
-	getGPUs                http.HandlerFunc
-	getGPUPlacementPlan    http.HandlerFunc
-	addModel               http.HandlerFunc
-	listModels             http.HandlerFunc
-	listVersions           http.HandlerFunc
-	listDeploymentAudit    http.HandlerFunc
-	deployVersion          http.HandlerFunc
-	moveGPU                http.HandlerFunc
-	getDeployment          http.HandlerFunc
-	streamDeploymentEvents http.HandlerFunc
-	previewDecommission    http.HandlerFunc
-	decommissionModel      http.HandlerFunc
-	removeModel            http.HandlerFunc
-	updateModel            http.HandlerFunc
-	restartContainer       http.HandlerFunc
-	startContainer         http.HandlerFunc
-	stopContainer          http.HandlerFunc
-	containerInfo          http.HandlerFunc
+	getGPUs                   http.HandlerFunc
+	getGPUPlacementPlan       http.HandlerFunc
+	addModel                  http.HandlerFunc
+	listModels                http.HandlerFunc
+	listVersions              http.HandlerFunc
+	listDeploymentAudit       http.HandlerFunc
+	getPredictionActivation   http.HandlerFunc
+	getDeploymentActivation   http.HandlerFunc
+	deployVersion             http.HandlerFunc
+	moveGPU                   http.HandlerFunc
+	getDeployment             http.HandlerFunc
+	streamDeploymentEvents    http.HandlerFunc
+	previewDecommission       http.HandlerFunc
+	decommissionModel         http.HandlerFunc
+	removeModel               http.HandlerFunc
+	updateModel               http.HandlerFunc
+	restartContainer          http.HandlerFunc
+	startContainer            http.HandlerFunc
+	stopContainer             http.HandlerFunc
+	containerInfo             http.HandlerFunc
 }
 
 // mountModelAdminGPURoutes mounts GPU observation under the inference root.
@@ -140,9 +142,11 @@ func mountModelAdminModelRoutes(
 		r.With(requirePermission(accessEntity.PermModelsRegister)).Post("/add", handlers.addModel)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/list", handlers.listModels)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/deployment-audit", handlers.listDeploymentAudit)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/prediction-activation", handlers.getPredictionActivation)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/versions", handlers.listVersions)
 		r.With(requireAnyPermission(accessEntity.PermModelsDeploy, accessEntity.PermModelsRollback)).Post("/{ID}/versions/{versionID}/deploy", handlers.deployVersion)
 		r.With(requirePermission(accessEntity.PermModelsMove)).Post("/{ID}/gpu-placement", handlers.moveGPU)
+		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/activations/{activationID}", handlers.getDeploymentActivation)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}", handlers.getDeployment)
 		r.With(requirePermission(accessEntity.PermModelsRead)).Get("/{ID}/deployments/{deploymentID}/events", handlers.streamDeploymentEvents)
 		r.With(requireAnyPermission(accessEntity.PermModelsRead, accessEntity.PermModelsDecommission)).Get("/{ID}/decommission/preview", handlers.previewDecommission)
@@ -381,6 +385,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
 	deploymentAuditController := interfaces.ServiceContainer().RegisterDeploymentAuditController()
+	predictionActivationController := interfaces.ServiceContainer().RegisterPredictionActivationController()
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -485,8 +490,10 @@ func (router *router) InitRouter() *chi.Mux {
 					addModel:               inferenceCommandController.AddInferenceModel,
 					listModels:             inferenceQueryController.GetInferenceModels,
 					listVersions:           inferenceQueryController.GetInferenceModelVersions,
-					listDeploymentAudit:    deploymentAuditController.ListDeploymentAudit,
-					deployVersion:          inferenceCommandController.DeployInferenceModelVersion,
+					listDeploymentAudit:     deploymentAuditController.ListDeploymentAudit,
+					getPredictionActivation: predictionActivationController.GetPredictionActivation,
+					getDeploymentActivation: predictionActivationController.GetDeploymentActivation,
+					deployVersion:           inferenceCommandController.DeployInferenceModelVersion,
 					moveGPU:                inferenceCommandController.MoveInferenceModelGPU,
 					getDeployment:          inferenceCommandController.GetInferenceModelDeploymentOperation,
 					streamDeploymentEvents: inferenceCommandController.StreamInferenceModelDeploymentEvents,

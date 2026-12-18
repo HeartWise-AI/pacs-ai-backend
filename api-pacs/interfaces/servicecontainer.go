@@ -95,6 +95,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
 	RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController
+	RegisterPredictionActivationController() *inferenceREST.PredictionActivationController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -571,6 +572,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		MedLog:                                  medLogRecorder(),
+		ActivationLineage:                       commandRepository,
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -836,6 +838,14 @@ func DeploymentAuditHistoryStore() deploymentaudit.Store {
 // RegisterDeploymentAuditController serves GET .../model/deployment-audit.
 func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
 	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
+}
+
+// RegisterPredictionActivationController serves A7.3 prediction-to-activation
+// lineage lookups under models.read.
+func (k *kernel) RegisterPredictionActivationController() *inferenceREST.PredictionActivationController {
+	return &inferenceREST.PredictionActivationController{
+		Lookup: k.inferenceCommandServiceContainer(),
+	}
 }
 
 // configuredProcessingRunIDRequirement reads INFERENCE_REQUIRE_PROCESSING_RUN_ID.

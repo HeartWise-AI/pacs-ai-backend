@@ -79,6 +79,8 @@ func (c *UpgradeCoordinator) confirmLinkedDeployment(ctx context.Context, tenant
 		ModelName: d.ModelName, ModelVersion: d.ModelVersion,
 		CatalogVersionID: d.CatalogVersionID, ImageDigest: d.ImageDigest,
 		ContainerID: d.ContainerID, LocalImageID: d.LocalImageID,
+		ActivationID: d.ActivationID, ActivationSeq: d.ActivationSeq,
+		OperationID: d.OperationID, Generation: d.Generation,
 	})
 	if err != nil {
 		return err

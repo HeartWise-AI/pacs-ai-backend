@@ -203,7 +203,7 @@ write `deployment_audit_outbox`, and A7.2 will persist through MedLog using
 | `tenantId` | `tenant_id` |
 | `registrationId` | `deployment.registration_id` |
 | `operationId` / `operationSeq` | `deployment.operation_id` / `operation_seq` |
-| — (A7.3) | `deployment.activation_id` / `activation_seq` when known |
+| `activationId` / seq (A7.3) | `deployment.activation_id` / `activation_seq` on successful switches; clinical runs carry `x-activation_*` |
 | `kind` | `deployment.action` via `MapA5Kind` |
 | `stage` / `outcome` / `reasonCode` | `deployment.stage` / `outcome` / `reason_code` (allowlisted codes only) |
 | `attribution.*` | `deployment.attribution.*` as tenant-scoped pseudonyms |
@@ -444,3 +444,109 @@ the operator running the import.
 - Live activation remains gated on `//go:build integration` Postgres coverage
   (`internal/medlog/integration.sh`, migrations through `000028`) plus A7.4
   cutover — this PR does not enable the MedLog writer on any live site.
+
+## Prediction → activation lineage (A7.3)
+
+A version string or image digest can be reused after rollback. Reading the
+current registration when a result is logged would mislabel an older inference.
+A7.3 therefore stamps every successful registration switch with a distinct
+**activation identity** and binds each clinical execution to the activation that
+was live when the backend selected the container.
+
+### Trusted activation on registration switch
+
+- Minted inside the Firestore registration compare-and-swap (never by the
+  caller). Fields: `activation_id`, `activation_seq` (monotonic per
+  registration), `operation_id`, `generation`, exact image digest, model /
+  version, catalog version id.
+- A failed upgrade that restores an earlier image within the same operation
+  mints a **new** activation (even when the digest matches a prior one) and
+  records `restored_from_activation_id`. The failed candidate is never treated
+  as the active image.
+- History is written to the registration's `activations` Firestore
+  subcollection and mirrored to Postgres `model_deployment_activations`
+  (migration `000029`). Pending targets and failed attempts are not activations.
+
+### Immutable execution binding
+
+When api-pacs selects the container it resolves the server-side
+`ActiveDeployment` (including activation fields) and copies allowlisted keys
+into MedLog `Source.Local`:
+
+| Local key | Meaning |
+|---|---|
+| `x-activation_id` / `x-activation_seq` | Trusted activation identity |
+| `x-activation_provenance` | `trusted` or explicit `unknown` |
+| `x-registration_id` | Registration that owns the activation |
+| `x-image_digest` | Exact digest at selection time |
+| `x-operation_id` / `x-generation` / `x-catalog_version_id` | Optional supporting identity |
+
+Caller-supplied `X-PACS-Deployment` activation fields are never trusted as
+evidence. An empty expected `activationId` (older study-service) is accepted
+when other pin fields match; the server-resolved activation is what is logged.
+A non-empty forged activation that does not match the live registration is
+rejected (`InferenceUpgradeConflict`).
+
+### Propagation across prediction paths
+
+| Path | Run id | Binding |
+|---|---|---|
+| Direct `/predict` | `predict-<uuid>` | Resolved at container select; start + finish share the snapshot |
+| Internal gateway | `gw-<uuid>` (child of study-service / parent run) | Resolved after pin / name resolution; gateway-call stays out of clinical run counts |
+| Ingestion job attempt | job id | Bound at study-service dispatch into `ingestion_processing_job_activations`; terminal `human-output` merges `local` from the latest attempt (parent → start) |
+
+Retries that legitimately select a different container append a new attempt
+binding. Shadow / candidate health probes never call `Predict` and never mint
+clinical MedLog runs. Clinical `run_id`, `event_id`, and `parent_event_id`
+semantics are unchanged. Pseudonymization remains as for all MedLog clinical
+events — no raw study/patient identifiers, PHI, DICOM UIDs, or secrets.
+
+### Authorized historical lookup
+
+Under `models.read` (tenant from the authenticated principal):
+
+- `GET /v1/inference/model/prediction-activation?runId=<run>` — additive
+  projection from MedLog evidence to activation history.
+- `GET /v1/inference/model/{ID}/activations/{activationID}` — registration-
+  scoped activation record.
+
+Wrong-scope and missing ids both return `MissingRecord` (404) without
+disclosing existence. Legacy / unmanaged runs return
+`provenance: "unknown"` and never invent an activation. Sealed history is not
+rewritten. Older clients that omit activation fields remain compatible.
+
+### Synthetic field-level trace
+
+```
+activation A: id=act-aaaa… seq=1 digest=sha256:v1 operation=op-1
+activation B: id=act-bbbb… seq=2 digest=sha256:v2 operation=op-2
+activation C: id=act-cccc… seq=3 digest=sha256:v1 operation=op-3
+              restored_from_activation_id=act-aaaa…
+
+predict-run-1  → x-activation_id=act-aaaa…  (started under A; finishes after B → still A)
+gw-run-2       → x-activation_id=act-bbbb…  parent=ss:job-7
+ingestion job-9 attempt=1 → activation act-cccc… (terminal human-output local)
+```
+
+### Consumers (C4 / C7 / C8 / D5)
+
+- **C4 / C7** can filter clinical usage by `x-activation_id` without treating
+  gateway-call children as separate runs.
+- **C8** recall / reprocessing can refuse to attribute a result to "latest"
+  and must follow the stored activation (including after rollback).
+- **D5** CardioAgent / study-service keep sending clinical events unchanged;
+  remote intake still cannot mint `x-activation_*`. They consume the lookup
+  APIs or sealed `x-*` fields — they do not schedule, recall, or reprocess
+  here.
+
+### Migration `000029`
+
+Additive side tables only (`model_deployment_activations`,
+`ingestion_processing_job_activations`). Does not alter
+`ingestion_processing_jobs` columns (SELECT * compatibility). Replaces the
+job trigger function so terminal outputs carry the latest attempt binding.
+Downgrade restores the prior trigger body and drops the side tables without
+rewriting sealed documents.
+
+`DEPLOYMENT_AUDIT_WRITER` remains default **`a5`**. A7.3 does not activate the
+MedLog deployment writer.

@@ -720,34 +720,38 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateCandidateDispa
 	}
 }
 
+type registrationReplaceResult struct {
+	previous  entity.InferenceModelDeployment
+	committed entity.InferenceModelDeployment
+}
+
 // ReplaceInferenceModelRegistration is the circuit-breaker decorator for an
 // atomic inference model registration replacement.
 func (repository *InferenceCommandRepositoryCircuitBreaker) ReplaceInferenceModelRegistration(
 	ctx context.Context,
 	data types.ReplaceInferenceModelRegistration,
-) (entity.InferenceModelDeployment, error) {
-	output := make(chan entity.InferenceModelDeployment, 1)
+) (entity.InferenceModelDeployment, entity.InferenceModelDeployment, error) {
+	output := make(chan registrationReplaceResult, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("replace_inference_model_registration", config.Settings())
 	errors := hystrix.Go("replace_inference_model_registration", func() error {
-		previous, err := repository.InferenceCommandRepositoryInterface.ReplaceInferenceModelRegistration(ctx, data)
+		previous, committed, err := repository.InferenceCommandRepositoryInterface.ReplaceInferenceModelRegistration(ctx, data)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
-
-		output <- previous
+		output <- registrationReplaceResult{previous: previous, committed: committed}
 		return nil
 	}, nil)
 
 	select {
-	case previous := <-output:
-		return previous, nil
+	case result := <-output:
+		return result.previous, result.committed, nil
 	case err := <-errChan:
-		return entity.InferenceModelDeployment{}, err
+		return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, err
 	case err := <-errors:
-		return entity.InferenceModelDeployment{}, err
+		return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, err
 	}
 }
 
@@ -756,27 +760,28 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) ReplaceInferenceMode
 func (repository *InferenceCommandRepositoryCircuitBreaker) RestoreInferenceModelRegistration(
 	ctx context.Context,
 	data types.RestoreInferenceModelRegistration,
-) error {
-	output := make(chan bool, 1)
+) (entity.InferenceModelDeployment, error) {
+	output := make(chan entity.InferenceModelDeployment, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("restore_inference_model_registration", config.Settings())
 	errors := hystrix.Go("restore_inference_model_registration", func() error {
-		if err := repository.InferenceCommandRepositoryInterface.RestoreInferenceModelRegistration(ctx, data); err != nil {
+		committed, err := repository.InferenceCommandRepositoryInterface.RestoreInferenceModelRegistration(ctx, data)
+		if err != nil {
 			errChan <- err
 			return nil
 		}
-		output <- true
+		output <- committed
 		return nil
 	}, nil)
 
 	select {
-	case <-output:
-		return nil
+	case committed := <-output:
+		return committed, nil
 	case err := <-errChan:
-		return err
+		return entity.InferenceModelDeployment{}, err
 	case err := <-errors:
-		return err
+		return entity.InferenceModelDeployment{}, err
 	}
 }
 

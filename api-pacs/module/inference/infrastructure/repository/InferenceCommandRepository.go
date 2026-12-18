@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lib/pq"
 	"google.golang.org/grpc/codes"
@@ -617,61 +618,76 @@ func (repository *InferenceCommandRepository) UpdateInferenceModel(ctx context.C
 }
 
 // ReplaceInferenceModelRegistration atomically compares and replaces the live
-// registration. The returned deployment is the rollback baseline observed by
-// the same transaction that commits the candidate.
+// registration. previous is the rollback baseline observed by the same
+// transaction; committed is the stamped active deployment with a new activation.
 func (repository *InferenceCommandRepository) ReplaceInferenceModelRegistration(
 	ctx context.Context,
 	data types.ReplaceInferenceModelRegistration,
-) (entity.InferenceModelDeployment, error) {
+) (previous, committed entity.InferenceModelDeployment, err error) {
 	normalizeDeployment(&data.Deployment)
 	data.ID, data.TenantID = strings.TrimSpace(data.ID), strings.TrimSpace(data.TenantID)
 	data.ExpectedContainerID = strings.TrimSpace(data.ExpectedContainerID)
 	data.ExpectedImageReference = strings.TrimSpace(data.ExpectedImageReference)
+	data.OperationID = strings.TrimSpace(data.OperationID)
 	if err := validateRegistrationReplacement(data); err != nil {
-		return entity.InferenceModelDeployment{}, err
+		return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, err
 	}
-	return repository.swapInferenceModelRegistration(
-		ctx, data.ID, data.TenantID, data.ExpectedContainerID, data.ExpectedImageReference, data.Deployment, true,
-	)
+	return repository.swapInferenceModelRegistration(ctx, registrationSwapRequest{
+		ModelID: data.ID, TenantID: data.TenantID,
+		ExpectedContainerID: data.ExpectedContainerID, ExpectedImageReference: data.ExpectedImageReference,
+		Replacement: data.Deployment, PersistDeployment: true,
+		OperationID: data.OperationID, Restore: false,
+	})
 }
 
 // RestoreInferenceModelRegistration is the rollback compare-and-swap. Legacy
 // baselines deliberately delete the immutable deployment snapshot because no
-// trustworthy digest or provenance existed before the upgrade.
+// trustworthy digest or provenance existed before the upgrade. Complete
+// baselines receive a new activation identity even when the digest matches a
+// prior activation (A7.3).
 func (repository *InferenceCommandRepository) RestoreInferenceModelRegistration(
 	ctx context.Context,
 	data types.RestoreInferenceModelRegistration,
-) error {
+) (committed entity.InferenceModelDeployment, err error) {
 	normalizeDeployment(&data.Previous)
 	data.ID, data.TenantID = strings.TrimSpace(data.ID), strings.TrimSpace(data.TenantID)
 	data.ExpectedContainerID = strings.TrimSpace(data.ExpectedContainerID)
 	data.ExpectedImageReference = strings.TrimSpace(data.ExpectedImageReference)
+	data.OperationID = strings.TrimSpace(data.OperationID)
 	persistDeployment, err := validateRegistrationRestore(data)
 	if err != nil {
-		return err
+		return entity.InferenceModelDeployment{}, err
 	}
-	_, err = repository.swapInferenceModelRegistration(
-		ctx, data.ID, data.TenantID, data.ExpectedContainerID, data.ExpectedImageReference, data.Previous, persistDeployment,
-	)
-	return err
+	_, committed, err = repository.swapInferenceModelRegistration(ctx, registrationSwapRequest{
+		ModelID: data.ID, TenantID: data.TenantID,
+		ExpectedContainerID: data.ExpectedContainerID, ExpectedImageReference: data.ExpectedImageReference,
+		Replacement: data.Previous, PersistDeployment: persistDeployment,
+		OperationID: data.OperationID, Restore: true,
+	})
+	return committed, err
+}
+
+type registrationSwapRequest struct {
+	ModelID, TenantID, ExpectedContainerID, ExpectedImageReference string
+	Replacement                                                    entity.InferenceModelDeployment
+	PersistDeployment                                              bool
+	OperationID                                                    string
+	Restore                                                        bool
 }
 
 func (repository *InferenceCommandRepository) swapInferenceModelRegistration(
 	ctx context.Context,
-	modelID, tenantID, expectedContainerID, expectedImageReference string,
-	replacement entity.InferenceModelDeployment,
-	persistDeployment bool,
-) (entity.InferenceModelDeployment, error) {
+	request registrationSwapRequest,
+) (previous, committed entity.InferenceModelDeployment, err error) {
 
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return entity.InferenceModelDeployment{}, errors.New(apiError.FirestoreError)
+		return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, errors.New(apiError.FirestoreError)
 	}
 
 	var model entity.InferenceModel
-	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(modelID)
-	var previous entity.InferenceModelDeployment
+	modelRef := firestoreClient.Collection(model.GetModelName()).Doc(request.ModelID)
 	err = firestoreClient.RunTransaction(ctx, func(ctx context.Context, transaction *firestore.Transaction) error {
 		snapshot, getErr := transaction.Get(modelRef)
 		if getErr != nil {
@@ -685,12 +701,12 @@ func (repository *InferenceCommandRepository) swapInferenceModelRegistration(
 		}
 		model.ID = snapshot.Ref.ID
 		if validationErr := validateCurrentRegistration(
-			model, tenantID, expectedContainerID, expectedImageReference,
+			model, request.TenantID, request.ExpectedContainerID, request.ExpectedImageReference,
 		); validationErr != nil {
 			return validationErr
 		}
 
-		for _, containerID := range []string{expectedContainerID, replacement.ContainerID} {
+		for _, containerID := range []string{request.ExpectedContainerID, request.Replacement.ContainerID} {
 			if exclusivityErr := ensureExclusiveContainerRegistration(
 				transaction, firestoreClient, model.GetModelName(), modelRef.ID, containerID,
 			); exclusivityErr != nil {
@@ -699,32 +715,88 @@ func (repository *InferenceCommandRepository) swapInferenceModelRegistration(
 		}
 
 		previous = registeredDeployment(model)
+		replacement := request.Replacement
 		deploymentValue := interface{}(firestore.Delete)
-		if persistDeployment {
-			deploymentValue = replacement
+		updates := []firestore.Update{
+			{Path: "container_id", Value: replacement.ContainerID},
+			{Path: "docker_image", Value: replacement.ImageReference},
+			{Path: "updated_at", Value: int(time.Now().Unix())},
 		}
 		preference := interface{}(firestore.Delete)
 		if replacement.GPUUUID != "" {
 			preference = replacement.GPUUUID
 		}
-		return transaction.Update(modelRef, []firestore.Update{
-			{Path: "preferred_gpu_uuid", Value: preference},
-			{Path: "container_id", Value: replacement.ContainerID},
-			{Path: "docker_image", Value: replacement.ImageReference},
-			{Path: "deployment", Value: deploymentValue},
-			{Path: "updated_at", Value: int(time.Now().Unix())},
-		})
+		updates = append(updates, firestore.Update{Path: "preferred_gpu_uuid", Value: preference})
+
+		if request.PersistDeployment {
+			var restoredFrom string
+			if request.Restore {
+				restoredFrom = strings.TrimSpace(replacement.ActivationID)
+			}
+			nextSeq := model.ActivationSeqCounter + 1
+			stampDeploymentActivation(&replacement, nextSeq, request.OperationID, restoredFrom)
+			deploymentValue = replacement
+			committed = replacement
+			updates = append(updates,
+				firestore.Update{Path: "deployment", Value: deploymentValue},
+				firestore.Update{Path: "activation_seq_counter", Value: nextSeq},
+			)
+			activation := deploymentActivationRecord(request.TenantID, model.ID, replacement)
+			activationRef := modelRef.Collection(entity.DeploymentActivationCollection).Doc(replacement.ActivationID)
+			if setErr := transaction.Set(activationRef, activation); setErr != nil {
+				return setErr
+			}
+		} else {
+			updates = append(updates, firestore.Update{Path: "deployment", Value: deploymentValue})
+			committed = entity.InferenceModelDeployment{}
+		}
+		return transaction.Update(modelRef, updates)
 	})
 	if err != nil {
 		switch err.Error() {
 		case apiError.MissingRecord, apiError.InferenceUpgradeConflict, apiError.InvalidPayload:
-			return entity.InferenceModelDeployment{}, err
+			return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, err
 		default:
 			log.Println(err)
-			return entity.InferenceModelDeployment{}, fmt.Errorf("%s: %w", apiError.FirestoreError, err)
+			return entity.InferenceModelDeployment{}, entity.InferenceModelDeployment{}, fmt.Errorf("%s: %w", apiError.FirestoreError, err)
 		}
 	}
-	return previous, nil
+	if request.PersistDeployment && committed.ActivationID != "" {
+		if mirrorErr := repository.RecordDeploymentActivation(deploymentActivationRecord(request.TenantID, request.ModelID, committed)); mirrorErr != nil {
+			log.Printf("[activation-lineage] cannot mirror activation %s: %v", committed.ActivationID, mirrorErr)
+		}
+	}
+	return previous, committed, nil
+}
+
+// stampDeploymentActivation assigns a fresh activation identity. Callers must
+// not trust caller-supplied activation fields on the replacement snapshot.
+func stampDeploymentActivation(deployment *entity.InferenceModelDeployment, seq int64, operationID, restoredFrom string) {
+	deployment.ActivationID = uuid.NewString()
+	deployment.ActivationSeq = seq
+	deployment.Generation = seq
+	deployment.OperationID = strings.TrimSpace(operationID)
+	deployment.RestoredFromActivationID = strings.TrimSpace(restoredFrom)
+}
+
+func deploymentActivationRecord(tenantID, registrationID string, deployment entity.InferenceModelDeployment) entity.DeploymentActivation {
+	return entity.DeploymentActivation{
+		ActivationID:             deployment.ActivationID,
+		ActivationSeq:            deployment.ActivationSeq,
+		TenantID:                 tenantID,
+		RegistrationID:           registrationID,
+		OperationID:              deployment.OperationID,
+		Generation:               deployment.Generation,
+		CatalogVersionID:         deployment.CatalogVersionID,
+		ImageDigest:              deployment.ImageDigest,
+		ImageReference:           deployment.ImageReference,
+		LocalImageID:             deployment.LocalImageID,
+		ContainerID:              deployment.ContainerID,
+		ModelName:                deployment.ModelName,
+		ModelVersion:             deployment.ModelVersion,
+		RestoredFromActivationID: deployment.RestoredFromActivationID,
+		ActivatedAt:              deployment.DeployedAt,
+	}
 }
 
 func normalizeDeployment(deployment *entity.InferenceModelDeployment) {

@@ -170,7 +170,8 @@ func TestGatewayCallWithoutAJobOrBeforeTheJobIsLoggedHasNoParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, recorder.ssJobs)
 	require.Equal(t, []string{""}, recorder.parents)
-	require.Nil(t, recorder.starts[0].Local)
+	require.Equal(t, medlog.ActivationProvenanceUnknown, recorder.starts[0].Local[medlog.LocalActivationProvenance])
+	require.NotContains(t, recorder.starts[0].Local, medlog.LocalActivationID)
 
 	// The job is named but study-service has not shipped its start yet.
 	journal = nil
@@ -178,6 +179,7 @@ func TestGatewayCallWithoutAJobOrBeforeTheJobIsLoggedHasNoParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", recorder.parents[1])
 	require.Equal(t, "ss:job-8", recorder.starts[1].Local["x-parent_run"])
+	require.Equal(t, medlog.ActivationProvenanceUnknown, recorder.starts[1].Local[medlog.LocalActivationProvenance])
 }
 
 func TestGatewayCallRejectedForAnInactiveDeploymentIsLoggedAsFailed(t *testing.T) {

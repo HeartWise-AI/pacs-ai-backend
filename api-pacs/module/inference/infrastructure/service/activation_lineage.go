@@ -1,0 +1,151 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strings"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
+	"api-pacs/module/inference/domain/entity"
+	infraRepository "api-pacs/module/inference/infrastructure/repository"
+)
+
+// ActivationLineageStore persists and reads prediction-to-activation lineage.
+type ActivationLineageStore interface {
+	BindIngestionJobActivation(binding infraRepository.JobActivationBinding) error
+	SelectDeploymentActivation(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error)
+	SelectPredictionActivationByRun(tenantID, runID string) (infraRepository.PredictionActivationEvidence, error)
+}
+
+// PredictionActivationView is the allowlisted API projection for a run's
+// activation provenance. Secrets and raw operational payloads are excluded.
+type PredictionActivationView struct {
+	RunID            string                      `json:"runId"`
+	EventID          string                      `json:"eventId,omitempty"`
+	EventType        string                      `json:"eventType,omitempty"`
+	Provenance       string                      `json:"provenance"`
+	ActivationID     string                      `json:"activationId,omitempty"`
+	ActivationSeq    int64                       `json:"activationSeq,omitempty"`
+	RegistrationID   string                      `json:"registrationId,omitempty"`
+	OperationID      string                      `json:"operationId,omitempty"`
+	Generation       int64                       `json:"generation,omitempty"`
+	CatalogVersionID string                      `json:"catalogVersionId,omitempty"`
+	ImageDigest      string                      `json:"imageDigest,omitempty"`
+	ModelName        string                      `json:"modelName,omitempty"`
+	ModelVersion     string                      `json:"modelVersion,omitempty"`
+	ContainerID      string                      `json:"containerId,omitempty"`
+	RestoredFrom     string                      `json:"restoredFromActivationId,omitempty"`
+	Activation       *entity.DeploymentActivation `json:"activation,omitempty"`
+}
+
+func (service *InferenceCommandService) bindQueuedJobActivation(
+	jobID, tenantID string, deployment *entity.ActiveDeployment,
+) {
+	if service.ActivationLineage == nil || strings.TrimSpace(jobID) == "" || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	binding := infraRepository.JobActivationBinding{
+		JobID: jobID, TenantID: tenantID, Provenance: entity.ActivationProvenanceUnknown,
+	}
+	if deployment != nil {
+		binding.ActivationID = strings.TrimSpace(deployment.ActivationID)
+		binding.ActivationSeq = deployment.ActivationSeq
+		binding.RegistrationID = strings.TrimSpace(deployment.RegistrationID)
+		binding.ContainerID = strings.TrimSpace(deployment.ContainerID)
+		binding.ImageDigest = strings.TrimSpace(deployment.ImageDigest)
+		binding.ModelVersion = strings.TrimSpace(deployment.ModelVersion)
+		binding.CatalogVersionID = strings.TrimSpace(deployment.CatalogVersionID)
+		binding.OperationID = strings.TrimSpace(deployment.OperationID)
+		binding.Generation = deployment.Generation
+		if binding.ActivationID != "" {
+			binding.Provenance = entity.ActivationProvenanceTrusted
+		}
+	}
+	if err := service.ActivationLineage.BindIngestionJobActivation(binding); err != nil {
+		log.Printf("[activation-lineage] cannot bind ingestion job %s: %v", jobID, err)
+	}
+}
+
+// LookupPredictionActivation returns the activation projection for a clinical
+// run within the authenticated tenant. Wrong-scope requests receive MissingRecord
+// without disclosing existence. Legacy runs return provenance=unknown.
+func (service *InferenceCommandService) LookupPredictionActivation(
+	ctx context.Context, tenantID, runID string,
+) (PredictionActivationView, error) {
+	tenantID, runID = strings.TrimSpace(tenantID), strings.TrimSpace(runID)
+	if tenantID == "" || runID == "" {
+		return PredictionActivationView{}, errors.New(apiError.InvalidPayload)
+	}
+	if principal, ok := identity.FromContext(ctx); ok {
+		if principal.TenantID != "" && principal.TenantID != tenantID {
+			return PredictionActivationView{}, errors.New(apiError.MissingRecord)
+		}
+	}
+	view := PredictionActivationView{
+		RunID: runID, Provenance: entity.ActivationProvenanceUnknown,
+	}
+	if service.ActivationLineage == nil {
+		return view, nil
+	}
+	evidence, err := service.ActivationLineage.SelectPredictionActivationByRun(tenantID, runID)
+	if err != nil {
+		return PredictionActivationView{}, err
+	}
+	view.RunID = evidence.RunID
+	view.EventID = evidence.EventID
+	view.EventType = evidence.EventType
+	view.Provenance = evidence.Provenance
+	view.ActivationID = evidence.ActivationID
+	view.RegistrationID = evidence.RegistrationID
+	view.ImageDigest = evidence.ImageDigest
+	if view.ActivationID == "" || view.RegistrationID == "" {
+		if view.Provenance == "" {
+			view.Provenance = entity.ActivationProvenanceUnknown
+		}
+		return view, nil
+	}
+	activation, err := service.ActivationLineage.SelectDeploymentActivation(tenantID, view.RegistrationID, view.ActivationID)
+	if err != nil {
+		if err.Error() == apiError.MissingRecord {
+			view.Provenance = entity.ActivationProvenanceUnknown
+			return view, nil
+		}
+		return PredictionActivationView{}, err
+	}
+	view.ActivationSeq = activation.ActivationSeq
+	view.OperationID = activation.OperationID
+	view.Generation = activation.Generation
+	view.CatalogVersionID = activation.CatalogVersionID
+	view.ImageDigest = activation.ImageDigest
+	view.ModelName = activation.ModelName
+	view.ModelVersion = activation.ModelVersion
+	view.ContainerID = activation.ContainerID
+	view.RestoredFrom = activation.RestoredFromActivationID
+	view.Activation = &activation
+	view.Provenance = entity.ActivationProvenanceTrusted
+	return view, nil
+}
+
+// LookupDeploymentActivation returns one activation for a registration in the
+// authenticated tenant. Wrong tenant/registration/id is MissingRecord.
+func (service *InferenceCommandService) LookupDeploymentActivation(
+	ctx context.Context, tenantID, registrationID, activationID string,
+) (entity.DeploymentActivation, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	registrationID = strings.TrimSpace(registrationID)
+	activationID = strings.TrimSpace(activationID)
+	if tenantID == "" || registrationID == "" || activationID == "" {
+		return entity.DeploymentActivation{}, errors.New(apiError.InvalidPayload)
+	}
+	if principal, ok := identity.FromContext(ctx); ok {
+		if principal.TenantID != "" && principal.TenantID != tenantID {
+			return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+		}
+	}
+	if service.ActivationLineage == nil {
+		return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+	}
+	return service.ActivationLineage.SelectDeploymentActivation(tenantID, registrationID, activationID)
+}

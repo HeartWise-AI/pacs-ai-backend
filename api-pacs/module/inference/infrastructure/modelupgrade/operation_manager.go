@@ -808,6 +808,10 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 		} else {
 			operation.RollbackError = "The previous deployment could not be fully restored automatically."
 		}
+		if upgradeErr.RestoredActivation != nil {
+			restored := *upgradeErr.RestoredActivation
+			operation.RestoredActivation = &restored
+		}
 	}
 	operation.Sequence++
 	operation.UpdatedAt = now
