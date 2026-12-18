@@ -1160,14 +1160,38 @@ func (store *PostgresDeploymentStore) AppendOutbox(ctx context.Context, doc *Doc
 	if err != nil {
 		return err
 	}
-	_, err = store.DB.NamedExecContext(ctx, sqlDeploymentAppendOutbox, map[string]interface{}{
+	siteID := strings.TrimSpace(doc.Deployment.SiteID)
+	tx, err := store.DB.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Serialize against Activate/Quiesce (row UPDATE) via FOR SHARE on the gate.
+	lockCompiled, lockArgs, err := sqlx.Named(sqlCutoverLockGateForShare, map[string]interface{}{
+		"site_id": siteID,
+	})
+	if err != nil {
+		return err
+	}
+	lockCompiled = store.DB.Rebind(lockCompiled)
+	var gateState string
+	err = tx.QueryRowxContext(ctx, lockCompiled, lockArgs...).Scan(&gateState)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && gateState != CutoverActive) {
+		return errors.New(ReasonWriterFenced)
+	}
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.NamedExecContext(ctx, sqlDeploymentAppendOutbox, map[string]interface{}{
 		"event_id":                  doc.EventID,
 		"tenant_id":                 doc.TenantID,
 		"event_type":                Deployment,
 		"run_id":                    doc.RunID,
 		"event_time":                doc.EventTime,
 		"producer":                  ProducerAPIPacs,
-		"site_id":                   doc.Deployment.SiteID,
+		"site_id":                   siteID,
 		"operation_id":              doc.Deployment.OperationID,
 		"operation_seq":             doc.Deployment.OperationSeq,
 		"fact_kind":                 doc.Deployment.FactKind,
@@ -1178,9 +1202,13 @@ func (store *PostgresDeploymentStore) AppendOutbox(ctx context.Context, doc *Doc
 	})
 	classified := classifyDeploymentUnique(err)
 	if errors.Is(classified, ErrDuplicateDeploymentFact) {
+		_ = tx.Rollback()
 		return store.resolveOutboxDuplicate(ctx, doc, digest, dedupeKey)
 	}
-	return classified
+	if classified != nil {
+		return classified
+	}
+	return tx.Commit()
 }
 
 func (store *PostgresDeploymentStore) resolveOutboxDuplicate(ctx context.Context, doc *Document, digest, dedupeKey string) error {
@@ -1316,11 +1344,20 @@ func classifyDeploymentUnique(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return ErrDuplicateDeploymentFact
-	}
 	msg := err.Error()
+	if strings.Contains(msg, "MEDLOG_WRITER_FENCED") || strings.Contains(msg, "A5_WRITER_FENCED") {
+		return errors.New(ReasonWriterFenced)
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if pgErr.Code == "23505" {
+			return ErrDuplicateDeploymentFact
+		}
+		if pgErr.Code == "23514" && (strings.Contains(pgErr.Message, "MEDLOG_WRITER_FENCED") ||
+			strings.Contains(pgErr.Message, "A5_WRITER_FENCED")) {
+			return errors.New(ReasonWriterFenced)
+		}
+	}
 	if strings.Contains(msg, "duplicate key") || strings.Contains(msg, "23505") {
 		return ErrDuplicateDeploymentFact
 	}
