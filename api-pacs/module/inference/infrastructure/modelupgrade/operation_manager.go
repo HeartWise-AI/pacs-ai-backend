@@ -277,7 +277,28 @@ func (manager *OperationManager) Start(
 	if err := manager.prepareAudit(ctx, operation); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
-	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+	createCtx := ctx
+	var createCancel context.CancelFunc
+	if admitted {
+		deadline, confirmErr := manager.confirmStart(ctx, operation.ID)
+		if confirmErr != nil {
+			_ = manager.abortAudit(ctx, operation)
+			return entity.InferenceModelDeploymentOperation{}, confirmErr
+		}
+		deadline = deadline.Add(-medlog.AdmissionFirestoreSafetyMargin)
+		if !deadline.After(manager.now()) {
+			_ = manager.abortAudit(ctx, operation)
+			return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		createCtx, createCancel = context.WithDeadline(ctx, deadline)
+		defer createCancel()
+	}
+	if manager.config.PersistenceTimeout > 0 {
+		var timeoutCancel context.CancelFunc
+		createCtx, timeoutCancel = context.WithTimeout(createCtx, manager.config.PersistenceTimeout)
+		defer timeoutCancel()
+	}
+	if err := manager.repository.CreateInferenceModelDeploymentOperation(createCtx, operation); err != nil {
 		_ = manager.handleFirestoreWriteFailure(ctx, operation, err)
 		// MedLog: uncertain create outcomes may still have committed — track for deferred interrupt.
 		if _, ok := manager.intentWriter(); ok && !isDefinitiveFirestoreRejection(err) {
@@ -1000,23 +1021,49 @@ func (manager *OperationManager) requireAudit() error {
 	return manager.audit.RequireAvailable()
 }
 
+func (manager *OperationManager) admissionWriterMode() string {
+	mode := strings.TrimSpace(manager.config.AdmissionWriterMode)
+	if mode == "" {
+		return medlog.WriterA5
+	}
+	return mode
+}
+
+func (manager *OperationManager) mapAdmissionErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case medlog.ReasonAdmissionInFlight,
+		medlog.ReasonAdmissionExpired,
+		medlog.ReasonCheckFailed,
+		medlog.ReasonWriterFenced,
+		apiError.InferenceDeploymentAuditUnavailable:
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	default:
+		return err
+	}
+}
+
 func (manager *OperationManager) admitStart(ctx context.Context, operationID string) (bool, error) {
 	if manager.config.Admission == nil {
 		return false, nil
 	}
-	mode := strings.TrimSpace(manager.config.AdmissionWriterMode)
-	if mode == "" {
-		mode = medlog.WriterA5
-	}
-	if err := manager.config.Admission.AdmitDeploymentStart(ctx, operationID, mode); err != nil {
-		if err.Error() == medlog.ReasonAdmissionInFlight ||
-			err.Error() == medlog.ReasonCheckFailed ||
-			err.Error() == medlog.ReasonWriterFenced {
-			return false, errors.New(apiError.InferenceDeploymentAuditUnavailable)
-		}
-		return false, err
+	if err := manager.config.Admission.AdmitDeploymentStart(ctx, operationID, manager.admissionWriterMode()); err != nil {
+		return false, manager.mapAdmissionErr(err)
 	}
 	return true, nil
+}
+
+func (manager *OperationManager) confirmStart(ctx context.Context, operationID string) (time.Time, error) {
+	if manager.config.Admission == nil {
+		return time.Time{}, nil
+	}
+	expiresAt, err := manager.config.Admission.ConfirmDeploymentStart(ctx, operationID, manager.admissionWriterMode())
+	if err != nil {
+		return time.Time{}, manager.mapAdmissionErr(err)
+	}
+	return expiresAt, nil
 }
 
 func (manager *OperationManager) completeStartAdmission(ctx context.Context, operationID string) error {
@@ -1024,7 +1071,7 @@ func (manager *OperationManager) completeStartAdmission(ctx context.Context, ope
 		return nil
 	}
 	if err := manager.config.Admission.CompleteDeploymentStart(ctx, operationID); err != nil {
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		return manager.mapAdmissionErr(err)
 	}
 	return nil
 }

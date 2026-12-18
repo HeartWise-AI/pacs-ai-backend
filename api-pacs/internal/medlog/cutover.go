@@ -49,12 +49,18 @@ const (
 	ReasonFenceTriggersMissing   = "CUTOVER_FENCE_TRIGGERS_MISSING"
 	ReasonSiteCutoverConflict    = "SITE_CUTOVER_CONFLICT"
 	ReasonAdmissionInFlight      = "CUTOVER_ADMISSION_IN_FLIGHT"
+	ReasonAdmissionExpired       = "CUTOVER_ADMISSION_EXPIRED"
 )
 
 // AdmissionLeaseTTL bounds an in-flight OperationManager.Start from Admit
 // through durable initial audit (or Abort). Expired leases are swept so a
 // crashed Start cannot block cutover indefinitely.
 const AdmissionLeaseTTL = 2 * time.Minute
+
+// AdmissionFirestoreSafetyMargin is subtracted from the confirmed lease expiry
+// when capping CreateInferenceModelDeploymentOperation so a slow Firestore
+// call cannot outlive the admission window.
+const AdmissionFirestoreSafetyMargin = 2 * time.Second
 
 // CutoverGate is the durable site cutover record.
 type CutoverGate struct {
@@ -115,6 +121,9 @@ type CutoverStore interface {
 	AnyNonInactiveGate(ctx context.Context) (bool, error)
 	AnyDurableCutoverGate(ctx context.Context) (bool, error)
 	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) error
+	// ConfirmDeploymentStart renews an open unexpired lease under __sites__ and
+	// returns the absolute lease expiry for Firestore deadline capping.
+	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string, now time.Time) error
 	AbortDeploymentStart(ctx context.Context, operationID string, now time.Time) error
 	HasOpenAdmission(ctx context.Context, now time.Time) (bool, error)
@@ -125,6 +134,7 @@ type CutoverStore interface {
 // CutoverService so BeginQuiesce/Activate cannot race an unaudited Firestore create.
 type DeploymentStartAdmission interface {
 	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string) error
+	ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string) (expiresAt time.Time, err error)
 	CompleteDeploymentStart(ctx context.Context, operationID string) error
 	AbortDeploymentStart(ctx context.Context, operationID string) error
 }
@@ -646,6 +656,25 @@ func (s *CutoverService) AdmitDeploymentStart(ctx context.Context, operationID, 
 	return nil
 }
 
+func (s *CutoverService) ConfirmDeploymentStart(ctx context.Context, operationID, writerMode string) (time.Time, error) {
+	if s == nil || s.Store == nil {
+		return time.Time{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return time.Time{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	selection, err := ParseDeploymentWriterSelection(writerMode)
+	if err != nil {
+		return time.Time{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	expiresAt, err := s.Store.ConfirmDeploymentStart(ctx, operationID, selection, s.now(), AdmissionLeaseTTL)
+	if err != nil {
+		return time.Time{}, mapCutoverErr(err)
+	}
+	return expiresAt, nil
+}
+
 func (s *CutoverService) CompleteDeploymentStart(ctx context.Context, operationID string) error {
 	if s == nil || s.Store == nil {
 		return nil
@@ -654,7 +683,10 @@ func (s *CutoverService) CompleteDeploymentStart(ctx context.Context, operationI
 	if operationID == "" {
 		return nil
 	}
-	return s.Store.CompleteDeploymentStart(ctx, operationID, s.now())
+	if err := s.Store.CompleteDeploymentStart(ctx, operationID, s.now()); err != nil {
+		return mapCutoverErr(err)
+	}
+	return nil
 }
 
 func (s *CutoverService) AbortDeploymentStart(ctx context.Context, operationID string) error {
@@ -678,6 +710,8 @@ func mapCutoverErr(err error) error {
 	switch {
 	case strings.Contains(msg, ReasonAdmissionInFlight):
 		return errReason(ReasonAdmissionInFlight)
+	case strings.Contains(msg, ReasonAdmissionExpired):
+		return errReason(ReasonAdmissionExpired)
 	case strings.Contains(msg, ReasonQuiesceConflict), strings.Contains(msg, "quiesce conflict"):
 		return errReason(ReasonQuiesceConflict)
 	case strings.Contains(msg, ReasonAlreadyActive):

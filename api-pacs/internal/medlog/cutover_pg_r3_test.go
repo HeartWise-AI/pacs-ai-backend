@@ -311,7 +311,28 @@ func TestCutoverPGAdmissionStartBlocksQuiesceAndQuiesceBlocksStart(t *testing.T)
 	if err == nil || err.Error() != ReasonAdmissionInFlight {
 		t.Fatalf("BeginQuiesce: %v", err)
 	}
+	// Force quiescing while admission remains open; Activate must also refuse.
+	now := time.Now().UTC()
+	if _, err := db.Exec(`
+		INSERT INTO deployment_audit_cutover (site_id, generation, state, quiesce_token, quiesce_expires_at, updated_at)
+		VALUES ($1, 0, 'quiescing', CAST($2 AS uuid), $3, $4)
+		ON CONFLICT (site_id) DO UPDATE
+		   SET state = 'quiescing',
+		       quiesce_token = EXCLUDED.quiesce_token,
+		       quiesce_expires_at = EXCLUDED.quiesce_expires_at,
+		       updated_at = EXCLUDED.updated_at`,
+		site, token, now.Add(time.Minute), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Activate(context.Background(), token)
+	if err == nil || err.Error() != ReasonAdmissionInFlight {
+		t.Fatalf("Activate with open admission: %v", err)
+	}
 	if err := svc.CompleteDeploymentStart(context.Background(), "op-pg-admit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AbortQuiesce(context.Background(), site, token, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -326,5 +347,40 @@ func TestCutoverPGAdmissionStartBlocksQuiesceAndQuiesceBlocksStart(t *testing.T)
 	open, err := store.HasOpenAdmission(context.Background(), time.Now().UTC())
 	if err != nil || open {
 		t.Fatalf("open=%v err=%v", open, err)
+	}
+}
+
+func TestCutoverPGConfirmFailsAfterExpiredAdmission(t *testing.T) {
+	db := openCutoverPG(t)
+	site := "pg-r32-cnf-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
+
+	store := &PostgresCutoverStore{DB: db}
+	svc := &CutoverService{
+		Store: store, A5: &deploymentaudit.PreflightInspector{DB: db},
+		SiteID: site, Now: func() time.Time { return time.Now().UTC() }, QuiesceTTL: 10 * time.Minute,
+	}
+	opID := "op-pg-confirm-" + uuid.NewString()[:8]
+	if err := svc.AdmitDeploymentStart(context.Background(), opID, WriterA5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		UPDATE deployment_audit_admission
+		   SET expires_at = clock_timestamp() - interval '1 second'
+		 WHERE operation_id = $1 AND completed_at IS NULL`, opID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.ConfirmDeploymentStart(context.Background(), opID, WriterA5)
+	if err == nil || err.Error() != ReasonAdmissionExpired {
+		t.Fatalf("Confirm after expiry: %v", err)
+	}
+	token := uuid.NewString()
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
 	}
 }

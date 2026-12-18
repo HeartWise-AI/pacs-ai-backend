@@ -69,7 +69,7 @@ func TestPostgresCutoverBeginQuiesceConflictZeroRows(t *testing.T) {
 	expectRefuseOpenAdmissions(mock)
 
 	expireCompiled, expireArgs, err := sqlx.Named(sqlCutoverExpireQuiesce, map[string]interface{}{
-		"site_id": "site-a", "now": now,
+		"site_id": "site-a",
 	})
 	if err != nil {
 		t.Fatal(err)

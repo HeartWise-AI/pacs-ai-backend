@@ -38,10 +38,9 @@ func newFencedA5RecoveryManager(
 	gate *medlog.CutoverService,
 	repo *operationTestRepository,
 	recoverIngestion func(context.Context, entity.InferenceModelDeploymentOperation) (int, error),
-) (*OperationManager, *gatedRecordingAudit, *atomic.Int64) {
+) (*OperationManager, *fencedA5Bridge, *atomic.Int64) {
 	t.Helper()
-	inner := &recordingAudit{available: true}
-	audit := &gatedRecordingAudit{gate: gate, selection: medlog.WriterA5, inner: inner}
+	audit := newFencedA5Bridge(t, gate, gate.SiteID)
 	var dockerCalls atomic.Int64
 	manager, err := NewOperationManagerWithAudit(
 		repo,
@@ -78,7 +77,7 @@ func TestReconcileInterruptedFencedA5ZeroSideEffects(t *testing.T) {
 		UpgradeStageDrain,
 		UpgradeStagePrepare,
 		UpgradeStageActivate,
-		entity.InferenceModelDeploymentStageResolveActive, // ordinary running
+		entity.InferenceModelDeploymentStageResolveActive,
 	}
 	gateStates := []struct {
 		name  string
@@ -160,11 +159,10 @@ func TestReconcileInterruptedFencedA5ZeroSideEffects(t *testing.T) {
 				if dockerCalls.Load() != 0 {
 					t.Fatalf("dockerCalls=%d", dockerCalls.Load())
 				}
-				if audit.inner.transitions != 0 {
-					t.Fatalf("audit appends=%d", audit.inner.transitions)
+				if audit.writes.Load() != 0 {
+					t.Fatalf("audit appends=%d", audit.writes.Load())
 				}
 
-				// Deferred path must also stay inert.
 				if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
 					t.Fatalf("ReconcileDeferredInterrupts: %v", err)
 				}
@@ -172,8 +170,8 @@ func TestReconcileInterruptedFencedA5ZeroSideEffects(t *testing.T) {
 				if afterDeferred.Status != before.Status || afterDeferred.Sequence != before.Sequence {
 					t.Fatalf("deferred Firestore mutate: %+v", afterDeferred)
 				}
-				if ingestionCalls.Load() != 0 || audit.inner.transitions != 0 {
-					t.Fatalf("deferred side effects ingestion=%d audit=%d", ingestionCalls.Load(), audit.inner.transitions)
+				if ingestionCalls.Load() != 0 || audit.writes.Load() != 0 {
+					t.Fatalf("deferred side effects ingestion=%d audit=%d", ingestionCalls.Load(), audit.writes.Load())
 				}
 			})
 		}
@@ -202,7 +200,7 @@ func TestReconcileInterruptedAuthoritativeA5StillRecovers(t *testing.T) {
 	if got.Status != entity.InferenceModelDeploymentOperationInterrupted {
 		t.Fatalf("expected interrupt, got %+v", got)
 	}
-	if audit.inner.transitions == 0 {
+	if audit.writes.Load() == 0 {
 		t.Fatal("authoritative A5 must append interrupt audit")
 	}
 	if err := svc.AssertWriterAllowed(context.Background(), medlog.WriterA5); err != nil {
@@ -230,7 +228,6 @@ func TestReconcileInterruptedAuthoritativeA5RecoversDrainWithIngestion(t *testin
 	if err := manager.ReconcileInterrupted(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// Async recoverInterrupted runs synchronously via launch=run.
 	got := repo.snapshot("op-drain")
 	if got.Status != entity.InferenceModelDeploymentOperationInterrupted {
 		t.Fatalf("expected interrupt after ingestion recovery, got %+v", got)
@@ -238,7 +235,7 @@ func TestReconcileInterruptedAuthoritativeA5RecoversDrainWithIngestion(t *testin
 	if ingestionCalls.Load() != 1 {
 		t.Fatalf("ingestionCalls=%d", ingestionCalls.Load())
 	}
-	if audit.inner.transitions == 0 {
+	if audit.writes.Load() == 0 {
 		t.Fatal("expected audit append")
 	}
 	_ = apiError.InferenceDeploymentInterrupted

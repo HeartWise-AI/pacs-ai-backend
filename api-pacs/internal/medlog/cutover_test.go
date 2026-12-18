@@ -287,7 +287,9 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlCutoverLocalChainDocs,
 		sqlCutoverLocalChainHead,
 		sqlDeploymentHistoryByTenant,
+		sqlCutoverPeekGate,
 		sqlAdmissionInsert,
+		sqlAdmissionConfirm,
 		sqlAdmissionComplete,
 		sqlAdmissionAbort,
 	}
@@ -415,6 +417,28 @@ func TestCutoverGetGateExpiresQuiesce(t *testing.T) {
 		t.Fatalf("expected auto-expire to inactive, got %+v", got)
 	}
 	_ = svc
+}
+
+func TestActivateRefusedWhileOpenAdmission(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	now := time.Now().UTC()
+	svc.Now = func() time.Time { return now }
+	if err := svc.AdmitDeploymentStart(context.Background(), "op-open-admit", WriterA5); err != nil {
+		t.Fatal(err)
+	}
+	token := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	expires := now.Add(time.Minute)
+	store.mu.Lock()
+	store.GateBySite["site-a"] = CutoverGate{
+		SiteID: "site-a", State: CutoverQuiescing,
+		QuiesceToken: token, QuiesceExpiresAt: &expires, UpdatedAt: now,
+	}
+	store.mu.Unlock()
+
+	_, err := svc.Activate(context.Background(), token)
+	if err == nil || err.Error() != ReasonAdmissionInFlight {
+		t.Fatalf("Activate with open admission: %v", err)
+	}
 }
 
 func TestAnyNonInactiveGateIgnoresExpiredQuiesce(t *testing.T) {
