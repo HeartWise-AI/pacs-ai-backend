@@ -14,6 +14,7 @@ import (
 
 	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/domain/repository"
 )
@@ -103,6 +104,12 @@ type OperationManagerConfig struct {
 	// A changed or revoked role fails the operation. Nil skips the check
 	// (tests and hosts that have not wired access resolution).
 	AuthorizeActor func(ctx context.Context, operation entity.InferenceModelDeploymentOperation) error
+	// Admission coordinates Start with cutover BeginQuiesce/Activate so an
+	// admitted operation cannot create Firestore after cutover without audit.
+	// Nil skips admission (unit tests without a cutover store).
+	Admission medlog.DeploymentStartAdmission
+	// AdmissionWriterMode is "a5" or "medlog" for AdmitDeploymentStart.
+	AdmissionWriterMode string
 }
 
 // publicationQueueSize bounds the progress events waiting for the auxiliary
@@ -141,6 +148,10 @@ type OperationManager struct {
 	ingestionRecovered map[string]ingestionRecoveryResult
 
 	recoveryCancel context.CancelFunc
+
+	// afterAdmitBeforeFirestore is a test hook invoked after admission succeeds
+	// and before Firestore Create (R3.2 Start vs quiesce races).
+	afterAdmitBeforeFirestore func()
 }
 
 // ingestionRecoveryResult remembers a completed RecoverIngestion outcome so a
@@ -249,13 +260,81 @@ func (manager *OperationManager) Start(
 	if err := operation.Validate(); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InvalidPayload)
 	}
+	admitted, err := manager.admitStart(ctx, operation.ID)
+	if err != nil {
+		return entity.InferenceModelDeploymentOperation{}, err
+	}
+	// Protect the entire handoff, including the window between Firestore
+	// commit and the initial audit. The executor inherits ownership on success.
+	manager.markActiveRun(operation.ID)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			manager.clearActiveRun(operation.ID)
+		}
+	}()
+	// firestoreAttempted is set once Confirm marks outcome=firestore_uncertain.
+	// Deferred abort only abandons pre-create admitted rows; uncertain outcomes
+	// must remain open until reconciled or operator-resolved.
+	firestoreAttempted := false
+	if admitted {
+		defer func() {
+			if !admitted {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+			defer cancel()
+			if firestoreAttempted {
+				// Never close an uncertain admission. If yielding fails, recovery
+				// will pick it up after the original owner's lease expires.
+				_ = manager.config.Admission.YieldDeploymentStart(cleanupCtx, operation.ID)
+			} else {
+				_ = manager.abortStartAdmission(cleanupCtx, operation.ID)
+			}
+		}()
+	}
+	if manager.afterAdmitBeforeFirestore != nil {
+		manager.afterAdmitBeforeFirestore()
+	}
 	if err := manager.prepareAudit(ctx, operation); err != nil {
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
-	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
+	createCtx := ctx
+	var createCancel context.CancelFunc
+	if admitted {
+		deadline, confirmErr := manager.confirmStart(ctx, operation.ID)
+		if confirmErr != nil {
+			_ = manager.abortAudit(ctx, operation)
+			return entity.InferenceModelDeploymentOperation{}, confirmErr
+		}
+		firestoreAttempted = true
+		deadline = deadline.Add(-medlog.AdmissionFirestoreSafetyMargin)
+		if !deadline.After(manager.now()) {
+			_ = manager.abortAudit(ctx, operation)
+			// Lease too short after confirm: still uncertain — do not abandon.
+			manager.rememberDeferredInterrupt(operation)
+			return entity.InferenceModelDeploymentOperation{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		createCtx, createCancel = context.WithDeadline(ctx, deadline)
+		defer createCancel()
+	}
+	if manager.config.PersistenceTimeout > 0 {
+		var timeoutCancel context.CancelFunc
+		createCtx, timeoutCancel = context.WithTimeout(createCtx, manager.config.PersistenceTimeout)
+		defer timeoutCancel()
+	}
+	if err := manager.repository.CreateInferenceModelDeploymentOperation(createCtx, operation); err != nil {
 		_ = manager.handleFirestoreWriteFailure(ctx, operation, err)
-		// MedLog: uncertain create outcomes may still have committed — track for deferred interrupt.
-		if _, ok := manager.intentWriter(); ok && !isDefinitiveFirestoreRejection(err) {
+		if isDefinitiveFirestoreRejection(err) {
+			if admitted {
+				rejectCtx, rejectCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+				_ = manager.rejectStartAdmission(rejectCtx, operation.ID)
+				rejectCancel()
+				admitted = false
+			}
+		} else {
+			// Uncertain create may still have committed — keep admission open
+			// and track for bounded recovery (A5 and MedLog).
 			manager.rememberDeferredInterrupt(operation)
 		}
 		return entity.InferenceModelDeploymentOperation{}, err
@@ -264,6 +343,12 @@ func (manager *OperationManager) Start(
 		// MedLog intents: leave seq=1 for ReconcileAuditIntents; do not advance
 		// Firestore to a FAILED seq=2 without the intent/audit lifecycle.
 		if _, ok := manager.intentWriter(); ok {
+			manager.rememberDeferredInterrupt(operation)
+			return entity.InferenceModelDeploymentOperation{}, err
+		}
+		// A5 with admission: Firestore committed but initial audit failed —
+		// keep firestore_uncertain open; recovery must reconcile before cutover.
+		if firestoreAttempted {
 			manager.rememberDeferredInterrupt(operation)
 			return entity.InferenceModelDeploymentOperation{}, err
 		}
@@ -277,12 +362,22 @@ func (manager *OperationManager) Start(
 		_ = manager.repository.UpdateInferenceModelDeploymentOperation(ctx, operation)
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
+	if admitted {
+		completeCtx, completeCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+		completeErr := manager.completeStartAdmission(completeCtx, operation.ID)
+		completeCancel()
+		if completeErr != nil {
+			manager.rememberDeferredInterrupt(operation)
+			return entity.InferenceModelDeploymentOperation{}, completeErr
+		}
+		admitted = false
+	}
 	manager.publish(operation)
 	log.Printf(
 		"[model-deployment] event=accepted deployment_id=%s tenant_id=%s model_id=%s version_id=%s actor_user_id=%s",
 		operation.ID, operation.TenantID, operation.ModelID, operation.CatalogVersionID, operation.ActorUserID,
 	)
-	manager.markActiveRun(operation.ID)
+	handedOff = true
 	manager.launch(func() {
 		defer manager.clearActiveRun(operation.ID)
 		manager.run(operation)
@@ -312,6 +407,7 @@ func (manager *OperationManager) Get(
 
 // ReconcileInterrupted closes operations left non-terminal by the previous API
 // process. The coordinator cannot safely resume an unknown Docker stage.
+// Also reconciles firestore_uncertain admissions when Admission is wired.
 func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error {
 	operations, err := manager.repository.ListNonTerminalInferenceModelDeploymentOperations(ctx)
 	if err != nil {
@@ -320,8 +416,25 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		// FirestoreError, which also appears on isolated per-operation updates.
 		return errors.Join(ErrSystemicDeploymentRecovery, err)
 	}
+	// Reserve uncertain starts for the ordered recovery path. Ordinary
+	// interruption would otherwise advance Firestore before auditing seq 1.
+	uncertain, err := manager.uncertainStarts(ctx)
+	if err != nil {
+		// Retry the ownership check on the next pass, without advancing
+		// operations while the admission table is unavailable.
+		for _, operation := range operations {
+			manager.rememberDeferredInterrupt(operation)
+		}
+		return err
+	}
 	var reconciliationErrors []error
 	for _, operation := range operations {
+		if manager.config.Admission != nil && manager.isActiveRun(operation.ID) {
+			continue
+		}
+		if _, reserved := uncertain[operation.ID]; reserved {
+			continue
+		}
 		if manager.auditBlocksOperation(ctx, operation) {
 			// Keep unsafe operations blocked without failing startup for healthy ones.
 			// Remember them so background recovery can interrupt once audit resolves.
@@ -341,6 +454,12 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 		}
 		if !done {
 			manager.rememberDeferredInterrupt(operation)
+			continue
+		}
+	}
+	for _, adm := range uncertain {
+		if err := manager.reconcileOneUncertainAdmission(ctx, adm); err != nil {
+			reconciliationErrors = append(reconciliationErrors, err)
 		}
 	}
 	return errors.Join(reconciliationErrors...)
@@ -427,8 +546,21 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 	}
 	manager.deferredMu.Unlock()
 
+	if len(pending) == 0 {
+		return nil
+	}
+	uncertain, err := manager.uncertainStarts(ctx)
+	if err != nil {
+		return err
+	}
 	var joined error
 	for _, deferred := range pending {
+		if adm, reserved := uncertain[deferred.ID]; reserved {
+			if err := manager.reconcileOneUncertainAdmission(ctx, adm); err != nil {
+				joined = errors.Join(joined, err)
+			}
+			continue
+		}
 		live, err := manager.repository.SelectInferenceModelDeploymentOperation(ctx, deferred.ID)
 		if err != nil {
 			if err.Error() == apiError.MissingRecord {
@@ -492,6 +624,11 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 // done is false when ingestion recovery was launched asynchronously; callers
 // must keep deferred tracking until recoverInterrupted persists durably.
 func (manager *OperationManager) interruptNonTerminal(operation entity.InferenceModelDeploymentOperation) (done bool, err error) {
+	// Re-check fencing immediately before any side effects (async recovery
+	// may run after the gate flipped).
+	if manager.auditBlocksOperation(context.Background(), operation) {
+		return false, nil
+	}
 	// Capture only operations present at startup. A managed refresh pulls
 	// the registry back from this API, so it must not block HTTP startup.
 	if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
@@ -536,13 +673,22 @@ func (manager *OperationManager) interruptNonTerminal(operation entity.Inference
 	return true, nil
 }
 
-// StartBackgroundRecovery starts the cancellable MedLog recovery loop owned by
-// this manager. StopBackgroundRecovery cancels it for orderly shutdown.
-func (manager *OperationManager) StartBackgroundRecovery(parent context.Context, interval time.Duration) {
+func (manager *OperationManager) needsBackgroundRecovery() bool {
 	if manager == nil {
-		return
+		return false
 	}
-	if _, ok := manager.intentWriter(); !ok {
+	if _, ok := manager.intentWriter(); ok {
+		return true
+	}
+	// A5 path: admission-aware recovery for uncertain/completion orphans.
+	return manager.config.Admission != nil
+}
+
+// StartBackgroundRecovery starts the cancellable recovery loop owned by this
+// manager (MedLog intents and/or A5 admission cleanup). StopBackgroundRecovery
+// cancels it for orderly shutdown.
+func (manager *OperationManager) StartBackgroundRecovery(parent context.Context, interval time.Duration) {
+	if !manager.needsBackgroundRecovery() {
 		return
 	}
 	manager.StopBackgroundRecovery()
@@ -560,10 +706,10 @@ func (manager *OperationManager) StopBackgroundRecovery() {
 	manager.recoveryCancel = nil
 }
 
-// RunBackgroundRecovery periodically reconciles MedLog intents and deferred
-// interrupts. No-op when the A5 audit writer is selected (no intent writer).
+// RunBackgroundRecovery periodically reconciles MedLog intents, deferred
+// interrupts, and uncertain A5 admissions. Bounded per pass.
 func (manager *OperationManager) RunBackgroundRecovery(ctx context.Context, interval time.Duration) {
-	if _, ok := manager.intentWriter(); !ok {
+	if !manager.needsBackgroundRecovery() {
 		return
 	}
 	if interval <= 0 {
@@ -583,6 +729,7 @@ func (manager *OperationManager) RunBackgroundRecovery(ctx context.Context, inte
 			passCtx, cancel := context.WithTimeout(ctx, passTimeout)
 			_ = manager.ReconcileAuditIntents(passCtx)
 			_ = manager.ReconcileDeferredInterrupts(passCtx)
+			_ = manager.ReconcileUncertainAdmissions(passCtx)
 			cancel()
 		}
 	}
@@ -654,6 +801,15 @@ func (manager *OperationManager) clearIngestionRecovery(operationID string) {
 func (manager *OperationManager) recoverInterrupted(operation entity.InferenceModelDeploymentOperation) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+
+	if manager.auditBlocksOperation(ctx, operation) {
+		log.Printf(
+			"[model-deployment] event=interrupt_recovery_skipped_fenced deployment_id=%s",
+			operation.ID,
+		)
+		manager.rememberDeferredInterrupt(operation)
+		return
+	}
 
 	var (
 		count          int
@@ -954,6 +1110,167 @@ func (manager *OperationManager) requireAudit() error {
 	return manager.audit.RequireAvailable()
 }
 
+func (manager *OperationManager) admissionWriterMode() string {
+	mode := strings.TrimSpace(manager.config.AdmissionWriterMode)
+	if mode == "" {
+		return medlog.WriterA5
+	}
+	return mode
+}
+
+func (manager *OperationManager) mapAdmissionErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case medlog.ReasonAdmissionInFlight,
+		medlog.ReasonAdmissionExpired,
+		medlog.ReasonCheckFailed,
+		medlog.ReasonWriterFenced,
+		apiError.InferenceDeploymentAuditUnavailable:
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	default:
+		return err
+	}
+}
+
+func (manager *OperationManager) admitStart(ctx context.Context, operationID string) (bool, error) {
+	if manager.config.Admission == nil {
+		return false, nil
+	}
+	if err := manager.config.Admission.AdmitDeploymentStart(ctx, operationID, manager.admissionWriterMode()); err != nil {
+		return false, manager.mapAdmissionErr(err)
+	}
+	return true, nil
+}
+
+func (manager *OperationManager) confirmStart(ctx context.Context, operationID string) (time.Time, error) {
+	if manager.config.Admission == nil {
+		return time.Time{}, nil
+	}
+	expiresAt, err := manager.config.Admission.ConfirmDeploymentStart(ctx, operationID, manager.admissionWriterMode())
+	if err != nil {
+		return time.Time{}, manager.mapAdmissionErr(err)
+	}
+	return expiresAt, nil
+}
+
+func (manager *OperationManager) completeStartAdmission(ctx context.Context, operationID string) error {
+	if manager.config.Admission == nil {
+		return nil
+	}
+	if err := manager.config.Admission.CompleteDeploymentStart(ctx, operationID); err != nil {
+		return manager.mapAdmissionErr(err)
+	}
+	return nil
+}
+
+func (manager *OperationManager) abortStartAdmission(ctx context.Context, operationID string) error {
+	if manager.config.Admission == nil {
+		return nil
+	}
+	return manager.config.Admission.AbortDeploymentStart(ctx, operationID)
+}
+
+func (manager *OperationManager) rejectStartAdmission(ctx context.Context, operationID string) error {
+	if manager.config.Admission == nil {
+		return nil
+	}
+	return manager.config.Admission.RejectDeploymentStart(ctx, operationID)
+}
+
+// Keep even unexpired admissions in the index so generic startup and
+// deferred handlers cannot bypass the owner's lease.
+func (manager *OperationManager) uncertainStarts(ctx context.Context) (map[string]medlog.AdmissionRecord, error) {
+	if manager.config.Admission == nil {
+		return nil, nil
+	}
+	rows, err := manager.config.Admission.ListUncertainAdmissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[string]medlog.AdmissionRecord, len(rows))
+	for _, adm := range rows {
+		index[adm.OperationID] = adm
+	}
+	return index, nil
+}
+
+// ReconcileUncertainAdmissions cleans up firestore_uncertain admissions using
+// durable Firestore receipts/operations. A missing operation does NOT prove
+// that a commit cannot still arrive — those rows stay unresolved and continue
+// blocking BeginQuiesce/Activate until observed or operator-resolved.
+func (manager *OperationManager) ReconcileUncertainAdmissions(ctx context.Context) error {
+	if manager == nil || manager.config.Admission == nil {
+		return nil
+	}
+	uncertain, err := manager.config.Admission.ListUncertainAdmissions(ctx)
+	if err != nil {
+		return err
+	}
+	var joined error
+	for _, adm := range uncertain {
+		if err := manager.reconcileOneUncertainAdmission(ctx, adm); err != nil {
+			joined = errors.Join(joined, err)
+		}
+	}
+	return joined
+}
+
+func (manager *OperationManager) reconcileOneUncertainAdmission(
+	ctx context.Context,
+	adm medlog.AdmissionRecord,
+) error {
+	// Confirmation precedes Firestore create, so an uncertain row alone
+	// is not proof of a crash. Only the store clock can retire the owner.
+	if !adm.RecoveryReady || manager.isActiveRun(adm.OperationID) {
+		return nil
+	}
+	live, err := manager.repository.SelectInferenceModelDeploymentOperation(ctx, adm.OperationID)
+	if err != nil {
+		if err.Error() == apiError.MissingRecord {
+			// Do not resolve: a late commit may still appear after a timeout.
+			return nil
+		}
+		return err
+	}
+	if manager.auditBlocksOperation(ctx, live) {
+		manager.rememberDeferredInterrupt(live)
+		return nil
+	}
+	if !live.Terminal() {
+		if manager.isActiveRun(live.ID) {
+			return nil
+		}
+		// Ensure initial audit exists (idempotent on A5), then interrupt so the
+		// model lock is released without Docker replay.
+		if auditErr := manager.recordAuditWithRetry(live); auditErr != nil {
+			manager.rememberDeferredInterrupt(live)
+			return auditErr
+		}
+		done, interruptErr := manager.interruptNonTerminal(live)
+		if interruptErr != nil {
+			manager.rememberDeferredInterrupt(live)
+			return interruptErr
+		}
+		if !done {
+			manager.rememberDeferredInterrupt(live)
+			return nil
+		}
+	} else if auditErr := manager.recordAuditWithRetry(live); auditErr != nil {
+		manager.rememberDeferredInterrupt(live)
+		return auditErr
+	}
+	completeCtx, completeCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
+	completeErr := manager.config.Admission.CompleteRecoveredDeploymentStart(completeCtx, adm.OperationID)
+	completeCancel()
+	if completeErr != nil {
+		return completeErr
+	}
+	manager.clearDeferredInterrupt(adm.OperationID)
+	return nil
+}
+
 func attributionFromOperation(operation entity.InferenceModelDeploymentOperation) DeploymentAuditAttribution {
 	return DeploymentAuditAttribution{
 		RequestingHuman:    operation.RequestingHuman,
@@ -1162,8 +1479,15 @@ func (manager *OperationManager) auditBlocksOperation(
 	ctx context.Context,
 	operation entity.InferenceModelDeploymentOperation,
 ) bool {
+	// Fail closed when the configured recorder refuses writes (A5 FencedRecorder
+	// enforces AssertWriterAllowed). Must run before Firestore / ingestion /
+	// Docker recovery side effects.
+	if err := manager.requireAudit(); err != nil {
+		return true
+	}
 	writer, ok := manager.intentWriter()
 	if !ok {
+		// Authoritative A5 writer with an inactive gate may recover.
 		return false
 	}
 	blocking, err := writer.BlocksUnsafeContinuation(ctx, operation)

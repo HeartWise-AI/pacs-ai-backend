@@ -48,6 +48,7 @@ import (
 	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -77,6 +78,7 @@ import (
 	userRepository "api-pacs/module/user/infrastructure/repository"
 	userService "api-pacs/module/user/infrastructure/service"
 	userREST "api-pacs/module/user/interfaces/http/rest"
+	"github.com/jmoiron/sqlx"
 )
 
 // ServiceContainerInterface contains the dependency injected instances
@@ -631,6 +633,8 @@ func MedLogWorker() *medlog.Worker {
 // Without Postgres it still returns a recorder that refuses mutations so
 // deployments cannot run unaudited (#822). Writer selection is explicit via
 // DEPLOYMENT_AUDIT_WRITER (default a5); there is no silent fallback.
+// A7.4 fences A5 once cutover quiesces/activates and refuses MedLog writes
+// until the site gate is active.
 func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
 	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
 	if err != nil {
@@ -640,21 +644,71 @@ func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return unavailableAuditRecorder{}
 	}
+	gate := deploymentCutoverService()
 	switch selection {
 	case medlog.WriterMedLog:
-		log.Printf("[SERVER] deployment audit writer=medlog (A7.2; not for live activation without gated cutover)")
-		return medlogAuditBridge{writer: &medlog.DeploymentWriter{
+		log.Printf("[SERVER] deployment audit writer=medlog (A7.4 gated cutover)")
+		inner := &medlog.DeploymentWriter{
 			Store:  &medlog.PostgresDeploymentStore{DB: postgresqlDBHanddler.Conn},
 			SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
 			Operations: &inferenceRepository.InferenceModelDeploymentOperationRepository{
 				FirebaseAdminSDK: firebaseAdminSDK,
 			},
+		}
+		return medlogAuditBridge{writer: &medlog.FencedDeploymentWriter{
+			Writer: inner, Gate: gate, Selection: medlog.WriterMedLog,
 		}}
 	default:
-		return operationAuditBridge{recorder: &deploymentaudit.Recorder{
-			Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
-			SiteID: deploymentaudit.SiteID(),
+		return operationAuditBridge{recorder: &deploymentaudit.FencedRecorder{
+			Recorder: &deploymentaudit.Recorder{
+				Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+				SiteID: deploymentaudit.SiteID(),
+			},
+			Gate:      gate,
+			Selection: medlog.WriterA5,
 		}}
+	}
+}
+
+// deploymentCutoverService is the A7.4 preflight / quiesce / activate gate.
+func deploymentCutoverService() *medlog.CutoverService {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return NewDeploymentCutoverService(postgresqlDBHanddler.Conn, strings.TrimSpace(os.Getenv("PACS_SITE_ID")))
+}
+
+// NewDeploymentCutoverService builds the production cutover gate used by
+// servicecontainer and CLI. Exported for wiring tests without a live DB.
+func NewDeploymentCutoverService(db *sqlx.DB, siteID string) *medlog.CutoverService {
+	if db == nil {
+		return nil
+	}
+	return &medlog.CutoverService{
+		Store:  &medlog.PostgresCutoverStore{DB: db},
+		A5:     &deploymentaudit.PreflightInspector{DB: db},
+		SiteID: strings.ToLower(strings.TrimSpace(siteID)),
+	}
+}
+
+// NewDeploymentAuditHistoryStore builds mode-aware history from durable gate
+// state. MedLog is authoritative when the gate is active or rollback_review.
+func NewDeploymentAuditHistoryStore(db *sqlx.DB, selection string, siteID string, gate *medlog.CutoverService) deploymentaudit.HistoryLister {
+	if db == nil {
+		return nil
+	}
+	a5 := &deploymentaudit.PostgresStore{DB: db}
+	med := &medlog.DeploymentHistoryStore{DB: db, SiteID: strings.ToLower(strings.TrimSpace(siteID))}
+	return &deploymentaudit.ModeHistoryStore{
+		Mode:   selection,
+		A5:     a5,
+		MedLog: med,
+		GateActive: func(ctx context.Context) (bool, error) {
+			if gate == nil {
+				return false, nil
+			}
+			return gate.AuthoritativeMedLogHistory(ctx)
+		},
 	}
 }
 
@@ -687,7 +741,12 @@ func (unavailableAuditRecorder) RecordUnknownHostChange(
 }
 
 type operationAuditBridge struct {
-	recorder *deploymentaudit.Recorder
+	recorder interface {
+		RequireAvailable() error
+		RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, deploymentaudit.Attribution) error
+		RecordDenied(context.Context, string, string, string, deploymentaudit.Attribution) error
+		RecordUnknownHostChange(context.Context, string, string, string, deploymentaudit.ArtifactIdentity) error
+	}
 }
 
 func (bridge operationAuditBridge) RequireAvailable() error {
@@ -736,8 +795,20 @@ func (bridge operationAuditBridge) RecordUnknownHostChange(
 	})
 }
 
+type medlogDeploymentAuditWriter interface {
+	RequireAvailable() error
+	PrepareTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	AbortTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	MarkUncertain(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	BlocksUnsafeContinuation(context.Context, inferenceEntity.InferenceModelDeploymentOperation) (bool, error)
+	RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	RecordDenied(context.Context, string, string, string, medlog.DeploymentAttributionInput) error
+	RecordUnknownHostChange(context.Context, string, string, string, inferenceEntity.InferenceModelDeployment) error
+	RecoveryPass(context.Context) error
+}
+
 type medlogAuditBridge struct {
-	writer *medlog.DeploymentWriter
+	writer medlogDeploymentAuditWriter
 }
 
 func (bridge medlogAuditBridge) RequireAvailable() error {
@@ -814,12 +885,26 @@ func (bridge medlogAuditBridge) RecordUnknownHostChange(
 	return bridge.writer.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed)
 }
 
-// DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
+// DeploymentAuditWorker ships sealed A5 deployment audit events to Elasticsearch.
+// After an A7.4 MedLog cutover the A5 forwarder is retired; clinical MedLog
+// shipping continues via MedLogWorker.
 func DeploymentAuditWorker() *deploymentaudit.Worker {
 	m.Lock()
 	defer m.Unlock()
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
 		return nil
+	}
+	if _, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv)); err != nil {
+		log.Println("[deployment-audit] A5 forwarder unavailable: invalid writer selection")
+		return nil
+	}
+	// Retire only after durable cutover in the DB — never solely from env=medlog.
+	if gate := deploymentCutoverService(); gate != nil {
+		retired, snapErr := gate.A5ForwarderRetired(context.Background())
+		if snapErr == nil && retired {
+			log.Printf("[deployment-audit] A5 forwarder retired reason_code=%s", medlog.ReasonWriterFenced)
+			return nil
+		}
 	}
 	return &deploymentaudit.Worker{
 		Store:   &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
@@ -827,17 +912,29 @@ func DeploymentAuditWorker() *deploymentaudit.Worker {
 	}
 }
 
-// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events.
-func DeploymentAuditHistoryStore() deploymentaudit.Store {
+// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events
+// from the authoritative local store derived from the durable cutover gate.
+func DeploymentAuditHistoryStore() deploymentaudit.HistoryLister {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return nil
 	}
-	return &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+	selection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	return NewDeploymentAuditHistoryStore(
+		postgresqlDBHanddler.Conn,
+		selection,
+		strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+		deploymentCutoverService(),
+	)
 }
 
 // RegisterDeploymentAuditController serves GET .../model/deployment-audit.
 func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
 	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
+}
+
+// DeploymentCutoverService exposes the A7.4 operator gate for CLI commands.
+func DeploymentCutoverService() *medlog.CutoverService {
+	return deploymentCutoverService()
 }
 
 // RegisterPredictionActivationController serves A7.3 prediction-to-activation
@@ -1433,6 +1530,7 @@ func registerHandlers() {
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
 		accessResolver := k.accessServiceContainer()
+		deploymentWriterSelection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1445,6 +1543,8 @@ func registerHandlers() {
 				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
 					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
 				},
+				Admission:           deploymentCutoverService(),
+				AdmissionWriterMode: deploymentWriterSelection,
 			},
 		)
 		if validationErr != nil {
@@ -1479,9 +1579,9 @@ func registerHandlers() {
 				validationErr,
 			)
 		}
-		// Lifecycle-managed MedLog recovery: expired leases and due retries
-		// without requiring another API restart. Cancelled via StopBackgroundRecovery
-		// on orderly shutdown. No-op for the default A5 writer.
+		// Lifecycle-managed recovery: MedLog intents and A5 admission cleanup
+		// (uncertain / completion orphans) without requiring another API restart.
+		// Cancelled via StopBackgroundRecovery on orderly shutdown.
 		recoveryCtx, stopDeploymentRecovery := context.WithCancel(context.Background())
 		registerBackgroundCancel(stopDeploymentRecovery)
 		modelDeploymentOperations.StartBackgroundRecovery(
