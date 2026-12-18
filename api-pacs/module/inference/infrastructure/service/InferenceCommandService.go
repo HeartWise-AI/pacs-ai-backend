@@ -32,6 +32,7 @@ import (
 	"api-pacs/module/inference/infrastructure/containerready"
 	"api-pacs/module/inference/infrastructure/modelmanager"
 	"api-pacs/module/inference/infrastructure/modelupgrade"
+	infraRepository "api-pacs/module/inference/infrastructure/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
 	orthancApplication "api-pacs/module/orthanc/application"
@@ -725,6 +726,13 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 	) {
 		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
 	}
+	if processingRunID == "" &&
+		callbackPointerMismatch(strings.TrimSpace(data.StudyServiceJobID), existing.StudyServiceJobID) {
+		log.Printf("[Ingestion callback] ignoring stale legacy callback candidate_id=%s model_name=%s request_id=%s",
+			candidate.ID, modelName, strings.TrimSpace(data.RequestID),
+		)
+		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+	}
 
 	if orderedEvent {
 		if existing.LastEventID != nil && strings.TrimSpace(*existing.LastEventID) == eventID {
@@ -802,6 +810,12 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		CompletedAt:       data.CompletedAt,
 	})
 	if err != nil {
+		if errors.Is(err, infraRepository.ErrProcessingJobUpdateRejected) {
+			log.Printf("[Ingestion callback] ignoring correlation-rejected update candidate_id=%s model_name=%s request_id=%s",
+				candidate.ID, modelName, strings.TrimSpace(data.RequestID),
+			)
+			return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+		}
 		return types.HandleStudyServiceProcessingCallbackResult{}, err
 	}
 	if err := service.recalculateProcessingRunForExecution(ctx, candidate, existing); err != nil {
@@ -3045,7 +3059,23 @@ func (service *InferenceCommandService) shouldDispatchCommittedProcessingExecuti
 ) (bool, string, error) {
 	processingRunID = strings.TrimSpace(processingRunID)
 	if processingRunID == "" {
-		return true, "", nil
+		if service.InferenceQueryRepositoryInterface == nil {
+			return true, "", nil
+		}
+		existing, err := service.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(
+			strings.TrimSpace(candidate.ID), strings.TrimSpace(job.ModelName),
+		)
+		if err != nil {
+			if err.Error() == apiError.MissingRecord {
+				return true, "", nil
+			}
+			return false, "", fmt.Errorf("cannot load legacy processing job before dispatch: %w", err)
+		}
+		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
+			// Known FAILED legacy rows cannot accept a new study-service job.
+			return false, strings.TrimSpace(existing.ID), nil
+		}
+		return true, strings.TrimSpace(existing.ID), nil
 	}
 
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
@@ -3099,15 +3129,15 @@ func (service *InferenceCommandService) persistAcceptedDispatchState(
 
 func (service *InferenceCommandService) markQueuedProcessingDispatch(
 	jobID string,
-	job entity.InferenceIngestionJob,
-	dispatchRequest types.DispatchStudyRequest,
+	modelVersion *string,
+	modality *string,
 	studyServiceJobID string,
 	fromFailed bool,
 ) (bool, error) {
 	payload := repositoryTypes.MarkQueuedProcessingDispatch{
 		ID:                jobID,
-		ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-		Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
+		ModelVersion:      modelVersion,
+		Modality:          modality,
 		StudyServiceJobID: &studyServiceJobID,
 	}
 	if fromFailed {
@@ -3115,6 +3145,33 @@ func (service *InferenceCommandService) markQueuedProcessingDispatch(
 	}
 	return service.InferenceCommandRepositoryInterface.MarkInferenceIngestionProcessingJobQueuedIfPending(payload)
 }
+
+// alreadyPresentModelVersion decides the model_version write for AlreadyPresent
+// dispatches. The reused study-service job keeps its verified original version;
+// a missing or conflicting version is an explicit conflict, never a silent rewrite.
+func alreadyPresentModelVersion(existing entity.InferenceIngestionProcessingJob, job entity.InferenceIngestionJob) (*string, error) {
+	existingVersion := trimmedPointerValue(existing.ModelVersion)
+	if existingVersion == "" {
+		return nil, errAlreadyPresentModelVersionUnknown
+	}
+	requestVersion := strings.TrimSpace(job.ModelVersion)
+	if requestVersion != "" && requestVersion != existingVersion {
+		return nil, errAlreadyPresentModelVersionConflict
+	}
+	return nil, nil
+}
+
+var (
+	errAlreadyPresentModelVersionUnknown = errors.New(
+		"already-present dispatch cannot establish original model version",
+	)
+	errAlreadyPresentModelVersionConflict = errors.New(
+		"already-present dispatch model version conflicts with existing execution",
+	)
+	errLegacyFailedOrphanedDispatch = errors.New(
+		"study-service accepted a distinct job while legacy execution remains FAILED",
+	)
+)
 
 func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx context.Context, candidate entity.InferenceIngestionCandidate, job entity.InferenceIngestionJob, dispatchRequest types.DispatchStudyRequest, dispatchResponse types.DispatchStudyResponse) error {
 	studyServiceJobID := strings.TrimSpace(dispatchResponse.JobID)
@@ -3126,6 +3183,8 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 	// attribute a prior job to a newer activation without proof.
 	alreadyPresent := dispatchResponse.AlreadyPresent
 
+	modality := nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality))
+
 	if processingRunID := trimmedPointerValue(dispatchRequest.ProcessingRunID); processingRunID != "" {
 		existing, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
 			ctx, candidate.TenantID, processingRunID, candidate.ID, job.ModelName,
@@ -3133,7 +3192,14 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err != nil {
 			return fmt.Errorf("cannot load correlated queued execution: %w", err)
 		}
-		if !alreadyPresent {
+		modelVersion := nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion))
+		if alreadyPresent {
+			preserved, versionErr := alreadyPresentModelVersion(existing, job)
+			if versionErr != nil {
+				return versionErr
+			}
+			modelVersion = preserved
+		} else {
 			// Bind the server-selected activation for this (jobID, studyServiceJobID)
 			// before/regardless of the queued status transition. Early RUNNING or
 			// terminal callbacks may already have advanced the job and sealed a
@@ -3153,7 +3219,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			return nil
 		}
 
-		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, false)
+		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, modelVersion, modality, studyServiceJobID, false)
 		if markErr != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", markErr)
 		}
@@ -3174,7 +3240,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		TenantID:          candidate.TenantID,
 		ModelName:         job.ModelName,
 		ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-		Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
+		Modality:          modality,
 		Status:            entity.InferenceIngestionProcessingJobStatusQueued,
 		StudyServiceJobID: &studyServiceJobID,
 	})
@@ -3194,16 +3260,25 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		}
 
 		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
-			// Ambiguous without independent retry authorization: a delayed
-			// unbound attempt can self-prove MAX(attempt) if we bind first.
-			// Leave FAILED unchanged and do not mint lineage from this request.
-			return nil
+			priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
+			if priorSSJob == "" || priorSSJob == studyServiceJobID {
+				// Idempotent observation of the already-known failed attempt.
+				return nil
+			}
+			// Race: study-service accepted a distinct job after preflight.
+			// Leave FAILED + original correlation unchanged and surface the orphan.
+			return errLegacyFailedOrphanedDispatch
 		}
 
-		if !alreadyPresent {
-			if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
-				return bindErr
+		modelVersion := nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion))
+		if alreadyPresent {
+			preserved, versionErr := alreadyPresentModelVersion(existing, job)
+			if versionErr != nil {
+				return versionErr
 			}
+			modelVersion = preserved
+		} else if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
+			return bindErr
 		}
 		if service.dispatchPersistGate != nil {
 			service.dispatchPersistGate()
@@ -3213,7 +3288,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if priorSSJob != "" && existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
 			return nil
 		}
-		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, false)
+		updated, markErr := service.markQueuedProcessingDispatch(existing.ID, modelVersion, modality, studyServiceJobID, false)
 		if markErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", markErr)
 		}

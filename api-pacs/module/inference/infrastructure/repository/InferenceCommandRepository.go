@@ -347,22 +347,10 @@ func (repository *InferenceCommandRepository) InsertInferenceIngestionProcessing
 	return nil
 }
 
-// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
+// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job.
+// Updates that would overwrite a bound study_service_job_id are rejected.
 func (repository *InferenceCommandRepository) UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error {
-	var processingJob entity.InferenceIngestionProcessingJob
-
-	stmt := fmt.Sprintf(`UPDATE %s
-SET status = :status,
-	model_version = COALESCE(:model_version, model_version),
-	modality = COALESCE(:modality, modality),
-	study_service_job_id = COALESCE(:study_service_job_id, study_service_job_id),
-	error_message = :error_message,
-	last_event_id = COALESCE(:last_event_id, last_event_id),
-	last_event_sequence = COALESCE(:last_event_sequence, last_event_sequence),
-	started_at = COALESCE(:started_at, started_at),
-	completed_at = COALESCE(:completed_at, completed_at)
-WHERE id = :id`, processingJob.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, map[string]interface{}{
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(updateProcessingJobSQL, map[string]interface{}{
 		"id":                   data.ID,
 		"status":               data.Status,
 		"model_version":        nullableStringValue(data.ModelVersion),
@@ -378,7 +366,14 @@ WHERE id = :id`, processingJob.GetModelName())
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
 	}
-
+	affected, rowsErr := result.RowsAffected()
+	if rowsErr != nil {
+		log.Println(rowsErr)
+		return errors.New(apiError.DatabaseError)
+	}
+	if affected == 0 {
+		return ErrProcessingJobUpdateRejected
+	}
 	return nil
 }
 

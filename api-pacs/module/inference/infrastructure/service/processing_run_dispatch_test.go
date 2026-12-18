@@ -564,9 +564,10 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 
 	processingRunID := "run-1"
 	processingExecutionID := "execution-1"
+	modelVersion := "1.0.0"
 	runRepository := &committedExecutionRepository{execution: entity.InferenceIngestionProcessingJob{
 		ID: processingExecutionID, ProcessingRunID: &processingRunID,
-		Status: entity.InferenceIngestionProcessingJobStatusPending,
+		Status: entity.InferenceIngestionProcessingJobStatusPending, ModelVersion: &modelVersion,
 	}}
 	commandRepository := &guardedDispatchCommandRepository{}
 	dispatchCalls := make(chan serviceTypes.DispatchStudyRequest, 2)
@@ -589,7 +590,7 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 
 	err := service.dispatchRetrievedCandidateToStudyServiceWithExecutionID(
 		context.Background(),
-		entity.InferenceIngestionJob{ID: "ingestion-1", ContainerID: "container-1", ModelName: "model-one"},
+		entity.InferenceIngestionJob{ID: "ingestion-1", ContainerID: "container-1", ModelName: "model-one", ModelVersion: modelVersion},
 		entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"},
 		processingRunID,
 		"request-1",

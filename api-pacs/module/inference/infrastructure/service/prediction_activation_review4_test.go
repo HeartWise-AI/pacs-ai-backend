@@ -134,16 +134,28 @@ func legacyFailedDispatchFixture(t *testing.T, studyServiceJobID string) *raceDi
 
 func TestLegacyFailedRetryRefusesAmbiguousReopen(t *testing.T) {
 	f := legacyFailedDispatchFixture(t, "ss-a")
-	require.NoError(t, f.service.recordQueuedProcessingDispatch(
+	err := f.service.recordQueuedProcessingDispatch(
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: "ss-b"},
-	))
+	)
+	require.ErrorIs(t, err, errLegacyFailedOrphanedDispatch)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
 	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Len(t, f.store.jobBindings, 1)
 	require.Equal(t, "exec-1:ss-a", f.store.jobBindings[0].AttemptID)
 	require.Empty(t, f.cmdRepo.executionUpdates)
 	require.Zero(t, f.docker.Calls())
+}
+
+func TestLegacyFailedRetryIdempotentForKnownStudyServiceJob(t *testing.T) {
+	f := legacyFailedDispatchFixture(t, "ss-a")
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(
+		context.Background(), f.candidate, f.job, f.request,
+		serviceTypes.DispatchStudyResponse{JobID: "ss-a"},
+	))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
+	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
+	require.Empty(t, f.cmdRepo.executionUpdates)
 }
 
 func TestLegacyFailedRetryRejectsEmptyOrMissingCorrelation(t *testing.T) {
@@ -208,7 +220,7 @@ func TestLegacyFailedRetryThroughDispatchEntryPointRemainsFailed(t *testing.T) {
 	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
 		context.Background(), f.job, f.candidate, "", "request-retry-b",
 	))
-	require.Equal(t, 1, dispatcher.dispatchCalls)
+	require.Zero(t, dispatcher.dispatchCalls, "known FAILED legacy row must not invoke study-service")
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
 	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Len(t, f.store.jobBindings, 1)
@@ -216,7 +228,7 @@ func TestLegacyFailedRetryThroughDispatchEntryPointRemainsFailed(t *testing.T) {
 	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
 		context.Background(), f.job, f.candidate, "", "request-late-a",
 	))
-	require.Equal(t, 2, dispatcher.dispatchCalls)
+	require.Zero(t, dispatcher.dispatchCalls)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
 	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)

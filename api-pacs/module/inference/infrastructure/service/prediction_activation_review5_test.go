@@ -33,6 +33,7 @@ func TestAlreadyPresentDoesNotFabricateActivationLineage(t *testing.T) {
 
 	ssJob := f.response.JobID
 	f.runRepo.execution.StudyServiceJobID = &ssJob
+	f.runRepo.execution.ModelVersion = stringPointer("1.0.0")
 	f.sealUnknownTerminal(f.runRepo.execution)
 
 	deploymentB := &entity.ActiveDeployment{
@@ -114,6 +115,7 @@ func TestAlreadyPresentPreservesVerifiedActivationAUnderB(t *testing.T) {
 
 	ssJob := f.response.JobID
 	f.runRepo.execution.StudyServiceJobID = &ssJob
+	f.runRepo.execution.ModelVersion = stringPointer("1.0.0")
 	f.sealUnknownTerminal(f.runRepo.execution)
 
 	deploymentB := &entity.ActiveDeployment{
@@ -181,7 +183,7 @@ func TestDelayedUnboundAttemptCannotReopenFailedAfterNewerAttempt(t *testing.T) 
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: "ss-a"},
 	)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errLegacyFailedOrphanedDispatch)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
 	require.Equal(t, "ss-b", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Len(t, f.store.jobBindings, 1, "delayed A must not mint a binding to self-prove recency")
@@ -282,12 +284,14 @@ func TestStaleLegacyCallbackCannotOverwriteProcessingRunCorrelation(t *testing.T
 	callback.Sequence = &seq
 	result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), callback)
 	require.NoError(t, err)
-	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, "ignored", result.Outcome)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.runRepo.execution.Status)
 	require.Equal(t, runSS, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID),
 		"legacy callback must not overwrite processing-run study-service correlation")
-	require.Equal(t, "ss-legacy-stale", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
+	require.Equal(t, legacySS, trimmedPointerValue(f.queryRepo.job.StudyServiceJobID),
+		"stale legacy callback must not overwrite active legacy correlation")
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.queryRepo.job.Status)
 	require.Equal(t, runSS, trimmedPointerValue(f.queryRepo.runAwareJob.StudyServiceJobID))
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.runAwareJob.Status)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
 }

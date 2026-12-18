@@ -172,9 +172,36 @@ UPDATE ingestion_processing_jobs
  WHERE id = :id
    AND (study_service_job_id IS NULL OR BTRIM(study_service_job_id) = '')`
 
+// updateProcessingJobSQL persists callback/status updates without clobbering a
+// bound study-service correlation. Stale callbacks with a mismatched job ID
+// match zero rows and are rejected by the repository.
+const updateProcessingJobSQL = `
+UPDATE ingestion_processing_jobs
+   SET status = :status,
+       model_version = COALESCE(:model_version, model_version),
+       modality = COALESCE(:modality, modality),
+       study_service_job_id = COALESCE(:study_service_job_id, study_service_job_id),
+       error_message = :error_message,
+       last_event_id = COALESCE(:last_event_id, last_event_id),
+       last_event_sequence = COALESCE(:last_event_sequence, last_event_sequence),
+       started_at = COALESCE(:started_at, started_at),
+       completed_at = COALESCE(:completed_at, completed_at)
+ WHERE id = :id
+   AND (
+         :study_service_job_id IS NULL
+         OR BTRIM(CAST(:study_service_job_id AS text)) = ''
+         OR study_service_job_id IS NULL
+         OR BTRIM(study_service_job_id) = ''
+         OR study_service_job_id = CAST(:study_service_job_id AS text)
+       )`
+
 // ErrActivationMirrorUnavailable reports a missing Postgres mirror dependency.
 // Callers must not roll back an already-committed Firestore activation for it.
 var ErrActivationMirrorUnavailable = errors.New("activation postgres mirror unavailable")
+
+// ErrProcessingJobUpdateRejected reports that an update matched no rows, typically
+// because study_service_job_id correlation did not match the bound value.
+var ErrProcessingJobUpdateRejected = errors.New("processing job update rejected")
 
 type deploymentActivationRow struct {
 	ActivationID             string `db:"activation_id"`
@@ -758,6 +785,7 @@ func CompileActivationLineageNamedSQL() error {
 		markQueuedIfPendingSQL,
 		markQueuedFromFailedRetrySQL,
 		correlateStudyServiceJobSQL,
+		updateProcessingJobSQL,
 	} {
 		if _, _, err := sqlx.Named(query, map[string]interface{}{
 			"activation_id":               "a",
@@ -783,6 +811,12 @@ func CompileActivationLineageNamedSQL() error {
 			"id":                          "job",
 			"modality":                    "XA",
 			"study_service_job_id":        "ss-1",
+			"status":                      "queued",
+			"error_message":               nil,
+			"last_event_id":               nil,
+			"last_event_sequence":         nil,
+			"started_at":                  nil,
+			"completed_at":                nil,
 		}); err != nil {
 			return err
 		}

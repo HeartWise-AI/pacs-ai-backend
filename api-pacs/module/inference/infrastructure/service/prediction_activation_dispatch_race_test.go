@@ -117,13 +117,20 @@ func (r *raceDispatchRunRepository) ApplyProcessingRunExecutionTransition(
 	if !r.execution.Status.CanTransitionTo(data.Status) {
 		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "ignored"}, nil
 	}
+	incomingSS := trimmedPointerValue(data.StudyServiceJobID)
+	priorSS := trimmedPointerValue(r.execution.StudyServiceJobID)
+	if incomingSS != "" && priorSS != "" && priorSS != incomingSS {
+		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
+			Outcome: "ignored", Execution: r.execution, Run: r.run,
+		}, nil
+	}
 	wasTerminal := r.execution.Status.IsTerminal()
 	previous := r.execution.Status
 	r.execution.Status = data.Status
-	if data.StudyServiceJobID != nil {
+	if data.StudyServiceJobID != nil && priorSS == "" {
 		r.execution.StudyServiceJobID = data.StudyServiceJobID
 	}
-	if data.ModelVersion != nil {
+	if data.ModelVersion != nil && trimmedPointerValue(r.execution.ModelVersion) == "" {
 		r.execution.ModelVersion = data.ModelVersion
 	}
 	if data.Modality != nil {
@@ -135,7 +142,7 @@ func (r *raceDispatchRunRepository) ApplyProcessingRunExecutionTransition(
 	if data.EventSequence != nil {
 		r.execution.LastEventSequence = data.EventSequence
 	}
-	changed := previous != data.Status || data.StudyServiceJobID != nil
+	changed := previous != data.Status || (data.StudyServiceJobID != nil && priorSS == "")
 	if data.Status.IsTerminal() && !wasTerminal && r.onTerminal != nil {
 		r.onTerminal(r.execution)
 	}
@@ -162,31 +169,70 @@ type raceDispatchCommandRepository struct {
 func (r *raceDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.executionUpdates = append(r.executionUpdates, data)
 	if r.updateErr != nil {
 		return r.updateErr
 	}
+	incomingSS := ""
+	if data.StudyServiceJobID != nil {
+		incomingSS = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	rejectMismatch := func(bound *string) bool {
+		prior := trimmedPointerValue(bound)
+		return incomingSS != "" && prior != "" && prior != incomingSS
+	}
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		if r.runRepo.execution.ID == data.ID && rejectMismatch(r.runRepo.execution.StudyServiceJobID) {
+			r.runRepo.mu.Unlock()
+			return infraRepository.ErrProcessingJobUpdateRejected
+		}
+		r.runRepo.mu.Unlock()
+	}
+	if r.query != nil {
+		r.query.mu.Lock()
+		if r.query.job.ID == data.ID && rejectMismatch(r.query.job.StudyServiceJobID) {
+			r.query.mu.Unlock()
+			return infraRepository.ErrProcessingJobUpdateRejected
+		}
+		r.query.mu.Unlock()
+	}
+	r.executionUpdates = append(r.executionUpdates, data)
 	if r.runRepo != nil {
 		r.runRepo.mu.Lock()
 		if r.runRepo.execution.ID == data.ID {
 			r.runRepo.execution.Status = data.Status
-			if data.StudyServiceJobID != nil {
+			if data.StudyServiceJobID != nil && trimmedPointerValue(r.runRepo.execution.StudyServiceJobID) == "" {
 				r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+			}
+			if data.ModelVersion != nil && trimmedPointerValue(r.runRepo.execution.ModelVersion) == "" {
+				r.runRepo.execution.ModelVersion = data.ModelVersion
 			}
 		}
 		r.runRepo.mu.Unlock()
 	}
-	if r.query != nil && r.query.job.ID == data.ID {
-		wasTerminal := r.query.job.Status.IsTerminal()
-		r.query.job.Status = data.Status
-		if data.StudyServiceJobID != nil {
-			r.query.job.StudyServiceJobID = data.StudyServiceJobID
-		}
-		if data.ErrorMessage != nil {
-			r.query.job.ErrorMessage = data.ErrorMessage
-		}
-		if data.Status.IsTerminal() && !wasTerminal && r.onTerminal != nil {
-			r.onTerminal(r.query.job)
+	if r.query != nil {
+		r.query.mu.Lock()
+		if r.query.job.ID == data.ID {
+			wasTerminal := r.query.job.Status.IsTerminal()
+			r.query.job.Status = data.Status
+			if data.StudyServiceJobID != nil && trimmedPointerValue(r.query.job.StudyServiceJobID) == "" {
+				r.query.job.StudyServiceJobID = data.StudyServiceJobID
+			}
+			if data.ModelVersion != nil && trimmedPointerValue(r.query.job.ModelVersion) == "" {
+				r.query.job.ModelVersion = data.ModelVersion
+			}
+			if data.ErrorMessage != nil {
+				r.query.job.ErrorMessage = data.ErrorMessage
+			}
+			onTerminal := r.onTerminal
+			jobCopy := r.query.job
+			terminalNow := data.Status.IsTerminal() && !wasTerminal
+			r.query.mu.Unlock()
+			if terminalNow && onTerminal != nil {
+				onTerminal(jobCopy)
+			}
+		} else {
+			r.query.mu.Unlock()
 		}
 	}
 	return nil
@@ -252,12 +298,18 @@ func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueue
 		if data.StudyServiceJobID != nil {
 			r.query.job.StudyServiceJobID = data.StudyServiceJobID
 		}
+		if data.ModelVersion != nil && trimmedPointerValue(r.query.job.ModelVersion) == "" {
+			r.query.job.ModelVersion = data.ModelVersion
+		}
 	}
 	if r.runRepo != nil && r.runRepo.execution.ID == data.ID {
 		r.runRepo.mu.Lock()
 		r.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
 		if data.StudyServiceJobID != nil {
 			r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+		}
+		if data.ModelVersion != nil && trimmedPointerValue(r.runRepo.execution.ModelVersion) == "" {
+			r.runRepo.execution.ModelVersion = data.ModelVersion
 		}
 		r.runRepo.mu.Unlock()
 	}
@@ -379,7 +431,8 @@ func (r *raceDispatchQueryRepository) SelectLegacyInferenceIngestionProcessingJo
 	if r.job.ProcessingRunID != nil && strings.TrimSpace(*r.job.ProcessingRunID) != "" {
 		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
 	}
-	return r.job, nil
+	job := r.job
+	return job, nil
 }
 
 type raceDispatchFixtureState struct {

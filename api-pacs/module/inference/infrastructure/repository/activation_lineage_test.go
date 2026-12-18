@@ -36,6 +36,7 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 		"markQueuedPending": markQueuedIfPendingSQL,
 		"markQueuedFailed":  markQueuedFromFailedRetrySQL,
 		"correlateStudyJob": correlateStudyServiceJobSQL,
+		"updateProcessing":  updateProcessingJobSQL,
 	} {
 		if strings.Contains(query, "::") {
 			t.Fatalf("%s contains :: cast (use CAST(... AS ...)): %s", name, query)
@@ -45,6 +46,7 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 	require.Contains(t, markQueuedFromFailedRetrySQL, "MAX(m.attempt)")
 	require.Contains(t, markQueuedFromFailedRetrySQL, "a.attempt_id = :attempt_id")
 	require.Contains(t, markQueuedFromFailedRetrySQL, "j.processing_run_id IS NULL")
+	require.Contains(t, updateProcessingJobSQL, "study_service_job_id = CAST(:study_service_job_id AS text)")
 }
 
 func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {
