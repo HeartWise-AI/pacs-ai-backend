@@ -684,18 +684,10 @@ func NewDeploymentCutoverService(db *sqlx.DB, siteID string) *medlog.CutoverServ
 	if db == nil {
 		return nil
 	}
-	normalizedSite := strings.TrimSpace(siteID)
-	if normalizedSite != "" {
-		if site, err := medlog.NormalizeCutoverSiteID(normalizedSite); err == nil {
-			normalizedSite = site
-		} else {
-			normalizedSite = strings.ToLower(normalizedSite)
-		}
-	}
 	return &medlog.CutoverService{
 		Store:  &medlog.PostgresCutoverStore{DB: db},
 		A5:     &deploymentaudit.PreflightInspector{DB: db},
-		SiteID: normalizedSite,
+		SiteID: strings.ToLower(strings.TrimSpace(siteID)),
 	}
 }
 
@@ -705,16 +697,8 @@ func NewDeploymentAuditHistoryStore(db *sqlx.DB, selection string, siteID string
 	if db == nil {
 		return nil
 	}
-	normalizedSite := strings.TrimSpace(siteID)
-	if normalizedSite != "" {
-		if site, err := medlog.NormalizeCutoverSiteID(normalizedSite); err == nil {
-			normalizedSite = site
-		} else {
-			normalizedSite = strings.ToLower(normalizedSite)
-		}
-	}
 	a5 := &deploymentaudit.PostgresStore{DB: db}
-	med := &medlog.DeploymentHistoryStore{DB: db, SiteID: normalizedSite}
+	med := &medlog.DeploymentHistoryStore{DB: db, SiteID: strings.ToLower(strings.TrimSpace(siteID))}
 	return &deploymentaudit.ModeHistoryStore{
 		Mode:   selection,
 		A5:     a5,
