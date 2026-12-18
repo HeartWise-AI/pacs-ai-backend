@@ -25,12 +25,13 @@ import (
 )
 
 type memoryActivationLineage struct {
-	mu          sync.Mutex
-	activations map[string]entity.DeploymentActivation
-	jobBindings []infraRepository.JobActivationBinding
-	activeJob   map[string]infraRepository.JobActivationBinding
-	runEvidence map[string]infraRepository.PredictionActivationEvidence
-	bindErr     error
+	mu                     sync.Mutex
+	activations            map[string]entity.DeploymentActivation
+	jobBindings            []infraRepository.JobActivationBinding
+	activeJob              map[string]infraRepository.JobActivationBinding
+	runEvidence            map[string]infraRepository.PredictionActivationEvidence
+	bindErr                error
+	terminalClinicalEvents int
 }
 
 func newMemoryActivationLineage() *memoryActivationLineage {

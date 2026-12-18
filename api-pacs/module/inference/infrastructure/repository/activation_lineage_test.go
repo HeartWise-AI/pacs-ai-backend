@@ -214,37 +214,47 @@ func TestSelectPredictionActivationByRunPrefersLatestEvenWhenUnsealed(t *testing
 	}}
 	repository := &InferenceCommandRepository{PostgresSQLDBHandlerInterface: handler}
 
-	evidence, err := repository.SelectPredictionActivationByRun("tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, "evt-b", evidence.EventID)
-	require.True(t, evidence.Unsealed)
-	require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
-	require.Empty(t, evidence.ActivationID)
+	assertLatestUnknown := func(t *testing.T) {
+		t.Helper()
+		for i := 0; i < 3; i++ {
+			evidence, err := repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+			require.NoError(t, err)
+			require.Equal(t, "evt-b", evidence.EventID)
+			require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
+			require.Empty(t, evidence.ActivationID)
+			require.NotEqual(t, "act-a", evidence.ActivationID)
+		}
+	}
+
+	// Repeated reads while attempt B is unsealed / queued for worker processing.
+	assertLatestUnknown(t)
+
+	// During worker processing before materialization (still unsealed).
+	handler.events[1].Unsealed = true
+	assertLatestUnknown(t)
 
 	handler.events[1].Unsealed = false
 	handler.events[1].Rejected = true
-	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	assertLatestUnknown(t)
+	evidence, err := repository.SelectPredictionActivationByRun("tenant-a", "job-1")
 	require.NoError(t, err)
-	require.Equal(t, "evt-b", evidence.EventID)
 	require.True(t, evidence.Rejected)
-	require.Empty(t, evidence.ActivationID)
 
 	handler.events[1].Rejected = false
 	handler.events[1].ActivationID = sql.NullString{String: "act-b", Valid: true}
 	handler.events[1].Provenance = sql.NullString{String: entity.ActivationProvenanceTrusted, Valid: true}
 	handler.events[1].RegistrationID = sql.NullString{String: "reg-1", Valid: true}
-	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, "act-b", evidence.ActivationID)
-	require.Equal(t, entity.ActivationProvenanceTrusted, evidence.Provenance)
+	for i := 0; i < 3; i++ {
+		evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+		require.NoError(t, err)
+		require.Equal(t, "act-b", evidence.ActivationID)
+		require.Equal(t, entity.ActivationProvenanceTrusted, evidence.Provenance)
+		require.NotEqual(t, "act-a", evidence.ActivationID)
+	}
 
 	handler.events[1].Provenance = sql.NullString{String: entity.ActivationProvenanceUnknown, Valid: true}
 	handler.events[1].ActivationID = sql.NullString{}
-	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
-	require.Empty(t, evidence.ActivationID)
-	require.Equal(t, "evt-b", evidence.EventID)
+	assertLatestUnknown(t)
 }
 
 func TestStampDeploymentActivationRefreshesActivatedAt(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
@@ -16,10 +17,70 @@ import (
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
+// countingDockerSDK fails closed and counts any Docker surface touch.
+type countingDockerSDK struct {
+	dockerTypes.DockerSDKInterface
+	mu    sync.Mutex
+	calls int
+}
+
+func (sdk *countingDockerSDK) bump() {
+	sdk.mu.Lock()
+	sdk.calls++
+	sdk.mu.Unlock()
+}
+
+func (sdk *countingDockerSDK) Calls() int {
+	sdk.mu.Lock()
+	defer sdk.mu.Unlock()
+	return sdk.calls
+}
+
+func (sdk *countingDockerSDK) CreateContainer(context.Context, dockerTypes.CreateContainer) (string, error) {
+	sdk.bump()
+	return "", errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) GetContainerInfo(context.Context, string) (dockerTypes.GetContainerInfoResult, error) {
+	sdk.bump()
+	return dockerTypes.GetContainerInfoResult{}, errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) PullImage(context.Context, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) RemoveContainer(context.Context, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) RestartContainer(context.Context, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) StartContainer(context.Context, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) StopContainer(context.Context, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+func (sdk *countingDockerSDK) RenameContainer(context.Context, string, string) error {
+	sdk.bump()
+	return errors.New("unexpected docker call")
+}
+
 type raceDispatchRunRepository struct {
 	domainRepository.InferenceProcessingRunRepositoryInterface
 	mu        sync.Mutex
+	run       entity.InferenceIngestionProcessingRun
 	execution entity.InferenceIngestionProcessingJob
+	onTerminal func(job entity.InferenceIngestionProcessingJob)
+}
+
+func (r *raceDispatchRunRepository) SelectProcessingRun(context.Context, string, string) (entity.InferenceIngestionProcessingRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.run, nil
 }
 
 func (r *raceDispatchRunRepository) SelectProcessingRunExecution(context.Context, string, string, string, string) (entity.InferenceIngestionProcessingJob, error) {
@@ -28,13 +89,40 @@ func (r *raceDispatchRunRepository) SelectProcessingRunExecution(context.Context
 	return r.execution, nil
 }
 
-func (r *raceDispatchRunRepository) setStatus(status entity.InferenceIngestionProcessingJobStatus, studyServiceJobID *string) {
+func (r *raceDispatchRunRepository) ApplyProcessingRunExecutionTransition(
+	_ context.Context,
+	data repositoryTypes.ApplyInferenceIngestionProcessingTransition,
+) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.execution.Status = status
-	if studyServiceJobID != nil {
-		r.execution.StudyServiceJobID = studyServiceJobID
+	if !r.execution.Status.CanTransitionTo(data.Status) {
+		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "ignored"}, nil
 	}
+	wasTerminal := r.execution.Status.IsTerminal()
+	previous := r.execution.Status
+	r.execution.Status = data.Status
+	if data.StudyServiceJobID != nil {
+		r.execution.StudyServiceJobID = data.StudyServiceJobID
+	}
+	if data.ModelVersion != nil {
+		r.execution.ModelVersion = data.ModelVersion
+	}
+	if data.Modality != nil {
+		r.execution.Modality = data.Modality
+	}
+	if data.EventID != nil {
+		r.execution.LastEventID = data.EventID
+	}
+	if data.EventSequence != nil {
+		r.execution.LastEventSequence = data.EventSequence
+	}
+	changed := previous != data.Status || data.StudyServiceJobID != nil
+	if data.Status.IsTerminal() && !wasTerminal && r.onTerminal != nil {
+		r.onTerminal(r.execution)
+	}
+	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
+		Outcome: "applied", Changed: changed, Execution: r.execution, Run: r.run,
+	}, nil
 }
 
 type raceDispatchCommandRepository struct {
@@ -44,21 +132,61 @@ type raceDispatchCommandRepository struct {
 	executionInserts []repositoryTypes.AddInferenceIngestionProcessingJob
 	updateErr        error
 	insertErr        error
-	dockerCalls      int
+	query            *raceDispatchQueryRepository
+	runRepo          *raceDispatchRunRepository
+	afterInsert      func(repositoryTypes.AddInferenceIngestionProcessingJob)
+	onTerminal       func(job entity.InferenceIngestionProcessingJob)
 }
 
 func (r *raceDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.executionUpdates = append(r.executionUpdates, data)
-	return r.updateErr
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		r.runRepo.execution.Status = data.Status
+		if data.StudyServiceJobID != nil {
+			r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+		}
+		r.runRepo.mu.Unlock()
+	}
+	if r.query != nil {
+		wasTerminal := r.query.job.Status.IsTerminal()
+		r.query.job.Status = data.Status
+		if data.StudyServiceJobID != nil {
+			r.query.job.StudyServiceJobID = data.StudyServiceJobID
+		}
+		if data.Status.IsTerminal() && !wasTerminal && r.onTerminal != nil {
+			r.onTerminal(r.query.job)
+		}
+	}
+	return nil
 }
 
 func (r *raceDispatchCommandRepository) InsertInferenceIngestionProcessingJob(data repositoryTypes.AddInferenceIngestionProcessingJob) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r.insertErr != nil {
+		err := r.insertErr
+		r.mu.Unlock()
+		return err
+	}
 	r.executionInserts = append(r.executionInserts, data)
-	return r.insertErr
+	if r.query != nil {
+		r.query.job = entity.InferenceIngestionProcessingJob{
+			ID: data.ID, CandidateID: data.CandidateID, TenantID: data.TenantID,
+			ModelName: data.ModelName, ModelVersion: data.ModelVersion, Modality: data.Modality,
+			Status: data.Status, StudyServiceJobID: data.StudyServiceJobID,
+		}
+	}
+	after := r.afterInsert
+	r.mu.Unlock()
+	if after != nil {
+		after(data)
+	}
+	return nil
 }
 
 func (r *raceDispatchCommandRepository) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {
@@ -67,16 +195,57 @@ func (r *raceDispatchCommandRepository) UpdateCandidateDispatchState(repositoryT
 
 type raceDispatchQueryRepository struct {
 	domainRepository.InferenceQueryRepositoryInterface
-	job entity.InferenceIngestionProcessingJob
+	mu        sync.Mutex
+	candidate entity.InferenceIngestionCandidate
+	job       entity.InferenceIngestionProcessingJob
+	missing   bool
+}
+
+func (r *raceDispatchQueryRepository) SelectInferenceIngestionCandidateByID(string) (entity.InferenceIngestionCandidate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.candidate, nil
 }
 
 func (r *raceDispatchQueryRepository) SelectInferenceIngestionProcessingJobByCandidateModel(string, string) (entity.InferenceIngestionProcessingJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.missing || r.job.ID == "" {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
 	return r.job, nil
 }
 
-func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessingJobStatus) (
-	*InferenceCommandService, *memoryActivationLineage, *raceDispatchRunRepository, *raceDispatchCommandRepository, entity.InferenceIngestionCandidate, entity.InferenceIngestionJob, serviceTypes.DispatchStudyRequest, serviceTypes.DispatchStudyResponse,
-) {
+type raceDispatchFixtureState struct {
+	service   *InferenceCommandService
+	store     *memoryActivationLineage
+	runRepo   *raceDispatchRunRepository
+	cmdRepo   *raceDispatchCommandRepository
+	queryRepo *raceDispatchQueryRepository
+	docker    *countingDockerSDK
+	candidate entity.InferenceIngestionCandidate
+	job       entity.InferenceIngestionJob
+	request   serviceTypes.DispatchStudyRequest
+	response  serviceTypes.DispatchStudyResponse
+}
+
+func (f *raceDispatchFixtureState) sealUnknownTerminal(job entity.InferenceIngestionProcessingJob) {
+	ssJob := trimmedPointerValue(job.StudyServiceJobID)
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	key := job.TenantID + "/" + job.ID
+	if existing, ok := f.store.runEvidence[key]; ok && existing.EventType == "human-output" {
+		return
+	}
+	f.store.runEvidence[key] = infraRepository.PredictionActivationEvidence{
+		RunID: job.ID, EventID: "evt-" + job.ID, EventType: "human-output",
+		Provenance:        entity.ActivationProvenanceUnknown,
+		StudyServiceJobID: ssJob, SourceJobID: job.ID,
+	}
+	f.store.terminalClinicalEvents++
+}
+
+func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessingJobStatus) *raceDispatchFixtureState {
 	t.Helper()
 	t.Setenv("PACS_SITE_ID", "site-a")
 	store := newMemoryActivationLineage()
@@ -84,148 +253,246 @@ func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessin
 		ActivationID: "act-dispatch", ActivationSeq: 1, TenantID: "tenant-a", RegistrationID: "reg-1",
 		ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
 	})
+	processingRunID := "run-1"
 	executionID := "exec-1"
-	ssJob := "ss-job-1"
-	runRepo := &raceDispatchRunRepository{execution: entity.InferenceIngestionProcessingJob{
-		ID: executionID, CandidateID: "cand-1", TenantID: "tenant-a", ModelName: "DeepCORO", Status: status,
-	}}
-	cmdRepo := &raceDispatchCommandRepository{}
-	service := &InferenceCommandService{
-		ActivationLineage:                          store,
-		InferenceProcessingRunRepositoryInterface:  runRepo,
-		InferenceCommandRepositoryInterface:        cmdRepo,
-		InferenceQueryRepositoryInterface:          &raceDispatchQueryRepository{},
+	fixture := &raceDispatchFixtureState{
+		store: store,
+		docker: &countingDockerSDK{},
+		candidate: entity.InferenceIngestionCandidate{
+			ID: "cand-1", TenantID: "tenant-a", StudyInstanceUID: "study-1", IngestionJobID: "ingestion-1",
+		},
+		job: entity.InferenceIngestionJob{ID: "ingestion-1", ModelName: "DeepCORO", ModelVersion: "1.0.0"},
+		request: serviceTypes.DispatchStudyRequest{
+			ProcessingRunID: &processingRunID,
+			Modality:        "XA",
+			Deployment: &entity.ActiveDeployment{
+				TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-dispatch", ActivationSeq: 1,
+				ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
+			},
+		},
+		response: serviceTypes.DispatchStudyResponse{JobID: "ss-job-1"},
 	}
-	candidate := entity.InferenceIngestionCandidate{ID: "cand-1", TenantID: "tenant-a"}
-	job := entity.InferenceIngestionJob{ID: "ingestion-1", ModelName: "DeepCORO", ModelVersion: "1.0.0"}
-	runID := "run-1"
-	request := serviceTypes.DispatchStudyRequest{
-		ProcessingRunID: &runID,
-		Modality:        "XA",
-		Deployment: &entity.ActiveDeployment{
-			TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-dispatch", ActivationSeq: 1,
-			ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
+	runRepo := &raceDispatchRunRepository{
+		run: entity.InferenceIngestionProcessingRun{
+			ID: processingRunID, TenantID: "tenant-a", StudyInstanceUID: "study-1",
+			Phase: entity.InferenceIngestionProcessingRunPhaseProcessing,
+		},
+		execution: entity.InferenceIngestionProcessingJob{
+			ID: executionID, ProcessingRunID: &processingRunID, CandidateID: "cand-1",
+			TenantID: "tenant-a", ModelName: "DeepCORO", Status: status,
 		},
 	}
-	response := serviceTypes.DispatchStudyResponse{JobID: ssJob}
-	return service, store, runRepo, cmdRepo, candidate, job, request, response
+	queryRepo := &raceDispatchQueryRepository{candidate: fixture.candidate}
+	cmdRepo := &raceDispatchCommandRepository{query: queryRepo, runRepo: runRepo}
+	runRepo.onTerminal = fixture.sealUnknownTerminal
+	cmdRepo.onTerminal = fixture.sealUnknownTerminal
+	fixture.runRepo = runRepo
+	fixture.cmdRepo = cmdRepo
+	fixture.queryRepo = queryRepo
+	fixture.service = &InferenceCommandService{
+		ActivationLineage:                         store,
+		InferenceProcessingRunRepositoryInterface: runRepo,
+		InferenceCommandRepositoryInterface:       cmdRepo,
+		InferenceQueryRepositoryInterface:         queryRepo,
+		DockerSDKInterface:                        fixture.docker,
+	}
+	return fixture
 }
 
-func sealUnknownTerminal(store *memoryActivationLineage, jobID, studyServiceJobID string) {
-	store.runEvidence["tenant-a/"+jobID] = infraRepository.PredictionActivationEvidence{
-		RunID: jobID, EventID: "evt-" + jobID, EventType: "human-output",
-		Provenance: entity.ActivationProvenanceUnknown,
-		StudyServiceJobID: studyServiceJobID, SourceJobID: jobID,
+func (f *raceDispatchFixtureState) processingCallback(status, studyServiceJobID string) serviceTypes.HandleStudyServiceProcessingCallback {
+	return serviceTypes.HandleStudyServiceProcessingCallback{
+		CandidateID:        f.candidate.ID,
+		PayloadCandidateID: f.candidate.ID,
+		TenantID:           f.candidate.TenantID,
+		IngestionJobID:     f.candidate.IngestionJobID,
+		ProcessingRunID:    trimmedPointerValue(f.request.ProcessingRunID),
+		StudyInstanceUID:   f.candidate.StudyInstanceUID,
+		ModelName:          f.job.ModelName,
+		ModelVersion:       f.job.ModelVersion,
+		Modality:           f.request.Modality,
+		Status:             status,
+		StudyServiceJobID:  studyServiceJobID,
 	}
 }
 
 func TestRecordQueuedDispatchBindsAfterEarlyCompletedCallback(t *testing.T) {
-	service, store, runRepo, cmdRepo, candidate, job, request, response := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusCompleted)
-	ssJob := response.JobID
-	runRepo.setStatus(entity.InferenceIngestionProcessingJobStatusCompleted, &ssJob)
-	sealUnknownTerminal(store, "exec-1", ssJob)
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
 
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Equal(t, "exec-1:ss-job-1", store.jobBindings[0].AttemptID)
-	require.Equal(t, "act-dispatch", store.jobBindings[0].ActivationID)
-	require.Empty(t, cmdRepo.executionUpdates, "must not rewrite terminal status back to queued")
+	result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), f.processingCallback("completed", f.response.JobID))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusCompleted, f.runRepo.execution.Status)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
+	require.Equal(t, entity.ActivationProvenanceUnknown, f.store.runEvidence["tenant-a/exec-1"].Provenance)
 
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "exec-1:ss-job-1", f.store.jobBindings[0].AttemptID)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+	require.Empty(t, f.cmdRepo.executionUpdates, "must not rewrite terminal status back to queued")
+
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
 	require.NoError(t, err)
 	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
 	require.Equal(t, "act-dispatch", view.ActivationID)
 	require.Equal(t, "evt-exec-1", view.EventID)
+	require.Equal(t, 1, f.store.terminalClinicalEvents, "sealed unknown event must not be rewritten")
+	require.Zero(t, f.docker.Calls())
 }
 
 func TestRecordQueuedDispatchBindsAfterEarlyRunningCallback(t *testing.T) {
-	service, store, runRepo, cmdRepo, candidate, job, request, response := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusRunning)
-	ssJob := response.JobID
-	runRepo.setStatus(entity.InferenceIngestionProcessingJobStatusRunning, &ssJob)
+	// Simulate the post-queued / pre-bind window: status already advanced to
+	// queued with study-service correlation, but activation binding is missing.
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusQueued)
+	ssJob := f.response.JobID
+	f.runRepo.execution.StudyServiceJobID = &ssJob
+	require.Empty(t, f.store.jobBindings)
 
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Equal(t, "act-dispatch", store.jobBindings[0].ActivationID)
-	require.Empty(t, cmdRepo.executionUpdates)
+	result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), f.processingCallback("running", ssJob))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusRunning, f.runRepo.execution.Status)
+	require.Zero(t, f.store.terminalClinicalEvents)
+	require.Empty(t, f.store.jobBindings, "RUNNING must arrive before activation binding")
 
-	store.runEvidence["tenant-a/exec-1"] = infraRepository.PredictionActivationEvidence{
-		RunID: "exec-1", EventID: "evt-start", EventType: "inference-start",
-		Provenance: entity.ActivationProvenanceUnknown,
-		StudyServiceJobID: ssJob, SourceJobID: "exec-1",
-	}
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+	require.Empty(t, f.cmdRepo.executionUpdates)
+
+	result, err = f.service.HandleStudyServiceProcessingCallback(context.Background(), f.processingCallback("completed", ssJob))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
+
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
 	require.NoError(t, err)
 	require.Equal(t, "act-dispatch", view.ActivationID)
+	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
+	require.Zero(t, f.docker.Calls())
 }
 
 func TestRecordQueuedDispatchBindsWhenCallbackBetweenQueuedAndBind(t *testing.T) {
-	service, store, runRepo, cmdRepo, candidate, job, request, response := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+	// Queued status already persisted with study-service correlation, but the
+	// activation binding has not landed yet (the historic race window).
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusQueued)
+	ssJob := f.response.JobID
+	f.runRepo.execution.StudyServiceJobID = &ssJob
+	require.Empty(t, f.store.jobBindings)
 
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Len(t, cmdRepo.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, cmdRepo.executionUpdates[0].Status)
+	result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), f.processingCallback("completed", ssJob))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
+	require.Empty(t, f.store.jobBindings, "terminal callback arrived before activation binding")
+	require.Equal(t, entity.ActivationProvenanceUnknown, f.store.runEvidence["tenant-a/exec-1"].Provenance)
 
-	ssJob := response.JobID
-	runRepo.setStatus(entity.InferenceIngestionProcessingJobStatusCompleted, &ssJob)
-	sealUnknownTerminal(store, "exec-1", ssJob)
-	cmdRepo.executionUpdates = nil
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+	require.Empty(t, f.cmdRepo.executionUpdates)
+	require.Empty(t, f.cmdRepo.executionInserts)
 
-	// Duplicate dispatch acceptance after early completion must reaffirm binding
-	// without rewriting status or inserting a new execution.
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Empty(t, cmdRepo.executionUpdates)
-	require.Empty(t, cmdRepo.executionInserts)
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+	require.NoError(t, err)
+	require.Equal(t, "act-dispatch", view.ActivationID)
+	require.Equal(t, "evt-exec-1", view.EventID)
+	require.Equal(t, 1, f.store.terminalClinicalEvents, "sealed unknown MedLog event must not be rewritten")
+	require.Zero(t, f.docker.Calls())
+}
 
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+func TestDuplicateDispatchAfterEarlyCompletionIsIdempotent(t *testing.T) {
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+
+	result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), f.processingCallback("completed", f.response.JobID))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
+
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.store.jobBindings, 1)
+	require.Empty(t, f.cmdRepo.executionInserts)
+	require.Empty(t, f.cmdRepo.executionUpdates)
+	require.Equal(t, 1, f.store.terminalClinicalEvents, "duplicate dispatch must not emit another clinical event")
+	require.Zero(t, f.docker.Calls())
+
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
 	require.NoError(t, err)
 	require.Equal(t, "act-dispatch", view.ActivationID)
 }
 
-func TestDuplicateDispatchAfterEarlyCompletionIsIdempotent(t *testing.T) {
-	service, store, runRepo, cmdRepo, candidate, job, request, response := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusCompleted)
-	ssJob := response.JobID
-	runRepo.setStatus(entity.InferenceIngestionProcessingJobStatusCompleted, &ssJob)
-	sealUnknownTerminal(store, "exec-1", ssJob)
+func TestNonProcessingRunInsertBindWindowReconcilesEarlyCallback(t *testing.T) {
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+	f.request.ProcessingRunID = nil
+	f.queryRepo.missing = true
 
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Empty(t, cmdRepo.executionInserts)
-	require.Empty(t, cmdRepo.executionUpdates)
-	require.Zero(t, cmdRepo.dockerCalls)
+	f.cmdRepo.afterInsert = func(inserted repositoryTypes.AddInferenceIngestionProcessingJob) {
+		f.queryRepo.mu.Lock()
+		f.queryRepo.missing = false
+		f.queryRepo.mu.Unlock()
+		callback := f.processingCallback("completed", f.response.JobID)
+		callback.ProcessingRunID = ""
+		result, err := f.service.HandleStudyServiceProcessingCallback(context.Background(), callback)
+		require.NoError(t, err)
+		require.Equal(t, "applied", result.Outcome)
+		require.Equal(t, entity.InferenceIngestionProcessingJobStatusCompleted, f.queryRepo.job.Status)
+		require.Equal(t, 1, f.store.terminalClinicalEvents)
+		require.Empty(t, f.store.jobBindings, "binding must not exist yet in the insert→bind window")
+	}
+
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.cmdRepo.executionInserts, 1)
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+
+	jobID := f.cmdRepo.executionInserts[0].ID
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", jobID)
+	require.NoError(t, err)
+	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
+	require.Equal(t, "act-dispatch", view.ActivationID)
+	require.Equal(t, 1, f.store.terminalClinicalEvents)
+	require.Zero(t, f.docker.Calls())
 }
 
 func TestRecordQueuedDispatchRetriesAfterBindingFailure(t *testing.T) {
-	service, store, _, cmdRepo, candidate, job, request, response := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
-	store.bindErr = errors.New("mirror unavailable")
+	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+	f.store.bindErr = errors.New("mirror unavailable")
 
-	err := service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response)
+	err := f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response)
 	require.Error(t, err)
-	require.Empty(t, store.jobBindings)
-	require.Empty(t, cmdRepo.executionUpdates, "status must not advance when bind fails first")
+	require.Empty(t, f.store.jobBindings)
+	require.Empty(t, f.cmdRepo.executionUpdates, "status must not advance when bind fails first")
 
-	store.bindErr = nil
-	require.NoError(t, service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request, response))
-	require.Len(t, store.jobBindings, 1)
-	require.Equal(t, "act-dispatch", store.jobBindings[0].ActivationID)
-	require.Len(t, cmdRepo.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, cmdRepo.executionUpdates[0].Status)
+	f.store.bindErr = nil
+	require.NoError(t, f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, f.response))
+	require.Len(t, f.store.jobBindings, 1)
+	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
+	require.Len(t, f.cmdRepo.executionUpdates, 1)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.cmdRepo.executionUpdates[0].Status)
 
-	// Unbound attempt must not inherit a prior attempt while bind is missing.
-	store.bindErr = errors.New("mirror unavailable")
-	request2 := request
+	f.store.bindErr = errors.New("mirror unavailable")
 	response2 := serviceTypes.DispatchStudyResponse{JobID: "ss-job-2"}
-	err = service.recordQueuedProcessingDispatch(context.Background(), candidate, job, request2, response2)
+	err = f.service.recordQueuedProcessingDispatch(context.Background(), f.candidate, f.job, f.request, response2)
 	require.Error(t, err)
-	_, ok := store.ActiveBinding("exec-1")
+	_, ok := f.store.ActiveBinding("exec-1")
 	require.False(t, ok)
-	sealUnknownTerminal(store, "exec-1", "ss-job-2")
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
+
+	// Terminal evidence for the unbound attempt must stay unknown — never inherit
+	// attempt 1's activation while attempt 2's binding is missing.
+	f.store.mu.Lock()
+	f.store.runEvidence["tenant-a/exec-1"] = infraRepository.PredictionActivationEvidence{
+		RunID: "exec-1", EventID: "evt-exec-1", EventType: "human-output",
+		Provenance: entity.ActivationProvenanceUnknown,
+		StudyServiceJobID: "ss-job-2", SourceJobID: "exec-1",
+	}
+	f.store.terminalClinicalEvents++
+	f.store.mu.Unlock()
+	view, err := f.service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "exec-1")
 	require.NoError(t, err)
 	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
 	require.Empty(t, view.ActivationID)
+	require.Zero(t, f.docker.Calls())
 }
 
 func TestLookupDoesNotLeakEventMetadataForRestrictedUnknown(t *testing.T) {
@@ -263,18 +530,35 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-a", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-a", ActivationSeq: 1,
 	}))
+	ctx := lineageReadCtx("tenant-a")
 
-	// Latest attempt B is unsealed: must not return A's activation.
+	assertNoInheritance := func(t *testing.T) {
+		t.Helper()
+		for i := 0; i < 3; i++ {
+			view, err := service.LookupPredictionActivation(ctx, "tenant-a", "job-1")
+			require.NoError(t, err)
+			require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
+			require.Empty(t, view.ActivationID)
+			require.NotEqual(t, "act-a", view.ActivationID)
+			require.Equal(t, "evt-b", view.EventID)
+		}
+	}
+
+	// Queued / unsealed attempt B: repeated reads never inherit A.
 	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
 		RunID: "job-1", EventID: "evt-b", EventType: "human-output",
 		Provenance: entity.ActivationProvenanceUnknown, Unsealed: true,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
-	require.Empty(t, view.ActivationID)
-	require.Equal(t, "evt-b", view.EventID)
+	assertNoInheritance(t)
+
+	// During worker processing before materialization (still unsealed).
+	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
+		RunID: "job-1", EventID: "evt-b", EventType: "human-output",
+		Provenance: entity.ActivationProvenanceUnknown, Unsealed: true,
+		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
+	}
+	assertNoInheritance(t)
 
 	// Rejected B also stays unknown (no inheritance of A).
 	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
@@ -282,10 +566,7 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 		Provenance: entity.ActivationProvenanceUnknown, Rejected: true,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
-	view, err = service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
-	require.Empty(t, view.ActivationID)
+	assertNoInheritance(t)
 
 	// Explicit unknown for B.
 	store.runEvidence["tenant-a/job-1"] = infraRepository.PredictionActivationEvidence{
@@ -293,12 +574,9 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 		Provenance: entity.ActivationProvenanceUnknown,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
-	view, err = service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
-	require.Empty(t, view.ActivationID)
+	assertNoInheritance(t)
 
-	// After B binds and materializes, Lookup returns B — still not A.
+	// After B binds and materializes, repeated reads consistently return B.
 	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-b", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-b", ActivationSeq: 2,
 	}))
@@ -308,8 +586,11 @@ func TestLookupUnmaterializedEvidenceDoesNotInheritOlderActivation(t *testing.T)
 		Provenance: entity.ActivationProvenanceTrusted,
 		StudyServiceJobID: "ss-b", SourceJobID: "job-1",
 	}
-	view, err = service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "job-1")
-	require.NoError(t, err)
-	require.Equal(t, "act-b", view.ActivationID)
-	require.NotEqual(t, "act-a", view.ActivationID)
+	for i := 0; i < 3; i++ {
+		view, err := service.LookupPredictionActivation(ctx, "tenant-a", "job-1")
+		require.NoError(t, err)
+		require.Equal(t, "act-b", view.ActivationID)
+		require.NotEqual(t, "act-a", view.ActivationID)
+		require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
+	}
 }
