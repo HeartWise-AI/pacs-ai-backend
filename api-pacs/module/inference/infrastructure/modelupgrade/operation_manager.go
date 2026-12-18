@@ -127,6 +127,11 @@ type OperationManager struct {
 
 	deferredMu         sync.Mutex
 	deferredInterrupts map[string]entity.InferenceModelDeploymentOperation
+
+	activeRunsMu sync.Mutex
+	activeRuns   map[string]struct{} // locally executing Start/run ownership
+
+	recoveryCancel context.CancelFunc
 }
 
 func NewOperationManager(
@@ -174,6 +179,7 @@ func NewOperationManagerWithAudit(
 		launch:             func(run func()) { go run() },
 		sleep:              time.Sleep,
 		deferredInterrupts: make(map[string]entity.InferenceModelDeploymentOperation),
+		activeRuns:         make(map[string]struct{}),
 	}
 	if publisher != nil {
 		manager.publications = make(chan entity.InferenceModelDeploymentOperation, publicationQueueSize)
@@ -252,7 +258,11 @@ func (manager *OperationManager) Start(
 		"[model-deployment] event=accepted deployment_id=%s tenant_id=%s model_id=%s version_id=%s actor_user_id=%s",
 		operation.ID, operation.TenantID, operation.ModelID, operation.CatalogVersionID, operation.ActorUserID,
 	)
-	manager.launch(func() { manager.run(operation) })
+	manager.markActiveRun(operation.ID)
+	manager.launch(func() {
+		defer manager.clearActiveRun(operation.ID)
+		manager.run(operation)
+	})
 	return operation, nil
 }
 
@@ -298,7 +308,7 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 			)
 			continue
 		}
-		if err := manager.interruptNonTerminal(operation); err != nil {
+		if _, err := manager.interruptNonTerminal(operation); err != nil {
 			reconciliationErrors = append(reconciliationErrors, err)
 		}
 	}
@@ -332,27 +342,54 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 	manager.deferredMu.Unlock()
 
 	var joined error
-	for _, operation := range pending {
-		if manager.auditBlocksOperation(ctx, operation) {
-			continue
-		}
-		if err := manager.interruptNonTerminal(operation); err != nil {
+	for _, deferred := range pending {
+		live, err := manager.repository.SelectInferenceModelDeploymentOperation(ctx, deferred.ID)
+		if err != nil {
+			if err.Error() == apiError.MissingRecord {
+				manager.clearDeferredInterrupt(deferred.ID)
+				continue
+			}
 			joined = errors.Join(joined, err)
 			continue
 		}
-		manager.clearDeferredInterrupt(operation.ID)
+		if live.TenantID != deferred.TenantID || live.ModelID != deferred.ModelID {
+			manager.clearDeferredInterrupt(deferred.ID)
+			continue
+		}
+		if live.Terminal() {
+			manager.clearDeferredInterrupt(deferred.ID)
+			continue
+		}
+		if manager.isActiveRun(live.ID) {
+			// Local Start/run ownership acquired during the delay — do not interrupt.
+			continue
+		}
+		if manager.auditBlocksOperation(ctx, live) {
+			continue
+		}
+		done, err := manager.interruptNonTerminal(live)
+		if err != nil {
+			joined = errors.Join(joined, err)
+			continue
+		}
+		if done {
+			manager.clearDeferredInterrupt(live.ID)
+		}
 	}
 	return joined
 }
 
-func (manager *OperationManager) interruptNonTerminal(operation entity.InferenceModelDeploymentOperation) error {
+// interruptNonTerminal advances a non-terminal operation to interrupted.
+// done is false when ingestion recovery was launched asynchronously; callers
+// must keep deferred tracking until recoverInterrupted persists durably.
+func (manager *OperationManager) interruptNonTerminal(operation entity.InferenceModelDeploymentOperation) (done bool, err error) {
 	// Capture only operations present at startup. A managed refresh pulls
 	// the registry back from this API, so it must not block HTTP startup.
 	if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
 		operation.Stage == UpgradeStagePrepare || operation.Stage == UpgradeStageActivate) {
-		manager.launch(func() { manager.recoverInterrupted(operation) })
-		manager.clearDeferredInterrupt(operation.ID)
-		return nil
+		opCopy := operation
+		manager.launch(func() { manager.recoverInterrupted(opCopy) })
+		return false, nil
 	}
 	now := manager.now().UnixMilli()
 	operation.Status = entity.InferenceModelDeploymentOperationInterrupted
@@ -364,25 +401,48 @@ func (manager *OperationManager) interruptNonTerminal(operation entity.Inference
 	prepareCtx, prepareCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
 	if prepareErr := manager.prepareAudit(prepareCtx, operation); prepareErr != nil {
 		prepareCancel()
-		return fmt.Errorf("deployment %s audit prepare: %w", operation.ID, prepareErr)
+		return false, fmt.Errorf("deployment %s audit prepare: %w", operation.ID, prepareErr)
 	}
 	prepareCancel()
 	if updateErr := manager.updateOnce(operation); updateErr != nil {
 		failCtx, failCancel := context.WithTimeout(context.Background(), manager.config.PersistenceTimeout)
 		_ = manager.handleFirestoreWriteFailure(failCtx, operation, updateErr)
 		failCancel()
-		return fmt.Errorf("deployment %s: %w", operation.ID, updateErr)
+		return false, fmt.Errorf("deployment %s: %w", operation.ID, updateErr)
 	}
 	if auditErr := manager.recordAuditWithRetry(operation); auditErr != nil {
-		return fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr)
+		return false, fmt.Errorf("deployment %s audit: %w", operation.ID, auditErr)
 	}
 	manager.publish(operation)
 	log.Printf(
 		"[model-deployment] event=interrupted deployment_id=%s tenant_id=%s model_id=%s",
 		operation.ID, operation.TenantID, operation.ModelID,
 	)
-	manager.clearDeferredInterrupt(operation.ID)
-	return nil
+	return true, nil
+}
+
+// StartBackgroundRecovery starts the cancellable MedLog recovery loop owned by
+// this manager. StopBackgroundRecovery cancels it for orderly shutdown.
+func (manager *OperationManager) StartBackgroundRecovery(parent context.Context, interval time.Duration) {
+	if manager == nil {
+		return
+	}
+	if _, ok := manager.intentWriter(); !ok {
+		return
+	}
+	manager.StopBackgroundRecovery()
+	ctx, cancel := context.WithCancel(parent)
+	manager.recoveryCancel = cancel
+	go manager.RunBackgroundRecovery(ctx, interval)
+}
+
+// StopBackgroundRecovery cancels the background recovery loop, if running.
+func (manager *OperationManager) StopBackgroundRecovery() {
+	if manager == nil || manager.recoveryCancel == nil {
+		return
+	}
+	manager.recoveryCancel()
+	manager.recoveryCancel = nil
 }
 
 // RunBackgroundRecovery periodically reconciles MedLog intents and deferred
@@ -394,6 +454,10 @@ func (manager *OperationManager) RunBackgroundRecovery(ctx context.Context, inte
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
+	passTimeout := manager.config.PersistenceTimeout * 4
+	if passTimeout < 30*time.Second {
+		passTimeout = 30 * time.Second
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -401,10 +465,34 @@ func (manager *OperationManager) RunBackgroundRecovery(ctx context.Context, inte
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = manager.ReconcileAuditIntents(ctx)
-			_ = manager.ReconcileDeferredInterrupts(ctx)
+			passCtx, cancel := context.WithTimeout(ctx, passTimeout)
+			_ = manager.ReconcileAuditIntents(passCtx)
+			_ = manager.ReconcileDeferredInterrupts(passCtx)
+			cancel()
 		}
 	}
+}
+
+func (manager *OperationManager) markActiveRun(operationID string) {
+	manager.activeRunsMu.Lock()
+	defer manager.activeRunsMu.Unlock()
+	if manager.activeRuns == nil {
+		manager.activeRuns = make(map[string]struct{})
+	}
+	manager.activeRuns[operationID] = struct{}{}
+}
+
+func (manager *OperationManager) clearActiveRun(operationID string) {
+	manager.activeRunsMu.Lock()
+	defer manager.activeRunsMu.Unlock()
+	delete(manager.activeRuns, operationID)
+}
+
+func (manager *OperationManager) isActiveRun(operationID string) bool {
+	manager.activeRunsMu.Lock()
+	defer manager.activeRunsMu.Unlock()
+	_, ok := manager.activeRuns[operationID]
+	return ok
 }
 
 func (manager *OperationManager) recoverInterrupted(operation entity.InferenceModelDeploymentOperation) {
@@ -436,7 +524,9 @@ func (manager *OperationManager) recoverInterrupted(operation entity.InferenceMo
 	log.Printf("[model-deployment] event=interrupted deployment_id=%s jobs=%d operator_review=%t", operation.ID, count, err != nil)
 	if persistErr := manager.persistTerminal(operation); persistErr != nil {
 		log.Printf("[model-deployment] event=interrupted_persist_failed deployment_id=%s", operation.ID)
+		return
 	}
+	manager.clearDeferredInterrupt(operation.ID)
 }
 
 func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOperation) {

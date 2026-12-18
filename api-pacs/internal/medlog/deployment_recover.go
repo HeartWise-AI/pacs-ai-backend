@@ -66,7 +66,7 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 			}
 			seenEvents[intent.EventID] = struct{}{}
 
-			err := w.reconcileOne(ctx, w.Operations, intent, now)
+			owned, err := w.reconcileOne(ctx, w.Operations, intent, now)
 			if err == nil {
 				seen++
 				continue
@@ -82,7 +82,9 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 				joined = errors.Join(joined, err)
 				continue
 			}
-			if scheduleErr := w.scheduleOrExhaustRetry(ctx, intent, now, err); scheduleErr != nil {
+			// Use only the ownership claimed by THIS worker — never reload and
+			// adopt another worker's fencing credentials from the store.
+			if scheduleErr := w.scheduleOrExhaustRetry(ctx, owned, now, err); scheduleErr != nil {
 				joined = errors.Join(joined, err, scheduleErr)
 			} else {
 				joined = errors.Join(joined, err)
@@ -103,13 +105,11 @@ func (w *DeploymentWriter) ReconcileInterruptedWrites(ctx context.Context) error
 }
 
 func (w *DeploymentWriter) scheduleOrExhaustRetry(ctx context.Context, intent DeploymentIntent, now time.Time, cause error) error {
-	// Reload after claim so fencing_token/owner match the recovery worker.
-	current, err := w.Store.GetIntentByEventID(ctx, intent.EventID)
-	if err != nil {
-		w.markFailure(ErrCodeLocalUnavailable)
-		return err
+	// Ownership must be the immutable claim from this recovery pass. Reloading
+	// would let a stale worker adopt another worker's fencing token.
+	if intent.OwnerID == "" || intent.OwnerID != w.ownerID() || intent.FencingToken <= 0 {
+		return ErrStaleFencingToken
 	}
-	intent = current
 	maxRetries := intent.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = DefaultMaxRecoveryRetries
@@ -166,37 +166,37 @@ func (w *DeploymentWriter) reconcileOne(
 	operations OperationSequenceReader,
 	intent DeploymentIntent,
 	now time.Time,
-) error {
+) (DeploymentIntent, error) {
 	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
-		return nil
+		return intent, nil
 	}
 	owned, err := w.ensureRecoveryOwnership(ctx, intent, now)
 	if err != nil {
-		return err
+		return owned, err
 	}
 	intent = owned
 	switch intent.State {
 	case IntentMedLogAppended:
 		ok, err := w.casIntentState(ctx, intent, IntentMedLogAppended, IntentAcknowledged, "")
 		if err != nil {
-			return err
+			return intent, err
 		}
 		if !ok {
-			return nil
+			return intent, nil
 		}
 		_ = w.Store.ReleaseLease(ctx, intent.EventID, intent.OwnerID, intent.FencingToken)
-		return nil
+		return intent, nil
 	case IntentFirestoreCommitted:
-		return w.reconcileAppend(ctx, intent)
+		return intent, w.reconcileAppend(ctx, intent)
 	case IntentFirestoreAborted:
-		return w.reconcileAborted(ctx, intent)
+		return intent, w.reconcileAborted(ctx, intent)
 	case IntentFirestoreUncertain:
-		return w.reconcileUncertain(ctx, operations, intent, now)
+		return intent, w.reconcileUncertain(ctx, operations, intent, now)
 	case IntentPersisted:
-		return w.reconcilePersisted(ctx, operations, intent, now)
+		return intent, w.reconcilePersisted(ctx, operations, intent, now)
 	default:
 		log.Printf("[medlog-deployment] event=reconcile_unknown_state site_id=%s", intent.SiteID)
-		return nil
+		return intent, nil
 	}
 }
 
@@ -319,7 +319,7 @@ func (w *DeploymentWriter) reconcileAborted(ctx context.Context, intent Deployme
 	if err != nil {
 		return err
 	}
-	if err := w.appendDocument(ctx, rejected.doc, rejected.digest, rejected.dedupe); err != nil {
+	if err := w.appendDocument(ctx, rejected.doc, rejected.digest, rejected.dedupe, &intent); err != nil {
 		if errors.Is(err, ErrOutboxEvidenceMissing) {
 			w.markFailure(ErrCodeOutboxEvidence)
 			return err
@@ -431,7 +431,8 @@ func (w *DeploymentWriter) reconcileUncertain(
 }
 
 func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent DeploymentIntent) error {
-	stored, found, err := w.Store.GetOutboxDigest(ctx, intent.EventID)
+	evidenceID := DeploymentEvidenceEventID(intent.EventID, FactCommitted)
+	stored, found, err := w.Store.GetOutboxDigest(ctx, evidenceID)
 	if err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -446,13 +447,14 @@ func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent Deploymen
 			w.markFailure(ErrCodeValidationRejected)
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
-		if err := w.appendDocument(ctx, &doc, intent.PayloadDigest, intent.DedupeKey); err != nil {
+		doc.EventID = evidenceID
+		if err := w.appendDocument(ctx, &doc, intent.PayloadDigest, intent.DedupeKey, &intent); err != nil {
 			if errors.Is(err, ErrOutboxEvidenceMissing) {
 				w.markFailure(ErrCodeOutboxEvidence)
 				return err
 			}
 			if errors.Is(err, ErrDuplicateDeploymentFact) {
-				stored, found, digErr := w.Store.GetOutboxDigest(ctx, intent.EventID)
+				stored, found, digErr := w.Store.GetOutboxDigest(ctx, evidenceID)
 				if digErr != nil {
 					w.markFailure(ErrCodeLocalUnavailable)
 					return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -544,6 +546,10 @@ func (w *DeploymentWriter) markIntentUncertain(ctx context.Context, intent Deplo
 }
 
 func (w *DeploymentWriter) quarantineIntent(ctx context.Context, intent DeploymentIntent) error {
+	if intent.OwnerID != "" && intent.OwnerID != w.ownerID() {
+		w.markFailure(ErrCodeLeaseHeld)
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
 	if intent.State == IntentAcknowledged || intent.State == IntentQuarantined {
 		w.markFailure(ErrCodeConflictingReplay)
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
@@ -572,8 +578,9 @@ func (w *DeploymentWriter) buildRejectedFromIntent(intent DeploymentIntent) (rej
 		w.markFailure(ErrCodeValidationRejected)
 		return rejectedFact{}, errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	// Stable event identity across crash/replay of the same attempt.
-	doc.EventID = intent.EventID
+	// Fact-kind-scoped event identity: stable across crash/replay, never collides
+	// with uncertain or committed evidence for the same intent.
+	doc.EventID = DeploymentEvidenceEventID(intent.EventID, FactRejected)
 	doc.ReceivedTime = FormatTime(w.now())
 	doc.Deployment.FactKind = FactRejected
 	syncDeploymentOutcome(&doc, rejectedOutcome(doc.Deployment.Outcome))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -464,7 +465,7 @@ func TestAppendDocumentOutboxEvidenceMissingDoesNotSucceed(t *testing.T) {
 	if err := json.Unmarshal(intent.Document, doc); err != nil {
 		t.Fatal(err)
 	}
-	err = writer.appendDocument(context.Background(), doc, intent.PayloadDigest, intent.DedupeKey)
+	err = writer.appendDocument(context.Background(), doc, intent.PayloadDigest, intent.DedupeKey, &intent)
 	if !errors.Is(err, ErrOutboxEvidenceMissing) {
 		t.Fatalf("err=%v", err)
 	}
@@ -586,8 +587,9 @@ func TestRejectedOutboxCrashBeforeRetireRecoversStableIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rejected.doc.EventID != intent.EventID {
-		t.Fatalf("stable event identity broken: %s vs %s", rejected.doc.EventID, intent.EventID)
+	wantEventID := DeploymentEvidenceEventID(intent.EventID, FactRejected)
+	if rejected.doc.EventID != wantEventID {
+		t.Fatalf("stable rejected event identity: got=%s want=%s", rejected.doc.EventID, wantEventID)
 	}
 	if err := store.AppendOutbox(context.Background(), rejected.doc, rejected.digest, rejected.dedupe); err != nil {
 		t.Fatal(err)
@@ -606,5 +608,188 @@ func TestRejectedOutboxCrashBeforeRetireRecoversStableIdentity(t *testing.T) {
 	}
 	if len(store.OutboxDocuments()) != 1 {
 		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestUncertainThenProvenCommitKeepsBothFacts(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "writer-a"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	_ = writer.MarkUncertain(context.Background(), op)
+	uncertainID := DeploymentEvidenceEventID(intent.EventID, FactUncertain)
+	if _, found, _ := store.GetOutboxDigest(context.Background(), uncertainID); !found {
+		t.Fatal("expected durable uncertain evidence")
+	}
+
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+	receipt := entity.DeploymentTransitionReceipt{
+		OperationID: op.ID, Sequence: op.Sequence, TenantID: op.TenantID,
+		Status: string(op.Status), Stage: string(op.Stage),
+		TransitionDigest: intent.TransitionDigest,
+	}
+	writer.Operations = provingOps{
+		ops:      map[string]entity.InferenceModelDeploymentOperation{op.ID: op},
+		receipts: map[string]map[int64]entity.DeploymentTransitionReceipt{op.ID: {op.Sequence: receipt}},
+	}
+	dockerCalls := 0
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	_ = dockerCalls
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentAcknowledged || got.LastErrorCode == ErrCodeConflictingReplay {
+		t.Fatalf("state=%s code=%s", got.State, got.LastErrorCode)
+	}
+	committedID := DeploymentEvidenceEventID(intent.EventID, FactCommitted)
+	if _, found, _ := store.GetOutboxDigest(context.Background(), committedID); !found {
+		t.Fatal("expected durable committed evidence")
+	}
+	if _, found, _ := store.GetOutboxDigest(context.Background(), uncertainID); !found {
+		t.Fatal("uncertain evidence must remain")
+	}
+	kinds := map[string]int{}
+	for _, doc := range store.OutboxDocuments() {
+		if doc.Deployment != nil {
+			kinds[doc.Deployment.FactKind]++
+		}
+	}
+	if kinds[FactUncertain] != 1 || kinds[FactCommitted] != 1 {
+		t.Fatalf("kinds=%v", kinds)
+	}
+	// Repeated reconciliation must not duplicate evidence.
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+	if len(store.OutboxDocuments()) != 2 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestUncertainThenProvenRejectionKeepsBothFacts(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "writer-a"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	_ = writer.MarkUncertain(context.Background(), op)
+	uncertainID := DeploymentEvidenceEventID(intent.EventID, FactUncertain)
+
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+	// MissingRecord proves abort/rejection path.
+	writer.Operations = provingOps{}
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentAcknowledged || got.FactKind != FactRejected {
+		t.Fatalf("state=%s fact=%s", got.State, got.FactKind)
+	}
+	rejectedID := DeploymentEvidenceEventID(intent.EventID, FactRejected)
+	if _, found, _ := store.GetOutboxDigest(context.Background(), rejectedID); !found {
+		t.Fatal("expected durable rejected evidence")
+	}
+	if _, found, _ := store.GetOutboxDigest(context.Background(), uncertainID); !found {
+		t.Fatal("uncertain evidence must remain")
+	}
+	if err := writer.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+	if len(store.OutboxDocuments()) != 2 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestUncertainResolutionSurvivesRestart(t *testing.T) {
+	writer, store, clock := testWriterWithClock(t)
+	writer.OwnerID = "writer-a"
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, writer, store, op)
+	_ = writer.MarkUncertain(context.Background(), op)
+
+	advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+	restarted := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "writer-b",
+		Lease: writer.writerLease(), Now: clock.Now, NewID: writer.NewID,
+		Operations: provingOps{},
+	}
+	if err := restarted.RecoveryPass(context.Background()); err != nil {
+		t.Fatalf("restart recovery: %v", err)
+	}
+	got, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if got.State != IntentAcknowledged {
+		t.Fatalf("state=%s", got.State)
+	}
+	if len(store.OutboxDocuments()) != 2 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestStaleRecoveryWorkerCannotAdoptFencingAfterTakeover(t *testing.T) {
+	clock := newFakeClock(time.Unix(1700000000, 0).UTC())
+	store := NewMemoryDeploymentStore()
+	ids := 0
+	newID := func() string {
+		ids++
+		return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", ids)
+	}
+	workerA := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-a",
+		Lease: DefaultWriterLease, Now: clock.Now, NewID: newID,
+		Operations: transientOps{err: errors.New("FIRESTORE_ERROR")},
+	}
+	t.Setenv("PACS_SITE_ID", "site-a")
+	op := sampleOperation(1, entity.InferenceModelDeploymentOperationPending)
+	intent := seedIntent(t, workerA, store, op)
+
+	advancePastLeaseAndBackoff(t, clock, DefaultWriterLease, 0)
+	// Worker A claims then stalls after a failed recovery pass (schedules retry).
+	_ = workerA.RecoveryPass(context.Background())
+	afterA, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if afterA.OwnerID != "worker-a" || afterA.RetryCount != 1 {
+		t.Fatalf("worker A ownership=%s retry=%d", afterA.OwnerID, afterA.RetryCount)
+	}
+	aFence := afterA.FencingToken
+	aRetry := afterA.RetryCount
+	aNext := afterA.NextRetryAt
+
+	advancePastLeaseAndBackoff(t, clock, DefaultWriterLease, 1)
+	workerB := &DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-b",
+		Lease: DefaultWriterLease, Now: clock.Now, NewID: newID,
+		Operations: transientOps{err: errors.New("FIRESTORE_ERROR")},
+	}
+	_ = workerB.RecoveryPass(context.Background())
+	afterB, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if afterB.OwnerID != "worker-b" || afterB.FencingToken <= aFence {
+		t.Fatalf("takeover owner=%s fence=%d", afterB.OwnerID, afterB.FencingToken)
+	}
+
+	// Stale worker A resumes with its old claimed credentials via scheduleOrExhaustRetry path.
+	staleOwned := afterA
+	if err := workerA.scheduleOrExhaustRetry(context.Background(), staleOwned, clock.Now(), errors.New("stale")); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("stale schedule err=%v", err)
+	}
+	if err := store.MarkRetriesExhausted(context.Background(), intent.EventID, ErrCodeRetriesExhausted, staleOwned.OwnerID, staleOwned.FencingToken); !errors.Is(err, ErrStaleFencingToken) {
+		t.Fatalf("stale exhaust err=%v", err)
+	}
+	ok, err := store.UpdateIntentStateCAS(context.Background(), intent.EventID, afterB.State, IntentQuarantined, ErrCodeConflictingReplay, staleOwned.OwnerID, staleOwned.FencingToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("stale quarantine must not succeed")
+	}
+	final, _ := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if final.OwnerID != "worker-b" || final.FencingToken != afterB.FencingToken {
+		t.Fatalf("ownership mutated: %+v", final)
+	}
+	if final.RetryCount < aRetry {
+		t.Fatalf("retry_count regressed: %d", final.RetryCount)
+	}
+	if aNext != nil && final.NextRetryAt != nil && final.NextRetryAt.Before(*aNext) {
+		t.Fatal("next_retry_at moved backwards by stale worker")
+	}
+	if final.State == IntentQuarantined && final.LastErrorCode == ErrCodeRetriesExhausted {
+		t.Fatal("stale worker must not exhaust retries")
 	}
 }

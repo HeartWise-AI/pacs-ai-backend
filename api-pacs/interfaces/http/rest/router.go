@@ -11,15 +11,18 @@ package rest
 
 import (
 	"api-pacs/internal/logredact"
+	"context"
 	"expvar"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -850,8 +853,19 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		<-sig
+		interfaces.StopBackgroundServices()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[SERVER] REST shutdown incomplete: %v", err)
+		}
+	}()
 	err := server.ListenAndServe()
-	if err != nil {
+	if err != nil && err != http.ErrServerClosed {
 		log.Fatalf("[SERVER] REST server failed %v", err)
 	}
 }

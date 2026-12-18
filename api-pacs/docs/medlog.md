@@ -424,9 +424,12 @@ the operator running the import.
   `attempt_id` (intent + outbox attempt-scoped dedupe) so multiple rejections
   at one sequence preserve evidence. Bounded retries with backoff exhaust into
   operator-visible `RETRIES_EXHAUSTED` without starving other operations. A
-  cancellable background recovery loop (started with the MedLog writer)
-  consumes expired leases and due `next_retry_at` rows without another restart.
-  Correlation denials/host observations recover their original fact meaning.
+  cancellable background recovery loop (started with the MedLog writer, stopped
+  on process shutdown) consumes expired leases and due `next_retry_at` rows
+  without another restart; each pass is timeout-bounded. Deferred interrupt
+  recovery reloads live Firestore state before side effects and keeps tracking
+  until interrupt persistence succeeds. Correlation denials/host observations
+  recover their original fact meaning.
 - Startup fatals only on typed systemic failures (`ErrSystemicRecovery` /
   `ErrSystemicDeploymentRecovery` / local durability) — never by string-matching
   `FIRESTORE_ERROR`. Isolated per-operation recovery gaps keep those operations

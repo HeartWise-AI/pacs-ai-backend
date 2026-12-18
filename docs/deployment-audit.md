@@ -196,13 +196,16 @@ candidate digest guessing is forbidden.
 Active writers hold an ownership lease (`owner_id`, `lease_expires_at`,
 `fencing_token`) on the intent. Recovery never aborts while the lease is
 valid. Claiming recovery ownership after expiry bumps `fencing_token`
-monotonically; every protected mutation (CAS, retry schedule, lease release,
-retire, quarantine) validates `owner_id` + `fencing_token` so a stale writer
-cannot commit after takeover. Lease renewal keeps long mutations live without
-yielding ownership. Multiple aborted attempts at one sequence use distinct
-`attempt_id` values (migration `000028`) so rejected/uncertain outbox rows keep
-attempt-scoped dedupe keys and digests without weakening the single committed
-fact per sequence.
+monotonically and returns the claimed row atomically; retry/exhaustion/CAS/
+quarantine use only that claimed ownership — workers never reload and adopt
+another worker's fencing credentials. Lease renewal keeps long mutations live
+without yielding ownership. Sealed outbox evidence uses distinct deterministic
+event IDs per fact kind (`DeploymentEvidenceEventID(intent.EventID, factKind)`),
+so durable `uncertain` evidence never collides with a later `committed` or
+`rejected` resolution for the same intent. Multiple aborted attempts at one
+sequence use distinct `attempt_id` values (migration `000028`) so
+rejected/uncertain outbox rows keep attempt-scoped dedupe keys and digests
+without weakening the single committed fact per sequence.
 
 Bounded recovery retries use `retry_count` / `next_retry_at` / `max_retries`
 with backoff. A lifecycle-owned background recovery loop (MedLog writer only)

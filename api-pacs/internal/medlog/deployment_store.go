@@ -196,7 +196,15 @@ const (
 		       updated_at = now()
 		 WHERE event_id = CAST(:event_id AS uuid)
 		   AND state NOT IN ('acknowledged', 'quarantined')
-		   AND (lease_expires_at IS NULL OR lease_expires_at <= :now)`
+		   AND (lease_expires_at IS NULL OR lease_expires_at <= :now)
+		RETURNING CAST(intent_id AS text) AS intent_id, CAST(event_id AS text) AS event_id, site_id, tenant_id,
+		          operation_id, operation_seq, fact_kind,
+		          CAST(attempt_id AS text) AS attempt_id, payload_digest,
+		          COALESCE(transition_digest, '') AS transition_digest, state, document,
+		          dedupe_key, COALESCE(last_error_code, '') AS last_error_code, attempts,
+		          COALESCE(owner_id, '') AS owner_id, lease_expires_at, fencing_token,
+		          retry_count, next_retry_at, max_retries,
+		          quarantined_at, created_at, updated_at`
 
 	sqlDeploymentRenewWriterLease = `
 		UPDATE medlog_deployment_intents
@@ -1076,7 +1084,7 @@ func (store *PostgresDeploymentStore) ClaimRecoveryOwnership(ctx context.Context
 		lease = DefaultWriterLease
 	}
 	expires := now.UTC().Add(lease)
-	result, err := store.DB.NamedExecContext(ctx, sqlDeploymentClaimRecoveryOwnership, map[string]interface{}{
+	rows, err := store.DB.NamedQueryContext(ctx, sqlDeploymentClaimRecoveryOwnership, map[string]interface{}{
 		"event_id":         eventID,
 		"owner_id":         strings.TrimSpace(ownerID),
 		"lease_expires_at": expires,
@@ -1085,16 +1093,13 @@ func (store *PostgresDeploymentStore) ClaimRecoveryOwnership(ctx context.Context
 	if err != nil {
 		return DeploymentIntent{}, false, err
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return DeploymentIntent{}, false, err
-	}
-	if affected == 0 {
+	defer rows.Close()
+	if !rows.Next() {
 		intent, getErr := store.GetIntentByEventID(ctx, eventID)
 		return intent, false, getErr
 	}
-	intent, err := store.GetIntentByEventID(ctx, eventID)
-	if err != nil {
+	var intent DeploymentIntent
+	if err := rows.StructScan(&intent); err != nil {
 		return DeploymentIntent{}, false, err
 	}
 	return intent, true, nil

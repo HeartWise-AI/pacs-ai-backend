@@ -487,6 +487,194 @@ func TestDeferredInterruptResumesAfterAuditResolves(t *testing.T) {
 	}
 }
 
+func TestDeferredInterruptSkipsCompletedLiveOperation(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-completed", TenantID: "tenant-a", ModelID: "registration-1",
+		Status:   entity.InferenceModelDeploymentOperationRunning,
+		Stage:    entity.InferenceModelDeploymentStageResolveActive,
+		Sequence: 1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.rememberDeferredInterrupt(op)
+	completed := op
+	completed.Status = entity.InferenceModelDeploymentOperationCompleted
+	completed.Sequence = 2
+	completed.FinishedAt = 1700000001000
+	repo.mu.Lock()
+	repo.items[op.ID] = completed
+	delete(repo.active, operationTestKey(op.TenantID, op.ModelID))
+	repo.mu.Unlock()
+
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatal("must not interrupt completed operation")
+	}
+	manager.deferredMu.Lock()
+	_, still := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if still {
+		t.Fatal("completed op must leave deferred tracking")
+	}
+}
+
+func TestDeferredInterruptUsesLiveSequence(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-advanced", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationRunning,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(run func()) { run() }
+	stale := op
+	manager.rememberDeferredInterrupt(stale)
+	advanced := op
+	advanced.Sequence = 3
+	advanced.Stage = entity.InferenceModelDeploymentStageValidate
+	repo.mu.Lock()
+	repo.items[op.ID] = advanced
+	repo.mu.Unlock()
+
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationInterrupted {
+		t.Fatalf("status=%s", snap.Status)
+	}
+	if snap.Sequence != 4 {
+		t.Fatalf("must interrupt from live sequence+1, got %d", snap.Sequence)
+	}
+}
+
+func TestDeferredInterruptSkipsActiveLocalRun(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-active", TenantID: "tenant-a", ModelID: "registration-1",
+		Status:   entity.InferenceModelDeploymentOperationRunning,
+		Stage:    entity.InferenceModelDeploymentStageResolveActive,
+		Sequence: 1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.rememberDeferredInterrupt(op)
+	manager.markActiveRun(op.ID)
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationRunning {
+		t.Fatal("active local run must not be interrupted")
+	}
+	manager.deferredMu.Lock()
+	_, still := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if !still {
+		t.Fatal("must remain deferred while locally owned")
+	}
+}
+
+func TestDeferredInterruptRetainsTrackingOnPersistFailure(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-retry", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationRunning,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	_ = repo.CreateInferenceModelDeploymentOperation(context.Background(), op)
+	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			t.Fatal("docker must not run for deferred interrupt")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(run func()) { run() }
+	manager.rememberDeferredInterrupt(op)
+
+	err = manager.ReconcileDeferredInterrupts(context.Background())
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+	manager.deferredMu.Lock()
+	_, still := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if !still {
+		t.Fatal("must keep deferred tracking after transient persist failure")
+	}
+	// Successful retry clears tracking without replaying Docker.
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationInterrupted {
+		t.Fatalf("status=%s", repo.snapshot(op.ID).Status)
+	}
+	manager.deferredMu.Lock()
+	_, still = manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if still {
+		t.Fatal("must clear deferred after durable interrupt")
+	}
+}
+
 func TestA5PathStillWritesTransitionReceipts(t *testing.T) {
 	repo := newOperationTestRepository()
 	manager, queued := newControlledOperationManager(t, repo, operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {

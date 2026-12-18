@@ -1467,9 +1467,12 @@ func registerHandlers() {
 			)
 		}
 		// Lifecycle-managed MedLog recovery: expired leases and due retries
-		// without requiring another API restart. No-op for the default A5 writer.
-		go modelDeploymentOperations.RunBackgroundRecovery(
-			context.Background(),
+		// without requiring another API restart. Cancelled via StopBackgroundRecovery
+		// on orderly shutdown. No-op for the default A5 writer.
+		recoveryCtx, stopDeploymentRecovery := context.WithCancel(context.Background())
+		registerBackgroundCancel(stopDeploymentRecovery)
+		modelDeploymentOperations.StartBackgroundRecovery(
+			recoveryCtx,
 			modelUpgradeDuration("MODEL_DEPLOYMENT_AUDIT_RECOVERY_INTERVAL_SECONDS", 15*time.Second),
 		)
 		if retention != nil {
@@ -1506,6 +1509,35 @@ func isSystemicDeploymentRecoveryFailure(err error) bool {
 	return errors.Is(err, medlog.ErrSystemicRecovery) ||
 		errors.Is(err, medlog.ErrLocalDurability) ||
 		errors.Is(err, modelupgrade.ErrSystemicDeploymentRecovery)
+}
+
+var (
+	backgroundCancelsMu sync.Mutex
+	backgroundCancels   []context.CancelFunc
+)
+
+func registerBackgroundCancel(cancel context.CancelFunc) {
+	if cancel == nil {
+		return
+	}
+	backgroundCancelsMu.Lock()
+	defer backgroundCancelsMu.Unlock()
+	backgroundCancels = append(backgroundCancels, cancel)
+}
+
+// StopBackgroundServices cancels lifecycle-managed background work (MedLog
+// recovery and other registered loops) during orderly process shutdown.
+func StopBackgroundServices() {
+	backgroundCancelsMu.Lock()
+	cancels := append([]context.CancelFunc(nil), backgroundCancels...)
+	backgroundCancels = nil
+	backgroundCancelsMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if modelDeploymentOperations != nil {
+		modelDeploymentOperations.StopBackgroundRecovery()
+	}
 }
 
 func modelUpgradeImageNamespace() string {
