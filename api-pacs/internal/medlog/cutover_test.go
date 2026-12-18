@@ -278,7 +278,7 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlCutoverClearActiveEmpty,
 		sqlCutoverEnterRollbackReview,
 		sqlCutoverCountDeploymentOutbox,
-		sqlCutoverCountA5Outbox,
+		sqlCutoverCountA5Evidence,
 		sqlCutoverCountActionableIntents,
 		sqlCutoverCountIntegrityConflictIntents,
 		sqlCutoverListTenants,
@@ -292,6 +292,7 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		"expires_at": time.Now().UTC(), "now": time.Now().UTC(),
 		"reason_code": ReasonHistorySplit, "tenant_id": "tenant-a",
 		"after_seq": int64(0), "limit": 50, "after_tenant": nil,
+		"genesis_hash": GenesisHash,
 	}
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)

@@ -76,10 +76,18 @@ func cleanCutoverSite(t *testing.T, db *sqlx.DB, siteID string) {
 	_, _ = db.Exec(`DELETE FROM deployment_audit_cutover WHERE site_id = $1`, siteID)
 }
 
+// requireEmptyA5 clears every A5 outbox/chain row so locked BeginQuiesce/Activate
+// rechecks (which count all sites) can succeed.
+func requireEmptyA5(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	resetA5Tables(t, db)
+}
+
 func TestCutoverPGSchemaAndStores(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-site-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 
 	store := &PostgresCutoverStore{DB: db}
 	ok, err := store.SchemaReady(context.Background())
@@ -130,6 +138,7 @@ func TestCutoverPGA5TriggerFenceAcrossConnections(t *testing.T) {
 	db2 := openSecondCutoverPG(t)
 	site := "pg-fence-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 
 	store := &PostgresCutoverStore{DB: db}
 	now := time.Now().UTC()
@@ -175,6 +184,7 @@ func TestCutoverPGConcurrentQuiesceOnlyOneWins(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-q-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 
 	conns := make([]*sqlx.DB, 8)
@@ -212,6 +222,7 @@ func TestCutoverPGAtomicRollbackVsConcurrentMedLogWrite(t *testing.T) {
 	db2 := openSecondCutoverPG(t)
 	site := "pg-rb-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 
@@ -276,6 +287,7 @@ func TestCutoverPGIntegrityIntentsBlockRollback(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-int-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -365,11 +377,69 @@ func insertA5OutboxTx(t *testing.T, tx *sqlx.Tx, siteID, opID string) {
 	}
 }
 
+func TestCutoverPGOverlappingUnknownA5InsertBlocksBeginQuiesce(t *testing.T) {
+	db := openCutoverPG(t)
+	db2 := openSecondCutoverPG(t)
+	site := "pg-ov-unk-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	cleanCutoverSite(t, db, "unknown")
+	if _, err := db.Exec(`DELETE FROM deployment_audit_cutover`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	token := uuid.NewString()
+
+	tx1, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+	insertA5OutboxTx(t, tx1, "unknown", "op-unk-ov-"+uuid.NewString())
+
+	store2 := &PostgresCutoverStore{DB: db2}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store2.BeginQuiesce(context.Background(), site, token, now, time.Minute)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("BeginQuiesce must block on in-flight unknown A5 insert, returned early: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if err == nil || err.Error() != ReasonA5NotReady {
+		t.Fatalf("after unknown commit BeginQuiesce must reject, err=%v", err)
+	}
+
+	var state string
+	err = db.Get(&state, `SELECT COALESCE(state, '') FROM deployment_audit_cutover WHERE site_id=$1`, site)
+	if err != nil && err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	if state == CutoverActive || state == CutoverQuiescing {
+		t.Fatalf("must not quiesce/activate with unknown A5 evidence, state=%q", state)
+	}
+	var n int
+	if err := db.Get(&n, `SELECT COUNT(*) FROM deployment_audit_outbox WHERE site_id='unknown'`); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("unknown outbox count=%d", n)
+	}
+}
+
 func TestCutoverPGOverlappingA5InsertBlocksBeginQuiesce(t *testing.T) {
 	db := openCutoverPG(t)
 	db2 := openSecondCutoverPG(t)
 	site := "pg-ov-a5-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 
@@ -422,6 +492,7 @@ func TestCutoverPGOverlappingMedLogInsertBlocksClear(t *testing.T) {
 	db2 := openSecondCutoverPG(t)
 	site := "pg-ov-ml-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -509,6 +580,8 @@ func TestCutoverPGUnknownSiteFencedWhenAnyGateNonInactive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unknown site must insert while all gates inactive: %v", err)
 	}
+	// Locked A5 recheck counts every outbox row; clear before quiescing site-a.
+	requireEmptyA5(t, db)
 
 	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
 		t.Fatal(err)
@@ -549,6 +622,7 @@ func TestCutoverPGPreflightExpiredQuiesceZeroWrites(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-pf-ro-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}

@@ -189,11 +189,15 @@ const (
 
 	sqlCutoverAdvisoryLock = `SELECT pg_advisory_xact_lock(hashtext($1))`
 
-	// Recheck inside cutover txs after advisory/row locks so an A5 insert that
-	// raced BeginQuiesce/Activate cannot leave an active gate with A5 evidence.
-	sqlCutoverCountA5Outbox = `
-		SELECT COUNT(*) FROM deployment_audit_outbox
-		 WHERE site_id = :site_id`
+	// Recheck inside cutover txs after advisory locks: any A5 outbox row
+	// (including unknown/blank/other sites) or advanced chain evidence blocks.
+	sqlCutoverCountA5Evidence = `
+		SELECT
+		  (SELECT COUNT(*) FROM deployment_audit_outbox) AS outbox_rows,
+		  (SELECT COUNT(*) FROM deployment_audit_chain
+		    WHERE last_seq > 0
+		       OR (last_hash IS DISTINCT FROM :genesis_hash AND last_hash <> '')
+		  ) AS advanced_chain_rows`
 
 	sqlCutoverLocalChainDocs = `
 		SELECT document FROM medlog_outbox
@@ -315,17 +319,19 @@ func (store *PostgresCutoverStore) withCutoverTx(
 	return gate, nil
 }
 
-func (store *PostgresCutoverStore) assertA5EmptyTx(ctx context.Context, tx *sqlx.Tx, siteID string) error {
-	compiled, args, err := sqlx.Named(sqlCutoverCountA5Outbox, map[string]interface{}{"site_id": siteID})
+func (store *PostgresCutoverStore) assertA5EmptyTx(ctx context.Context, tx *sqlx.Tx) error {
+	compiled, args, err := sqlx.Named(sqlCutoverCountA5Evidence, map[string]interface{}{
+		"genesis_hash": GenesisHash,
+	})
 	if err != nil {
 		return err
 	}
 	compiled = store.DB.Rebind(compiled)
-	var count int64
-	if err := tx.QueryRowxContext(ctx, compiled, args...).Scan(&count); err != nil {
+	var outboxRows, advancedChainRows int64
+	if err := tx.QueryRowxContext(ctx, compiled, args...).Scan(&outboxRows, &advancedChainRows); err != nil {
 		return err
 	}
-	if count > 0 {
+	if outboxRows > 0 || advancedChainRows > 0 {
 		return errors.New(ReasonA5NotReady)
 	}
 	return nil
@@ -339,7 +345,7 @@ func (store *PostgresCutoverStore) BeginQuiesce(ctx context.Context, siteID, tok
 		}); err != nil {
 			return CutoverGate{}, err
 		}
-		if err := store.assertA5EmptyTx(ctx, tx, siteID); err != nil {
+		if err := store.assertA5EmptyTx(ctx, tx); err != nil {
 			return CutoverGate{}, err
 		}
 		gate, err := store.scanGate(ctx, tx, sqlCutoverBeginQuiesce, map[string]interface{}{
@@ -354,7 +360,7 @@ func (store *PostgresCutoverStore) BeginQuiesce(ctx context.Context, siteID, tok
 
 func (store *PostgresCutoverStore) Activate(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error) {
 	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
-		if err := store.assertA5EmptyTx(ctx, tx, siteID); err != nil {
+		if err := store.assertA5EmptyTx(ctx, tx); err != nil {
 			return CutoverGate{}, err
 		}
 		gate, err := store.scanGate(ctx, tx, sqlCutoverActivate, map[string]interface{}{
