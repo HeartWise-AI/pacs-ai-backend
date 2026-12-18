@@ -170,9 +170,13 @@ optional behavior JSON) before a candidate may advance. The evaluator
 (`scripts/evaluate_release_eligibility.py`) and workflow
 (`.github/workflows/evaluate-release-eligibility.yml`) use `GITHUB_TOKEN` with
 `contents: read`, `actions: read`, `checks: read`, and `pull-requests: read`
-only. No registry login, catalog secrets, `id-token`, `pull_request` /
-`pull_request_target` triggers, or publish dispatch. They never modify
-`self-hosted-unit-tests*.yml` or `publish-model-image.yml`.
+only. No registry login, catalog secrets, `id-token`, `pull_request_target`, or
+publish dispatch. The workflow’s path-filtered `pull_request` job runs only the
+Python eligibility/planner `unit-tests` (no `--fetch-ci`); release eligibility
+evaluation itself runs on `master` pushes (and `workflow_dispatch`). Live CI
+verification failures still write `needs_trusted_rerun` JSON/summary evidence
+and fail closed. They never modify `self-hosted-unit-tests*.yml` or
+`publish-model-image.yml`.
 
 ### Live CI fetch (master push)
 

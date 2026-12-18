@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -752,12 +753,55 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
             fake = FakeGitHub()
             stub_merged_pull(fake, reviewed=reviewed, tested=tested, pull_number=52)
             stub_unit_tests_check(fake, tested=tested, run_id=52, check_id=52)
-            with self.assertRaisesRegex(ELIG.EligibilityError, "trees differ"):
+            with self.assertRaisesRegex(ELIG.EligibilityError, "trees differ") as raised:
                 ELIG.fetch_ci_evidence_from_github(
                     reviewed_revision=reviewed,
                     api=ELIG.GitHubAPI(token="t", http_get=fake.http_get),
                     repository_root=root,
                 )
+
+            out_dir = Path(temporary) / "out"
+            json_path = out_dir / "model-release-eligibility.json"
+            summary_path = out_dir / "model-release-eligibility.md"
+            original_fetch = ELIG.fetch_ci_evidence_from_github
+            error_text = str(raised.exception)
+
+            def boom(**_kwargs):
+                raise ELIG.EligibilityError(error_text)
+
+            ELIG.fetch_ci_evidence_from_github = boom
+            previous_token = os.environ.get("GITHUB_TOKEN")
+            os.environ["GITHUB_TOKEN"] = "test-token"
+            try:
+                code = ELIG.main(
+                    [
+                        "--reviewed-revision",
+                        reviewed,
+                        "--fetch-ci",
+                        "--repository-root",
+                        str(root),
+                        "--json",
+                        str(json_path),
+                        "--summary",
+                        str(summary_path),
+                    ]
+                )
+            finally:
+                ELIG.fetch_ci_evidence_from_github = original_fetch
+                if previous_token is None:
+                    os.environ.pop("GITHUB_TOKEN", None)
+                else:
+                    os.environ["GITHUB_TOKEN"] = previous_token
+
+            self.assertNotEqual(0, code)
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(ELIG.VERDICT_NEEDS_RERUN, payload["verdict"])
+            self.assertFalse(payload["ciVerified"])
+            self.assertTrue(any("trees differ" in item for item in payload["blockingIssues"]))
+            self.assertTrue(payload.get("remediation"))
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("needs_trusted_rerun", summary)
+            self.assertIn("trees differ", summary)
 
     def test_fetch_rejects_wrong_app_spoofed_name_dispatch_and_errors(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -958,6 +1002,97 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
                     repository_root=root,
                 )
 
+    def test_ambiguous_merged_pulls_fail_closed(self):
+        pulls = [
+            {
+                "number": 10,
+                "merged_at": "2026-01-01T00:00:00Z",
+                "merge_commit_sha": REVIEWED_SHA,
+                "head": {"sha": TESTED_SHA},
+            },
+            {
+                "number": 11,
+                "merged_at": "2026-01-02T00:00:00Z",
+                "merge_commit_sha": REVIEWED_SHA,
+                "head": {"sha": TESTED_SHA},
+            },
+        ]
+        with self.assertRaisesRegex(ELIG.EligibilityError, "Ambiguous merged pull"):
+            ELIG.select_merged_pull(pulls, reviewed_revision=REVIEWED_SHA)
+
+        result = ELIG.result_for_live_ci_fetch_failure(
+            reviewed_revision=REVIEWED_SHA,
+            repository=ELIG.TRUSTED_REPOSITORY,
+            error=(
+                "Ambiguous merged pull requests for the reviewed revision: "
+                "expected exactly one, got 2 (numbers=[10, 11])"
+            ),
+            producer=self.producer(),
+        )
+        self.assertEqual(ELIG.VERDICT_NEEDS_RERUN, result["verdict"])
+        self.assertFalse(result["ciVerified"])
+        self.assertTrue(
+            any("Ambiguous merged pull" in item for item in result["blockingIssues"])
+        )
+
+    def test_live_fetch_ci_failures_write_needs_trusted_rerun(self):
+        cases = (
+            "Required check 'unit-tests / Unit tests' from app 15368 is missing",
+            "Unit tests check conclusion is skipped; skipped/cancelled/pending "
+            "evidence cannot publish",
+            "newest workflow run attempt conclusion must be success, got failure",
+            "PR head moved during evaluation (TOCTOU); refusing stale evidence",
+            "Ambiguous merged pull requests for the reviewed revision: "
+            "expected exactly one, got 2 (numbers=[10, 11])",
+        )
+        for message in cases:
+            with self.subTest(message=message):
+                with tempfile.TemporaryDirectory() as temporary:
+                    json_path = Path(temporary) / "elig.json"
+                    summary_path = Path(temporary) / "elig.md"
+                    original_fetch = ELIG.fetch_ci_evidence_from_github
+
+                    def boom(message=message, **_kwargs):
+                        raise ELIG.EligibilityError(message)
+
+                    ELIG.fetch_ci_evidence_from_github = boom
+                    previous_token = os.environ.get("GITHUB_TOKEN")
+                    os.environ["GITHUB_TOKEN"] = "test-token"
+                    try:
+                        code = ELIG.main(
+                            [
+                                "--reviewed-revision",
+                                REVIEWED_SHA,
+                                "--fetch-ci",
+                                "--json",
+                                str(json_path),
+                                "--summary",
+                                str(summary_path),
+                            ]
+                        )
+                    finally:
+                        ELIG.fetch_ci_evidence_from_github = original_fetch
+                        if previous_token is None:
+                            os.environ.pop("GITHUB_TOKEN", None)
+                        else:
+                            os.environ["GITHUB_TOKEN"] = previous_token
+
+                    self.assertNotEqual(0, code)
+                    payload = json.loads(json_path.read_text(encoding="utf-8"))
+                    self.assertEqual(ELIG.VERDICT_NEEDS_RERUN, payload["verdict"])
+                    self.assertEqual(
+                        ELIG.EVIDENCE_KIND, payload["kind"]
+                    )
+                    self.assertEqual(1, payload["schemaVersion"])
+                    self.assertFalse(payload["ciVerified"])
+                    self.assertTrue(
+                        any(message in item for item in payload["blockingIssues"])
+                    )
+                    self.assertTrue(payload["remediation"])
+                    summary = summary_path.read_text(encoding="utf-8")
+                    self.assertIn("needs_trusted_rerun", summary)
+                    self.assertIn(message.split(";", 1)[0][:40], summary)
+
     def test_planner_never_unlocks_auto_publish_or_unit_tests_flag(self):
         evidence = ELIG.evaluate_release_eligibility(
             reviewed_revision=REVIEWED_SHA,
@@ -1014,6 +1149,8 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         self.assertIn("--fetch-ci", workflow)
         self.assertNotIn("not_evaluated", workflow)
         self.assertIn("git fetch --no-tags origin", workflow)
+        self.assertIn("fetch_ok=false", workflow)
+        self.assertIn("needs_trusted_rerun", workflow)
         self.assertIn("behavior_evidence_path must be a relative path", workflow)
         self.assertIn("scripts.tests.test_evaluate_release_eligibility", workflow)
         self.assertIn("scripts.tests.test_plan_model_releases", workflow)
@@ -1050,6 +1187,9 @@ class EvaluateReleaseEligibilityTests(unittest.TestCase):
         self.assertIn("advisory only", docs)
         self.assertIn("squash_tree_match", docs)
         self.assertIn("trusted isolated behavior job", docs)
+        self.assertIn("path-filtered `pull_request` job", docs)
+        self.assertIn("needs_trusted_rerun", docs)
+        self.assertNotIn("`pull_request` /\n`pull_request_target` triggers", docs)
 
     def test_evidence_omits_secrets_and_raw_predictions(self):
         info = model_info()

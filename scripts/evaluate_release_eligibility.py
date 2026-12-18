@@ -545,8 +545,11 @@ def select_merged_pull(
             "No merged pull request has merge_commit_sha equal to the reviewed revision"
         )
     if len(matches) > 1:
-        # Deterministic: lowest number.
-        matches.sort(key=lambda item: int(item.get("number") or 0))
+        numbers = sorted(int(item.get("number") or 0) for item in matches)
+        raise EligibilityError(
+            "Ambiguous merged pull requests for the reviewed revision: expected "
+            f"exactly one, got {len(matches)} (numbers={numbers})"
+        )
     return matches[0]
 
 
@@ -1466,6 +1469,65 @@ def write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def result_for_live_ci_fetch_failure(
+    *,
+    reviewed_revision: str,
+    repository: str,
+    error: str,
+    producer: Mapping[str, Any] | None = None,
+) -> JsonObject:
+    """Build ``needs_trusted_rerun`` evidence for a live ``--fetch-ci`` failure.
+
+    Verification failures (tree mismatch, missing/skipped Unit tests, failed
+    attempt, moved PR head, ambiguous merged PR, …) must still emit the
+    versioned JSON/summary contract so the master-push workflow can attach
+    remediation while failing closed.
+    """
+    reviewed = require_revision(reviewed_revision, "reviewed_revision")
+    issue = error.strip() or "live CI fetch failed"
+    result = build_eligibility_result(
+        reviewed_revision=reviewed,
+        repository=repository,
+        ci_summary=None,
+        ci_issues=[issue],
+        behavior_summary=None,
+        behavior_issues=[],
+        producer=producer,
+    )
+    result["verdict"] = VERDICT_NEEDS_RERUN
+    result["ciVerified"] = False
+    result["behaviorTrusted"] = False
+    result["connectedSiteEligible"] = False
+    result["unitTestsVerified"] = False
+    result["remediation"] = remediation_for(
+        VERDICT_NEEDS_RERUN, list(result.get("blockingIssues") or [])
+    )
+    assert_no_sensitive_payload(result, "eligibility result")
+    return result
+
+
+def emit_eligibility_outputs(
+    result: Mapping[str, Any],
+    *,
+    json_path: str | None,
+    summary_path: str | None,
+) -> None:
+    if json_path:
+        write_json(Path(json_path), result)
+        print(f"[evaluate-release-eligibility] Wrote evidence: {json_path}")
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True))
+
+    summary = render_summary(result)
+    if summary_path:
+        path = Path(summary_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(summary, encoding="utf-8")
+        print(f"[evaluate-release-eligibility] Wrote summary: {summary_path}")
+    else:
+        print(summary, file=sys.stderr)
+
+
 def render_summary(result: Mapping[str, Any]) -> str:
     lines = [
         "## Model release eligibility",
@@ -1539,10 +1601,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     repository_root = Path(args.repository_root)
+    producer = producer_from_env()
+    producer["workflowFile"] = ELIGIBILITY_WORKFLOW_PATH
+
     try:
         reviewed = require_revision(args.reviewed_revision, "--reviewed-revision")
-        ci_evidence: Mapping[str, Any] | None
-        if args.fetch_ci:
+    except EligibilityError as exc:
+        print(f"[evaluate-release-eligibility] ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    fetch_failure: str | None = None
+    ci_evidence: Mapping[str, Any] | None = None
+    if args.fetch_ci:
+        try:
             token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
             api = GitHubAPI(token=token, repository=args.repository)
             ci_evidence = fetch_ci_evidence_from_github(
@@ -1550,7 +1621,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 api=api,
                 repository_root=repository_root,
             )
-        elif args.ci_evidence:
+        except EligibilityError as exc:
+            # Live verification failures must still emit needs_trusted_rerun
+            # evidence so the master-push workflow can attach remediation.
+            fetch_failure = str(exc)
+            print(f"[evaluate-release-eligibility] ERROR: {exc}", file=sys.stderr)
+    elif args.ci_evidence:
+        try:
             ci_evidence = load_json(
                 resolve_evidence_file(
                     args.ci_evidence,
@@ -1558,66 +1635,72 @@ def main(argv: Sequence[str] | None = None) -> int:
                     repository_root=repository_root,
                 )
             )
-        else:
-            raise EligibilityError("Provide --fetch-ci or --ci-evidence")
-
-        behavior_evidence = None
-        model_info = None
-        if args.behavior_evidence:
-            behavior_evidence = load_json(
-                resolve_evidence_file(
-                    args.behavior_evidence,
-                    label="--behavior-evidence",
-                    repository_root=repository_root,
-                )
-            )
-            if not args.model_id or not args.version:
-                raise EligibilityError(
-                    "--model-id and --version are required with --behavior-evidence"
-                )
-            if args.model_directory:
-                model_dir = safe_relative_path(
-                    args.model_directory, label="--model-directory"
-                )
-                info_path = f"{model_dir.as_posix()}/data/model_info.json"
-                text = git_show_text(
-                    reviewed, info_path, repository_root=repository_root
-                )
-                if text is not None:
-                    model_info = require_mapping(json.loads(text), "model_info.json")
-
-        producer = producer_from_env()
-        producer["workflowFile"] = ELIGIBILITY_WORKFLOW_PATH
-
-        result = evaluate_release_eligibility(
-            reviewed_revision=reviewed,
-            ci_evidence=ci_evidence,
-            behavior_evidence=behavior_evidence,
-            repository=args.repository,
-            model_directory=args.model_directory,
-            model_id=args.model_id,
-            version=args.version,
-            model_info=model_info,
-            producer=producer,
+        except EligibilityError as exc:
+            print(f"[evaluate-release-eligibility] ERROR: {exc}", file=sys.stderr)
+            return 2
+    else:
+        print(
+            "[evaluate-release-eligibility] ERROR: Provide --fetch-ci or --ci-evidence",
+            file=sys.stderr,
         )
-    except EligibilityError as exc:
-        print(f"[evaluate-release-eligibility] ERROR: {exc}", file=sys.stderr)
         return 2
 
-    if args.json_path:
-        write_json(Path(args.json_path), result)
-        print(f"[evaluate-release-eligibility] Wrote evidence: {args.json_path}")
+    if fetch_failure is not None:
+        result = result_for_live_ci_fetch_failure(
+            reviewed_revision=reviewed,
+            repository=args.repository,
+            error=fetch_failure,
+            producer=producer,
+        )
     else:
-        print(json.dumps(result, indent=2, sort_keys=True))
+        try:
+            behavior_evidence = None
+            model_info = None
+            if args.behavior_evidence:
+                behavior_evidence = load_json(
+                    resolve_evidence_file(
+                        args.behavior_evidence,
+                        label="--behavior-evidence",
+                        repository_root=repository_root,
+                    )
+                )
+                if not args.model_id or not args.version:
+                    raise EligibilityError(
+                        "--model-id and --version are required with --behavior-evidence"
+                    )
+                if args.model_directory:
+                    model_dir = safe_relative_path(
+                        args.model_directory, label="--model-directory"
+                    )
+                    info_path = f"{model_dir.as_posix()}/data/model_info.json"
+                    text = git_show_text(
+                        reviewed, info_path, repository_root=repository_root
+                    )
+                    if text is not None:
+                        model_info = require_mapping(
+                            json.loads(text), "model_info.json"
+                        )
 
-    summary = render_summary(result)
-    if args.summary_path:
-        summary_path = Path(args.summary_path)
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(summary, encoding="utf-8")
-        print(f"[evaluate-release-eligibility] Wrote summary: {args.summary_path}")
-    else:
-        print(summary, file=sys.stderr)
+            result = evaluate_release_eligibility(
+                reviewed_revision=reviewed,
+                ci_evidence=ci_evidence,
+                behavior_evidence=behavior_evidence,
+                repository=args.repository,
+                model_directory=args.model_directory,
+                model_id=args.model_id,
+                version=args.version,
+                model_info=model_info,
+                producer=producer,
+            )
+        except EligibilityError as exc:
+            print(f"[evaluate-release-eligibility] ERROR: {exc}", file=sys.stderr)
+            return 2
+
+    emit_eligibility_outputs(
+        result,
+        json_path=args.json_path,
+        summary_path=args.summary_path,
+    )
 
     # CI-verified (with or without unverified behavior) is a successful evaluation.
     if result["verdict"] in {VERDICT_CI_VERIFIED}:
