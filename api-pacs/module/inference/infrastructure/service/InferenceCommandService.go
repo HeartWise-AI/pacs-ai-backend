@@ -3097,7 +3097,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		}); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
 		}
-		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment); err != nil {
+		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
 			return err
 		}
 		return nil
@@ -3115,7 +3115,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		StudyServiceJobID: &studyServiceJobID,
 	})
 	if err == nil {
-		if bindErr := service.bindQueuedJobActivation(jobID, candidate.TenantID, dispatchRequest.Deployment); bindErr != nil {
+		if bindErr := service.bindQueuedJobActivation(jobID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
 			return bindErr
 		}
 		return nil
@@ -3128,6 +3128,11 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		}
 
 		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
+			// Job already queued: still ensure this dispatch's attempt binding is
+			// persisted (idempotent for the same study-service job ID).
+			if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
+				return bindErr
+			}
 			return nil
 		}
 
@@ -3142,7 +3147,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
 		}
-		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment); bindErr != nil {
+		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
 			return bindErr
 		}
 		return nil

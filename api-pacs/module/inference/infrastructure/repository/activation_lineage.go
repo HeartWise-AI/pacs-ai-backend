@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jmoiron/sqlx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -59,7 +59,6 @@ SELECT :job_id, next.attempt, :attempt_id, :tenant_id, :activation_id, :activati
        :container_id, :image_digest, :model_version, :catalog_version_id, :operation_id,
        :generation, :provenance
   FROM next
-ON CONFLICT (attempt_id) DO NOTHING
 RETURNING attempt`
 
 const upsertActiveJobAttemptSQL = `
@@ -70,12 +69,26 @@ ON CONFLICT (job_id) DO UPDATE
         attempt_id = EXCLUDED.attempt_id,
         bound_at = now()`
 
+const clearActiveJobAttemptSQL = `
+DELETE FROM ingestion_processing_job_active_attempts
+ WHERE job_id = :job_id`
+
 const selectJobActivationByAttemptIDSQL = `
 SELECT job_id, attempt, attempt_id, tenant_id, activation_id, activation_seq, registration_id,
        container_id, image_digest, model_version, catalog_version_id, operation_id,
        generation, provenance
   FROM ingestion_processing_job_activations
  WHERE attempt_id = :attempt_id
+ LIMIT 1`
+
+const selectActiveJobActivationSQL = `
+SELECT a.job_id, a.attempt, a.attempt_id, a.tenant_id, a.activation_id, a.activation_seq, a.registration_id,
+       a.container_id, a.image_digest, a.model_version, a.catalog_version_id, a.operation_id,
+       a.generation, a.provenance
+  FROM ingestion_processing_job_active_attempts active
+  JOIN ingestion_processing_job_activations a
+    ON a.job_id = active.job_id AND a.attempt = active.attempt
+ WHERE active.job_id = :job_id
  LIMIT 1`
 
 const selectPredictionActivationByRunSQL = `
@@ -269,8 +282,11 @@ func (repository *InferenceCommandRepository) selectDeploymentActivationFromFire
 	return activation, nil
 }
 
-// BindIngestionJobActivation allocates one attempt binding atomically and marks
-// it active for the job. Idempotent retries reuse the same attempt_id.
+// BindIngestionJobActivation allocates one attempt binding and marks it active.
+// Callers must supply a deterministic AttemptID. Existing AttemptIDs are
+// idempotent and never bump the attempt counter. New AttemptIDs clear the prior
+// active pointer in a committed step before allocating, so a failed bind cannot
+// inherit a previous attempt's activation (trigger resolves unknown).
 func (repository *InferenceCommandRepository) BindIngestionJobActivation(binding JobActivationBinding) error {
 	if repository.PostgresSQLDBHandlerInterface == nil {
 		return ErrActivationMirrorUnavailable
@@ -278,20 +294,51 @@ func (repository *InferenceCommandRepository) BindIngestionJobActivation(binding
 	binding.JobID = strings.TrimSpace(binding.JobID)
 	binding.TenantID = strings.TrimSpace(binding.TenantID)
 	binding.AttemptID = strings.TrimSpace(binding.AttemptID)
-	if binding.JobID == "" || binding.TenantID == "" {
+	if binding.JobID == "" || binding.TenantID == "" || binding.AttemptID == "" {
 		return errors.New(apiError.InvalidPayload)
 	}
 	if binding.Provenance == "" {
 		binding.Provenance = entity.ActivationProvenanceUnknown
 	}
-	if binding.AttemptID == "" {
-		binding.AttemptID = uuid.NewString()
+
+	existing, err := repository.selectJobActivationByAttemptID(binding.AttemptID)
+	if err == nil {
+		if existing.JobID != binding.JobID || existing.TenantID != binding.TenantID {
+			return errors.New(apiError.InvalidPayload)
+		}
+		return repository.setActiveJobAttempt(binding.JobID, existing.Attempt, binding.AttemptID)
+	}
+	if err.Error() != apiError.MissingRecord {
+		return err
 	}
 
-	var allocated struct {
-		Attempt int `db:"attempt"`
+	// Commit the clear before allocation so a failed new-attempt bind leaves no
+	// active pointer (unknown), never the previous attempt's activation.
+	if err := repository.clearActiveJobAttempt(binding.JobID); err != nil {
+		return err
 	}
-	err := repository.PostgresSQLDBHandlerInterface.QueryRow(allocateJobActivationAttemptSQL, map[string]interface{}{
+
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existing, err = selectJobActivationByAttemptIDTx(tx, binding.AttemptID)
+	if err == nil {
+		if existing.JobID != binding.JobID || existing.TenantID != binding.TenantID {
+			return errors.New(apiError.InvalidPayload)
+		}
+		if err := setActiveJobAttemptTx(tx, binding.JobID, existing.Attempt, binding.AttemptID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if err.Error() != apiError.MissingRecord {
+		return err
+	}
+
+	params := map[string]interface{}{
 		"job_id":             binding.JobID,
 		"attempt_id":         binding.AttemptID,
 		"tenant_id":          binding.TenantID,
@@ -305,12 +352,17 @@ func (repository *InferenceCommandRepository) BindIngestionJobActivation(binding
 		"operation_id":       binding.OperationID,
 		"generation":         binding.Generation,
 		"provenance":         binding.Provenance,
-	}, &allocated)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
+	}
+	var allocated struct {
+		Attempt int `db:"attempt"`
+	}
+	if err := namedGetTx(tx, allocateJobActivationAttemptSQL, params, &allocated); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) && !isUniqueViolation(err) {
 			return err
 		}
-		// ON CONFLICT (attempt_id) DO NOTHING: resolve the existing attempt.
+		// Postgres aborts the transaction after a unique violation; recover
+		// outside the failed tx by reaffirming the winning attempt row.
+		_ = tx.Rollback()
 		existing, lookupErr := repository.selectJobActivationByAttemptID(binding.AttemptID)
 		if lookupErr != nil {
 			return lookupErr
@@ -318,15 +370,34 @@ func (repository *InferenceCommandRepository) BindIngestionJobActivation(binding
 		if existing.JobID != binding.JobID || existing.TenantID != binding.TenantID {
 			return errors.New(apiError.InvalidPayload)
 		}
-		allocated.Attempt = existing.Attempt
+		return repository.setActiveJobAttempt(binding.JobID, existing.Attempt, binding.AttemptID)
 	}
 	if allocated.Attempt <= 0 {
 		return errors.New(apiError.DatabaseError)
 	}
-	_, err = repository.PostgresSQLDBHandlerInterface.Execute(upsertActiveJobAttemptSQL, map[string]interface{}{
-		"job_id":     binding.JobID,
-		"attempt":    allocated.Attempt,
-		"attempt_id": binding.AttemptID,
+	if err := setActiveJobAttemptTx(tx, binding.JobID, allocated.Attempt, binding.AttemptID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (repository *InferenceCommandRepository) clearActiveJobAttempt(jobID string) error {
+	_, err := repository.PostgresSQLDBHandlerInterface.Execute(clearActiveJobAttemptSQL, map[string]interface{}{
+		"job_id": jobID,
+	})
+	return err
+}
+
+func (repository *InferenceCommandRepository) setActiveJobAttempt(jobID string, attempt int, attemptID string) error {
+	_, err := repository.PostgresSQLDBHandlerInterface.Execute(upsertActiveJobAttemptSQL, map[string]interface{}{
+		"job_id": jobID, "attempt": attempt, "attempt_id": attemptID,
+	})
+	return err
+}
+
+func setActiveJobAttemptTx(tx *sqlx.Tx, jobID string, attempt int, attemptID string) error {
+	_, err := namedExecTx(tx, upsertActiveJobAttemptSQL, map[string]interface{}{
+		"job_id": jobID, "attempt": attempt, "attempt_id": attemptID,
 	})
 	return err
 }
@@ -343,6 +414,60 @@ func (repository *InferenceCommandRepository) selectJobActivationByAttemptID(att
 		return JobActivationBinding{}, err
 	}
 	return row, nil
+}
+
+// SelectActiveJobActivation returns the binding currently marked active for a
+// job. Missing active rows are explicit unknown (no inheritance).
+func (repository *InferenceCommandRepository) SelectActiveJobActivation(jobID string) (JobActivationBinding, error) {
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return JobActivationBinding{}, errors.New(apiError.InvalidPayload)
+	}
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return JobActivationBinding{JobID: jobID, Provenance: entity.ActivationProvenanceUnknown}, nil
+	}
+	var row JobActivationBinding
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(selectActiveJobActivationSQL, map[string]interface{}{
+		"job_id": jobID,
+	}, &row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return JobActivationBinding{JobID: jobID, Provenance: entity.ActivationProvenanceUnknown}, nil
+		}
+		return JobActivationBinding{}, err
+	}
+	return row, nil
+}
+
+func selectJobActivationByAttemptIDTx(tx *sqlx.Tx, attemptID string) (JobActivationBinding, error) {
+	var row JobActivationBinding
+	err := namedGetTx(tx, selectJobActivationByAttemptIDSQL, map[string]interface{}{
+		"attempt_id": attemptID,
+	}, &row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return JobActivationBinding{}, errors.New(apiError.MissingRecord)
+		}
+		return JobActivationBinding{}, err
+	}
+	return row, nil
+}
+
+func namedExecTx(tx *sqlx.Tx, query string, arg interface{}) (sql.Result, error) {
+	return tx.NamedExec(query, arg)
+}
+
+func namedGetTx(tx *sqlx.Tx, query string, arg interface{}, dest interface{}) error {
+	bound, args, err := sqlx.Named(query, arg)
+	if err != nil {
+		return err
+	}
+	return tx.Get(dest, tx.Rebind(bound), args...)
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 // PredictionActivationEvidence is the allowlisted projection of a run's
@@ -419,7 +544,9 @@ func CompileActivationLineageNamedSQL() error {
 		selectDeploymentActivationSQL,
 		allocateJobActivationAttemptSQL,
 		upsertActiveJobAttemptSQL,
+		clearActiveJobAttemptSQL,
 		selectJobActivationByAttemptIDSQL,
+		selectActiveJobActivationSQL,
 		selectPredictionActivationByRunSQL,
 	} {
 		if _, _, err := sqlx.Named(query, map[string]interface{}{

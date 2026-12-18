@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -51,20 +52,8 @@ func (m *memoryActivationLineage) Record(activation entity.DeploymentActivation)
 func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraRepository.JobActivationBinding) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.bindErr != nil {
-		return m.bindErr
-	}
-	if binding.AttemptID == "" {
-		binding.AttemptID = "attempt-" + binding.JobID + "-" + time.Now().Format("150405.000000000")
-	}
-	if binding.Attempt <= 0 {
-		attempt := 1
-		for _, existing := range m.jobBindings {
-			if existing.JobID == binding.JobID && existing.Attempt >= attempt {
-				attempt = existing.Attempt + 1
-			}
-		}
-		binding.Attempt = attempt
+	if strings.TrimSpace(binding.AttemptID) == "" || strings.TrimSpace(binding.JobID) == "" {
+		return errors.New(apiError.InvalidPayload)
 	}
 	for _, existing := range m.jobBindings {
 		if existing.AttemptID == binding.AttemptID {
@@ -72,9 +61,31 @@ func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraReposi
 			return nil
 		}
 	}
+	// New attempt: clear prior active before allocate so a failed bind cannot inherit.
+	delete(m.activeJob, binding.JobID)
+	if m.bindErr != nil {
+		return m.bindErr
+	}
+	attempt := 1
+	for _, existing := range m.jobBindings {
+		if existing.JobID == binding.JobID && existing.Attempt >= attempt {
+			attempt = existing.Attempt + 1
+		}
+	}
+	binding.Attempt = attempt
+	if binding.Provenance == "" {
+		binding.Provenance = entity.ActivationProvenanceUnknown
+	}
 	m.jobBindings = append(m.jobBindings, binding)
 	m.activeJob[binding.JobID] = binding
 	return nil
+}
+
+func (m *memoryActivationLineage) ActiveBinding(jobID string) (infraRepository.JobActivationBinding, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	binding, ok := m.activeJob[jobID]
+	return binding, ok
 }
 
 func (m *memoryActivationLineage) SelectDeploymentActivation(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
@@ -373,8 +384,8 @@ func TestIngestionBindingRetryAndLegacyUnknown(t *testing.T) {
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
 		ContainerID: strings.Repeat("c", 64), ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
 	}
-	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", deployment))
-	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", deployment))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-2", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
 		ContainerID: strings.Repeat("d", 64), ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
 	}))
@@ -383,9 +394,11 @@ func TestIngestionBindingRetryAndLegacyUnknown(t *testing.T) {
 	require.Equal(t, 2, store.jobBindings[1].Attempt)
 	require.Equal(t, "act-1", store.jobBindings[0].ActivationID)
 	require.Equal(t, "act-2", store.jobBindings[1].ActivationID)
+	require.Equal(t, "job-1:ss-1", store.jobBindings[0].AttemptID)
+	require.Equal(t, "job-1:ss-2", store.jobBindings[1].AttemptID)
 	require.Equal(t, "act-2", store.activeJob["job-1"].ActivationID)
 
-	require.NoError(t, service.bindQueuedJobActivation("job-legacy", "tenant-a", nil))
+	require.NoError(t, service.bindQueuedJobActivation("job-legacy", "tenant-a", "ss-legacy", nil))
 	require.Equal(t, entity.ActivationProvenanceUnknown, store.jobBindings[2].Provenance)
 	require.Empty(t, store.jobBindings[2].ActivationID)
 
@@ -399,16 +412,18 @@ func TestIngestionBindingRetryAndLegacyUnknown(t *testing.T) {
 func TestIngestionAttemptMissingBindingStaysUnknown(t *testing.T) {
 	store := newMemoryActivationLineage()
 	service := &InferenceCommandService{ActivationLineage: store}
-	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
 	}))
 	store.bindErr = errors.New("mirror unavailable")
-	err := service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+	err := service.bindQueuedJobActivation("job-1", "tenant-a", "ss-2", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
 	})
 	require.Error(t, err)
-	require.Equal(t, "act-1", store.activeJob["job-1"].ActivationID)
+	_, ok := store.ActiveBinding("job-1")
+	require.False(t, ok, "failed attempt 2 must clear the prior active pointer")
 	require.Len(t, store.jobBindings, 1)
+	require.Equal(t, "act-1", store.jobBindings[0].ActivationID)
 }
 
 func TestIngestionAttemptIdempotentBinding(t *testing.T) {
@@ -417,14 +432,75 @@ func TestIngestionAttemptIdempotentBinding(t *testing.T) {
 	binding := &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
 	}
-	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", binding))
-	first := store.jobBindings[0]
-	require.NoError(t, store.BindIngestionJobActivation(infraRepository.JobActivationBinding{
-		JobID: "job-1", TenantID: "tenant-a", AttemptID: first.AttemptID,
-		ActivationID: "act-1", Provenance: entity.ActivationProvenanceTrusted,
-	}))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", binding))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", binding))
 	require.Len(t, store.jobBindings, 1)
 	require.Equal(t, 1, store.activeJob["job-1"].Attempt)
+	require.Equal(t, "job-1:ss-1", store.jobBindings[0].AttemptID)
+}
+
+func TestDuplicateDispatchAttemptIDIdempotent(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	dep := &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "study-job-1", dep))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "study-job-1", dep))
+	require.Len(t, store.jobBindings, 1)
+	require.Equal(t, IngestionAttemptID("job-1", "study-job-1"), store.jobBindings[0].AttemptID)
+
+	dep2 := &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
+	}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "study-job-2", dep2))
+	require.Len(t, store.jobBindings, 2)
+	require.Equal(t, 1, store.jobBindings[0].Attempt)
+	require.Equal(t, 2, store.jobBindings[1].Attempt)
+	require.Equal(t, "act-2", store.activeJob["job-1"].ActivationID)
+}
+
+func TestConcurrentIngestionAttemptAllocation(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	const workers = 32
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(i int) {
+			defer wg.Done()
+			err := service.bindQueuedJobActivation("job-race", "tenant-a", fmt.Sprintf("ss-%d", i), &entity.ActiveDeployment{
+				TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: fmt.Sprintf("act-%d", i), ActivationSeq: int64(i + 1),
+			})
+			require.NoError(t, err)
+		}(i)
+	}
+	wg.Wait()
+	require.Len(t, store.jobBindings, workers)
+	seen := map[int]bool{}
+	for _, binding := range store.jobBindings {
+		require.False(t, seen[binding.Attempt], "duplicate attempt number %d", binding.Attempt)
+		seen[binding.Attempt] = true
+		require.GreaterOrEqual(t, binding.Attempt, 1)
+		require.LessOrEqual(t, binding.Attempt, workers)
+	}
+	require.Len(t, seen, workers)
+}
+
+func TestIngestionAttemptsPreserveOwnActivationOnOutOfOrderCompletion(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-1", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", "ss-2", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
+	}))
+	require.Equal(t, "act-2", store.activeJob["job-1"].ActivationID)
+	require.Equal(t, "act-1", store.jobBindings[0].ActivationID)
+	require.Equal(t, "act-2", store.jobBindings[1].ActivationID)
+	require.Equal(t, "job-1:ss-1", store.jobBindings[0].AttemptID)
+	require.Equal(t, "job-1:ss-2", store.jobBindings[1].AttemptID)
 }
 
 func TestTenantIsolationAndWrongScopeLookup(t *testing.T) {

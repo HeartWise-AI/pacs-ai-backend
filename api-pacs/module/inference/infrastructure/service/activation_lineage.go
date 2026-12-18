@@ -40,14 +40,30 @@ type PredictionActivationView struct {
 	Activation       *entity.DeploymentActivation `json:"activation,omitempty"`
 }
 
+// IngestionAttemptID builds a deterministic attempt identity from the ingestion
+// job and study-service dispatch job so duplicate dispatches are idempotent.
+func IngestionAttemptID(jobID, studyServiceJobID string) string {
+	jobID = strings.TrimSpace(jobID)
+	studyServiceJobID = strings.TrimSpace(studyServiceJobID)
+	if jobID == "" || studyServiceJobID == "" {
+		return ""
+	}
+	return jobID + ":" + studyServiceJobID
+}
+
 func (service *InferenceCommandService) bindQueuedJobActivation(
-	jobID, tenantID string, deployment *entity.ActiveDeployment,
+	jobID, tenantID, studyServiceJobID string, deployment *entity.ActiveDeployment,
 ) error {
 	if service.ActivationLineage == nil || strings.TrimSpace(jobID) == "" || strings.TrimSpace(tenantID) == "" {
 		return nil
 	}
+	attemptID := IngestionAttemptID(jobID, studyServiceJobID)
+	if attemptID == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
 	binding := infraRepository.JobActivationBinding{
-		JobID: jobID, TenantID: tenantID, Provenance: entity.ActivationProvenanceUnknown,
+		JobID: jobID, TenantID: tenantID, AttemptID: attemptID,
+		Provenance: entity.ActivationProvenanceUnknown,
 	}
 	if deployment != nil {
 		binding.ActivationID = strings.TrimSpace(deployment.ActivationID)

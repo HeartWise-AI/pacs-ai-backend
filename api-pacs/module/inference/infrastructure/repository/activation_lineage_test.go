@@ -25,7 +25,9 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 		"selectDeployment":  selectDeploymentActivationSQL,
 		"allocateAttempt":   allocateJobActivationAttemptSQL,
 		"upsertActive":      upsertActiveJobAttemptSQL,
+		"clearActive":       clearActiveJobAttemptSQL,
 		"selectByAttemptID": selectJobActivationByAttemptIDSQL,
+		"selectActive":      selectActiveJobActivationSQL,
 		"selectByRun":       selectPredictionActivationByRunSQL,
 	} {
 		if strings.Contains(query, "::") {
@@ -133,7 +135,7 @@ func TestSelectDeploymentActivationMissingWithoutFirebase(t *testing.T) {
 func TestJobActivationAllocationIsAtomicAndIdempotent(t *testing.T) {
 	require.Contains(t, allocateJobActivationAttemptSQL, "ingestion_processing_job_attempt_counters")
 	require.Contains(t, allocateJobActivationAttemptSQL, "ON CONFLICT (job_id) DO UPDATE")
-	require.Contains(t, allocateJobActivationAttemptSQL, "ON CONFLICT (attempt_id) DO NOTHING")
+	require.Contains(t, clearActiveJobAttemptSQL, "DELETE FROM ingestion_processing_job_active_attempts")
 	require.Contains(t, upsertActiveJobAttemptSQL, "ingestion_processing_job_active_attempts")
 	require.NotContains(t, allocateJobActivationAttemptSQL, "MAX(attempt)")
 }
