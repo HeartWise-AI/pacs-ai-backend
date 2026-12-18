@@ -664,7 +664,8 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 			}
 		}
 	} else {
-		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
+		// Legacy callbacks must not resolve to a coexisting processing-run row.
+		existing, err = service.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
 	}
 	if err != nil {
 		if processingRunID != "" {
@@ -3120,6 +3121,10 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 	if studyServiceJobID == "" {
 		return errors.New("study-service accepted dispatch without a job ID")
 	}
+	// AlreadyPresent means study-service reused an existing job. Never mint
+	// activation lineage from this request's Deployment snapshot — that would
+	// attribute a prior job to a newer activation without proof.
+	alreadyPresent := dispatchResponse.AlreadyPresent
 
 	if processingRunID := trimmedPointerValue(dispatchRequest.ProcessingRunID); processingRunID != "" {
 		existing, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
@@ -3128,13 +3133,15 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err != nil {
 			return fmt.Errorf("cannot load correlated queued execution: %w", err)
 		}
-		// Bind the server-selected activation for this (jobID, studyServiceJobID)
-		// before/regardless of the queued status transition. Early RUNNING or
-		// terminal callbacks may already have advanced the job and sealed a
-		// MedLog event with unknown provenance; durable binding lets Lookup
-		// reconcile that attempt without rewriting sealed events.
-		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
-			return err
+		if !alreadyPresent {
+			// Bind the server-selected activation for this (jobID, studyServiceJobID)
+			// before/regardless of the queued status transition. Early RUNNING or
+			// terminal callbacks may already have advanced the job and sealed a
+			// MedLog event with unknown provenance; durable binding lets Lookup
+			// reconcile that attempt without rewriting sealed events.
+			if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
+				return err
+			}
 		}
 		if service.dispatchPersistGate != nil {
 			service.dispatchPersistGate()
@@ -3172,42 +3179,37 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		StudyServiceJobID: &studyServiceJobID,
 	})
 	if err == nil {
-		if bindErr := service.bindQueuedJobActivation(jobID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
-			return bindErr
+		if !alreadyPresent {
+			if bindErr := service.bindQueuedJobActivation(jobID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
+				return bindErr
+			}
 		}
 		return nil
 	}
 
 	if err.Error() == apiError.DuplicateRecord {
-		existing, queryErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, job.ModelName)
+		existing, queryErr := service.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(candidate.ID, job.ModelName)
 		if queryErr != nil {
 			return fmt.Errorf("cannot load duplicate queued processing dispatch: %w", queryErr)
 		}
 
-		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
-			return bindErr
+		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
+			// Ambiguous without independent retry authorization: a delayed
+			// unbound attempt can self-prove MAX(attempt) if we bind first.
+			// Leave FAILED unchanged and do not mint lineage from this request.
+			return nil
+		}
+
+		if !alreadyPresent {
+			if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
+				return bindErr
+			}
 		}
 		if service.dispatchPersistGate != nil {
 			service.dispatchPersistGate()
 		}
 
 		priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
-		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
-			// Legacy non-processing-run path only: reopen FAILED solely through
-			// the dedicated newest-attempt retry transition after binding.
-			if priorSSJob != "" && priorSSJob == studyServiceJobID {
-				return nil
-			}
-			updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, true)
-			if markErr != nil {
-				return fmt.Errorf("cannot re-queue failed duplicate dispatch: %w", markErr)
-			}
-			if !updated {
-				// Stale historical attempt or race: keep FAILED; never regress.
-				return nil
-			}
-			return nil
-		}
 		if priorSSJob != "" && existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
 			return nil
 		}

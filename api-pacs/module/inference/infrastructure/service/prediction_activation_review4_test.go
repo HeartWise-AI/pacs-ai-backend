@@ -132,42 +132,17 @@ func legacyFailedDispatchFixture(t *testing.T, studyServiceJobID string) *raceDi
 	return f
 }
 
-func TestLegacyFailedRetryRequiresNewestAttempt(t *testing.T) {
-	deploymentA := &entity.ActiveDeployment{
-		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-dispatch", ActivationSeq: 1,
-		ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
-	}
+func TestLegacyFailedRetryRefusesAmbiguousReopen(t *testing.T) {
 	f := legacyFailedDispatchFixture(t, "ss-a")
-	f.request.Deployment = deploymentA
-
-	// Legitimate newer retry B through the legacy duplicate-dispatch path.
 	require.NoError(t, f.service.recordQueuedProcessingDispatch(
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: "ss-b"},
 	))
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.queryRepo.job.Status)
-	require.Equal(t, "ss-b", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
-	require.True(t, f.store.IsNewestAttempt("exec-1", "exec-1:ss-b"))
-	require.Len(t, f.store.jobBindings, 2)
-
-	// Attempt B fails.
-	f.queryRepo.job.Status = entity.InferenceIngestionProcessingJobStatusFailed
-	require.NoError(t, f.service.bindQueuedJobActivation(
-		"exec-1", "tenant-a", "ss-b", deploymentA,
-	))
-
-	// Delayed response from historical Attempt A must not reopen FAILED.
-	err := f.service.recordQueuedProcessingDispatch(
-		context.Background(), f.candidate, f.job, f.request,
-		serviceTypes.DispatchStudyResponse{JobID: "ss-a"},
-	)
-	require.NoError(t, err)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
-	require.Equal(t, "ss-b", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
-	require.True(t, f.store.IsNewestAttempt("exec-1", "exec-1:ss-b"))
+	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
+	require.Len(t, f.store.jobBindings, 1)
 	require.Equal(t, "exec-1:ss-a", f.store.jobBindings[0].AttemptID)
-	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
-	require.Equal(t, "exec-1:ss-b", f.store.jobBindings[1].AttemptID)
+	require.Empty(t, f.cmdRepo.executionUpdates)
 	require.Zero(t, f.docker.Calls())
 }
 
@@ -214,7 +189,7 @@ func (d *legacyRetryDispatcher) DispatchStudy(
 	return d.guardedProcessingDispatcher.DispatchStudy(ctx, request)
 }
 
-func TestLegacyFailedRetryThroughDispatchEntryPoint(t *testing.T) {
+func TestLegacyFailedRetryThroughDispatchEntryPointRemainsFailed(t *testing.T) {
 	f := legacyFailedDispatchFixture(t, "ss-a")
 	deploymentA := f.request.Deployment
 	dispatcher := &legacyRetryDispatcher{
@@ -230,25 +205,21 @@ func TestLegacyFailedRetryThroughDispatchEntryPoint(t *testing.T) {
 	f.job.ContainerID = "container-1"
 	f.job.DICOMModality = "XA"
 
-	// Genuine retry B via the production outer dispatch entry point (no processing run).
 	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
 		context.Background(), f.job, f.candidate, "", "request-retry-b",
 	))
 	require.Equal(t, 1, dispatcher.dispatchCalls)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.queryRepo.job.Status)
-	require.Equal(t, "ss-b", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
-	require.True(t, f.store.IsNewestAttempt("exec-1", "exec-1:ss-b"))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
+	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
+	require.Len(t, f.store.jobBindings, 1)
 
-	// B fails; delayed historical A arrives through another outer dispatch.
-	f.queryRepo.job.Status = entity.InferenceIngestionProcessingJobStatusFailed
 	require.NoError(t, f.service.dispatchRetrievedCandidateToStudyService(
 		context.Background(), f.job, f.candidate, "", "request-late-a",
 	))
 	require.Equal(t, 2, dispatcher.dispatchCalls)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.queryRepo.job.Status)
-	require.Equal(t, "ss-b", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
+	require.Equal(t, "ss-a", trimmedPointerValue(f.queryRepo.job.StudyServiceJobID))
 	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
-	require.Equal(t, "act-dispatch", f.store.jobBindings[1].ActivationID)
 	require.Zero(t, f.docker.Calls())
 }
 

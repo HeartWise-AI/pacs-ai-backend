@@ -131,9 +131,10 @@ UPDATE ingestion_processing_jobs
  WHERE id = :id
    AND status = 'pending'`
 
-// markQueuedFromFailedRetrySQL reopens a FAILED legacy job only when the
-// incoming study-service job is already bound as this job's newest attempt.
-// Stale historical attempt_ids (attempt < MAX(attempt)) cannot reopen the row.
+// markQueuedFromFailedRetrySQL is the dedicated legacy FAILED reopen helper.
+// It is scoped to processing_run_id IS NULL only. Dispatch refuses ambiguous
+// reopenings without independent retry authorization (binding must not mint
+// its own MAX(attempt) proof), so this statement is defense-in-depth.
 const markQueuedFromFailedRetrySQL = `
 UPDATE ingestion_processing_jobs j
    SET status = 'queued',
@@ -147,6 +148,7 @@ UPDATE ingestion_processing_jobs j
        last_event_sequence = NULL
  WHERE j.id = :id
    AND j.status = 'failed'
+   AND j.processing_run_id IS NULL
    AND (
          j.study_service_job_id IS NULL
          OR BTRIM(j.study_service_job_id) = ''

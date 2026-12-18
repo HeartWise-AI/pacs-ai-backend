@@ -168,13 +168,15 @@ func (r *raceDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(da
 	}
 	if r.runRepo != nil {
 		r.runRepo.mu.Lock()
-		r.runRepo.execution.Status = data.Status
-		if data.StudyServiceJobID != nil {
-			r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+		if r.runRepo.execution.ID == data.ID {
+			r.runRepo.execution.Status = data.Status
+			if data.StudyServiceJobID != nil {
+				r.runRepo.execution.StudyServiceJobID = data.StudyServiceJobID
+			}
 		}
 		r.runRepo.mu.Unlock()
 	}
-	if r.query != nil {
+	if r.query != nil && r.query.job.ID == data.ID {
 		wasTerminal := r.query.job.Status.IsTerminal()
 		r.query.job.Status = data.Status
 		if data.StudyServiceJobID != nil {
@@ -226,7 +228,11 @@ func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueue
 		return false, r.updateErr
 	}
 	status := entity.InferenceIngestionProcessingJobStatusPending
-	if r.runRepo != nil {
+	matchedQuery := false
+	if r.query != nil && r.query.job.ID == data.ID {
+		status = r.query.job.Status
+		matchedQuery = true
+	} else if r.runRepo != nil && r.runRepo.execution.ID == data.ID {
 		r.runRepo.mu.Lock()
 		status = r.runRepo.execution.Status
 		r.runRepo.mu.Unlock()
@@ -238,7 +244,13 @@ func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueue
 		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
 		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
 	})
-	if r.runRepo != nil {
+	if matchedQuery {
+		r.query.job.Status = entity.InferenceIngestionProcessingJobStatusQueued
+		if data.StudyServiceJobID != nil {
+			r.query.job.StudyServiceJobID = data.StudyServiceJobID
+		}
+	}
+	if r.runRepo != nil && r.runRepo.execution.ID == data.ID {
 		r.runRepo.mu.Lock()
 		r.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusQueued
 		if data.StudyServiceJobID != nil {
@@ -330,10 +342,11 @@ func (r *raceDispatchCommandRepository) CorrelateInferenceIngestionProcessingStu
 
 type raceDispatchQueryRepository struct {
 	domainRepository.InferenceQueryRepositoryInterface
-	mu        sync.Mutex
-	candidate entity.InferenceIngestionCandidate
-	job       entity.InferenceIngestionProcessingJob
-	missing   bool
+	mu          sync.Mutex
+	candidate   entity.InferenceIngestionCandidate
+	job         entity.InferenceIngestionProcessingJob
+	runAwareJob entity.InferenceIngestionProcessingJob
+	missing     bool
 }
 
 func (r *raceDispatchQueryRepository) SelectInferenceIngestionCandidateByID(string) (entity.InferenceIngestionCandidate, error) {
@@ -345,7 +358,22 @@ func (r *raceDispatchQueryRepository) SelectInferenceIngestionCandidateByID(stri
 func (r *raceDispatchQueryRepository) SelectInferenceIngestionProcessingJobByCandidateModel(string, string) (entity.InferenceIngestionProcessingJob, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.runAwareJob.ID != "" {
+		return r.runAwareJob, nil
+	}
 	if r.missing || r.job.ID == "" {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
+	return r.job, nil
+}
+
+func (r *raceDispatchQueryRepository) SelectLegacyInferenceIngestionProcessingJobByCandidateModel(string, string) (entity.InferenceIngestionProcessingJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.missing || r.job.ID == "" {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
+	if r.job.ProcessingRunID != nil && strings.TrimSpace(*r.job.ProcessingRunID) != "" {
 		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
 	}
 	return r.job, nil

@@ -29,6 +29,13 @@ func (repository *processingRunCallbackQueryRepository) SelectInferenceIngestion
 	return repository.execution, nil
 }
 
+func (repository *processingRunCallbackQueryRepository) SelectLegacyInferenceIngestionProcessingJobByCandidateModel(string, string) (entity.InferenceIngestionProcessingJob, error) {
+	if repository.execution.ProcessingRunID != nil {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
+	return repository.execution, nil
+}
+
 type processingRunCallbackCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
 	updates []repositoryTypes.UpdateInferenceIngestionProcessingJob
