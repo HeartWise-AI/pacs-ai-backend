@@ -110,6 +110,32 @@ func (m *memoryActivationLineage) ActiveBinding(jobID string) (infraRepository.J
 	return binding, ok
 }
 
+// IsNewestAttempt reports whether attemptID is this job's current MAX(attempt).
+func (m *memoryActivationLineage) IsNewestAttempt(jobID, attemptID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	jobID, attemptID = strings.TrimSpace(jobID), strings.TrimSpace(attemptID)
+	if jobID == "" || attemptID == "" {
+		return false
+	}
+	maxAttempt := 0
+	matchAttempt := 0
+	found := false
+	for _, binding := range m.jobBindings {
+		if binding.JobID != jobID {
+			continue
+		}
+		if binding.Attempt > maxAttempt {
+			maxAttempt = binding.Attempt
+		}
+		if binding.AttemptID == attemptID {
+			found = true
+			matchAttempt = binding.Attempt
+		}
+	}
+	return found && maxAttempt > 0 && matchAttempt == maxAttempt
+}
+
 // resolveAttemptAttribution mirrors the 000029 terminal trigger: look up by
 // exact attempt_id, never inherit via the active pointer.
 func (m *memoryActivationLineage) resolveAttemptAttribution(jobID, studyServiceJobID string) (activationID, provenance string) {

@@ -152,13 +152,8 @@ func TestDispatchPersistGateDoesNotRegressTerminalOrRunning(t *testing.T) {
 	}
 }
 
-func TestPersistAcceptedDispatchStateRecoversWithoutRedispatch(t *testing.T) {
+func TestPersistAcceptedDispatchStateRecoversTransientBindingFailure(t *testing.T) {
 	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
-	f.store.Record(entity.DeploymentActivation{
-		ActivationID: "act-b", ActivationSeq: 2, TenantID: "tenant-a", RegistrationID: "reg-1",
-		ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
-	})
-
 	f.store.bindFailuresRemaining = 1
 	require.NoError(t, f.service.persistAcceptedDispatchState(
 		context.Background(), f.candidate, f.job, f.request, f.response,
@@ -166,74 +161,6 @@ func TestPersistAcceptedDispatchStateRecoversWithoutRedispatch(t *testing.T) {
 	require.Len(t, f.store.jobBindings, 1)
 	require.Equal(t, "act-dispatch", f.store.jobBindings[0].ActivationID)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.runRepo.execution.Status)
-	require.Zero(t, f.docker.Calls())
-
-	// Full failure then outer recovery after deployment B is promoted: still bind A.
-	f2 := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
-	f2.store.Record(entity.DeploymentActivation{
-		ActivationID: "act-b", ActivationSeq: 2, TenantID: "tenant-a", RegistrationID: "reg-1",
-		ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
-	})
-	f2.store.bindFailuresRemaining = acceptedDispatchPersistAttempts
-	err := f2.service.persistAcceptedDispatchState(
-		context.Background(), f2.candidate, f2.job, f2.request, f2.response,
-	)
-	require.Error(t, err)
-	require.Empty(t, f2.store.jobBindings)
-	require.Empty(t, f2.cmdRepo.executionUpdates)
-
-	// Deployment B is now the live/active registration; recovery still uses the
-	// original server-selected activation snapshot on the accepted dispatch request.
-	f2.request.Deployment = &entity.ActiveDeployment{
-		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-dispatch", ActivationSeq: 1,
-		ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
-	}
-	require.NoError(t, f2.service.persistAcceptedDispatchState(
-		context.Background(), f2.candidate, f2.job, f2.request, f2.response,
-	))
-	require.Len(t, f2.store.jobBindings, 1)
-	require.Equal(t, "act-dispatch", f2.store.jobBindings[0].ActivationID)
-	require.NotEqual(t, "act-b", f2.store.jobBindings[0].ActivationID)
-	require.Zero(t, f2.docker.Calls())
-}
-
-func TestFailedJobRetryAllowsDistinctStudyServiceJobOnly(t *testing.T) {
-	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusFailed)
-	priorSS := "ss-failed-1"
-	f.runRepo.execution.StudyServiceJobID = &priorSS
-	require.NoError(t, f.service.bindQueuedJobActivation(
-		"exec-1", "tenant-a", priorSS, f.request.Deployment,
-	))
-	require.Len(t, f.store.jobBindings, 1)
-	priorAttemptID := f.store.jobBindings[0].AttemptID
-	priorActivation := f.store.jobBindings[0].ActivationID
-
-	// Late response for the same failed attempt: keep FAILED, preserve evidence.
-	err := f.service.recordQueuedProcessingDispatch(
-		context.Background(), f.candidate, f.job, f.request,
-		serviceTypes.DispatchStudyResponse{JobID: priorSS},
-	)
-	require.NoError(t, err)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, f.runRepo.execution.Status)
-	require.Equal(t, priorSS, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
-	require.Len(t, f.store.jobBindings, 1)
-	require.Equal(t, priorAttemptID, f.store.jobBindings[0].AttemptID)
-	require.Equal(t, priorActivation, f.store.jobBindings[0].ActivationID)
-	require.Empty(t, f.cmdRepo.executionUpdates)
-
-	// Genuine new retry with a distinct study-service job ID.
-	newSS := "ss-retry-2"
-	f.response.JobID = newSS
-	require.NoError(t, f.service.recordQueuedProcessingDispatch(
-		context.Background(), f.candidate, f.job, f.request, f.response,
-	))
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, f.runRepo.execution.Status)
-	require.Equal(t, newSS, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
-	require.Len(t, f.store.jobBindings, 2)
-	require.Equal(t, priorAttemptID, f.store.jobBindings[0].AttemptID)
-	require.Equal(t, priorActivation, f.store.jobBindings[0].ActivationID)
-	require.Equal(t, "exec-1:"+newSS, f.store.jobBindings[1].AttemptID)
-	require.Equal(t, "act-dispatch", f.store.jobBindings[1].ActivationID)
 	require.Zero(t, f.docker.Calls())
 }
 

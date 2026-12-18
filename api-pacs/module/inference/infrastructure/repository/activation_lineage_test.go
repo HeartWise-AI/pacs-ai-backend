@@ -41,6 +41,9 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 			t.Fatalf("%s contains :: cast (use CAST(... AS ...)): %s", name, query)
 		}
 	}
+	require.Contains(t, markQueuedFromFailedRetrySQL, "ingestion_processing_job_activations")
+	require.Contains(t, markQueuedFromFailedRetrySQL, "MAX(m.attempt)")
+	require.Contains(t, markQueuedFromFailedRetrySQL, "a.attempt_id = :attempt_id")
 }
 
 func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {

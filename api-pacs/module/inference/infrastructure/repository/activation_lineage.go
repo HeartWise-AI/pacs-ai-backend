@@ -131,23 +131,37 @@ UPDATE ingestion_processing_jobs
  WHERE id = :id
    AND status = 'pending'`
 
+// markQueuedFromFailedRetrySQL reopens a FAILED legacy job only when the
+// incoming study-service job is already bound as this job's newest attempt.
+// Stale historical attempt_ids (attempt < MAX(attempt)) cannot reopen the row.
 const markQueuedFromFailedRetrySQL = `
-UPDATE ingestion_processing_jobs
+UPDATE ingestion_processing_jobs j
    SET status = 'queued',
-       model_version = COALESCE(:model_version, model_version),
-       modality = COALESCE(:modality, modality),
+       model_version = COALESCE(:model_version, j.model_version),
+       modality = COALESCE(:modality, j.modality),
        study_service_job_id = :study_service_job_id,
        error_message = NULL,
        started_at = NULL,
        completed_at = NULL,
        last_event_id = NULL,
        last_event_sequence = NULL
- WHERE id = :id
-   AND status = 'failed'
+ WHERE j.id = :id
+   AND j.status = 'failed'
    AND (
-         study_service_job_id IS NULL
-         OR BTRIM(study_service_job_id) = ''
-         OR study_service_job_id IS DISTINCT FROM :study_service_job_id
+         j.study_service_job_id IS NULL
+         OR BTRIM(j.study_service_job_id) = ''
+         OR j.study_service_job_id IS DISTINCT FROM :study_service_job_id
+       )
+   AND EXISTS (
+         SELECT 1
+           FROM ingestion_processing_job_activations a
+          WHERE a.job_id = :id
+            AND a.attempt_id = :attempt_id
+            AND a.attempt = (
+                  SELECT MAX(m.attempt)
+                    FROM ingestion_processing_job_activations m
+                   WHERE m.job_id = :id
+                )
        )`
 
 const correlateStudyServiceJobSQL = `
@@ -674,8 +688,9 @@ func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJo
 }
 
 // MarkInferenceIngestionProcessingJobQueuedFromFailedRetry atomically re-queues
-// a failed execution for a distinct study-service job ID. Same-attempt late
-// responses (matching study_service_job_id) leave FAILED untouched.
+// a FAILED legacy job for a genuine newer attempt. The incoming study-service
+// job must already be bound as this job's newest activation attempt; stale
+// historical attempt_ids and empty correlation leave FAILED untouched.
 func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
 	data types.MarkQueuedProcessingDispatch,
 ) (bool, error) {
@@ -687,6 +702,7 @@ func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJo
 	if data.StudyServiceJobID != nil {
 		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
 	}
+	attemptID := strings.TrimSpace(data.ID) + ":" + studyServiceJobID
 	if data.ID == "" || studyServiceJobID == "" {
 		return false, errors.New(apiError.InvalidPayload)
 	}
@@ -695,6 +711,7 @@ func (repository *InferenceCommandRepository) MarkInferenceIngestionProcessingJo
 		"model_version":        nullableStringValue(data.ModelVersion),
 		"modality":             nullableStringValue(data.Modality),
 		"study_service_job_id": studyServiceJobID,
+		"attempt_id":           attemptID,
 	})
 	if err != nil {
 		return false, err

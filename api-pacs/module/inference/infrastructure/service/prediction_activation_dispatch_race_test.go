@@ -90,6 +90,24 @@ func (r *raceDispatchRunRepository) SelectProcessingRunExecution(context.Context
 	return r.execution, nil
 }
 
+func (r *raceDispatchRunRepository) ListProcessingRunExecutions(context.Context, string, string) ([]entity.InferenceIngestionProcessingJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return []entity.InferenceIngestionProcessingJob{r.execution}, nil
+}
+
+func (r *raceDispatchRunRepository) UpdateProcessingRunAggregate(
+	_ context.Context,
+	data repositoryTypes.UpdateInferenceIngestionProcessingRunAggregate,
+) (entity.InferenceIngestionProcessingRun, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.run.AttentionRequired = data.AttentionRequired
+	r.run.AttentionReasons = data.AttentionReasons
+	r.run.Version++
+	return r.run, nil
+}
+
 func (r *raceDispatchRunRepository) ApplyProcessingRunExecutionTransition(
 	_ context.Context,
 	data repositoryTypes.ApplyInferenceIngestionProcessingTransition,
@@ -135,6 +153,7 @@ type raceDispatchCommandRepository struct {
 	insertErr          error
 	query              *raceDispatchQueryRepository
 	runRepo            *raceDispatchRunRepository
+	store              *memoryActivationLineage
 	afterInsert        func(repositoryTypes.AddInferenceIngestionProcessingJob)
 	onTerminal         func(job entity.InferenceIngestionProcessingJob)
 	beforeQueuedUpdate func()
@@ -241,8 +260,37 @@ func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueue
 	if r.updateErr != nil {
 		return false, r.updateErr
 	}
-	if r.runRepo == nil {
+	incoming := ""
+	if data.StudyServiceJobID != nil {
+		incoming = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if incoming == "" {
+		return false, nil
+	}
+	attemptID := strings.TrimSpace(data.ID) + ":" + incoming
+	if r.store != nil && !r.store.IsNewestAttempt(data.ID, attemptID) {
+		return false, nil
+	}
+	if r.query != nil {
+		r.query.mu.Lock()
+		defer r.query.mu.Unlock()
+		if r.query.job.Status != entity.InferenceIngestionProcessingJobStatusFailed {
+			return false, nil
+		}
+		prior := trimmedPointerValue(r.query.job.StudyServiceJobID)
+		if prior != "" && prior == incoming {
+			return false, nil
+		}
+		r.query.job.Status = entity.InferenceIngestionProcessingJobStatusQueued
+		r.query.job.StudyServiceJobID = data.StudyServiceJobID
+		r.executionUpdates = append(r.executionUpdates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+			ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+			ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+		})
 		return true, nil
+	}
+	if r.runRepo == nil {
+		return false, nil
 	}
 	r.runRepo.mu.Lock()
 	defer r.runRepo.mu.Unlock()
@@ -250,10 +298,6 @@ func (r *raceDispatchCommandRepository) MarkInferenceIngestionProcessingJobQueue
 		return false, nil
 	}
 	prior := trimmedPointerValue(r.runRepo.execution.StudyServiceJobID)
-	incoming := ""
-	if data.StudyServiceJobID != nil {
-		incoming = strings.TrimSpace(*data.StudyServiceJobID)
-	}
 	if prior != "" && prior == incoming {
 		return false, nil
 	}
@@ -384,7 +428,7 @@ func raceDispatchFixture(t *testing.T, status entity.InferenceIngestionProcessin
 		},
 	}
 	queryRepo := &raceDispatchQueryRepository{candidate: fixture.candidate}
-	cmdRepo := &raceDispatchCommandRepository{query: queryRepo, runRepo: runRepo}
+	cmdRepo := &raceDispatchCommandRepository{query: queryRepo, runRepo: runRepo, store: store}
 	runRepo.onTerminal = fixture.sealUnknownTerminal
 	cmdRepo.onTerminal = fixture.sealUnknownTerminal
 	fixture.runRepo = runRepo

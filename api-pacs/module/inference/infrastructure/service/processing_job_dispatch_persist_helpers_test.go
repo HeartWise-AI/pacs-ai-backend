@@ -16,9 +16,12 @@ type processingJobDispatchPersistTracker struct {
 	// MarkQueuedIfPending returns true (pending assumed).
 	StatusByID            map[string]entity.InferenceIngestionProcessingJobStatus
 	StudyServiceJobIDByID map[string]string
-	QueuedIfPendingCalls  []repositoryTypes.MarkQueuedProcessingDispatch
-	FailedRetryCalls      []repositoryTypes.MarkQueuedProcessingDispatch
-	CorrelateCalls        []string
+	// IsNewestAttempt mirrors production markQueuedFromFailedRetrySQL: only the
+	// job's newest bound attempt_id may reopen FAILED.
+	IsNewestAttempt      func(jobID, attemptID string) bool
+	QueuedIfPendingCalls []repositoryTypes.MarkQueuedProcessingDispatch
+	FailedRetryCalls     []repositoryTypes.MarkQueuedProcessingDispatch
+	CorrelateCalls       []string
 }
 
 func (t *processingJobDispatchPersistTracker) MarkInferenceIngestionProcessingJobQueuedIfPending(
@@ -51,6 +54,13 @@ func (t *processingJobDispatchPersistTracker) MarkInferenceIngestionProcessingJo
 	studyServiceJobID := ""
 	if data.StudyServiceJobID != nil {
 		studyServiceJobID = strings.TrimSpace(*data.StudyServiceJobID)
+	}
+	if studyServiceJobID == "" {
+		return false, nil
+	}
+	attemptID := strings.TrimSpace(data.ID) + ":" + studyServiceJobID
+	if t.IsNewestAttempt != nil && !t.IsNewestAttempt(data.ID, attemptID) {
+		return false, nil
 	}
 	if t.StatusByID != nil {
 		status, ok := t.StatusByID[data.ID]

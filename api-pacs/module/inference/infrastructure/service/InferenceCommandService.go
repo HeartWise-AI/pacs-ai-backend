@@ -3140,21 +3140,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			service.dispatchPersistGate()
 		}
 
-		priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
 		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
-			if priorSSJob != "" && priorSSJob == studyServiceJobID {
-				// Late response for the same failed attempt: keep FAILED.
-				return nil
-			}
-			updated, markErr := service.markQueuedProcessingDispatch(existing.ID, job, dispatchRequest, studyServiceJobID, true)
-			if markErr != nil {
-				return fmt.Errorf("cannot re-queue failed execution for new attempt: %w", markErr)
-			}
-			if !updated {
-				if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
-					return fmt.Errorf("cannot persist study-service job correlation after failed retry race: %w", corrErr)
-				}
-			}
+			// Processing-run retries create new PENDING executions; never reopen
+			// a FAILED processing-run row via the general dispatch path.
 			return nil
 		}
 
@@ -3205,6 +3193,8 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 
 		priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
 		if existing.Status == entity.InferenceIngestionProcessingJobStatusFailed {
+			// Legacy non-processing-run path only: reopen FAILED solely through
+			// the dedicated newest-attempt retry transition after binding.
 			if priorSSJob != "" && priorSSJob == studyServiceJobID {
 				return nil
 			}
@@ -3213,9 +3203,8 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 				return fmt.Errorf("cannot re-queue failed duplicate dispatch: %w", markErr)
 			}
 			if !updated {
-				if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
-					return fmt.Errorf("cannot persist study-service job correlation after failed duplicate race: %w", corrErr)
-				}
+				// Stale historical attempt or race: keep FAILED; never regress.
+				return nil
 			}
 			return nil
 		}

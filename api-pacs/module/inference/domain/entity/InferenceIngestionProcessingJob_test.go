@@ -39,9 +39,6 @@ func TestInferenceIngestionProcessingJobStatusTransitionMatrix(t *testing.T) {
 			InferenceIngestionProcessingJobStatusSkipped:   true,
 			InferenceIngestionProcessingJobStatusCancelled: true,
 		},
-		InferenceIngestionProcessingJobStatusFailed: {
-			InferenceIngestionProcessingJobStatusQueued: true,
-		},
 	}
 
 	for _, current := range statuses {
