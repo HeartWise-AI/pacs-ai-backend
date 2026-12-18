@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 		"markQueuedFailed":  markQueuedFromFailedRetrySQL,
 		"correlateStudyJob": correlateStudyServiceJobSQL,
 		"updateProcessing":  updateProcessingJobSQL,
+		"clearPlannedVersion": clearUncorrelatedPlannedModelVersionSQL,
 	} {
 		if strings.Contains(query, "::") {
 			t.Fatalf("%s contains :: cast (use CAST(... AS ...)): %s", name, query)
@@ -47,6 +49,36 @@ func TestActivationLineageSQLAvoidsDoubleColonCasts(t *testing.T) {
 	require.Contains(t, markQueuedFromFailedRetrySQL, "a.attempt_id = :attempt_id")
 	require.Contains(t, markQueuedFromFailedRetrySQL, "j.processing_run_id IS NULL")
 	require.Contains(t, updateProcessingJobSQL, "study_service_job_id = CAST(:study_service_job_id AS text)")
+	require.Contains(t, updateProcessingJobSQL, "CAST(:study_service_job_id AS text) IS NULL")
+}
+
+func TestNamedSQLReboundRejectsBareUntypedNullParameters(t *testing.T) {
+	namedQueries := map[string]string{
+		"markQueuedPending":   markQueuedIfPendingSQL,
+		"markQueuedFailed":    markQueuedFromFailedRetrySQL,
+		"correlateStudyJob":   correlateStudyServiceJobSQL,
+		"updateProcessing":    updateProcessingJobSQL,
+		"clearPlannedVersion": clearUncorrelatedPlannedModelVersionSQL,
+	}
+	params := map[string]interface{}{
+		"id": "job", "model_version": "v", "modality": "XA",
+		"study_service_job_id": "ss-1", "attempt_id": "job:ss-1",
+		"status": "queued", "error_message": nil, "last_event_id": nil,
+		"last_event_sequence": nil, "started_at": nil, "completed_at": nil,
+	}
+	bareNullParam := regexp.MustCompile(`\$\d+\s+IS\s+(NOT\s+)?NULL`)
+	for name, query := range namedQueries {
+		bound, _, err := sqlx.Named(query, params)
+		require.NoError(t, err, name)
+		rebound := sqlx.Rebind(sqlx.DOLLAR, bound)
+		require.NotRegexp(t, bareNullParam, rebound,
+			"%s has bare untyped $N IS NULL after Named+Rebind; use CAST(:param AS text) IS NULL. got:\n%s",
+			name, rebound)
+		require.NotContains(t, rebound, "::", name)
+	}
+	require.Contains(t, updateProcessingJobSQL, "CAST(:study_service_job_id AS text) IS NULL")
+	require.Contains(t, updateProcessingJobSQL, "OR study_service_job_id = CAST(:study_service_job_id AS text)",
+		"atomic stale-correlation guard must remain")
 }
 
 func TestMigration000029IsAdditiveSideTablesOnly(t *testing.T) {

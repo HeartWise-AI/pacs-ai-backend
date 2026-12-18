@@ -93,3 +93,12 @@ func (t *processingJobDispatchPersistTracker) CorrelateInferenceIngestionProcess
 	}
 	return nil
 }
+
+func (t *processingJobDispatchPersistTracker) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.StudyServiceJobIDByID != nil && strings.TrimSpace(t.StudyServiceJobIDByID[jobID]) != "" {
+		return nil
+	}
+	return nil
+}

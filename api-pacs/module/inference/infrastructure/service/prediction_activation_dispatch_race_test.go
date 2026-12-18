@@ -395,6 +395,23 @@ func (r *raceDispatchCommandRepository) CorrelateInferenceIngestionProcessingStu
 	return nil
 }
 
+func (r *raceDispatchCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	jobID = strings.TrimSpace(jobID)
+	if r.runRepo != nil {
+		r.runRepo.mu.Lock()
+		if r.runRepo.execution.ID == jobID && trimmedPointerValue(r.runRepo.execution.StudyServiceJobID) == "" {
+			r.runRepo.execution.ModelVersion = nil
+		}
+		r.runRepo.mu.Unlock()
+	}
+	if r.query != nil && r.query.job.ID == jobID && trimmedPointerValue(r.query.job.StudyServiceJobID) == "" {
+		r.query.job.ModelVersion = nil
+	}
+	return nil
+}
+
 type raceDispatchQueryRepository struct {
 	domainRepository.InferenceQueryRepositoryInterface
 	mu          sync.Mutex

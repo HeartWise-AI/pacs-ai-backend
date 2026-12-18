@@ -129,7 +129,7 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 				completed_at = COALESCE($11, completed_at)
 			WHERE id = $12
 			  AND (
-			        $4 IS NULL
+			        CAST($4 AS text) IS NULL
 			        OR BTRIM(CAST($4 AS text)) = ''
 			        OR study_service_job_id IS NULL
 			        OR BTRIM(study_service_job_id) = ''

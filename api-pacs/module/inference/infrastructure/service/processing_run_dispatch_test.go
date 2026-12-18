@@ -104,6 +104,10 @@ func (repository *guardedDispatchCommandRepository) CorrelateInferenceIngestionP
 	return repository.processingJobDispatchPersistTracker.CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID)
 }
 
+func (repository *guardedDispatchCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	return repository.processingJobDispatchPersistTracker.ClearUncorrelatedPlannedModelVersion(jobID)
+}
+
 type guardedProcessingDispatcher struct {
 	buildCalls            int
 	buildErr              error
@@ -565,9 +569,11 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 	processingRunID := "run-1"
 	processingExecutionID := "execution-1"
 	modelVersion := "1.0.0"
+	studyServiceJobID := "study-job-1"
 	runRepository := &committedExecutionRepository{execution: entity.InferenceIngestionProcessingJob{
 		ID: processingExecutionID, ProcessingRunID: &processingRunID,
 		Status: entity.InferenceIngestionProcessingJobStatusPending, ModelVersion: &modelVersion,
+		StudyServiceJobID: &studyServiceJobID,
 	}}
 	commandRepository := &guardedDispatchCommandRepository{}
 	dispatchCalls := make(chan serviceTypes.DispatchStudyRequest, 2)
@@ -577,7 +583,7 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 			&DispatchStudyHTTPError{StatusCode: http.StatusServiceUnavailable}, nil,
 		},
 		dispatchResponses: []serviceTypes.DispatchStudyResponse{{}, {
-			JobID: "study-job-1", AlreadyPresent: true,
+			JobID: studyServiceJobID, AlreadyPresent: true,
 			ProcessingRunID: &processingRunID, ProcessingExecutionID: &processingExecutionID,
 		}},
 	}

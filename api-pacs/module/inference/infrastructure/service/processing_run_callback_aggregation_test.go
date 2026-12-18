@@ -131,6 +131,10 @@ func (repository *processingRunCallbackCommandRepository) CorrelateInferenceInge
 	return nil
 }
 
+func (repository *processingRunCallbackCommandRepository) ClearUncorrelatedPlannedModelVersion(string) error {
+	return nil
+}
+
 func orderedProcessingCallbackFixture(
 	status entity.InferenceIngestionProcessingJobStatus,
 	lastEventID *string,

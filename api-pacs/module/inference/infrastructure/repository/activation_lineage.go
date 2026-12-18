@@ -188,12 +188,21 @@ UPDATE ingestion_processing_jobs
        completed_at = COALESCE(:completed_at, completed_at)
  WHERE id = :id
    AND (
-         :study_service_job_id IS NULL
+         CAST(:study_service_job_id AS text) IS NULL
          OR BTRIM(CAST(:study_service_job_id AS text)) = ''
          OR study_service_job_id IS NULL
          OR BTRIM(study_service_job_id) = ''
          OR study_service_job_id = CAST(:study_service_job_id AS text)
        )`
+
+// clearUncorrelatedPlannedModelVersionSQL drops a planned model_version that was
+// never correlated to a study-service job, so AlreadyPresent fail-closed does not
+// lock a fabricated version onto the execution.
+const clearUncorrelatedPlannedModelVersionSQL = `
+UPDATE ingestion_processing_jobs
+   SET model_version = NULL
+ WHERE id = :id
+   AND (study_service_job_id IS NULL OR BTRIM(study_service_job_id) = '')`
 
 // ErrActivationMirrorUnavailable reports a missing Postgres mirror dependency.
 // Callers must not roll back an already-committed Firestore activation for it.
@@ -771,6 +780,22 @@ func (repository *InferenceCommandRepository) CorrelateInferenceIngestionProcess
 	return err
 }
 
+// ClearUncorrelatedPlannedModelVersion drops model_version only while the
+// execution remains uncorrelated to a study-service job.
+func (repository *InferenceCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	_, err := repository.PostgresSQLDBHandlerInterface.Execute(clearUncorrelatedPlannedModelVersionSQL, map[string]interface{}{
+		"id": jobID,
+	})
+	return err
+}
+
 // CompileActivationLineageNamedSQL exercises sqlx.Named on every A7.3 constant.
 func CompileActivationLineageNamedSQL() error {
 	for _, query := range []string{
@@ -786,6 +811,7 @@ func CompileActivationLineageNamedSQL() error {
 		markQueuedFromFailedRetrySQL,
 		correlateStudyServiceJobSQL,
 		updateProcessingJobSQL,
+		clearUncorrelatedPlannedModelVersionSQL,
 	} {
 		if _, _, err := sqlx.Named(query, map[string]interface{}{
 			"activation_id":               "a",

@@ -423,6 +423,31 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) MarkInferenceIngesti
 	}
 }
 
+func (repository *InferenceCommandRepositoryCircuitBreaker) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	output := make(chan bool, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("clear_uncorrelated_planned_model_version", config.Settings())
+	errors := hystrix.Go("clear_uncorrelated_planned_model_version", func() error {
+		err := repository.InferenceCommandRepositoryInterface.ClearUncorrelatedPlannedModelVersion(jobID)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- true
+		return nil
+	}, nil)
+
+	select {
+	case <-output:
+		return nil
+	case err := <-errChan:
+		return err
+	case err := <-errors:
+		return err
+	}
+}
+
 func (repository *InferenceCommandRepositoryCircuitBreaker) CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)

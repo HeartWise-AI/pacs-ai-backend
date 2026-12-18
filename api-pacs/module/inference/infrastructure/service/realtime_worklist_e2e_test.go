@@ -267,6 +267,19 @@ func (state *realtimeWorklistE2EState) CorrelateInferenceIngestionProcessingStud
 	return nil
 }
 
+func (state *realtimeWorklistE2EState) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	execution, exists := state.executions[jobID]
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if trimmedPointerValue(execution.StudyServiceJobID) == "" {
+		execution.ModelVersion = nil
+		execution.UpdatedAt = time.Now().UTC()
+		state.executions[jobID] = execution
+	}
+	return nil
+}
+
 func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {
 	return nil
 }

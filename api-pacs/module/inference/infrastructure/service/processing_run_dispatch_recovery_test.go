@@ -184,6 +184,25 @@ func (repository *recoveryCommandRepository) CorrelateInferenceIngestionProcessi
 	return nil
 }
 
+func (repository *recoveryCommandRepository) ClearUncorrelatedPlannedModelVersion(jobID string) error {
+	repository.runs.mu.Lock()
+	defer repository.runs.mu.Unlock()
+	for runID, executions := range repository.runs.executions {
+		for index := range executions {
+			if executions[index].ID != jobID {
+				continue
+			}
+			if trimmedPointerValue(executions[index].StudyServiceJobID) == "" {
+				executions[index].ModelVersion = nil
+				executions[index].UpdatedAt = time.Now()
+				repository.runs.executions[runID] = executions
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 type recoveryQueryRepository struct {
 	*reconciliationWorkerQueryRepository
 	job entity.InferenceIngestionJob
