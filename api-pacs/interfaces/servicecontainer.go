@@ -49,7 +49,6 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
 
-	"github.com/jmoiron/sqlx"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -79,6 +78,7 @@ import (
 	userRepository "api-pacs/module/user/infrastructure/repository"
 	userService "api-pacs/module/user/infrastructure/service"
 	userREST "api-pacs/module/user/interfaces/http/rest"
+	"github.com/jmoiron/sqlx"
 )
 
 // ServiceContainerInterface contains the dependency injected instances

@@ -17,10 +17,10 @@ func TestStartAdmissionBlocksQuiesceUntilComplete(t *testing.T) {
 	store := medlog.NewMemoryCutoverStore()
 	now := time.Now().UTC()
 	svc := &medlog.CutoverService{
-		Store: store,
-		A5:    &deploymentaudit.MemoryPreflight{SchemaPresent: true},
-		SiteID: "site-a",
-		Now:   func() time.Time { return now },
+		Store:      store,
+		A5:         &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		SiteID:     "site-a",
+		Now:        func() time.Time { return now },
 		QuiesceTTL: time.Minute,
 	}
 	repo := newOperationTestRepository()
@@ -102,10 +102,10 @@ func TestBeginQuiesceFirstRefusesStartZeroMutations(t *testing.T) {
 	store := medlog.NewMemoryCutoverStore()
 	now := time.Now().UTC()
 	svc := &medlog.CutoverService{
-		Store: store,
-		A5:    &deploymentaudit.MemoryPreflight{SchemaPresent: true},
-		SiteID: "site-a",
-		Now:   func() time.Time { return now },
+		Store:      store,
+		A5:         &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		SiteID:     "site-a",
+		Now:        func() time.Time { return now },
 		QuiesceTTL: time.Minute,
 	}
 	token := uuid.NewString()

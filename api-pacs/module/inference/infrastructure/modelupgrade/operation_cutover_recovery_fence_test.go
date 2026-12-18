@@ -23,10 +23,10 @@ func seedNonTerminal(
 	op := entity.InferenceModelDeploymentOperation{
 		ID: id, TenantID: "tenant-1", ModelID: "registration-1", ActorUserID: "user-1",
 		CatalogVersionID: "catalog-version", RequestedVersion: "2.0.0",
-		RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImage:       "heartwisehub/model:2.0.0",
 		RequestedImageDigest: "sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		Source: entity.InferenceModelDeployment{ContainerID: "old-container", ImageReference: "heartwisehub/model:1.0.0"},
-		Status: status, Stage: stage, Sequence: 2, CreatedAt: now, UpdatedAt: now, StartedAt: now,
+		Source:               entity.InferenceModelDeployment{ContainerID: "old-container", ImageReference: "heartwisehub/model:1.0.0"},
+		Status:               status, Stage: stage, Sequence: 2, CreatedAt: now, UpdatedAt: now, StartedAt: now,
 	}
 	op.Normalize()
 	repo.items[id] = op
@@ -53,10 +53,10 @@ func newFencedA5RecoveryManager(
 		nil,
 		audit,
 		OperationManagerConfig{
-			RecoverIngestion:   recoverIngestion,
-			OperationTimeout:   time.Minute,
-			PersistenceTimeout: time.Second,
-			Admission:          gate,
+			RecoverIngestion:    recoverIngestion,
+			OperationTimeout:    time.Minute,
+			PersistenceTimeout:  time.Second,
+			Admission:           gate,
 			AdmissionWriterMode: medlog.WriterA5,
 		},
 	)
@@ -81,7 +81,7 @@ func TestReconcileInterruptedFencedA5ZeroSideEffects(t *testing.T) {
 		entity.InferenceModelDeploymentStageResolveActive, // ordinary running
 	}
 	gateStates := []struct {
-		name string
+		name  string
 		setup func(store *medlog.MemoryCutoverStore, svc *medlog.CutoverService)
 	}{
 		{
@@ -183,10 +183,10 @@ func TestReconcileInterruptedFencedA5ZeroSideEffects(t *testing.T) {
 func TestReconcileInterruptedAuthoritativeA5StillRecovers(t *testing.T) {
 	store := medlog.NewMemoryCutoverStore()
 	svc := &medlog.CutoverService{
-		Store: store,
-		A5:    &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		Store:  store,
+		A5:     &deploymentaudit.MemoryPreflight{SchemaPresent: true},
 		SiteID: "site-a",
-		Now:   func() time.Time { return time.Now().UTC() },
+		Now:    func() time.Time { return time.Now().UTC() },
 	}
 	repo := newOperationTestRepository()
 	seedNonTerminal(
@@ -213,10 +213,10 @@ func TestReconcileInterruptedAuthoritativeA5StillRecovers(t *testing.T) {
 func TestReconcileInterruptedAuthoritativeA5RecoversDrainWithIngestion(t *testing.T) {
 	store := medlog.NewMemoryCutoverStore()
 	svc := &medlog.CutoverService{
-		Store: store,
-		A5:    &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		Store:  store,
+		A5:     &deploymentaudit.MemoryPreflight{SchemaPresent: true},
 		SiteID: "site-a",
-		Now:   func() time.Time { return time.Now().UTC() },
+		Now:    func() time.Time { return time.Now().UTC() },
 	}
 	repo := newOperationTestRepository()
 	seedNonTerminal(repo, "op-drain", UpgradeStageDrain, entity.InferenceModelDeploymentOperationRunning)

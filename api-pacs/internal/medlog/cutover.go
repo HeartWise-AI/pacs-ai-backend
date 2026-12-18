@@ -23,32 +23,32 @@ const (
 
 // Cutover / readiness reason codes (allowlisted; never raw input).
 const (
-	ReasonCutoverReady            = "READY"
-	ReasonCutoverSchemaMissing    = "CUTOVER_SCHEMA_MISSING"
-	ReasonMedLogSchemaMissing     = "MEDLOG_SCHEMA_MISSING"
-	ReasonMedLogNotDurable        = "MEDLOG_LOCAL_DURABILITY"
-	ReasonMedLogUnresolvedIntent  = "MEDLOG_UNRESOLVED_INTENTS"
-	ReasonMedLogChainInvalid      = "MEDLOG_CHAIN_INVALID"
-	ReasonMedLogV3ReaderFailed    = "MEDLOG_V3_READER_FAILED"
-	ReasonA5NotReady              = "A5_NOT_READY"
-	ReasonQuiesceRequired         = "QUIESCE_REQUIRED"
-	ReasonQuiesceConflict         = "QUIESCE_CONFLICT"
-	ReasonQuiesceExpired          = "QUIESCE_EXPIRED"
-	ReasonActivationBlocked       = "ACTIVATION_BLOCKED"
-	ReasonWriterMisconfigured     = "WRITER_MISCONFIGURED"
-	ReasonWriterFenced            = "WRITER_FENCED"
-	ReasonHistorySplit            = "HISTORY_SPLIT"
-	ReasonRollbackReview          = "ROLLBACK_REVIEW_REQUIRED"
-	ReasonAlreadyActive           = "CUTOVER_ALREADY_ACTIVE"
-	ReasonNotActive               = "CUTOVER_NOT_ACTIVE"
-	ReasonAbortUnsafe             = "ABORT_UNSAFE"
-	ReasonStoreInaccessible       = "STORE_INACCESSIBLE"
-	ReasonSiteRequired            = "SITE_REQUIRED"
-	ReasonCheckFailed             = "CHECK_FAILED"
-	ReasonUnresolvedIntegrity     = "MEDLOG_UNRESOLVED_INTEGRITY"
-	ReasonFenceTriggersMissing    = "CUTOVER_FENCE_TRIGGERS_MISSING"
-	ReasonSiteCutoverConflict     = "SITE_CUTOVER_CONFLICT"
-	ReasonAdmissionInFlight       = "CUTOVER_ADMISSION_IN_FLIGHT"
+	ReasonCutoverReady           = "READY"
+	ReasonCutoverSchemaMissing   = "CUTOVER_SCHEMA_MISSING"
+	ReasonMedLogSchemaMissing    = "MEDLOG_SCHEMA_MISSING"
+	ReasonMedLogNotDurable       = "MEDLOG_LOCAL_DURABILITY"
+	ReasonMedLogUnresolvedIntent = "MEDLOG_UNRESOLVED_INTENTS"
+	ReasonMedLogChainInvalid     = "MEDLOG_CHAIN_INVALID"
+	ReasonMedLogV3ReaderFailed   = "MEDLOG_V3_READER_FAILED"
+	ReasonA5NotReady             = "A5_NOT_READY"
+	ReasonQuiesceRequired        = "QUIESCE_REQUIRED"
+	ReasonQuiesceConflict        = "QUIESCE_CONFLICT"
+	ReasonQuiesceExpired         = "QUIESCE_EXPIRED"
+	ReasonActivationBlocked      = "ACTIVATION_BLOCKED"
+	ReasonWriterMisconfigured    = "WRITER_MISCONFIGURED"
+	ReasonWriterFenced           = "WRITER_FENCED"
+	ReasonHistorySplit           = "HISTORY_SPLIT"
+	ReasonRollbackReview         = "ROLLBACK_REVIEW_REQUIRED"
+	ReasonAlreadyActive          = "CUTOVER_ALREADY_ACTIVE"
+	ReasonNotActive              = "CUTOVER_NOT_ACTIVE"
+	ReasonAbortUnsafe            = "ABORT_UNSAFE"
+	ReasonStoreInaccessible      = "STORE_INACCESSIBLE"
+	ReasonSiteRequired           = "SITE_REQUIRED"
+	ReasonCheckFailed            = "CHECK_FAILED"
+	ReasonUnresolvedIntegrity    = "MEDLOG_UNRESOLVED_INTEGRITY"
+	ReasonFenceTriggersMissing   = "CUTOVER_FENCE_TRIGGERS_MISSING"
+	ReasonSiteCutoverConflict    = "SITE_CUTOVER_CONFLICT"
+	ReasonAdmissionInFlight      = "CUTOVER_ADMISSION_IN_FLIGHT"
 )
 
 // AdmissionLeaseTTL bounds an in-flight OperationManager.Start from Admit
@@ -181,13 +181,13 @@ type CutoverPreflightReport struct {
 
 // MedLogReadinessReport is a sanitized MedLog cutover readiness view.
 type MedLogReadinessReport struct {
-	SchemaPresent       bool  `json:"schemaPresent"`
-	LocalDurable        bool  `json:"localDurable"`
-	V3ReaderOK          bool  `json:"v3ReaderOk"`
-	UnresolvedIntents   int64 `json:"unresolvedIntents"`
-	IntegrityConflicts  int64 `json:"integrityConflicts"`
-	TenantsVerified     int   `json:"tenantsVerified"`
-	ChainOK             bool  `json:"chainOk"`
+	SchemaPresent      bool  `json:"schemaPresent"`
+	LocalDurable       bool  `json:"localDurable"`
+	V3ReaderOK         bool  `json:"v3ReaderOk"`
+	UnresolvedIntents  int64 `json:"unresolvedIntents"`
+	IntegrityConflicts int64 `json:"integrityConflicts"`
+	TenantsVerified    int   `json:"tenantsVerified"`
+	ChainOK            bool  `json:"chainOk"`
 }
 
 // Preflight is read-only: A5 emptiness + MedLog readiness + gate inspection.
