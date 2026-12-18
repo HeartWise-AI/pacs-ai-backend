@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1026,5 +1027,371 @@ func TestDuplicatePrepareRejectsForeignActiveLease(t *testing.T) {
 	// Same-owner idempotent prepare remains allowed.
 	if err := managerA.prepareAudit(context.Background(), op); err != nil {
 		t.Fatalf("worker A idempotent prepare: %v", err)
+	}
+}
+
+func TestDuplicatePrepareRejectsForeignExpiredLease(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-foreign-expired")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	start := time.UnixMilli(1700000000000).UTC()
+	var clockMu sync.Mutex
+	now := start
+	clockNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(d)
+	}
+	idsA, idsB := 0, 0
+	writerA := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-a", Lease: medlog.DefaultWriterLease,
+		Now: clockNow,
+		NewID: func() string {
+			idsA++
+			return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", idsA)
+		},
+	}
+	writerB := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-b", Lease: medlog.DefaultWriterLease,
+		Now: clockNow,
+		NewID: func() string {
+			idsB++
+			return fmt.Sprintf("bbbbbbbb-bbbb-4ccc-8ddd-%012d", idsB)
+		},
+	}
+	repo := newOperationTestRepository()
+	writerA.Operations = repo
+	writerB.Operations = repo
+
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-foreign-expired", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationPending,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	attr := medlog.DeploymentAttributionInput{
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", Origin: "authenticated",
+	}
+	if err := writerA.PrepareTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("worker A prepare: %v", err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", op.TenantID, op.ID, 1, medlog.FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFence := intent.FencingToken
+	advance(medlog.DefaultWriterLease + time.Second)
+
+	if err := writerB.PrepareTransition(context.Background(), op, attr); err == nil {
+		t.Fatal("worker B must fail closed on foreign expired lease")
+	}
+	afterReject, err := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterReject.OwnerID != "worker-a" || afterReject.State == medlog.IntentQuarantined {
+		t.Fatalf("must not quarantine/steal owner A: owner=%s state=%s", afterReject.OwnerID, afterReject.State)
+	}
+	if afterReject.FencingToken != beforeFence {
+		t.Fatalf("duplicate prepare must not bump fencing: %d -> %d", beforeFence, afterReject.FencingToken)
+	}
+	if len(store.OutboxDocuments()) != 0 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+	receiptsBefore := len(repo.receipts[op.ID])
+
+	// Recovery acquires ownership atomically with a higher fencing token.
+	claimed, ok, err := store.ClaimRecoveryOwnership(
+		context.Background(), intent.EventID, "worker-b", clockNow(), medlog.DefaultWriterLease,
+	)
+	if err != nil || !ok {
+		t.Fatalf("claim ok=%v err=%v", ok, err)
+	}
+	if claimed.OwnerID != "worker-b" || claimed.FencingToken <= beforeFence {
+		t.Fatalf("recovery ownership owner=%s fence=%d want> %d", claimed.OwnerID, claimed.FencingToken, beforeFence)
+	}
+	// Stale foreign worker still cannot prepare / mutate Firestore.
+	if err := writerA.PrepareTransition(context.Background(), op, attr); err == nil {
+		t.Fatal("stale worker A must not prepare after recovery claim")
+	}
+	afterClaim, err := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterClaim.OwnerID != "worker-b" || afterClaim.State == medlog.IntentQuarantined {
+		t.Fatalf("ownership mutated: owner=%s state=%s", afterClaim.OwnerID, afterClaim.State)
+	}
+	if afterClaim.FencingToken != claimed.FencingToken {
+		t.Fatalf("fencing regressed: %d", afterClaim.FencingToken)
+	}
+	if len(repo.receipts[op.ID]) != receiptsBefore {
+		t.Fatal("must not invent Firestore receipts")
+	}
+	if len(store.OutboxDocuments()) != 0 {
+		t.Fatalf("docs=%d", len(store.OutboxDocuments()))
+	}
+}
+
+func TestDeferredTerminalAfterRunningMedLogAppendFailure(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-deferred-terminal-append")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return fmt.Sprintf("cccccccc-bbbb-4ccc-8ddd-%012d", ids)
+		},
+	}
+	repo := newOperationTestRepository()
+	writer.Operations = repo
+	bridge := medlogIntentBridge{writer: writer}
+
+	var dockerCalls atomic.Int32
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(ctx context.Context, request UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls.Add(1)
+			if err := request.OnStage(ctx, UpgradeStageResolveActive); err != nil {
+				return UpgradeResult{}, err
+			}
+			return UpgradeResult{}, errors.New("stage boom")
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-deferred-terminal-append" }
+	manager.sleep = func(time.Duration) {}
+	var queued func()
+	manager.launch = func(run func()) { queued = run }
+
+	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
+		Kind: identity.KindUser, Subject: "user-1", TenantID: "tenant-1", SiteID: "site-a",
+	})
+	op, err := manager.Start(ctx, operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.FailAppendOutbox = true
+	if queued == nil {
+		t.Fatal("expected queued run")
+	}
+	queued()
+	if dockerCalls.Load() != 1 {
+		t.Fatalf("docker calls=%d", dockerCalls.Load())
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationRunning || snap.Sequence != 2 {
+		t.Fatalf("expected RUNNING seq=2 after append failure, got status=%s seq=%d", snap.Status, snap.Sequence)
+	}
+	manager.deferredMu.Lock()
+	_, deferred := manager.deferredInterrupts[op.ID]
+	_, proven := manager.deferredTerminals[op.ID]
+	manager.deferredMu.Unlock()
+	if !deferred || !proven {
+		t.Fatal("persistTerminal failure must register deferred terminal recovery")
+	}
+	if manager.isActiveRun(op.ID) {
+		t.Fatal("active run must be cleared before deferred recovery")
+	}
+	docsBeforeRecover := len(store.OutboxDocuments())
+
+	store.FailAppendOutbox = false
+	_ = writer.RequireAvailable()
+	store.ClearWriterLeases()
+	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("deferred: %v", err)
+	}
+	snap = repo.snapshot(op.ID)
+	if !snap.Terminal() || (snap.Status != entity.InferenceModelDeploymentOperationFailed &&
+		snap.Status != entity.InferenceModelDeploymentOperationInterrupted) {
+		t.Fatalf("expected durable terminal, got %+v", snap)
+	}
+	repo.mu.Lock()
+	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
+	repo.mu.Unlock()
+	if lockHeld {
+		t.Fatal("model lock must be released")
+	}
+	if dockerCalls.Load() != 1 {
+		t.Fatalf("recovery must not re-run docker, calls=%d", dockerCalls.Load())
+	}
+	docsAfter := store.OutboxDocuments()
+	if len(docsAfter) <= docsBeforeRecover {
+		t.Fatal("expected terminal audit fact after recovery")
+	}
+	// Idempotent re-reconcile must not duplicate facts.
+	docsCount := len(docsAfter)
+	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.OutboxDocuments()) != docsCount {
+		t.Fatalf("duplicate audit facts: before=%d after=%d", docsCount, len(store.OutboxDocuments()))
+	}
+
+	manager.newID = func() string { return "operation-deferred-terminal-append-2" }
+	if _, err := manager.Start(ctx, operationTestRequest()); err != nil {
+		t.Fatalf("subsequent deployment: %v", err)
+	}
+}
+
+func TestDeferredTerminalAfterFailurePersistFirestoreError(t *testing.T) {
+	repo := newOperationTestRepository()
+	var dockerCalls atomic.Int32
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls.Add(1)
+			return UpgradeResult{}, &UpgradeError{
+				Stage: UpgradeStageResolveActive, Err: errors.New("boom"),
+			}
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-deferred-fail-persist" }
+	manager.sleep = func(time.Duration) {}
+	var queued func()
+	manager.launch = func(run func()) { queued = run }
+
+	op, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
+	queued()
+	if repo.snapshot(op.ID).Terminal() {
+		t.Fatal("expected non-terminal after failure persist error")
+	}
+	manager.deferredMu.Lock()
+	proven, ok := manager.deferredTerminals[op.ID]
+	manager.deferredMu.Unlock()
+	if !ok || proven.Status != entity.InferenceModelDeploymentOperationFailed {
+		t.Fatalf("expected proven FAILED snapshot, got ok=%v status=%s", ok, proven.Status)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("deferred: %v", err)
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationFailed || !snap.Terminal() {
+		t.Fatalf("status=%s", snap.Status)
+	}
+	repo.mu.Lock()
+	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
+	repo.mu.Unlock()
+	if lockHeld {
+		t.Fatal("lock must be released")
+	}
+	if dockerCalls.Load() != 1 {
+		t.Fatalf("docker calls=%d", dockerCalls.Load())
+	}
+	manager.newID = func() string { return "operation-deferred-fail-persist-2" }
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatalf("subsequent: %v", err)
+	}
+}
+
+func TestDeferredTerminalAfterCompletionPersistFailure(t *testing.T) {
+	repo := newOperationTestRepository()
+	var dockerCalls atomic.Int32
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls.Add(1)
+			return UpgradeResult{
+				Active: entity.InferenceModelDeployment{
+					ContainerID: "new", ImageReference: "heartwisehub/model:2.0.0",
+					ImageDigest: "sha256:" + strings.Repeat("b", 64),
+				},
+			}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.newID = func() string { return "operation-deferred-complete-persist" }
+	manager.sleep = func(time.Duration) {}
+	var queued func()
+	manager.launch = func(run func()) { queued = run }
+
+	op, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
+	queued()
+	if repo.snapshot(op.ID).Terminal() {
+		t.Fatal("expected non-terminal after completion persist failure")
+	}
+	manager.deferredMu.Lock()
+	proven, ok := manager.deferredTerminals[op.ID]
+	manager.deferredMu.Unlock()
+	if !ok || proven.Status != entity.InferenceModelDeploymentOperationCompleted {
+		t.Fatalf("expected proven COMPLETED snapshot, got ok=%v status=%s", ok, proven.Status)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("deferred: %v", err)
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationCompleted || !snap.Terminal() {
+		t.Fatalf("must preserve proven completion, got status=%s", snap.Status)
+	}
+	if snap.Active == nil || snap.Active.ContainerID != "new" {
+		t.Fatalf("active=%+v", snap.Active)
+	}
+	repo.mu.Lock()
+	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
+	repo.mu.Unlock()
+	if lockHeld {
+		t.Fatal("lock must be released")
+	}
+	if dockerCalls.Load() != 1 {
+		t.Fatalf("docker calls=%d", dockerCalls.Load())
+	}
+	manager.newID = func() string { return "operation-deferred-complete-persist-2" }
+	if _, err := manager.Start(context.Background(), operationTestRequest()); err != nil {
+		t.Fatalf("subsequent: %v", err)
 	}
 }

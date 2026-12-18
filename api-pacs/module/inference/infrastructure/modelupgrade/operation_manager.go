@@ -127,6 +127,11 @@ type OperationManager struct {
 
 	deferredMu         sync.Mutex
 	deferredInterrupts map[string]entity.InferenceModelDeploymentOperation
+	// deferredTerminals holds a proven runtime terminal snapshot (FAILED /
+	// ROLLED_BACK / COMPLETED) when persistTerminal failed after the executor
+	// finished. Recovery may persist that snapshot once audit unblocks; it
+	// must never invent success without an entry here.
+	deferredTerminals map[string]entity.InferenceModelDeploymentOperation
 
 	activeRunsMu sync.Mutex
 	activeRuns   map[string]struct{} // locally executing Start/run ownership
@@ -190,6 +195,7 @@ func NewOperationManagerWithAudit(
 		launch:             func(run func()) { go run() },
 		sleep:              time.Sleep,
 		deferredInterrupts: make(map[string]entity.InferenceModelDeploymentOperation),
+		deferredTerminals:  make(map[string]entity.InferenceModelDeploymentOperation),
 		activeRuns:         make(map[string]struct{}),
 		inFlightRecovery:   make(map[string]struct{}),
 		ingestionRecovered: make(map[string]ingestionRecoveryResult),
@@ -349,10 +355,24 @@ func (manager *OperationManager) rememberDeferredInterrupt(operation entity.Infe
 	manager.deferredInterrupts[operation.ID] = operation
 }
 
+func (manager *OperationManager) rememberDeferredTerminal(operation entity.InferenceModelDeploymentOperation) {
+	manager.deferredMu.Lock()
+	defer manager.deferredMu.Unlock()
+	if manager.deferredInterrupts == nil {
+		manager.deferredInterrupts = make(map[string]entity.InferenceModelDeploymentOperation)
+	}
+	if manager.deferredTerminals == nil {
+		manager.deferredTerminals = make(map[string]entity.InferenceModelDeploymentOperation)
+	}
+	manager.deferredInterrupts[operation.ID] = operation
+	manager.deferredTerminals[operation.ID] = operation
+}
+
 func (manager *OperationManager) clearDeferredInterrupt(operationID string) {
 	manager.deferredMu.Lock()
 	defer manager.deferredMu.Unlock()
 	delete(manager.deferredInterrupts, operationID)
+	delete(manager.deferredTerminals, operationID)
 }
 
 // ReconcileDeferredInterrupts resumes interrupt decisions only for operations
@@ -391,6 +411,25 @@ func (manager *OperationManager) ReconcileDeferredInterrupts(ctx context.Context
 		}
 		if manager.auditBlocksOperation(ctx, live) {
 			continue
+		}
+		manager.deferredMu.Lock()
+		proven, hasProven := manager.deferredTerminals[live.ID]
+		manager.deferredMu.Unlock()
+		if hasProven && proven.Terminal() && live.Sequence == proven.Sequence-1 {
+			// Persist the runtime-proven terminal outcome; never invent success.
+			if err := manager.persistTerminal(proven); err != nil {
+				joined = errors.Join(joined, err)
+				continue
+			}
+			manager.clearDeferredInterrupt(live.ID)
+			continue
+		}
+		if hasProven {
+			// Durable state no longer matches the proven pre-terminal sequence —
+			// drop the stale snapshot and interrupt safely instead of fabricating.
+			manager.deferredMu.Lock()
+			delete(manager.deferredTerminals, live.ID)
+			manager.deferredMu.Unlock()
 		}
 		done, err := manager.interruptNonTerminal(live)
 		if err != nil {
@@ -687,6 +726,7 @@ func (manager *OperationManager) run(operation entity.InferenceModelDeploymentOp
 	operation.FinishedAt = now
 	if err = manager.persistTerminal(operation); err != nil {
 		log.Printf("[model-deployment] event=completion_persist_failed deployment_id=%s err=%v", operation.ID, err)
+		manager.rememberDeferredTerminal(operation)
 		return
 	}
 	log.Printf(
@@ -734,6 +774,7 @@ func (manager *OperationManager) finishFailure(operation *entity.InferenceModelD
 	}
 	if persistErr := manager.persistTerminal(*operation); persistErr != nil {
 		log.Printf("[model-deployment] event=failure_persist_failed deployment_id=%s err=%v", operation.ID, persistErr)
+		manager.rememberDeferredTerminal(*operation)
 		return
 	}
 	log.Printf(
