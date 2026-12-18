@@ -22,10 +22,13 @@ import (
 
 	"github.com/joho/godotenv"
 
+	"github.com/google/uuid"
+
 	"api-pacs/infrastructures/database/postgresql"
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	"api-pacs/interfaces/http/rest"
+	"api-pacs/internal/deploymentaudit"
 	"api-pacs/internal/logredact"
 	"api-pacs/internal/medlog"
 	inferenceRepository "api-pacs/module/inference/infrastructure/repository"
@@ -73,6 +76,18 @@ func main() {
 	//   api-pacs medlog-verify <tenant-id>
 	if len(os.Args) > 2 && os.Args[1] == "medlog-verify" {
 		os.Exit(medlogVerify(os.Args[2]))
+	}
+
+	// A7.4 deployment audit cutover operator commands (read-only preflight by
+	// default; activation is explicit and per-site). Live site execution stays
+	// under #851 authorization.
+	//   api-pacs deployment-audit-preflight
+	//   api-pacs deployment-audit-cutover quiesce|activate|abort|rollback [token]
+	if len(os.Args) > 1 && os.Args[1] == "deployment-audit-preflight" {
+		os.Exit(deploymentAuditPreflight())
+	}
+	if len(os.Args) > 2 && os.Args[1] == "deployment-audit-cutover" {
+		os.Exit(deploymentAuditCutover(os.Args[2:]))
 	}
 
 	// Logs the stored model votes of a tenant in the AI usage log, once:
@@ -148,6 +163,101 @@ func backfillOrthancTenantStudies(dryRun bool) int {
 		return 1
 	}
 	return 0
+}
+
+func deploymentCutoverFromEnv() (*medlog.CutoverService, error) {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		return nil, err
+	}
+	return &medlog.CutoverService{
+		Store:  &medlog.PostgresCutoverStore{DB: database.Conn},
+		A5:     &deploymentaudit.PreflightInspector{DB: database.Conn},
+		SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+	}, nil
+}
+
+func deploymentAuditPreflight() int {
+	svc, err := deploymentCutoverFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql")
+		return 1
+	}
+	report, err := svc.Preflight(context.Background(), os.Getenv(medlog.WriterEnv))
+	out, _ := json.Marshal(report)
+	fmt.Println(string(out))
+	if err != nil {
+		return 1
+	}
+	if !report.Ready {
+		return 2
+	}
+	return 0
+}
+
+func deploymentAuditCutover(args []string) int {
+	svc, err := deploymentCutoverFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql")
+		return 1
+	}
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	token := ""
+	if len(args) > 1 {
+		token = strings.TrimSpace(args[1])
+	}
+	ctx := context.Background()
+	var gate medlog.CutoverGate
+	switch action {
+	case "quiesce":
+		if token == "" {
+			token = uuid.NewString()
+		}
+		gate, err = svc.BeginQuiesce(ctx, token)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "quiesce_token=%s\n", token)
+		}
+	case "activate":
+		if token == "" {
+			fmt.Fprintln(os.Stderr, "activate requires the quiesce token")
+			return 1
+		}
+		gate, err = svc.Activate(ctx, token)
+	case "abort":
+		if token == "" {
+			fmt.Fprintln(os.Stderr, "abort requires the quiesce token")
+			return 1
+		}
+		gate, err = svc.AbortQuiesce(ctx, token)
+	case "rollback":
+		gate, err = svc.Rollback(ctx)
+	default:
+		fmt.Fprintln(os.Stderr, "usage: deployment-audit-cutover quiesce|activate|abort|rollback [token]")
+		return 1
+	}
+	out, _ := json.Marshal(struct {
+		State      string `json:"state"`
+		Generation int64  `json:"generation"`
+		ReasonCode string `json:"reasonCode,omitempty"`
+	}{State: gate.State, Generation: gate.Generation, ReasonCode: errString(err)})
+	fmt.Println(string(out))
+	if err != nil {
+		return 2
+	}
+	return 0
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func medlogVerify(tenantID string) int {

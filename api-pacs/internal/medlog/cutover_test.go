@@ -1,0 +1,309 @@
+package medlog
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+
+	"api-pacs/internal/deploymentaudit"
+	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/logredact"
+	"api-pacs/module/inference/domain/entity"
+)
+
+func newCutoverFixture(t *testing.T) (*CutoverService, *MemoryCutoverStore, *deploymentaudit.MemoryPreflight) {
+	t.Helper()
+	logredact.SetKeyForTest("cutover-test-key")
+	store := NewMemoryCutoverStore()
+	preflight := &deploymentaudit.MemoryPreflight{SchemaPresent: true}
+	svc := &CutoverService{
+		Store:      store,
+		A5:         preflight,
+		SiteID:     "site-a",
+		Now:        func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) },
+		QuiesceTTL: time.Minute,
+	}
+	return svc, store, preflight
+}
+
+func TestCutoverPreflightReadyFreshSite(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	report, err := svc.Preflight(context.Background(), WriterA5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Ready {
+		t.Fatalf("report=%+v", report)
+	}
+	if store.Writes != 0 {
+		t.Fatalf("preflight must be read-only, writes=%d", store.Writes)
+	}
+	raw, _ := json.Marshal(report)
+	for _, banned := range []string{"site-a", "tenant-a", "password", "secret", "2.25."} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("preflight leaked %q in %s", banned, raw)
+		}
+	}
+}
+
+func TestCutoverPreflightBlocksA5EventWithoutModeChange(t *testing.T) {
+	svc, store, preflight := newCutoverFixture(t)
+	preflight.OutboxBySite = map[string]int64{"site-a": 1}
+	before, _ := store.GetGate(context.Background(), "site-a")
+	report, err := svc.Preflight(context.Background(), WriterA5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Ready {
+		t.Fatal("expected not ready")
+	}
+	after, _ := store.GetGate(context.Background(), "site-a")
+	if after.State != before.State {
+		t.Fatalf("mode changed: %+v -> %+v", before, after)
+	}
+	if store.Writes != 0 {
+		t.Fatalf("writes=%d", store.Writes)
+	}
+}
+
+func TestCutoverActivateQuiesceRecheckAndFence(t *testing.T) {
+	svc, _, preflight := newCutoverFixture(t)
+	token := "11111111-1111-4111-8111-111111111111"
+	gate, err := svc.BeginQuiesce(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverQuiescing {
+		t.Fatalf("gate=%+v", gate)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err == nil {
+		t.Fatal("expected A5 fenced during quiesce")
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err == nil {
+		t.Fatal("expected MedLog refused before activate")
+	}
+
+	// Late A5 evidence after preflight / during quiesce blocks activation.
+	preflight.OutboxBySite = map[string]int64{"site-a": 1}
+	if _, err := svc.Activate(context.Background(), token); err == nil || err.Error() != ReasonA5NotReady {
+		t.Fatalf("activate err=%v", err)
+	}
+	preflight.OutboxBySite = nil
+	activated, err := svc.Activate(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activated.State != CutoverActive || activated.Generation != 1 {
+		t.Fatalf("activated=%+v", activated)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err == nil {
+		t.Fatal("expected stale A5 fenced after activate")
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCutoverConcurrentQuiesceOnlyOneWins(t *testing.T) {
+	svc, _, _ := newCutoverFixture(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			token := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee" + string(rune('0'+i))
+			_, err := svc.BeginQuiesce(context.Background(), token)
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	ok, fail := 0, 0
+	for err := range errs {
+		if err == nil {
+			ok++
+		} else {
+			fail++
+		}
+	}
+	if ok != 1 || fail != 7 {
+		t.Fatalf("ok=%d fail=%d", ok, fail)
+	}
+}
+
+func TestCutoverAbortBeforeActivate(t *testing.T) {
+	svc, _, _ := newCutoverFixture(t)
+	token := "22222222-2222-4222-8222-222222222222"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := svc.AbortQuiesce(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverInactive {
+		t.Fatalf("gate=%+v", gate)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCutoverRollbackBeforeAndAfterFirstMedLogWrite(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "33333333-3333-4333-8333-333333333333"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	// Before first MedLog deployment event: safe clear.
+	gate, err := svc.Rollback(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverInactive {
+		t.Fatalf("gate=%+v", gate)
+	}
+
+	token = "44444444-4444-4444-8444-444444444444"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	store.DeploymentCount["site-a"] = 1
+	gate, err = svc.Rollback(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverRollbackReview || gate.LastReasonCode != ReasonHistorySplit {
+		t.Fatalf("gate=%+v", gate)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err == nil {
+		t.Fatal("must not re-enable A5 as recovery shortcut")
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err == nil {
+		t.Fatal("mutations blocked in rollback review")
+	}
+}
+
+func TestFencedWritersSingleWriterAndLocalFailure(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	memStore := NewMemoryDeploymentStore()
+	writer := &DeploymentWriter{Store: memStore, SiteID: "site-a", Now: svc.Now}
+	fencedMed := &FencedDeploymentWriter{Writer: writer, Gate: svc, Selection: WriterMedLog}
+	if err := fencedMed.RequireAvailable(); err == nil {
+		t.Fatal("medlog refused before activate")
+	}
+
+	token := "55555555-5555-4555-8555-555555555555"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if err := fencedMed.RequireAvailable(); err != nil {
+		t.Fatal(err)
+	}
+
+	a5 := &deploymentaudit.FencedRecorder{
+		Recorder:  &deploymentaudit.Recorder{Store: deploymentaudit.NewMemoryStore(), SiteID: "site-a"},
+		Gate:      svc,
+		Selection: WriterA5,
+	}
+	if err := a5.RequireAvailable(); err == nil {
+		t.Fatal("a5 must stay fenced")
+	}
+
+	_ = store
+	memStore.FailHealthy = true
+	writer.markFailure(ErrCodeLocalUnavailable)
+	if err := fencedMed.RequireAvailable(); err == nil || err.Error() != apiError.InferenceDeploymentAuditUnavailable {
+		t.Fatalf("local failure err=%v", err)
+	}
+}
+
+func TestFencedWriterRestartAfterFirstEvents(t *testing.T) {
+	svc, _, _ := newCutoverFixture(t)
+	token := "66666666-6666-4666-8666-666666666666"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	memStore := NewMemoryDeploymentStore()
+	w1 := &FencedDeploymentWriter{
+		Writer: &DeploymentWriter{Store: memStore, SiteID: "site-a", OwnerID: "owner-1"},
+		Gate:   svc, Selection: WriterMedLog,
+	}
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "operation-1", TenantID: "tenant-a", ModelID: "registration-1",
+		Sequence: 1, Status: entity.InferenceModelDeploymentOperationPending,
+		Stage: entity.InferenceModelDeploymentStageResolveActive,
+	}
+	if err := w1.PrepareTransition(context.Background(), op, DeploymentAttributionInput{Origin: DeploymentOriginUnknown}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate process restart with a new owner; active gate still allows MedLog.
+	w2 := &FencedDeploymentWriter{
+		Writer: &DeploymentWriter{Store: memStore, SiteID: "site-a", OwnerID: "owner-2"},
+		Gate:   svc, Selection: WriterMedLog,
+	}
+	if err := w2.RequireAvailable(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
+	statements := []string{
+		sqlCutoverGetGate,
+		sqlCutoverEnsureInactive,
+		sqlCutoverBeginQuiesce,
+		sqlCutoverActivate,
+		sqlCutoverAbortQuiesce,
+		sqlCutoverClearActiveEmpty,
+		sqlCutoverEnterRollbackReview,
+		sqlCutoverCountDeploymentOutbox,
+		sqlCutoverCountActionableIntents,
+		sqlCutoverListTenants,
+		sqlCutoverLocalChainDocs,
+		sqlCutoverLocalChainHead,
+		sqlDeploymentHistoryByTenant,
+	}
+	args := map[string]interface{}{
+		"site_id": "site-a", "token": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		"expires_at": time.Now().UTC(), "now": time.Now().UTC(),
+		"reason_code": ReasonHistorySplit, "tenant_id": "tenant-a",
+		"after_seq": int64(0), "limit": 50,
+	}
+	for _, statement := range statements {
+		compiled, namedArgs, err := sqlx.Named(statement, args)
+		if err != nil {
+			t.Fatalf("named: %v\n%s", err, statement)
+		}
+		if strings.Contains(compiled, "::") {
+			t.Fatalf("left :: cast: %s", compiled)
+		}
+		if len(namedArgs) == 0 && strings.Contains(statement, ":") {
+			t.Fatalf("expected args for %s", statement)
+		}
+	}
+}
+
+func TestServiceContainerWiresCutoverSymbols(t *testing.T) {
+	// Compile-time / package-level contract: cutover types used by interfaces.
+	var _ WriterGate = (*CutoverService)(nil)
+	var _ CutoverStore = (*MemoryCutoverStore)(nil)
+	_ = entity.InferenceModelDeploymentOperation{}
+}

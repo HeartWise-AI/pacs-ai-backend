@@ -550,3 +550,40 @@ rewriting sealed documents.
 
 `DEPLOYMENT_AUDIT_WRITER` remains default **`a5`**. A7.3 does not activate the
 MedLog deployment writer.
+
+## A7.4 initial MedLog deployment cutover
+
+A7.4 finalizes MedLog as the authoritative **new** deployment audit writer for
+sites whose A5 outbox/chain are verified empty. It does **not** import or replay
+historical A5 events. Clinical MedLog processing is unchanged.
+
+### Contract
+
+| Concern | Behaviour |
+|---|---|
+| Default writer | `DEPLOYMENT_AUDIT_WRITER=a5` until an explicit per-site gate |
+| Gate table | migration `000030` `deployment_audit_cutover` |
+| Preflight | read-only A5 emptiness + MedLog schema/v3/local durability/chain/intents |
+| Activation | quiesce → recheck → `active` → set env `medlog` → restart |
+| History API | A5 reader before cutover; MedLog deployment rows after (same JSON contract) |
+| Clinical totals | still exclude `event_type=deployment` |
+| A5 forwarder | retired when writer=`medlog` or gate is `active` / `rollback_review` |
+| ES downtime | local history + durable auditing continue |
+
+Operator commands (authorized sites only; live verification pending #851):
+
+```text
+api-pacs deployment-audit-preflight
+api-pacs deployment-audit-cutover quiesce|activate|abort|rollback [token]
+```
+
+See `docs/deployment-audit.md` for the redacted preflight example, failure
+matrix, monitoring, rollback, and blocked-site escalation path.
+
+### Rollback (data-preserving)
+
+- Abort/quiesce before activation restores `inactive` and A5.
+- After MedLog deployment rows exist, rollback enters `rollback_review` and
+  blocks mutations rather than enabling a second writer.
+- Downgrade of `000030` drops only the cutover table; sealed MedLog and A5
+  evidence remain.

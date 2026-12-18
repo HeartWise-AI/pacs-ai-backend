@@ -631,6 +631,8 @@ func MedLogWorker() *medlog.Worker {
 // Without Postgres it still returns a recorder that refuses mutations so
 // deployments cannot run unaudited (#822). Writer selection is explicit via
 // DEPLOYMENT_AUDIT_WRITER (default a5); there is no silent fallback.
+// A7.4 fences A5 once cutover quiesces/activates and refuses MedLog writes
+// until the site gate is active.
 func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
 	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
 	if err != nil {
@@ -640,21 +642,41 @@ func deploymentAuditRecorder() modelupgrade.DeploymentAuditRecorder {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return unavailableAuditRecorder{}
 	}
+	gate := deploymentCutoverService()
 	switch selection {
 	case medlog.WriterMedLog:
-		log.Printf("[SERVER] deployment audit writer=medlog (A7.2; not for live activation without gated cutover)")
-		return medlogAuditBridge{writer: &medlog.DeploymentWriter{
+		log.Printf("[SERVER] deployment audit writer=medlog (A7.4 gated cutover)")
+		inner := &medlog.DeploymentWriter{
 			Store:  &medlog.PostgresDeploymentStore{DB: postgresqlDBHanddler.Conn},
 			SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
 			Operations: &inferenceRepository.InferenceModelDeploymentOperationRepository{
 				FirebaseAdminSDK: firebaseAdminSDK,
 			},
+		}
+		return medlogAuditBridge{writer: &medlog.FencedDeploymentWriter{
+			Writer: inner, Gate: gate, Selection: medlog.WriterMedLog,
 		}}
 	default:
-		return operationAuditBridge{recorder: &deploymentaudit.Recorder{
-			Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
-			SiteID: deploymentaudit.SiteID(),
+		return operationAuditBridge{recorder: &deploymentaudit.FencedRecorder{
+			Recorder: &deploymentaudit.Recorder{
+				Store:  &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
+				SiteID: deploymentaudit.SiteID(),
+			},
+			Gate:      gate,
+			Selection: medlog.WriterA5,
 		}}
+	}
+}
+
+// deploymentCutoverService is the A7.4 preflight / quiesce / activate gate.
+func deploymentCutoverService() *medlog.CutoverService {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.CutoverService{
+		Store:  &medlog.PostgresCutoverStore{DB: postgresqlDBHanddler.Conn},
+		A5:     &deploymentaudit.PreflightInspector{DB: postgresqlDBHanddler.Conn},
+		SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
 	}
 }
 
@@ -687,7 +709,12 @@ func (unavailableAuditRecorder) RecordUnknownHostChange(
 }
 
 type operationAuditBridge struct {
-	recorder *deploymentaudit.Recorder
+	recorder interface {
+		RequireAvailable() error
+		RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, deploymentaudit.Attribution) error
+		RecordDenied(context.Context, string, string, string, deploymentaudit.Attribution) error
+		RecordUnknownHostChange(context.Context, string, string, string, deploymentaudit.ArtifactIdentity) error
+	}
 }
 
 func (bridge operationAuditBridge) RequireAvailable() error {
@@ -736,8 +763,20 @@ func (bridge operationAuditBridge) RecordUnknownHostChange(
 	})
 }
 
+type medlogDeploymentAuditWriter interface {
+	RequireAvailable() error
+	PrepareTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	AbortTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	MarkUncertain(context.Context, inferenceEntity.InferenceModelDeploymentOperation) error
+	BlocksUnsafeContinuation(context.Context, inferenceEntity.InferenceModelDeploymentOperation) (bool, error)
+	RecordTransition(context.Context, inferenceEntity.InferenceModelDeploymentOperation, medlog.DeploymentAttributionInput) error
+	RecordDenied(context.Context, string, string, string, medlog.DeploymentAttributionInput) error
+	RecordUnknownHostChange(context.Context, string, string, string, inferenceEntity.InferenceModelDeployment) error
+	RecoveryPass(context.Context) error
+}
+
 type medlogAuditBridge struct {
-	writer *medlog.DeploymentWriter
+	writer medlogDeploymentAuditWriter
 }
 
 func (bridge medlogAuditBridge) RequireAvailable() error {
@@ -814,12 +853,27 @@ func (bridge medlogAuditBridge) RecordUnknownHostChange(
 	return bridge.writer.RecordUnknownHostChange(ctx, tenantID, registrationID, reasonCode, observed)
 }
 
-// DeploymentAuditWorker ships sealed deployment audit events to Elasticsearch.
+// DeploymentAuditWorker ships sealed A5 deployment audit events to Elasticsearch.
+// After an A7.4 MedLog cutover the A5 forwarder is retired; clinical MedLog
+// shipping continues via MedLogWorker.
 func DeploymentAuditWorker() *deploymentaudit.Worker {
 	m.Lock()
 	defer m.Unlock()
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
 		return nil
+	}
+	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	if err != nil || selection == medlog.WriterMedLog {
+		log.Println("[deployment-audit] A5 forwarder retired for MedLog writer mode")
+		return nil
+	}
+	if gate := deploymentCutoverService(); gate != nil {
+		if snap, snapErr := gate.GateSnapshot(context.Background()); snapErr == nil {
+			if snap.State == medlog.CutoverActive || snap.State == medlog.CutoverRollbackReview {
+				log.Printf("[deployment-audit] A5 forwarder retired reason_code=%s", medlog.ReasonWriterFenced)
+				return nil
+			}
+		}
 	}
 	return &deploymentaudit.Worker{
 		Store:   &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn},
@@ -827,17 +881,41 @@ func DeploymentAuditWorker() *deploymentaudit.Worker {
 	}
 }
 
-// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events.
-func DeploymentAuditHistoryStore() deploymentaudit.Store {
+// DeploymentAuditHistoryStore lists tenant-authorized deployment audit events
+// from the authoritative local store for the active writer mode.
+func DeploymentAuditHistoryStore() deploymentaudit.HistoryLister {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return nil
 	}
-	return &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+	selection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
+	a5 := &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
+	med := &medlog.DeploymentHistoryStore{DB: postgresqlDBHanddler.Conn}
+	gate := deploymentCutoverService()
+	return &deploymentaudit.ModeHistoryStore{
+		Mode:   selection,
+		A5:     a5,
+		MedLog: med,
+		GateActive: func(ctx context.Context) (bool, error) {
+			if gate == nil {
+				return selection == medlog.WriterMedLog, nil
+			}
+			snap, err := gate.GateSnapshot(ctx)
+			if err != nil {
+				return false, err
+			}
+			return snap.State == medlog.CutoverActive || selection == medlog.WriterMedLog, nil
+		},
+	}
 }
 
 // RegisterDeploymentAuditController serves GET .../model/deployment-audit.
 func (k *kernel) RegisterDeploymentAuditController() *inferenceREST.DeploymentAuditController {
 	return &inferenceREST.DeploymentAuditController{History: DeploymentAuditHistoryStore()}
+}
+
+// DeploymentCutoverService exposes the A7.4 operator gate for CLI commands.
+func DeploymentCutoverService() *medlog.CutoverService {
+	return deploymentCutoverService()
 }
 
 // RegisterPredictionActivationController serves A7.3 prediction-to-activation

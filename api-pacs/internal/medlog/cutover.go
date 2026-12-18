@@ -1,0 +1,537 @@
+package medlog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"api-pacs/internal/deploymentaudit"
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/identity"
+)
+
+// Cutover states for the A7.4 site gate. Default is inactive (A5 writer).
+const (
+	CutoverInactive       = "inactive"
+	CutoverQuiescing      = "quiescing"
+	CutoverActive         = "active"
+	CutoverRollbackReview = "rollback_review"
+)
+
+// Cutover / readiness reason codes (allowlisted; never raw input).
+const (
+	ReasonCutoverReady            = "READY"
+	ReasonCutoverSchemaMissing    = "CUTOVER_SCHEMA_MISSING"
+	ReasonMedLogSchemaMissing     = "MEDLOG_SCHEMA_MISSING"
+	ReasonMedLogNotDurable        = "MEDLOG_LOCAL_DURABILITY"
+	ReasonMedLogUnresolvedIntent  = "MEDLOG_UNRESOLVED_INTENTS"
+	ReasonMedLogChainInvalid      = "MEDLOG_CHAIN_INVALID"
+	ReasonMedLogV3ReaderFailed    = "MEDLOG_V3_READER_FAILED"
+	ReasonA5NotReady              = "A5_NOT_READY"
+	ReasonQuiesceRequired         = "QUIESCE_REQUIRED"
+	ReasonQuiesceConflict         = "QUIESCE_CONFLICT"
+	ReasonQuiesceExpired          = "QUIESCE_EXPIRED"
+	ReasonActivationBlocked       = "ACTIVATION_BLOCKED"
+	ReasonWriterMisconfigured     = "WRITER_MISCONFIGURED"
+	ReasonWriterFenced            = "WRITER_FENCED"
+	ReasonHistorySplit            = "HISTORY_SPLIT"
+	ReasonRollbackReview          = "ROLLBACK_REVIEW_REQUIRED"
+	ReasonAlreadyActive           = "CUTOVER_ALREADY_ACTIVE"
+	ReasonNotActive               = "CUTOVER_NOT_ACTIVE"
+	ReasonAbortUnsafe             = "ABORT_UNSAFE"
+	ReasonStoreInaccessible       = "STORE_INACCESSIBLE"
+	ReasonSiteRequired            = "SITE_REQUIRED"
+	ReasonCheckFailed             = "CHECK_FAILED"
+)
+
+// CutoverGate is the durable site cutover record.
+type CutoverGate struct {
+	SiteID           string
+	Generation       int64
+	State            string
+	QuiesceToken     string
+	QuiesceExpiresAt *time.Time
+	ActivatedAt      *time.Time
+	LastReasonCode   string
+	UpdatedAt        time.Time
+}
+
+// MutationsBlocked reports whether deployment mutations must be refused.
+func (g CutoverGate) MutationsBlocked() bool {
+	switch g.State {
+	case CutoverQuiescing, CutoverActive, CutoverRollbackReview:
+		return true
+	default:
+		return false
+	}
+}
+
+// A5AppendBlocked is true when stale A5 writers must not append.
+func (g CutoverGate) A5AppendBlocked() bool {
+	return g.MutationsBlocked()
+}
+
+// MedLogWritesAllowed is true only after an explicit successful activation.
+func (g CutoverGate) MedLogWritesAllowed() bool {
+	return g.State == CutoverActive
+}
+
+// CutoverStore persists the site cutover gate and readiness queries.
+type CutoverStore interface {
+	Healthy(ctx context.Context) error
+	SchemaReady(ctx context.Context) (bool, error)
+	MedLogSchemaReady(ctx context.Context) (bool, error)
+	GetGate(ctx context.Context, siteID string) (CutoverGate, error)
+	BeginQuiesce(ctx context.Context, siteID, token string, now time.Time, ttl time.Duration) (CutoverGate, error)
+	Activate(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error)
+	AbortQuiesce(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error)
+	EnterRollbackReview(ctx context.Context, siteID, reasonCode string, now time.Time) (CutoverGate, error)
+	ClearActiveWhenEmpty(ctx context.Context, siteID string, now time.Time) (CutoverGate, error)
+	CountDeploymentOutbox(ctx context.Context, siteID string) (int64, error)
+	CountActionableIntents(ctx context.Context, siteID string, now time.Time) (int64, error)
+	ListTenantIDsForLocalVerify(ctx context.Context, limit int) ([]string, error)
+	VerifyLocalTenantChain(ctx context.Context, tenantID string) error
+}
+
+// A5Preflight is the read-only A5 inspector used by cutover.
+type A5Preflight interface {
+	InspectSite(ctx context.Context, siteID string) (deploymentaudit.PreflightReport, error)
+}
+
+// CutoverService runs preflight, quiesce, activate, abort and rollback checks.
+type CutoverService struct {
+	Store      CutoverStore
+	A5         A5Preflight
+	SiteID     string
+	Now        func() time.Time
+	QuiesceTTL time.Duration
+
+	mu sync.Mutex
+}
+
+func (s *CutoverService) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *CutoverService) ttl() time.Duration {
+	if s.QuiesceTTL > 0 {
+		return s.QuiesceTTL
+	}
+	return 5 * time.Minute
+}
+
+func (s *CutoverService) siteID() (string, error) {
+	site := strings.TrimSpace(s.SiteID)
+	if site == "" {
+		return "", errReason(ReasonSiteRequired)
+	}
+	return site, nil
+}
+
+func errReason(code string) error {
+	return errors.New(code)
+}
+
+// PreflightReport aggregates A5 emptiness and MedLog readiness (read-only).
+// Sanitized for operators: no site/tenant identifiers, payloads, or secrets.
+type CutoverPreflightReport struct {
+	Ready       bool                            `json:"ready"`
+	ReasonCodes []string                        `json:"reasonCodes"`
+	A5          deploymentaudit.PreflightReport `json:"a5"`
+	MedLog      MedLogReadinessReport           `json:"medlog"`
+	GateState   string                          `json:"gateState"`
+	Generation  int64                           `json:"generation"`
+	WriterMode  string                          `json:"writerMode"`
+}
+
+// MedLogReadinessReport is a sanitized MedLog cutover readiness view.
+type MedLogReadinessReport struct {
+	SchemaPresent     bool  `json:"schemaPresent"`
+	LocalDurable      bool  `json:"localDurable"`
+	V3ReaderOK        bool  `json:"v3ReaderOk"`
+	UnresolvedIntents int64 `json:"unresolvedIntents"`
+	TenantsVerified   int   `json:"tenantsVerified"`
+	ChainOK           bool  `json:"chainOk"`
+}
+
+// Preflight is read-only: A5 emptiness + MedLog readiness + gate inspection.
+func (s *CutoverService) Preflight(ctx context.Context, writerEnv string) (CutoverPreflightReport, error) {
+	selection, selErr := ParseDeploymentWriterSelection(writerEnv)
+	report := CutoverPreflightReport{WriterMode: selection}
+	if selErr != nil {
+		report.WriterMode = ""
+		report.ReasonCodes = []string{ReasonWriterMisconfigured}
+		return report, nil
+	}
+	siteID, err := s.siteID()
+	if err != nil {
+		report.ReasonCodes = []string{ReasonSiteRequired}
+		return report, nil
+	}
+	if s.Store == nil || s.A5 == nil {
+		report.ReasonCodes = []string{ReasonStoreInaccessible}
+		return report, nil
+	}
+
+	schemaOK, err := s.Store.SchemaReady(ctx)
+	if err != nil {
+		report.ReasonCodes = []string{ReasonStoreInaccessible}
+		return report, nil
+	}
+	if !schemaOK {
+		report.ReasonCodes = []string{ReasonCutoverSchemaMissing}
+		return report, nil
+	}
+
+	gate, err := s.Store.GetGate(ctx, siteID)
+	if err != nil {
+		report.ReasonCodes = []string{ReasonCheckFailed}
+		return report, nil
+	}
+	report.GateState = gate.State
+	report.Generation = gate.Generation
+
+	a5, err := s.A5.InspectSite(ctx, siteID)
+	if err != nil {
+		report.ReasonCodes = []string{ReasonCheckFailed}
+		return report, nil
+	}
+	report.A5 = a5
+	if !a5.Ready {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonA5NotReady)
+		report.ReasonCodes = append(report.ReasonCodes, a5.ReasonCodes...)
+	}
+
+	med, medCodes := s.medLogReadiness(ctx, siteID)
+	report.MedLog = med
+	report.ReasonCodes = append(report.ReasonCodes, medCodes...)
+
+	if selection == WriterMedLog && gate.State != CutoverActive {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonNotActive)
+	} else if selection == WriterA5 && gate.State == CutoverActive {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonWriterFenced)
+	} else if gate.State == CutoverRollbackReview {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonRollbackReview)
+	}
+
+	report.ReasonCodes = uniqueReasons(report.ReasonCodes)
+	if len(report.ReasonCodes) == 0 {
+		report.Ready = true
+		report.ReasonCodes = []string{ReasonCutoverReady}
+	}
+	return report, nil
+}
+
+func (s *CutoverService) medLogReadiness(ctx context.Context, siteID string) (MedLogReadinessReport, []string) {
+	out := MedLogReadinessReport{}
+	var codes []string
+	schemaOK, err := s.Store.MedLogSchemaReady(ctx)
+	if err != nil {
+		return out, []string{ReasonStoreInaccessible}
+	}
+	if !schemaOK {
+		return out, []string{ReasonMedLogSchemaMissing}
+	}
+	out.SchemaPresent = true
+
+	if err := s.Store.Healthy(ctx); err != nil {
+		codes = append(codes, ReasonMedLogNotDurable)
+	} else {
+		out.LocalDurable = true
+	}
+
+	if err := verifyV3Reader(); err != nil {
+		codes = append(codes, ReasonMedLogV3ReaderFailed)
+	} else {
+		out.V3ReaderOK = true
+	}
+
+	unresolved, err := s.Store.CountActionableIntents(ctx, siteID, s.now())
+	if err != nil {
+		codes = append(codes, ReasonCheckFailed)
+	} else {
+		out.UnresolvedIntents = unresolved
+		if unresolved > 0 {
+			codes = append(codes, ReasonMedLogUnresolvedIntent)
+		}
+	}
+
+	tenants, err := s.Store.ListTenantIDsForLocalVerify(ctx, 32)
+	if err != nil {
+		codes = append(codes, ReasonCheckFailed)
+		return out, codes
+	}
+	out.ChainOK = true
+	for _, tenantID := range tenants {
+		if err := s.Store.VerifyLocalTenantChain(ctx, tenantID); err != nil {
+			out.ChainOK = false
+			codes = append(codes, ReasonMedLogChainInvalid)
+			break
+		}
+		out.TenantsVerified++
+	}
+	return out, codes
+}
+
+func verifyV3Reader() error {
+	if !acceptedSchemaVersion(SchemaVersion3) {
+		return errors.New(ReasonMedLogV3ReaderFailed)
+	}
+	if _, ok := MapA5Kind(A5KindTransition); !ok {
+		return errors.New(ReasonMedLogV3ReaderFailed)
+	}
+	occurred := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	draft := DeploymentDraft{
+		EventID:        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+		SiteID:         "site-a",
+		TenantID:       "tenant-a",
+		OperationID:    "operation-1",
+		OperationSeq:   1,
+		RegistrationID: "registration-1",
+		A5Kind:         A5KindTransition,
+		Stage:          "resolve_active",
+		Outcome:        "PENDING",
+		OccurredAt:     occurred,
+		ModelName:      "DeepCORO-SCAD",
+		ModelVersion:   "1.2.0",
+		ModelKind:      "vision",
+	}
+	doc, err := BuildDeployment(draft, identity.Principal{}, occurred)
+	if err != nil {
+		return errors.New(ReasonMedLogV3ReaderFailed)
+	}
+	doc.Chain = Chain{Seq: 1, PrevHash: GenesisHash, Hash: strings.Repeat("a", 64)}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return errors.New(ReasonMedLogV3ReaderFailed)
+	}
+	if _, err := Parse(raw, farFuture); err != nil {
+		return errors.New(ReasonMedLogV3ReaderFailed)
+	}
+	return nil
+}
+
+// BeginQuiesce stops deployment mutations so activation can recheck safely.
+func (s *CutoverService) BeginQuiesce(ctx context.Context, token string) (CutoverGate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	siteID, err := s.siteID()
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+	if s.Store == nil || s.A5 == nil {
+		return CutoverGate{}, errReason(ReasonStoreInaccessible)
+	}
+	schemaOK, err := s.Store.SchemaReady(ctx)
+	if err != nil || !schemaOK {
+		return CutoverGate{}, errReason(ReasonCutoverSchemaMissing)
+	}
+	a5, err := s.A5.InspectSite(ctx, siteID)
+	if err != nil || !a5.Ready {
+		return CutoverGate{}, errReason(ReasonA5NotReady)
+	}
+	if _, medCodes := s.medLogReadiness(ctx, siteID); len(medCodes) > 0 {
+		return CutoverGate{}, errReason(medCodes[0])
+	}
+	gate, err := s.Store.BeginQuiesce(ctx, siteID, token, s.now(), s.ttl())
+	if err != nil {
+		return CutoverGate{}, mapCutoverErr(err)
+	}
+	return gate, nil
+}
+
+// Activate rechecks under quiesce and flips the gate to active.
+func (s *CutoverService) Activate(ctx context.Context, token string) (CutoverGate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	siteID, err := s.siteID()
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+	gate, err := s.Store.GetGate(ctx, siteID)
+	if err != nil {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+	if gate.State != CutoverQuiescing {
+		return CutoverGate{}, errReason(ReasonQuiesceRequired)
+	}
+	if gate.QuiesceToken != token {
+		return CutoverGate{}, errReason(ReasonQuiesceConflict)
+	}
+	if gate.QuiesceExpiresAt != nil && !gate.QuiesceExpiresAt.After(s.now()) {
+		return CutoverGate{}, errReason(ReasonQuiesceExpired)
+	}
+
+	a5, err := s.A5.InspectSite(ctx, siteID)
+	if err != nil || !a5.Ready {
+		return CutoverGate{}, errReason(ReasonA5NotReady)
+	}
+	if _, medCodes := s.medLogReadiness(ctx, siteID); len(medCodes) > 0 {
+		return CutoverGate{}, errReason(medCodes[0])
+	}
+
+	activated, err := s.Store.Activate(ctx, siteID, token, s.now())
+	if err != nil {
+		return CutoverGate{}, mapCutoverErr(err)
+	}
+	return activated, nil
+}
+
+// AbortQuiesce cancels activation before MedLog accepts events.
+func (s *CutoverService) AbortQuiesce(ctx context.Context, token string) (CutoverGate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	siteID, err := s.siteID()
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	gate, err := s.Store.GetGate(ctx, siteID)
+	if err != nil {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+	switch gate.State {
+	case CutoverQuiescing:
+		return s.Store.AbortQuiesce(ctx, siteID, strings.TrimSpace(token), s.now())
+	case CutoverInactive:
+		return gate, nil
+	case CutoverActive, CutoverRollbackReview:
+		return CutoverGate{}, errReason(ReasonAbortUnsafe)
+	default:
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+}
+
+// Rollback evaluates whether returning to A5 is safe.
+// Before any MedLog deployment event: clear active gate back to inactive.
+// After MedLog events: enter rollback_review and keep mutations blocked.
+func (s *CutoverService) Rollback(ctx context.Context) (CutoverGate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	siteID, err := s.siteID()
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	gate, err := s.Store.GetGate(ctx, siteID)
+	if err != nil {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+	switch gate.State {
+	case CutoverInactive:
+		return gate, nil
+	case CutoverQuiescing:
+		if gate.QuiesceToken == "" {
+			return CutoverGate{}, errReason(ReasonQuiesceRequired)
+		}
+		return s.Store.AbortQuiesce(ctx, siteID, gate.QuiesceToken, s.now())
+	case CutoverActive, CutoverRollbackReview:
+		count, countErr := s.Store.CountDeploymentOutbox(ctx, siteID)
+		if countErr != nil {
+			return CutoverGate{}, errReason(ReasonCheckFailed)
+		}
+		if count == 0 {
+			return s.Store.ClearActiveWhenEmpty(ctx, siteID, s.now())
+		}
+		return s.Store.EnterRollbackReview(ctx, siteID, ReasonHistorySplit, s.now())
+	default:
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	}
+}
+
+// AssertWriterAllowed enforces single-writer fencing for the configured mode.
+func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection string) error {
+	if s == nil || s.Store == nil {
+		if selection == WriterA5 {
+			return nil
+		}
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	siteID, err := s.siteID()
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	schemaOK, err := s.Store.SchemaReady(ctx)
+	if err != nil || !schemaOK {
+		// Migration 000030 not applied yet: keep A5 available, refuse MedLog.
+		if selection == WriterA5 {
+			return nil
+		}
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	gate, err := s.Store.GetGate(ctx, siteID)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	switch selection {
+	case WriterA5:
+		if gate.A5AppendBlocked() {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		return nil
+	case WriterMedLog:
+		if !gate.MedLogWritesAllowed() {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		return nil
+	default:
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+}
+
+// GateSnapshot returns the current gate without writing.
+func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) {
+	siteID, err := s.siteID()
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	if s.Store == nil {
+		return CutoverGate{}, errReason(ReasonStoreInaccessible)
+	}
+	return s.Store.GetGate(ctx, siteID)
+}
+
+func mapCutoverErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, ReasonQuiesceConflict), strings.Contains(msg, "quiesce conflict"):
+		return errReason(ReasonQuiesceConflict)
+	case strings.Contains(msg, ReasonAlreadyActive):
+		return errReason(ReasonAlreadyActive)
+	case strings.Contains(msg, ReasonQuiesceRequired):
+		return errReason(ReasonQuiesceRequired)
+	case strings.Contains(msg, ReasonQuiesceExpired):
+		return errReason(ReasonQuiesceExpired)
+	default:
+		return errReason(ReasonCheckFailed)
+	}
+}
+
+func uniqueReasons(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, code := range in {
+		code = strings.TrimSpace(code)
+		if code == "" || code == ReasonCutoverReady || seen[code] {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	return out
+}
