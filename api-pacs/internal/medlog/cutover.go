@@ -45,6 +45,7 @@ const (
 	ReasonStoreInaccessible       = "STORE_INACCESSIBLE"
 	ReasonSiteRequired            = "SITE_REQUIRED"
 	ReasonCheckFailed             = "CHECK_FAILED"
+	ReasonUnresolvedIntegrity     = "MEDLOG_UNRESOLVED_INTEGRITY"
 )
 
 // CutoverGate is the durable site cutover record.
@@ -92,6 +93,9 @@ type CutoverStore interface {
 	ClearActiveWhenEmpty(ctx context.Context, siteID string, now time.Time) (CutoverGate, error)
 	CountDeploymentOutbox(ctx context.Context, siteID string) (int64, error)
 	CountActionableIntents(ctx context.Context, siteID string, now time.Time) (int64, error)
+	// CountIntegrityConflictIntents counts quarantined and RETRIES_EXHAUSTED
+	// intents that are not automatically recoverable and must block cutover/rollback.
+	CountIntegrityConflictIntents(ctx context.Context, siteID string) (int64, error)
 	ListTenantIDsForLocalVerify(ctx context.Context, limit int) ([]string, error)
 	VerifyLocalTenantChain(ctx context.Context, tenantID string) error
 }
@@ -152,12 +156,13 @@ type CutoverPreflightReport struct {
 
 // MedLogReadinessReport is a sanitized MedLog cutover readiness view.
 type MedLogReadinessReport struct {
-	SchemaPresent     bool  `json:"schemaPresent"`
-	LocalDurable      bool  `json:"localDurable"`
-	V3ReaderOK        bool  `json:"v3ReaderOk"`
-	UnresolvedIntents int64 `json:"unresolvedIntents"`
-	TenantsVerified   int   `json:"tenantsVerified"`
-	ChainOK           bool  `json:"chainOk"`
+	SchemaPresent       bool  `json:"schemaPresent"`
+	LocalDurable        bool  `json:"localDurable"`
+	V3ReaderOK          bool  `json:"v3ReaderOk"`
+	UnresolvedIntents   int64 `json:"unresolvedIntents"`
+	IntegrityConflicts  int64 `json:"integrityConflicts"`
+	TenantsVerified     int   `json:"tenantsVerified"`
+	ChainOK             bool  `json:"chainOk"`
 }
 
 // Preflight is read-only: A5 emptiness + MedLog readiness + gate inspection.
@@ -261,8 +266,18 @@ func (s *CutoverService) medLogReadiness(ctx context.Context, siteID string) (Me
 			codes = append(codes, ReasonMedLogUnresolvedIntent)
 		}
 	}
+	integrity, err := s.Store.CountIntegrityConflictIntents(ctx, siteID)
+	if err != nil {
+		codes = append(codes, ReasonCheckFailed)
+	} else {
+		out.IntegrityConflicts = integrity
+		if integrity > 0 {
+			codes = append(codes, ReasonUnresolvedIntegrity)
+		}
+	}
 
-	tenants, err := s.Store.ListTenantIDsForLocalVerify(ctx, 32)
+	const tenantPage = 32
+	tenants, err := s.Store.ListTenantIDsForLocalVerify(ctx, tenantPage)
 	if err != nil {
 		codes = append(codes, ReasonCheckFailed)
 		return out, codes
@@ -392,6 +407,7 @@ func (s *CutoverService) Activate(ctx context.Context, token string) (CutoverGat
 }
 
 // AbortQuiesce cancels activation before MedLog accepts events.
+// Expired quiesce may be aborted without the original token (never auto-activates).
 func (s *CutoverService) AbortQuiesce(ctx context.Context, token string) (CutoverGate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -405,7 +421,11 @@ func (s *CutoverService) AbortQuiesce(ctx context.Context, token string) (Cutove
 	}
 	switch gate.State {
 	case CutoverQuiescing:
-		return s.Store.AbortQuiesce(ctx, siteID, strings.TrimSpace(token), s.now())
+		aborted, abortErr := s.Store.AbortQuiesce(ctx, siteID, strings.TrimSpace(token), s.now())
+		if abortErr != nil {
+			return CutoverGate{}, mapCutoverErr(abortErr)
+		}
+		return aborted, nil
 	case CutoverInactive:
 		return gate, nil
 	case CutoverActive, CutoverRollbackReview:
@@ -438,20 +458,22 @@ func (s *CutoverService) Rollback(ctx context.Context) (CutoverGate, error) {
 		}
 		return s.Store.AbortQuiesce(ctx, siteID, gate.QuiesceToken, s.now())
 	case CutoverActive, CutoverRollbackReview:
-		count, countErr := s.Store.CountDeploymentOutbox(ctx, siteID)
-		if countErr != nil {
-			return CutoverGate{}, errReason(ReasonCheckFailed)
+		cleared, clearErr := s.Store.ClearActiveWhenEmpty(ctx, siteID, s.now())
+		if clearErr == nil {
+			return cleared, nil
 		}
-		if count == 0 {
-			return s.Store.ClearActiveWhenEmpty(ctx, siteID, s.now())
+		if clearErr.Error() == ReasonHistorySplit {
+			return s.Store.EnterRollbackReview(ctx, siteID, ReasonHistorySplit, s.now())
 		}
-		return s.Store.EnterRollbackReview(ctx, siteID, ReasonHistorySplit, s.now())
+		return CutoverGate{}, mapCutoverErr(clearErr)
 	default:
 		return CutoverGate{}, errReason(ReasonCheckFailed)
 	}
 }
 
 // AssertWriterAllowed enforces single-writer fencing for the configured mode.
+// Empty PACS_SITE_ID keeps legacy A5 writers available while the gate is
+// inactive; cutover preflight/activation still require an explicit site ID.
 func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection string) error {
 	if s == nil || s.Store == nil {
 		if selection == WriterA5 {
@@ -459,8 +481,11 @@ func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection stri
 		}
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	siteID, err := s.siteID()
-	if err != nil {
+	siteID := strings.TrimSpace(s.SiteID)
+	if siteID == "" {
+		if selection == WriterA5 {
+			return nil
+		}
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	schemaOK, err := s.Store.SchemaReady(ctx)

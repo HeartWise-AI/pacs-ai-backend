@@ -3,6 +3,7 @@ package medlog
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -22,10 +23,11 @@ func newCutoverFixture(t *testing.T) (*CutoverService, *MemoryCutoverStore, *dep
 	store := NewMemoryCutoverStore()
 	preflight := &deploymentaudit.MemoryPreflight{SchemaPresent: true}
 	svc := &CutoverService{
-		Store:      store,
-		A5:         preflight,
-		SiteID:     "site-a",
-		Now:        func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) },
+		Store:  store,
+		A5:     preflight,
+		SiteID: "site-a",
+		// Use wall clock so MemoryCutoverStore GetGate expiry matches QuiesceExpiresAt.
+		Now:        func() time.Time { return time.Now().UTC() },
 		QuiesceTTL: time.Minute,
 	}
 	return svc, store, preflight
@@ -272,11 +274,14 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlCutoverBeginQuiesce,
 		sqlCutoverActivate,
 		sqlCutoverAbortQuiesce,
+		sqlCutoverExpireQuiesce,
 		sqlCutoverClearActiveEmpty,
 		sqlCutoverEnterRollbackReview,
 		sqlCutoverCountDeploymentOutbox,
 		sqlCutoverCountActionableIntents,
+		sqlCutoverCountIntegrityConflictIntents,
 		sqlCutoverListTenants,
+		sqlCutoverLockGateForShare,
 		sqlCutoverLocalChainDocs,
 		sqlCutoverLocalChainHead,
 		sqlDeploymentHistoryByTenant,
@@ -285,7 +290,7 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		"site_id": "site-a", "token": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
 		"expires_at": time.Now().UTC(), "now": time.Now().UTC(),
 		"reason_code": ReasonHistorySplit, "tenant_id": "tenant-a",
-		"after_seq": int64(0), "limit": 50,
+		"after_seq": int64(0), "limit": 50, "after_tenant": nil,
 	}
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)
@@ -295,9 +300,197 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		if strings.Contains(compiled, "::") {
 			t.Fatalf("left :: cast: %s", compiled)
 		}
+		if regexp.MustCompile(`(?i):(after_tenant|site_id|token)\s+IS\s+NULL`).MatchString(compiled) ||
+			regexp.MustCompile(`(?i)\$\d+\s+IS\s+NULL`).MatchString(compiled) {
+			t.Fatalf("bare untyped param IS NULL: %s", compiled)
+		}
 		if len(namedArgs) == 0 && strings.Contains(statement, ":") {
 			t.Fatalf("expected args for %s", statement)
 		}
+	}
+}
+
+func TestAssertWriterAllowedEmptySiteKeepsA5(t *testing.T) {
+	svc, _, _ := newCutoverFixture(t)
+	svc.SiteID = ""
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err != nil {
+		t.Fatalf("legacy A5 without PACS_SITE_ID must stay available: %v", err)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err == nil {
+		t.Fatal("MedLog must refuse without site ID")
+	}
+}
+
+func TestCutoverExpiredQuiesceAllowsAbortWithoutToken(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "77777777-7777-4777-8777-777777777777"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	if _, err := store.BeginQuiesce(context.Background(), "site-a", token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	expired := now.Add(-time.Second)
+	gate := store.GateBySite["site-a"]
+	gate.QuiesceExpiresAt = &expired
+	store.GateBySite["site-a"] = gate
+
+	// Bypass GetGate auto-expire by calling store abort directly with empty token.
+	aborted, err := store.AbortQuiesce(context.Background(), "site-a", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aborted.State != CutoverInactive {
+		t.Fatalf("gate=%+v", aborted)
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCutoverGetGateExpiresQuiesce(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "99999999-9999-4999-8999-999999999999"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	if _, err := store.BeginQuiesce(context.Background(), "site-a", token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	expired := time.Now().UTC().Add(-time.Minute)
+	gate := store.GateBySite["site-a"]
+	gate.QuiesceExpiresAt = &expired
+	store.GateBySite["site-a"] = gate
+
+	got, err := store.GetGate(context.Background(), "site-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != CutoverInactive {
+		t.Fatalf("expected auto-expire to inactive, got %+v", got)
+	}
+	_ = svc
+}
+
+func TestCutoverRollbackAtomicWithUnresolvedIntents(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "88888888-8888-4888-8888-888888888888"
+	if _, err := svc.BeginQuiesce(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(context.Background(), token); err != nil {
+		t.Fatal(err)
+	}
+	store.DeploymentCount["site-a"] = 0
+	store.ActionableIntents["site-a"] = 2
+	gate, err := svc.Rollback(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverRollbackReview {
+		t.Fatalf("gate=%+v", gate)
+	}
+}
+
+func TestCutoverBlocksQuarantinedAndRetriesExhaustedIntents(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*MemoryCutoverStore)
+	}{
+		{
+			name: "quarantined",
+			setup: func(store *MemoryCutoverStore) {
+				store.IntegrityConflicts["site-a"] = 1
+			},
+		},
+		{
+			name: "retries_exhausted",
+			setup: func(store *MemoryCutoverStore) {
+				store.IntegrityConflicts["site-a"] = 1
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _ := newCutoverFixture(t)
+			tc.setup(store)
+			report, err := svc.Preflight(context.Background(), WriterA5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Ready || !containsReason(report.ReasonCodes, ReasonUnresolvedIntegrity) {
+				t.Fatalf("preflight must block integrity conflicts: %+v", report)
+			}
+			if report.MedLog.IntegrityConflicts < 1 {
+				t.Fatalf("expected integrityConflicts count, got %+v", report.MedLog)
+			}
+
+			token := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa" + tc.name[:1]
+			// Quiesce itself requires readiness — expect refusal.
+			if _, err := svc.BeginQuiesce(context.Background(), "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"); err == nil {
+				t.Fatal("quiesce must refuse with unresolved integrity conflicts")
+			}
+
+			// Activate path: force active then rollback must enter review.
+			store.IntegrityConflicts["site-a"] = 0
+			if _, err := svc.BeginQuiesce(context.Background(), "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Activate(context.Background(), "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"); err != nil {
+				t.Fatal(err)
+			}
+			store.IntegrityConflicts["site-a"] = 1
+			gate, err := svc.Rollback(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gate.State != CutoverRollbackReview {
+				t.Fatalf("rollback must not clear gate with %s intents: %+v", tc.name, gate)
+			}
+			_ = token
+		})
+	}
+}
+
+func containsReason(codes []string, want string) bool {
+	for _, code := range codes {
+		if code == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestModeHistoryIgnoresMedLogEnvWhenGateInactive(t *testing.T) {
+	a5Store := deploymentaudit.NewMemoryStore()
+	_, err := a5Store.Append(context.Background(), deploymentaudit.Document{
+		SchemaVersion: deploymentaudit.SchemaVersion,
+		EventID:       "11111111-1111-4111-8111-111111111111",
+		SiteID:        "site-a",
+		TenantID:      "tenant-a",
+		OperationID:   "a5-op",
+		OperationSeq:  1,
+		Kind:          deploymentaudit.KindTransition,
+		OccurredAt:    time.Unix(1700000000, 0).UTC(),
+		Attribution:   deploymentaudit.Attribution{Origin: deploymentaudit.OriginUnknown},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := &deploymentaudit.ModeHistoryStore{
+		Mode: WriterMedLog,
+		A5:   a5Store,
+		MedLog: &MemoryDeploymentHistory{Rows: []struct {
+			Seq      int64
+			TenantID string
+			Raw      []byte
+		}{
+			{10, "tenant-a", sealedDeploymentRaw(t, A5KindTransition, 1)},
+		}},
+		GateActive: func(context.Context) (bool, error) { return false, nil },
+	}
+	page, err := mode.ListByTenant(context.Background(), "tenant-a", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Events) != 1 || page.Events[0].OperationID != "a5-op" {
+		t.Fatalf("expected A5 history while gate inactive, got %+v", page)
 	}
 }
 

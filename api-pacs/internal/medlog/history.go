@@ -14,23 +14,29 @@ import (
 )
 
 const (
+	// Tenant scope matches the A5 HistoryLister contract (tenant-authorized API).
+	// When SiteID is set (PACS_SITE_ID), also filter by site for multi-site DBs.
 	sqlDeploymentHistoryByTenant = `
 		SELECT seq, document
 		  FROM medlog_outbox
 		 WHERE tenant_id = :tenant_id
 		   AND event_type = 'deployment'
 		   AND seq > :after_seq
+		   AND (CAST(:site_id AS text) IS NULL OR site_id = :site_id)
 		 ORDER BY seq
 		 LIMIT :limit`
 )
 
 // DeploymentHistoryStore lists MedLog deployment facts as A5 history documents.
 type DeploymentHistoryStore struct {
-	DB *sqlx.DB
+	DB     *sqlx.DB
+	SiteID string // optional; when set, restricts to that site
 }
 
 // ListByTenant returns tenant-scoped deployment history using the A5 response
 // contract (cursor + sealed document fields). Clinical rows are excluded.
+// Site filtering is applied when SiteID is configured; otherwise tenant scope
+// matches the A5 reader (A5 ListByTenant is also tenant-only).
 func (store *DeploymentHistoryStore) ListByTenant(
 	ctx context.Context,
 	tenantID, cursor string,
@@ -47,10 +53,15 @@ func (store *DeploymentHistoryStore) ListByTenant(
 			return deploymentaudit.HistoryPage{}, deploymentaudit.ErrInvalidCursor
 		}
 	}
+	var siteID interface{}
+	if trimmed := strings.TrimSpace(store.SiteID); trimmed != "" {
+		siteID = trimmed
+	}
 	compiled, args, err := sqlx.Named(sqlDeploymentHistoryByTenant, map[string]interface{}{
 		"tenant_id": tenantID,
 		"after_seq": after,
 		"limit":     limit,
+		"site_id":   siteID,
 	})
 	if err != nil {
 		return deploymentaudit.HistoryPage{}, err

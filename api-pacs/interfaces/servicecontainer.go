@@ -48,6 +48,8 @@ import (
 	"api-pacs/internal/deploymentaudit"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+
+	"github.com/jmoiron/sqlx"
 	accessRepository "api-pacs/module/access/infrastructure/repository"
 	accessService "api-pacs/module/access/infrastructure/service"
 	accessREST "api-pacs/module/access/interfaces/http/rest"
@@ -673,10 +675,44 @@ func deploymentCutoverService() *medlog.CutoverService {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return nil
 	}
+	return NewDeploymentCutoverService(postgresqlDBHanddler.Conn, strings.TrimSpace(os.Getenv("PACS_SITE_ID")))
+}
+
+// NewDeploymentCutoverService builds the production cutover gate used by
+// servicecontainer and CLI. Exported for wiring tests without a live DB.
+func NewDeploymentCutoverService(db *sqlx.DB, siteID string) *medlog.CutoverService {
+	if db == nil {
+		return nil
+	}
 	return &medlog.CutoverService{
-		Store:  &medlog.PostgresCutoverStore{DB: postgresqlDBHanddler.Conn},
-		A5:     &deploymentaudit.PreflightInspector{DB: postgresqlDBHanddler.Conn},
-		SiteID: strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+		Store:  &medlog.PostgresCutoverStore{DB: db},
+		A5:     &deploymentaudit.PreflightInspector{DB: db},
+		SiteID: strings.TrimSpace(siteID),
+	}
+}
+
+// NewDeploymentAuditHistoryStore builds mode-aware history from durable gate
+// state. MedLog is authoritative when the gate is active or rollback_review.
+func NewDeploymentAuditHistoryStore(db *sqlx.DB, selection string, siteID string, gate *medlog.CutoverService) deploymentaudit.HistoryLister {
+	if db == nil {
+		return nil
+	}
+	a5 := &deploymentaudit.PostgresStore{DB: db}
+	med := &medlog.DeploymentHistoryStore{DB: db, SiteID: strings.TrimSpace(siteID)}
+	return &deploymentaudit.ModeHistoryStore{
+		Mode:   selection,
+		A5:     a5,
+		MedLog: med,
+		GateActive: func(ctx context.Context) (bool, error) {
+			if gate == nil {
+				return false, nil
+			}
+			snap, err := gate.GateSnapshot(ctx)
+			if err != nil {
+				return false, err
+			}
+			return snap.State == medlog.CutoverActive || snap.State == medlog.CutoverRollbackReview, nil
+		},
 	}
 }
 
@@ -882,30 +918,18 @@ func DeploymentAuditWorker() *deploymentaudit.Worker {
 }
 
 // DeploymentAuditHistoryStore lists tenant-authorized deployment audit events
-// from the authoritative local store for the active writer mode.
+// from the authoritative local store derived from the durable cutover gate.
 func DeploymentAuditHistoryStore() deploymentaudit.HistoryLister {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
 		return nil
 	}
 	selection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
-	a5 := &deploymentaudit.PostgresStore{DB: postgresqlDBHanddler.Conn}
-	med := &medlog.DeploymentHistoryStore{DB: postgresqlDBHanddler.Conn}
-	gate := deploymentCutoverService()
-	return &deploymentaudit.ModeHistoryStore{
-		Mode:   selection,
-		A5:     a5,
-		MedLog: med,
-		GateActive: func(ctx context.Context) (bool, error) {
-			if gate == nil {
-				return selection == medlog.WriterMedLog, nil
-			}
-			snap, err := gate.GateSnapshot(ctx)
-			if err != nil {
-				return false, err
-			}
-			return snap.State == medlog.CutoverActive || selection == medlog.WriterMedLog, nil
-		},
-	}
+	return NewDeploymentAuditHistoryStore(
+		postgresqlDBHanddler.Conn,
+		selection,
+		strings.TrimSpace(os.Getenv("PACS_SITE_ID")),
+		deploymentCutoverService(),
+	)
 }
 
 // RegisterDeploymentAuditController serves GET .../model/deployment-audit.
