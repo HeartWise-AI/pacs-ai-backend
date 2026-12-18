@@ -431,7 +431,11 @@ func (w *DeploymentWriter) reconcileUncertain(
 }
 
 func (w *DeploymentWriter) reconcileAppend(ctx context.Context, intent DeploymentIntent) error {
-	evidenceID := DeploymentEvidenceEventID(intent.EventID, FactCommitted)
+	factKind := intent.FactKind
+	if factKind == "" {
+		factKind = FactCommitted
+	}
+	evidenceID := DeploymentEvidenceEventID(intent.EventID, factKind)
 	stored, found, err := w.Store.GetOutboxDigest(ctx, evidenceID)
 	if err != nil {
 		w.markFailure(ErrCodeLocalUnavailable)

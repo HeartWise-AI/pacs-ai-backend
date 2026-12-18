@@ -853,21 +853,62 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
+	shutdown := make(chan struct{})
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
-		interfaces.StopBackgroundServices()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		close(shutdown)
+	}()
+	if err := serveHTTPWithShutdown(server, shutdown, 15*time.Second, interfaces.StopBackgroundServices); err != nil {
+		log.Fatalf("[SERVER] REST server failed %v", err)
+	}
+}
+
+// serveHTTPWithShutdown serves until shutdown is signaled, then waits for
+// onShutdown and server.Shutdown (or their timeout) before returning. Callers
+// must treat http.ErrServerClosed as success when shutdown was requested.
+func serveHTTPWithShutdown(
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	return serveHTTPWithShutdownFn(server.ListenAndServe, server, shutdown, shutdownTimeout, onShutdown)
+}
+
+// serveHTTPWithShutdownFn is the testable core of Serve: it runs serveFn
+// (typically ListenAndServe or Serve on a listener) and does not return until
+// shutdown handling finishes.
+func serveHTTPWithShutdownFn(
+	serveFn func() error,
+	server *http.Server,
+	shutdown <-chan struct{},
+	shutdownTimeout time.Duration,
+	onShutdown func(),
+) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-shutdown
+		if onShutdown != nil {
+			onShutdown()
+		}
+		if shutdownTimeout <= 0 {
+			shutdownTimeout = 15 * time.Second
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("[SERVER] REST shutdown incomplete: %v", err)
 		}
 	}()
-	err := server.ListenAndServe()
+	err := serveFn()
+	<-done
 	if err != nil && err != http.ErrServerClosed {
-		log.Fatalf("[SERVER] REST server failed %v", err)
+		return err
 	}
+	return nil
 }
 
 const (

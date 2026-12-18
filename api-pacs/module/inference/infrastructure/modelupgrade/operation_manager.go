@@ -131,7 +131,18 @@ type OperationManager struct {
 	activeRunsMu sync.Mutex
 	activeRuns   map[string]struct{} // locally executing Start/run ownership
 
+	inFlightRecoveryMu sync.Mutex
+	inFlightRecovery   map[string]struct{} // async recoverInterrupted ownership
+	ingestionRecovered map[string]ingestionRecoveryResult
+
 	recoveryCancel context.CancelFunc
+}
+
+// ingestionRecoveryResult remembers a completed RecoverIngestion outcome so a
+// later persistTerminal retry does not replay ingestion side effects.
+type ingestionRecoveryResult struct {
+	jobs           int
+	operatorReview bool
 }
 
 func NewOperationManager(
@@ -180,6 +191,8 @@ func NewOperationManagerWithAudit(
 		sleep:              time.Sleep,
 		deferredInterrupts: make(map[string]entity.InferenceModelDeploymentOperation),
 		activeRuns:         make(map[string]struct{}),
+		inFlightRecovery:   make(map[string]struct{}),
+		ingestionRecovered: make(map[string]ingestionRecoveryResult),
 	}
 	if publisher != nil {
 		manager.publications = make(chan entity.InferenceModelDeploymentOperation, publicationQueueSize)
@@ -235,12 +248,17 @@ func (manager *OperationManager) Start(
 	}
 	if err := manager.repository.CreateInferenceModelDeploymentOperation(ctx, operation); err != nil {
 		_ = manager.handleFirestoreWriteFailure(ctx, operation, err)
+		// MedLog: uncertain create outcomes may still have committed — track for deferred interrupt.
+		if _, ok := manager.intentWriter(); ok && !isDefinitiveFirestoreRejection(err) {
+			manager.rememberDeferredInterrupt(operation)
+		}
 		return entity.InferenceModelDeploymentOperation{}, err
 	}
 	if err := manager.recordAudit(ctx, operation); err != nil {
 		// MedLog intents: leave seq=1 for ReconcileAuditIntents; do not advance
 		// Firestore to a FAILED seq=2 without the intent/audit lifecycle.
 		if _, ok := manager.intentWriter(); ok {
+			manager.rememberDeferredInterrupt(operation)
 			return entity.InferenceModelDeploymentOperation{}, err
 		}
 		now = manager.now().UnixMilli()
@@ -308,8 +326,15 @@ func (manager *OperationManager) ReconcileInterrupted(ctx context.Context) error
 			)
 			continue
 		}
-		if _, err := manager.interruptNonTerminal(operation); err != nil {
+		done, err := manager.interruptNonTerminal(operation)
+		if err != nil {
+			// Keep retryable startup failures visible to background recovery.
+			manager.rememberDeferredInterrupt(operation)
 			reconciliationErrors = append(reconciliationErrors, err)
+			continue
+		}
+		if !done {
+			manager.rememberDeferredInterrupt(operation)
 		}
 	}
 	return errors.Join(reconciliationErrors...)
@@ -387,8 +412,14 @@ func (manager *OperationManager) interruptNonTerminal(operation entity.Inference
 	// the registry back from this API, so it must not block HTTP startup.
 	if manager.config.RecoverIngestion != nil && (operation.Stage == UpgradeStageDrain ||
 		operation.Stage == UpgradeStagePrepare || operation.Stage == UpgradeStageActivate) {
+		if !manager.tryBeginInFlightRecovery(operation.ID) {
+			return false, nil
+		}
 		opCopy := operation
-		manager.launch(func() { manager.recoverInterrupted(opCopy) })
+		manager.launch(func() {
+			defer manager.endInFlightRecovery(opCopy.ID)
+			manager.recoverInterrupted(opCopy)
+		})
 		return false, nil
 	}
 	now := manager.now().UnixMilli()
@@ -495,24 +526,81 @@ func (manager *OperationManager) isActiveRun(operationID string) bool {
 	return ok
 }
 
+func (manager *OperationManager) tryBeginInFlightRecovery(operationID string) bool {
+	manager.inFlightRecoveryMu.Lock()
+	defer manager.inFlightRecoveryMu.Unlock()
+	if manager.inFlightRecovery == nil {
+		manager.inFlightRecovery = make(map[string]struct{})
+	}
+	if _, ok := manager.inFlightRecovery[operationID]; ok {
+		return false
+	}
+	manager.inFlightRecovery[operationID] = struct{}{}
+	return true
+}
+
+func (manager *OperationManager) endInFlightRecovery(operationID string) {
+	manager.inFlightRecoveryMu.Lock()
+	defer manager.inFlightRecoveryMu.Unlock()
+	delete(manager.inFlightRecovery, operationID)
+}
+
+func (manager *OperationManager) rememberIngestionRecovery(operationID string, result ingestionRecoveryResult) {
+	manager.inFlightRecoveryMu.Lock()
+	defer manager.inFlightRecoveryMu.Unlock()
+	if manager.ingestionRecovered == nil {
+		manager.ingestionRecovered = make(map[string]ingestionRecoveryResult)
+	}
+	manager.ingestionRecovered[operationID] = result
+}
+
+func (manager *OperationManager) takeIngestionRecovery(operationID string) (ingestionRecoveryResult, bool) {
+	manager.inFlightRecoveryMu.Lock()
+	defer manager.inFlightRecoveryMu.Unlock()
+	result, ok := manager.ingestionRecovered[operationID]
+	return result, ok
+}
+
+func (manager *OperationManager) clearIngestionRecovery(operationID string) {
+	manager.inFlightRecoveryMu.Lock()
+	defer manager.inFlightRecoveryMu.Unlock()
+	delete(manager.ingestionRecovered, operationID)
+}
+
 func (manager *OperationManager) recoverInterrupted(operation entity.InferenceModelDeploymentOperation) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	count, err := manager.config.RecoverIngestion(ctx, operation)
-	// During startup study-service may be reachable before it can call
-	// back into our registry. Retry only unavailability, never a conflict.
-	for err != nil && err.Error() == apiError.InferenceUpgradeUnavailable && ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-time.After(time.Second):
-			count, err = manager.config.RecoverIngestion(ctx, operation)
+
+	var (
+		count          int
+		operatorReview bool
+	)
+	if prior, ok := manager.takeIngestionRecovery(operation.ID); ok {
+		count = prior.jobs
+		operatorReview = prior.operatorReview
+	} else {
+		var err error
+		count, err = manager.config.RecoverIngestion(ctx, operation)
+		// During startup study-service may be reachable before it can call
+		// back into our registry. Retry only unavailability, never a conflict.
+		for err != nil && err.Error() == apiError.InferenceUpgradeUnavailable && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(time.Second):
+				count, err = manager.config.RecoverIngestion(ctx, operation)
+			}
 		}
+		operatorReview = err != nil
+		manager.rememberIngestionRecovery(operation.ID, ingestionRecoveryResult{
+			jobs: count, operatorReview: operatorReview,
+		})
 	}
+
 	operation.Status = entity.InferenceModelDeploymentOperationInterrupted
 	operation.ErrorCode = apiError.InferenceDeploymentInterrupted
 	operation.ErrorMessage = "Deployment interrupted. Verify the active model before retrying."
-	if err != nil {
+	if operatorReview {
 		operation.ErrorMessage = "Deployment interrupted. Ingestion recovery requires operator review. Verify the active registration and paused jobs."
 	} else if count > 0 {
 		operation.UpdatedIngestionJobs = count
@@ -521,11 +609,12 @@ func (manager *OperationManager) recoverInterrupted(operation entity.InferenceMo
 	operation.Sequence++
 	operation.UpdatedAt = manager.now().UnixMilli()
 	operation.FinishedAt = operation.UpdatedAt
-	log.Printf("[model-deployment] event=interrupted deployment_id=%s jobs=%d operator_review=%t", operation.ID, count, err != nil)
+	log.Printf("[model-deployment] event=interrupted deployment_id=%s jobs=%d operator_review=%t", operation.ID, count, operatorReview)
 	if persistErr := manager.persistTerminal(operation); persistErr != nil {
 		log.Printf("[model-deployment] event=interrupted_persist_failed deployment_id=%s", operation.ID)
 		return
 	}
+	manager.clearIngestionRecovery(operation.ID)
 	manager.clearDeferredInterrupt(operation.ID)
 }
 

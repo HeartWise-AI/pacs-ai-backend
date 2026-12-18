@@ -748,6 +748,16 @@ func (w *DeploymentWriter) persistIntent(ctx context.Context, doc *Document, tra
 		if existing.PayloadDigest != digest {
 			return w.quarantineConflict(ctx, existing)
 		}
+		// Same digest under a foreign unexpired lease: reject without claiming ownership
+		// or quarantining the active owner. Same-owner idempotency and acknowledged
+		// replay remain allowed.
+		if existing.State != IntentAcknowledged &&
+			existing.OwnerID != "" &&
+			existing.OwnerID != w.ownerID() &&
+			intentLeaseHeld(existing, w.now()) {
+			w.markFailure(ErrCodeLeaseHeld)
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 		w.markSuccess()
 		return nil
 	}

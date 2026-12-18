@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -706,5 +707,324 @@ func TestA5PathStillWritesTransitionReceipts(t *testing.T) {
 	}
 	if receipt.TransitionDigest != entity.TransitionDigestFromOperation(snap) {
 		t.Fatal("receipt digest mismatch")
+	}
+}
+
+func TestConcurrentDeferredIngestionRecoverySingleFlight(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-inflight")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
+	writer := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a",
+		Now: func() time.Time { return time.UnixMilli(1700000000000).UTC() },
+		NewID: func() string {
+			ids++
+			return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", ids)
+		},
+	}
+	repo := newOperationTestRepository()
+	writer.Operations = repo
+	bridge := medlogIntentBridge{writer: writer}
+
+	var dockerCalls atomic.Int32
+	var recoverCalls atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	recoveryDone := make(chan struct{})
+
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			dockerCalls.Add(1)
+			t.Fatal("docker must not run during deferred ingestion recovery")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridge,
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+			RecoverIngestion: func(ctx context.Context, pending entity.InferenceModelDeploymentOperation) (int, error) {
+				n := recoverCalls.Add(1)
+				if n == 1 {
+					entered <- struct{}{}
+					<-release
+				}
+				return 1, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(fn func()) {
+		go func() {
+			defer close(recoveryDone)
+			fn()
+		}()
+	}
+
+	attr := medlog.DeploymentAttributionInput{
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", Origin: "authenticated",
+	}
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-inflight-recovery", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationPending,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	if err := writer.PrepareTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("seed seq1 prepare: %v", err)
+	}
+	if err := repo.CreateInferenceModelDeploymentOperation(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("seed seq1 record: %v", err)
+	}
+	op.Status = entity.InferenceModelDeploymentOperationRunning
+	op.Stage = UpgradeStageDrain
+	op.Sequence = 2
+	op.UpdatedAt = 1700000001000
+	if err := writer.PrepareTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("seed seq2 prepare: %v", err)
+	}
+	if err := repo.UpdateInferenceModelDeploymentOperation(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RecordTransition(context.Background(), op, attr); err != nil {
+		t.Fatalf("seed seq2 record: %v", err)
+	}
+	docsBefore := len(store.OutboxDocuments())
+	manager.rememberDeferredInterrupt(op)
+
+	pass1Done := make(chan struct{})
+	go func() {
+		_ = manager.ReconcileDeferredInterrupts(context.Background())
+		close(pass1Done)
+	}()
+	<-entered
+
+	pass2Done := make(chan struct{})
+	go func() {
+		_ = manager.ReconcileDeferredInterrupts(context.Background())
+		close(pass2Done)
+	}()
+	<-pass2Done
+	if recoverCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 concurrent RecoverIngestion, got %d", recoverCalls.Load())
+	}
+
+	close(release)
+	<-pass1Done
+	<-recoveryDone
+	if recoverCalls.Load() != 1 {
+		t.Fatalf("RecoverIngestion calls=%d after completion", recoverCalls.Load())
+	}
+	snap := repo.snapshot(op.ID)
+	if snap.Status != entity.InferenceModelDeploymentOperationInterrupted || !snap.Terminal() {
+		t.Fatalf("expected durable interrupted, got %+v", snap)
+	}
+	if dockerCalls.Load() != 0 {
+		t.Fatalf("docker calls=%d", dockerCalls.Load())
+	}
+	if got := len(store.OutboxDocuments()) - docsBefore; got != 1 {
+		t.Fatalf("expected 1 new terminal audit fact, got %d (before=%d after=%d)", got, docsBefore, len(store.OutboxDocuments()))
+	}
+	terminalDocs := docsForSeq(store, op.ID, snap.Sequence)
+	if len(terminalDocs) != 1 || terminalDocs[0].Deployment.FactKind != medlog.FactCommitted {
+		t.Fatalf("terminal audit docs=%+v", terminalDocs)
+	}
+	manager.deferredMu.Lock()
+	_, stillDeferred := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if stillDeferred {
+		t.Fatal("must clear deferred after durable terminal")
+	}
+}
+
+func TestIngestionRecoverySkipsReplayAfterPersistFailure(t *testing.T) {
+	repo := newOperationTestRepository()
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-skip-reingest", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationRunning,
+		Stage:                UpgradeStageDrain,
+		Sequence:             2, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	repo.mu.Lock()
+	repo.items[op.ID] = op
+	repo.active[operationTestKey(op.TenantID, op.ModelID)] = op.ID
+	repo.mu.Unlock()
+
+	var recoverCalls atomic.Int32
+	manager, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			t.Fatal("docker must not run")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		availableTestAudit{},
+		OperationManagerConfig{
+			OperationTimeout: time.Minute, PersistenceTimeout: time.Second,
+			TerminalRetryDelays: []time.Duration{},
+			RecoverIngestion: func(context.Context, entity.InferenceModelDeploymentOperation) (int, error) {
+				recoverCalls.Add(1)
+				return 3, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	manager.sleep = func(time.Duration) {}
+	manager.launch = func(fn func()) { fn() }
+	manager.rememberDeferredInterrupt(op)
+
+	repo.failUpdateQueue = []error{errors.New(apiError.FirestoreError)}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		// Async recoverInterrupted swallows persist errors; deferred reconcile itself is nil.
+		t.Fatalf("unexpected deferred err: %v", err)
+	}
+	if recoverCalls.Load() != 1 {
+		t.Fatalf("RecoverIngestion calls=%d", recoverCalls.Load())
+	}
+	if repo.snapshot(op.ID).Terminal() {
+		t.Fatal("expected non-terminal after persist failure")
+	}
+	manager.deferredMu.Lock()
+	_, still := manager.deferredInterrupts[op.ID]
+	manager.deferredMu.Unlock()
+	if !still {
+		t.Fatal("must retain deferred after persist failure")
+	}
+
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if recoverCalls.Load() != 1 {
+		t.Fatalf("persist retry must skip RecoverIngestion, calls=%d", recoverCalls.Load())
+	}
+	if repo.snapshot(op.ID).Status != entity.InferenceModelDeploymentOperationInterrupted {
+		t.Fatalf("status=%s", repo.snapshot(op.ID).Status)
+	}
+}
+
+func TestDuplicatePrepareRejectsForeignActiveLease(t *testing.T) {
+	logredact.SetKeyForTest("test-key-codex-foreign-prepare")
+	t.Setenv("PACS_SITE_ID", "site-a")
+
+	store := medlog.NewMemoryDeploymentStore()
+	now := func() time.Time { return time.UnixMilli(1700000000000).UTC() }
+	idsA, idsB := 0, 0
+	writerA := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-a", Now: now,
+		NewID: func() string {
+			idsA++
+			return fmt.Sprintf("aaaaaaaa-bbbb-4ccc-8ddd-%012d", idsA)
+		},
+	}
+	writerB := &medlog.DeploymentWriter{
+		Store: store, SiteID: "site-a", OwnerID: "worker-b", Now: now,
+		NewID: func() string {
+			idsB++
+			return fmt.Sprintf("bbbbbbbb-bbbb-4ccc-8ddd-%012d", idsB)
+		},
+	}
+	repo := newOperationTestRepository()
+	writerA.Operations = repo
+	writerB.Operations = repo
+	bridgeA := medlogIntentBridge{writer: writerA}
+	bridgeB := medlogIntentBridge{writer: writerB}
+
+	managerA, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			t.Fatal("docker must not run")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridgeA,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerB, err := NewOperationManagerWithAudit(
+		repo,
+		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+			t.Fatal("docker must not run")
+			return UpgradeResult{}, nil
+		}),
+		nil,
+		bridgeB,
+		OperationManagerConfig{OperationTimeout: time.Minute, PersistenceTimeout: time.Second},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerA.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	managerB.now = func() time.Time { return time.UnixMilli(1700000000000) }
+	managerA.launch = func(func()) {}
+	managerB.launch = func(func()) {}
+
+	op := entity.InferenceModelDeploymentOperation{
+		ID: "op-foreign-prepare", TenantID: "tenant-a", ModelID: "registration-1",
+		ActorUserID: "user-1", CatalogVersionID: "cat",
+		RequestedVersion: "2.0.0", RequestedImage: "heartwisehub/model:2.0.0",
+		RequestedImageDigest: "sha256:" + strings.Repeat("b", 64),
+		Status:               entity.InferenceModelDeploymentOperationPending,
+		Stage:                entity.InferenceModelDeploymentStageResolveActive,
+		Sequence:             1, CreatedAt: 1700000000000, UpdatedAt: 1700000000000,
+		RequestingHuman: "user-1", EffectivePrincipal: "user-1", AttributionOrigin: "authenticated",
+	}
+	if err := managerA.prepareAudit(context.Background(), op); err != nil {
+		t.Fatalf("worker A prepare: %v", err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", op.TenantID, op.ID, op.Sequence, medlog.FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.OwnerID != "worker-a" || intent.State != medlog.IntentPersisted {
+		t.Fatalf("worker A ownership: owner=%s state=%s", intent.OwnerID, intent.State)
+	}
+	receiptsBefore := len(repo.receipts[op.ID])
+
+	if err := managerB.prepareAudit(context.Background(), op); err == nil {
+		t.Fatal("worker B duplicate prepare must reject foreign active lease")
+	} else if err.Error() != apiError.InferenceDeploymentAuditUnavailable {
+		t.Fatalf("err=%v", err)
+	}
+
+	after, err := store.GetIntentByEventID(context.Background(), intent.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.OwnerID != "worker-a" || after.State == medlog.IntentQuarantined {
+		t.Fatalf("must not quarantine or steal worker A ownership: owner=%s state=%s", after.OwnerID, after.State)
+	}
+	if len(repo.receipts[op.ID]) != receiptsBefore {
+		t.Fatal("worker B must not mutate Firestore receipts")
+	}
+	if len(store.OutboxDocuments()) != 0 {
+		t.Fatalf("prepare must not seal outbox evidence yet, docs=%d", len(store.OutboxDocuments()))
+	}
+
+	// Same-owner idempotent prepare remains allowed.
+	if err := managerA.prepareAudit(context.Background(), op); err != nil {
+		t.Fatalf("worker A idempotent prepare: %v", err)
 	}
 }

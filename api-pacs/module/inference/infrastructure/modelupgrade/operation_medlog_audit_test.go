@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -590,17 +591,22 @@ func TestOperationManagerMedLogStartLeavesSeqOneOnAuditFailure(t *testing.T) {
 	logredact.SetKeyForTest("test-key-a7-2-seq")
 	t.Setenv("PACS_SITE_ID", "site-a")
 	store := medlog.NewMemoryDeploymentStore()
+	ids := 0
 	writer := &medlog.DeploymentWriter{
 		Store: store, SiteID: "site-a",
 		Now: func() time.Time { return time.UnixMilli(1000).UTC() },
-		NewID: func() string { return "eeeeeeee-bbbb-4ccc-8ddd-ffffffffffff" },
+		NewID: func() string {
+			ids++
+			return fmt.Sprintf("eeeeeeee-bbbb-4ccc-8ddd-%012d", ids)
+		},
 	}
 	bridge := medlogIntentBridge{writer: writer}
 	repo := newOperationTestRepository()
+	dockerCalls := 0
 	manager, err := NewOperationManagerWithAudit(
 		repo,
 		operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
-			t.Fatal("docker must not run")
+			dockerCalls++
 			return UpgradeResult{}, nil
 		}),
 		nil,
@@ -612,7 +618,9 @@ func TestOperationManagerMedLogStartLeavesSeqOneOnAuditFailure(t *testing.T) {
 	}
 	manager.now = func() time.Time { return time.UnixMilli(1000) }
 	manager.newID = func() string { return "operation-seq-leave" }
-	manager.launch = func(func()) {}
+	manager.launch = func(fn func()) { fn() }
+	manager.sleep = func(time.Duration) {}
+	writer.Operations = repo
 
 	store.FailAppendOutbox = true
 	ctx := identity.WithPrincipal(context.Background(), identity.Principal{
@@ -625,6 +633,71 @@ func TestOperationManagerMedLogStartLeavesSeqOneOnAuditFailure(t *testing.T) {
 	snap := repo.snapshot("operation-seq-leave")
 	if snap.Sequence != 1 || snap.Status != entity.InferenceModelDeploymentOperationPending {
 		t.Fatalf("expected seq=1 PENDING left for reconcile, got seq=%d status=%s", snap.Sequence, snap.Status)
+	}
+	manager.deferredMu.Lock()
+	_, deferred := manager.deferredInterrupts["operation-seq-leave"]
+	manager.deferredMu.Unlock()
+	if !deferred {
+		t.Fatal("abandoned Start must register deferred interrupt tracking")
+	}
+	if dockerCalls != 0 {
+		t.Fatalf("docker calls=%d want 0 for abandoned operation", dockerCalls)
+	}
+
+	// MedLog becomes available again — recover without recreating the manager.
+	store.FailAppendOutbox = false
+	_ = writer.RequireAvailable()
+	store.ClearWriterLeases()
+	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
+		t.Fatalf("audit reconcile: %v", err)
+	}
+	intent, err := store.GetIntentByFact(context.Background(), "site-a", "tenant-1", "operation-seq-leave", 1, medlog.FactCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if intent.State != medlog.IntentAcknowledged {
+		t.Fatalf("seq 1 intent state=%s want acknowledged", intent.State)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("deferred interrupt: %v", err)
+	}
+	snap = repo.snapshot("operation-seq-leave")
+	if !snap.Terminal() || (snap.Status != entity.InferenceModelDeploymentOperationInterrupted &&
+		snap.Status != entity.InferenceModelDeploymentOperationFailed) {
+		t.Fatalf("expected durable terminal after recovery, got status=%s seq=%d", snap.Status, snap.Sequence)
+	}
+	repo.mu.Lock()
+	_, lockHeld := repo.active[operationTestKey(snap.TenantID, snap.ModelID)]
+	repo.mu.Unlock()
+	if lockHeld {
+		t.Fatal("model lock must be released after abandoned-operation recovery")
+	}
+	if dockerCalls != 0 {
+		t.Fatalf("docker calls=%d after recovery", dockerCalls)
+	}
+
+	manager.newID = func() string { return "operation-seq-leave-retry" }
+	if _, err := manager.Start(ctx, operationTestRequest()); err != nil {
+		t.Fatalf("subsequent deployment must be accepted: %v", err)
+	}
+	if dockerCalls != 1 {
+		t.Fatalf("expected docker for new deployment only, calls=%d", dockerCalls)
+	}
+
+	// Repeated recovery against the abandoned operation remains idempotent.
+	docsBefore := len(store.OutboxDocuments())
+	if err := manager.ReconcileAuditIntents(context.Background()); err != nil {
+		t.Fatalf("repeat audit: %v", err)
+	}
+	if err := manager.ReconcileDeferredInterrupts(context.Background()); err != nil {
+		t.Fatalf("repeat deferred: %v", err)
+	}
+	abandoned := repo.snapshot("operation-seq-leave")
+	if abandoned.Status != snap.Status || abandoned.Sequence != snap.Sequence {
+		t.Fatalf("idempotent recovery mutated abandoned op: before=%+v after=%+v", snap, abandoned)
+	}
+	if len(store.OutboxDocuments()) < docsBefore {
+		t.Fatal("recovery must not drop sealed audit evidence")
 	}
 }
 

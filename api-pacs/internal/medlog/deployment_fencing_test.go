@@ -793,3 +793,90 @@ func TestStaleRecoveryWorkerCannotAdoptFencingAfterTakeover(t *testing.T) {
 		t.Fatal("stale worker must not exhaust retries")
 	}
 }
+
+func TestStandaloneDenialAndHostObservationRecoveryEvidenceIDs(t *testing.T) {
+	t.Run("denied", func(t *testing.T) {
+		writer, store, clock := testWriterWithClock(t)
+		writer.OwnerID = "writer-a"
+		writer.FailBeforeAppend = func() error { return errors.New("crash before append") }
+		err := writer.RecordDenied(context.Background(), "tenant-a", "registration-1", "FORBIDDEN_ACCESS", sampleAttr())
+		if err == nil {
+			t.Fatal("expected crash before append")
+		}
+		writer.FailBeforeAppend = nil
+		store.ClearWriterLeases()
+		open, err := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", clock.Now())
+		if err != nil || len(open) != 1 {
+			t.Fatalf("open=%d err=%v", len(open), err)
+		}
+		intent := open[0]
+		if intent.FactKind != FactRejected || intent.State != IntentFirestoreCommitted {
+			t.Fatalf("fact_kind=%s state=%s", intent.FactKind, intent.State)
+		}
+		wantID := DeploymentEvidenceEventID(intent.EventID, intent.FactKind)
+		normalWant := DeploymentEvidenceEventID(intent.EventID, FactRejected)
+		if wantID != normalWant {
+			t.Fatalf("recovery derivation mismatch: %s vs %s", wantID, normalWant)
+		}
+		advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+		if err := writer.RecoveryPass(context.Background()); err != nil {
+			t.Fatalf("recovery: %v", err)
+		}
+		docs := store.OutboxDocuments()
+		if len(docs) != 1 {
+			t.Fatalf("docs=%d", len(docs))
+		}
+		if docs[0].EventID != wantID {
+			t.Fatalf("evidence id=%s want=%s", docs[0].EventID, wantID)
+		}
+		if docs[0].Deployment == nil || docs[0].Deployment.FactKind != FactRejected {
+			t.Fatalf("fact=%v", docs[0].Deployment)
+		}
+		// Normal writer path uses the same identity.
+		if got := DeploymentEvidenceEventID(intent.EventID, FactRejected); docs[0].EventID != got {
+			t.Fatalf("must match normal denial evidence id: got=%s want=%s", docs[0].EventID, got)
+		}
+	})
+
+	t.Run("host_observation", func(t *testing.T) {
+		writer, store, clock := testWriterWithClock(t)
+		writer.OwnerID = "writer-a"
+		writer.FailBeforeAppend = func() error { return errors.New("crash before append") }
+		observed := entity.InferenceModelDeployment{
+			CatalogVersionID: "cat", ImageReference: "heartwisehub/model:2.0.0",
+			ImageDigest: "sha256:" + strings.Repeat("b", 64), ContainerID: "c1",
+		}
+		err := writer.RecordUnknownHostChange(context.Background(), "tenant-a", "registration-1", "UNKNOWN_HOST_CHANGE", observed)
+		if err == nil {
+			t.Fatal("expected crash before append")
+		}
+		writer.FailBeforeAppend = nil
+		store.ClearWriterLeases()
+		open, err := store.ListActionableIntents(context.Background(), "site-a", 10, time.Time{}, "", clock.Now())
+		if err != nil || len(open) != 1 {
+			t.Fatalf("open=%d err=%v", len(open), err)
+		}
+		intent := open[0]
+		if intent.FactKind != FactUncertain || intent.State != IntentFirestoreCommitted {
+			t.Fatalf("fact_kind=%s state=%s", intent.FactKind, intent.State)
+		}
+		wantID := DeploymentEvidenceEventID(intent.EventID, intent.FactKind)
+		advancePastLeaseAndBackoff(t, clock, writer.writerLease(), 0)
+		if err := writer.RecoveryPass(context.Background()); err != nil {
+			t.Fatalf("recovery: %v", err)
+		}
+		docs := store.OutboxDocuments()
+		if len(docs) != 1 {
+			t.Fatalf("docs=%d", len(docs))
+		}
+		if docs[0].EventID != wantID {
+			t.Fatalf("evidence id=%s want=%s", docs[0].EventID, wantID)
+		}
+		if docs[0].Deployment == nil || docs[0].Deployment.FactKind != FactUncertain {
+			t.Fatalf("fact=%v", docs[0].Deployment)
+		}
+		if got := DeploymentEvidenceEventID(intent.EventID, FactUncertain); docs[0].EventID != got {
+			t.Fatalf("must match normal host-observation evidence id: got=%s want=%s", docs[0].EventID, got)
+		}
+	})
+}

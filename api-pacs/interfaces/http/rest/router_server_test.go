@@ -1,7 +1,9 @@
 package rest
 
 import (
+	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,4 +34,69 @@ func TestNewHTTPServerUsesConfiguredTimeouts(t *testing.T) {
 	require.Equal(t, 7*time.Second, server.ReadHeaderTimeout)
 	require.Equal(t, 45*time.Second, server.ReadTimeout)
 	require.Equal(t, 90*time.Second, server.IdleTimeout)
+}
+
+func TestServeHTTPWithShutdownWaitsForInFlightAndBackgroundStop(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var handlerDone atomic.Bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		handlerDone.Store(true)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	server := &http.Server{Handler: handler}
+	var bgStopped atomic.Bool
+	bgStarted := make(chan struct{})
+	onShutdown := func() {
+		close(bgStarted)
+		time.Sleep(20 * time.Millisecond)
+		bgStopped.Store(true)
+	}
+
+	shutdown := make(chan struct{})
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- serveHTTPWithShutdownFn(
+			func() error { return server.Serve(ln) },
+			server,
+			shutdown,
+			time.Second,
+			onShutdown,
+		)
+	}()
+
+	reqDone := make(chan struct{})
+	go func() {
+		resp, getErr := http.Get("http://" + ln.Addr().String() + "/")
+		if getErr == nil {
+			_ = resp.Body.Close()
+		}
+		close(reqDone)
+	}()
+	<-started
+	close(shutdown)
+
+	select {
+	case <-bgStarted:
+	case <-time.After(time.Second):
+		t.Fatal("onShutdown not called")
+	}
+	select {
+	case early := <-serveDone:
+		t.Fatalf("Serve returned early while request in flight: %v", early)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(release)
+	<-reqDone
+	require.NoError(t, <-serveDone)
+	require.True(t, handlerDone.Load(), "in-flight handler must finish before Serve returns")
+	require.True(t, bgStopped.Load(), "background stop must finish before Serve returns")
 }
