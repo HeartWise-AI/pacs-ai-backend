@@ -11,15 +11,16 @@ import (
 // Preflight reason codes are allowlisted operator messages. Never embed raw
 // site/tenant identifiers, payloads, PHI, or secrets.
 const (
-	ReasonReady              = "READY"
-	ReasonSchemaMissing      = "A5_SCHEMA_MISSING"
-	ReasonSiteRequired       = "SITE_REQUIRED"
-	ReasonSiteAmbiguous      = "SITE_AMBIGUOUS"
-	ReasonStoreInaccessible  = "STORE_INACCESSIBLE"
-	ReasonOutboxNonempty     = "A5_OUTBOX_NONEMPTY"
-	ReasonChainEvidence      = "A5_CHAIN_EVIDENCE"
-	ReasonChainInconsistent  = "A5_CHAIN_INCONSISTENT"
-	ReasonCheckFailed        = "A5_CHECK_FAILED"
+	ReasonReady                = "READY"
+	ReasonSchemaMissing        = "A5_SCHEMA_MISSING"
+	ReasonSiteRequired         = "SITE_REQUIRED"
+	ReasonSiteAmbiguous        = "SITE_AMBIGUOUS"
+	ReasonOtherSiteEvidence    = "A5_OTHER_SITE_EVIDENCE"
+	ReasonStoreInaccessible    = "STORE_INACCESSIBLE"
+	ReasonOutboxNonempty       = "A5_OUTBOX_NONEMPTY"
+	ReasonChainEvidence        = "A5_CHAIN_EVIDENCE"
+	ReasonChainInconsistent    = "A5_CHAIN_INCONSISTENT"
+	ReasonCheckFailed          = "A5_CHECK_FAILED"
 	ReasonCutoverSchemaMissing = "CUTOVER_SCHEMA_MISSING"
 )
 
@@ -33,6 +34,7 @@ type PreflightReport struct {
 	ChainRows          int64    `json:"chainRows"`
 	AdvancedChainRows  int64    `json:"advancedChainRows"`
 	InconsistentChains int64    `json:"inconsistentChains"`
+	OtherSiteEvidence  int64    `json:"otherSiteEvidence"`
 	SchemaPresent      bool     `json:"schemaPresent"`
 	SiteScoped         bool     `json:"siteScoped"`
 }
@@ -80,6 +82,13 @@ const (
 		         ) <> c.last_seq)
 		       )`
 
+	sqlPreflightOtherSiteEvidence = `
+		SELECT COUNT(*) FROM (
+		    SELECT site_id FROM deployment_audit_outbox WHERE site_id <> :site_id
+		    UNION ALL
+		    SELECT site_id FROM deployment_audit_chain WHERE site_id <> :site_id
+		) other_sites`
+
 	sqlPreflightDistinctSites = `
 		SELECT COUNT(DISTINCT site_id) FROM (
 		    SELECT site_id FROM deployment_audit_outbox
@@ -89,9 +98,10 @@ const (
 )
 
 // InspectSite returns a read-only readiness report for one configured site.
-// It opens a READ ONLY transaction and never writes. A missing schema, empty
-// site id, inaccessible store, any outbox row, or an advanced/inconsistent
-// chain head is a blocker.
+// It opens a REPEATABLE READ, READ ONLY transaction so all counts share one
+// snapshot, and never writes. A missing schema, empty site id, inaccessible
+// store, any outbox row, advanced/inconsistent chain heads, or any A5 evidence
+// for a different site is a blocker (A5 history cannot be ruled out).
 func (inspector *PreflightInspector) InspectSite(ctx context.Context, siteID string) (PreflightReport, error) {
 	report := PreflightReport{ReasonCodes: nil}
 	siteID = strings.TrimSpace(siteID)
@@ -106,7 +116,10 @@ func (inspector *PreflightInspector) InspectSite(ctx context.Context, siteID str
 		return report, nil
 	}
 
-	tx, err := inspector.DB.BeginTxx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := inspector.DB.BeginTxx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
 	if err != nil {
 		report.ReasonCodes = []string{ReasonStoreInaccessible}
 		return report, nil
@@ -125,21 +138,29 @@ func (inspector *PreflightInspector) InspectSite(ctx context.Context, siteID str
 	}
 	report.SchemaPresent = true
 
+	compiledOther, otherArgs, err := sqlx.Named(sqlPreflightOtherSiteEvidence, map[string]interface{}{
+		"site_id": siteID,
+	})
+	if err != nil {
+		report.ReasonCodes = []string{ReasonCheckFailed}
+		return report, nil
+	}
+	compiledOther = inspector.DB.Rebind(compiledOther)
+	if err := tx.QueryRowxContext(ctx, compiledOther, otherArgs...).Scan(&report.OtherSiteEvidence); err != nil {
+		report.ReasonCodes = []string{ReasonCheckFailed}
+		return report, nil
+	}
+	if report.OtherSiteEvidence > 0 {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonOtherSiteEvidence)
+	}
+
 	var distinctSites int64
 	if err := tx.QueryRowxContext(ctx, sqlPreflightDistinctSites).Scan(&distinctSites); err != nil {
 		report.ReasonCodes = []string{ReasonCheckFailed}
 		return report, nil
 	}
-	// When A5 rows exist for other sites only, still require an explicit site
-	// match: empty site-scoped counts pass, but an operator must not activate
-	// against an ambiguous multi-site store without selecting PACS_SITE_ID.
 	if distinctSites > 1 {
-		// Site is set; continue with site filter. Ambiguity is only when the
-		// configured site has no rows but other sites do AND caller omitted site.
-		// With site set we scope strictly; leftover other-site rows do not block
-		// this site's empty check, but we still surface SITE_AMBIGUOUS when the
-		// selected site itself is absent from a non-empty multi-site store and
-		// chain/outbox for this site are empty — operators must confirm scope.
+		report.ReasonCodes = append(report.ReasonCodes, ReasonSiteAmbiguous)
 	}
 
 	outboxArgs := map[string]interface{}{"site_id": siteID}
@@ -195,11 +216,6 @@ func (inspector *PreflightInspector) InspectSite(ctx context.Context, siteID str
 	if report.InconsistentChains > 0 {
 		report.ReasonCodes = append(report.ReasonCodes, ReasonChainInconsistent)
 	}
-	// Multi-site store with zero rows for the selected site: still ready for
-	// this site, but surface ambiguity so operators escalate under #851.
-	if distinctSites > 1 && report.OutboxRows == 0 && report.ChainRows == 0 {
-		report.ReasonCodes = append(report.ReasonCodes, ReasonSiteAmbiguous)
-	}
 
 	if len(report.ReasonCodes) == 0 {
 		report.Ready = true
@@ -210,12 +226,12 @@ func (inspector *PreflightInspector) InspectSite(ctx context.Context, siteID str
 
 // MemoryPreflight is an in-process inspector for synthetic tests.
 type MemoryPreflight struct {
-	SchemaPresent bool
-	SiteID        string
-	OutboxBySite  map[string]int64
-	PendingBySite map[string]int64
+	SchemaPresent  bool
+	SiteID         string
+	OutboxBySite   map[string]int64
+	PendingBySite  map[string]int64
 	UnsealedBySite map[string]int64
-	ChainBySite   map[string]struct {
+	ChainBySite    map[string]struct {
 		LastSeq  int64
 		LastHash string
 	}
@@ -254,6 +270,29 @@ func (m *MemoryPreflight) InspectSite(_ context.Context, siteID string) (Preflig
 		if chain.LastSeq == 0 && report.OutboxRows > 0 {
 			report.InconsistentChains = 1
 		}
+	}
+	for other, n := range m.OutboxBySite {
+		if other != siteID && n > 0 {
+			report.OtherSiteEvidence++
+		}
+	}
+	for other := range m.ChainBySite {
+		if other != siteID {
+			report.OtherSiteEvidence++
+		}
+	}
+	if report.OtherSiteEvidence > 0 {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonOtherSiteEvidence)
+	}
+	distinct := map[string]struct{}{}
+	for site := range m.OutboxBySite {
+		distinct[site] = struct{}{}
+	}
+	for site := range m.ChainBySite {
+		distinct[site] = struct{}{}
+	}
+	if len(distinct) > 1 {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonSiteAmbiguous)
 	}
 	if report.OutboxRows > 0 {
 		report.ReasonCodes = append(report.ReasonCodes, ReasonOutboxNonempty)

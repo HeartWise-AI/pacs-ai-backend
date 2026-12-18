@@ -82,11 +82,29 @@ func TestMemoryPreflightMissingSchemaAndSite(t *testing.T) {
 	}
 }
 
+func TestMemoryPreflightBlocksOtherSiteEvidence(t *testing.T) {
+	inspector := &MemoryPreflight{
+		SchemaPresent: true,
+		OutboxBySite:  map[string]int64{"other-site": 1},
+	}
+	report, err := inspector.InspectSite(context.Background(), "site-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Ready {
+		t.Fatal("expected other-site A5 evidence to block")
+	}
+	if !contains(report.ReasonCodes, ReasonOtherSiteEvidence) {
+		t.Fatalf("codes=%v", report.ReasonCodes)
+	}
+}
+
 func TestPreflightNamedSQLSurvivesCompilation(t *testing.T) {
 	statements := []string{
 		sqlPreflightOutboxCounts,
 		sqlPreflightChainCounts,
 		sqlPreflightChainConsistency,
+		sqlPreflightOtherSiteEvidence,
 	}
 	args := map[string]interface{}{
 		"site_id":      "site-a",
@@ -130,13 +148,23 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 		"active",
 		"rollback_review",
 		"generation",
+		"deployment_audit_outbox_cutover_gate",
+		"medlog_outbox_deployment_cutover_gate",
+		"BEFORE INSERT ON deployment_audit_outbox",
+		"BEFORE INSERT ON medlog_outbox",
+		"A5_WRITER_FENCED",
+		"MEDLOG_WRITER_FENCED",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)
 		}
 	}
-	if strings.Contains(text, "DROP TABLE") || strings.Contains(text, "deployment_audit_outbox") {
-		t.Fatal("up migration must not touch A5 outbox or drop tables")
+	upper := strings.ToUpper(text)
+	if strings.Contains(upper, "DROP TABLE") || strings.Contains(upper, "DELETE FROM") || strings.Contains(upper, "TRUNCATE") {
+		t.Fatal("up migration must be additive (no drop/delete/truncate)")
+	}
+	if strings.Contains(upper, "ALTER TABLE DEPLOYMENT_AUDIT_OUTBOX") || strings.Contains(upper, "ALTER TABLE MEDLOG_OUTBOX") {
+		t.Fatal("up migration must not alter A5/MedLog outbox columns")
 	}
 	downText := string(down)
 	if !strings.Contains(downText, "Data-preserving") {
@@ -144,6 +172,15 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 	}
 	if strings.Contains(downText, "DELETE FROM") {
 		t.Fatal("down migration must not delete rows")
+	}
+	for _, want := range []string{
+		"trigger_deployment_audit_outbox_cutover_gate",
+		"trigger_medlog_outbox_deployment_cutover_gate",
+		"deployment_audit_cutover",
+	} {
+		if !strings.Contains(downText, want) {
+			t.Fatalf("down migration missing %q", want)
+		}
 	}
 }
 
