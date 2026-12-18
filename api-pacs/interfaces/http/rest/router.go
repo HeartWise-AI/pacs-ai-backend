@@ -878,8 +878,9 @@ func serveHTTPWithShutdown(
 }
 
 // serveHTTPWithShutdownFn is the testable core of Serve: it runs serveFn
-// (typically ListenAndServe or Serve on a listener) and does not return until
-// shutdown handling finishes.
+// (typically ListenAndServe or Serve on a listener). When shutdown is signaled
+// it waits for onShutdown + server.Shutdown. Bind/startup failures return
+// immediately without waiting for a signal that will never arrive.
 func serveHTTPWithShutdownFn(
 	serveFn func() error,
 	server *http.Server,
@@ -887,10 +888,18 @@ func serveHTTPWithShutdownFn(
 	shutdownTimeout time.Duration,
 	onShutdown func(),
 ) error {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		<-shutdown
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- serveFn() }()
+
+	select {
+	case err := <-serveErr:
+		// ListenAndServe failed or returned without a shutdown request
+		// (e.g. bind error). Fail fast; do not wait on the signal channel.
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	case <-shutdown:
 		if onShutdown != nil {
 			onShutdown()
 		}
@@ -902,13 +911,12 @@ func serveHTTPWithShutdownFn(
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("[SERVER] REST shutdown incomplete: %v", err)
 		}
-	}()
-	err := serveFn()
-	<-done
-	if err != nil && err != http.ErrServerClosed {
-		return err
+		err := <-serveErr
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
 	}
-	return nil
 }
 
 const (

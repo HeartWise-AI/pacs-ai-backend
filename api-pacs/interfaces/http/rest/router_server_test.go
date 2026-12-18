@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -99,4 +100,30 @@ func TestServeHTTPWithShutdownWaitsForInFlightAndBackgroundStop(t *testing.T) {
 	require.NoError(t, <-serveDone)
 	require.True(t, handlerDone.Load(), "in-flight handler must finish before Serve returns")
 	require.True(t, bgStopped.Load(), "background stop must finish before Serve returns")
+}
+
+func TestServeHTTPWithShutdownReturnsImmediatelyOnServeError(t *testing.T) {
+	bindErr := errors.New("listen tcp :8000: bind: address already in use")
+	shutdown := make(chan struct{}) // never closed — no signal arrives
+	var onShutdownCalls atomic.Int32
+	server := &http.Server{}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveHTTPWithShutdownFn(
+			func() error { return bindErr },
+			server,
+			shutdown,
+			time.Second,
+			func() { onShutdownCalls.Add(1) },
+		)
+	}()
+
+	select {
+	case err := <-done:
+		require.Equal(t, bindErr, err)
+		require.Zero(t, onShutdownCalls.Load(), "onShutdown must not run on bind failure")
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("serveHTTPWithShutdownFn hung waiting for shutdown after serve error")
+	}
 }
