@@ -3179,7 +3179,10 @@ func alreadyPresentModelVersion(
 // never fabricates activation lineage and never overwrites a conflicting
 // correlation or concurrent callback evidence.
 func (service *InferenceCommandService) persistAlreadyPresentJobCorrelationWithoutVersion(
+	ctx context.Context,
 	existing entity.InferenceIngestionProcessingJob,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
 	modality *string,
 	studyServiceJobID string,
 ) error {
@@ -3190,7 +3193,7 @@ func (service *InferenceCommandService) persistAlreadyPresentJobCorrelationWitho
 	priorSSJob := trimmedPointerValue(existing.StudyServiceJobID)
 	if priorSSJob != "" {
 		if priorSSJob != studyServiceJobID {
-			return errAlreadyPresentModelVersionUnknown
+			return errAlreadyPresentJobCorrelationConflict
 		}
 		if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
 			return nil
@@ -3200,12 +3203,14 @@ func (service *InferenceCommandService) persistAlreadyPresentJobCorrelationWitho
 			return fmt.Errorf("cannot queue already-present execution with unknown model version: %w", markErr)
 		}
 		if !updated {
-			return nil
+			return service.verifyAlreadyPresentJobCorrelation(ctx, existing, candidate, job, studyServiceJobID)
 		}
 		return nil
 	}
 	if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
-		return nil
+		// Unbound non-pending row: only succeed if authoritative state already
+		// carries the expected correlation (e.g. concurrent matching callback).
+		return service.verifyAlreadyPresentJobCorrelation(ctx, existing, candidate, job, studyServiceJobID)
 	}
 	if service.dispatchPersistGate != nil {
 		service.dispatchPersistGate()
@@ -3219,8 +3224,43 @@ func (service *InferenceCommandService) persistAlreadyPresentJobCorrelationWitho
 		return fmt.Errorf("cannot correlate already-present job without version evidence: %w", err)
 	}
 	if !updated {
-		// Concurrent callback/update advanced the row; leave its evidence intact.
-		return nil
+		return service.verifyAlreadyPresentJobCorrelation(ctx, existing, candidate, job, studyServiceJobID)
+	}
+	return nil
+}
+
+func (service *InferenceCommandService) reloadAlreadyPresentExecution(
+	ctx context.Context,
+	existing entity.InferenceIngestionProcessingJob,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+) (entity.InferenceIngestionProcessingJob, error) {
+	if processingRunID := trimmedPointerValue(existing.ProcessingRunID); processingRunID != "" {
+		return service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecution(
+			ctx, candidate.TenantID, processingRunID, candidate.ID, job.ModelName,
+		)
+	}
+	return service.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(
+		candidate.ID, job.ModelName,
+	)
+}
+
+// verifyAlreadyPresentJobCorrelation reloads the scoped execution and accepts
+// the race only when the persisted study-service job ID matches the reused job.
+func (service *InferenceCommandService) verifyAlreadyPresentJobCorrelation(
+	ctx context.Context,
+	existing entity.InferenceIngestionProcessingJob,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	studyServiceJobID string,
+) error {
+	reloaded, err := service.reloadAlreadyPresentExecution(ctx, existing, candidate, job)
+	if err != nil {
+		return fmt.Errorf("%w: cannot reload execution after already-present correlation race", errAlreadyPresentJobCorrelationConflict)
+	}
+	persisted := trimmedPointerValue(reloaded.StudyServiceJobID)
+	if persisted == "" || persisted != strings.TrimSpace(studyServiceJobID) {
+		return errAlreadyPresentJobCorrelationConflict
 	}
 	return nil
 }
@@ -3231,6 +3271,9 @@ var (
 	)
 	errAlreadyPresentModelVersionConflict = errors.New(
 		"already-present dispatch model version conflicts with existing execution",
+	)
+	errAlreadyPresentJobCorrelationConflict = errors.New(
+		"already-present dispatch could not verify study-service job correlation",
 	)
 	errLegacyFailedOrphanedDispatch = errors.New(
 		"study-service accepted a distinct job while legacy execution remains FAILED",
@@ -3263,7 +3306,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 				return versionErr
 			}
 			if errors.Is(versionErr, errAlreadyPresentModelVersionUnknown) {
-				return service.persistAlreadyPresentJobCorrelationWithoutVersion(existing, modality, studyServiceJobID)
+				return service.persistAlreadyPresentJobCorrelationWithoutVersion(
+					ctx, existing, candidate, job, modality, studyServiceJobID,
+				)
 			}
 			modelVersion = preserved
 		} else {
@@ -3309,7 +3354,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			}
 			return fmt.Errorf("cannot load already-present legacy execution: %w", queryErr)
 		}
-		return service.reconcileAlreadyPresentLegacyDispatch(existing, candidate, job, modality, studyServiceJobID)
+		return service.reconcileAlreadyPresentLegacyDispatch(ctx, existing, candidate, job, modality, studyServiceJobID)
 	}
 
 	jobID := generateID()
@@ -3375,6 +3420,7 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 }
 
 func (service *InferenceCommandService) reconcileAlreadyPresentLegacyDispatch(
+	ctx context.Context,
 	existing entity.InferenceIngestionProcessingJob,
 	candidate entity.InferenceIngestionCandidate,
 	job entity.InferenceIngestionJob,
@@ -3394,7 +3440,9 @@ func (service *InferenceCommandService) reconcileAlreadyPresentLegacyDispatch(
 		return versionErr
 	}
 	if errors.Is(versionErr, errAlreadyPresentModelVersionUnknown) {
-		return service.persistAlreadyPresentJobCorrelationWithoutVersion(existing, modality, studyServiceJobID)
+		return service.persistAlreadyPresentJobCorrelationWithoutVersion(
+			ctx, existing, candidate, job, modality, studyServiceJobID,
+		)
 	}
 	if service.dispatchPersistGate != nil {
 		service.dispatchPersistGate()
@@ -3409,9 +3457,7 @@ func (service *InferenceCommandService) reconcileAlreadyPresentLegacyDispatch(
 		return fmt.Errorf("cannot update already-present legacy processing dispatch: %w", markErr)
 	}
 	if !updated {
-		if corrErr := service.InferenceCommandRepositoryInterface.CorrelateInferenceIngestionProcessingStudyServiceJob(existing.ID, studyServiceJobID); corrErr != nil {
-			return fmt.Errorf("cannot persist study-service job correlation after already-present legacy dispatch: %w", corrErr)
-		}
+		return service.verifyAlreadyPresentJobCorrelation(ctx, existing, candidate, job, studyServiceJobID)
 	}
 	return nil
 }

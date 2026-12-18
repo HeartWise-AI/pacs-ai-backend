@@ -104,7 +104,7 @@ func TestAlreadyPresentMismatchedJobIDDoesNotOverwriteCorrelation(t *testing.T) 
 		context.Background(), f.candidate, f.job, f.request,
 		serviceTypes.DispatchStudyResponse{JobID: "ss-other", AlreadyPresent: true},
 	)
-	require.ErrorIs(t, err, errAlreadyPresentModelVersionUnknown)
+	require.ErrorIs(t, err, errAlreadyPresentJobCorrelationConflict)
 	require.Equal(t, bound, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
 	require.Equal(t, v1, trimmedPointerValue(f.runRepo.execution.ModelVersion))
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, f.runRepo.execution.Status)
@@ -112,35 +112,74 @@ func TestAlreadyPresentMismatchedJobIDDoesNotOverwriteCorrelation(t *testing.T) 
 }
 
 func TestAlreadyPresentConcurrentCallbackEvidencePreserved(t *testing.T) {
-	f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
 	v1 := "1.0.0"
 	v2 := "2.0.0"
 	ssJob := "ss-concurrent"
-	f.job.ModelVersion = v2
-	f.runRepo.execution.ModelVersion = &v2
-	f.runRepo.execution.StudyServiceJobID = nil
 
-	var once sync.Once
-	f.service.dispatchPersistGate = func() {
-		once.Do(func() {
-			f.runRepo.mu.Lock()
-			defer f.runRepo.mu.Unlock()
-			f.runRepo.execution.Status = entity.InferenceIngestionProcessingJobStatusRunning
-			ss := ssJob
-			f.runRepo.execution.StudyServiceJobID = &ss
-			f.runRepo.execution.ModelVersion = &v1
-		})
+	tests := []struct {
+		name           string
+		status         entity.InferenceIngestionProcessingJobStatus
+		studyServiceID *string
+		wantErr        error
+	}{
+		{
+			name:           "same_job_running_succeeds",
+			status:         entity.InferenceIngestionProcessingJobStatusRunning,
+			studyServiceID: &ssJob,
+		},
+		{
+			name:           "different_job_running_conflicts",
+			status:         entity.InferenceIngestionProcessingJobStatusRunning,
+			studyServiceID: stringPointer("ss-other"),
+			wantErr:        errAlreadyPresentJobCorrelationConflict,
+		},
+		{
+			name:           "running_without_correlation_conflicts",
+			status:         entity.InferenceIngestionProcessingJobStatusRunning,
+			studyServiceID: nil,
+			wantErr:        errAlreadyPresentJobCorrelationConflict,
+		},
+		{
+			name:           "matching_completed_idempotent",
+			status:         entity.InferenceIngestionProcessingJobStatusCompleted,
+			studyServiceID: &ssJob,
+		},
 	}
 
-	require.NoError(t, f.service.recordQueuedProcessingDispatch(
-		context.Background(), f.candidate, f.job, f.request,
-		serviceTypes.DispatchStudyResponse{JobID: ssJob, AlreadyPresent: true},
-	))
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusRunning, f.runRepo.execution.Status)
-	require.Equal(t, ssJob, trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
-	require.Equal(t, v1, trimmedPointerValue(f.runRepo.execution.ModelVersion),
-		"concurrent callback evidence must not be cleared or overwritten")
-	require.Empty(t, f.store.jobBindings)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := raceDispatchFixture(t, entity.InferenceIngestionProcessingJobStatusPending)
+			f.job.ModelVersion = v2
+			f.runRepo.execution.ModelVersion = &v2
+			f.runRepo.execution.StudyServiceJobID = nil
+
+			var once sync.Once
+			f.service.dispatchPersistGate = func() {
+				once.Do(func() {
+					f.runRepo.mu.Lock()
+					defer f.runRepo.mu.Unlock()
+					f.runRepo.execution.Status = tc.status
+					f.runRepo.execution.StudyServiceJobID = tc.studyServiceID
+					f.runRepo.execution.ModelVersion = &v1
+				})
+			}
+
+			err := f.service.recordQueuedProcessingDispatch(
+				context.Background(), f.candidate, f.job, f.request,
+				serviceTypes.DispatchStudyResponse{JobID: ssJob, AlreadyPresent: true},
+			)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.status, f.runRepo.execution.Status)
+			require.Equal(t, trimmedPointerValue(tc.studyServiceID), trimmedPointerValue(f.runRepo.execution.StudyServiceJobID))
+			require.Equal(t, v1, trimmedPointerValue(f.runRepo.execution.ModelVersion),
+				"concurrent callback evidence must not be cleared or overwritten")
+			require.Empty(t, f.store.jobBindings)
+		})
+	}
 }
 
 func TestAlreadyPresentCorrelatedEmptyVersionStaysUnknown(t *testing.T) {
