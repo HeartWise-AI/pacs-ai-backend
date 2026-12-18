@@ -278,6 +278,7 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlCutoverClearActiveEmpty,
 		sqlCutoverEnterRollbackReview,
 		sqlCutoverCountDeploymentOutbox,
+		sqlCutoverCountA5Outbox,
 		sqlCutoverCountActionableIntents,
 		sqlCutoverCountIntegrityConflictIntents,
 		sqlCutoverListTenants,
@@ -367,6 +368,47 @@ func TestCutoverGetGateExpiresQuiesce(t *testing.T) {
 		t.Fatalf("expected auto-expire to inactive, got %+v", got)
 	}
 	_ = svc
+}
+
+func TestCutoverPreflightPeekGateExpiredQuiesceZeroWrites(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	now := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	if _, err := store.BeginQuiesce(context.Background(), "site-a", token, now.Add(-time.Hour), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	writesBefore := store.Writes
+	persisted := store.GateBySite["site-a"]
+	if persisted.State != CutoverQuiescing {
+		t.Fatalf("setup gate=%+v", persisted)
+	}
+
+	report, err := svc.Preflight(context.Background(), WriterA5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.GateState != CutoverInactive {
+		t.Fatalf("preflight should report expired quiesce as inactive, got %s", report.GateState)
+	}
+	if store.Writes != writesBefore {
+		t.Fatalf("preflight must not write on expiry, writes %d -> %d", writesBefore, store.Writes)
+	}
+	still := store.GateBySite["site-a"]
+	if still.State != CutoverQuiescing {
+		t.Fatalf("persisted gate must stay quiescing until mutating path expires it, got %+v", still)
+	}
+
+	snap, err := svc.GateSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.State != CutoverInactive {
+		t.Fatalf("snapshot=%+v", snap)
+	}
+	if store.Writes != writesBefore {
+		t.Fatalf("GateSnapshot wrote: %d -> %d", writesBefore, store.Writes)
+	}
 }
 
 func TestCutoverRollbackAtomicWithUnresolvedIntents(t *testing.T) {

@@ -348,6 +348,258 @@ func TestCutoverPGInactiveAllowsA5Insert(t *testing.T) {
 	}
 }
 
+func insertA5OutboxTx(t *testing.T, tx *sqlx.Tx, siteID, opID string) {
+	t.Helper()
+	_, err := tx.Exec(`
+		INSERT INTO deployment_audit_outbox (
+			event_id, site_id, tenant_id, operation_id, operation_seq, event_kind,
+			occurred_at, document, chain_seq, prev_hash, hash
+		) VALUES (
+			$1, $2, 'tenant-a', $3, 1, 'deployment.transition',
+			now(), '{}'::jsonb, 1, $4, $5
+		)`,
+		uuid.NewString(), siteID, opID, strings.Repeat("0", 64), strings.Repeat("a", 64),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCutoverPGOverlappingA5InsertBlocksBeginQuiesce(t *testing.T) {
+	db := openCutoverPG(t)
+	db2 := openSecondCutoverPG(t)
+	site := "pg-ov-a5-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	now := time.Now().UTC()
+	token := uuid.NewString()
+
+	tx1, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+	insertA5OutboxTx(t, tx1, site, "op-ov-"+uuid.NewString())
+
+	store2 := &PostgresCutoverStore{DB: db2}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store2.BeginQuiesce(context.Background(), site, token, now, time.Minute)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("BeginQuiesce must block on in-flight A5 insert, returned early: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if err == nil || err.Error() != ReasonA5NotReady {
+		t.Fatalf("after commit BeginQuiesce must see A5 row, err=%v", err)
+	}
+
+	var state string
+	if err := db.Get(&state, `SELECT COALESCE(state, '') FROM deployment_audit_cutover WHERE site_id=$1`, site); err != nil && err != sql.ErrNoRows {
+		t.Fatal(err)
+	}
+	if state == CutoverActive {
+		t.Fatal("must never activate with unverified A5 row")
+	}
+	var n int
+	if err := db.Get(&n, `SELECT COUNT(*) FROM deployment_audit_outbox WHERE site_id=$1`, site); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("outbox count=%d", n)
+	}
+}
+
+func TestCutoverPGOverlappingMedLogInsertBlocksClear(t *testing.T) {
+	db := openCutoverPG(t)
+	db2 := openSecondCutoverPG(t)
+	site := "pg-ov-ml-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	store := &PostgresCutoverStore{DB: db}
+	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Activate(context.Background(), site, token, now); err != nil {
+		t.Fatal(err)
+	}
+
+	tx1, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+	_, err = tx1.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest
+		) VALUES (
+			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
+			$3, 'op-ov-ml', 1, 'committed', $4,
+			'{}'::jsonb, $5, $4
+		)`,
+		uuid.NewString(), "deploy:op:op-ov-ml", site, strings.Repeat("c", 64), "dedupe-"+uuid.NewString(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store2 := &PostgresCutoverStore{DB: db2}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store2.ClearActiveWhenEmpty(context.Background(), site, now)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("ClearActiveWhenEmpty must block on in-flight MedLog insert, returned early: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if err == nil || err.Error() != ReasonHistorySplit {
+		t.Fatalf("clear must return HistorySplit after seeing MedLog row, err=%v", err)
+	}
+	gate, err := store.GetGate(context.Background(), site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State == CutoverInactive {
+		t.Fatal("must not clear to inactive while MedLog deployment row commits")
+	}
+}
+
+func TestCutoverPGUnknownSiteFencedWhenAnyGateNonInactive(t *testing.T) {
+	db := openCutoverPG(t)
+	site := "site-a-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	cleanCutoverSite(t, db, "unknown")
+	// Unknown/blank fence looks at ANY non-inactive gate, so clear leftovers
+	// from earlier parallel-safe but sequential cutover_pg cases.
+	if _, err := db.Exec(`DELETE FROM deployment_audit_cutover`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	store := &PostgresCutoverStore{DB: db}
+
+	_, err := db.Exec(`
+		INSERT INTO deployment_audit_outbox (
+			event_id, site_id, tenant_id, operation_id, operation_seq, event_kind,
+			occurred_at, document, chain_seq, prev_hash, hash
+		) VALUES (
+			$1, 'unknown', 'tenant-a', $2, 1, 'deployment.transition',
+			now(), '{}'::jsonb, 1, $3, $4
+		)`,
+		uuid.NewString(), "op-unk-ok-"+uuid.NewString(), strings.Repeat("0", 64), strings.Repeat("e", 64),
+	)
+	if err != nil {
+		t.Fatalf("unknown site must insert while all gates inactive: %v", err)
+	}
+
+	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO deployment_audit_outbox (
+			event_id, site_id, tenant_id, operation_id, operation_seq, event_kind,
+			occurred_at, document, chain_seq, prev_hash, hash
+		) VALUES (
+			$1, 'unknown', 'tenant-a', $2, 1, 'deployment.transition',
+			now(), '{}'::jsonb, 2, $3, $4
+		)`,
+		uuid.NewString(), "op-unk-fence-"+uuid.NewString(), strings.Repeat("0", 64), strings.Repeat("f", 64),
+	)
+	if err == nil || !strings.Contains(err.Error(), "A5_WRITER_FENCED") {
+		t.Fatalf("expected A5_WRITER_FENCED for unknown during quiesce, got %v", err)
+	}
+
+	if _, err := store.Activate(context.Background(), site, token, now); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO deployment_audit_outbox (
+			event_id, site_id, tenant_id, operation_id, operation_seq, event_kind,
+			occurred_at, document, chain_seq, prev_hash, hash
+		) VALUES (
+			$1, '   ', 'tenant-a', $2, 1, 'deployment.transition',
+			now(), '{}'::jsonb, 3, $3, $4
+		)`,
+		uuid.NewString(), "op-blank-fence-"+uuid.NewString(), strings.Repeat("0", 64), strings.Repeat("g", 64),
+	)
+	if err == nil || !strings.Contains(err.Error(), "A5_WRITER_FENCED") {
+		t.Fatalf("expected A5_WRITER_FENCED for blank site_id while active, got %v", err)
+	}
+}
+
+func TestCutoverPGPreflightExpiredQuiesceZeroWrites(t *testing.T) {
+	db := openCutoverPG(t)
+	site := "pg-pf-ro-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	store := &PostgresCutoverStore{DB: db}
+	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	_, err := db.Exec(`
+		UPDATE deployment_audit_cutover
+		   SET quiesce_expires_at = $2
+		 WHERE site_id = $1`, site, now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := &CutoverService{
+		Store: store,
+		A5:    &deploymentaudit.PreflightInspector{DB: db},
+		SiteID: site,
+		Now:    func() time.Time { return now },
+	}
+	report, err := svc.Preflight(context.Background(), WriterA5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.GateState != CutoverInactive {
+		t.Fatalf("effective gate=%s", report.GateState)
+	}
+
+	var persisted string
+	if err := db.Get(&persisted, `SELECT state FROM deployment_audit_cutover WHERE site_id=$1`, site); err != nil {
+		t.Fatal(err)
+	}
+	if persisted != CutoverQuiescing {
+		t.Fatalf("Preflight must not expire gate in DB, persisted=%s", persisted)
+	}
+
+	snap, err := svc.GateSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.State != CutoverInactive {
+		t.Fatalf("snapshot=%+v", snap)
+	}
+	if err := db.Get(&persisted, `SELECT state FROM deployment_audit_cutover WHERE site_id=$1`, site); err != nil {
+		t.Fatal(err)
+	}
+	if persisted != CutoverQuiescing {
+		t.Fatalf("GateSnapshot must not write, persisted=%s", persisted)
+	}
+}
+
 func resetA5Tables(t *testing.T, db *sqlx.DB) {
 	t.Helper()
 	if _, err := db.Exec(`ALTER TABLE deployment_audit_outbox DISABLE TRIGGER USER`); err != nil {

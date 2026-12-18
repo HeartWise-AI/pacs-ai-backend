@@ -1167,7 +1167,13 @@ func (store *PostgresDeploymentStore) AppendOutbox(ctx context.Context, doc *Doc
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Serialize against Activate/Quiesce (row UPDATE) via FOR SHARE on the gate.
+	// Lock order matches cutover mutations / triggers: advisory then row FOR SHARE.
+	if _, err := tx.ExecContext(ctx, sqlCutoverAdvisoryLock, cutoverSitesLockKey); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, sqlCutoverAdvisoryLock, cutoverSiteLockKey(siteID)); err != nil {
+		return err
+	}
 	lockCompiled, lockArgs, err := sqlx.Named(sqlCutoverLockGateForShare, map[string]interface{}{
 		"site_id": siteID,
 	})

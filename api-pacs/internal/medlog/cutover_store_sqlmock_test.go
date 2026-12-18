@@ -29,10 +29,33 @@ func newCutoverStoreMock(t *testing.T) (*PostgresCutoverStore, sqlmock.Sqlmock) 
 	return &PostgresCutoverStore{DB: sqlx.NewDb(db, "sqlmock")}, mock
 }
 
+func expectCutoverTxLocks(mock sqlmock.Sqlmock, siteID string) {
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(sqlCutoverAdvisoryLock)).
+		WithArgs(cutoverSitesLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(sqlCutoverAdvisoryLock)).
+		WithArgs(cutoverSiteLockKey(siteID)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
+func expectA5Empty(mock sqlmock.Sqlmock, store *PostgresCutoverStore, siteID string) {
+	compiled, args, err := sqlx.Named(sqlCutoverCountA5Outbox, map[string]interface{}{"site_id": siteID})
+	if err != nil {
+		panic(err)
+	}
+	compiled = store.DB.Rebind(compiled)
+	mock.ExpectQuery(regexp.QuoteMeta(compiled)).
+		WithArgs(namedDriverArgs(args)...).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+}
+
 func TestPostgresCutoverBeginQuiesceConflictZeroRows(t *testing.T) {
 	store, mock := newCutoverStoreMock(t)
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	token := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+	expectCutoverTxLocks(mock, "site-a")
 
 	ensureCompiled, ensureArgs, err := sqlx.Named(sqlCutoverEnsureInactive, map[string]interface{}{
 		"site_id": "site-a", "now": now,
@@ -44,6 +67,8 @@ func TestPostgresCutoverBeginQuiesceConflictZeroRows(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(ensureCompiled)).
 		WithArgs(namedDriverArgs(ensureArgs)...).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	expectA5Empty(mock, store, "site-a")
 
 	beginCompiled, beginArgs, err := sqlx.Named(sqlCutoverBeginQuiesce, map[string]interface{}{
 		"site_id": "site-a", "token": token, "expires_at": now.Add(time.Minute), "now": now,
@@ -58,6 +83,7 @@ func TestPostgresCutoverBeginQuiesceConflictZeroRows(t *testing.T) {
 			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
 			"activated_at", "last_reason_code", "updated_at",
 		}))
+	mock.ExpectRollback()
 
 	_, err = store.BeginQuiesce(context.Background(), "site-a", token, now, time.Minute)
 	if err == nil || err.Error() != ReasonQuiesceConflict {
@@ -73,6 +99,9 @@ func TestPostgresCutoverActivateConditionalUpdate(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	token := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 
+	expectCutoverTxLocks(mock, "site-a")
+	expectA5Empty(mock, store, "site-a")
+
 	activateCompiled, activateArgs, err := sqlx.Named(sqlCutoverActivate, map[string]interface{}{
 		"site_id": "site-a", "token": token, "now": now,
 	})
@@ -86,6 +115,7 @@ func TestPostgresCutoverActivateConditionalUpdate(t *testing.T) {
 			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
 			"activated_at", "last_reason_code", "updated_at",
 		}))
+	mock.ExpectRollback()
 
 	_, err = store.Activate(context.Background(), "site-a", token, now)
 	if err == nil || err.Error() != ReasonQuiesceConflict {
@@ -99,6 +129,8 @@ func TestPostgresCutoverActivateConditionalUpdate(t *testing.T) {
 func TestPostgresCutoverClearActiveWhenEmptyAtomic(t *testing.T) {
 	store, mock := newCutoverStoreMock(t)
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	expectCutoverTxLocks(mock, "site-a")
 
 	clearCompiled, clearArgs, err := sqlx.Named(sqlCutoverClearActiveEmpty, map[string]interface{}{
 		"site_id": "site-a", "now": now,
@@ -128,6 +160,7 @@ func TestPostgresCutoverClearActiveWhenEmptyAtomic(t *testing.T) {
 			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
 			"activated_at", "last_reason_code", "updated_at",
 		}).AddRow("site-a", int64(1), CutoverActive, "", nil, &now, ReasonCutoverReady, now))
+	mock.ExpectRollback()
 
 	_, err = store.ClearActiveWhenEmpty(context.Background(), "site-a", now)
 	if err == nil || err.Error() != ReasonHistorySplit {
@@ -185,6 +218,7 @@ func TestPostgresCutoverNamedSQLRebindOrder(t *testing.T) {
 		sqlCutoverClearActiveEmpty,
 		sqlCutoverEnterRollbackReview,
 		sqlCutoverCountDeploymentOutbox,
+		sqlCutoverCountA5Outbox,
 		sqlCutoverCountActionableIntents,
 		sqlCutoverCountIntegrityConflictIntents,
 		sqlCutoverListTenants,

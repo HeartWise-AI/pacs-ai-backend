@@ -154,10 +154,17 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 		"BEFORE INSERT ON medlog_outbox",
 		"A5_WRITER_FENCED",
 		"MEDLOG_WRITER_FENCED",
+		"FOR SHARE",
+		"pg_advisory_xact_lock",
+		"deployment_audit_cutover:__sites__",
+		"unknown",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)
 		}
+	}
+	if !strings.Contains(text, "state <> 'inactive'") {
+		t.Fatal("up migration must fence blank/unknown A5 against any non-inactive gate")
 	}
 	upper := strings.ToUpper(text)
 	if strings.Contains(upper, "DROP TABLE") || strings.Contains(upper, "DELETE FROM") || strings.Contains(upper, "TRUNCATE") {

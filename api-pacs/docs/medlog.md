@@ -555,10 +555,14 @@ MedLog deployment writer.
 
 Database fence (migration `000030`): `BEFORE INSERT` triggers reject A5 outbox
 rows unless the site gate is missing/`inactive`, and reject MedLog
-`event_type=deployment` inserts unless the gate is `active`. MedLog append
-transactions also `SELECT … FOR SHARE` the gate row so Activate/Quiesce serialize
-with writers. Expired quiesce returns to `inactive` (never auto-activates) and
-may be aborted without the original token. Rollback clears `active` only when
+`event_type=deployment` inserts unless the gate is `active`. Blank/`unknown`
+A5 `site_id` is fenced when any gate is non-`inactive`. Triggers and Go
+mutations take `__sites__` then per-site `pg_advisory_xact_lock`, then
+`SELECT … FOR SHARE` on the gate row so Activate/Clear serialize with writers;
+`BeginQuiesce`/`Activate` recheck A5 emptiness under those locks. Preflight and
+`GateSnapshot` use read-only `PeekGate` (no expiry `UPDATE`). Expired quiesce
+returns to `inactive` on mutating paths only (never auto-activates) and may be
+aborted without the original token. Rollback clears `active` only when
 deployment outbox and **all non-acknowledged intents** (including quarantined and
 `RETRIES_EXHAUSTED`) are empty in the same statement; otherwise
 `rollback_review`. Preflight separates automatically recoverable open intents

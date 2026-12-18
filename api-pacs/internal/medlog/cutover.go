@@ -86,6 +86,8 @@ type CutoverStore interface {
 	SchemaReady(ctx context.Context) (bool, error)
 	MedLogSchemaReady(ctx context.Context) (bool, error)
 	GetGate(ctx context.Context, siteID string) (CutoverGate, error)
+	// PeekGate is strictly read-only: no UPDATE, including no quiesce expiry write.
+	PeekGate(ctx context.Context, siteID string, now time.Time) (CutoverGate, error)
 	BeginQuiesce(ctx context.Context, siteID, token string, now time.Time, ttl time.Duration) (CutoverGate, error)
 	Activate(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error)
 	AbortQuiesce(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error)
@@ -194,7 +196,7 @@ func (s *CutoverService) Preflight(ctx context.Context, writerEnv string) (Cutov
 		return report, nil
 	}
 
-	gate, err := s.Store.GetGate(ctx, siteID)
+	gate, err := s.Store.PeekGate(ctx, siteID, s.now())
 	if err != nil {
 		report.ReasonCodes = []string{ReasonCheckFailed}
 		return report, nil
@@ -516,7 +518,7 @@ func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection stri
 	}
 }
 
-// GateSnapshot returns the current gate without writing.
+// GateSnapshot returns the current gate without writing (including no expiry UPDATE).
 func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) {
 	siteID, err := s.siteID()
 	if err != nil {
@@ -525,7 +527,7 @@ func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) 
 	if s.Store == nil {
 		return CutoverGate{}, errReason(ReasonStoreInaccessible)
 	}
-	return s.Store.GetGate(ctx, siteID)
+	return s.Store.PeekGate(ctx, siteID, s.now())
 }
 
 func mapCutoverErr(err error) error {
@@ -542,6 +544,12 @@ func mapCutoverErr(err error) error {
 		return errReason(ReasonQuiesceRequired)
 	case strings.Contains(msg, ReasonQuiesceExpired):
 		return errReason(ReasonQuiesceExpired)
+	case strings.Contains(msg, ReasonA5NotReady):
+		return errReason(ReasonA5NotReady)
+	case strings.Contains(msg, ReasonHistorySplit):
+		return errReason(ReasonHistorySplit)
+	case strings.Contains(msg, ReasonNotActive):
+		return errReason(ReasonNotActive)
 	default:
 		return errReason(ReasonCheckFailed)
 	}

@@ -305,14 +305,17 @@ Additive table `deployment_audit_cutover` (site_id, generation, state:
 writer fences**:
 
 - `BEFORE INSERT` on `deployment_audit_outbox` raises `A5_WRITER_FENCED` unless
-  the site gate is missing (legacy) or `inactive`.
+  the site gate is missing (legacy) or `inactive`. Blank/`unknown` `site_id`
+  values are fenced when **any** site gate is non-`inactive`.
 - `BEFORE INSERT` on `medlog_outbox` for `event_type='deployment'` raises
   `MEDLOG_WRITER_FENCED` unless the site gate is `active`.
 
 These triggers hold against stale/pre-A7.4 binaries that never call the Go
-fence. Application transactions also take `SELECT … FOR SHARE` on the gate row
-before MedLog deployment inserts so Activate/Quiesce (`UPDATE` of the same row)
-serialize with writers. Downgrade drops only the cutover table and these
+fence. Lock order is deadlock-free: `pg_advisory_xact_lock(__sites__)`, then
+per-site advisory, then `SELECT … FOR SHARE` on the gate row so Activate/Clear
+wait for in-flight inserts (and inserts wait for gate transitions). Go
+`BeginQuiesce`/`Activate` recheck A5 emptiness inside the same locked
+transaction. Downgrade drops only the cutover table and these
 triggers/functions; it does not delete A5 or MedLog evidence.
 
 ### Read-only preflight
@@ -323,7 +326,9 @@ api-pacs deployment-audit-preflight
 
 Uses a PostgreSQL `REPEATABLE READ`, `READ ONLY` transaction over
 `deployment_audit_outbox` and `deployment_audit_chain` (migration `000024`) plus
-MedLog readiness checks so all counts share one snapshot. Zero writes. Blockers
+MedLog readiness checks so all counts share one snapshot. Zero writes
+(including no quiesce-expiry `UPDATE`; expired quiesce is reported via a
+read-only `PeekGate` view). Blockers
 include missing schema, empty/unknown site (`SITE_REQUIRED`), any A5 outbox or
 chain evidence for a **different** site (`A5_OTHER_SITE_EVIDENCE` — history
 cannot be ruled out), multi-site ambiguity (`SITE_AMBIGUOUS`), inaccessible

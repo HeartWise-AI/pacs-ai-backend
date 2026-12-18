@@ -48,22 +48,31 @@ func sampleDeploymentDoc() *Document {
 	}
 }
 
-func TestAppendOutboxLocksGateForShareAndInserts(t *testing.T) {
-	store, mock := newDeploymentStoreMock(t)
-	doc := sampleDeploymentDoc()
-
+func expectAppendOutboxLocks(mock sqlmock.Sqlmock, store *PostgresDeploymentStore, siteID, gateState string) {
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(sqlCutoverAdvisoryLock)).
+		WithArgs(cutoverSitesLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(sqlCutoverAdvisoryLock)).
+		WithArgs(cutoverSiteLockKey(siteID)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	lockCompiled, named, err := sqlx.Named(sqlCutoverLockGateForShare, map[string]interface{}{
-		"site_id": "site-a",
+		"site_id": siteID,
 	})
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	lockCompiled = store.DB.Rebind(lockCompiled)
 	mock.ExpectQuery(regexp.QuoteMeta(lockCompiled)).
 		WithArgs(toDriverArgs(named)...).
-		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(CutoverActive))
+		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(gateState))
+}
 
+func TestAppendOutboxLocksGateForShareAndInserts(t *testing.T) {
+	store, mock := newDeploymentStoreMock(t)
+	doc := sampleDeploymentDoc()
+
+	expectAppendOutboxLocks(mock, store, "site-a", CutoverActive)
 	mock.ExpectExec(`INSERT INTO medlog_outbox`).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
@@ -80,20 +89,10 @@ func TestAppendOutboxRefusesWhenGateNotActive(t *testing.T) {
 	store, mock := newDeploymentStoreMock(t)
 	doc := sampleDeploymentDoc()
 
-	mock.ExpectBegin()
-	lockCompiled, named, err := sqlx.Named(sqlCutoverLockGateForShare, map[string]interface{}{
-		"site_id": "site-a",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lockCompiled = store.DB.Rebind(lockCompiled)
-	mock.ExpectQuery(regexp.QuoteMeta(lockCompiled)).
-		WithArgs(toDriverArgs(named)...).
-		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(CutoverQuiescing))
+	expectAppendOutboxLocks(mock, store, "site-a", CutoverQuiescing)
 	mock.ExpectRollback()
 
-	err = store.AppendOutbox(context.Background(), doc, "digest", "dedupe")
+	err := store.AppendOutbox(context.Background(), doc, "digest", "dedupe")
 	if err == nil || err.Error() != ReasonWriterFenced {
 		t.Fatalf("err=%v", err)
 	}
@@ -106,22 +105,12 @@ func TestAppendOutboxTriggerFenceClassified(t *testing.T) {
 	store, mock := newDeploymentStoreMock(t)
 	doc := sampleDeploymentDoc()
 
-	mock.ExpectBegin()
-	lockCompiled, named, err := sqlx.Named(sqlCutoverLockGateForShare, map[string]interface{}{
-		"site_id": "site-a",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lockCompiled = store.DB.Rebind(lockCompiled)
-	mock.ExpectQuery(regexp.QuoteMeta(lockCompiled)).
-		WithArgs(toDriverArgs(named)...).
-		WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow(CutoverActive))
+	expectAppendOutboxLocks(mock, store, "site-a", CutoverActive)
 	mock.ExpectExec(`INSERT INTO medlog_outbox`).
 		WillReturnError(&pgconn.PgError{Code: "23514", Message: "MEDLOG_WRITER_FENCED"})
 	mock.ExpectRollback()
 
-	err = store.AppendOutbox(context.Background(), doc, "digest", "dedupe")
+	err := store.AppendOutbox(context.Background(), doc, "digest", "dedupe")
 	if err == nil || err.Error() != ReasonWriterFenced {
 		t.Fatalf("err=%v", err)
 	}

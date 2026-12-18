@@ -187,6 +187,14 @@ const (
 		 WHERE site_id = :site_id
 		   FOR SHARE`
 
+	sqlCutoverAdvisoryLock = `SELECT pg_advisory_xact_lock(hashtext($1))`
+
+	// Recheck inside cutover txs after advisory/row locks so an A5 insert that
+	// raced BeginQuiesce/Activate cannot leave an active gate with A5 evidence.
+	sqlCutoverCountA5Outbox = `
+		SELECT COUNT(*) FROM deployment_audit_outbox
+		 WHERE site_id = :site_id`
+
 	sqlCutoverLocalChainDocs = `
 		SELECT document FROM medlog_outbox
 		 WHERE tenant_id = :tenant_id
@@ -227,6 +235,14 @@ func (store *PostgresCutoverStore) MedLogSchemaReady(ctx context.Context) (bool,
 	return count >= 3, nil
 }
 
+const (
+	cutoverSitesLockKey = "deployment_audit_cutover:__sites__"
+)
+
+func cutoverSiteLockKey(siteID string) string {
+	return "deployment_audit_cutover:" + strings.ToLower(strings.TrimSpace(siteID))
+}
+
 func (store *PostgresCutoverStore) GetGate(ctx context.Context, siteID string) (CutoverGate, error) {
 	siteID = strings.TrimSpace(siteID)
 	now := time.Now().UTC()
@@ -235,15 +251,35 @@ func (store *PostgresCutoverStore) GetGate(ctx context.Context, siteID string) (
 	} else if expired.SiteID != "" {
 		return expired, nil
 	}
-	gate, err := store.scanGate(ctx, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
+	gate, err := store.scanGate(ctx, store.DB, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return CutoverGate{SiteID: siteID, State: CutoverInactive}, nil
 	}
 	return gate, err
 }
 
+// PeekGate reads the gate without writing. Expired quiesce is reported as
+// inactive in-memory only (no UPDATE) so Preflight/GateSnapshot stay read-only.
+func (store *PostgresCutoverStore) PeekGate(ctx context.Context, siteID string, now time.Time) (CutoverGate, error) {
+	siteID = strings.TrimSpace(siteID)
+	gate, err := store.scanGate(ctx, store.DB, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return CutoverGate{SiteID: siteID, State: CutoverInactive}, nil
+	}
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	if gate.State == CutoverQuiescing && gate.QuiesceExpiresAt != nil && !gate.QuiesceExpiresAt.After(now.UTC()) {
+		gate.State = CutoverInactive
+		gate.QuiesceToken = ""
+		gate.QuiesceExpiresAt = nil
+		gate.LastReasonCode = ""
+	}
+	return gate, nil
+}
+
 func (store *PostgresCutoverStore) expireQuiesce(ctx context.Context, siteID string, now time.Time) (CutoverGate, error) {
-	gate, err := store.scanGate(ctx, sqlCutoverExpireQuiesce, map[string]interface{}{
+	gate, err := store.scanGate(ctx, store.DB, sqlCutoverExpireQuiesce, map[string]interface{}{
 		"site_id": siteID, "now": now,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -252,43 +288,113 @@ func (store *PostgresCutoverStore) expireQuiesce(ctx context.Context, siteID str
 	return gate, err
 }
 
-func (store *PostgresCutoverStore) ensureGateRow(ctx context.Context, siteID string, now time.Time) error {
-	_, err := store.DB.NamedExecContext(ctx, sqlCutoverEnsureInactive, map[string]interface{}{
-		"site_id": siteID,
-		"now":     now,
-	})
-	return err
+func (store *PostgresCutoverStore) withCutoverTx(
+	ctx context.Context,
+	siteID string,
+	fn func(tx *sqlx.Tx) (CutoverGate, error),
+) (CutoverGate, error) {
+	tx, err := store.DB.BeginTxx(ctx, nil)
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Lock order matches triggers: __sites__ then per-site.
+	if _, err := tx.ExecContext(ctx, sqlCutoverAdvisoryLock, cutoverSitesLockKey); err != nil {
+		return CutoverGate{}, err
+	}
+	if _, err := tx.ExecContext(ctx, sqlCutoverAdvisoryLock, cutoverSiteLockKey(siteID)); err != nil {
+		return CutoverGate{}, err
+	}
+	gate, err := fn(tx)
+	if err != nil {
+		return CutoverGate{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CutoverGate{}, err
+	}
+	return gate, nil
+}
+
+func (store *PostgresCutoverStore) assertA5EmptyTx(ctx context.Context, tx *sqlx.Tx, siteID string) error {
+	compiled, args, err := sqlx.Named(sqlCutoverCountA5Outbox, map[string]interface{}{"site_id": siteID})
+	if err != nil {
+		return err
+	}
+	compiled = store.DB.Rebind(compiled)
+	var count int64
+	if err := tx.QueryRowxContext(ctx, compiled, args...).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return errors.New(ReasonA5NotReady)
+	}
+	return nil
 }
 
 func (store *PostgresCutoverStore) BeginQuiesce(ctx context.Context, siteID, token string, now time.Time, ttl time.Duration) (CutoverGate, error) {
-	if err := store.ensureGateRow(ctx, siteID, now); err != nil {
-		return CutoverGate{}, err
-	}
 	expires := now.Add(ttl)
-	gate, err := store.scanGate(ctx, sqlCutoverBeginQuiesce, map[string]interface{}{
-		"site_id": siteID, "token": token, "expires_at": expires, "now": now,
+	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		if _, err := tx.NamedExecContext(ctx, sqlCutoverEnsureInactive, map[string]interface{}{
+			"site_id": siteID, "now": now,
+		}); err != nil {
+			return CutoverGate{}, err
+		}
+		if err := store.assertA5EmptyTx(ctx, tx, siteID); err != nil {
+			return CutoverGate{}, err
+		}
+		gate, err := store.scanGate(ctx, tx, sqlCutoverBeginQuiesce, map[string]interface{}{
+			"site_id": siteID, "token": token, "expires_at": expires, "now": now,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return CutoverGate{}, errors.New(ReasonQuiesceConflict)
+		}
+		return gate, err
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return CutoverGate{}, errors.New(ReasonQuiesceConflict)
-	}
-	return gate, err
 }
 
 func (store *PostgresCutoverStore) Activate(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error) {
-	gate, err := store.scanGate(ctx, sqlCutoverActivate, map[string]interface{}{
-		"site_id": siteID, "token": token, "now": now,
+	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		if err := store.assertA5EmptyTx(ctx, tx, siteID); err != nil {
+			return CutoverGate{}, err
+		}
+		gate, err := store.scanGate(ctx, tx, sqlCutoverActivate, map[string]interface{}{
+			"site_id": siteID, "token": token, "now": now,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return CutoverGate{}, errors.New(ReasonQuiesceConflict)
+		}
+		return gate, err
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return CutoverGate{}, errors.New(ReasonQuiesceConflict)
-	}
-	return gate, err
 }
 
 func (store *PostgresCutoverStore) AbortQuiesce(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error) {
 	token = strings.TrimSpace(token)
-	if token != "" {
-		gate, err := store.scanGate(ctx, sqlCutoverAbortQuiesce, map[string]interface{}{
-			"site_id": siteID, "token": token, "now": now,
+	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		if token != "" {
+			gate, err := store.scanGate(ctx, tx, sqlCutoverAbortQuiesce, map[string]interface{}{
+				"site_id": siteID, "token": token, "now": now,
+			})
+			if err == nil {
+				return gate, nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return CutoverGate{}, err
+			}
+		}
+		gate, err := store.scanGate(ctx, tx, sqlCutoverExpireQuiesce, map[string]interface{}{
+			"site_id": siteID, "now": now,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return CutoverGate{}, errors.New(ReasonQuiesceConflict)
+		}
+		return gate, err
+	})
+}
+
+func (store *PostgresCutoverStore) ClearActiveWhenEmpty(ctx context.Context, siteID string, now time.Time) (CutoverGate, error) {
+	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		gate, err := store.scanGate(ctx, tx, sqlCutoverClearActiveEmpty, map[string]interface{}{
+			"site_id": siteID, "now": now,
 		})
 		if err == nil {
 			return gate, nil
@@ -296,49 +402,30 @@ func (store *PostgresCutoverStore) AbortQuiesce(ctx context.Context, siteID, tok
 		if !errors.Is(err, sql.ErrNoRows) {
 			return CutoverGate{}, err
 		}
-	}
-	// Expired quiesce may be aborted without the original token.
-	gate, err := store.expireQuiesce(ctx, siteID, now)
-	if err != nil {
-		return CutoverGate{}, err
-	}
-	if gate.SiteID != "" {
-		return gate, nil
-	}
-	return CutoverGate{}, errors.New(ReasonQuiesceConflict)
-}
-
-func (store *PostgresCutoverStore) ClearActiveWhenEmpty(ctx context.Context, siteID string, now time.Time) (CutoverGate, error) {
-	gate, err := store.scanGate(ctx, sqlCutoverClearActiveEmpty, map[string]interface{}{
-		"site_id": siteID, "now": now,
+		current, getErr := store.scanGate(ctx, tx, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
+		if errors.Is(getErr, sql.ErrNoRows) {
+			return CutoverGate{}, errors.New(ReasonNotActive)
+		}
+		if getErr != nil {
+			return CutoverGate{}, getErr
+		}
+		if current.State != CutoverActive && current.State != CutoverRollbackReview {
+			return CutoverGate{}, errors.New(ReasonNotActive)
+		}
+		return CutoverGate{}, errors.New(ReasonHistorySplit)
 	})
-	if err == nil {
-		return gate, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return CutoverGate{}, err
-	}
-	current, getErr := store.scanGate(ctx, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
-	if errors.Is(getErr, sql.ErrNoRows) {
-		return CutoverGate{}, errors.New(ReasonNotActive)
-	}
-	if getErr != nil {
-		return CutoverGate{}, getErr
-	}
-	if current.State != CutoverActive && current.State != CutoverRollbackReview {
-		return CutoverGate{}, errors.New(ReasonNotActive)
-	}
-	return CutoverGate{}, errors.New(ReasonHistorySplit)
 }
 
 func (store *PostgresCutoverStore) EnterRollbackReview(ctx context.Context, siteID, reasonCode string, now time.Time) (CutoverGate, error) {
-	gate, err := store.scanGate(ctx, sqlCutoverEnterRollbackReview, map[string]interface{}{
-		"site_id": siteID, "reason_code": reasonCode, "now": now,
+	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		gate, err := store.scanGate(ctx, tx, sqlCutoverEnterRollbackReview, map[string]interface{}{
+			"site_id": siteID, "reason_code": reasonCode, "now": now,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return CutoverGate{}, errors.New(ReasonNotActive)
+		}
+		return gate, err
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return CutoverGate{}, errors.New(ReasonNotActive)
-	}
-	return gate, err
 }
 
 func (store *PostgresCutoverStore) CountDeploymentOutbox(ctx context.Context, siteID string) (int64, error) {
@@ -444,7 +531,16 @@ func (store *PostgresCutoverStore) VerifyLocalTenantChain(ctx context.Context, t
 	return nil
 }
 
-func (store *PostgresCutoverStore) scanGate(ctx context.Context, statement string, args map[string]interface{}) (CutoverGate, error) {
+type gateQuerier interface {
+	QueryRowxContext(ctx context.Context, query string, args ...interface{}) *sqlx.Row
+}
+
+func (store *PostgresCutoverStore) scanGate(
+	ctx context.Context,
+	q gateQuerier,
+	statement string,
+	args map[string]interface{},
+) (CutoverGate, error) {
 	compiled, namedArgs, err := sqlx.Named(statement, args)
 	if err != nil {
 		return CutoverGate{}, err
@@ -460,7 +556,7 @@ func (store *PostgresCutoverStore) scanGate(ctx context.Context, statement strin
 		LastReasonCode   string     `db:"last_reason_code"`
 		UpdatedAt        time.Time  `db:"updated_at"`
 	}
-	if err := store.DB.QueryRowxContext(ctx, compiled, namedArgs...).StructScan(&row); err != nil {
+	if err := q.QueryRowxContext(ctx, compiled, namedArgs...).StructScan(&row); err != nil {
 		return CutoverGate{}, err
 	}
 	return CutoverGate{
@@ -535,6 +631,23 @@ func (m *MemoryCutoverStore) GetGate(_ context.Context, siteID string) (CutoverG
 		gate.UpdatedAt = now
 		m.GateBySite[siteID] = gate
 		m.Writes++
+	}
+	return gate, nil
+}
+
+func (m *MemoryCutoverStore) PeekGate(_ context.Context, siteID string, now time.Time) (CutoverGate, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gate, ok := m.GateBySite[siteID]
+	if !ok {
+		return CutoverGate{SiteID: siteID, State: CutoverInactive}, nil
+	}
+	if gate.State == CutoverQuiescing && gate.QuiesceExpiresAt != nil && !gate.QuiesceExpiresAt.After(now.UTC()) {
+		gate.State = CutoverInactive
+		gate.QuiesceToken = ""
+		gate.QuiesceExpiresAt = nil
+		gate.LastReasonCode = ""
+		// Read-only view: do not persist and do not increment Writes.
 	}
 	return gate, nil
 }
