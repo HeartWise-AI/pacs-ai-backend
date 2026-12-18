@@ -504,7 +504,11 @@ func TestIntakeRejectsForgedDeploymentFacts(t *testing.T) {
 	if err := rejectDeploymentIntake(IntakeEvent{EventType: InferenceStart, RunID: "deploy:op:x"}); !errors.Is(err, ErrIntakeForbidden) {
 		t.Fatalf("deploy run_id: %v", err)
 	}
-	for _, key := range []string{"x-operation_seq", "x-correlation_id", "x-registration_id", "x-activation_seq"} {
+	for _, key := range []string{
+		"x-operation_seq", "x-correlation_id", "x-registration_id", "x-activation_seq",
+		"x-activation_id", "x-activation_provenance", "x-image_digest", "x-generation",
+		"x-catalog_version_id", "x-restored_from_activation_id", "x-operation_id",
+	} {
 		if _, err := intakeLocal(map[string]any{key: "x"}); err == nil {
 			t.Fatalf("%s accepted", key)
 		}

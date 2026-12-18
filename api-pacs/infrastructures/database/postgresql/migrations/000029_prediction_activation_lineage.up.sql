@@ -1,6 +1,7 @@
 -- A7.3: immutable activation history and per-attempt ingestion bindings.
 -- Side tables only: ingestion_processing_jobs and medlog_outbox keep SELECT *
 -- compatibility with older binaries during rolling deploys.
+-- Idempotent on retained data (CREATE IF NOT EXISTS / CREATE OR REPLACE).
 
 CREATE TABLE IF NOT EXISTS model_deployment_activations (
     activation_id varchar(64) PRIMARY KEY,
@@ -27,10 +28,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS model_deployment_activations_registration_seq_
 CREATE INDEX IF NOT EXISTS model_deployment_activations_tenant_registration_idx
     ON model_deployment_activations (tenant_id, registration_id, activated_at DESC);
 
+-- Atomic attempt counters (avoids racy MAX(attempt)+1 allocation).
+CREATE TABLE IF NOT EXISTS ingestion_processing_job_attempt_counters (
+    job_id varchar(50) PRIMARY KEY REFERENCES ingestion_processing_jobs (id) ON DELETE CASCADE,
+    last_attempt integer NOT NULL DEFAULT 0 CHECK (last_attempt >= 0)
+);
+
+-- Pointer to the attempt currently responsible for this job's terminal events.
+CREATE TABLE IF NOT EXISTS ingestion_processing_job_active_attempts (
+    job_id varchar(50) PRIMARY KEY REFERENCES ingestion_processing_jobs (id) ON DELETE CASCADE,
+    attempt integer NOT NULL CHECK (attempt > 0),
+    attempt_id varchar(64) NOT NULL,
+    bound_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Append-only per-attempt binding for ingestion jobs. Retries keep prior rows.
 CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations (
     job_id varchar(50) NOT NULL REFERENCES ingestion_processing_jobs (id) ON DELETE CASCADE,
     attempt integer NOT NULL CHECK (attempt > 0),
+    attempt_id varchar(64) NOT NULL,
     tenant_id varchar(128) NOT NULL,
     activation_id varchar(64) NOT NULL DEFAULT '',
     activation_seq bigint NOT NULL DEFAULT 0,
@@ -44,16 +60,18 @@ CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations (
     provenance varchar(32) NOT NULL DEFAULT 'unknown'
         CHECK (provenance IN ('trusted', 'unknown')),
     bound_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (job_id, attempt)
+    PRIMARY KEY (job_id, attempt),
+    UNIQUE (attempt_id)
 );
 
 CREATE INDEX IF NOT EXISTS ingestion_processing_job_activations_tenant_activation_idx
     ON ingestion_processing_job_activations (tenant_id, activation_id)
     WHERE activation_id <> '';
 
--- Rebuild the job trigger so terminal human-output events carry the latest
--- attempt binding (or explicit unknown). Start events still fire before
--- dispatch; the durable link is parent_event_id on human-output.
+-- Rebuild the job trigger so terminal human-output events carry the active
+-- attempt binding only (never inherit a prior attempt when the active pointer
+-- or binding is missing). Start events still fire before dispatch; the durable
+-- link is parent_event_id on human-output.
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
     old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;
@@ -97,10 +115,10 @@ BEGIN
             'x-catalog_version_id', NULLIF(a.catalog_version_id, ''),
             'x-activation_provenance', a.provenance))
           INTO binding
-          FROM ingestion_processing_job_activations a
-         WHERE a.job_id = NEW.id
-         ORDER BY a.attempt DESC
-         LIMIT 1;
+          FROM ingestion_processing_job_active_attempts active
+          JOIN ingestion_processing_job_activations a
+            ON a.job_id = active.job_id AND a.attempt = active.attempt
+         WHERE active.job_id = NEW.id;
 
         IF binding IS NULL THEN
             binding := '{"x-activation_provenance":"unknown"}'::jsonb;

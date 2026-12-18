@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 	"strings"
 
 	apiError "api-pacs/internal/errors"
@@ -42,9 +42,9 @@ type PredictionActivationView struct {
 
 func (service *InferenceCommandService) bindQueuedJobActivation(
 	jobID, tenantID string, deployment *entity.ActiveDeployment,
-) {
+) error {
 	if service.ActivationLineage == nil || strings.TrimSpace(jobID) == "" || strings.TrimSpace(tenantID) == "" {
-		return
+		return nil
 	}
 	binding := infraRepository.JobActivationBinding{
 		JobID: jobID, TenantID: tenantID, Provenance: entity.ActivationProvenanceUnknown,
@@ -64,8 +64,25 @@ func (service *InferenceCommandService) bindQueuedJobActivation(
 		}
 	}
 	if err := service.ActivationLineage.BindIngestionJobActivation(binding); err != nil {
-		log.Printf("[activation-lineage] cannot bind ingestion job %s: %v", jobID, err)
+		return fmt.Errorf("cannot bind ingestion job %s: %w", jobID, err)
 	}
+	return nil
+}
+
+func denyActivationLookup(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case apiError.UnauthorizedAccess, apiError.ForbiddenAccess, apiError.MissingRecord:
+		return errors.New(apiError.MissingRecord)
+	default:
+		return err
+	}
+}
+
+func unknownPredictionView(runID string) PredictionActivationView {
+	return PredictionActivationView{RunID: runID, Provenance: entity.ActivationProvenanceUnknown}
 }
 
 // LookupPredictionActivation returns the activation projection for a clinical
@@ -78,14 +95,10 @@ func (service *InferenceCommandService) LookupPredictionActivation(
 	if tenantID == "" || runID == "" {
 		return PredictionActivationView{}, errors.New(apiError.InvalidPayload)
 	}
-	if principal, ok := identity.FromContext(ctx); ok {
-		if principal.TenantID != "" && principal.TenantID != tenantID {
-			return PredictionActivationView{}, errors.New(apiError.MissingRecord)
-		}
+	if err := denyActivationLookup(authorizeModelAction(ctx, identity.ActionRead, tenantID, "", "")); err != nil {
+		return PredictionActivationView{}, err
 	}
-	view := PredictionActivationView{
-		RunID: runID, Provenance: entity.ActivationProvenanceUnknown,
-	}
+	view := unknownPredictionView(runID)
 	if service.ActivationLineage == nil {
 		return view, nil
 	}
@@ -100,16 +113,23 @@ func (service *InferenceCommandService) LookupPredictionActivation(
 	view.ActivationID = evidence.ActivationID
 	view.RegistrationID = evidence.RegistrationID
 	view.ImageDigest = evidence.ImageDigest
-	if view.ActivationID == "" || view.RegistrationID == "" {
-		if view.Provenance == "" {
-			view.Provenance = entity.ActivationProvenanceUnknown
-		}
+	if view.ActivationID == "" || view.RegistrationID == "" || view.Provenance != entity.ActivationProvenanceTrusted {
+		view.Provenance = entity.ActivationProvenanceUnknown
+		view.ActivationID = ""
+		view.RegistrationID = ""
+		view.ImageDigest = ""
 		return view, nil
+	}
+	if err := denyActivationLookup(authorizeReadRegistration(ctx, tenantID, view.RegistrationID)); err != nil {
+		return PredictionActivationView{}, err
 	}
 	activation, err := service.ActivationLineage.SelectDeploymentActivation(tenantID, view.RegistrationID, view.ActivationID)
 	if err != nil {
 		if err.Error() == apiError.MissingRecord {
 			view.Provenance = entity.ActivationProvenanceUnknown
+			view.ActivationID = ""
+			view.RegistrationID = ""
+			view.ImageDigest = ""
 			return view, nil
 		}
 		return PredictionActivationView{}, err
@@ -139,10 +159,8 @@ func (service *InferenceCommandService) LookupDeploymentActivation(
 	if tenantID == "" || registrationID == "" || activationID == "" {
 		return entity.DeploymentActivation{}, errors.New(apiError.InvalidPayload)
 	}
-	if principal, ok := identity.FromContext(ctx); ok {
-		if principal.TenantID != "" && principal.TenantID != tenantID {
-			return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
-		}
+	if err := denyActivationLookup(authorizeReadRegistration(ctx, tenantID, registrationID)); err != nil {
+		return entity.DeploymentActivation{}, err
 	}
 	if service.ActivationLineage == nil {
 		return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -13,6 +14,7 @@ import (
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/access/identity"
 	"api-pacs/module/inference/domain/entity"
 	infraRepository "api-pacs/module/inference/infrastructure/repository"
@@ -20,15 +22,18 @@ import (
 )
 
 type memoryActivationLineage struct {
-	mu           sync.Mutex
-	activations  map[string]entity.DeploymentActivation
-	jobBindings  []infraRepository.JobActivationBinding
-	runEvidence  map[string]infraRepository.PredictionActivationEvidence
+	mu          sync.Mutex
+	activations map[string]entity.DeploymentActivation
+	jobBindings []infraRepository.JobActivationBinding
+	activeJob   map[string]infraRepository.JobActivationBinding
+	runEvidence map[string]infraRepository.PredictionActivationEvidence
+	bindErr     error
 }
 
 func newMemoryActivationLineage() *memoryActivationLineage {
 	return &memoryActivationLineage{
 		activations: map[string]entity.DeploymentActivation{},
+		activeJob:   map[string]infraRepository.JobActivationBinding{},
 		runEvidence: map[string]infraRepository.PredictionActivationEvidence{},
 	}
 }
@@ -46,6 +51,12 @@ func (m *memoryActivationLineage) Record(activation entity.DeploymentActivation)
 func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraRepository.JobActivationBinding) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.bindErr != nil {
+		return m.bindErr
+	}
+	if binding.AttemptID == "" {
+		binding.AttemptID = "attempt-" + binding.JobID + "-" + time.Now().Format("150405.000000000")
+	}
 	if binding.Attempt <= 0 {
 		attempt := 1
 		for _, existing := range m.jobBindings {
@@ -55,7 +66,14 @@ func (m *memoryActivationLineage) BindIngestionJobActivation(binding infraReposi
 		}
 		binding.Attempt = attempt
 	}
+	for _, existing := range m.jobBindings {
+		if existing.AttemptID == binding.AttemptID {
+			m.activeJob[binding.JobID] = existing
+			return nil
+		}
+	}
 	m.jobBindings = append(m.jobBindings, binding)
+	m.activeJob[binding.JobID] = binding
 	return nil
 }
 
@@ -81,11 +99,91 @@ func (m *memoryActivationLineage) SelectPredictionActivationByRun(tenantID, runI
 	return evidence, nil
 }
 
-func (m *memoryActivationLineage) RememberRun(tenantID, runID string, evidence infraRepository.PredictionActivationEvidence) {
+func (m *memoryActivationLineage) persistRun(tenantID, runID string, source medlog.Source) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	evidence.RunID = runID
+	evidence := infraRepository.PredictionActivationEvidence{
+		RunID: runID, EventType: "human-output", EventID: "evt-" + runID,
+		Provenance: entity.ActivationProvenanceUnknown,
+	}
+	if source.Local != nil {
+		if id, _ := source.Local[medlog.LocalActivationID].(string); strings.TrimSpace(id) != "" {
+			evidence.ActivationID = strings.TrimSpace(id)
+			evidence.Provenance = entity.ActivationProvenanceTrusted
+		}
+		if p, _ := source.Local[medlog.LocalActivationProvenance].(string); strings.TrimSpace(p) != "" {
+			evidence.Provenance = strings.TrimSpace(p)
+		}
+		if reg, _ := source.Local[medlog.LocalRegistrationID].(string); strings.TrimSpace(reg) != "" {
+			evidence.RegistrationID = strings.TrimSpace(reg)
+		}
+		if digest, _ := source.Local[medlog.LocalImageDigest].(string); strings.TrimSpace(digest) != "" {
+			evidence.ImageDigest = strings.TrimSpace(digest)
+		}
+	}
+	if evidence.ActivationID == "" || evidence.Provenance != entity.ActivationProvenanceTrusted {
+		evidence.Provenance = entity.ActivationProvenanceUnknown
+		evidence.ActivationID = ""
+	}
 	m.runEvidence[tenantID+"/"+runID] = evidence
+}
+
+type persistingExecutionRecorder struct {
+	executionRecorder
+	store   *memoryActivationLineage
+	tenant  string
+	runName string
+}
+
+func (r *persistingExecutionRecorder) StartExecution(ctx context.Context, tenantID, prefix, parent string, source medlog.Source, at time.Time) (medlog.Execution, error) {
+	execution, err := r.executionRecorder.StartExecution(ctx, tenantID, prefix, parent, source, at)
+	if err != nil {
+		return execution, err
+	}
+	if r.runName != "" {
+		execution.RunID = r.runName
+	}
+	return execution, nil
+}
+
+func (r *persistingExecutionRecorder) FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, at time.Time) error {
+	if err := r.executionRecorder.FinishExecution(ctx, execution, source, at); err != nil {
+		return err
+	}
+	if r.store != nil {
+		r.store.persistRun(r.tenant, execution.RunID, source)
+	}
+	return nil
+}
+
+type blockingPredictor struct {
+	journal *[]string
+	started chan struct{}
+	gate    <-chan struct{}
+	err     error
+	once    sync.Once
+}
+
+func (p *blockingPredictor) Predict(context.Context, string, dockerInferenceTypes.PredictRequest) (dockerInferenceTypes.PredictResponse, error) {
+	*p.journal = append(*p.journal, "model-enter")
+	p.once.Do(func() { close(p.started) })
+	<-p.gate
+	*p.journal = append(*p.journal, "model")
+	if p.err != nil {
+		return dockerInferenceTypes.PredictResponse{}, p.err
+	}
+	return dockerInferenceTypes.PredictResponse{Success: true}, nil
+}
+
+func lineageReadPrincipal(tenantID string, registrationIDs ...string) identity.Principal {
+	return identity.Principal{
+		Subject: "user-a", Kind: identity.KindUser, TenantID: tenantID, SiteID: "site-a",
+		Scopes: []string{accessEntity.PermModelsRead}, RegistrationIDs: append([]string(nil), registrationIDs...),
+	}
+}
+
+func lineageReadCtx(tenantID string, registrationIDs ...string) context.Context {
+	return identity.WithPrincipal(context.Background(), lineageReadPrincipal(tenantID, registrationIDs...))
 }
 
 func lineageDeployment(tenantID, registrationID, containerID, digest, version, activationID string, seq int64) entity.InferenceModel {
@@ -97,7 +195,7 @@ func lineageDeployment(tenantID, registrationID, containerID, digest, version, a
 			ImageReference: "registry.example/deepcoro:" + version, ImageDigest: digest,
 			ModelName: "DeepCORO", ModelVersion: version, CatalogVersionID: "cat-" + version,
 			ActivationID: activationID, ActivationSeq: seq, Generation: seq, OperationID: "op-" + activationID,
-			DeployedAt: 1,
+			DeployedAt: seq,
 		},
 	}
 }
@@ -116,6 +214,7 @@ func lineageService(model entity.InferenceModel, recorder *executionRecorder, jo
 }
 
 func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	digestV1 := "sha256:v1digest"
 	digestV2 := "sha256:v2digest"
 	containerV1 := strings.Repeat("a", 64)
@@ -125,6 +224,7 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	activationB := lineageDeployment("tenant-a", "reg-1", containerV2, digestV2, "2.0.0", "act-b", 2)
 	activationC := lineageDeployment("tenant-a", "reg-1", containerV1, digestV1, "1.0.0", "act-c", 3)
 	activationC.Deployment.RestoredFromActivationID = "act-a"
+	activationC.Deployment.DeployedAt = 30
 	activationA.ID, activationB.ID, activationC.ID = "reg-1", "reg-1", "reg-1"
 
 	store := newMemoryActivationLineage()
@@ -134,60 +234,77 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 			ActivationID: d.ActivationID, ActivationSeq: d.ActivationSeq, TenantID: model.TenantID,
 			RegistrationID: model.ID, OperationID: d.OperationID, Generation: d.Generation,
 			CatalogVersionID: d.CatalogVersionID, ImageDigest: d.ImageDigest, ModelVersion: d.ModelVersion,
-			ContainerID: d.ContainerID, RestoredFromActivationID: d.RestoredFromActivationID, ActivatedAt: 1,
+			ContainerID: d.ContainerID, RestoredFromActivationID: d.RestoredFromActivationID, ActivatedAt: d.DeployedAt,
 		})
 	}
 
 	var journalA []string
-	recorderA := &executionRecorder{journal: &journalA}
-	serviceA := lineageService(activationA, recorderA, &journalA)
-	userID := "user-a"
-	_, err := serviceA.runDirectPrediction(context.Background(), "tenant-a", containerV1, "DeepCORO",
-		&userID, serviceTypes.PredictInferenceModel{}, dockerInferenceTypes.PredictRequest{})
-	require.NoError(t, err)
-	require.Equal(t, "act-a", recorderA.starts[0].Local[medlog.LocalActivationID])
-	require.Equal(t, "act-a", recorderA.finishes[0].Local[medlog.LocalActivationID])
-	store.RememberRun("tenant-a", "predict-run-1", infraRepository.PredictionActivationEvidence{
-		ActivationID: "act-a", Provenance: entity.ActivationProvenanceTrusted, RegistrationID: "reg-1",
-		ImageDigest: digestV1, EventType: "human-output", EventID: "evt-a",
-	})
+	gateA := make(chan struct{})
+	startedA := make(chan struct{})
+	recorderA := &persistingExecutionRecorder{
+		executionRecorder: executionRecorder{journal: &journalA},
+		store: store, tenant: "tenant-a", runName: "predict-a",
+	}
+	serviceA := lineageService(activationA, &recorderA.executionRecorder, &journalA)
+	serviceA.MedLog = recorderA
+	serviceA.ModelManager = &blockingPredictor{journal: &journalA, started: startedA, gate: gateA}
 
-	// Delayed V1 finish already captured under A above; promote to B and assert a new run binds B.
+	userID := "user-a"
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := serviceA.runDirectPrediction(context.Background(), "tenant-a", containerV1, "DeepCORO",
+			&userID, serviceTypes.PredictInferenceModel{}, dockerInferenceTypes.PredictRequest{})
+		errCh <- err
+	}()
+	select {
+	case <-startedA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prediction A did not start")
+	}
+	require.Equal(t, "act-a", recorderA.starts[0].Local[medlog.LocalActivationID])
+
 	var journalB []string
-	recorderB := &executionRecorder{journal: &journalB}
-	serviceB := lineageService(activationB, recorderB, &journalB)
-	_, err = serviceB.runDirectPrediction(context.Background(), "tenant-a", containerV2, "DeepCORO",
+	recorderB := &persistingExecutionRecorder{
+		executionRecorder: executionRecorder{journal: &journalB},
+		store: store, tenant: "tenant-a", runName: "predict-b",
+	}
+	serviceB := lineageService(activationB, &recorderB.executionRecorder, &journalB)
+	serviceB.MedLog = recorderB
+	_, err := serviceB.runDirectPrediction(context.Background(), "tenant-a", containerV2, "DeepCORO",
 		&userID, serviceTypes.PredictInferenceModel{}, dockerInferenceTypes.PredictRequest{})
 	require.NoError(t, err)
 	require.Equal(t, "act-b", recorderB.starts[0].Local[medlog.LocalActivationID])
-	store.RememberRun("tenant-a", "predict-run-b", infraRepository.PredictionActivationEvidence{
-		ActivationID: "act-b", Provenance: entity.ActivationProvenanceTrusted, RegistrationID: "reg-1",
-		ImageDigest: digestV2,
-	})
+	require.Equal(t, "act-b", recorderB.finishes[0].Local[medlog.LocalActivationID])
+
+	close(gateA)
+	require.NoError(t, <-errCh)
+	require.Equal(t, "act-a", recorderA.finishes[0].Local[medlog.LocalActivationID])
+	require.Equal(t, []string{"start", "model-enter", "model", "finish:completed"}, journalA)
 
 	var journalC []string
-	recorderC := &executionRecorder{journal: &journalC}
-	serviceC := lineageService(activationC, recorderC, &journalC)
+	recorderC := &persistingExecutionRecorder{
+		executionRecorder: executionRecorder{journal: &journalC},
+		store: store, tenant: "tenant-a", runName: "predict-c",
+	}
+	serviceC := lineageService(activationC, &recorderC.executionRecorder, &journalC)
+	serviceC.MedLog = recorderC
 	_, err = serviceC.runDirectPrediction(context.Background(), "tenant-a", containerV1, "DeepCORO",
 		&userID, serviceTypes.PredictInferenceModel{}, dockerInferenceTypes.PredictRequest{})
 	require.NoError(t, err)
 	require.Equal(t, "act-c", recorderC.starts[0].Local[medlog.LocalActivationID])
 	require.NotEqual(t, "act-a", recorderC.starts[0].Local[medlog.LocalActivationID])
-	store.RememberRun("tenant-a", "predict-run-c", infraRepository.PredictionActivationEvidence{
-		ActivationID: "act-c", Provenance: entity.ActivationProvenanceTrusted, RegistrationID: "reg-1",
-		ImageDigest: digestV1,
-	})
 
-	// Restart: lookup from durable store still resolves A/B/C distinctly; same digest does not collapse A and C.
-	lookup := &InferenceCommandService{ActivationLineage: store}
+	// Restart: fresh reader uses only persisted store evidence (no RememberRun).
+	fresh := &InferenceCommandService{ActivationLineage: store}
+	ctx := lineageReadCtx("tenant-a")
 	for _, tc := range []struct {
 		run, want string
 	}{
-		{"predict-run-1", "act-a"},
-		{"predict-run-b", "act-b"},
-		{"predict-run-c", "act-c"},
+		{"predict-a", "act-a"},
+		{"predict-b", "act-b"},
+		{"predict-c", "act-c"},
 	} {
-		view, err := lookup.LookupPredictionActivation(context.Background(), "tenant-a", tc.run)
+		view, err := fresh.LookupPredictionActivation(ctx, "tenant-a", tc.run)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, view.ActivationID)
 		require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
@@ -200,13 +317,17 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	require.Equal(t, a.ImageDigest, c.ImageDigest)
 	require.NotEqual(t, a.ActivationID, c.ActivationID)
 	require.Equal(t, "act-a", c.RestoredFromActivationID)
+	require.Greater(t, c.ActivatedAt, a.ActivatedAt)
+	require.NotEqual(t, a.ActivatedAt, c.ActivatedAt)
 
-	// Historical lookup after the original container is gone still works.
+	// Historical lookup after the original container is gone still works without Docker.
+	goneSDK := &managedGatewayDockerSDK{err: errors.New(apiError.DockerError)}
 	gone := lineageService(activationC, &executionRecorder{journal: &[]string{}}, &[]string{})
-	gone.DockerSDKInterface = &managedGatewayDockerSDK{err: errors.New(apiError.DockerError)}
-	view, err := lookup.LookupPredictionActivation(context.Background(), "tenant-a", "predict-run-1")
+	gone.DockerSDKInterface = goneSDK
+	view, err := fresh.LookupPredictionActivation(ctx, "tenant-a", "predict-a")
 	require.NoError(t, err)
 	require.Equal(t, "act-a", view.ActivationID)
+	require.EqualError(t, goneSDK.err, apiError.DockerError)
 	_ = gone
 }
 
@@ -234,14 +355,12 @@ func TestGatewayAndDirectActivationBindingAndForgery(t *testing.T) {
 	require.Equal(t, "0d5e0c39-2f0c-4c2f-8f0e-6a8a3b1d9e22", recorder.parents[0])
 	require.Equal(t, []string{"start", "model", "finish:completed"}, journal)
 
-	// Forged activation id is rejected.
 	forged := expected
 	forged.ActivationID = "act-forged"
 	forged.ActivationSeq = 99
 	_, err = service.ResolvePinnedDeployment(context.Background(), "tenant-a", forged)
 	require.EqualError(t, err, apiError.InferenceUpgradeConflict)
 
-	// Legacy empty activation still pins; server returns live identity.
 	pinned, err := service.ResolvePinnedDeployment(context.Background(), "tenant-a", expected)
 	require.NoError(t, err)
 	require.Equal(t, "act-live", pinned.ActivationID)
@@ -254,28 +373,62 @@ func TestIngestionBindingRetryAndLegacyUnknown(t *testing.T) {
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
 		ContainerID: strings.Repeat("c", 64), ImageDigest: "sha256:v1", ModelVersion: "1.0.0",
 	}
-	service.bindQueuedJobActivation("job-1", "tenant-a", deployment)
-	service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", deployment))
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
 		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
 		ContainerID: strings.Repeat("d", 64), ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
-	})
+	}))
 	require.Len(t, store.jobBindings, 2)
 	require.Equal(t, 1, store.jobBindings[0].Attempt)
 	require.Equal(t, 2, store.jobBindings[1].Attempt)
 	require.Equal(t, "act-1", store.jobBindings[0].ActivationID)
 	require.Equal(t, "act-2", store.jobBindings[1].ActivationID)
+	require.Equal(t, "act-2", store.activeJob["job-1"].ActivationID)
 
-	service.bindQueuedJobActivation("job-legacy", "tenant-a", nil)
+	require.NoError(t, service.bindQueuedJobActivation("job-legacy", "tenant-a", nil))
 	require.Equal(t, entity.ActivationProvenanceUnknown, store.jobBindings[2].Provenance)
 	require.Empty(t, store.jobBindings[2].ActivationID)
 
-	view, err := service.LookupPredictionActivation(context.Background(), "tenant-a", "legacy-run")
+	t.Setenv("PACS_SITE_ID", "site-a")
+	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "legacy-run")
 	require.NoError(t, err)
 	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
 	require.Empty(t, view.ActivationID)
 }
 
+func TestIngestionAttemptMissingBindingStaysUnknown(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}))
+	store.bindErr = errors.New("mirror unavailable")
+	err := service.bindQueuedJobActivation("job-1", "tenant-a", &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-2", ActivationSeq: 2,
+	})
+	require.Error(t, err)
+	require.Equal(t, "act-1", store.activeJob["job-1"].ActivationID)
+	require.Len(t, store.jobBindings, 1)
+}
+
+func TestIngestionAttemptIdempotentBinding(t *testing.T) {
+	store := newMemoryActivationLineage()
+	service := &InferenceCommandService{ActivationLineage: store}
+	binding := &entity.ActiveDeployment{
+		TenantID: "tenant-a", RegistrationID: "reg-1", ActivationID: "act-1", ActivationSeq: 1,
+	}
+	require.NoError(t, service.bindQueuedJobActivation("job-1", "tenant-a", binding))
+	first := store.jobBindings[0]
+	require.NoError(t, store.BindIngestionJobActivation(infraRepository.JobActivationBinding{
+		JobID: "job-1", TenantID: "tenant-a", AttemptID: first.AttemptID,
+		ActivationID: "act-1", Provenance: entity.ActivationProvenanceTrusted,
+	}))
+	require.Len(t, store.jobBindings, 1)
+	require.Equal(t, 1, store.activeJob["job-1"].Attempt)
+}
+
 func TestTenantIsolationAndWrongScopeLookup(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
 	store := newMemoryActivationLineage()
 	store.Record(entity.DeploymentActivation{
 		ActivationID: "act-shared", ActivationSeq: 1, TenantID: "tenant-a", RegistrationID: "reg-1",
@@ -285,17 +438,18 @@ func TestTenantIsolationAndWrongScopeLookup(t *testing.T) {
 		ActivationID: "act-shared", ActivationSeq: 1, TenantID: "tenant-b", RegistrationID: "reg-1",
 		ImageDigest: "sha256:same", ModelVersion: "1.0.0",
 	})
-	store.RememberRun("tenant-a", "predict-1", infraRepository.PredictionActivationEvidence{
-		ActivationID: "act-shared", Provenance: entity.ActivationProvenanceTrusted, RegistrationID: "reg-1",
-	})
+	store.persistRun("tenant-a", "predict-1", medlog.Source{Local: map[string]any{
+		medlog.LocalActivationID: "act-shared", medlog.LocalActivationProvenance: entity.ActivationProvenanceTrusted,
+		medlog.LocalRegistrationID: "reg-1", medlog.LocalImageDigest: "sha256:same",
+	}})
 	service := &InferenceCommandService{ActivationLineage: store}
 
-	ctxA := identity.WithPrincipal(context.Background(), identity.Principal{TenantID: "tenant-a"})
+	ctxA := lineageReadCtx("tenant-a")
 	view, err := service.LookupPredictionActivation(ctxA, "tenant-a", "predict-1")
 	require.NoError(t, err)
 	require.Equal(t, "act-shared", view.ActivationID)
 
-	ctxB := identity.WithPrincipal(context.Background(), identity.Principal{TenantID: "tenant-b"})
+	ctxB := lineageReadCtx("tenant-b")
 	_, err = service.LookupPredictionActivation(ctxB, "tenant-a", "predict-1")
 	require.EqualError(t, err, apiError.MissingRecord)
 
@@ -305,6 +459,43 @@ func TestTenantIsolationAndWrongScopeLookup(t *testing.T) {
 	activation, err := service.LookupDeploymentActivation(ctxA, "tenant-a", "reg-1", "act-shared")
 	require.NoError(t, err)
 	require.Equal(t, "tenant-a", activation.TenantID)
+}
+
+func TestActivationLookupRegistrationScopeAndMissingPrincipal(t *testing.T) {
+	t.Setenv("PACS_SITE_ID", "site-a")
+	store := newMemoryActivationLineage()
+	store.Record(entity.DeploymentActivation{
+		ActivationID: "act-a", ActivationSeq: 1, TenantID: "tenant-a", RegistrationID: "reg-a",
+		ImageDigest: "sha256:a",
+	})
+	store.Record(entity.DeploymentActivation{
+		ActivationID: "act-b", ActivationSeq: 1, TenantID: "tenant-a", RegistrationID: "reg-b",
+		ImageDigest: "sha256:b",
+	})
+	store.persistRun("tenant-a", "run-b", medlog.Source{Local: map[string]any{
+		medlog.LocalActivationID: "act-b", medlog.LocalActivationProvenance: entity.ActivationProvenanceTrusted,
+		medlog.LocalRegistrationID: "reg-b",
+	}})
+	service := &InferenceCommandService{ActivationLineage: store}
+
+	ctxRegA := lineageReadCtx("tenant-a", "reg-a")
+	_, err := service.LookupDeploymentActivation(ctxRegA, "tenant-a", "reg-b", "act-b")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	_, err = service.LookupPredictionActivation(ctxRegA, "tenant-a", "run-b")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	_, err = service.LookupDeploymentActivation(context.Background(), "tenant-a", "reg-a", "act-a")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	wrongSite := lineageReadPrincipal("tenant-a")
+	wrongSite.SiteID = "site-b"
+	_, err = service.LookupDeploymentActivation(identity.WithPrincipal(context.Background(), wrongSite), "tenant-a", "reg-a", "act-a")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "missing-run")
+	require.NoError(t, err)
+	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
 }
 
 func TestActivationBindingFromDeploymentUnknown(t *testing.T) {
@@ -326,8 +517,6 @@ func TestActiveDeploymentsMatchToleratesLegacyEmptyActivation(t *testing.T) {
 }
 
 func TestCandidateHealthProbeIsNotClinicalPrediction(t *testing.T) {
-	// Modelupgrade candidate validation uses container/model-info probes only;
-	// it never invokes MedLog StartExecution / Predict clinical paths.
 	var journal []string
 	recorder := &executionRecorder{journal: &journal}
 	require.Empty(t, recorder.starts)

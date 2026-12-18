@@ -769,14 +769,16 @@ func (repository *InferenceCommandRepository) swapInferenceModelRegistration(
 	return previous, committed, nil
 }
 
-// stampDeploymentActivation assigns a fresh activation identity. Callers must
-// not trust caller-supplied activation fields on the replacement snapshot.
+// stampDeploymentActivation assigns a fresh activation identity and activation
+// time. Callers must not trust caller-supplied activation fields on the
+// replacement snapshot — including DeployedAt from a restored predecessor.
 func stampDeploymentActivation(deployment *entity.InferenceModelDeployment, seq int64, operationID, restoredFrom string) {
 	deployment.ActivationID = uuid.NewString()
 	deployment.ActivationSeq = seq
 	deployment.Generation = seq
 	deployment.OperationID = strings.TrimSpace(operationID)
 	deployment.RestoredFromActivationID = strings.TrimSpace(restoredFrom)
+	deployment.DeployedAt = time.Now().Unix()
 }
 
 func deploymentActivationRecord(tenantID, registrationID string, deployment entity.InferenceModelDeployment) entity.DeploymentActivation {

@@ -3097,7 +3097,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		}); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
 		}
-		service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment)
+		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment); err != nil {
+			return err
+		}
 		return nil
 	}
 
@@ -3113,7 +3115,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		StudyServiceJobID: &studyServiceJobID,
 	})
 	if err == nil {
-		service.bindQueuedJobActivation(jobID, candidate.TenantID, dispatchRequest.Deployment)
+		if bindErr := service.bindQueuedJobActivation(jobID, candidate.TenantID, dispatchRequest.Deployment); bindErr != nil {
+			return bindErr
+		}
 		return nil
 	}
 
@@ -3138,7 +3142,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
 		}
-		service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment)
+		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, dispatchRequest.Deployment); bindErr != nil {
+			return bindErr
+		}
 		return nil
 	}
 

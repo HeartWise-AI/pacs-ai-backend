@@ -1373,7 +1373,10 @@ func registerHandlers() {
 			log.Fatalf("[SERVER] invalid model upgrade validation configuration: %v", validationErr)
 		}
 		modelQueryRepository := &inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebaseAdminSDK}
-		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{FirebaseAdminSDK: firebaseAdminSDK}
+		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{
+			FirebaseAdminSDK:              firebaseAdminSDK,
+			PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+		}
 		modelVersionRepository := &inferenceRepository.InferenceModelVersionRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		ingestionJobPropagator, propagationErr := modelupgrade.NewIngestionJobPropagator(
 			postgresqlDBHanddler,

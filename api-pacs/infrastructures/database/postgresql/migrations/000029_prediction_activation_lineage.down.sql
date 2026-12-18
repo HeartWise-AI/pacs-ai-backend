@@ -1,6 +1,7 @@
 -- Data-preserving downgrade for A7.3 prediction activation lineage.
--- Restores the 000020 job trigger body (with run_origin) and drops only the
--- additive side tables. Does not rewrite sealed MedLog documents.
+-- Restores the 000020 job trigger body (with run_origin). Keeps activation and
+-- attempt evidence tables so reapplying 000029.up.sql remains compatible with
+-- retained rows. Does not rewrite sealed MedLog documents.
 
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
@@ -58,5 +59,5 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TABLE IF EXISTS ingestion_processing_job_activations;
-DROP TABLE IF EXISTS model_deployment_activations;
+-- Intentionally keep model_deployment_activations, ingestion_processing_job_activations,
+-- ingestion_processing_job_attempt_counters, and ingestion_processing_job_active_attempts.

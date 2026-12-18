@@ -134,6 +134,14 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 			current.ArtifactModelID != d.ArtifactModelID {
 			return 0, conflict
 		}
+		// plan.Target / op.Source were snapshotted before the registration swap
+		// minted activation identity. Confirm against the live committed fields.
+		d.ActivationID = current.ActivationID
+		d.ActivationSeq = current.ActivationSeq
+		d.OperationID = current.OperationID
+		d.Generation = current.Generation
+		d.RestoredFromActivationID = current.RestoredFromActivationID
+		d.DeployedAt = current.DeployedAt
 	} else {
 		// A legacy source has no deployment snapshot. Verify the original
 		// immutable container and its runtime version before restoring jobs.
