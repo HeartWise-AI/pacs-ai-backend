@@ -80,10 +80,40 @@ func TestInterruptedIngestionRecovery(t *testing.T) {
 			if scenario == "other tenant" {
 				model.TenantID = "other"
 			}
+			if scenario == "target" {
+				// plan.Target has no minted activation; live registration does.
+				live := active
+				live.ActivationID = "act-live-target"
+				live.ActivationSeq = 7
+				live.OperationID = op.ID
+				live.Generation = 7
+				live.DeployedAt = 1700000007
+				model.Deployment = &live
+			}
+			if scenario == "source" {
+				live := active
+				live.ActivationID = "act-live-source"
+				live.ActivationSeq = 3
+				live.OperationID = "op-restore"
+				live.Generation = 3
+				live.RestoredFromActivationID = "act-prior"
+				live.DeployedAt = 1700000003
+				model.Deployment = &live
+			}
 			confirmed := false
 			f.coordinator.config.ConfirmDeployment = func(_ context.Context, d entity.ActiveDeployment) error {
 				if d.ContainerID != active.ContainerID || d.ModelVersion != active.ModelVersion || d.RegistrationID != op.ModelID {
 					t.Fatalf("incorrect confirmation target: %+v", d)
+				}
+				if scenario == "target" {
+					if d.ActivationID != "act-live-target" || d.ActivationSeq != 7 || d.OperationID != op.ID || d.Generation != 7 {
+						t.Fatalf("confirmation must use live activation identity: %+v", d)
+					}
+				}
+				if scenario == "source" {
+					if d.ActivationID != "act-live-source" || d.ActivationSeq != 3 || d.OperationID != "op-restore" || d.Generation != 3 {
+						t.Fatalf("rollback confirmation must use live restored activation: %+v", d)
+					}
 				}
 				confirmed = true
 				if scenario == "stale discovery" {

@@ -29,6 +29,13 @@ func (repository *processingRunCallbackQueryRepository) SelectInferenceIngestion
 	return repository.execution, nil
 }
 
+func (repository *processingRunCallbackQueryRepository) SelectLegacyInferenceIngestionProcessingJobByCandidateModel(string, string) (entity.InferenceIngestionProcessingJob, error) {
+	if repository.execution.ProcessingRunID != nil {
+		return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+	}
+	return repository.execution, nil
+}
+
 type processingRunCallbackCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
 	updates []repositoryTypes.UpdateInferenceIngestionProcessingJob
@@ -98,6 +105,40 @@ func (publisher *recordingWorklistNotificationPublisher) PublishWorklistNotifica
 func (repository *processingRunCallbackCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
 	repository.updates = append(repository.updates, data)
 	return nil
+}
+
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedIfPending(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	return true, nil
+}
+
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		ModelVersion: data.ModelVersion, Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID,
+	})
+	return true, nil
+}
+
+func (repository *processingRunCallbackCommandRepository) CorrelateInferenceIngestionProcessingStudyServiceJob(string, string) error {
+	return nil
+}
+
+func (repository *processingRunCallbackCommandRepository) MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(
+	data repositoryTypes.MarkQueuedProcessingDispatch,
+) (bool, error) {
+	repository.updates = append(repository.updates, repositoryTypes.UpdateInferenceIngestionProcessingJob{
+		ID: data.ID, Status: entity.InferenceIngestionProcessingJobStatusQueued,
+		Modality: data.Modality, StudyServiceJobID: data.StudyServiceJobID, ModelVersion: nil,
+	})
+	return true, nil
 }
 
 func orderedProcessingCallbackFixture(

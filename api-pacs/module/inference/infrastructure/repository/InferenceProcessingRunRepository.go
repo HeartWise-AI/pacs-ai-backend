@@ -128,10 +128,29 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 				started_at = COALESCE($10, started_at),
 				completed_at = COALESCE($11, completed_at)
 			WHERE id = $12
+			  AND (
+			        CAST($4 AS text) IS NULL
+			        OR BTRIM(CAST($4 AS text)) = ''
+			        OR study_service_job_id IS NULL
+			        OR BTRIM(study_service_job_id) = ''
+			        OR study_service_job_id = CAST($4 AS text)
+			      )
 			RETURNING *
 		`, data.Status, data.ModelVersion, data.Modality, data.StudyServiceJobID,
 			data.ErrorMessage, skipReasonCode, skipReasonMessage, data.EventID,
 			data.EventSequence, data.StartedAt, data.CompletedAt, data.ExecutionID); err != nil {
+			if err == sql.ErrNoRows {
+				if reloadErr := tx.GetContext(ctx, &execution, `
+					SELECT * FROM ingestion_processing_jobs
+					WHERE id = $1 AND processing_run_id = $2 AND candidate_id = $3
+					  AND tenant_id = $4 AND model_name = $5
+				`, data.ExecutionID, data.ProcessingRunID, data.CandidateID, data.TenantID, data.ModelName); reloadErr != nil {
+					return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(reloadErr)
+				}
+				return types.ApplyInferenceIngestionProcessingTransitionResult{
+					Outcome: processingTransitionOutcomeIgnored, Execution: execution, Run: run,
+				}, nil
+			}
 			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 		}
 	}

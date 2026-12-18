@@ -315,19 +315,41 @@ func (fake *coordinatorIngestionJobs) Restore(
 func (fake *coordinatorRegistrations) ReplaceInferenceModelRegistration(
 	_ context.Context,
 	request repositoryTypes.ReplaceInferenceModelRegistration,
-) (entity.InferenceModelDeployment, error) {
+) (entity.InferenceModelDeployment, entity.InferenceModelDeployment, error) {
 	*fake.events = append(*fake.events, "registration.replace")
 	fake.replaced = request
-	return fake.previous, fake.replaceErr
+	committed := request.Deployment
+	if committed.ActivationID == "" {
+		committed.ActivationID = "activation-replaced"
+		committed.ActivationSeq = 1
+		committed.Generation = 1
+		committed.OperationID = request.OperationID
+	}
+	if fake.replaceErr != nil {
+		return fake.previous, entity.InferenceModelDeployment{}, fake.replaceErr
+	}
+	return fake.previous, committed, nil
 }
 
 func (fake *coordinatorRegistrations) RestoreInferenceModelRegistration(
 	_ context.Context,
 	request repositoryTypes.RestoreInferenceModelRegistration,
-) error {
+) (entity.InferenceModelDeployment, error) {
 	*fake.events = append(*fake.events, "registration.restore")
 	fake.restored = request
-	return fake.restoreErr
+	committed := request.Previous
+	committed.RestoredFromActivationID = committed.ActivationID
+	committed.ActivationID = "activation-restored"
+	committed.ActivationSeq = committed.ActivationSeq + 1
+	if committed.ActivationSeq <= 1 {
+		committed.ActivationSeq = 2
+	}
+	committed.Generation = committed.ActivationSeq
+	committed.OperationID = request.OperationID
+	if fake.restoreErr != nil {
+		return entity.InferenceModelDeployment{}, fake.restoreErr
+	}
+	return committed, nil
 }
 
 type coordinatorFixture struct {
@@ -590,6 +612,7 @@ func TestLinkedJobsWaitForStudyService(t *testing.T) {
 					TenantID: "tenant-1", RegistrationID: "registration-1", State: "READY",
 					ModelName: "Test model", ModelVersion: "2.0.0", CatalogVersionID: "catalog-version-2",
 					ContainerID: testCandidateID, ImageDigest: testDigest, LocalImageID: testImageID,
+					ActivationID: "activation-replaced", ActivationSeq: 1, Generation: 1,
 				}
 				if target != want {
 					t.Fatalf("discovery target = %+v, want %+v", target, want)

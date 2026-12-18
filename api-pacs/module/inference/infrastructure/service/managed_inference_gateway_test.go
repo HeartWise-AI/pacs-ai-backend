@@ -41,6 +41,16 @@ func (repository *managedGatewayRepository) SelectInferenceModelByContainer(_ co
 	return repository.model, repository.err
 }
 
+func (repository *managedGatewayRepository) SelectInferenceModelByID(_ context.Context, id string) (entity.InferenceModel, error) {
+	if repository.err != nil {
+		return entity.InferenceModel{}, repository.err
+	}
+	if repository.model.ID != "" && repository.model.ID != id {
+		return entity.InferenceModel{}, errors.New(apiError.MissingRecord)
+	}
+	return repository.model, nil
+}
+
 func (repository *managedGatewayRepository) SelectInferenceModels(context.Context, string) ([]entity.InferenceModel, error) {
 	return nil, nil
 }

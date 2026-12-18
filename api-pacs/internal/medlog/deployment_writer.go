@@ -948,7 +948,31 @@ func (w *DeploymentWriter) draftFromOperation(
 			LocalImageID:     operation.Active.LocalImageID,
 			ContainerID:      operation.Active.ContainerID,
 			ModelVersion:     firstNonEmpty(operation.Active.ModelVersion, operation.RequestedVersion),
+			Generation:       operation.Active.Generation,
 		}
+		draft.ActivationID = operation.Active.ActivationID
+		draft.ActivationSeq = operation.Active.ActivationSeq
+		draft.Generation = operation.Active.Generation
+		draft.ModelName = firstNonEmpty(operation.Active.ModelName, draft.ModelName)
+		draft.ModelVersion = firstNonEmpty(operation.Active.ModelVersion, draft.ModelVersion)
+	} else if operation.RestoredActivation != nil {
+		// Failed upgrade that restored an earlier image: record the restoration
+		// activation, never the failed candidate target (A7.3).
+		restored := operation.RestoredActivation
+		draft.Target = DeploymentArtifact{
+			CatalogVersionID: firstNonEmpty(restored.CatalogVersionID, operation.Source.CatalogVersionID),
+			ImageReference:   restored.ImageReference,
+			ImageDigest:      restored.ImageDigest,
+			LocalImageID:     restored.LocalImageID,
+			ContainerID:      restored.ContainerID,
+			ModelVersion:     firstNonEmpty(restored.ModelVersion, operation.Source.ModelVersion),
+			Generation:       restored.Generation,
+		}
+		draft.ActivationID = restored.ActivationID
+		draft.ActivationSeq = restored.ActivationSeq
+		draft.Generation = restored.Generation
+		draft.ModelName = firstNonEmpty(restored.ModelName, draft.ModelName)
+		draft.ModelVersion = firstNonEmpty(restored.ModelVersion, draft.ModelVersion)
 	}
 	if draft.OccurredAt.IsZero() {
 		draft.OccurredAt = w.now()

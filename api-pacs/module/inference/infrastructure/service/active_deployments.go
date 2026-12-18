@@ -12,6 +12,7 @@ import (
 
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -90,6 +91,10 @@ func (service *InferenceCommandService) activeDeployment(ctx context.Context, mo
 		}
 		entry.ModelVersion, entry.CatalogVersionID, entry.ImageDigest = d.ModelVersion, d.CatalogVersionID, d.ImageDigest
 		entry.ModelName = strings.TrimSpace(d.ModelName)
+		entry.ActivationID = strings.TrimSpace(d.ActivationID)
+		entry.ActivationSeq = d.ActivationSeq
+		entry.OperationID = strings.TrimSpace(d.OperationID)
+		entry.Generation = d.Generation
 	}
 	if entry.ModelName == "" {
 		// Registration names are editable display names, not artifact names.
@@ -136,23 +141,72 @@ func (service *InferenceCommandService) activeDeployment(ctx context.Context, mo
 // PinPreparedDeployment is called before both buffered and streamed predictions.
 // The selected container ID cannot be retargeted by an upgrade while GPU
 // admission waits; replacement/removal fails instead of changing artifacts.
+// An empty expected ActivationID is treated as an older client: other fields
+// must still match, and the caller must use the server-resolved identity from
+// ResolvePinnedDeployment rather than trusting the request header (A7.3).
 func (service *InferenceCommandService) PinPreparedDeployment(ctx context.Context, tenantID string, expected entity.ActiveDeployment) (string, error) {
+	current, err := service.ResolvePinnedDeployment(ctx, tenantID, expected)
+	if err != nil {
+		return "", err
+	}
+	return current.ContainerID, nil
+}
+
+// ResolvePinnedDeployment validates the expected binding against the live
+// registration and returns the server-resolved ActiveDeployment. Caller-supplied
+// activation identity is never trusted as evidence: a non-empty expected
+// ActivationID must match exactly; an empty one is filled from the server.
+func (service *InferenceCommandService) ResolvePinnedDeployment(ctx context.Context, tenantID string, expected entity.ActiveDeployment) (entity.ActiveDeployment, error) {
 	if tenantID == "" || expected.TenantID != tenantID || expected.RegistrationID == "" || expected.ModelVersion == "" || expected.ContainerID == "" || expected.LocalImageID == "" {
-		return "", errors.New(apiError.InvalidPayload)
+		return entity.ActiveDeployment{}, errors.New(apiError.InvalidPayload)
 	}
 	model, err := service.InferenceQueryRepositoryInterface.SelectInferenceModelByID(ctx, expected.RegistrationID)
 	if err != nil {
-		return "", err
+		return entity.ActiveDeployment{}, err
 	}
 	if model.TenantID != tenantID {
-		return "", errors.New(apiError.MissingRecord)
+		return entity.ActiveDeployment{}, errors.New(apiError.MissingRecord)
 	}
 	current, err := service.activeDeployment(ctx, model)
 	if err != nil {
-		return "", err
+		return entity.ActiveDeployment{}, err
 	}
-	if current != expected {
-		return "", errors.New(apiError.InferenceUpgradeConflict)
+	if !activeDeploymentsMatch(current, expected) {
+		return entity.ActiveDeployment{}, errors.New(apiError.InferenceUpgradeConflict)
 	}
-	return current.ContainerID, nil
+	return current, nil
+}
+
+// activeDeploymentsMatch compares execution bindings. When the expected
+// activation is empty (legacy client), activation fields on current are ignored
+// for equality so older study-service echoes remain compatible.
+func activeDeploymentsMatch(current, expected entity.ActiveDeployment) bool {
+	if strings.TrimSpace(expected.ActivationID) == "" && expected.ActivationSeq == 0 &&
+		strings.TrimSpace(expected.OperationID) == "" && expected.Generation == 0 {
+		current.ActivationID, current.ActivationSeq = "", 0
+		current.OperationID, current.Generation = "", 0
+	}
+	return current == expected
+}
+
+// ActivationBindingFromDeployment builds the MedLog activation snapshot from a
+// server-resolved ActiveDeployment. Missing activation evidence is explicit unknown.
+func ActivationBindingFromDeployment(deployment entity.ActiveDeployment) medlog.ActivationBinding {
+	binding := medlog.ActivationBinding{
+		ActivationID:     strings.TrimSpace(deployment.ActivationID),
+		ActivationSeq:    deployment.ActivationSeq,
+		RegistrationID:   strings.TrimSpace(deployment.RegistrationID),
+		OperationID:      strings.TrimSpace(deployment.OperationID),
+		Generation:       deployment.Generation,
+		CatalogVersionID: strings.TrimSpace(deployment.CatalogVersionID),
+		ImageDigest:      strings.TrimSpace(deployment.ImageDigest),
+		ModelName:        strings.TrimSpace(deployment.ModelName),
+		ModelVersion:     strings.TrimSpace(deployment.ModelVersion),
+	}
+	if binding.ActivationID == "" {
+		binding.Provenance = medlog.ActivationProvenanceUnknown
+		return binding
+	}
+	binding.Provenance = medlog.ActivationProvenanceTrusted
+	return binding
 }

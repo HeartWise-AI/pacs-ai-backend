@@ -234,6 +234,34 @@ func (repository InferenceQueryRepositoryCircuitBreaker) SelectInferenceIngestio
 	}
 }
 
+// SelectLegacyInferenceIngestionProcessingJobByCandidateModel gets the legacy processing job.
+func (repository InferenceQueryRepositoryCircuitBreaker) SelectLegacyInferenceIngestionProcessingJobByCandidateModel(
+	candidateID, modelName string,
+) (entity.InferenceIngestionProcessingJob, error) {
+	output := make(chan entity.InferenceIngestionProcessingJob, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("select_legacy_inference_ingestion_processing_job_by_candidate_model", config.Settings())
+	errors := hystrix.Go("select_legacy_inference_ingestion_processing_job_by_candidate_model", func() error {
+		processingJob, err := repository.InferenceQueryRepositoryInterface.SelectLegacyInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+		output <- processingJob
+		return nil
+	}, nil)
+
+	select {
+	case processingJob := <-output:
+		return processingJob, nil
+	case err := <-errChan:
+		return entity.InferenceIngestionProcessingJob{}, err
+	case err := <-errors:
+		return entity.InferenceIngestionProcessingJob{}, err
+	}
+}
+
 // ListInferenceIngestionCandidates lists ingestion candidates for debugging and operations
 func (repository InferenceQueryRepositoryCircuitBreaker) ListInferenceIngestionCandidates(data types.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
 	output := make(chan []entity.InferenceIngestionCandidate, 1)

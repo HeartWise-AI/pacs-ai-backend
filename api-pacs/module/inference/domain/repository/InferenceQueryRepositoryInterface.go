@@ -29,6 +29,9 @@ type InferenceQueryRepositoryInterface interface {
 	SelectInferenceIngestionCandidateByID(ID string) (entity.InferenceIngestionCandidate, error)
 	// SelectInferenceIngestionProcessingJobByCandidateModel gets the latest run-aware processing job by candidate/model.
 	SelectInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error)
+	// SelectLegacyInferenceIngestionProcessingJobByCandidateModel gets the legacy
+	// processing job (processing_run_id IS NULL) for candidate/model.
+	SelectLegacyInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error)
 	// ListInferenceIngestionCandidates lists ingestion candidates for debugging and operations
 	ListInferenceIngestionCandidates(data types.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error)
 	// ListWorklistStudyStatuses returns one tenant-scoped current status per logical study.

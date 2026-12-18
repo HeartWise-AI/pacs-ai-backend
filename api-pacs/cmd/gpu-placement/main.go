@@ -19,6 +19,8 @@ import (
 	dockerNetwork "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
+	"api-pacs/infrastructures/database/postgresql"
+	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	"api-pacs/infrastructures/providers/api/dockerinference"
 	"api-pacs/infrastructures/providers/sdk/docker"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
@@ -98,6 +100,22 @@ func run(directory, names string, apply bool, actor string) error {
 	if err != nil {
 		return err
 	}
+	var postgres postgresqlTypes.PostgresSQLDBHandlerInterface
+	if host := strings.TrimSpace(os.Getenv("POSTGRES_DB_HOST")); host != "" {
+		database := &postgresql.PostgreSQLDBHandler{}
+		if connectErr := database.Connect(postgresqlTypes.ConnectionParams{
+			DBHost:     host,
+			DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+			DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+			DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+			DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+		}); connectErr != nil {
+			return fmt.Errorf("cannot connect to inference database: %w", connectErr)
+		}
+		postgres = database
+	} else if apply {
+		return errors.New("POSTGRES_DB_HOST is required for --apply so activation mirrors can persist")
+	}
 	api := &dockerinference.DockerInferenceAPI{ControlTokens: sdk, Addresses: sdk}
 	namespace := os.Getenv("MODEL_UPGRADE_ALLOWED_IMAGE_NAMESPACE")
 	if namespace == "" {
@@ -107,7 +125,15 @@ func run(directory, names string, apply bool, actor string) error {
 	if err != nil {
 		return err
 	}
-	m := &migration{docker: sdk, api: api, validator: validator, models: &repository.InferenceQueryRepository{FirebaseAdminSDK: firebase}, versions: &repository.InferenceModelVersionRepository{FirebaseAdminSDK: firebase}, commands: &repository.InferenceCommandRepository{FirebaseAdminSDK: firebase}, directory: directory, actor: actor}
+	m := &migration{
+		docker: sdk, api: api, validator: validator,
+		models:   &repository.InferenceQueryRepository{FirebaseAdminSDK: firebase},
+		versions: &repository.InferenceModelVersionRepository{FirebaseAdminSDK: firebase},
+		commands: &repository.InferenceCommandRepository{
+			FirebaseAdminSDK: firebase, PostgresSQLDBHandlerInterface: postgres,
+		},
+		directory: directory, actor: actor,
+	}
 	client, err := firebase.App.Firestore(ctx)
 	if err != nil {
 		return err
@@ -385,7 +411,7 @@ func (m *migration) recoverActivation(ctx context.Context, entry planEntry, resu
 		return errors.New("registration tenant changed during activation recovery")
 	}
 	if current.ContainerID == result.Active.ContainerID {
-		err = m.commands.RestoreInferenceModelRegistration(ctx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
+		_, err = m.commands.RestoreInferenceModelRegistration(ctx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
 		if err != nil {
 			return err
 		}
@@ -418,7 +444,7 @@ func (m *migration) stabilize(ctx context.Context, entry planEntry, result model
 		}
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
-		rollbackErr := m.commands.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
+		_, rollbackErr := m.commands.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{ID: entry.Registration.ID, TenantID: entry.Registration.TenantID, ExpectedContainerID: result.Active.ContainerID, ExpectedImageReference: result.Active.ImageReference, Previous: result.Previous})
 		rollbackErr = errors.Join(rollbackErr, m.engine().ContainerStop(rollbackCtx, result.Active.ContainerID, nil))
 		if candidate, inspectErr := m.engine().ContainerInspect(rollbackCtx, result.Active.ContainerID); inspectErr == nil {
 			for network := range candidate.NetworkSettings.Networks {

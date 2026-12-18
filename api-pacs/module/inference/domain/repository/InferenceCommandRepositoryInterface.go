@@ -34,6 +34,15 @@ type InferenceCommandRepositoryInterface interface {
 	InsertInferenceIngestionProcessingJob(data types.AddInferenceIngestionProcessingJob) error
 	// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
 	UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error
+	// MarkInferenceIngestionProcessingJobQueuedIfPending atomically queues a still-pending execution.
+	MarkInferenceIngestionProcessingJobQueuedIfPending(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
+	// MarkInferenceIngestionProcessingJobQueuedFromFailedRetry atomically re-queues a failed execution for a distinct study-service job.
+	MarkInferenceIngestionProcessingJobQueuedFromFailedRetry(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
+	// CorrelateInferenceIngestionProcessingStudyServiceJob sets study_service_job_id only when empty.
+	CorrelateInferenceIngestionProcessingStudyServiceJob(jobID, studyServiceJobID string) error
+	// MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion queues a pending
+	// uncorrelated execution for an AlreadyPresent reuse while clearing planned model_version.
+	MarkInferenceIngestionProcessingJobQueuedAlreadyPresentUnknownVersion(data types.MarkQueuedProcessingDispatch) (updated bool, err error)
 	// InsertOnboardingModelQuestionnaireAnswer inserts an onboarding model questionnaire answer
 	InsertOnboardingModelQuestionnaireAnswer(ctx context.Context, data types.AddOnboardingModelQuestionnaireAnswer) error
 	// UpdateInferenceModel updates an inference model
@@ -46,10 +55,13 @@ type InferenceCommandRepositoryInterface interface {
 	UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error
 	// UpdateInferenceIngestionJobLastExecutedAt updates last executed at of infererence ingestion job
 	UpdateInferenceIngestionJobLastExecutedAt(ID string) error
-	// ReplaceInferenceModelRegistration atomically replaces an expected active deployment.
-	ReplaceInferenceModelRegistration(ctx context.Context, data types.ReplaceInferenceModelRegistration) (entity.InferenceModelDeployment, error)
-	// RestoreInferenceModelRegistration atomically restores a previously captured deployment.
-	RestoreInferenceModelRegistration(ctx context.Context, data types.RestoreInferenceModelRegistration) error
+	// ReplaceInferenceModelRegistration atomically replaces an expected active
+	// deployment and mints a new activation identity. previous is the rollback
+	// baseline; committed is the stamped active deployment.
+	ReplaceInferenceModelRegistration(ctx context.Context, data types.ReplaceInferenceModelRegistration) (previous, committed entity.InferenceModelDeployment, err error)
+	// RestoreInferenceModelRegistration atomically restores a previously
+	// captured deployment and mints a distinct activation for the restoration.
+	RestoreInferenceModelRegistration(ctx context.Context, data types.RestoreInferenceModelRegistration) (committed entity.InferenceModelDeployment, err error)
 	// UpsertIngestionCandidate upserts an ingestion candidate
 	UpsertIngestionCandidate(data types.UpsertIngestionCandidate) error
 	// UpsertIngestionCandidates atomically creates or refreshes a complete
