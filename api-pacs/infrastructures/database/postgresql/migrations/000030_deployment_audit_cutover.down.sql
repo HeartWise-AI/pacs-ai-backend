@@ -1,10 +1,11 @@
 -- Data-preserving downgrade for A7.4 cutover gate and writer fences.
--- Drops only additive triggers/functions and the cutover table.
+-- Drops only additive triggers/functions and the cutover/admission tables.
 -- Does not delete A5 outbox/chain rows, MedLog deployment evidence, intents,
 -- or clinical MedLog history.
 --
--- Refuses to drop while any cutover is in progress/active or while MedLog
--- deployment evidence / unresolved intents remain.
+-- Refuses to drop while any cutover is in progress/active, while open
+-- admissions remain, or while MedLog deployment evidence / unresolved intents
+-- remain.
 -- medlog_chain is shared with clinical MedLog; clinical-only chain heads must
 -- not block cutover downgrade when there is no deployment audit cutover activity.
 --
@@ -15,6 +16,7 @@
 DO $$
 DECLARE
     non_inactive bigint;
+    open_admissions bigint;
     deployment_rows bigint;
     unresolved_intents bigint;
 BEGIN
@@ -27,6 +29,16 @@ BEGIN
         IF non_inactive > 0 THEN
             RAISE EXCEPTION
                 'refusing 000030 downgrade: cutover gate is not inactive';
+        END IF;
+    END IF;
+
+    IF to_regclass('public.deployment_audit_admission') IS NOT NULL THEN
+        SELECT COUNT(*) INTO open_admissions
+          FROM deployment_audit_admission
+         WHERE completed_at IS NULL;
+        IF open_admissions > 0 THEN
+            RAISE EXCEPTION
+                'refusing 000030 downgrade: open deployment admissions remain';
         END IF;
     END IF;
 
@@ -58,6 +70,9 @@ BEGIN
     EXECUTE 'DROP FUNCTION IF EXISTS medlog_cutover_require_active_site(text)';
     EXECUTE 'DROP TRIGGER IF EXISTS trigger_deployment_audit_outbox_cutover_gate ON deployment_audit_outbox';
     EXECUTE 'DROP FUNCTION IF EXISTS deployment_audit_outbox_cutover_gate()';
+    EXECUTE 'DROP INDEX IF EXISTS deployment_audit_admission_open_expires_idx';
+    EXECUTE 'DROP INDEX IF EXISTS deployment_audit_admission_open_operation_uidx';
+    EXECUTE 'DROP TABLE IF EXISTS deployment_audit_admission';
     EXECUTE 'DROP INDEX IF EXISTS deployment_audit_cutover_single_non_inactive_idx';
     EXECUTE 'DROP INDEX IF EXISTS deployment_audit_cutover_state_idx';
     EXECUTE 'DROP TABLE IF EXISTS deployment_audit_cutover';

@@ -10,6 +10,17 @@
 --   2. pg_advisory_xact_lock(hashtext('deployment_audit_cutover:' || site))
 --      (per-site locks for known-site MedLog writers / mutations)
 --   3. SELECT … FOR SHARE on deployment_audit_cutover rows in triggers
+--
+-- Quiesce expiry: state='quiescing' with quiesce_expires_at <= clock_timestamp()
+-- is treated as inactive for writer fences and AnyNonInactiveGate (active and
+-- rollback_review never expire). Mutating paths expire the row durably;
+-- preflight/PeekGate stay read-only.
+--
+-- Admission: deployment_audit_admission tracks in-flight OperationManager.Start
+-- from permission+admit through durable initial audit (or safe abort). BeginQuiesce
+-- / Activate refuse while an unexpired open admission exists so Firestore cannot
+-- be created after cutover without an audit trail. Pre-A7.4 binaries that never
+-- call Admit cannot participate — operators must drain those replicas first.
 
 CREATE TABLE IF NOT EXISTS deployment_audit_cutover (
     site_id varchar(128) PRIMARY KEY,
@@ -45,18 +56,41 @@ CREATE UNIQUE INDEX IF NOT EXISTS deployment_audit_cutover_single_non_inactive_i
     ON deployment_audit_cutover ((1))
     WHERE state <> 'inactive';
 
--- Atomic A5 fence: when ANY gate is non-inactive, block EVERY A5 insert
--- (including blank/unknown and stale replicas with a different explicit site_id).
+-- In-flight Start admission (crash-safe via expires_at lease).
+CREATE TABLE IF NOT EXISTS deployment_audit_admission (
+    admission_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    operation_id varchar(128) NOT NULL CHECK (operation_id <> ''),
+    writer_mode varchar(16) NOT NULL CHECK (writer_mode IN ('a5', 'medlog')),
+    admitted_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    completed_at timestamptz NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS deployment_audit_admission_open_operation_uidx
+    ON deployment_audit_admission (operation_id)
+    WHERE completed_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS deployment_audit_admission_open_expires_idx
+    ON deployment_audit_admission (expires_at)
+    WHERE completed_at IS NULL;
+
+-- Atomic A5 fence: when ANY effective non-inactive gate exists, block EVERY
+-- A5 insert (including blank/unknown and wrong explicit site_id). Expired
+-- quiesce does not fence.
 CREATE OR REPLACE FUNCTION deployment_audit_outbox_cutover_gate() RETURNS trigger AS $$
 DECLARE
     gate_state varchar(32);
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('deployment_audit_cutover:__sites__'));
+    PERFORM 1 FROM deployment_audit_cutover WHERE state <> 'inactive' FOR SHARE;
     SELECT state INTO gate_state
       FROM deployment_audit_cutover
-     WHERE state <> 'inactive'
-     LIMIT 1
-       FOR SHARE;
+     WHERE state IN ('active', 'rollback_review')
+        OR (
+             state = 'quiescing'
+         AND (quiesce_expires_at IS NULL OR quiesce_expires_at > clock_timestamp())
+           )
+     LIMIT 1;
     IF gate_state IS NOT NULL THEN
         RAISE EXCEPTION 'A5_WRITER_FENCED'
             USING ERRCODE = 'check_violation';
@@ -72,8 +106,8 @@ CREATE TRIGGER trigger_deployment_audit_outbox_cutover_gate
     EXECUTE FUNCTION deployment_audit_outbox_cutover_gate();
 
 -- Shared MedLog writer fence: require canonical NEW.site_id and exactly one
--- active gate whose site_id matches. Never rewrite NEW.site_id (sealed payload
--- identity must stay consistent with the inserted column value).
+-- effective active gate whose site_id matches. Expired quiesce is ignored.
+-- Never rewrite NEW.site_id (sealed payload identity must stay consistent).
 CREATE OR REPLACE FUNCTION medlog_cutover_require_active_site(p_site_id text) RETURNS void AS $$
 DECLARE
     site_key text;
@@ -92,11 +126,14 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('deployment_audit_cutover:__sites__'));
     PERFORM pg_advisory_xact_lock(hashtext('deployment_audit_cutover:' || site_key));
 
-    -- Lock rows first (FOR SHARE cannot combine with aggregates).
     PERFORM 1 FROM deployment_audit_cutover WHERE state <> 'inactive' FOR SHARE;
     SELECT COUNT(*) INTO non_inactive_count
       FROM deployment_audit_cutover
-     WHERE state <> 'inactive';
+     WHERE state IN ('active', 'rollback_review')
+        OR (
+             state = 'quiescing'
+         AND (quiesce_expires_at IS NULL OR quiesce_expires_at > clock_timestamp())
+           );
     IF non_inactive_count IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'MEDLOG_WRITER_FENCED'
             USING ERRCODE = 'check_violation';
@@ -104,7 +141,11 @@ BEGIN
 
     SELECT state, site_id INTO gate_state, gate_site
       FROM deployment_audit_cutover
-     WHERE state <> 'inactive'
+     WHERE state IN ('active', 'rollback_review')
+        OR (
+             state = 'quiescing'
+         AND (quiesce_expires_at IS NULL OR quiesce_expires_at > clock_timestamp())
+           )
      LIMIT 1;
     IF gate_state IS DISTINCT FROM 'active' OR gate_site IS DISTINCT FROM site_key THEN
         RAISE EXCEPTION 'MEDLOG_WRITER_FENCED'
@@ -113,7 +154,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Atomic MedLog deployment outbox fence.
 CREATE OR REPLACE FUNCTION medlog_outbox_deployment_cutover_gate() RETURNS trigger AS $$
 BEGIN
     IF NEW.event_type IS DISTINCT FROM 'deployment' THEN
@@ -130,7 +170,6 @@ CREATE TRIGGER trigger_medlog_outbox_deployment_cutover_gate
     FOR EACH ROW
     EXECUTE FUNCTION medlog_outbox_deployment_cutover_gate();
 
--- Atomic MedLog deployment intent fence (same lock protocol as outbox).
 CREATE OR REPLACE FUNCTION medlog_deployment_intents_cutover_gate() RETURNS trigger AS $$
 BEGIN
     PERFORM medlog_cutover_require_active_site(NEW.site_id);

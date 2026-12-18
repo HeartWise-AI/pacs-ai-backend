@@ -48,7 +48,13 @@ const (
 	ReasonUnresolvedIntegrity     = "MEDLOG_UNRESOLVED_INTEGRITY"
 	ReasonFenceTriggersMissing    = "CUTOVER_FENCE_TRIGGERS_MISSING"
 	ReasonSiteCutoverConflict     = "SITE_CUTOVER_CONFLICT"
+	ReasonAdmissionInFlight       = "CUTOVER_ADMISSION_IN_FLIGHT"
 )
+
+// AdmissionLeaseTTL bounds an in-flight OperationManager.Start from Admit
+// through durable initial audit (or Abort). Expired leases are swept so a
+// crashed Start cannot block cutover indefinitely.
+const AdmissionLeaseTTL = 2 * time.Minute
 
 // CutoverGate is the durable site cutover record.
 type CutoverGate struct {
@@ -108,6 +114,19 @@ type CutoverStore interface {
 	FenceTriggersReady(ctx context.Context) (bool, error)
 	AnyNonInactiveGate(ctx context.Context) (bool, error)
 	AnyDurableCutoverGate(ctx context.Context) (bool, error)
+	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string, now time.Time, ttl time.Duration) error
+	CompleteDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	AbortDeploymentStart(ctx context.Context, operationID string, now time.Time) error
+	HasOpenAdmission(ctx context.Context, now time.Time) (bool, error)
+}
+
+// DeploymentStartAdmission covers permission-validated Start through durable
+// initial audit (or safe abort). Optional on OperationManager; production wires
+// CutoverService so BeginQuiesce/Activate cannot race an unaudited Firestore create.
+type DeploymentStartAdmission interface {
+	AdmitDeploymentStart(ctx context.Context, operationID, writerMode string) error
+	CompleteDeploymentStart(ctx context.Context, operationID string) error
+	AbortDeploymentStart(ctx context.Context, operationID string) error
 }
 
 // A5Preflight is the read-only A5 inspector used by cutover.
@@ -374,6 +393,11 @@ func (s *CutoverService) BeginQuiesce(ctx context.Context, token string) (Cutove
 	if _, medCodes := s.medLogReadiness(ctx, siteID); len(medCodes) > 0 {
 		return CutoverGate{}, errReason(medCodes[0])
 	}
+	if open, err := s.Store.HasOpenAdmission(ctx, s.now()); err != nil {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	} else if open {
+		return CutoverGate{}, errReason(ReasonAdmissionInFlight)
+	}
 	gate, err := s.Store.BeginQuiesce(ctx, siteID, token, s.now(), s.ttl())
 	if err != nil {
 		return CutoverGate{}, mapCutoverErr(err)
@@ -413,6 +437,11 @@ func (s *CutoverService) Activate(ctx context.Context, token string) (CutoverGat
 	}
 	if _, medCodes := s.medLogReadiness(ctx, siteID); len(medCodes) > 0 {
 		return CutoverGate{}, errReason(medCodes[0])
+	}
+	if open, err := s.Store.HasOpenAdmission(ctx, s.now()); err != nil {
+		return CutoverGate{}, errReason(ReasonCheckFailed)
+	} else if open {
+		return CutoverGate{}, errReason(ReasonAdmissionInFlight)
 	}
 
 	activated, err := s.Store.Activate(ctx, siteID, token, s.now())
@@ -594,12 +623,61 @@ func (s *CutoverService) A5ForwarderRetired(ctx context.Context) (bool, error) {
 	return s.Store.AnyDurableCutoverGate(ctx)
 }
 
+// AdmitDeploymentStart records an in-flight Start so BeginQuiesce/Activate
+// cannot activate while an admitted A5/MedLog operation remains unresolved.
+func (s *CutoverService) AdmitDeploymentStart(ctx context.Context, operationID, writerMode string) error {
+	if s == nil || s.Store == nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	selection, err := ParseDeploymentWriterSelection(writerMode)
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if err := s.AssertWriterAllowed(ctx, selection); err != nil {
+		return err
+	}
+	if err := s.Store.AdmitDeploymentStart(ctx, operationID, selection, s.now(), AdmissionLeaseTTL); err != nil {
+		return mapCutoverErr(err)
+	}
+	return nil
+}
+
+func (s *CutoverService) CompleteDeploymentStart(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	return s.Store.CompleteDeploymentStart(ctx, operationID, s.now())
+}
+
+func (s *CutoverService) AbortDeploymentStart(ctx context.Context, operationID string) error {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	return s.Store.AbortDeploymentStart(ctx, operationID, s.now())
+}
+
+var _ DeploymentStartAdmission = (*CutoverService)(nil)
+
 func mapCutoverErr(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
 	switch {
+	case strings.Contains(msg, ReasonAdmissionInFlight):
+		return errReason(ReasonAdmissionInFlight)
 	case strings.Contains(msg, ReasonQuiesceConflict), strings.Contains(msg, "quiesce conflict"):
 		return errReason(ReasonQuiesceConflict)
 	case strings.Contains(msg, ReasonAlreadyActive):
@@ -614,6 +692,8 @@ func mapCutoverErr(err error) error {
 		return errReason(ReasonHistorySplit)
 	case strings.Contains(msg, ReasonNotActive):
 		return errReason(ReasonNotActive)
+	case strings.Contains(msg, apiError.InferenceDeploymentAuditUnavailable):
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	default:
 		return errReason(ReasonCheckFailed)
 	}

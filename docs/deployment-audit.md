@@ -321,26 +321,34 @@ identity stays consistent). Gate rows themselves are constrained to canonical
 per-site advisory, then `SELECT … FOR SHARE` on the gate row so Activate/Clear
 wait for in-flight inserts (and inserts wait for gate transitions).
 
-**In-flight A5 `Start` vs `BeginQuiesce`:** an A5 `Start` that already passed
-`AssertWriterAllowed` before quiesce still serializes on `__sites__` with the
-`deployment_audit_outbox` `BEFORE INSERT` trigger. Either (a) the A5 insert
-commits first and `BeginQuiesce`'s locked A5 emptiness recheck refuses
-(`A5_NOT_READY`), or (b) `BeginQuiesce` commits first and the insert is fenced
-(`A5_WRITER_FENCED`). Both outcomes preserve single-writer safety with no split
-history. Operators must drain active deployments and verify zero in-flight
-operations before `Activate`.
+**In-flight A5 `Start` vs `BeginQuiesce`/`Activate`:** post-A7.4 binaries record
+a short-lived row in `deployment_audit_admission` after permission validation and
+before Firestore create, then complete/abort the lease after the durable initial
+audit (or safe failure). `BeginQuiesce`/`Activate` take `__sites__` and refuse
+with `CUTOVER_ADMISSION_IN_FLIGHT` while any unexpired open admission exists.
+If quiesce wins first, `Start` fails at `RequireAvailable`/`Admit` with zero
+Firestore creates and zero A5/MedLog writes. DB insert triggers remain the
+backstop for append races (`A5_WRITER_FENCED` / `A5_NOT_READY`).
 
-Go `AssertWriterAllowed` for A5 refuses whenever **any** gate is non-`inactive`
-(including a stale replica with a different explicit `PACS_SITE_ID`), and fails
-closed on DB errors (only a confirmed missing cutover table is treated as
-pre-`000030`). `BeginQuiesce`/`Activate` recheck A5 emptiness (all sites) inside
-the same locked transaction. Downgrade takes the `__sites__` advisory lock and
-refuses while any gate is non-`inactive` or MedLog deployment
-evidence/unresolved intents remain; otherwise it drops only the cutover table
-and fences. Disposable `cutover_pg` tests require loopback DSN +
-`MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + `cutover_pg_disposable_marker` (marker
-auto-provision only for harness/CI with `MEDLOG_IT_PROVISION_MARKER=1`, never
-on inherited DSNs).
+**Pre-A7.4 replica limitation:** binaries that never call Admit cannot hold an
+admission lease. Drain and stop those replicas before cutover; once the gate is
+`quiescing`/`active`/`rollback_review`, their A5/MedLog inserts are still fenced
+by triggers, but they cannot participate in application-level Start admission.
+
+Go `AssertWriterAllowed` for A5 refuses whenever **any effective** gate is
+non-`inactive` (expired `quiescing` does not count; `active`/`rollback_review`
+never expire), including a stale replica with a different explicit
+`PACS_SITE_ID`, and fails closed on DB errors (only a confirmed missing cutover
+table is treated as pre-`000030`). `Activate` rechecks
+`quiesce_expires_at > clock_timestamp()` after advisory locks so a waiter cannot
+activate an expired token. `BeginQuiesce`/`Activate` recheck A5 emptiness (all
+sites) inside the same locked transaction. Downgrade takes the `__sites__`
+advisory lock and refuses while any gate is non-`inactive`, open admissions
+remain, or MedLog deployment evidence/unresolved intents remain; otherwise it
+drops only the cutover/admission tables and fences. Disposable `cutover_pg`
+tests require loopback DSN + `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` +
+`cutover_pg_disposable_marker` (marker auto-provision only for harness/CI with
+`MEDLOG_IT_PROVISION_MARKER=1`, never on inherited DSNs).
 
 ### Read-only preflight
 
@@ -419,7 +427,9 @@ Live site execution remains pending under #851. On an authorized site:
    set the MedLog reader also filters by site.
 8. Abort before step 5 with `deployment-audit-cutover abort <token>` if needed.
    **Expired quiesce** returns to `inactive` automatically (never auto-activates)
-   and may be aborted without the original token.
+   and may be aborted without the original token
+   (`deployment-audit-cutover abort` with no token). Unexpired quiesce still
+   requires the quiesce token.
 
 ### Failure matrix
 

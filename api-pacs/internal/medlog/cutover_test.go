@@ -287,6 +287,9 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		sqlCutoverLocalChainDocs,
 		sqlCutoverLocalChainHead,
 		sqlDeploymentHistoryByTenant,
+		sqlAdmissionInsert,
+		sqlAdmissionComplete,
+		sqlAdmissionAbort,
 	}
 	args := map[string]interface{}{
 		"site_id": "site-a", "token": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -294,10 +297,13 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		"reason_code": ReasonHistorySplit, "tenant_id": "tenant-a",
 		"after_seq": int64(0), "limit": 50, "after_tenant": nil,
 		"genesis_hash": GenesisHash,
+		"operation_id": "op-1", "writer_mode": WriterA5,
 	}
 	_ = sqlCutoverFenceTriggersReady
 	_ = sqlCutoverAnyNonInactive
 	_ = sqlCutoverAnyDurable
+	_ = sqlAdmissionHasOpen
+	_ = sqlAdmissionPurgeExpired
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)
 		if err != nil {
@@ -411,6 +417,27 @@ func TestCutoverGetGateExpiresQuiesce(t *testing.T) {
 	_ = svc
 }
 
+func TestAnyNonInactiveGateIgnoresExpiredQuiesce(t *testing.T) {
+	store := NewMemoryCutoverStore()
+	now := time.Now().UTC()
+	token := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	if _, err := store.BeginQuiesce(context.Background(), "site-a", token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	any, err := store.AnyNonInactiveGate(context.Background())
+	if err != nil || !any {
+		t.Fatalf("live quiesce must count: any=%v err=%v", any, err)
+	}
+	expired := now.Add(-time.Minute)
+	gate := store.GateBySite["site-a"]
+	gate.QuiesceExpiresAt = &expired
+	store.GateBySite["site-a"] = gate
+	any, err = store.AnyNonInactiveGate(context.Background())
+	if err != nil || any {
+		t.Fatalf("expired quiesce must not count: any=%v err=%v", any, err)
+	}
+}
+
 func TestCutoverPreflightPeekGateExpiredQuiesceZeroWrites(t *testing.T) {
 	svc, store, _ := newCutoverFixture(t)
 	token := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -431,6 +458,11 @@ func TestCutoverPreflightPeekGateExpiredQuiesceZeroWrites(t *testing.T) {
 	}
 	if report.GateState != CutoverInactive {
 		t.Fatalf("preflight should report expired quiesce as inactive, got %s", report.GateState)
+	}
+	for _, code := range report.ReasonCodes {
+		if code == ReasonSiteCutoverConflict {
+			t.Fatalf("expired quiesce must not report SITE_CUTOVER_CONFLICT: %+v", report.ReasonCodes)
+		}
 	}
 	if store.Writes != writesBefore {
 		t.Fatalf("preflight must not write on expiry, writes %d -> %d", writesBefore, store.Writes)

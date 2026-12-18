@@ -73,6 +73,7 @@ func cleanCutoverSite(t *testing.T, db *sqlx.DB, siteID string) {
 	}
 	_, _ = db.Exec(`DELETE FROM deployment_audit_chain WHERE site_id = $1`, siteID)
 	_, _ = db.Exec(`DELETE FROM deployment_audit_cutover WHERE site_id = $1`, siteID)
+	_, _ = db.Exec(`DELETE FROM deployment_audit_admission`)
 }
 
 func requireDisposableDB(t *testing.T, db *sqlx.DB) {
@@ -94,6 +95,9 @@ func requireEmptyA5(t *testing.T, db *sqlx.DB) {
 func requireEmptyGates(t *testing.T, db *sqlx.DB) {
 	t.Helper()
 	requireDisposableDB(t, db)
+	if _, err := db.Exec(`DELETE FROM deployment_audit_admission`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`DELETE FROM deployment_audit_cutover`); err != nil {
 		t.Fatal(err)
 	}

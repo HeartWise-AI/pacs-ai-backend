@@ -1530,6 +1530,7 @@ func registerHandlers() {
 			FirebaseAdminSDK: firebaseAdminSDK,
 		}
 		accessResolver := k.accessServiceContainer()
+		deploymentWriterSelection, _ := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
 		modelDeploymentOperations, validationErr = modelupgrade.NewOperationManagerWithAudit(
 			deploymentOperationRepository,
 			modelUpgradeCoordinator,
@@ -1542,6 +1543,8 @@ func registerHandlers() {
 				AuthorizeActor: func(ctx context.Context, operation inferenceEntity.InferenceModelDeploymentOperation) error {
 					return modelupgrade.AuthorizeQueuedActor(ctx, operation, accessResolver, nil, time.Now().UTC())
 				},
+				Admission:           deploymentCutoverService(),
+				AdmissionWriterMode: deploymentWriterSelection,
 			},
 		)
 		if validationErr != nil {

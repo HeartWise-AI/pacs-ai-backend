@@ -554,24 +554,35 @@ MedLog deployment writer.
 ## A7.4 initial MedLog deployment cutover
 
 Database fence (migration `000030`): single-site cutover; A5 inserts are fenced
-when **any** gate is non-`inactive` (Go `AssertWriterAllowed` + DB trigger,
-including stale replicas with a different explicit `PACS_SITE_ID`); MedLog
-deployment outbox **and** intent inserts require exactly one matching `active`
-gate and a **canonical** `site_id` (reject uppercase/whitespace; never rewrite
-`NEW.site_id`). Triggers/Go mutations take `__sites__` then per-site advisory
-locks then `FOR SHARE`. An in-flight A5 insert that raced `BeginQuiesce` either
-commits first (quiesce recheck → `A5_NOT_READY`) or is fenced after quiesce
-(`A5_WRITER_FENCED`) — drain in-flight Starts before `Activate`. Preflight
-verifies enabled fence triggers, UNION of **all** sealed outbox tenants
-(`hash IS NOT NULL`, clinical + deployment) with chain heads (no 32-tenant
-cap), and both chain inconsistency directions under `REPEATABLE READ`.
-Preflight/`GateSnapshot` use read-only `PeekGate`. History skips
-unsealed/rejected rows and caps pages below the earliest pending seq; unset
-`PACS_SITE_ID` keeps A5 history only while every gate is `inactive`, otherwise
-fail-closed to MedLog. A5 forwarder retires on any durable
-`active`/`rollback_review` in the DB, never from env=`medlog` alone. Downgrade
-holds `__sites__` and is refused while cutover is non-`inactive` or MedLog
-deployment evidence remains. Disposable Postgres: loopback +
+when **any effective** gate is non-`inactive` (Go `AssertWriterAllowed` + DB
+trigger, including stale replicas with a different explicit `PACS_SITE_ID`).
+Expired `quiescing` (`quiesce_expires_at <= clock_timestamp()`) is treated as
+inactive for fences/`AnyNonInactiveGate`; `active` and `rollback_review` never
+expire. MedLog deployment outbox **and** intent inserts require exactly one
+matching `active` gate and a **canonical** `site_id` (reject
+uppercase/whitespace; never rewrite `NEW.site_id`). Triggers/Go mutations take
+`__sites__` then per-site advisory locks then `FOR SHARE`.
+
+In-flight A5 `Start` uses `deployment_audit_admission` leases from
+permission+admit through durable initial audit (or abort). `BeginQuiesce` /
+`Activate` refuse with `CUTOVER_ADMISSION_IN_FLIGHT` while an unexpired open
+admission exists, so Firestore cannot be created after cutover without an
+audit trail. **Pre-A7.4 replicas that never call Admit cannot participate in
+application-level admission** — drain and stop those binaries before quiesce/
+activate; DB insert triggers still fence their A5/MedLog writes once the gate
+is non-inactive, but they cannot hold an admission lease.
+
+Preflight verifies enabled fence triggers, UNION of **all** sealed outbox
+tenants (`hash IS NOT NULL`, clinical + deployment) with chain heads (no
+32-tenant cap), and both chain inconsistency directions under
+`REPEATABLE READ`. Preflight/`GateSnapshot` use read-only `PeekGate` (no
+expiry `UPDATE`). History skips unsealed/rejected rows and caps pages below
+the earliest pending seq; unset `PACS_SITE_ID` keeps A5 history only while
+every gate is effectively `inactive`, otherwise fail-closed to MedLog. A5
+forwarder retires on any durable `active`/`rollback_review` in the DB, never
+from env=`medlog` alone. Downgrade holds `__sites__` and is refused while
+cutover is non-`inactive`, open admissions remain, or MedLog deployment
+evidence remains. Disposable Postgres: loopback +
 `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + marker table; inherited DSNs must already be
 marked (`MEDLOG_IT_PROVISION_MARKER=1` only for harness/CI empty containers).
 

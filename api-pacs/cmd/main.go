@@ -230,15 +230,13 @@ func deploymentAuditCutover(args []string) int {
 		}
 		gate, err = svc.Activate(ctx, token)
 	case "abort":
-		if token == "" {
-			fmt.Fprintln(os.Stderr, "abort requires the quiesce token")
-			return 1
-		}
+		// Tokenless abort succeeds only when quiesce has already expired
+		// (store expire path). Unexpired quiesce still requires the token.
 		gate, err = svc.AbortQuiesce(ctx, token)
 	case "rollback":
 		gate, err = svc.Rollback(ctx)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: deployment-audit-cutover quiesce|activate|abort|rollback [token]")
+		fmt.Fprintln(os.Stderr, "usage: deployment-audit-cutover quiesce|activate|abort|rollback [token] (abort token optional when quiesce expired)")
 		return 1
 	}
 	out, _ := json.Marshal(struct {

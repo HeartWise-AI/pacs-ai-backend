@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	apiError "api-pacs/internal/errors"
+
 	"github.com/jmoiron/sqlx"
 )
 
@@ -15,7 +17,9 @@ const (
 	sqlCutoverSchemaReady = `
 		SELECT COUNT(*) FROM information_schema.tables
 		 WHERE table_schema = 'public'
-		   AND table_name = 'deployment_audit_cutover'`
+		   AND table_name IN (
+		         'deployment_audit_cutover', 'deployment_audit_admission'
+		       )`
 
 	sqlMedLogSchemaReady = `
 		SELECT COUNT(*) FROM information_schema.tables
@@ -53,6 +57,8 @@ const (
 		          COALESCE(last_reason_code, '') AS last_reason_code,
 		          updated_at`
 
+	// Activate rechecks quiesce_expires_at against the DB clock after advisory
+	// locks so a waiter cannot activate a token that expired while blocked.
 	sqlCutoverActivate = `
 		UPDATE deployment_audit_cutover
 		   SET state = 'active',
@@ -66,7 +72,7 @@ const (
 		   AND state = 'quiescing'
 		   AND CAST(quiesce_token AS text) = :token
 		   AND quiesce_expires_at IS NOT NULL
-		   AND quiesce_expires_at > :now
+		   AND quiesce_expires_at > clock_timestamp()
 		RETURNING site_id, generation, state,
 		          COALESCE(CAST(quiesce_token AS text), '') AS quiesce_token,
 		          quiesce_expires_at, activated_at,
@@ -196,10 +202,49 @@ const (
 		         ('medlog_deployment_intents', 'trigger_medlog_deployment_intents_cutover_gate')
 		       )`
 
+	// Expired quiesce is treated as inactive for fencing/preflight. Active and
+	// rollback_review never expire.
 	sqlCutoverAnyNonInactive = `
 		SELECT EXISTS (
-		    SELECT 1 FROM deployment_audit_cutover WHERE state <> 'inactive'
+		    SELECT 1 FROM deployment_audit_cutover
+		     WHERE state IN ('active', 'rollback_review')
+		        OR (
+		             state = 'quiescing'
+		         AND (quiesce_expires_at IS NULL OR quiesce_expires_at > clock_timestamp())
+		           )
 		)`
+
+	sqlAdmissionPurgeExpired = `
+		UPDATE deployment_audit_admission
+		   SET completed_at = clock_timestamp()
+		 WHERE completed_at IS NULL
+		   AND expires_at <= clock_timestamp()`
+
+	sqlAdmissionHasOpen = `
+		SELECT EXISTS (
+		    SELECT 1 FROM deployment_audit_admission
+		     WHERE completed_at IS NULL
+		       AND expires_at > clock_timestamp()
+		)`
+
+	sqlAdmissionInsert = `
+		INSERT INTO deployment_audit_admission (
+		    operation_id, writer_mode, admitted_at, expires_at
+		) VALUES (
+		    :operation_id, :writer_mode, :now, :expires_at
+		)`
+
+	sqlAdmissionComplete = `
+		UPDATE deployment_audit_admission
+		   SET completed_at = :now
+		 WHERE operation_id = :operation_id
+		   AND completed_at IS NULL`
+
+	sqlAdmissionAbort = `
+		UPDATE deployment_audit_admission
+		   SET completed_at = :now
+		 WHERE operation_id = :operation_id
+		   AND completed_at IS NULL`
 
 	sqlCutoverAnyDurable = `
 		SELECT EXISTS (
@@ -255,7 +300,7 @@ func (store *PostgresCutoverStore) SchemaReady(ctx context.Context) (bool, error
 	if err := store.DB.QueryRowxContext(ctx, sqlCutoverSchemaReady).Scan(&count); err != nil {
 		return false, err
 	}
-	return count >= 1, nil
+	return count >= 2, nil
 }
 
 func (store *PostgresCutoverStore) MedLogSchemaReady(ctx context.Context) (bool, error) {
@@ -364,9 +409,30 @@ func (store *PostgresCutoverStore) assertA5EmptyTx(ctx context.Context, tx *sqlx
 	return nil
 }
 
+func (store *PostgresCutoverStore) refuseOpenAdmissionsTx(ctx context.Context, tx *sqlx.Tx) error {
+	if _, err := tx.ExecContext(ctx, sqlAdmissionPurgeExpired); err != nil {
+		return err
+	}
+	var open bool
+	if err := tx.QueryRowxContext(ctx, sqlAdmissionHasOpen).Scan(&open); err != nil {
+		return err
+	}
+	if open {
+		return errors.New(ReasonAdmissionInFlight)
+	}
+	return nil
+}
+
 func (store *PostgresCutoverStore) BeginQuiesce(ctx context.Context, siteID, token string, now time.Time, ttl time.Duration) (CutoverGate, error) {
 	expires := now.Add(ttl)
 	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		if err := store.refuseOpenAdmissionsTx(ctx, tx); err != nil {
+			return CutoverGate{}, err
+		}
+		// Expired quiesce → inactive so a fresh quiesce can proceed.
+		_, _ = store.scanGate(ctx, tx, sqlCutoverExpireQuiesce, map[string]interface{}{
+			"site_id": siteID, "now": now,
+		})
 		if _, err := tx.NamedExecContext(ctx, sqlCutoverEnsureInactive, map[string]interface{}{
 			"site_id": siteID, "now": now,
 		}); err != nil {
@@ -387,6 +453,9 @@ func (store *PostgresCutoverStore) BeginQuiesce(ctx context.Context, siteID, tok
 
 func (store *PostgresCutoverStore) Activate(ctx context.Context, siteID, token string, now time.Time) (CutoverGate, error) {
 	return store.withCutoverTx(ctx, siteID, func(tx *sqlx.Tx) (CutoverGate, error) {
+		if err := store.refuseOpenAdmissionsTx(ctx, tx); err != nil {
+			return CutoverGate{}, err
+		}
 		if err := store.assertA5EmptyTx(ctx, tx); err != nil {
 			return CutoverGate{}, err
 		}
@@ -394,6 +463,10 @@ func (store *PostgresCutoverStore) Activate(ctx context.Context, siteID, token s
 			"site_id": siteID, "token": token, "now": now,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
+			current, getErr := store.scanGate(ctx, tx, sqlCutoverGetGate, map[string]interface{}{"site_id": siteID})
+			if getErr == nil && current.State == CutoverQuiescing && current.QuiesceToken == token {
+				return CutoverGate{}, errors.New(ReasonQuiesceExpired)
+			}
 			return CutoverGate{}, errors.New(ReasonQuiesceConflict)
 		}
 		return gate, err
@@ -637,6 +710,119 @@ func (store *PostgresCutoverStore) AnyDurableCutoverGate(ctx context.Context) (b
 	return any, nil
 }
 
+func (store *PostgresCutoverStore) withSitesLock(
+	ctx context.Context,
+	fn func(tx *sqlx.Tx) error,
+) error {
+	tx, err := store.DB.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, sqlCutoverAdvisoryLock, cutoverSitesLockKey); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (store *PostgresCutoverStore) assertWriterAllowedTx(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	writerMode string,
+) error {
+	var any bool
+	if err := tx.QueryRowxContext(ctx, sqlCutoverAnyNonInactive).Scan(&any); err != nil {
+		return err
+	}
+	switch writerMode {
+	case WriterA5:
+		if any {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		return nil
+	case WriterMedLog:
+		if !any {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		var state string
+		err := tx.QueryRowxContext(ctx, `
+			SELECT state FROM deployment_audit_cutover
+			 WHERE state = 'active'
+			 LIMIT 1`).Scan(&state)
+		if err != nil || state != CutoverActive {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		return nil
+	default:
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+}
+
+func (store *PostgresCutoverStore) AdmitDeploymentStart(
+	ctx context.Context,
+	operationID, writerMode string,
+	now time.Time,
+	ttl time.Duration,
+) error {
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if ttl <= 0 {
+		ttl = AdmissionLeaseTTL
+	}
+	expires := now.Add(ttl)
+	return store.withSitesLock(ctx, func(tx *sqlx.Tx) error {
+		if _, err := tx.ExecContext(ctx, sqlAdmissionPurgeExpired); err != nil {
+			return err
+		}
+		if err := store.assertWriterAllowedTx(ctx, tx, writerMode); err != nil {
+			return err
+		}
+		_, err := tx.NamedExecContext(ctx, sqlAdmissionInsert, map[string]interface{}{
+			"operation_id": operationID,
+			"writer_mode":  writerMode,
+			"now":          now,
+			"expires_at":   expires,
+		})
+		return err
+	})
+}
+
+func (store *PostgresCutoverStore) CompleteDeploymentStart(ctx context.Context, operationID string, now time.Time) error {
+	return store.finishAdmission(ctx, operationID, now, sqlAdmissionComplete)
+}
+
+func (store *PostgresCutoverStore) AbortDeploymentStart(ctx context.Context, operationID string, now time.Time) error {
+	return store.finishAdmission(ctx, operationID, now, sqlAdmissionAbort)
+}
+
+func (store *PostgresCutoverStore) finishAdmission(ctx context.Context, operationID string, now time.Time, statement string) error {
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	return store.withSitesLock(ctx, func(tx *sqlx.Tx) error {
+		_, err := tx.NamedExecContext(ctx, statement, map[string]interface{}{
+			"operation_id": operationID,
+			"now":          now,
+		})
+		return err
+	})
+}
+
+func (store *PostgresCutoverStore) HasOpenAdmission(ctx context.Context, now time.Time) (bool, error) {
+	_ = now
+	var open bool
+	if err := store.DB.QueryRowxContext(ctx, sqlAdmissionHasOpen).Scan(&open); err != nil {
+		return false, err
+	}
+	return open, nil
+}
+
 type gateQuerier interface {
 	QueryRowxContext(ctx context.Context, query string, args ...interface{}) *sqlx.Row
 }
@@ -677,6 +863,13 @@ func (store *PostgresCutoverStore) scanGate(
 	}, nil
 }
 
+type memoryAdmission struct {
+	OperationID string
+	WriterMode  string
+	ExpiresAt   time.Time
+	CompletedAt *time.Time
+}
+
 // MemoryCutoverStore is an in-process gate for synthetic tests.
 type MemoryCutoverStore struct {
 	mu                 sync.Mutex
@@ -692,6 +885,7 @@ type MemoryCutoverStore struct {
 	ChainErrByTenant   map[string]error
 	FenceTriggersOK    bool
 	Writes             int
+	Admissions         map[string]memoryAdmission
 }
 
 func NewMemoryCutoverStore() *MemoryCutoverStore {
@@ -704,6 +898,7 @@ func NewMemoryCutoverStore() *MemoryCutoverStore {
 		ActionableIntents:  map[string]int64{},
 		IntegrityConflicts: map[string]int64{},
 		ChainErrByTenant:   map[string]error{},
+		Admissions:         map[string]memoryAdmission{},
 	}
 }
 
@@ -764,13 +959,42 @@ func (m *MemoryCutoverStore) PeekGate(_ context.Context, siteID string, now time
 	return gate, nil
 }
 
+func (m *MemoryCutoverStore) purgeExpiredAdmissionsLocked(now time.Time) {
+	for id, adm := range m.Admissions {
+		if adm.CompletedAt == nil && !adm.ExpiresAt.After(now) {
+			done := now
+			adm.CompletedAt = &done
+			m.Admissions[id] = adm
+		}
+	}
+}
+
+func (m *MemoryCutoverStore) hasOpenAdmissionLocked(now time.Time) bool {
+	m.purgeExpiredAdmissionsLocked(now)
+	for _, adm := range m.Admissions {
+		if adm.CompletedAt == nil && adm.ExpiresAt.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *MemoryCutoverStore) BeginQuiesce(_ context.Context, siteID, token string, now time.Time, ttl time.Duration) (CutoverGate, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Writes++
+	if m.hasOpenAdmissionLocked(now) {
+		return CutoverGate{}, errors.New(ReasonAdmissionInFlight)
+	}
 	gate, ok := m.GateBySite[siteID]
 	if !ok {
 		gate = CutoverGate{SiteID: siteID, State: CutoverInactive}
+	}
+	if gate.State == CutoverQuiescing && gate.QuiesceExpiresAt != nil && !gate.QuiesceExpiresAt.After(now) {
+		gate.State = CutoverInactive
+		gate.QuiesceToken = ""
+		gate.QuiesceExpiresAt = nil
+		gate.LastReasonCode = ""
 	}
 	if gate.State != CutoverInactive {
 		return CutoverGate{}, errors.New(ReasonQuiesceConflict)
@@ -789,6 +1013,9 @@ func (m *MemoryCutoverStore) Activate(_ context.Context, siteID, token string, n
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Writes++
+	if m.hasOpenAdmissionLocked(now) {
+		return CutoverGate{}, errors.New(ReasonAdmissionInFlight)
+	}
 	gate, ok := m.GateBySite[siteID]
 	if !ok || gate.State != CutoverQuiescing || gate.QuiesceToken != token {
 		return CutoverGate{}, errors.New(ReasonQuiesceConflict)
@@ -941,9 +1168,15 @@ func (m *MemoryCutoverStore) FenceTriggersReady(context.Context) (bool, error) {
 func (m *MemoryCutoverStore) AnyNonInactiveGate(_ context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	for _, gate := range m.GateBySite {
-		if gate.State != CutoverInactive {
+		switch gate.State {
+		case CutoverActive, CutoverRollbackReview:
 			return true, nil
+		case CutoverQuiescing:
+			if gate.QuiesceExpiresAt == nil || gate.QuiesceExpiresAt.After(now) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -958,6 +1191,96 @@ func (m *MemoryCutoverStore) AnyDurableCutoverGate(_ context.Context) (bool, err
 		}
 	}
 	return false, nil
+}
+
+func (m *MemoryCutoverStore) AdmitDeploymentStart(
+	_ context.Context,
+	operationID, writerMode string,
+	now time.Time,
+	ttl time.Duration,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Writes++
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	m.purgeExpiredAdmissionsLocked(now)
+	for _, gate := range m.GateBySite {
+		effective := gate.State
+		if gate.State == CutoverQuiescing && gate.QuiesceExpiresAt != nil && !gate.QuiesceExpiresAt.After(now) {
+			effective = CutoverInactive
+		}
+		switch writerMode {
+		case WriterA5:
+			if effective != CutoverInactive {
+				return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+			}
+		case WriterMedLog:
+			if effective != CutoverActive {
+				return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+			}
+		default:
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	if writerMode == WriterMedLog {
+		active := false
+		for _, gate := range m.GateBySite {
+			if gate.State == CutoverActive {
+				active = true
+				break
+			}
+		}
+		if !active {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+	}
+	if existing, ok := m.Admissions[operationID]; ok && existing.CompletedAt == nil && existing.ExpiresAt.After(now) {
+		return errors.New(ReasonAdmissionInFlight)
+	}
+	if ttl <= 0 {
+		ttl = AdmissionLeaseTTL
+	}
+	m.Admissions[operationID] = memoryAdmission{
+		OperationID: operationID,
+		WriterMode:  writerMode,
+		ExpiresAt:   now.Add(ttl),
+	}
+	return nil
+}
+
+func (m *MemoryCutoverStore) CompleteDeploymentStart(_ context.Context, operationID string, now time.Time) error {
+	return m.finishMemoryAdmission(operationID, now)
+}
+
+func (m *MemoryCutoverStore) AbortDeploymentStart(_ context.Context, operationID string, now time.Time) error {
+	return m.finishMemoryAdmission(operationID, now)
+}
+
+func (m *MemoryCutoverStore) finishMemoryAdmission(operationID string, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Writes++
+	operationID = strings.TrimSpace(operationID)
+	if operationID == "" {
+		return nil
+	}
+	adm, ok := m.Admissions[operationID]
+	if !ok {
+		return nil
+	}
+	done := now
+	adm.CompletedAt = &done
+	m.Admissions[operationID] = adm
+	return nil
+}
+
+func (m *MemoryCutoverStore) HasOpenAdmission(_ context.Context, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasOpenAdmissionLocked(now), nil
 }
 
 var (

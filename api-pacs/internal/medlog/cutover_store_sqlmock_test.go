@@ -53,12 +53,34 @@ func expectA5Empty(mock sqlmock.Sqlmock, store *PostgresCutoverStore) {
 			AddRow(int64(0), int64(0)))
 }
 
+func expectRefuseOpenAdmissions(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(regexp.QuoteMeta(sqlAdmissionPurgeExpired)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(sqlAdmissionHasOpen)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+}
+
 func TestPostgresCutoverBeginQuiesceConflictZeroRows(t *testing.T) {
 	store, mock := newCutoverStoreMock(t)
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	token := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 	expectCutoverTxLocks(mock, "site-a")
+	expectRefuseOpenAdmissions(mock)
+
+	expireCompiled, expireArgs, err := sqlx.Named(sqlCutoverExpireQuiesce, map[string]interface{}{
+		"site_id": "site-a", "now": now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expireCompiled = store.DB.Rebind(expireCompiled)
+	mock.ExpectQuery(regexp.QuoteMeta(expireCompiled)).
+		WithArgs(namedDriverArgs(expireArgs)...).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
+			"activated_at", "last_reason_code", "updated_at",
+		}))
 
 	ensureCompiled, ensureArgs, err := sqlx.Named(sqlCutoverEnsureInactive, map[string]interface{}{
 		"site_id": "site-a", "now": now,
@@ -103,6 +125,7 @@ func TestPostgresCutoverActivateConditionalUpdate(t *testing.T) {
 	token := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 
 	expectCutoverTxLocks(mock, "site-a")
+	expectRefuseOpenAdmissions(mock)
 	expectA5Empty(mock, store)
 
 	activateCompiled, activateArgs, err := sqlx.Named(sqlCutoverActivate, map[string]interface{}{
@@ -118,6 +141,18 @@ func TestPostgresCutoverActivateConditionalUpdate(t *testing.T) {
 			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
 			"activated_at", "last_reason_code", "updated_at",
 		}))
+
+	getCompiled, getArgs, err := sqlx.Named(sqlCutoverGetGate, map[string]interface{}{"site_id": "site-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	getCompiled = store.DB.Rebind(getCompiled)
+	mock.ExpectQuery(regexp.QuoteMeta(getCompiled)).
+		WithArgs(namedDriverArgs(getArgs)...).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"site_id", "generation", "state", "quiesce_token", "quiesce_expires_at",
+			"activated_at", "last_reason_code", "updated_at",
+		}).AddRow("site-a", int64(0), CutoverQuiescing, "other-token", now.Add(time.Minute), nil, "", now))
 	mock.ExpectRollback()
 
 	_, err = store.Activate(context.Background(), "site-a", token, now)
