@@ -553,6 +553,22 @@ MedLog deployment writer.
 
 ## A7.4 initial MedLog deployment cutover
 
+Database fence (migration `000030`): `BEFORE INSERT` triggers reject A5 outbox
+rows unless the site gate is missing/`inactive`, and reject MedLog
+`event_type=deployment` inserts unless the gate is `active`. MedLog append
+transactions also `SELECT … FOR SHARE` the gate row so Activate/Quiesce serialize
+with writers. Expired quiesce returns to `inactive` (never auto-activates) and
+may be aborted without the original token. Rollback clears `active` only when
+deployment outbox and **all non-acknowledged intents** (including quarantined and
+`RETRIES_EXHAUSTED`) are empty in the same statement; otherwise
+`rollback_review`. Preflight separates automatically recoverable open intents
+(`MEDLOG_UNRESOLVED_INTENTS`) from integrity conflicts
+(`MEDLOG_UNRESOLVED_INTEGRITY`). History follows the durable gate (`active` /
+`rollback_review` → MedLog), not env alone. `PACS_SITE_ID` is required for
+cutover preflight/activation; legacy A5 sites without it keep writing while the
+gate is inactive. Disposable Postgres coverage: `internal/medlog/cutover_pg.sh`
+and the `postgres-cutover` PR workflow job (`//go:build cutover_pg`).
+
 A7.4 finalizes MedLog as the authoritative **new** deployment audit writer for
 sites whose A5 outbox/chain are verified empty. It does **not** import or replay
 historical A5 events. Clinical MedLog processing is unchanged.

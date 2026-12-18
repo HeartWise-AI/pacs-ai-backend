@@ -301,8 +301,19 @@ the gate below. There is no automatic switch, dual write, or silent fallback.
 ### Migration `000030`
 
 Additive table `deployment_audit_cutover` (site_id, generation, state:
-`inactive` | `quiescing` | `active` | `rollback_review`). Downgrade drops only
-this table and does not delete A5 or MedLog evidence.
+`inactive` | `quiescing` | `active` | `rollback_review`) plus **database-level
+writer fences**:
+
+- `BEFORE INSERT` on `deployment_audit_outbox` raises `A5_WRITER_FENCED` unless
+  the site gate is missing (legacy) or `inactive`.
+- `BEFORE INSERT` on `medlog_outbox` for `event_type='deployment'` raises
+  `MEDLOG_WRITER_FENCED` unless the site gate is `active`.
+
+These triggers hold against stale/pre-A7.4 binaries that never call the Go
+fence. Application transactions also take `SELECT … FOR SHARE` on the gate row
+before MedLog deployment inserts so Activate/Quiesce (`UPDATE` of the same row)
+serialize with writers. Downgrade drops only the cutover table and these
+triggers/functions; it does not delete A5 or MedLog evidence.
 
 ### Read-only preflight
 
@@ -310,12 +321,16 @@ this table and does not delete A5 or MedLog evidence.
 api-pacs deployment-audit-preflight
 ```
 
-Uses a PostgreSQL `READ ONLY` transaction over `deployment_audit_outbox` and
-`deployment_audit_chain` (migration `000024`) plus MedLog readiness checks.
-Zero writes. Blockers include missing schema, missing/ambiguous site,
-inaccessible store, any outbox row (pending/shipped/unsealed), advanced or
-inconsistent chain heads (even with an empty outbox), MedLog schema/durability/
-v3 reader/chain/unresolved-intent failures, and unsafe writer/gate mixes.
+Uses a PostgreSQL `REPEATABLE READ`, `READ ONLY` transaction over
+`deployment_audit_outbox` and `deployment_audit_chain` (migration `000024`) plus
+MedLog readiness checks so all counts share one snapshot. Zero writes. Blockers
+include missing schema, empty/unknown site (`SITE_REQUIRED`), any A5 outbox or
+chain evidence for a **different** site (`A5_OTHER_SITE_EVIDENCE` — history
+cannot be ruled out), multi-site ambiguity (`SITE_AMBIGUOUS`), inaccessible
+store, any outbox row for the selected site, advanced or inconsistent chain
+heads, MedLog schema/durability/v3 reader/chain/unresolved-intent failures, and
+unsafe writer/gate mixes. Tenant chain verification paginates through **all**
+tenants.
 
 Redacted example (ready site):
 
@@ -332,6 +347,7 @@ Redacted example (ready site):
     "chainRows": 0,
     "advancedChainRows": 0,
     "inconsistentChains": 0,
+    "otherSiteEvidence": 0,
     "schemaPresent": true,
     "siteScoped": true
   },
@@ -355,31 +371,42 @@ Live site execution remains pending under #851. On an authorized site:
 
 1. Apply migrations through `000030`. Deploy builds that understand MedLog `/3`
    and this cutover gate.
-2. Confirm `PACS_SITE_ID` and `DEPLOYMENT_AUDIT_WRITER=a5`.
+2. Confirm `PACS_SITE_ID` (required for cutover) and `DEPLOYMENT_AUDIT_WRITER=a5`.
+   Existing A5 deployments without `PACS_SITE_ID` keep working while the gate is
+   inactive; only preflight/activation require an explicit site ID.
 3. Run `deployment-audit-preflight` until `ready=true`.
 4. Quiesce mutations: `deployment-audit-cutover quiesce` (prints a token).
-   Stale A5 writers refuse new Starts/appends while `quiescing`.
+   Stale A5 writers refuse new Starts/appends while `quiescing` (Go fence + DB
+   trigger).
 5. Activate under protection: `deployment-audit-cutover activate <token>`.
    Rechecks A5 emptiness + MedLog readiness; bumps `generation`; state=`active`.
 6. Set `DEPLOYMENT_AUDIT_WRITER=medlog` on one host at a time and restart.
    MedLog accepts deployments only while the gate is `active`. The A5
    Elasticsearch forwarder is not started. Clinical MedLog workers keep running.
 7. Confirm history: `GET /api/v1/inference/model/deployment-audit` serves MedLog
-   deployment facts in the A5 response contract. Clinical totals unchanged.
+   deployment facts in the A5 response contract when the durable gate is
+   `active` or `rollback_review` (even if env was reverted to `a5`). Clinical
+   totals unchanged. History is tenant-scoped like A5; when `PACS_SITE_ID` is
+   set the MedLog reader also filters by site.
 8. Abort before step 5 with `deployment-audit-cutover abort <token>` if needed.
+   **Expired quiesce** returns to `inactive` automatically (never auto-activates)
+   and may be aborted without the original token.
 
 ### Failure matrix
 
 | Symptom | Local evidence | Mutations | Operator action |
 |---|---|---|---|
 | Preflight not ready | reason codes only | mode unchanged | fix schema/site/A5 evidence; escalate #851 if A5 nonempty |
-| Late A5 write during quiesce | activate recheck fails | stay quiescing / abort | abort; investigate writer still appending |
-| Concurrent quiesce | one token wins | others get `QUIESCE_CONFLICT` | use winning token or abort |
+| Other-site A5 evidence | `A5_OTHER_SITE_EVIDENCE` | mode unchanged | confirm `PACS_SITE_ID`; escalate #851 |
+| Late A5 write during quiesce | DB trigger `A5_WRITER_FENCED` and/or activate recheck fails | stay quiescing / abort | abort; investigate writer still appending |
+| Concurrent quiesce/activate | conditional `UPDATE` zero rows | `QUIESCE_CONFLICT` | use winning token or abort |
 | MedLog selected, gate inactive | Start refused | blocked | complete activation first |
-| A5 selected, gate active | Start refused (`WRITER_FENCED`) | blocked | finish MedLog cutover or authorized rollback |
+| A5 selected, gate active | Start refused (`WRITER_FENCED` / trigger) | blocked | finish MedLog cutover or authorized rollback |
+| Quiesce TTL expired | gate → `inactive` | A5 resumes | re-run preflight/quiesce if still cutting over |
 | Local durability down | latch / health fail | new Starts refused | restore Postgres |
 | ES down | local outbox durable | deployments continue | restore ES; history remains local |
-| Rollback after MedLog events | `rollback_review` | both writers blocked | operator review; never enable a second writer |
+| Quarantined or `RETRIES_EXHAUSTED` intents | `MEDLOG_UNRESOLVED_INTEGRITY` | cutover/rollback blocked | resolve or acknowledge intents explicitly |
+| Rollback after MedLog events or unresolved intents | `rollback_review` | both writers blocked | operator review; never enable a second writer |
 
 ### Monitoring
 
@@ -391,15 +418,20 @@ Live site execution remains pending under #851. On an authorized site:
 ### Rollback
 
 - **Before activation / during quiesce:** `abort` or `rollback` → `inactive`; A5 resumes.
-- **After activate, zero MedLog deployment rows:** `rollback` clears to `inactive`.
-- **After MedLog has accepted events:** `rollback` enters `rollback_review`, stops
-  deployment mutations, preserves all audit evidence. Do **not** set a second
-  writer as a recovery shortcut. Switching env back to `a5` does not delete
-  MedLog rows; a history split requires operator review under #851.
+- **Expired quiesce:** returns to `inactive` without the original token; never auto-activates.
+- **After activate, zero MedLog deployment rows and no actionable intents:** `rollback`
+  clears to `inactive` in one atomic statement (emptiness checked in the same
+  `UPDATE … WHERE NOT EXISTS …`).
+- **After MedLog has accepted events or unresolved intents remain:** `rollback`
+  enters `rollback_review`, stops deployment mutations, preserves all audit
+  evidence. Do **not** set a second writer as a recovery shortcut. Switching env
+  back to `a5` does not delete MedLog rows or hide MedLog history while the gate
+  is `active`/`rollback_review`; a history split requires operator review under #851.
 
 ### Blocked-site escalation
 
 If preflight reports `A5_OUTBOX_NONEMPTY`, `A5_CHAIN_EVIDENCE`,
-`A5_CHAIN_INCONSISTENT`, `SITE_AMBIGUOUS`, or `STORE_INACCESSIBLE`, leave the
-site on `a5`, preserve evidence, and open / update the site checklist under
-#851. Do not invent historical imports in this change.
+`A5_CHAIN_INCONSISTENT`, `A5_OTHER_SITE_EVIDENCE`, `SITE_AMBIGUOUS`,
+`SITE_REQUIRED`, or `STORE_INACCESSIBLE`, leave the site on `a5`, preserve
+evidence, and open / update the site checklist under #851. Do not invent
+historical imports in this change.
