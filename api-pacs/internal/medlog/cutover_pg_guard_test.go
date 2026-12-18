@@ -59,8 +59,9 @@ func TestRequireDisposableCutoverDBRejectsUnmarkedDatabase(t *testing.T) {
 	}
 }
 
-func TestAssertSafeToBootstrapCutoverPGRejectsNonEmptyUnmarked(t *testing.T) {
+func TestAssertSafeToBootstrapCutoverPGRejectsInheritedEmptyWithoutProvisionFlag(t *testing.T) {
 	t.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	t.Setenv(EnvProvisionDisposableMarker, "")
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -74,20 +75,18 @@ func TestAssertSafeToBootstrapCutoverPGRejectsNonEmptyUnmarked(t *testing.T) {
 		   AND table_name = $1`)).
 		WithArgs(disposableMarkerTable).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-	mock.ExpectQuery(regexp.QuoteMeta(`
-		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`)).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 
 	if err := AssertSafeToBootstrapCutoverPG(context.Background(), sqlxDB, dsn); err == nil {
-		t.Fatal("non-empty unmarked public schema must refuse bootstrap")
+		t.Fatal("inherited empty DB without PROVISION_MARKER must refuse bootstrap")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestAssertSafeToBootstrapCutoverPGAllowsEmptyPublic(t *testing.T) {
+func TestAssertSafeToBootstrapCutoverPGRejectsNonEmptyOtherSchema(t *testing.T) {
 	t.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	t.Setenv(EnvProvisionDisposableMarker, "1")
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -102,11 +101,41 @@ func TestAssertSafeToBootstrapCutoverPGAllowsEmptyPublic(t *testing.T) {
 		WithArgs(disposableMarkerTable).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery(regexp.QuoteMeta(`
-		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`)).
+		SELECT COUNT(*) FROM pg_tables
+		 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), sqlxDB, dsn); err == nil {
+		t.Fatal("non-system schema tables must refuse bootstrap")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssertSafeToBootstrapCutoverPGAllowsProvisionedEmpty(t *testing.T) {
+	t.Setenv(EnvAllowDestructiveCutoverPG, "1")
+	t.Setenv(EnvProvisionDisposableMarker, "1")
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	sqlxDB := sqlx.NewDb(db, "sqlmock")
+	dsn := "postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable"
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM information_schema.tables
+		 WHERE table_schema = 'public'
+		   AND table_name = $1`)).
+		WithArgs(disposableMarkerTable).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta(`
+		SELECT COUNT(*) FROM pg_tables
+		 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
 	if err := AssertSafeToBootstrapCutoverPG(context.Background(), sqlxDB, dsn); err != nil {
-		t.Fatalf("empty public schema must allow bootstrap: %v", err)
+		t.Fatalf("provisioned empty DB must allow bootstrap: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

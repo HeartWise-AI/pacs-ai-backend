@@ -162,6 +162,8 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 		"unknown",
 		"deployment_audit_cutover_single_non_inactive_idx",
 		"medlog_cutover_require_active_site",
+		"deployment_audit_cutover_site_id_canonical_check",
+		"IS DISTINCT FROM site_key",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)

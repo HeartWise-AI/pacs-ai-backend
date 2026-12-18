@@ -7,6 +7,10 @@
 -- deployment evidence / unresolved intents remain.
 -- medlog_chain is shared with clinical MedLog; clinical-only chain heads must
 -- not block cutover downgrade when there is no deployment audit cutover activity.
+--
+-- Entire eligibility check + DROP sequence runs inside one DO block so the
+-- __sites__ advisory xact lock serializes against BeginQuiesce/Activate/
+-- ClearActiveWhenEmpty and A5/MedLog insert triggers even under autocommit psql.
 
 DO $$
 DECLARE
@@ -14,6 +18,8 @@ DECLARE
     deployment_rows bigint;
     unresolved_intents bigint;
 BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('deployment_audit_cutover:__sites__'));
+
     IF to_regclass('public.deployment_audit_cutover') IS NOT NULL THEN
         SELECT COUNT(*) INTO non_inactive
           FROM deployment_audit_cutover
@@ -44,15 +50,15 @@ BEGIN
                 'refusing 000030 downgrade: unresolved MedLog deployment intents exist';
         END IF;
     END IF;
-END $$;
 
-DROP TRIGGER IF EXISTS trigger_medlog_deployment_intents_cutover_gate ON medlog_deployment_intents;
-DROP FUNCTION IF EXISTS medlog_deployment_intents_cutover_gate();
-DROP TRIGGER IF EXISTS trigger_medlog_outbox_deployment_cutover_gate ON medlog_outbox;
-DROP FUNCTION IF EXISTS medlog_outbox_deployment_cutover_gate();
-DROP FUNCTION IF EXISTS medlog_cutover_require_active_site(text);
-DROP TRIGGER IF EXISTS trigger_deployment_audit_outbox_cutover_gate ON deployment_audit_outbox;
-DROP FUNCTION IF EXISTS deployment_audit_outbox_cutover_gate();
-DROP INDEX IF EXISTS deployment_audit_cutover_single_non_inactive_idx;
-DROP INDEX IF EXISTS deployment_audit_cutover_state_idx;
-DROP TABLE IF EXISTS deployment_audit_cutover;
+    EXECUTE 'DROP TRIGGER IF EXISTS trigger_medlog_deployment_intents_cutover_gate ON medlog_deployment_intents';
+    EXECUTE 'DROP FUNCTION IF EXISTS medlog_deployment_intents_cutover_gate()';
+    EXECUTE 'DROP TRIGGER IF EXISTS trigger_medlog_outbox_deployment_cutover_gate ON medlog_outbox';
+    EXECUTE 'DROP FUNCTION IF EXISTS medlog_outbox_deployment_cutover_gate()';
+    EXECUTE 'DROP FUNCTION IF EXISTS medlog_cutover_require_active_site(text)';
+    EXECUTE 'DROP TRIGGER IF EXISTS trigger_deployment_audit_outbox_cutover_gate ON deployment_audit_outbox';
+    EXECUTE 'DROP FUNCTION IF EXISTS deployment_audit_outbox_cutover_gate()';
+    EXECUTE 'DROP INDEX IF EXISTS deployment_audit_cutover_single_non_inactive_idx';
+    EXECUTE 'DROP INDEX IF EXISTS deployment_audit_cutover_state_idx';
+    EXECUTE 'DROP TABLE IF EXISTS deployment_audit_cutover';
+END $$;

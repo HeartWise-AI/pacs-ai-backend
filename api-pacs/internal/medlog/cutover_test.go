@@ -3,6 +3,7 @@ package medlog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
@@ -323,6 +324,42 @@ func TestAssertWriterAllowedEmptySiteKeepsA5(t *testing.T) {
 	}
 	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err == nil {
 		t.Fatal("MedLog must refuse without site ID")
+	}
+}
+
+func TestAssertWriterAllowedOtherSiteNonInactiveFencesA5(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	token := "55555555-5555-4555-8555-555555555555"
+	now := time.Now().UTC()
+	if _, err := store.BeginQuiesce(context.Background(), "site-a", token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Activate(context.Background(), "site-a", token, now); err != nil {
+		t.Fatal(err)
+	}
+	svc.SiteID = "site-b"
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err == nil {
+		t.Fatal("stale A5 replica with different site must refuse when any gate is non-inactive")
+	}
+	if err := svc.AssertWriterAllowed(context.Background(), WriterMedLog); err == nil {
+		t.Fatal("MedLog on conflicting site must refuse")
+	}
+	useMedLog, err := svc.AuthoritativeMedLogHistory(context.Background())
+	if err != nil || !useMedLog {
+		t.Fatalf("history must leave A5 when another site is durably cut over: useMedLog=%v err=%v", useMedLog, err)
+	}
+	retired, err := svc.A5ForwarderRetired(context.Background())
+	if err != nil || !retired {
+		t.Fatalf("forwarder must retire on any durable cutover: retired=%v err=%v", retired, err)
+	}
+}
+
+func TestAssertWriterAllowedFailsClosedOnSchemaError(t *testing.T) {
+	svc, store, _ := newCutoverFixture(t)
+	store.SchemaOK = true
+	store.SchemaErr = errors.New("connection refused")
+	if err := svc.AssertWriterAllowed(context.Background(), WriterA5); err == nil {
+		t.Fatal("A5 must fail closed when SchemaReady errors")
 	}
 }
 

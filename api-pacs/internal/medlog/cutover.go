@@ -47,6 +47,7 @@ const (
 	ReasonCheckFailed             = "CHECK_FAILED"
 	ReasonUnresolvedIntegrity     = "MEDLOG_UNRESOLVED_INTEGRITY"
 	ReasonFenceTriggersMissing    = "CUTOVER_FENCE_TRIGGERS_MISSING"
+	ReasonSiteCutoverConflict     = "SITE_CUTOVER_CONFLICT"
 )
 
 // CutoverGate is the durable site cutover record.
@@ -206,6 +207,15 @@ func (s *CutoverService) Preflight(ctx context.Context, writerEnv string) (Cutov
 	}
 	report.GateState = gate.State
 	report.Generation = gate.Generation
+
+	anyNonInactive, err := s.Store.AnyNonInactiveGate(ctx)
+	if err != nil {
+		report.ReasonCodes = []string{ReasonStoreInaccessible}
+		return report, nil
+	}
+	if anyNonInactive && gate.State == CutoverInactive {
+		report.ReasonCodes = append(report.ReasonCodes, ReasonSiteCutoverConflict)
+	}
 
 	a5, err := s.A5.InspectSite(ctx, siteID)
 	if err != nil {
@@ -478,8 +488,10 @@ func (s *CutoverService) Rollback(ctx context.Context) (CutoverGate, error) {
 }
 
 // AssertWriterAllowed enforces single-writer fencing for the configured mode.
-// Empty/unknown PACS_SITE_ID keeps legacy A5 writers available only while every
-// gate is inactive; MedLog always requires a concrete non-unknown site ID.
+// A5 writers are refused whenever ANY gate is non-inactive (including a
+// different explicit PACS_SITE_ID). Only a confirmed missing cutover table
+// (SchemaReady false, nil error) is treated as pre-000030; other DB errors
+// fail closed. MedLog always requires a concrete non-unknown site ID.
 func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection string) error {
 	if s == nil || s.Store == nil {
 		if selection == WriterA5 {
@@ -488,42 +500,31 @@ func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection stri
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
 	siteID := strings.ToLower(strings.TrimSpace(s.SiteID))
-	if siteID == "" || siteID == "unknown" {
-		if selection != WriterA5 {
-			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-		}
-		schemaOK, err := s.Store.SchemaReady(ctx)
-		if err != nil {
-			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-		}
-		if !schemaOK {
-			return nil
-		}
-		any, err := s.Store.AnyNonInactiveGate(ctx)
-		if err != nil || any {
-			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-		}
-		return nil
-	}
 	schemaOK, err := s.Store.SchemaReady(ctx)
-	if err != nil || !schemaOK {
-		// Migration 000030 not applied yet: keep A5 available, refuse MedLog.
+	if err != nil {
+		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+	}
+	if !schemaOK {
 		if selection == WriterA5 {
 			return nil
 		}
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	gate, err := s.Store.GetGate(ctx, siteID)
-	if err != nil {
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
-	}
 	switch selection {
 	case WriterA5:
-		if gate.A5AppendBlocked() {
+		any, err := s.Store.AnyNonInactiveGate(ctx)
+		if err != nil || any {
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
 		return nil
 	case WriterMedLog:
+		if siteID == "" || siteID == "unknown" {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		gate, err := s.Store.GetGate(ctx, siteID)
+		if err != nil {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
 		if !gate.MedLogWritesAllowed() {
 			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 		}
@@ -546,38 +547,51 @@ func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) 
 }
 
 // AuthoritativeMedLogHistory reports whether history must be served from MedLog.
-// With a configured site: durable active/rollback_review.
-// With unset/unknown site: any non-inactive gate (fail closed away from A5).
+// Any durable cutover (active/rollback_review) in the DB makes MedLog
+// authoritative — including when this replica's PACS_SITE_ID conflicts — so
+// stale A5 history is never served after another site cut over. Quiescing
+// alone keeps A5 history; unset site with any non-inactive gate fails closed
+// away from A5 via AnyNonInactiveGate.
 func (s *CutoverService) AuthoritativeMedLogHistory(ctx context.Context) (bool, error) {
 	if s == nil || s.Store == nil {
 		return false, errReason(ReasonStoreInaccessible)
+	}
+	schemaOK, err := s.Store.SchemaReady(ctx)
+	if err != nil {
+		return false, errReason(ReasonStoreInaccessible)
+	}
+	if !schemaOK {
+		return false, nil
+	}
+	durable, err := s.Store.AnyDurableCutoverGate(ctx)
+	if err != nil {
+		return false, err
+	}
+	if durable {
+		return true, nil
 	}
 	site := strings.ToLower(strings.TrimSpace(s.SiteID))
 	if site == "" || site == "unknown" {
 		return s.Store.AnyNonInactiveGate(ctx)
 	}
-	gate, err := s.Store.PeekGate(ctx, site, s.now())
-	if err != nil {
-		return false, err
-	}
-	return gate.State == CutoverActive || gate.State == CutoverRollbackReview, nil
+	return false, nil
 }
 
-// A5ForwarderRetired is true only after durable cutover (active/rollback_review).
+// A5ForwarderRetired is true when ANY durable cutover (active/rollback_review)
+// exists in the DB, even if this replica's explicit PACS_SITE_ID conflicts.
 // Env DEPLOYMENT_AUDIT_WRITER=medlog alone never retires the forwarder.
 func (s *CutoverService) A5ForwarderRetired(ctx context.Context) (bool, error) {
 	if s == nil || s.Store == nil {
 		return false, nil
 	}
-	site := strings.ToLower(strings.TrimSpace(s.SiteID))
-	if site == "" || site == "unknown" {
-		return s.Store.AnyDurableCutoverGate(ctx)
-	}
-	gate, err := s.Store.PeekGate(ctx, site, s.now())
+	schemaOK, err := s.Store.SchemaReady(ctx)
 	if err != nil {
 		return false, err
 	}
-	return gate.State == CutoverActive || gate.State == CutoverRollbackReview, nil
+	if !schemaOK {
+		return false, nil
+	}
+	return s.Store.AnyDurableCutoverGate(ctx)
 }
 
 func mapCutoverErr(err error) error {

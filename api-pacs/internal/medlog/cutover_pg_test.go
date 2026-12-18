@@ -243,6 +243,7 @@ func TestCutoverPGAtomicRollbackVsConcurrentMedLogWrite(t *testing.T) {
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
 	requireEmptyGates(t, db)
+	requireEmptyDeploymentEvidence(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 
@@ -309,6 +310,7 @@ func TestCutoverPGIntegrityIntentsBlockRollback(t *testing.T) {
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
 	requireEmptyGates(t, db)
+	requireEmptyDeploymentEvidence(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}

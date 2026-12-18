@@ -12,7 +12,7 @@
 --   3. SELECT … FOR SHARE on deployment_audit_cutover rows in triggers
 
 CREATE TABLE IF NOT EXISTS deployment_audit_cutover (
-    site_id varchar(128) PRIMARY KEY CHECK (site_id <> ''),
+    site_id varchar(128) PRIMARY KEY,
     generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
     state varchar(32) NOT NULL,
     quiesce_token uuid NULL,
@@ -24,6 +24,18 @@ CREATE TABLE IF NOT EXISTS deployment_audit_cutover (
         state IN ('inactive', 'quiescing', 'active', 'rollback_review')
     )
 );
+
+-- Gate rows must store canonical site identity (lowercased, trimmed, not unknown).
+ALTER TABLE deployment_audit_cutover
+    DROP CONSTRAINT IF EXISTS deployment_audit_cutover_site_id_check;
+ALTER TABLE deployment_audit_cutover
+    DROP CONSTRAINT IF EXISTS deployment_audit_cutover_site_id_canonical_check;
+ALTER TABLE deployment_audit_cutover
+    ADD CONSTRAINT deployment_audit_cutover_site_id_canonical_check CHECK (
+        site_id = lower(btrim(site_id))
+        AND site_id <> ''
+        AND site_id <> 'unknown'
+    );
 
 CREATE INDEX IF NOT EXISTS deployment_audit_cutover_state_idx
     ON deployment_audit_cutover (state, updated_at);
@@ -59,8 +71,9 @@ CREATE TRIGGER trigger_deployment_audit_outbox_cutover_gate
     FOR EACH ROW
     EXECUTE FUNCTION deployment_audit_outbox_cutover_gate();
 
--- Shared MedLog writer fence body: require exactly one active gate whose
--- normalized site_id matches NEW.site_id.
+-- Shared MedLog writer fence: require canonical NEW.site_id and exactly one
+-- active gate whose site_id matches. Never rewrite NEW.site_id (sealed payload
+-- identity must stay consistent with the inserted column value).
 CREATE OR REPLACE FUNCTION medlog_cutover_require_active_site(p_site_id text) RETURNS void AS $$
 DECLARE
     site_key text;
@@ -69,7 +82,9 @@ DECLARE
     gate_site text;
 BEGIN
     site_key := lower(btrim(COALESCE(p_site_id, '')));
-    IF site_key = '' OR site_key = 'unknown' THEN
+    IF p_site_id IS DISTINCT FROM site_key
+       OR site_key = ''
+       OR site_key = 'unknown' THEN
         RAISE EXCEPTION 'MEDLOG_WRITER_FENCED'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -87,7 +102,7 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    SELECT state, lower(btrim(site_id)) INTO gate_state, gate_site
+    SELECT state, site_id INTO gate_state, gate_site
       FROM deployment_audit_cutover
      WHERE state <> 'inactive'
      LIMIT 1;

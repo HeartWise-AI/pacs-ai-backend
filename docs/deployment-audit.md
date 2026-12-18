@@ -313,14 +313,34 @@ writer fences**:
   exactly one `active` gate whose normalized `site_id` matches the insert.
 
 These triggers hold against stale/pre-A7.4 binaries that never call the Go
-fence. Lock order is deadlock-free: `pg_advisory_xact_lock(__sites__)`, then
+fence. MedLog deployment/intent inserts must use **canonical** `site_id`
+(`lower(btrim(site_id))`, not blank/`unknown`); the trigger rejects
+noncanonical spelling rather than rewriting `NEW.site_id` (sealed payload
+identity stays consistent). Gate rows themselves are constrained to canonical
+`site_id`. Lock order is deadlock-free: `pg_advisory_xact_lock(__sites__)`, then
 per-site advisory, then `SELECT … FOR SHARE` on the gate row so Activate/Clear
-wait for in-flight inserts (and inserts wait for gate transitions). Go
-`BeginQuiesce`/`Activate` recheck A5 emptiness (all sites) inside the same
-locked transaction. Downgrade refuses while any gate is non-`inactive` or
-MedLog deployment evidence/unresolved intents remain; otherwise it drops only
-the cutover table and fences. Disposable `cutover_pg` tests require loopback
-DSN + `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + `cutover_pg_disposable_marker`.
+wait for in-flight inserts (and inserts wait for gate transitions).
+
+**In-flight A5 `Start` vs `BeginQuiesce`:** an A5 `Start` that already passed
+`AssertWriterAllowed` before quiesce still serializes on `__sites__` with the
+`deployment_audit_outbox` `BEFORE INSERT` trigger. Either (a) the A5 insert
+commits first and `BeginQuiesce`'s locked A5 emptiness recheck refuses
+(`A5_NOT_READY`), or (b) `BeginQuiesce` commits first and the insert is fenced
+(`A5_WRITER_FENCED`). Both outcomes preserve single-writer safety with no split
+history. Operators must drain active deployments and verify zero in-flight
+operations before `Activate`.
+
+Go `AssertWriterAllowed` for A5 refuses whenever **any** gate is non-`inactive`
+(including a stale replica with a different explicit `PACS_SITE_ID`), and fails
+closed on DB errors (only a confirmed missing cutover table is treated as
+pre-`000030`). `BeginQuiesce`/`Activate` recheck A5 emptiness (all sites) inside
+the same locked transaction. Downgrade takes the `__sites__` advisory lock and
+refuses while any gate is non-`inactive` or MedLog deployment
+evidence/unresolved intents remain; otherwise it drops only the cutover table
+and fences. Disposable `cutover_pg` tests require loopback DSN +
+`MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + `cutover_pg_disposable_marker` (marker
+auto-provision only for harness/CI with `MEDLOG_IT_PROVISION_MARKER=1`, never
+on inherited DSNs).
 
 ### Read-only preflight
 

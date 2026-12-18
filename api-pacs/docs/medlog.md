@@ -554,18 +554,26 @@ MedLog deployment writer.
 ## A7.4 initial MedLog deployment cutover
 
 Database fence (migration `000030`): single-site cutover; A5 inserts are fenced
-when **any** gate is non-`inactive`; MedLog deployment outbox **and** intent
-inserts require exactly one matching `active` gate. Triggers/Go mutations take
-`__sites__` then per-site advisory locks then `FOR SHARE`. Preflight verifies
-enabled fence triggers, UNION chain/outbox tenants (no 32-tenant cap), and both
-chain inconsistency directions under `REPEATABLE READ`. Preflight/`GateSnapshot`
-use read-only `PeekGate`. History skips unsealed/rejected rows; unset
+when **any** gate is non-`inactive` (Go `AssertWriterAllowed` + DB trigger,
+including stale replicas with a different explicit `PACS_SITE_ID`); MedLog
+deployment outbox **and** intent inserts require exactly one matching `active`
+gate and a **canonical** `site_id` (reject uppercase/whitespace; never rewrite
+`NEW.site_id`). Triggers/Go mutations take `__sites__` then per-site advisory
+locks then `FOR SHARE`. An in-flight A5 insert that raced `BeginQuiesce` either
+commits first (quiesce recheck → `A5_NOT_READY`) or is fenced after quiesce
+(`A5_WRITER_FENCED`) — drain in-flight Starts before `Activate`. Preflight
+verifies enabled fence triggers, UNION of **all** sealed outbox tenants
+(`hash IS NOT NULL`, clinical + deployment) with chain heads (no 32-tenant
+cap), and both chain inconsistency directions under `REPEATABLE READ`.
+Preflight/`GateSnapshot` use read-only `PeekGate`. History skips
+unsealed/rejected rows and caps pages below the earliest pending seq; unset
 `PACS_SITE_ID` keeps A5 history only while every gate is `inactive`, otherwise
-fail-closed to MedLog. A5 forwarder retires only on durable
-`active`/`rollback_review`, never from env=`medlog` alone. Downgrade is refused
-while cutover is non-`inactive` or MedLog deployment evidence remains.
-Disposable Postgres: loopback + `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + marker table
-(`cutover_pg.sh` / `postgres-cutover` CI).
+fail-closed to MedLog. A5 forwarder retires on any durable
+`active`/`rollback_review` in the DB, never from env=`medlog` alone. Downgrade
+holds `__sites__` and is refused while cutover is non-`inactive` or MedLog
+deployment evidence remains. Disposable Postgres: loopback +
+`MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + marker table; inherited DSNs must already be
+marked (`MEDLOG_IT_PROVISION_MARKER=1` only for harness/CI empty containers).
 
 A7.4 finalizes MedLog as the authoritative **new** deployment audit writer for
 sites whose A5 outbox/chain are verified empty. It does **not** import or replay

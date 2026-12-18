@@ -167,20 +167,25 @@ jobs:
         env:
           MEDLOG_IT_PG_DSN: postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable
           MEDLOG_IT_ALLOW_DESTRUCTIVE: "1"
+          # CI owns this ephemeral service container; never set on inherited DSNs.
+          MEDLOG_IT_PROVISION_MARKER: "1"
         run: |
           set -euo pipefail
           ROOT="$GITHUB_WORKSPACE"
           MIG="$ROOT/api-pacs/infrastructures/database/postgresql/migrations"
           DSN="$MEDLOG_IT_PG_DSN"
-          # Pre-bootstrap safety: empty public schema OR already-marked disposable DB.
-          public_tables=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")
+          # Provision only when every non-system schema is empty OR already marked.
           marker_present=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'cutover_pg_disposable_marker'")
           if [[ "$marker_present" == "1" ]]; then
             marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
             test "$marker" = "MEDLOG_CUTOVER_PG_DISPOSABLE"
-          elif [[ "$public_tables" != "0" ]]; then
-            echo "refusing cutover bootstrap: public schema is not empty and not marked disposable" >&2
-            exit 1
+          else
+            user_tables=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT COUNT(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")
+            if [[ "$user_tables" != "0" ]]; then
+              echo "refusing cutover bootstrap: non-system schemas are not empty and not marked disposable" >&2
+              exit 1
+            fi
+            test "${MEDLOG_IT_PROVISION_MARKER}" = "1"
           fi
           psql -v ON_ERROR_STOP=1 "$DSN" -f "$ROOT/api-pacs/internal/medlog/cutover_pg_bootstrap.sql"
           marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")

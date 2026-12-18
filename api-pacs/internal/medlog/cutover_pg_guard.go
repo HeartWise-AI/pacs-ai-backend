@@ -17,6 +17,10 @@ const (
 	EnvAllowDestructiveCutoverPG = "MEDLOG_IT_ALLOW_DESTRUCTIVE"
 	// EnvCutoverPGDSN is the disposable Postgres DSN for cutover_pg tests.
 	EnvCutoverPGDSN = "MEDLOG_IT_PG_DSN"
+	// EnvProvisionDisposableMarker allows creating cutover_pg_disposable_marker
+	// on a harness- or CI-provisioned empty database. Never implied by
+	// MEDLOG_IT_ALLOW_DESTRUCTIVE alone; never set for inherited DSNs.
+	EnvProvisionDisposableMarker = "MEDLOG_IT_PROVISION_MARKER"
 
 	disposableMarkerTable = "cutover_pg_disposable_marker"
 	disposableMarkerValue = "MEDLOG_CUTOVER_PG_DISPOSABLE"
@@ -59,9 +63,11 @@ func RequireDisposableCutoverDB(ctx context.Context, db *sqlx.DB, dsn string) er
 	return nil
 }
 
-// AssertSafeToBootstrapCutoverPG allows bootstrap only when the public schema
-// is empty or already contains the disposable marker sentinel. Must be called
-// BEFORE applying cutover_pg_bootstrap.sql.
+// AssertSafeToBootstrapCutoverPG allows bootstrap only when:
+//   - the disposable marker sentinel already exists, OR
+//   - MEDLOG_IT_PROVISION_MARKER=1 AND every non-system schema is empty.
+// Inherited DSNs must already possess the marker; never auto-create it from
+// MEDLOG_IT_ALLOW_DESTRUCTIVE alone. Must run BEFORE cutover_pg_bootstrap.sql.
 func AssertSafeToBootstrapCutoverPG(ctx context.Context, db *sqlx.DB, dsn string) error {
 	if err := ValidateDisposableCutoverDSN(dsn); err != nil {
 		return err
@@ -79,12 +85,16 @@ func AssertSafeToBootstrapCutoverPG(ctx context.Context, db *sqlx.DB, dsn string
 	if markerTables > 0 {
 		return RequireDisposableCutoverDB(ctx, db, dsn)
 	}
-	var publicTables int
-	if err := db.QueryRowxContext(ctx, `
-		SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`).Scan(&publicTables); err != nil {
+	if strings.TrimSpace(os.Getenv(EnvProvisionDisposableMarker)) != "1" {
 		return ErrCutoverPGNotDisposable
 	}
-	if publicTables != 0 {
+	var userTables int
+	if err := db.QueryRowxContext(ctx, `
+		SELECT COUNT(*) FROM pg_tables
+		 WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`).Scan(&userTables); err != nil {
+		return ErrCutoverPGNotDisposable
+	}
+	if userTables != 0 {
 		return ErrCutoverPGNotDisposable
 	}
 	return nil

@@ -93,8 +93,63 @@ func TestCutoverPGRejectsUnmarkedRealDatabase(t *testing.T) {
 	if err := RequireDisposableCutoverDB(context.Background(), db, unmarkedDSN); err == nil {
 		t.Fatal("unmarked database must fail RequireDisposableCutoverDB")
 	}
+	t.Setenv(EnvProvisionDisposableMarker, "1")
 	if err := AssertSafeToBootstrapCutoverPG(context.Background(), db, unmarkedDSN); err == nil {
 		t.Fatal("non-empty unmarked database must refuse bootstrap")
+	}
+}
+
+func TestCutoverPGRejectsEmptyPublicWithOtherSchemaTables(t *testing.T) {
+	admin := openCutoverPG(t)
+	dbName := "cutover_pg_o" + uuid.NewString()[:8]
+	for _, r := range dbName {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			t.Fatalf("unsafe temp db name %s", dbName)
+		}
+	}
+	if _, err := admin.Exec("CREATE DATABASE " + dbName); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)")
+	})
+	unmarkedDSN := rewritePostgresDBName(t, cutoverPGDSN(t), dbName)
+	_ = stdlib.GetDefaultDriver()
+	db, err := sqlx.Open("pgx", unmarkedDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE SCHEMA app_data; CREATE TABLE app_data.patients (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvProvisionDisposableMarker, "1")
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), db, unmarkedDSN); err == nil {
+		t.Fatal("empty public with other-schema tables must refuse bootstrap")
+	}
+	t.Setenv(EnvProvisionDisposableMarker, "")
+	if err := AssertSafeToBootstrapCutoverPG(context.Background(), db, unmarkedDSN); err == nil {
+		t.Fatal("inherited unmarked DB must refuse without PROVISION_MARKER")
+	}
+	var publicTables, markerTables int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'`).Scan(&publicTables); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_name=$1`, disposableMarkerTable).Scan(&markerTables); err != nil {
+		t.Fatal(err)
+	}
+	if publicTables != 0 || markerTables != 0 {
+		t.Fatalf("bootstrap must leave DB unmodified public=%d marker=%d", publicTables, markerTables)
+	}
+	var patients int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_data.patients`).Scan(&patients); err != nil {
+		t.Fatal(err)
+	}
+	if patients != 0 {
+		t.Fatal("app_data.patients must remain untouched")
 	}
 }
 
@@ -192,6 +247,17 @@ func TestCutoverPGWrongSiteA5FencedWhenAnyGateNonInactive(t *testing.T) {
 	}
 }
 
+func requireEmptyDeploymentEvidence(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	requireDisposableDB(t, db)
+	if _, err := db.Exec(`DELETE FROM medlog_deployment_intents`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM medlog_outbox WHERE event_type = 'deployment'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCutoverPGOverlappingIntentVsRollbackBothOrderings(t *testing.T) {
 	db := openCutoverPG(t)
 	db2 := openSecondCutoverPG(t)
@@ -199,6 +265,7 @@ func TestCutoverPGOverlappingIntentVsRollbackBothOrderings(t *testing.T) {
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
 	requireEmptyGates(t, db)
+	requireEmptyDeploymentEvidence(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -257,7 +324,8 @@ func TestCutoverPGOverlappingIntentVsRollbackBothOrderings(t *testing.T) {
 	t.Run("rollback_first", func(t *testing.T) {
 		cleanCutoverSite(t, db, site)
 		requireEmptyA5(t, db)
-	requireEmptyGates(t, db)
+		requireEmptyGates(t, db)
+		requireEmptyDeploymentEvidence(t, db)
 		token2 := uuid.NewString()
 		if _, err := store.BeginQuiesce(context.Background(), site, token2, now, time.Minute); err != nil {
 			t.Fatal(err)
@@ -806,4 +874,294 @@ func TestCutoverPGDowngradeGuardedAndReapply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCutoverPGRejectsNoncanonicalSiteIDsAndRollbackIgnoresSpelling(t *testing.T) {
+	db := openCutoverPG(t)
+	site := "mhi"
+	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
+	if _, err := db.Exec(`DELETE FROM medlog_outbox WHERE event_type='deployment'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM medlog_deployment_intents`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	store := &PostgresCutoverStore{DB: db}
+	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Activate(context.Background(), site, token, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badSite := range []string{"MHI", " mhi ", "Mhi"} {
+		_, err := db.Exec(`
+			INSERT INTO medlog_outbox (
+				event_id, tenant_id, event_type, run_id, event_time, producer,
+				site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+				source, dedupe_key, request_digest
+			) VALUES (
+				$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
+				$3, 'op-canon', 1, 'committed', $4,
+				'{}'::jsonb, $5, $4
+			)`,
+			uuid.NewString(), "deploy:op:op-canon-"+uuid.NewString()[:8], badSite,
+			strings.Repeat("c", 64), "dedupe-canon-"+uuid.NewString(),
+		)
+		if err == nil || !strings.Contains(err.Error(), "MEDLOG_WRITER_FENCED") {
+			t.Fatalf("outbox site_id=%q must be rejected, err=%v", badSite, err)
+		}
+		_, err = db.Exec(`
+			INSERT INTO medlog_deployment_intents (
+				event_id, site_id, tenant_id, operation_id, operation_seq, fact_kind,
+				payload_digest, state, document, dedupe_key
+			) VALUES (
+				$1, $2, 'tenant-a', 'op-canon-intent', 1, 'committed',
+				$3, 'intent_persisted', '{}'::jsonb, $4
+			)`,
+			uuid.NewString(), badSite, strings.Repeat("c", 64), "dedupe-intent-"+uuid.NewString(),
+		)
+		if err == nil || !strings.Contains(err.Error(), "MEDLOG_WRITER_FENCED") {
+			t.Fatalf("intent site_id=%q must be rejected, err=%v", badSite, err)
+		}
+	}
+
+	_, err := db.Exec(`ALTER TABLE medlog_outbox DISABLE TRIGGER trigger_medlog_outbox_deployment_cutover_gate`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest
+		) VALUES (
+			$1, 'tenant-a', 'deployment', $2, now(), 'api-pacs',
+			'MHI', 'op-legacy', 1, 'committed', $3,
+			'{}'::jsonb, $4, $3
+		)`,
+		uuid.NewString(), "deploy:op:op-legacy", strings.Repeat("c", 64), "dedupe-legacy",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`ALTER TABLE medlog_outbox ENABLE TRIGGER trigger_medlog_outbox_deployment_cutover_gate`)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM medlog_outbox WHERE operation_id='op-legacy'`)
+		_, _ = db.Exec(`ALTER TABLE medlog_outbox ENABLE TRIGGER trigger_medlog_outbox_deployment_cutover_gate`)
+	})
+
+	_, err = store.ClearActiveWhenEmpty(context.Background(), site, now)
+	if err == nil || err.Error() != ReasonHistorySplit {
+		t.Fatalf("ClearActiveWhenEmpty must see differently-spelled deployment row, err=%v", err)
+	}
+	svc := &CutoverService{
+		Store: store, A5: &deploymentaudit.MemoryPreflight{SchemaPresent: true},
+		SiteID: site, Now: func() time.Time { return now },
+	}
+	gate, err := svc.Rollback(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != CutoverRollbackReview {
+		t.Fatalf("rollback must enter review when any deployment evidence exists, state=%s", gate.State)
+	}
+}
+
+func TestCutoverPGClinicalTenantDiscovery(t *testing.T) {
+	db := openCutoverPG(t)
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
+	store := &PostgresCutoverStore{DB: db}
+	_, _ = db.Exec(`DELETE FROM medlog_chain`)
+	_, _ = db.Exec(`DELETE FROM medlog_outbox`)
+
+	missing := "tenant-clin-missing-" + uuid.NewString()[:8]
+	_, err := db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			document, hash, chain_seq, prev_hash, received_time
+		) VALUES (
+			$1, $2, 'human-output', $3, now(), 'api-pacs',
+			'{}'::jsonb, $4, 1, $5, now()
+		)`,
+		uuid.NewString(), missing, "run-missing", strings.Repeat("ab", 32), GenesisHash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.VerifyAllLocalChains(context.Background()); err == nil {
+		t.Fatal("clinical-only sealed history without chain head must fail readiness")
+	}
+	_, _ = db.Exec(`DELETE FROM medlog_outbox WHERE tenant_id=$1`, missing)
+
+	valid := "tenant-clin-valid-" + uuid.NewString()[:8]
+	_, err = db.Exec(`INSERT INTO medlog_chain (tenant_id, last_seq, last_hash) VALUES ($1, 0, $2)`,
+		valid, GenesisHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.VerifyAllLocalChains(context.Background()); err != nil {
+		t.Fatalf("valid clinical-only genesis chain must pass: %v", err)
+	}
+	_, _ = db.Exec(`DELETE FROM medlog_chain WHERE tenant_id=$1`, valid)
+
+	site := "pg-clin-mix-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	requireEmptyGates(t, db)
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Activate(context.Background(), site, token, now); err != nil {
+		t.Fatal(err)
+	}
+	mixed := "tenant-clin-mix-" + uuid.NewString()[:8]
+	raw := sealedDeploymentRaw(t, A5KindTransition, 1)
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			site_id, operation_id, operation_seq, fact_kind, deployment_payload_digest,
+			source, dedupe_key, request_digest, document, hash, chain_seq, prev_hash
+		) VALUES (
+			$1, $2, 'deployment', $3, now(), 'api-pacs',
+			$4, 'op-mix', 1, 'committed', $5,
+			'{}'::jsonb, $6, $5, CAST($7 AS jsonb), $8, 1, $9
+		)`,
+		uuid.NewString(), mixed, "deploy:op:op-mix", site, strings.Repeat("c", 64),
+		"dedupe-mix", string(raw), strings.Repeat("ab", 32), GenesisHash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO medlog_outbox (
+			event_id, tenant_id, event_type, run_id, event_time, producer,
+			document, hash, chain_seq, prev_hash, received_time
+		) VALUES (
+			$1, $2, 'human-output', $3, now(), 'api-pacs',
+			'{}'::jsonb, $4, 2, $5, now()
+		)`,
+		uuid.NewString(), mixed, "run-mix-clin", strings.Repeat("cd", 32), strings.Repeat("ab", 32),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.VerifyAllLocalChains(context.Background()); err == nil {
+		t.Fatal("mixed clinical+deployment without matching chain head must fail")
+	}
+	_, _ = db.Exec(`DELETE FROM medlog_outbox WHERE tenant_id=$1`, mixed)
+	cleanCutoverSite(t, db, site)
+	requireEmptyGates(t, db)
+
+	_, _ = db.Exec(`DELETE FROM medlog_chain`)
+	_, _ = db.Exec(`DELETE FROM medlog_outbox`)
+	for i := 0; i < 40; i++ {
+		tenant := fmt.Sprintf("tenant-clin-bulk-%02d-%s", i, uuid.NewString()[:4])
+		if i == 37 {
+			_, err := db.Exec(`
+				INSERT INTO medlog_outbox (
+					event_id, tenant_id, event_type, run_id, event_time, producer,
+					document, hash, chain_seq, prev_hash, received_time
+				) VALUES (
+					$1, $2, 'human-output', $3, now(), 'api-pacs',
+					'{}'::jsonb, $4, 1, $5, now()
+				)`,
+				uuid.NewString(), tenant, "run-bulk", strings.Repeat("ef", 32), GenesisHash,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		_, err := db.Exec(`INSERT INTO medlog_chain (tenant_id, last_seq, last_hash) VALUES ($1, 0, $2)`,
+			tenant, GenesisHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.VerifyAllLocalChains(context.Background()); err == nil {
+		t.Fatal("corrupted clinical-only tenant #38 must fail readiness")
+	}
+	_, _ = db.Exec(`DELETE FROM medlog_outbox`)
+	_, _ = db.Exec(`DELETE FROM medlog_chain`)
+}
+
+func TestCutoverPGDowngradeBlocksBehindSitesAdvisoryLock(t *testing.T) {
+	db := openCutoverPG(t)
+	db2 := openSecondCutoverPG(t)
+	site := "pg-down-lock-" + uuid.NewString()[:8]
+	cleanCutoverSite(t, db, site)
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
+	if _, err := db.Exec(`DELETE FROM medlog_outbox WHERE event_type='deployment'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM medlog_deployment_intents`); err != nil {
+		t.Fatal(err)
+	}
+
+	downSQL, err := os.ReadFile(migrationPath(t, "000030_deployment_audit_cutover.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx1, err := db.Beginx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx1.Rollback() }()
+	if _, err := tx1.Exec(`SELECT pg_advisory_xact_lock(hashtext($1))`, "deployment_audit_cutover:__sites__"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	token := uuid.NewString()
+	if _, err := tx1.Exec(`
+		INSERT INTO deployment_audit_cutover (site_id, generation, state, quiesce_token, quiesce_expires_at, updated_at)
+		VALUES ($1, 0, 'quiescing', CAST($2 AS uuid), $3, $4)
+		ON CONFLICT (site_id) DO UPDATE
+		   SET state = 'quiescing', quiesce_token = EXCLUDED.quiesce_token,
+		       quiesce_expires_at = EXCLUDED.quiesce_expires_at, updated_at = EXCLUDED.updated_at`,
+		site, token, now.Add(time.Minute), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := db2.Exec(string(downSQL))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("downgrade must block on __sites__ advisory lock, returned early: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if err == nil {
+		t.Fatal("downgrade must refuse after seeing non-inactive gate")
+	}
+	if !strings.Contains(err.Error(), "refusing 000030 downgrade") {
+		t.Fatalf("unexpected downgrade err=%v", err)
+	}
+	ok, err := (&PostgresCutoverStore{DB: db}).FenceTriggersReady(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("triggers must remain after refused downgrade ok=%v err=%v", ok, err)
+	}
+	var state string
+	if err := db.Get(&state, `SELECT state FROM deployment_audit_cutover WHERE site_id=$1`, site); err != nil {
+		t.Fatal(err)
+	}
+	if state != CutoverQuiescing {
+		t.Fatalf("gate state=%s", state)
+	}
+	cleanCutoverSite(t, db, site)
+	requireEmptyGates(t, db)
 }

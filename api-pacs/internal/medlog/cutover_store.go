@@ -110,6 +110,8 @@ const (
 
 	// Atomic clear: gate flip and emptiness checks share one statement so a
 	// concurrent MedLog append cannot race between COUNT and UPDATE.
+	// Single-site DB: ANY deployment outbox / unresolved intent blocks clear,
+	// regardless of site_id spelling (noncanonical rows must not evade rollback).
 	sqlCutoverClearActiveEmpty = `
 		UPDATE deployment_audit_cutover
 		   SET state = 'inactive',
@@ -123,12 +125,11 @@ const (
 		   AND NOT EXISTS (
 		         SELECT 1 FROM medlog_outbox
 		          WHERE event_type = 'deployment'
-		            AND site_id = :site_id
 		       )
 		   AND NOT EXISTS (
 		         SELECT 1 FROM medlog_deployment_intents
-		          WHERE site_id = :site_id
-		            AND state <> 'acknowledged'
+		          WHERE state <> 'acknowledged'
+		             OR COALESCE(last_error_code, '') = 'RETRIES_EXHAUSTED'
 		       )
 		RETURNING site_id, generation, state,
 		          COALESCE(CAST(quiesce_token AS text), '') AS quiesce_token,
@@ -151,32 +152,30 @@ const (
 		          COALESCE(last_reason_code, '') AS last_reason_code,
 		          updated_at`
 
+	// Single-site: count every deployment row regardless of site_id spelling.
 	sqlCutoverCountDeploymentOutbox = `
 		SELECT COUNT(*) FROM medlog_outbox
-		 WHERE event_type = 'deployment'
-		   AND site_id = :site_id`
+		 WHERE event_type = 'deployment'`
 
 	// Automatically recoverable open intents (worker may still retry).
 	sqlCutoverCountActionableIntents = `
 		SELECT COUNT(*) FROM medlog_deployment_intents
-		 WHERE site_id = :site_id
-		   AND state NOT IN ('acknowledged', 'quarantined')
+		 WHERE state NOT IN ('acknowledged', 'quarantined')
 		   AND COALESCE(last_error_code, '') <> 'RETRIES_EXHAUSTED'`
 
 	// Unresolved integrity conflicts: quarantined or RETRIES_EXHAUSTED rows
 	// that must be explicitly resolved before cutover/rollback.
 	sqlCutoverCountIntegrityConflictIntents = `
 		SELECT COUNT(*) FROM medlog_deployment_intents
-		 WHERE site_id = :site_id
-		   AND (
-		         state = 'quarantined'
-		      OR COALESCE(last_error_code, '') = 'RETRIES_EXHAUSTED'
-		       )`
+		 WHERE state = 'quarantined'
+		    OR COALESCE(last_error_code, '') = 'RETRIES_EXHAUSTED'`
 
+	// Discover every tenant with sealed clinical or deployment history plus
+	// chain heads so missing clinical-only chain rows still fail readiness.
 	sqlCutoverListTenants = `
 		SELECT DISTINCT tenant_id FROM (
 		    SELECT tenant_id FROM medlog_outbox
-		     WHERE event_type = 'deployment' AND hash IS NOT NULL
+		     WHERE hash IS NOT NULL
 		    UNION
 		    SELECT tenant_id FROM medlog_chain
 		) tenants
@@ -463,36 +462,24 @@ func (store *PostgresCutoverStore) EnterRollbackReview(ctx context.Context, site
 }
 
 func (store *PostgresCutoverStore) CountDeploymentOutbox(ctx context.Context, siteID string) (int64, error) {
-	compiled, args, err := sqlx.Named(sqlCutoverCountDeploymentOutbox, map[string]interface{}{"site_id": siteID})
-	if err != nil {
-		return 0, err
-	}
-	compiled = store.DB.Rebind(compiled)
+	_ = siteID
 	var count int64
-	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&count)
+	err := store.DB.QueryRowxContext(ctx, sqlCutoverCountDeploymentOutbox).Scan(&count)
 	return count, err
 }
 
 func (store *PostgresCutoverStore) CountActionableIntents(ctx context.Context, siteID string, now time.Time) (int64, error) {
+	_ = siteID
 	_ = now
-	compiled, args, err := sqlx.Named(sqlCutoverCountActionableIntents, map[string]interface{}{"site_id": siteID})
-	if err != nil {
-		return 0, err
-	}
-	compiled = store.DB.Rebind(compiled)
 	var count int64
-	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&count)
+	err := store.DB.QueryRowxContext(ctx, sqlCutoverCountActionableIntents).Scan(&count)
 	return count, err
 }
 
 func (store *PostgresCutoverStore) CountIntegrityConflictIntents(ctx context.Context, siteID string) (int64, error) {
-	compiled, args, err := sqlx.Named(sqlCutoverCountIntegrityConflictIntents, map[string]interface{}{"site_id": siteID})
-	if err != nil {
-		return 0, err
-	}
-	compiled = store.DB.Rebind(compiled)
+	_ = siteID
 	var count int64
-	err = store.DB.QueryRowxContext(ctx, compiled, args...).Scan(&count)
+	err := store.DB.QueryRowxContext(ctx, sqlCutoverCountIntegrityConflictIntents).Scan(&count)
 	return count, err
 }
 
@@ -694,6 +681,7 @@ func (store *PostgresCutoverStore) scanGate(
 type MemoryCutoverStore struct {
 	mu                 sync.Mutex
 	SchemaOK           bool
+	SchemaErr          error
 	MedLogSchemaOK     bool
 	HealthyErr         error
 	GateBySite         map[string]CutoverGate
@@ -727,6 +715,9 @@ func (m *MemoryCutoverStore) Healthy(context.Context) error {
 }
 
 func (m *MemoryCutoverStore) SchemaReady(context.Context) (bool, error) {
+	if m.SchemaErr != nil {
+		return false, m.SchemaErr
+	}
 	return m.SchemaOK, nil
 }
 
@@ -850,8 +841,20 @@ func (m *MemoryCutoverStore) ClearActiveWhenEmpty(_ context.Context, siteID stri
 	if !ok || (gate.State != CutoverActive && gate.State != CutoverRollbackReview) {
 		return CutoverGate{}, errors.New(ReasonNotActive)
 	}
-	if m.DeploymentCount[siteID] > 0 || m.ActionableIntents[siteID] > 0 || m.IntegrityConflicts[siteID] > 0 {
-		return CutoverGate{}, errors.New(ReasonHistorySplit)
+	for _, n := range m.DeploymentCount {
+		if n > 0 {
+			return CutoverGate{}, errors.New(ReasonHistorySplit)
+		}
+	}
+	for _, n := range m.ActionableIntents {
+		if n > 0 {
+			return CutoverGate{}, errors.New(ReasonHistorySplit)
+		}
+	}
+	for _, n := range m.IntegrityConflicts {
+		if n > 0 {
+			return CutoverGate{}, errors.New(ReasonHistorySplit)
+		}
 	}
 	gate.State = CutoverInactive
 	gate.QuiesceToken = ""
@@ -881,15 +884,30 @@ func (m *MemoryCutoverStore) EnterRollbackReview(_ context.Context, siteID, reas
 }
 
 func (m *MemoryCutoverStore) CountDeploymentOutbox(_ context.Context, siteID string) (int64, error) {
-	return m.DeploymentCount[siteID], nil
+	_ = siteID
+	var total int64
+	for _, n := range m.DeploymentCount {
+		total += n
+	}
+	return total, nil
 }
 
 func (m *MemoryCutoverStore) CountActionableIntents(_ context.Context, siteID string, _ time.Time) (int64, error) {
-	return m.ActionableIntents[siteID], nil
+	_ = siteID
+	var total int64
+	for _, n := range m.ActionableIntents {
+		total += n
+	}
+	return total, nil
 }
 
 func (m *MemoryCutoverStore) CountIntegrityConflictIntents(_ context.Context, siteID string) (int64, error) {
-	return m.IntegrityConflicts[siteID], nil
+	_ = siteID
+	var total int64
+	for _, n := range m.IntegrityConflicts {
+		total += n
+	}
+	return total, nil
 }
 
 func (m *MemoryCutoverStore) ListTenantIDsForLocalVerify(context.Context, int) ([]string, error) {
