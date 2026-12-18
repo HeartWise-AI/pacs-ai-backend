@@ -304,19 +304,23 @@ Additive table `deployment_audit_cutover` (site_id, generation, state:
 `inactive` | `quiescing` | `active` | `rollback_review`) plus **database-level
 writer fences**:
 
-- `BEFORE INSERT` on `deployment_audit_outbox` raises `A5_WRITER_FENCED` unless
-  the site gate is missing (legacy) or `inactive`. Blank/`unknown` `site_id`
-  values are fenced when **any** site gate is non-`inactive`.
-- `BEFORE INSERT` on `medlog_outbox` for `event_type='deployment'` raises
-  `MEDLOG_WRITER_FENCED` unless the site gate is `active`.
+- Single-site DB: at most one non-`inactive` gate row.
+- `BEFORE INSERT` on `deployment_audit_outbox` raises `A5_WRITER_FENCED` when
+  **any** gate is non-`inactive` (blocks blank/`unknown` and wrong explicit
+  `site_id` from stale replicas).
+- `BEFORE INSERT` on `medlog_outbox` (`event_type='deployment'`) and
+  `medlog_deployment_intents` raises `MEDLOG_WRITER_FENCED` unless there is
+  exactly one `active` gate whose normalized `site_id` matches the insert.
 
 These triggers hold against stale/pre-A7.4 binaries that never call the Go
 fence. Lock order is deadlock-free: `pg_advisory_xact_lock(__sites__)`, then
 per-site advisory, then `SELECT … FOR SHARE` on the gate row so Activate/Clear
 wait for in-flight inserts (and inserts wait for gate transitions). Go
-`BeginQuiesce`/`Activate` recheck A5 emptiness inside the same locked
-transaction. Downgrade drops only the cutover table and these
-triggers/functions; it does not delete A5 or MedLog evidence.
+`BeginQuiesce`/`Activate` recheck A5 emptiness (all sites) inside the same
+locked transaction. Downgrade refuses while any gate is non-`inactive` or
+MedLog deployment evidence/unresolved intents remain; otherwise it drops only
+the cutover table and fences. Disposable `cutover_pg` tests require loopback
+DSN + `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + `cutover_pg_disposable_marker`.
 
 ### Read-only preflight
 

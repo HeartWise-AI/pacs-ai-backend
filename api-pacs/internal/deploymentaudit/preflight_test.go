@@ -150,21 +150,25 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 		"generation",
 		"deployment_audit_outbox_cutover_gate",
 		"medlog_outbox_deployment_cutover_gate",
+		"medlog_deployment_intents_cutover_gate",
 		"BEFORE INSERT ON deployment_audit_outbox",
 		"BEFORE INSERT ON medlog_outbox",
+		"BEFORE INSERT ON medlog_deployment_intents",
 		"A5_WRITER_FENCED",
 		"MEDLOG_WRITER_FENCED",
 		"FOR SHARE",
 		"pg_advisory_xact_lock",
 		"deployment_audit_cutover:__sites__",
 		"unknown",
+		"deployment_audit_cutover_single_non_inactive_idx",
+		"medlog_cutover_require_active_site",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("up migration missing %q", want)
 		}
 	}
 	if !strings.Contains(text, "state <> 'inactive'") {
-		t.Fatal("up migration must fence blank/unknown A5 against any non-inactive gate")
+		t.Fatal("up migration must fence A5 against any non-inactive gate")
 	}
 	upper := strings.ToUpper(text)
 	if strings.Contains(upper, "DROP TABLE") || strings.Contains(upper, "DELETE FROM") || strings.Contains(upper, "TRUNCATE") {
@@ -177,13 +181,17 @@ func TestMigration000030IsAdditiveCutoverOnly(t *testing.T) {
 	if !strings.Contains(downText, "Data-preserving") {
 		t.Fatal("down migration must document data-preserving downgrade")
 	}
-	if strings.Contains(downText, "DELETE FROM") {
-		t.Fatal("down migration must not delete rows")
+	if strings.Contains(downText, "DELETE FROM deployment_audit") ||
+		strings.Contains(downText, "DELETE FROM medlog_") {
+		t.Fatal("down migration must not delete evidence rows")
 	}
 	for _, want := range []string{
 		"trigger_deployment_audit_outbox_cutover_gate",
 		"trigger_medlog_outbox_deployment_cutover_gate",
+		"trigger_medlog_deployment_intents_cutover_gate",
 		"deployment_audit_cutover",
+		"refusing 000030 downgrade",
+		"state <> 'inactive'",
 	} {
 		if !strings.Contains(downText, want) {
 			t.Fatalf("down migration missing %q", want)

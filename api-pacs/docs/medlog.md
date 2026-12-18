@@ -553,25 +553,19 @@ MedLog deployment writer.
 
 ## A7.4 initial MedLog deployment cutover
 
-Database fence (migration `000030`): `BEFORE INSERT` triggers reject A5 outbox
-rows unless the site gate is missing/`inactive`, and reject MedLog
-`event_type=deployment` inserts unless the gate is `active`. Blank/`unknown`
-A5 `site_id` is fenced when any gate is non-`inactive`. Triggers and Go
-mutations take `__sites__` then per-site `pg_advisory_xact_lock`, then
-`SELECT … FOR SHARE` on the gate row so Activate/Clear serialize with writers;
-`BeginQuiesce`/`Activate` recheck A5 emptiness under those locks. Preflight and
-`GateSnapshot` use read-only `PeekGate` (no expiry `UPDATE`). Expired quiesce
-returns to `inactive` on mutating paths only (never auto-activates) and may be
-aborted without the original token. Rollback clears `active` only when
-deployment outbox and **all non-acknowledged intents** (including quarantined and
-`RETRIES_EXHAUSTED`) are empty in the same statement; otherwise
-`rollback_review`. Preflight separates automatically recoverable open intents
-(`MEDLOG_UNRESOLVED_INTENTS`) from integrity conflicts
-(`MEDLOG_UNRESOLVED_INTEGRITY`). History follows the durable gate (`active` /
-`rollback_review` → MedLog), not env alone. `PACS_SITE_ID` is required for
-cutover preflight/activation; legacy A5 sites without it keep writing while the
-gate is inactive. Disposable Postgres coverage: `internal/medlog/cutover_pg.sh`
-and the `postgres-cutover` PR workflow job (`//go:build cutover_pg`).
+Database fence (migration `000030`): single-site cutover; A5 inserts are fenced
+when **any** gate is non-`inactive`; MedLog deployment outbox **and** intent
+inserts require exactly one matching `active` gate. Triggers/Go mutations take
+`__sites__` then per-site advisory locks then `FOR SHARE`. Preflight verifies
+enabled fence triggers, UNION chain/outbox tenants (no 32-tenant cap), and both
+chain inconsistency directions under `REPEATABLE READ`. Preflight/`GateSnapshot`
+use read-only `PeekGate`. History skips unsealed/rejected rows; unset
+`PACS_SITE_ID` keeps A5 history only while every gate is `inactive`, otherwise
+fail-closed to MedLog. A5 forwarder retires only on durable
+`active`/`rollback_review`, never from env=`medlog` alone. Downgrade is refused
+while cutover is non-`inactive` or MedLog deployment evidence remains.
+Disposable Postgres: loopback + `MEDLOG_IT_ALLOW_DESTRUCTIVE=1` + marker table
+(`cutover_pg.sh` / `postgres-cutover` CI).
 
 A7.4 finalizes MedLog as the authoritative **new** deployment audit writer for
 sites whose A5 outbox/chain are verified empty. It does **not** import or replay

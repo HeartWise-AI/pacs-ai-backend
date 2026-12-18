@@ -174,11 +174,39 @@ const (
 		       )`
 
 	sqlCutoverListTenants = `
-		SELECT DISTINCT tenant_id FROM medlog_outbox
-		 WHERE hash IS NOT NULL
-		   AND (CAST(:after_tenant AS text) IS NULL OR tenant_id > :after_tenant)
+		SELECT DISTINCT tenant_id FROM (
+		    SELECT tenant_id FROM medlog_outbox
+		     WHERE event_type = 'deployment' AND hash IS NOT NULL
+		    UNION
+		    SELECT tenant_id FROM medlog_chain
+		) tenants
+		 WHERE CAST(:after_tenant AS text) IS NULL OR tenant_id > :after_tenant
 		 ORDER BY tenant_id
 		 LIMIT :limit`
+
+	sqlCutoverFenceTriggersReady = `
+		SELECT COUNT(*) FROM pg_trigger t
+		 JOIN pg_class c ON c.oid = t.tgrelid
+		 JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = 'public'
+		   AND NOT t.tgisinternal
+		   AND t.tgenabled <> 'D'
+		   AND t.tgname IN (
+		         'trigger_deployment_audit_outbox_cutover_gate',
+		         'trigger_medlog_outbox_deployment_cutover_gate',
+		         'trigger_medlog_deployment_intents_cutover_gate'
+		       )`
+
+	sqlCutoverAnyNonInactive = `
+		SELECT EXISTS (
+		    SELECT 1 FROM deployment_audit_cutover WHERE state <> 'inactive'
+		)`
+
+	sqlCutoverAnyDurable = `
+		SELECT EXISTS (
+		    SELECT 1 FROM deployment_audit_cutover
+		     WHERE state IN ('active', 'rollback_review')
+		)`
 
 	// Taken inside MedLog deployment append transactions so Activate/Quiesce
 	// row UPDATEs serialize against writers (FOR SHARE vs FOR UPDATE).
@@ -498,24 +526,22 @@ func (store *PostgresCutoverStore) ListTenantIDsForLocalVerify(ctx context.Conte
 	}
 }
 
-func (store *PostgresCutoverStore) VerifyLocalTenantChain(ctx context.Context, tenantID string) error {
+func (store *PostgresCutoverStore) verifyLocalTenantChainQuerier(
+	ctx context.Context,
+	q gateQuerier,
+	selecter interface {
+		SelectContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
+	},
+	tenantID string,
+) error {
 	compiled, args, err := sqlx.Named(sqlCutoverLocalChainDocs, map[string]interface{}{"tenant_id": tenantID})
 	if err != nil {
 		return err
 	}
 	compiled = store.DB.Rebind(compiled)
 	var docs [][]byte
-	if err := store.DB.SelectContext(ctx, &docs, compiled, args...); err != nil {
+	if err := selecter.SelectContext(ctx, &docs, compiled, args...); err != nil {
 		return err
-	}
-	if len(docs) == 0 {
-		return nil
-	}
-	verifier := NewVerifier(0, GenesisHash)
-	for _, raw := range docs {
-		if err := verifier.Add(raw); err != nil {
-			return errors.New(ReasonMedLogChainInvalid)
-		}
 	}
 	headCompiled, headArgs, err := sqlx.Named(sqlCutoverLocalChainHead, map[string]interface{}{"tenant_id": tenantID})
 	if err != nil {
@@ -524,17 +550,104 @@ func (store *PostgresCutoverStore) VerifyLocalTenantChain(ctx context.Context, t
 	headCompiled = store.DB.Rebind(headCompiled)
 	var lastSeq int64
 	var lastHash string
-	if err := store.DB.QueryRowxContext(ctx, headCompiled, headArgs...).Scan(&lastSeq, &lastHash); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	headErr := q.QueryRowxContext(ctx, headCompiled, headArgs...).Scan(&lastSeq, &lastHash)
+	if errors.Is(headErr, sql.ErrNoRows) {
+		if len(docs) == 0 {
+			return nil
+		}
+		return errors.New(ReasonMedLogChainInvalid)
+	}
+	if headErr != nil {
+		return headErr
+	}
+	advanced := lastSeq > 0 || (lastHash != "" && lastHash != GenesisHash)
+	if len(docs) == 0 {
+		if advanced {
 			return errors.New(ReasonMedLogChainInvalid)
 		}
-		return err
+		return nil
+	}
+	verifier := NewVerifier(0, GenesisHash)
+	for _, raw := range docs {
+		if err := verifier.Add(raw); err != nil {
+			return errors.New(ReasonMedLogChainInvalid)
+		}
 	}
 	report := verifier.Report()
 	if report.LastSeq != lastSeq || report.LastHash != lastHash {
 		return errors.New(ReasonMedLogChainInvalid)
 	}
 	return nil
+}
+
+func (store *PostgresCutoverStore) VerifyLocalTenantChain(ctx context.Context, tenantID string) error {
+	return store.verifyLocalTenantChainQuerier(ctx, store.DB, store.DB, tenantID)
+}
+
+func (store *PostgresCutoverStore) VerifyAllLocalChains(ctx context.Context) (int, error) {
+	tx, err := store.DB.BeginTxx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const pageSize = 32
+	var (
+		all         []string
+		afterTenant interface{}
+	)
+	for {
+		compiled, args, err := sqlx.Named(sqlCutoverListTenants, map[string]interface{}{
+			"after_tenant": afterTenant,
+			"limit":        pageSize,
+		})
+		if err != nil {
+			return 0, err
+		}
+		compiled = store.DB.Rebind(compiled)
+		var page []string
+		if err := tx.SelectContext(ctx, &page, compiled, args...); err != nil {
+			return 0, err
+		}
+		all = append(all, page...)
+		if len(page) < pageSize {
+			break
+		}
+		afterTenant = page[len(page)-1]
+	}
+	for _, tenantID := range all {
+		if err := store.verifyLocalTenantChainQuerier(ctx, tx, tx, tenantID); err != nil {
+			return 0, err
+		}
+	}
+	return len(all), nil
+}
+
+func (store *PostgresCutoverStore) FenceTriggersReady(ctx context.Context) (bool, error) {
+	var count int
+	if err := store.DB.QueryRowxContext(ctx, sqlCutoverFenceTriggersReady).Scan(&count); err != nil {
+		return false, err
+	}
+	return count >= len(FenceTriggerNames()), nil
+}
+
+func (store *PostgresCutoverStore) AnyNonInactiveGate(ctx context.Context) (bool, error) {
+	var any bool
+	if err := store.DB.QueryRowxContext(ctx, sqlCutoverAnyNonInactive).Scan(&any); err != nil {
+		return false, err
+	}
+	return any, nil
+}
+
+func (store *PostgresCutoverStore) AnyDurableCutoverGate(ctx context.Context) (bool, error) {
+	var any bool
+	if err := store.DB.QueryRowxContext(ctx, sqlCutoverAnyDurable).Scan(&any); err != nil {
+		return false, err
+	}
+	return any, nil
 }
 
 type gateQuerier interface {
@@ -589,6 +702,7 @@ type MemoryCutoverStore struct {
 	IntegrityConflicts map[string]int64
 	Tenants            []string
 	ChainErrByTenant   map[string]error
+	FenceTriggersOK    bool
 	Writes             int
 }
 
@@ -596,6 +710,7 @@ func NewMemoryCutoverStore() *MemoryCutoverStore {
 	return &MemoryCutoverStore{
 		SchemaOK:           true,
 		MedLogSchemaOK:     true,
+		FenceTriggersOK:    true,
 		GateBySite:         map[string]CutoverGate{},
 		DeploymentCount:    map[string]int64{},
 		ActionableIntents:  map[string]int64{},
@@ -786,6 +901,45 @@ func (m *MemoryCutoverStore) VerifyLocalTenantChain(_ context.Context, tenantID 
 		return err
 	}
 	return nil
+}
+
+func (m *MemoryCutoverStore) VerifyAllLocalChains(ctx context.Context) (int, error) {
+	tenants, err := m.ListTenantIDsForLocalVerify(ctx, 32)
+	if err != nil {
+		return 0, err
+	}
+	for _, tenantID := range tenants {
+		if err := m.VerifyLocalTenantChain(ctx, tenantID); err != nil {
+			return 0, err
+		}
+	}
+	return len(tenants), nil
+}
+
+func (m *MemoryCutoverStore) FenceTriggersReady(context.Context) (bool, error) {
+	return m.FenceTriggersOK, nil
+}
+
+func (m *MemoryCutoverStore) AnyNonInactiveGate(_ context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, gate := range m.GateBySite {
+		if gate.State != CutoverInactive {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MemoryCutoverStore) AnyDurableCutoverGate(_ context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, gate := range m.GateBySite {
+		if gate.State == CutoverActive || gate.State == CutoverRollbackReview {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 var (

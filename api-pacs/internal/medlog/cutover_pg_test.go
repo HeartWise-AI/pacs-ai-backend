@@ -20,22 +20,29 @@ import (
 
 func cutoverPGDSN(t *testing.T) string {
 	t.Helper()
-	dsn := os.Getenv("MEDLOG_IT_PG_DSN")
+	dsn := os.Getenv(EnvCutoverPGDSN)
 	if dsn == "" {
 		t.Fatal("MEDLOG_IT_PG_DSN must be set for cutover_pg tests (CI / cutover_pg.sh)")
+	}
+	if err := ValidateDisposableCutoverDSN(dsn); err != nil {
+		t.Fatal(err)
 	}
 	return dsn
 }
 
 func openCutoverPG(t *testing.T) *sqlx.DB {
 	t.Helper()
+	dsn := cutoverPGDSN(t)
 	_ = stdlib.GetDefaultDriver()
-	db, err := sqlx.Open("pgx", cutoverPGDSN(t))
+	db, err := sqlx.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireDisposableCutoverDB(context.Background(), db, dsn); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -43,20 +50,12 @@ func openCutoverPG(t *testing.T) *sqlx.DB {
 
 func openSecondCutoverPG(t *testing.T) *sqlx.DB {
 	t.Helper()
-	_ = stdlib.GetDefaultDriver()
-	db, err := sqlx.Open("pgx", cutoverPGDSN(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := db.Ping(); err != nil {
-		t.Fatal(err)
-	}
-	return db
+	return openCutoverPG(t)
 }
 
 func cleanCutoverSite(t *testing.T, db *sqlx.DB, siteID string) {
 	t.Helper()
+	requireDisposableDB(t, db)
 	_, _ = db.Exec(`DELETE FROM medlog_deployment_intents WHERE site_id = $1`, siteID)
 	_, _ = db.Exec(`DELETE FROM medlog_outbox WHERE site_id = $1 AND event_type = 'deployment'`, siteID)
 	// A5 outbox is append-only (BEFORE DELETE trigger); disable for synthetic cleanup.
@@ -76,6 +75,13 @@ func cleanCutoverSite(t *testing.T, db *sqlx.DB, siteID string) {
 	_, _ = db.Exec(`DELETE FROM deployment_audit_cutover WHERE site_id = $1`, siteID)
 }
 
+func requireDisposableDB(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	if err := RequireDisposableCutoverDB(context.Background(), db, cutoverPGDSN(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // requireEmptyA5 clears every A5 outbox/chain row so locked BeginQuiesce/Activate
 // rechecks (which count all sites) can succeed.
 func requireEmptyA5(t *testing.T, db *sqlx.DB) {
@@ -83,11 +89,22 @@ func requireEmptyA5(t *testing.T, db *sqlx.DB) {
 	resetA5Tables(t, db)
 }
 
+// requireEmptyGates clears every cutover gate so the single-non-inactive index
+// and A5 global fence start from a clean inactive database.
+func requireEmptyGates(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	requireDisposableDB(t, db)
+	if _, err := db.Exec(`DELETE FROM deployment_audit_cutover`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCutoverPGSchemaAndStores(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-site-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 
 	store := &PostgresCutoverStore{DB: db}
 	ok, err := store.SchemaReady(context.Background())
@@ -139,6 +156,7 @@ func TestCutoverPGA5TriggerFenceAcrossConnections(t *testing.T) {
 	site := "pg-fence-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 
 	store := &PostgresCutoverStore{DB: db}
 	now := time.Now().UTC()
@@ -185,6 +203,7 @@ func TestCutoverPGConcurrentQuiesceOnlyOneWins(t *testing.T) {
 	site := "pg-q-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 
 	conns := make([]*sqlx.DB, 8)
@@ -223,6 +242,7 @@ func TestCutoverPGAtomicRollbackVsConcurrentMedLogWrite(t *testing.T) {
 	site := "pg-rb-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 
@@ -288,6 +308,7 @@ func TestCutoverPGIntegrityIntentsBlockRollback(t *testing.T) {
 	site := "pg-int-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -344,6 +365,7 @@ func TestCutoverPGInactiveAllowsA5Insert(t *testing.T) {
 	db := openCutoverPG(t)
 	site := "pg-a5-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
+	requireEmptyGates(t, db)
 	op := "op-ok-" + uuid.NewString()
 	_, err := db.Exec(`
 		INSERT INTO deployment_audit_outbox (
@@ -383,6 +405,8 @@ func TestCutoverPGOverlappingUnknownA5InsertBlocksBeginQuiesce(t *testing.T) {
 	site := "pg-ov-unk-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	cleanCutoverSite(t, db, "unknown")
+	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	if _, err := db.Exec(`DELETE FROM deployment_audit_cutover`); err != nil {
 		t.Fatal(err)
 	}
@@ -440,6 +464,7 @@ func TestCutoverPGOverlappingA5InsertBlocksBeginQuiesce(t *testing.T) {
 	site := "pg-ov-a5-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 
@@ -493,6 +518,7 @@ func TestCutoverPGOverlappingMedLogInsertBlocksClear(t *testing.T) {
 	site := "pg-ov-ml-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -582,6 +608,7 @@ func TestCutoverPGUnknownSiteFencedWhenAnyGateNonInactive(t *testing.T) {
 	}
 	// Locked A5 recheck counts every outbox row; clear before quiescing site-a.
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 
 	if _, err := store.BeginQuiesce(context.Background(), site, token, now, time.Minute); err != nil {
 		t.Fatal(err)
@@ -623,6 +650,7 @@ func TestCutoverPGPreflightExpiredQuiesceZeroWrites(t *testing.T) {
 	site := "pg-pf-ro-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, site)
 	requireEmptyA5(t, db)
+	requireEmptyGates(t, db)
 	now := time.Now().UTC()
 	token := uuid.NewString()
 	store := &PostgresCutoverStore{DB: db}
@@ -676,6 +704,7 @@ func TestCutoverPGPreflightExpiredQuiesceZeroWrites(t *testing.T) {
 
 func resetA5Tables(t *testing.T, db *sqlx.DB) {
 	t.Helper()
+	requireDisposableDB(t, db)
 	if _, err := db.Exec(`ALTER TABLE deployment_audit_outbox DISABLE TRIGGER USER`); err != nil {
 		t.Fatal(err)
 	}
@@ -693,6 +722,7 @@ func resetA5Tables(t *testing.T, db *sqlx.DB) {
 func TestPreflightPGOtherSiteAndRepeatableRead(t *testing.T) {
 	db := openCutoverPG(t)
 	resetA5Tables(t, db)
+	requireEmptyGates(t, db)
 	selected := "pg-pf-" + uuid.NewString()[:8]
 	other := "pg-other-" + uuid.NewString()[:8]
 	cleanCutoverSite(t, db, selected)

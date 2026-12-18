@@ -33,8 +33,8 @@ func TestDeploymentAuditCutoverWiringPresent(t *testing.T) {
 		"ModeHistoryStore",
 		"DeploymentHistoryStore",
 		"PostgresCutoverStore",
-		"CutoverActive",
-		"CutoverRollbackReview",
+		"AuthoritativeMedLogHistory",
+		"A5ForwarderRetired",
 		"A5 forwarder retired",
 	} {
 		require.Contains(t, source, want, "missing wiring for %s", want)

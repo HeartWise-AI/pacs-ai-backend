@@ -707,11 +707,7 @@ func NewDeploymentAuditHistoryStore(db *sqlx.DB, selection string, siteID string
 			if gate == nil {
 				return false, nil
 			}
-			snap, err := gate.GateSnapshot(ctx)
-			if err != nil {
-				return false, err
-			}
-			return snap.State == medlog.CutoverActive || snap.State == medlog.CutoverRollbackReview, nil
+			return gate.AuthoritativeMedLogHistory(ctx)
 		},
 	}
 }
@@ -898,17 +894,16 @@ func DeploymentAuditWorker() *deploymentaudit.Worker {
 	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil || elasticsearchDBHandler == nil {
 		return nil
 	}
-	selection, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv))
-	if err != nil || selection == medlog.WriterMedLog {
-		log.Println("[deployment-audit] A5 forwarder retired for MedLog writer mode")
+	if _, err := medlog.ParseDeploymentWriterSelection(os.Getenv(medlog.WriterEnv)); err != nil {
+		log.Println("[deployment-audit] A5 forwarder unavailable: invalid writer selection")
 		return nil
 	}
+	// Retire only after durable cutover in the DB — never solely from env=medlog.
 	if gate := deploymentCutoverService(); gate != nil {
-		if snap, snapErr := gate.GateSnapshot(context.Background()); snapErr == nil {
-			if snap.State == medlog.CutoverActive || snap.State == medlog.CutoverRollbackReview {
-				log.Printf("[deployment-audit] A5 forwarder retired reason_code=%s", medlog.ReasonWriterFenced)
-				return nil
-			}
+		retired, snapErr := gate.A5ForwarderRetired(context.Background())
+		if snapErr == nil && retired {
+			log.Printf("[deployment-audit] A5 forwarder retired reason_code=%s", medlog.ReasonWriterFenced)
+			return nil
 		}
 	}
 	return &deploymentaudit.Worker{

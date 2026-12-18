@@ -16,11 +16,17 @@ import (
 const (
 	// Tenant scope matches the A5 HistoryLister contract (tenant-authorized API).
 	// When SiteID is set (PACS_SITE_ID), also filter by site for multi-site DBs.
+	// Only sealed, non-rejected rows are history-visible. Unsealed (NULL
+	// document / pending) and rejected rows are skipped without failing the
+	// page; once sealed they appear under deterministic seq cursors.
 	sqlDeploymentHistoryByTenant = `
 		SELECT seq, document
 		  FROM medlog_outbox
 		 WHERE tenant_id = :tenant_id
 		   AND event_type = 'deployment'
+		   AND hash IS NOT NULL
+		   AND document IS NOT NULL
+		   AND rejected_at IS NULL
 		   AND seq > :after_seq
 		   AND (CAST(:site_id AS text) IS NULL OR site_id = :site_id)
 		 ORDER BY seq
@@ -77,6 +83,9 @@ func (store *DeploymentHistoryStore) ListByTenant(
 	}
 	page := deploymentaudit.HistoryPage{Events: make([]deploymentaudit.Document, 0, len(rows))}
 	for _, item := range rows {
+		if len(item.Document) == 0 {
+			continue
+		}
 		doc, err := DocumentToAuditHistory(item.Document)
 		if err != nil {
 			return deploymentaudit.HistoryPage{}, err
@@ -205,9 +214,12 @@ func (m *MemoryDeploymentHistory) ListByTenant(
 		if row.TenantID != tenantID || row.Seq <= after {
 			continue
 		}
+		if len(row.Raw) == 0 {
+			continue
+		}
 		doc, err := DocumentToAuditHistory(row.Raw)
 		if err != nil {
-			return deploymentaudit.HistoryPage{}, err
+			continue
 		}
 		page.Events = append(page.Events, doc)
 		page.NextCursor = fmt.Sprintf("%d", row.Seq)

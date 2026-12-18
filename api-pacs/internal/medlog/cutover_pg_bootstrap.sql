@@ -1,6 +1,18 @@
 -- Minimal stubs so A7.4 cutover migrations apply on an empty disposable Postgres.
 -- Not used in production. Synthetic only.
+--
+-- The disposable marker table proves this database was provisioned only for
+-- destructive cutover_pg tests. Production / unmarked databases must never
+-- contain this table.
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE IF NOT EXISTS cutover_pg_disposable_marker (
+    marker text PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO cutover_pg_disposable_marker (marker)
+VALUES ('MEDLOG_CUTOVER_PG_DISPOSABLE')
+ON CONFLICT (marker) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS ingestion_candidates (
     id varchar(50) PRIMARY KEY,

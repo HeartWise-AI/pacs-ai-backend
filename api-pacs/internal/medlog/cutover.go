@@ -46,6 +46,7 @@ const (
 	ReasonSiteRequired            = "SITE_REQUIRED"
 	ReasonCheckFailed             = "CHECK_FAILED"
 	ReasonUnresolvedIntegrity     = "MEDLOG_UNRESOLVED_INTEGRITY"
+	ReasonFenceTriggersMissing    = "CUTOVER_FENCE_TRIGGERS_MISSING"
 )
 
 // CutoverGate is the durable site cutover record.
@@ -100,6 +101,12 @@ type CutoverStore interface {
 	CountIntegrityConflictIntents(ctx context.Context, siteID string) (int64, error)
 	ListTenantIDsForLocalVerify(ctx context.Context, limit int) ([]string, error)
 	VerifyLocalTenantChain(ctx context.Context, tenantID string) error
+	// VerifyAllLocalChains discovers tenants from chain heads ∪ sealed outbox
+	// inside one REPEATABLE READ read-only snapshot and verifies both directions.
+	VerifyAllLocalChains(ctx context.Context) (tenantsVerified int, err error)
+	FenceTriggersReady(ctx context.Context) (bool, error)
+	AnyNonInactiveGate(ctx context.Context) (bool, error)
+	AnyDurableCutoverGate(ctx context.Context) (bool, error)
 }
 
 // A5Preflight is the read-only A5 inspector used by cutover.
@@ -133,11 +140,7 @@ func (s *CutoverService) ttl() time.Duration {
 }
 
 func (s *CutoverService) siteID() (string, error) {
-	site := strings.TrimSpace(s.SiteID)
-	if site == "" {
-		return "", errReason(ReasonSiteRequired)
-	}
-	return site, nil
+	return NormalizeCutoverSiteID(s.SiteID)
 }
 
 func errReason(code string) error {
@@ -247,6 +250,14 @@ func (s *CutoverService) medLogReadiness(ctx context.Context, siteID string) (Me
 	}
 	out.SchemaPresent = true
 
+	fenceOK, err := s.Store.FenceTriggersReady(ctx)
+	if err != nil {
+		return out, []string{ReasonStoreInaccessible}
+	}
+	if !fenceOK {
+		return out, []string{ReasonFenceTriggersMissing}
+	}
+
 	if err := s.Store.Healthy(ctx); err != nil {
 		codes = append(codes, ReasonMedLogNotDurable)
 	} else {
@@ -278,21 +289,14 @@ func (s *CutoverService) medLogReadiness(ctx context.Context, siteID string) (Me
 		}
 	}
 
-	const tenantPage = 32
-	tenants, err := s.Store.ListTenantIDsForLocalVerify(ctx, tenantPage)
+	verified, err := s.Store.VerifyAllLocalChains(ctx)
 	if err != nil {
-		codes = append(codes, ReasonCheckFailed)
+		out.ChainOK = false
+		codes = append(codes, ReasonMedLogChainInvalid)
 		return out, codes
 	}
 	out.ChainOK = true
-	for _, tenantID := range tenants {
-		if err := s.Store.VerifyLocalTenantChain(ctx, tenantID); err != nil {
-			out.ChainOK = false
-			codes = append(codes, ReasonMedLogChainInvalid)
-			break
-		}
-		out.TenantsVerified++
-	}
+	out.TenantsVerified = verified
 	return out, codes
 }
 
@@ -474,8 +478,8 @@ func (s *CutoverService) Rollback(ctx context.Context) (CutoverGate, error) {
 }
 
 // AssertWriterAllowed enforces single-writer fencing for the configured mode.
-// Empty PACS_SITE_ID keeps legacy A5 writers available while the gate is
-// inactive; cutover preflight/activation still require an explicit site ID.
+// Empty/unknown PACS_SITE_ID keeps legacy A5 writers available only while every
+// gate is inactive; MedLog always requires a concrete non-unknown site ID.
 func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection string) error {
 	if s == nil || s.Store == nil {
 		if selection == WriterA5 {
@@ -483,12 +487,23 @@ func (s *CutoverService) AssertWriterAllowed(ctx context.Context, selection stri
 		}
 		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
 	}
-	siteID := strings.TrimSpace(s.SiteID)
-	if siteID == "" {
-		if selection == WriterA5 {
+	siteID := strings.ToLower(strings.TrimSpace(s.SiteID))
+	if siteID == "" || siteID == "unknown" {
+		if selection != WriterA5 {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		schemaOK, err := s.Store.SchemaReady(ctx)
+		if err != nil {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		if !schemaOK {
 			return nil
 		}
-		return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		any, err := s.Store.AnyNonInactiveGate(ctx)
+		if err != nil || any {
+			return errors.New(apiError.InferenceDeploymentAuditUnavailable)
+		}
+		return nil
 	}
 	schemaOK, err := s.Store.SchemaReady(ctx)
 	if err != nil || !schemaOK {
@@ -528,6 +543,41 @@ func (s *CutoverService) GateSnapshot(ctx context.Context) (CutoverGate, error) 
 		return CutoverGate{}, errReason(ReasonStoreInaccessible)
 	}
 	return s.Store.PeekGate(ctx, siteID, s.now())
+}
+
+// AuthoritativeMedLogHistory reports whether history must be served from MedLog.
+// With a configured site: durable active/rollback_review.
+// With unset/unknown site: any non-inactive gate (fail closed away from A5).
+func (s *CutoverService) AuthoritativeMedLogHistory(ctx context.Context) (bool, error) {
+	if s == nil || s.Store == nil {
+		return false, errReason(ReasonStoreInaccessible)
+	}
+	site := strings.ToLower(strings.TrimSpace(s.SiteID))
+	if site == "" || site == "unknown" {
+		return s.Store.AnyNonInactiveGate(ctx)
+	}
+	gate, err := s.Store.PeekGate(ctx, site, s.now())
+	if err != nil {
+		return false, err
+	}
+	return gate.State == CutoverActive || gate.State == CutoverRollbackReview, nil
+}
+
+// A5ForwarderRetired is true only after durable cutover (active/rollback_review).
+// Env DEPLOYMENT_AUDIT_WRITER=medlog alone never retires the forwarder.
+func (s *CutoverService) A5ForwarderRetired(ctx context.Context) (bool, error) {
+	if s == nil || s.Store == nil {
+		return false, nil
+	}
+	site := strings.ToLower(strings.TrimSpace(s.SiteID))
+	if site == "" || site == "unknown" {
+		return s.Store.AnyDurableCutoverGate(ctx)
+	}
+	gate, err := s.Store.PeekGate(ctx, site, s.now())
+	if err != nil {
+		return false, err
+	}
+	return gate.State == CutoverActive || gate.State == CutoverRollbackReview, nil
 }
 
 func mapCutoverErr(err error) error {

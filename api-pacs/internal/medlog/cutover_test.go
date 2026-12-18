@@ -294,6 +294,9 @@ func TestCutoverNamedSQLSurvivesCompilation(t *testing.T) {
 		"after_seq": int64(0), "limit": 50, "after_tenant": nil,
 		"genesis_hash": GenesisHash,
 	}
+	_ = sqlCutoverFenceTriggersReady
+	_ = sqlCutoverAnyNonInactive
+	_ = sqlCutoverAnyDurable
 	for _, statement := range statements {
 		compiled, namedArgs, err := sqlx.Named(statement, args)
 		if err != nil {

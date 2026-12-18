@@ -166,12 +166,15 @@ jobs:
       - name: Apply cutover migrations on disposable Postgres
         env:
           MEDLOG_IT_PG_DSN: postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable
+          MEDLOG_IT_ALLOW_DESTRUCTIVE: "1"
         run: |
           set -euo pipefail
           ROOT="$GITHUB_WORKSPACE"
           MIG="$ROOT/api-pacs/infrastructures/database/postgresql/migrations"
           DSN="$MEDLOG_IT_PG_DSN"
           psql -v ON_ERROR_STOP=1 "$DSN" -f "$ROOT/api-pacs/internal/medlog/cutover_pg_bootstrap.sql"
+          marker=$(psql -v ON_ERROR_STOP=1 -At "$DSN" -c "SELECT marker FROM cutover_pg_disposable_marker WHERE marker='MEDLOG_CUTOVER_PG_DISPOSABLE' LIMIT 1")
+          test "$marker" = "MEDLOG_CUTOVER_PG_DISPOSABLE"
           for n in 019 020 021 022 024 025 026 027 028 030; do
             file=$(ls "$MIG"/000${n}_*.up.sql | head -1)
             echo "apply $(basename "$file")"
@@ -182,6 +185,7 @@ jobs:
         env:
           GOFLAGS: -mod=readonly
           MEDLOG_IT_PG_DSN: postgres://postgres:it@127.0.0.1:5432/inference_db?sslmode=disable
+          MEDLOG_IT_ALLOW_DESTRUCTIVE: "1"
         run: >-
           go test -tags=cutover_pg -race -count=1 -p 1
           ./internal/medlog/ ./internal/deploymentaudit/

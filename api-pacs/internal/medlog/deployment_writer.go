@@ -119,10 +119,11 @@ func (w *DeploymentWriter) siteID() (string, error) {
 	if site == "" {
 		site = strings.TrimSpace(identity.SiteID())
 	}
-	if site == "" {
+	normalized, err := NormalizeCutoverSiteID(site)
+	if err != nil {
 		return "", ErrWriterMisconfigured
 	}
-	return site, nil
+	return normalized, nil
 }
 
 func (w *DeploymentWriter) markFailure(code string) {
