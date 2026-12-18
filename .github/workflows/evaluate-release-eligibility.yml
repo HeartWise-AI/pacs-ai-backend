@@ -1,0 +1,286 @@
+name: Evaluate model release eligibility
+
+# B2 gate (issue #824). On master push, fetches Unit-tests evidence from the
+# GitHub API for the merged PR that produced github.sha. Does not publish,
+# does not use registry/catalog secrets or id-token, and does not modify or
+# invoke the self-hosted unit-tests workflows or the protected publish workflow.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - "scripts/evaluate_release_eligibility.py"
+      - "scripts/tests/test_evaluate_release_eligibility.py"
+      - "scripts/plan_model_releases.py"
+      - "scripts/tests/test_plan_model_releases.py"
+      - ".github/workflows/evaluate-release-eligibility.yml"
+      - "docs/model-image-release.md"
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Reviewed master commit SHA to evaluate (defaults to github.sha)
+        required: false
+        type: string
+      behavior_evidence_path:
+        description: Optional relative path to behavior evidence JSON in the checkout
+        required: false
+        type: string
+      model_id:
+        description: Required with behavior_evidence_path
+        required: false
+        type: string
+      version:
+        description: Required with behavior_evidence_path
+        required: false
+        type: string
+      model_directory:
+        description: Optional inference-models directory for model_info comparison
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  unit-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Run eligibility and planner unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest \
+            scripts.tests.test_evaluate_release_eligibility \
+            scripts.tests.test_plan_model_releases \
+            -v
+
+  evaluate:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Resolve the reviewed revision
+        id: revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.reviewed_sha }}
+          FALLBACK_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "${INPUT_SHA:-}" ]]; then
+            reviewed_sha="$INPUT_SHA"
+          else
+            reviewed_sha="$FALLBACK_SHA"
+          fi
+          if [[ ! "$reviewed_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Reviewed revision must be a full 40-character commit SHA" >&2
+            exit 1
+          fi
+          echo "reviewed_sha=$reviewed_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the reviewed revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.revision.outputs.reviewed_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Recheck the checked-out revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REVIEWED_SHA: ${{ steps.revision.outputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          checked_out="$(git rev-parse HEAD)"
+          if [[ "$checked_out" != "$REVIEWED_SHA" ]]; then
+            echo "Checked-out commit $checked_out does not match reviewed $REVIEWED_SHA" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            git fetch --no-tags origin master
+            if ! git merge-base --is-ancestor "$REVIEWED_SHA" origin/master; then
+              echo "Reviewed SHA is not reachable from origin/master" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Fetch the merged PR head for tree comparison
+        id: pr_head
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ steps.revision.outputs.reviewed_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Soft-fail: when the unique merged PR head cannot be resolved, continue
+          # so the evaluator can still write needs_trusted_rerun evidence and the
+          # job fails closed later. Do not abort the workflow before --json/--summary.
+          echo "fetch_ok=false" >> "$GITHUB_OUTPUT"
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${REVIEWED_SHA}/pulls"
+          if ! response="$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$api")"; then
+            echo "Unable to list merged PRs for ${REVIEWED_SHA}; evaluator will record needs_trusted_rerun" >&2
+            exit 0
+          fi
+          tested_sha="$(python3 -c '
+          import json, os, sys
+          pulls = json.load(sys.stdin)
+          reviewed = os.environ["REVIEWED_SHA"].lower()
+          matches = [
+              p for p in pulls
+              if str(p.get("merge_commit_sha") or "").lower() == reviewed
+              and p.get("merged_at")
+          ]
+          if len(matches) != 1:
+              print(
+                  f"expected exactly one merged PR for {reviewed}, got {len(matches)}",
+                  file=sys.stderr,
+              )
+              sys.exit(2)
+          head = (matches[0].get("head") or {}).get("sha") or ""
+          if len(head) != 40:
+              print("merged PR head.sha is missing", file=sys.stderr)
+              sys.exit(2)
+          print(head.lower())
+          ' <<<"$response")" && status=0 || status=$?
+          if [[ "$status" -ne 0 || -z "${tested_sha:-}" ]]; then
+            echo "Could not resolve a unique merged PR head; evaluator will record needs_trusted_rerun" >&2
+            exit 0
+          fi
+          if ! git fetch --no-tags origin "$tested_sha"; then
+            echo "git fetch of tested PR head ${tested_sha} failed; evaluator will record needs_trusted_rerun" >&2
+            exit 0
+          fi
+          if ! git cat-file -e "${tested_sha}^{commit}"; then
+            echo "Failed to materialize tested PR head ${tested_sha}; evaluator will record needs_trusted_rerun" >&2
+            exit 0
+          fi
+          echo "tested_sha=$tested_sha" >> "$GITHUB_OUTPUT"
+          echo "fetch_ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Run eligibility unit tests
+        run: python3 -m unittest scripts.tests.test_evaluate_release_eligibility -v
+
+      - name: Fetch CI evidence and evaluate eligibility
+        id: evaluate
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ steps.revision.outputs.reviewed_sha }}
+          INPUT_BEHAVIOR: ${{ inputs.behavior_evidence_path }}
+          INPUT_MODEL_ID: ${{ inputs.model_id }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MODEL_DIR: ${{ inputs.model_directory }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTIONS: "true"
+        run: |
+          set -euo pipefail
+          out_dir="$GITHUB_WORKSPACE/.model-release-eligibility"
+          mkdir -p "$out_dir"
+          echo "out_dir=$out_dir" >> "$GITHUB_OUTPUT"
+
+          args=(
+            --reviewed-revision "$REVIEWED_SHA"
+            --fetch-ci
+            --json "$out_dir/model-release-eligibility.json"
+            --summary "$out_dir/model-release-eligibility.md"
+          )
+
+          if [[ -n "${INPUT_BEHAVIOR:-}" ]]; then
+            case "$INPUT_BEHAVIOR" in
+              /*|*..*|~*)
+                echo "behavior_evidence_path must be a relative path without '..'" >&2
+                exit 1
+                ;;
+            esac
+            if [[ ! -f "$GITHUB_WORKSPACE/$INPUT_BEHAVIOR" ]]; then
+              echo "behavior evidence file is missing: $INPUT_BEHAVIOR" >&2
+              exit 1
+            fi
+            if [[ -z "${INPUT_MODEL_ID:-}" || -z "${INPUT_VERSION:-}" ]]; then
+              echo "model_id and version are required with behavior_evidence_path" >&2
+              exit 1
+            fi
+            args+=(--behavior-evidence "$INPUT_BEHAVIOR" --model-id "$INPUT_MODEL_ID" --version "$INPUT_VERSION")
+            if [[ -n "${INPUT_MODEL_DIR:-}" ]]; then
+              case "$INPUT_MODEL_DIR" in
+                /*|*..*|~*)
+                  echo "model_directory must be a relative path without '..'" >&2
+                  exit 1
+                  ;;
+              esac
+              args+=(--model-directory "$INPUT_MODEL_DIR")
+            fi
+          fi
+
+          set +e
+          python3 scripts/evaluate_release_eligibility.py "${args[@]}"
+          status=$?
+          set -e
+          echo "evaluator_exit=$status" >> "$GITHUB_OUTPUT"
+          if [[ ! -f "$out_dir/model-release-eligibility.json" ]]; then
+            echo "Eligibility evaluator did not write evidence" >&2
+            exit 1
+          fi
+          exit 0
+
+      - name: Publish eligibility summary
+        if: always() && steps.evaluate.outputs.out_dir != ''
+        shell: bash
+        env:
+          OUT_DIR: ${{ steps.evaluate.outputs.out_dir }}
+        run: |
+          set -euo pipefail
+          if [[ -f "$OUT_DIR/model-release-eligibility.md" ]]; then
+            cat "$OUT_DIR/model-release-eligibility.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo
+            echo "B2 never dispatches publish. Verdict stays at or below \`ci_verified_behavior_unverified\` until a trusted behavior job exists; B3 binds the result to a signed digest."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload eligibility evidence artifact
+        if: always() && steps.evaluate.outputs.out_dir != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-release-eligibility-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .model-release-eligibility/model-release-eligibility.json
+            .model-release-eligibility/model-release-eligibility.md
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Require a successful CI-verified evaluation
+        shell: bash
+        env:
+          EVALUATOR_EXIT: ${{ steps.evaluate.outputs.evaluator_exit }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVALUATOR_EXIT:-1}" != "0" ]]; then
+            echo "Eligibility evaluation failed (exit=${EVALUATOR_EXIT})." >&2
+            exit 1
+          fi
+          echo "CI verification recorded; publication remains locked pending trusted behavior + B3."
