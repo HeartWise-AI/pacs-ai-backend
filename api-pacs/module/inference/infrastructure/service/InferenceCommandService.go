@@ -3084,7 +3084,27 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err != nil {
 			return fmt.Errorf("cannot load correlated queued execution: %w", err)
 		}
+		// Bind the server-selected activation for this (jobID, studyServiceJobID)
+		// before/regardless of the queued status transition. Early RUNNING or
+		// terminal callbacks may already have advanced the job and sealed a
+		// MedLog event with unknown provenance; durable binding lets Lookup
+		// reconcile that attempt without rewriting sealed events.
+		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
+			return err
+		}
 		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
+			if trimmedPointerValue(existing.StudyServiceJobID) == "" {
+				if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
+					ID:                existing.ID,
+					Status:            existing.Status,
+					ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+					Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
+					StudyServiceJobID: &studyServiceJobID,
+					ErrorMessage:      nil,
+				}); err != nil {
+					return fmt.Errorf("cannot persist study-service job correlation after early callback: %w", err)
+				}
+			}
 			return nil
 		}
 		if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
@@ -3096,9 +3116,6 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			ErrorMessage:      nil,
 		}); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
-		}
-		if err := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); err != nil {
-			return err
 		}
 		return nil
 	}
@@ -3127,12 +3144,15 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			return fmt.Errorf("cannot load duplicate queued processing dispatch: %w", queryErr)
 		}
 
+		// Always persist this dispatch's attempt binding, including when an early
+		// callback already advanced the job past queued/failed recovery.
+		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
+			return bindErr
+		}
 		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			// Job already queued: still ensure this dispatch's attempt binding is
-			// persisted (idempotent for the same study-service job ID).
-			if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
-				return bindErr
-			}
+			return nil
+		}
+		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
 			return nil
 		}
 
@@ -3146,9 +3166,6 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		})
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
-		}
-		if bindErr := service.bindQueuedJobActivation(existing.ID, candidate.TenantID, studyServiceJobID, dispatchRequest.Deployment); bindErr != nil {
-			return bindErr
 		}
 		return nil
 	}

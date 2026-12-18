@@ -135,6 +135,18 @@ func (m *memoryActivationLineage) SelectPredictionActivationByRun(tenantID, runI
 	return evidence, nil
 }
 
+func (m *memoryActivationLineage) SelectJobActivationByAttemptID(attemptID string) (infraRepository.JobActivationBinding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	attemptID = strings.TrimSpace(attemptID)
+	for _, binding := range m.jobBindings {
+		if binding.AttemptID == attemptID {
+			return binding, nil
+		}
+	}
+	return infraRepository.JobActivationBinding{}, errors.New(apiError.MissingRecord)
+}
+
 func (m *memoryActivationLineage) persistRun(tenantID, runID string, source medlog.Source) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -356,15 +368,13 @@ func TestABCRollbackDelayedCompletionAndRestart(t *testing.T) {
 	require.Greater(t, c.ActivatedAt, a.ActivatedAt)
 	require.NotEqual(t, a.ActivatedAt, c.ActivatedAt)
 
-	// Historical lookup after the original container is gone still works without Docker.
-	goneSDK := &managedGatewayDockerSDK{err: errors.New(apiError.DockerError)}
-	gone := lineageService(activationC, &executionRecorder{journal: &[]string{}}, &[]string{})
-	gone.DockerSDKInterface = goneSDK
-	view, err := fresh.LookupPredictionActivation(ctx, "tenant-a", "predict-a")
+	// Historical lookup after container removal uses only the lineage store — no Docker.
+	noDocker := &InferenceCommandService{ActivationLineage: store, DockerSDKInterface: nil}
+	view, err := noDocker.LookupPredictionActivation(ctx, "tenant-a", "predict-a")
 	require.NoError(t, err)
 	require.Equal(t, "act-a", view.ActivationID)
-	require.EqualError(t, goneSDK.err, apiError.DockerError)
-	_ = gone
+	require.Equal(t, entity.ActivationProvenanceTrusted, view.Provenance)
+	require.Nil(t, noDocker.DockerSDKInterface)
 }
 
 func TestGatewayAndDirectActivationBindingAndForgery(t *testing.T) {
@@ -428,10 +438,15 @@ func TestIngestionBindingRetryAndLegacyUnknown(t *testing.T) {
 	require.Empty(t, store.jobBindings[2].ActivationID)
 
 	t.Setenv("PACS_SITE_ID", "site-a")
+	store.runEvidence["tenant-a/legacy-run"] = infraRepository.PredictionActivationEvidence{
+		RunID: "legacy-run", EventID: "evt-legacy-run", EventType: "human-output",
+		Provenance: entity.ActivationProvenanceUnknown,
+	}
 	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "legacy-run")
 	require.NoError(t, err)
 	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
 	require.Empty(t, view.ActivationID)
+	require.Equal(t, "evt-legacy-run", view.EventID)
 }
 
 func TestIngestionAttemptMissingBindingStaysUnknown(t *testing.T) {
@@ -636,9 +651,20 @@ func TestActivationLookupRegistrationScopeAndMissingPrincipal(t *testing.T) {
 	_, err = service.LookupDeploymentActivation(identity.WithPrincipal(context.Background(), wrongSite), "tenant-a", "reg-a", "act-a")
 	require.EqualError(t, err, apiError.MissingRecord)
 
-	view, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "missing-run")
+	_, err = service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "missing-run")
+	require.EqualError(t, err, apiError.MissingRecord)
+
+	store.runEvidence["tenant-a/legacy-unknown"] = infraRepository.PredictionActivationEvidence{
+		RunID: "legacy-unknown", EventID: "evt-legacy", EventType: "human-output",
+		Provenance: entity.ActivationProvenanceUnknown,
+	}
+	legacy, err := service.LookupPredictionActivation(lineageReadCtx("tenant-a"), "tenant-a", "legacy-unknown")
 	require.NoError(t, err)
-	require.Equal(t, entity.ActivationProvenanceUnknown, view.Provenance)
+	require.Equal(t, entity.ActivationProvenanceUnknown, legacy.Provenance)
+	require.Equal(t, "evt-legacy", legacy.EventID)
+
+	_, err = service.LookupPredictionActivation(ctxRegA, "tenant-a", "legacy-unknown")
+	require.EqualError(t, err, apiError.MissingRecord)
 }
 
 func TestActivationBindingFromDeploymentUnknown(t *testing.T) {

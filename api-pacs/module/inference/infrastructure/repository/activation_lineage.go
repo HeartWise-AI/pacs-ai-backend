@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -97,14 +98,17 @@ SELECT CAST(document #>> '{x,x-activation_id}' AS text) AS activation_id,
        CAST(document #>> '{x,x-activation_provenance}' AS text) AS provenance,
        CAST(document #>> '{x,x-registration_id}' AS text) AS registration_id,
        CAST(document #>> '{x,x-image_digest}' AS text) AS image_digest,
+       CAST(source #>> '{study_service_job_id}' AS text) AS study_service_job_id,
+       CAST(source #>> '{job_id}' AS text) AS source_job_id,
        run_id,
        event_type,
-       CAST(event_id AS text) AS event_id
+       CAST(event_id AS text) AS event_id,
+       CAST(CASE WHEN document IS NULL THEN true ELSE false END AS boolean) AS unsealed,
+       CAST(CASE WHEN rejected_at IS NOT NULL THEN true ELSE false END AS boolean) AS rejected
   FROM medlog_outbox
  WHERE tenant_id = :tenant_id
    AND run_id = :run_id
    AND event_type IN ('inference-start', 'human-output')
-   AND document IS NOT NULL
  ORDER BY seq DESC
  LIMIT 1`
 
@@ -189,7 +193,7 @@ func (repository *InferenceCommandRepository) RecordDeploymentActivation(activat
 // registration. Wrong-scope and missing rows both return MissingRecord.
 // When the Postgres mirror misses (or is unavailable), authorized recovery
 // reads the Firestore activations/{activationID} subcollection written in the
-// registration swap transaction.
+// registration swap transaction, then best-effort backfills Postgres.
 func (repository *InferenceCommandRepository) SelectDeploymentActivation(
 	tenantID, registrationID, activationID string,
 ) (entity.DeploymentActivation, error) {
@@ -206,7 +210,22 @@ func (repository *InferenceCommandRepository) SelectDeploymentActivation(
 			return entity.DeploymentActivation{}, err
 		}
 	}
-	return repository.selectDeploymentActivationFromFirestore(tenantID, registrationID, activationID)
+	activation, err := repository.selectDeploymentActivationFromFirestore(tenantID, registrationID, activationID)
+	if err != nil {
+		return entity.DeploymentActivation{}, err
+	}
+	repository.bestEffortBackfillDeploymentActivation(activation)
+	return activation, nil
+}
+
+func (repository *InferenceCommandRepository) bestEffortBackfillDeploymentActivation(activation entity.DeploymentActivation) {
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return
+	}
+	if err := repository.RecordDeploymentActivation(activation); err != nil {
+		log.Printf("[activation-lineage] cannot backfill postgres activation mirror activation_id=%s: %v",
+			activation.ActivationID, err)
+	}
 }
 
 func (repository *InferenceCommandRepository) selectDeploymentActivationFromPostgres(
@@ -247,6 +266,9 @@ func (repository *InferenceCommandRepository) selectDeploymentActivationFromPost
 func (repository *InferenceCommandRepository) selectDeploymentActivationFromFirestore(
 	tenantID, registrationID, activationID string,
 ) (entity.DeploymentActivation, error) {
+	if repository.firestoreActivationLookup != nil {
+		return repository.firestoreActivationLookup(tenantID, registrationID, activationID)
+	}
 	if repository.FirebaseAdminSDK == nil {
 		return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
 	}
@@ -417,6 +439,19 @@ func (repository *InferenceCommandRepository) selectJobActivationByAttemptID(att
 	return row, nil
 }
 
+// SelectJobActivationByAttemptID returns the durable binding for one
+// job_id:study_service_job_id attempt. Missing rows are MissingRecord.
+func (repository *InferenceCommandRepository) SelectJobActivationByAttemptID(attemptID string) (JobActivationBinding, error) {
+	attemptID = strings.TrimSpace(attemptID)
+	if attemptID == "" {
+		return JobActivationBinding{}, errors.New(apiError.InvalidPayload)
+	}
+	if repository.PostgresSQLDBHandlerInterface == nil {
+		return JobActivationBinding{}, errors.New(apiError.MissingRecord)
+	}
+	return repository.selectJobActivationByAttemptID(attemptID)
+}
+
 // SelectActiveJobActivation returns the binding currently marked active for a
 // job. Missing active rows are explicit unknown (no inheritance).
 func (repository *InferenceCommandRepository) SelectActiveJobActivation(jobID string) (JobActivationBinding, error) {
@@ -471,21 +506,39 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+type predictionActivationOutboxRow struct {
+	ActivationID      sql.NullString `db:"activation_id"`
+	Provenance        sql.NullString `db:"provenance"`
+	RegistrationID    sql.NullString `db:"registration_id"`
+	ImageDigest       sql.NullString `db:"image_digest"`
+	StudyServiceJobID sql.NullString `db:"study_service_job_id"`
+	SourceJobID       sql.NullString `db:"source_job_id"`
+	RunID             string         `db:"run_id"`
+	EventType         string         `db:"event_type"`
+	EventID           string         `db:"event_id"`
+	Unsealed          bool           `db:"unsealed"`
+	Rejected          bool           `db:"rejected"`
+}
+
 // PredictionActivationEvidence is the allowlisted projection of a run's
 // activation attribution for authorized readers.
 type PredictionActivationEvidence struct {
-	RunID          string
-	EventID        string
-	EventType      string
-	ActivationID   string
-	Provenance     string
-	RegistrationID string
-	ImageDigest    string
+	RunID             string
+	EventID           string
+	EventType         string
+	ActivationID      string
+	Provenance        string
+	RegistrationID    string
+	ImageDigest       string
+	StudyServiceJobID string
+	SourceJobID       string
+	Unsealed          bool
+	Rejected          bool
 }
 
-// SelectPredictionActivationByRun reads the newest sealed/outbox document for a
-// run. Missing or unknown provenance on that event stays unknown — older events
-// are never scanned to inherit a prior activation.
+// SelectPredictionActivationByRun reads the newest outbox event for a run
+// (including unsealed or rejected rows). Materialization and trust are evaluated
+// after selection — older sealed events are never scanned to inherit activation.
 func (repository *InferenceCommandRepository) SelectPredictionActivationByRun(
 	tenantID, runID string,
 ) (PredictionActivationEvidence, error) {
@@ -499,15 +552,7 @@ func (repository *InferenceCommandRepository) SelectPredictionActivationByRun(
 	if repository.PostgresSQLDBHandlerInterface == nil {
 		return evidence, nil
 	}
-	var row struct {
-		ActivationID   sql.NullString `db:"activation_id"`
-		Provenance     sql.NullString `db:"provenance"`
-		RegistrationID sql.NullString `db:"registration_id"`
-		ImageDigest    sql.NullString `db:"image_digest"`
-		RunID          string         `db:"run_id"`
-		EventType      string         `db:"event_type"`
-		EventID        string         `db:"event_id"`
-	}
+	var row predictionActivationOutboxRow
 	if err := repository.PostgresSQLDBHandlerInterface.QueryRow(selectPredictionActivationByRunSQL, map[string]interface{}{
 		"tenant_id": tenantID, "run_id": runID,
 	}, &row); err != nil {
@@ -519,6 +564,18 @@ func (repository *InferenceCommandRepository) SelectPredictionActivationByRun(
 	evidence.RunID = row.RunID
 	evidence.EventID = row.EventID
 	evidence.EventType = row.EventType
+	evidence.Unsealed = row.Unsealed
+	evidence.Rejected = row.Rejected
+	if row.StudyServiceJobID.Valid {
+		evidence.StudyServiceJobID = strings.TrimSpace(row.StudyServiceJobID.String)
+	}
+	if row.SourceJobID.Valid {
+		evidence.SourceJobID = strings.TrimSpace(row.SourceJobID.String)
+	}
+	if evidence.Unsealed || evidence.Rejected {
+		evidence.Provenance = entity.ActivationProvenanceUnknown
+		return evidence, nil
+	}
 	if row.Provenance.Valid && strings.TrimSpace(row.Provenance.String) != "" {
 		evidence.Provenance = strings.TrimSpace(row.Provenance.String)
 	}

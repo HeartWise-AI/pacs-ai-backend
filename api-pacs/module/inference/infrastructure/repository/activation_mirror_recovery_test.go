@@ -1,115 +1,149 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
+	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
-// dualPlaneActivationStore simulates the production control flow: Firestore swap
-// commits first, Postgres mirror is best-effort, and lookup falls back to
-// Firestore when the mirror is missing.
-type dualPlaneActivationStore struct {
-	mu        sync.Mutex
-	firestore map[string]entity.DeploymentActivation
-	postgres  map[string]entity.DeploymentActivation
-	mirrorErr error
+type memoryActivationMirrorDB struct {
+	mu         sync.Mutex
+	rows       map[string]entity.DeploymentActivation
+	executeErr error
 }
 
-func newDualPlaneActivationStore() *dualPlaneActivationStore {
-	return &dualPlaneActivationStore{
-		firestore: map[string]entity.DeploymentActivation{},
-		postgres:  map[string]entity.DeploymentActivation{},
-	}
+func newMemoryActivationMirrorDB() *memoryActivationMirrorDB {
+	return &memoryActivationMirrorDB{rows: map[string]entity.DeploymentActivation{}}
 }
 
-func (s *dualPlaneActivationStore) key(tenantID, registrationID, activationID string) string {
+func (h *memoryActivationMirrorDB) key(tenantID, registrationID, activationID string) string {
 	return tenantID + "/" + registrationID + "/" + activationID
 }
 
-func (s *dualPlaneActivationStore) commitFirestore(activation entity.DeploymentActivation) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.firestore[s.key(activation.TenantID, activation.RegistrationID, activation.ActivationID)] = activation
+type memoryActivationMirrorHandler struct {
+	postgresqlTypes.PostgresSQLDBHandlerInterface
+	db *memoryActivationMirrorDB
 }
 
-func (s *dualPlaneActivationStore) mirrorPostgres(activation entity.DeploymentActivation) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.mirrorErr != nil {
-		return s.mirrorErr
-	}
-	s.postgres[s.key(activation.TenantID, activation.RegistrationID, activation.ActivationID)] = activation
+func (h *memoryActivationMirrorHandler) Begin() (*sqlx.Tx, error) { return nil, sql.ErrConnDone }
+func (h *memoryActivationMirrorHandler) Connect(postgresqlTypes.ConnectionParams) error {
 	return nil
 }
-
-func (s *dualPlaneActivationStore) selectWithFallback(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := s.key(tenantID, registrationID, activationID)
-	if activation, ok := s.postgres[key]; ok {
-		return activation, nil
-	}
-	if activation, ok := s.firestore[key]; ok {
-		return activation, nil
-	}
-	return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+func (h *memoryActivationMirrorHandler) Query(string, interface{}, interface{}) error {
+	return sql.ErrNoRows
 }
-
-func (s *dualPlaneActivationStore) selectPostgresOnly(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	activation, ok := s.postgres[s.key(tenantID, registrationID, activationID)]
+func (h *memoryActivationMirrorHandler) QueryRow(_ string, model interface{}, bindModel interface{}) error {
+	params, _ := model.(map[string]interface{})
+	tenantID, _ := params["tenant_id"].(string)
+	registrationID, _ := params["registration_id"].(string)
+	activationID, _ := params["activation_id"].(string)
+	h.db.mu.Lock()
+	defer h.db.mu.Unlock()
+	activation, ok := h.db.rows[h.db.key(tenantID, registrationID, activationID)]
 	if !ok {
-		return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+		return sql.ErrNoRows
 	}
-	return activation, nil
+	row, ok := bindModel.(*deploymentActivationRow)
+	if !ok {
+		return sql.ErrNoRows
+	}
+	*row = deploymentActivationRow{
+		ActivationID: activation.ActivationID, TenantID: activation.TenantID,
+		RegistrationID: activation.RegistrationID, ActivationSeq: activation.ActivationSeq,
+		OperationID: activation.OperationID, Generation: activation.Generation,
+		CatalogVersionID: activation.CatalogVersionID, ImageDigest: activation.ImageDigest,
+		ImageReference: activation.ImageReference, LocalImageID: activation.LocalImageID,
+		ContainerID: activation.ContainerID, ModelName: activation.ModelName,
+		ModelVersion: activation.ModelVersion, RestoredFromActivationID: activation.RestoredFromActivationID,
+		ActivatedAtUnix: activation.ActivatedAt,
+	}
+	return nil
+}
+func (h *memoryActivationMirrorHandler) Execute(_ string, model interface{}) (sql.Result, error) {
+	h.db.mu.Lock()
+	defer h.db.mu.Unlock()
+	if h.db.executeErr != nil {
+		return nil, h.db.executeErr
+	}
+	params, _ := model.(map[string]interface{})
+	activation := entity.DeploymentActivation{
+		ActivationID:             params["activation_id"].(string),
+		TenantID:                 params["tenant_id"].(string),
+		RegistrationID:           params["registration_id"].(string),
+		ActivationSeq:            params["activation_seq"].(int64),
+		OperationID:              params["operation_id"].(string),
+		Generation:               params["generation"].(int64),
+		CatalogVersionID:         params["catalog_version_id"].(string),
+		ImageDigest:              params["image_digest"].(string),
+		ImageReference:           params["image_reference"].(string),
+		LocalImageID:             params["local_image_id"].(string),
+		ContainerID:              params["container_id"].(string),
+		ModelName:                params["model_name"].(string),
+		ModelVersion:             params["model_version"].(string),
+		RestoredFromActivationID: params["restored_from_activation_id"].(string),
+	}
+	if activatedAt, ok := params["activated_at"].(time.Time); ok {
+		activation.ActivatedAt = activatedAt.Unix()
+	}
+	h.db.rows[h.db.key(activation.TenantID, activation.RegistrationID, activation.ActivationID)] = activation
+	return mirrorExecResult{}, nil
 }
 
-func (s *dualPlaneActivationStore) dropPostgres() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.postgres = map[string]entity.DeploymentActivation{}
-}
+type mirrorExecResult struct{}
+
+func (mirrorExecResult) LastInsertId() (int64, error) { return 0, nil }
+func (mirrorExecResult) RowsAffected() (int64, error) { return 1, nil }
 
 func TestActivationMirrorFailurePreservesFirestoreFallbackAndBackfill(t *testing.T) {
-	store := newDualPlaneActivationStore()
+	db := newMemoryActivationMirrorDB()
+	handler := &memoryActivationMirrorHandler{db: db}
+	firestore := map[string]entity.DeploymentActivation{}
 	activation := entity.DeploymentActivation{
 		ActivationID: "act-live", ActivationSeq: 4, TenantID: "tenant-a", RegistrationID: "reg-1",
 		OperationID: "op-1", Generation: 4, ImageDigest: "sha256:v2", ModelVersion: "2.0.0",
 		ActivatedAt: time.Now().Unix(),
 	}
+	firestore["tenant-a/reg-1/act-live"] = activation
 
-	// Firestore swap commits.
-	store.commitFirestore(activation)
-	// Postgres mirror fails — must not roll back Firestore.
-	store.mirrorErr = ErrActivationMirrorUnavailable
-	err := store.mirrorPostgres(activation)
-	require.ErrorIs(t, err, ErrActivationMirrorUnavailable)
+	repository := &InferenceCommandRepository{
+		PostgresSQLDBHandlerInterface: handler,
+		firestoreActivationLookup: func(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error) {
+			got, ok := firestore[tenantID+"/"+registrationID+"/"+activationID]
+			if !ok {
+				return entity.DeploymentActivation{}, errors.New(apiError.MissingRecord)
+			}
+			return got, nil
+		},
+	}
 
-	firestoreOnly, err := store.selectWithFallback("tenant-a", "reg-1", "act-live")
+	// Postgres mirror write fails on the best-effort backfill — Firestore remains.
+	db.executeErr = ErrActivationMirrorUnavailable
+	got, err := repository.SelectDeploymentActivation("tenant-a", "reg-1", "act-live")
 	require.NoError(t, err)
-	require.Equal(t, "act-live", firestoreOnly.ActivationID)
-	_, err = store.selectPostgresOnly("tenant-a", "reg-1", "act-live")
+	require.Equal(t, "act-live", got.ActivationID)
+	require.Equal(t, activation.ImageDigest, got.ImageDigest)
+	_, err = repository.selectDeploymentActivationFromPostgres("tenant-a", "reg-1", "act-live")
 	require.EqualError(t, err, apiError.MissingRecord)
 
-	// Simulated restart: wipe in-process postgres view; Firestore history remains.
-	store.dropPostgres()
-	afterRestart, err := store.selectWithFallback("tenant-a", "reg-1", "act-live")
+	// Simulated restart: wipe postgres; production SelectDeploymentActivation
+	// falls back to Firestore and best-effort backfills when the mirror recovers.
+	db.rows = map[string]entity.DeploymentActivation{}
+	db.executeErr = nil
+	afterRestart, err := repository.SelectDeploymentActivation("tenant-a", "reg-1", "act-live")
 	require.NoError(t, err)
 	require.Equal(t, activation.ImageDigest, afterRestart.ImageDigest)
 	require.Equal(t, activation.ActivationSeq, afterRestart.ActivationSeq)
 
-	// Mirror backfill/recovery succeeds; postgres-only lookup works again.
-	store.mirrorErr = nil
-	require.NoError(t, store.mirrorPostgres(activation))
-	fromPostgres, err := store.selectPostgresOnly("tenant-a", "reg-1", "act-live")
+	fromPostgres, err := repository.selectDeploymentActivationFromPostgres("tenant-a", "reg-1", "act-live")
 	require.NoError(t, err)
 	require.Equal(t, "act-live", fromPostgres.ActivationID)
 	require.Equal(t, activation.OperationID, fromPostgres.OperationID)

@@ -26,6 +26,9 @@ import (
 type InferenceCommandRepository struct {
 	FirebaseAdminSDK *firebaseadmin.FirebaseAdminSDK
 	postgresqlTypes.PostgresSQLDBHandlerInterface
+	// firestoreActivationLookup optionally overrides Firebase activation reads
+	// (tests). Production leaves this nil and uses FirebaseAdminSDK.
+	firestoreActivationLookup func(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error)
 }
 
 // DeleteInferenceModel deletes an inference model and its create-only identity

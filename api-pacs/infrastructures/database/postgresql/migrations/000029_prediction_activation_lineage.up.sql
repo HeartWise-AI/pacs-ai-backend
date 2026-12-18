@@ -34,11 +34,14 @@ CREATE TABLE IF NOT EXISTS ingestion_processing_job_attempt_counters (
     last_attempt integer NOT NULL DEFAULT 0 CHECK (last_attempt >= 0)
 );
 
--- Pointer to the attempt currently responsible for this job's terminal events.
+-- Monotonic pointer to the latest bound attempt for a job. Terminal MedLog
+-- attribution uses exact attempt_id = job_id || ':' || study_service_job_id,
+-- never this pointer.
 CREATE TABLE IF NOT EXISTS ingestion_processing_job_active_attempts (
     job_id varchar(50) PRIMARY KEY REFERENCES ingestion_processing_jobs (id) ON DELETE CASCADE,
     attempt integer NOT NULL CHECK (attempt > 0),
-    attempt_id varchar(64) NOT NULL,
+    -- job_id (varchar(50)) || ':' || study_service_job_id (varchar(50))
+    attempt_id text NOT NULL,
     bound_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -46,7 +49,8 @@ CREATE TABLE IF NOT EXISTS ingestion_processing_job_active_attempts (
 CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations (
     job_id varchar(50) NOT NULL REFERENCES ingestion_processing_jobs (id) ON DELETE CASCADE,
     attempt integer NOT NULL CHECK (attempt > 0),
-    attempt_id varchar(64) NOT NULL,
+    -- job_id (varchar(50)) || ':' || study_service_job_id (varchar(50))
+    attempt_id text NOT NULL,
     tenant_id varchar(128) NOT NULL,
     activation_id varchar(64) NOT NULL DEFAULT '',
     activation_seq bigint NOT NULL DEFAULT 0,
@@ -67,6 +71,12 @@ CREATE TABLE IF NOT EXISTS ingestion_processing_job_activations (
 CREATE INDEX IF NOT EXISTS ingestion_processing_job_activations_tenant_activation_idx
     ON ingestion_processing_job_activations (tenant_id, activation_id)
     WHERE activation_id <> '';
+
+-- Widen attempt_id if an earlier 000029 draft created varchar(64).
+ALTER TABLE ingestion_processing_job_active_attempts
+    ALTER COLUMN attempt_id TYPE text;
+ALTER TABLE ingestion_processing_job_activations
+    ALTER COLUMN attempt_id TYPE text;
 
 -- Rebuild the job trigger so terminal human-output events attribute by the
 -- completing attempt's exact attempt_id (job_id || ':' || study_service_job_id).

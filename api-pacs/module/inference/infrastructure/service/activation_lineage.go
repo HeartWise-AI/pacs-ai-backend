@@ -17,6 +17,7 @@ type ActivationLineageStore interface {
 	BindIngestionJobActivation(binding infraRepository.JobActivationBinding) error
 	SelectDeploymentActivation(tenantID, registrationID, activationID string) (entity.DeploymentActivation, error)
 	SelectPredictionActivationByRun(tenantID, runID string) (infraRepository.PredictionActivationEvidence, error)
+	SelectJobActivationByAttemptID(attemptID string) (infraRepository.JobActivationBinding, error)
 }
 
 // PredictionActivationView is the allowlisted API projection for a run's
@@ -101,6 +102,93 @@ func unknownPredictionView(runID string) PredictionActivationView {
 	return PredictionActivationView{RunID: runID, Provenance: entity.ActivationProvenanceUnknown}
 }
 
+func trustedBindingEvidence(binding infraRepository.JobActivationBinding) bool {
+	return strings.TrimSpace(binding.ActivationID) != "" &&
+		strings.TrimSpace(binding.RegistrationID) != "" &&
+		binding.Provenance == entity.ActivationProvenanceTrusted
+}
+
+// reconcileRunActivationBinding returns the durable (jobID, studyServiceJobID)
+// attempt binding for an ingestion run when MedLog evidence is unknown,
+// unsealed, or rejected. It never consults the live deployment or a prior
+// attempt's activation.
+func (service *InferenceCommandService) reconcileRunActivationBinding(
+	tenantID, runID string, evidence infraRepository.PredictionActivationEvidence,
+) (infraRepository.JobActivationBinding, bool) {
+	if service.ActivationLineage == nil {
+		return infraRepository.JobActivationBinding{}, false
+	}
+	jobID := strings.TrimSpace(evidence.SourceJobID)
+	if jobID == "" {
+		jobID = strings.TrimSpace(runID)
+	}
+	studyServiceJobID := strings.TrimSpace(evidence.StudyServiceJobID)
+	attemptID := IngestionAttemptID(jobID, studyServiceJobID)
+	if attemptID == "" {
+		return infraRepository.JobActivationBinding{}, false
+	}
+	binding, err := service.ActivationLineage.SelectJobActivationByAttemptID(attemptID)
+	if err != nil {
+		return infraRepository.JobActivationBinding{}, false
+	}
+	if strings.TrimSpace(binding.TenantID) != tenantID || strings.TrimSpace(binding.JobID) != jobID {
+		return infraRepository.JobActivationBinding{}, false
+	}
+	if strings.TrimSpace(binding.AttemptID) != attemptID {
+		return infraRepository.JobActivationBinding{}, false
+	}
+	return binding, true
+}
+
+func (service *InferenceCommandService) authorizePredictionActivationEvidence(
+	ctx context.Context, tenantID string, evidence infraRepository.PredictionActivationEvidence, binding infraRepository.JobActivationBinding, hasBinding bool,
+) error {
+	registrationID := strings.TrimSpace(evidence.RegistrationID)
+	if registrationID == "" && hasBinding {
+		registrationID = strings.TrimSpace(binding.RegistrationID)
+	}
+	if registrationID != "" {
+		return denyActivationLookup(authorizeReadRegistration(ctx, tenantID, registrationID))
+	}
+	principal, ok := identity.FromContext(ctx)
+	if ok && len(principal.RegistrationIDs) > 0 {
+		// Restricted principals must not learn event existence for unverifiable
+		// or unauthorized registrations.
+		return errors.New(apiError.MissingRecord)
+	}
+	return nil
+}
+
+func (service *InferenceCommandService) fillTrustedActivationView(
+	view *PredictionActivationView, tenantID, registrationID, activationID string,
+) error {
+	activation, err := service.ActivationLineage.SelectDeploymentActivation(tenantID, registrationID, activationID)
+	if err != nil {
+		if err.Error() == apiError.MissingRecord {
+			view.Provenance = entity.ActivationProvenanceUnknown
+			view.ActivationID = ""
+			view.RegistrationID = ""
+			view.ImageDigest = ""
+			return nil
+		}
+		return err
+	}
+	view.ActivationID = activation.ActivationID
+	view.RegistrationID = activation.RegistrationID
+	view.ActivationSeq = activation.ActivationSeq
+	view.OperationID = activation.OperationID
+	view.Generation = activation.Generation
+	view.CatalogVersionID = activation.CatalogVersionID
+	view.ImageDigest = activation.ImageDigest
+	view.ModelName = activation.ModelName
+	view.ModelVersion = activation.ModelVersion
+	view.ContainerID = activation.ContainerID
+	view.RestoredFrom = activation.RestoredFromActivationID
+	view.Activation = &activation
+	view.Provenance = entity.ActivationProvenanceTrusted
+	return nil
+}
+
 // LookupPredictionActivation returns the activation projection for a clinical
 // run within the authenticated tenant. Wrong-scope requests receive MissingRecord
 // without disclosing existence. Legacy runs return provenance=unknown.
@@ -114,53 +202,58 @@ func (service *InferenceCommandService) LookupPredictionActivation(
 	if err := denyActivationLookup(authorizeModelAction(ctx, identity.ActionRead, tenantID, "", "")); err != nil {
 		return PredictionActivationView{}, err
 	}
-	view := unknownPredictionView(runID)
 	if service.ActivationLineage == nil {
-		return view, nil
+		return unknownPredictionView(runID), nil
 	}
 	evidence, err := service.ActivationLineage.SelectPredictionActivationByRun(tenantID, runID)
 	if err != nil {
 		return PredictionActivationView{}, err
 	}
-	view.RunID = evidence.RunID
+
+	needsReconcile := evidence.Unsealed || evidence.Rejected ||
+		evidence.ActivationID == "" ||
+		evidence.RegistrationID == "" ||
+		evidence.Provenance != entity.ActivationProvenanceTrusted
+	binding, hasBinding := infraRepository.JobActivationBinding{}, false
+	if needsReconcile {
+		binding, hasBinding = service.reconcileRunActivationBinding(tenantID, runID, evidence)
+	}
+
+	foundEvent := strings.TrimSpace(evidence.EventID) != ""
+	if !foundEvent && !hasBinding {
+		return PredictionActivationView{}, errors.New(apiError.MissingRecord)
+	}
+	if err := service.authorizePredictionActivationEvidence(ctx, tenantID, evidence, binding, hasBinding); err != nil {
+		return PredictionActivationView{}, err
+	}
+
+	view := unknownPredictionView(runID)
 	view.EventID = evidence.EventID
 	view.EventType = evidence.EventType
-	view.Provenance = evidence.Provenance
-	view.ActivationID = evidence.ActivationID
-	view.RegistrationID = evidence.RegistrationID
-	view.ImageDigest = evidence.ImageDigest
-	if view.ActivationID == "" || view.RegistrationID == "" || view.Provenance != entity.ActivationProvenanceTrusted {
-		view.Provenance = entity.ActivationProvenanceUnknown
-		view.ActivationID = ""
-		view.RegistrationID = ""
-		view.ImageDigest = ""
+
+	if !evidence.Unsealed && !evidence.Rejected &&
+		evidence.ActivationID != "" &&
+		evidence.RegistrationID != "" &&
+		evidence.Provenance == entity.ActivationProvenanceTrusted {
+		view.ActivationID = evidence.ActivationID
+		view.RegistrationID = evidence.RegistrationID
+		view.ImageDigest = evidence.ImageDigest
+		if err := service.fillTrustedActivationView(&view, tenantID, view.RegistrationID, view.ActivationID); err != nil {
+			return PredictionActivationView{}, err
+		}
 		return view, nil
 	}
-	if err := denyActivationLookup(authorizeReadRegistration(ctx, tenantID, view.RegistrationID)); err != nil {
-		return PredictionActivationView{}, err
-	}
-	activation, err := service.ActivationLineage.SelectDeploymentActivation(tenantID, view.RegistrationID, view.ActivationID)
-	if err != nil {
-		if err.Error() == apiError.MissingRecord {
-			view.Provenance = entity.ActivationProvenanceUnknown
-			view.ActivationID = ""
-			view.RegistrationID = ""
-			view.ImageDigest = ""
-			return view, nil
+
+	if hasBinding && trustedBindingEvidence(binding) {
+		view.ActivationID = binding.ActivationID
+		view.RegistrationID = binding.RegistrationID
+		view.ImageDigest = binding.ImageDigest
+		if err := service.fillTrustedActivationView(&view, tenantID, view.RegistrationID, view.ActivationID); err != nil {
+			return PredictionActivationView{}, err
 		}
-		return PredictionActivationView{}, err
+		return view, nil
 	}
-	view.ActivationSeq = activation.ActivationSeq
-	view.OperationID = activation.OperationID
-	view.Generation = activation.Generation
-	view.CatalogVersionID = activation.CatalogVersionID
-	view.ImageDigest = activation.ImageDigest
-	view.ModelName = activation.ModelName
-	view.ModelVersion = activation.ModelVersion
-	view.ContainerID = activation.ContainerID
-	view.RestoredFrom = activation.RestoredFromActivationID
-	view.Activation = &activation
-	view.Provenance = entity.ActivationProvenanceTrusted
+
 	return view, nil
 }
 

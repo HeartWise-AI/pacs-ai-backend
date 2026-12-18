@@ -1,14 +1,18 @@
 package repository
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
+	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
@@ -105,7 +109,142 @@ func TestRecordDeploymentActivationRequiresPostgres(t *testing.T) {
 
 func TestSelectPredictionActivationByRunSQLDoesNotScanOlderEvents(t *testing.T) {
 	require.Contains(t, selectPredictionActivationByRunSQL, "LIMIT 1")
+	require.Contains(t, selectPredictionActivationByRunSQL, "ORDER BY seq DESC")
 	require.NotContains(t, selectPredictionActivationByRunSQL, "LIMIT 20")
+	require.NotContains(t, selectPredictionActivationByRunSQL, "AND document IS NOT NULL")
+	require.Contains(t, selectPredictionActivationByRunSQL, "unsealed")
+	require.Contains(t, selectPredictionActivationByRunSQL, "rejected")
+}
+
+func TestMigration000029AttemptIDHoldsFullJobCorrelation(t *testing.T) {
+	upPath := filepath.Join("..", "..", "..", "..", "infrastructures", "database", "postgresql", "migrations",
+		"000029_prediction_activation_lineage.up.sql")
+	raw, err := os.ReadFile(upPath)
+	require.NoError(t, err)
+	up := string(raw)
+	require.Contains(t, up, "attempt_id text NOT NULL")
+	require.NotContains(t, up, "attempt_id varchar(64)")
+	require.Contains(t, up, "ALTER COLUMN attempt_id TYPE text")
+	require.Contains(t, up, "exact attempt_id = job_id || ':' || study_service_job_id")
+	require.NotContains(t, up, "Pointer to the attempt currently responsible for this job's terminal events")
+
+	maxAttemptID := strings.Repeat("j", 50) + ":" + strings.Repeat("s", 50)
+	require.Equal(t, 101, len(maxAttemptID))
+}
+
+type outboxEventRow struct {
+	Seq               int64
+	ActivationID      sql.NullString
+	Provenance        sql.NullString
+	RegistrationID    sql.NullString
+	ImageDigest       sql.NullString
+	StudyServiceJobID sql.NullString
+	SourceJobID       sql.NullString
+	RunID             string
+	EventType         string
+	EventID           string
+	Unsealed          bool
+	Rejected          bool
+}
+
+type outboxActivationHandler struct {
+	postgresqlTypes.PostgresSQLDBHandlerInterface
+	mu     sync.Mutex
+	events []outboxEventRow
+}
+
+func (h *outboxActivationHandler) Begin() (*sqlx.Tx, error) { return nil, sql.ErrConnDone }
+func (h *outboxActivationHandler) Connect(postgresqlTypes.ConnectionParams) error {
+	return nil
+}
+func (h *outboxActivationHandler) Query(string, interface{}, interface{}) error { return sql.ErrNoRows }
+func (h *outboxActivationHandler) Execute(string, interface{}) (sql.Result, error) {
+	return nil, sql.ErrConnDone
+}
+func (h *outboxActivationHandler) QueryRow(_ string, model interface{}, bindModel interface{}) error {
+	params, _ := model.(map[string]interface{})
+	runID, _ := params["run_id"].(string)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var latest *outboxEventRow
+	for i := range h.events {
+		event := &h.events[i]
+		if event.RunID != runID {
+			continue
+		}
+		if latest == nil || event.Seq > latest.Seq {
+			latest = event
+		}
+	}
+	if latest == nil {
+		return sql.ErrNoRows
+	}
+	target, ok := bindModel.(*predictionActivationOutboxRow)
+	if !ok {
+		return sql.ErrNoRows
+	}
+	target.ActivationID = latest.ActivationID
+	target.Provenance = latest.Provenance
+	target.RegistrationID = latest.RegistrationID
+	target.ImageDigest = latest.ImageDigest
+	target.StudyServiceJobID = latest.StudyServiceJobID
+	target.SourceJobID = latest.SourceJobID
+	target.RunID = latest.RunID
+	target.EventType = latest.EventType
+	target.EventID = latest.EventID
+	target.Unsealed = latest.Unsealed
+	target.Rejected = latest.Rejected
+	return nil
+}
+
+func TestSelectPredictionActivationByRunPrefersLatestEvenWhenUnsealed(t *testing.T) {
+	handler := &outboxActivationHandler{events: []outboxEventRow{
+		{
+			Seq: 1, RunID: "job-1", EventType: "human-output", EventID: "evt-a",
+			ActivationID: sql.NullString{String: "act-a", Valid: true},
+			Provenance:   sql.NullString{String: entity.ActivationProvenanceTrusted, Valid: true},
+			RegistrationID: sql.NullString{String: "reg-1", Valid: true},
+		},
+		{
+			Seq: 2, RunID: "job-1", EventType: "human-output", EventID: "evt-b",
+			Unsealed: true,
+			StudyServiceJobID: sql.NullString{String: "ss-b", Valid: true},
+			SourceJobID:       sql.NullString{String: "job-1", Valid: true},
+		},
+	}}
+	repository := &InferenceCommandRepository{PostgresSQLDBHandlerInterface: handler}
+
+	evidence, err := repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Equal(t, "evt-b", evidence.EventID)
+	require.True(t, evidence.Unsealed)
+	require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
+	require.Empty(t, evidence.ActivationID)
+
+	handler.events[1].Unsealed = false
+	handler.events[1].Rejected = true
+	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Equal(t, "evt-b", evidence.EventID)
+	require.True(t, evidence.Rejected)
+	require.Empty(t, evidence.ActivationID)
+
+	handler.events[1].Rejected = false
+	handler.events[1].ActivationID = sql.NullString{String: "act-b", Valid: true}
+	handler.events[1].Provenance = sql.NullString{String: entity.ActivationProvenanceTrusted, Valid: true}
+	handler.events[1].RegistrationID = sql.NullString{String: "reg-1", Valid: true}
+	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Equal(t, "act-b", evidence.ActivationID)
+	require.Equal(t, entity.ActivationProvenanceTrusted, evidence.Provenance)
+
+	handler.events[1].Provenance = sql.NullString{String: entity.ActivationProvenanceUnknown, Valid: true}
+	handler.events[1].ActivationID = sql.NullString{}
+	evidence, err = repository.SelectPredictionActivationByRun("tenant-a", "job-1")
+	require.NoError(t, err)
+	require.Equal(t, entity.ActivationProvenanceUnknown, evidence.Provenance)
+	require.Empty(t, evidence.ActivationID)
+	require.Equal(t, "evt-b", evidence.EventID)
 }
 
 func TestStampDeploymentActivationRefreshesActivatedAt(t *testing.T) {
