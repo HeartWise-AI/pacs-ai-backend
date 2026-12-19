@@ -21,11 +21,13 @@ from test_predict_and_report import FakeModel, client, form, served, _predict  #
 pytestmark = pytest.mark.skipif(logic.STAGE != "pre", reason="angiogram model only")
 
 
-def jepa_result(prob=0.01, calcif=0.002, cto=(), thrombus=(), n_videos=6, drop=None, significant=(), calcified=()):
+def jepa_result(prob=0.01, calcif=0.002, cto=(), thrombus=(), n_videos=6, drop=None, significant=(), calcified=(),
+                severe=(), possible=()):
     segs = {}
     for s in spec.VESSELS:
         segs[s] = {"prob_significant": prob, "calcif_prob": calcif, "cto": s in cto, "thrombus": s in thrombus,
-                   "occluded": False, "significant": s in significant, "calcif": s in calcified}
+                   "occluded": False, "significant": s in significant, "calcif": s in calcified,
+                   "display_state": "severe" if s in severe else "possible" if s in possible else "not_flagged"}
     if drop:
         segs.pop(drop)
     return {"diagnosis": "x", "predictions": {"n_videos": n_videos, "segments": segs}}
@@ -68,18 +70,20 @@ def test_values_follow_the_v11_definitions():
     assert (cols["ai_occlusion_any_aki"], cols["ai_occlusion_any_macehf"]) == (1.0, 0.0)
     assert (cols["ai_thrombus_any_aki"], cols["ai_thrombus_any_macehf"]) == (1.0, 0.0)
     assert sources["jepa"]["jobId"] == "job-j"
-    assert counts == {"stenosis_segments": 0, "calcif_segments_aki": 0, "calcif_segments_macehf": 0}
+    assert counts == {"stenosis_severe": 0, "stenosis_possible": 0, "calcif_segments_aki": 0, "calcif_segments_macehf": 0}
 
 
 def test_segment_counts_use_jepa_calls():
     _, _, _, counts = upstream.derive({"jepa": {**upstream_results()["jepa"], "result": jepa_result(
-        significant=("mid_lad", "prox_rca", "lvp"), calcified=("mid_lad", "prox_rca"))}})
-    assert counts["stenosis_segments"] == 2                    # lvp is not one of the 17 stenosis segments
+        significant=("mid_lad", "prox_rca", "lvp", "om1"), severe=("mid_lad", "lvp"), possible=("prox_rca", "om1"),
+        calcified=("mid_lad", "prox_rca"))}})
+    # JEPA's report states, not its raw significant flag; lvp is not one of the 17 stenosis segments
+    assert (counts["stenosis_severe"], counts["stenosis_possible"]) == (1, 2)
     assert counts["calcif_segments_aki"] == 2
     # an older JEPA result without the calls: no count, the burden is still used
     old = jepa_result()
     for seg in old["predictions"]["segments"].values():
-        del seg["significant"], seg["calcif"]
+        del seg["significant"], seg["calcif"], seg["display_state"]
     cols, _, _, counts = upstream.derive({"jepa": {**upstream_results()["jepa"], "result": old}})
     assert counts == {} and cols["ai_stenosis_burden"] == pytest.approx(0.17)
     # no count without the burden it belongs to
@@ -130,7 +134,7 @@ def test_report_names_the_source_runs_and_render_report_agrees(client, served):
     assert "54.2 % · CathEF-CLIP 1.0.4, 2026-12-14" in html
     assert "DeepCORO-JEPA 2.2.6" in html
     assert "No (probability 0.058) · DeepRV-CLIP" in html                  # RV dysfunction at DeepRV's 0.5
-    assert "0 of 17 segments significant, sum 0.17" in html
+    assert "0 severe of 17 segments, sum 0.17" in html
     assert "AI angiography" in html and "Clinical" in html
     rendered = client.post("/inference/render-report", json={"result": stored})
     assert rendered.status_code == 200, rendered.text
@@ -158,21 +162,21 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
     res = upstream_results(
         deeprv={**upstream_results()["deeprv"], "result": {"predictions": {"abnormalRV": {"probability": 0.72}}}},
         jepa={**upstream_results()["jepa"], "result": jepa_result(
-            prob=0.2, calcif=0.1, cto=("mid_rca",), significant=("mid_lad", "prox_rca", "mid_rca"),
-            calcified=("mid_lad",))})
+            prob=0.2, calcif=0.1, cto=("mid_rca",), significant=("mid_lad", "prox_rca", "mid_rca", "om1"),
+            severe=("mid_lad", "prox_rca", "mid_rca"), possible=("om1",), calcified=("mid_lad",))})
     fields = client.post("/inference/derive-inputs", json={"upstreamResults": res}).json()["data"]["fields"]
     assert fields["ai_rv_abnormal_prob"]["display"]["en"] == "Yes (probability 0.72)"
-    assert fields["ai_stenosis_burden"]["display"]["en"] == "3 of 17 segments significant, sum 3.4"
+    assert fields["ai_stenosis_burden"]["display"]["en"] == "3 severe, 1 possible of 17 segments, sum 3.4"
     assert fields["ai_calcif_burden"]["display"]["en"] == "1 segment calcified, sum 1.5 (AKI) / 1.3 (MACE/HF)"
     assert fields["ai_occlusion_any"]["display"] == {"en": "Yes", "fr": "Oui"}
     meta = {**form(), "upstreamResults": res}
     stored = _predict(client, "JSON", meta)
     assert stored["predictions"]["aiInputs"]["counts"] == {"calcif_segments_aki": 1, "calcif_segments_macehf": 1,
-                                                           "stenosis_segments": 3}
+                                                           "stenosis_possible": 1, "stenosis_severe": 3}
     html = base64.b64decode(_predict(client, "HTML", meta)["htmlBase64"]).decode()
-    assert "3 of 17 segments significant" in html and "Yes (probability 0.72)" in html
+    assert "3 severe, 1 possible of 17 segments" in html and "Yes (probability 0.72)" in html
     page = client.post("/inference/render-report", json={"result": stored}).json()["data"]["htmlBase64"]
     assert base64.b64decode(page).decode() == html
     edited = copy.deepcopy(stored)
-    edited["predictions"]["aiInputs"]["counts"]["stenosis_segments"] = 30
+    edited["predictions"]["aiInputs"]["counts"]["stenosis_severe"] = 30
     assert client.post("/inference/render-report", json={"result": edited}).status_code != 200
