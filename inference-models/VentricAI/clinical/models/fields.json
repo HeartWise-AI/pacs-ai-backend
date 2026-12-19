@@ -1,73 +1,86 @@
 {
-  "_doc": "Form fields of the pre-inference page (data/model_info.json supportedAdditionalMetadata is built from this file; a test checks they agree). Units are SI, the units the models were fitted in. Ranges and binary checks come from the vendored spec.FEATURES. Binary clinical fields are numbers 0/1 and required, because the viewer pre-selects 'true' for boolean fields. An angiogram AI field fills both the AKI and the MACE/HF version of its column (`columns`); a model reads only the fields its inputs use. `range` is shown on the form only (a value range, not a unit).",
+  "_doc": "Form fields of the pre-inference page (data/model_info.json supportedAdditionalMetadata is built from this file; a test checks they agree). `en`/`fr` are the short labels shown in the report and, as `label`, by viewers that read it; `name` (older viewers) adds the unit and, for a yes/no field, '(1 = yes, 0 = no)'. Units are SI, the units the models were fitted in. Ranges and binary checks come from the vendored spec.FEATURES. Yes/no fields are numbers 0/1 with `options`, because the viewer pre-selects 'true' for boolean fields; the clinical ones are required. `group` puts a field under Clinical or AI angiography. An angiogram AI field fills both the AKI and the MACE/HF version of its column (`columns`); a model reads only the fields its inputs use. `range` is shown on the form only (a value range, not a unit).",
   "fields": [
     {
       "id": "age",
       "en": "Age",
       "fr": "Âge",
-      "unit": "years"
+      "unit": "years",
+      "group": "clinical"
     },
     {
       "id": "diabetes",
-      "en": "Diabetes (1 = yes, 0 = no)",
-      "fr": "Diabète (1 = oui, 0 = non)",
+      "en": "Diabetes",
+      "fr": "Diabète",
       "unit": "",
-      "required": true
+      "required": true,
+      "group": "clinical",
+      "binary": true
     },
     {
       "id": "urgent",
-      "en": "Urgent procedure (1 = yes, 0 = elective)",
-      "fr": "Intervention urgente (1 = oui, 0 = élective)",
+      "en": "Urgent procedure",
+      "fr": "Intervention urgente",
       "unit": "",
-      "required": true
+      "required": true,
+      "group": "clinical",
+      "binary": true
     },
     {
       "id": "creatinine_pre",
-      "en": "Creatinine before the procedure",
-      "fr": "Créatinine avant l'intervention",
-      "unit": "µmol/L"
+      "en": "Creatinine",
+      "fr": "Créatinine",
+      "unit": "µmol/L",
+      "group": "clinical"
     },
     {
       "id": "egfr",
       "en": "eGFR",
       "fr": "DFGe",
-      "unit": "mL/min/1.73 m²"
+      "unit": "mL/min/1.73 m²",
+      "group": "clinical"
     },
     {
       "id": "hemoglobin_pre",
-      "en": "Haemoglobin before the procedure",
-      "fr": "Hémoglobine avant l'intervention",
-      "unit": "g/L"
+      "en": "Haemoglobin",
+      "fr": "Hémoglobine",
+      "unit": "g/L",
+      "group": "clinical"
     },
     {
       "id": "hematocrit_pre",
-      "en": "Haematocrit before the procedure",
-      "fr": "Hématocrite avant l'intervention",
-      "unit": "L/L"
+      "en": "Haematocrit",
+      "fr": "Hématocrite",
+      "unit": "L/L",
+      "group": "clinical"
     },
     {
       "id": "wbc_pre",
-      "en": "White blood cells before the procedure",
-      "fr": "Leucocytes avant l'intervention",
-      "unit": "×10⁹/L"
+      "en": "White blood count",
+      "fr": "Leucocytes",
+      "unit": "×10⁹/L",
+      "group": "clinical"
     },
     {
       "id": "rdw_pct",
-      "en": "RDW",
-      "fr": "IDR (RDW)",
-      "unit": "%"
+      "en": "Red cell distribution width",
+      "fr": "Indice de distribution des globules rouges",
+      "unit": "%",
+      "group": "clinical"
     },
     {
       "id": "qtc_ms",
-      "en": "QTc, last resting ECG",
-      "fr": "QTc, dernier ECG au repos",
-      "unit": "ms"
+      "en": "QTc",
+      "fr": "QTc",
+      "unit": "ms",
+      "group": "clinical"
     },
     {
       "id": "ventricular_rate_bpm",
-      "en": "Ventricular rate, last resting ECG",
-      "fr": "Fréquence ventriculaire, dernier ECG au repos",
-      "unit": "bpm"
+      "en": "Ventricular rate",
+      "fr": "Fréquence ventriculaire",
+      "unit": "bpm",
+      "group": "clinical"
     },
     {
       "id": "ai_lvef_pct",
@@ -75,23 +88,26 @@
         "ai_lvef_pct_aki",
         "ai_lvef_pct_macehf"
       ],
-      "en": "LVEF, AI (CathEF)",
-      "fr": "FEVG, IA (CathEF)",
-      "unit": "%"
+      "en": "LVEF",
+      "fr": "FEVG",
+      "unit": "%",
+      "group": "ai"
     },
     {
       "id": "ai_rv_abnormal_prob",
-      "en": "Probability of RV dysfunction, AI (DeepRV)",
-      "fr": "Probabilité de dysfonction VD, IA (DeepRV)",
+      "en": "RV dysfunction",
+      "fr": "Dysfonction du VD",
       "unit": "",
-      "range": "0–1"
+      "range": "0–1",
+      "group": "ai"
     },
     {
       "id": "ai_stenosis_burden",
-      "en": "Stenosis burden, AI (DeepCORO-JEPA: sum of 17 segment probabilities)",
-      "fr": "Charge sténotique, IA (DeepCORO-JEPA : somme des probabilités des 17 segments)",
+      "en": "Stenosis burden",
+      "fr": "Fardeau de sténoses",
       "unit": "",
-      "range": "0–17"
+      "range": "0–17",
+      "group": "ai"
     },
     {
       "id": "ai_occlusion_any",
@@ -99,9 +115,11 @@
         "ai_occlusion_any_aki",
         "ai_occlusion_any_macehf"
       ],
-      "en": "Total occlusion, AI (1 = yes, 0 = no)",
-      "fr": "Occlusion totale, IA (1 = oui, 0 = non)",
-      "unit": ""
+      "en": "Total occlusion",
+      "fr": "Occlusion totale",
+      "unit": "",
+      "group": "ai",
+      "binary": true
     },
     {
       "id": "ai_calcif_burden",
@@ -109,10 +127,11 @@
         "ai_calcif_burden_aki",
         "ai_calcif_burden_macehf"
       ],
-      "en": "Calcification burden, AI (sum of segment probabilities)",
-      "fr": "Charge calcique, IA (somme des probabilités par segment)",
+      "en": "Calcification burden",
+      "fr": "Fardeau de calcification",
       "unit": "",
-      "range": "0–13"
+      "range": "0–13",
+      "group": "ai"
     },
     {
       "id": "ai_thrombus_any",
@@ -120,9 +139,11 @@
         "ai_thrombus_any_aki",
         "ai_thrombus_any_macehf"
       ],
-      "en": "Thrombus, AI (1 = yes, 0 = no)",
-      "fr": "Thrombus, IA (1 = oui, 0 = non)",
-      "unit": ""
+      "en": "Thrombus",
+      "fr": "Thrombus",
+      "unit": "",
+      "group": "ai",
+      "binary": true
     }
   ]
 }

@@ -56,7 +56,8 @@ def client():
 def served(monkeypatch):
     t = {o.model: o.thresholds for o in logic.outcomes()}
     aki, mace, hf = logic.MODEL_NAMES
-    # AKI below rule-out (low), MACE exactly at rule-in (high: >= counts), HF between (intermediate)
+    # AKI below its rule-out threshold (low risk), MACE just at its rule-in threshold (at risk: >= counts),
+    # HF between its two thresholds (low risk: HF is read at the rule-in threshold)
     fakes = {aki: FakeModel(t[aki]["se90_rule_out"] / 2), mace: FakeModel(round(t[mace]["sp90_rule_in"], 4) + 0.0001),
              hf: FakeModel((t[hf]["se90_rule_out"] + t[hf]["sp90_rule_in"]) / 2)}
     monkeypatch.setattr(CustomPredictionService, "is_initialized", True)
@@ -116,15 +117,30 @@ def test_comma_decimal_and_numbers_are_read():
     assert parse_values({**form(), "wbc_pre": 7.5})["wbc_pre"] == 7.5
 
 
-def test_category_uses_rule_out_and_rule_in_thresholds():
-    t = {"se90_rule_out": 0.02, "youden": 0.05, "sp90_rule_in": 0.10}
-    assert [category(p, t) for p in (0.0199, 0.02, 0.0999, 0.10)] == ["low", "intermediate", "intermediate", "high"]
+def test_category_is_low_below_the_threshold_and_at_risk_at_or_above():
+    assert [category(p, 0.02) for p in (0.0199, 0.02, 0.5)] == ["low", "at_risk", "at_risk"]
+
+
+def test_one_threshold_per_outcome_as_in_the_manuscript():
+    rules = {o.outcome: o.rule for o in logic.outcomes()}
+    assert rules == {"aki": "se90_rule_out", "mace": "sp90_rule_in", "hf": "sp90_rule_in"}
+    for o in logic.outcomes():
+        assert o.test["below"]["n"] + o.test["atOrAbove"]["n"] == o.test["n"]
+        assert o.test["below"]["events"] + o.test["atOrAbove"]["events"] == o.test["events"]
+    # MHI held-out test set (Supplemental Table 11): AKI NPV and MACE PPV
+    aki, mace, _ = logic.outcomes()
+    assert logic.test_set(aki, "low")["value"] == pytest.approx(0.98, abs=0.005)
+    assert logic.test_set(mace, "at_risk")["value"] == pytest.approx({"noai": 0.26, "pre": 0.29}[logic.STAGE], abs=0.005)
 
 
 def test_json_predict(client, served):
     data = _predict(client, "JSON", form(creatinine_pre=""))
     entries = {e["outcome"]: e for e in data["predictions"]["outcomes"]}
-    assert [entries[o]["category"] for o in ("aki", "mace", "hf")] == ["low", "high", "intermediate"]
+    assert [entries[o]["category"] for o in ("aki", "mace", "hf")] == ["low", "at_risk", "low"]
+    assert [entries[o]["rule"] for o in ("aki", "mace", "hf")] == ["rule_out", "rule_in", "rule_in"]
+    assert entries["aki"]["testSet"]["predictiveValue"] == "NPV" and entries["mace"]["testSet"]["predictiveValue"] == "PPV"
+    assert "AKI low risk (NPV" in data["diagnosis"] and "MACE at risk (PPV" in data["diagnosis"]
+    assert data["modelRecommendations"]["en"].startswith("Low risk: AKI, HF hospitalization. At risk: MACE.")
     if "creatinine_pre" in form_fields():
         assert data["predictions"]["inputs"]["creatinine_pre"] is None
         assert "creatinine_pre" in entries["aki"]["missingInputs"]
@@ -148,6 +164,9 @@ def test_html_predict_and_render_report_agree(client, served):
     stored = _predict(client, "JSON")
     html = base64.b64decode(_predict(client, "HTML")["htmlBase64"]).decode()
     assert "Research use only" in html and "Values used" in html
+    assert "Low risk" in html and "At risk" in html and "NPV" in html and "PPV" in html
+    assert "Intermediate" not in html
+    assert "Probability" not in html and "Probabilité" not in html     # the probability is not shown
     assert "Risque prédit" not in html and "Usage en recherche" not in html   # English unless PACS_AI_REPORT_LANGUAGES has fr
     rendered = client.post("/inference/render-report", json={"result": stored})
     assert rendered.status_code == 200, rendered.text
@@ -168,6 +187,30 @@ def test_render_report_refuses_a_result_this_model_did_not_write(client, served,
     edited = copy.deepcopy(stored)
     tamper(edited)
     assert client.post("/inference/render-report", json={"result": edited}).status_code != 200
+
+
+def test_a_result_stored_by_the_previous_version_still_renders(client, served):
+    import report_v1
+    values = parse_values(form(creatinine_pre=""))
+    service = CustomPredictionService()
+    preds = service._score(values)
+    ai = {"values": {}, "sources": {}, "warnings": []}
+    stored = report_v1.json_result(logic, service.registry(), preds, values, ai)
+    assert "intermediate" in json.dumps(stored) and "Creatinine before the procedure" in json.dumps(stored)
+    rendered = client.post("/inference/render-report", json={"result": stored})
+    assert rendered.status_code == 200, rendered.text
+    page = base64.b64decode(rendered.json()["data"]["htmlBase64"]).decode()
+    assert "Low risk" in page and "Intermediate" not in page
+    edited = copy.deepcopy(stored)
+    edited["predictions"]["outcomes"][2]["category"] = "high"
+    assert client.post("/inference/render-report", json={"result": edited}).status_code != 200
+
+
+def test_model_info_offers_yes_no_and_groups():
+    by_id = {m["id"]: m for m in logic.supported_additional_metadata()}
+    assert by_id["diabetes"]["label"] == "Diabetes" and by_id["diabetes"]["options"][0] == {"value": 1, "label": "Yes"}
+    assert by_id["egfr"]["name"] == "eGFR (mL/min/1.73 m²)" and by_id["egfr"]["group"] == "clinical"
+    assert all(m["group"] == ("ai" if i.startswith("ai_") else "clinical") for i, m in by_id.items())
 
 
 def test_an_angiogram_field_fills_both_versions_of_its_column():
@@ -194,7 +237,7 @@ def test_model_facts_present_for_viewer():
     from pathlib import Path as _Path
     facts = _json.loads((_Path(__file__).resolve().parents[1] / "data" / "model_facts.json").read_text())
     assert facts["en"]["Summary"]["Name"].startswith("VENTRIC-AI")
-    assert facts["automaticRunLabels"] == []
+    assert facts["automaticRunLabels"] == ["DIAGNOSTIC"]   # PACS-447 default label
     info = _json.loads((_Path(__file__).resolve().parents[1] / "data" / "model_info.json").read_text())
     assert facts["en"]["Summary"]["Version"] == info["version"]
     assert "ECG result" not in _json.dumps(info)
