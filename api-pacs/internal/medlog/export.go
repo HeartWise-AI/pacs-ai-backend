@@ -44,6 +44,11 @@ type ExportEvent struct {
 	Rows      int
 	Exams     int
 	Truncated bool
+	// CohortID, CohortKind and CohortVersion name the research cohort of a
+	// cohort export (version 0: live definition).
+	CohortID      string
+	CohortKind    string
+	CohortVersion int
 }
 
 func (event ExportEvent) source(status string) Source {
@@ -56,6 +61,11 @@ func (event ExportEvent) source(status string) Source {
 		if value = strings.TrimSpace(value); value != "" {
 			local["x-filter_"+name] = value
 		}
+	}
+	if cohort := strings.TrimSpace(event.CohortID); cohort != "" {
+		local["x-cohort_id"] = cohort
+		local["x-cohort_kind"] = event.CohortKind
+		local["x-cohort_version"] = event.CohortVersion
 	}
 	if status != ExportStarted {
 		local["x-row_count"] = event.Rows

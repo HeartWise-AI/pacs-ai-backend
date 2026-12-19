@@ -2431,7 +2431,8 @@
                         "logs.view",
                         "workspace.manage",
                         "studies.upload",
-                        "uploads.view_all"
+                        "uploads.view_all",
+                        "research.cohorts"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
@@ -2587,7 +2588,8 @@
                         "logs.view",
                         "workspace.manage",
                         "studies.upload",
-                        "uploads.view_all"
+                        "uploads.view_all",
+                        "research.cohorts"
                       ]
                     },
                     "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
@@ -3939,6 +3941,406 @@
         }
       }
     },
+    "/inference/research/cohorts": {
+      "get": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "List research cohorts",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. The tenant's cohorts, newest first, without study lists.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cohorts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ResearchCohort"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Create a research cohort",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Exactly one of filters and studyInstanceUIDs (1 to 1000 DICOM UIDs; duplicates dropped; stored on the server and never returned). Logged in MedLog (trigger research-cohort, status created).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "filters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Filters of the AI Predictions JSON Lines export, without q and launchedBy. view: all (default) or automatic.",
+                    "properties": {
+                      "view": {
+                        "type": "string",
+                        "enum": [
+                          "all",
+                          "automatic"
+                        ]
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "any",
+                          "active",
+                          "attention",
+                          "completed"
+                        ]
+                      },
+                      "modality": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "to": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  },
+                  "studyInstanceUIDs": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ResearchCohort"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/inference/research/cohorts/{cohortId}": {
+      "get": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Get a research cohort",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. The cohort and its frozen versions (counts only).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cohortId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cohort",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ResearchCohort"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cohort not found in the session's tenant (also for a cohort of another tenant or a malformed ID)."
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Delete a research cohort",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Deletes the cohort and its frozen versions. Only its creator or an OWNER/ADMIN may delete it (403 otherwise). Logged in MedLog (status deleted).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cohortId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Cohort not found in the session's tenant (also for a cohort of another tenant or a malformed ID)."
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/inference/research/cohorts/{cohortId}/freeze": {
+      "post": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Freeze a research cohort",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Stores the exams the cohort selects now (at most 1000, most recent first; truncated says whether more matched) as the next version. Exports of that version list the same exams and only runs created up to frozenAt. Logged in MedLog (status frozen). 409 when two freezes race.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cohortId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Frozen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ResearchCohortSnapshot"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cohort not found in the session's tenant (also for a cohort of another tenant or a malformed ID)."
+          },
+          "409": {
+            "description": "Concurrent freeze; try again."
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/inference/research/cohorts/{cohortId}/export.jsonl": {
+      "get": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "Export a research cohort (JSON Lines)",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. The AI Predictions JSON Lines export (same lines, pseudonyms, result filtering, bounds of 1000 exams and 20000 lines, MedLog data-export events with x-cohort_id) of the cohort. The summary line adds cohort_id, cohort_version (0: live definition) and cohort_frozen_at (frozen versions only). 503 EXPORT_PSEUDONYM_KEY_MISSING or EXPORT_AUDIT_UNAVAILABLE as for the predictions export. See docs/research-cohorts.md.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cohortId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "description": "Empty: the latest frozen version, else the live definition. live: the live definition. N: frozen version N (404 when unknown).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "results",
+            "in": "query",
+            "required": false,
+            "description": "false leaves the stored results out. Default true.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON Lines file",
+            "headers": {
+              "X-Export-Truncated": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true",
+                    "false"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cohort not found in the session's tenant (also for a cohort of another tenant or a malformed ID)."
+          },
+          "503": {
+            "$ref": "#/components/responses/WorklistUnavailable"
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
     "/inference/predictions/{studyInstanceUID}/history": {
       "get": {
         "tags": [
@@ -4643,6 +5045,112 @@
   },
   "components": {
     "schemas": {
+      "ResearchCohort": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "filters",
+              "studies"
+            ]
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Filters of the AI Predictions JSON Lines export, without q and launchedBy. view: all (default) or automatic.",
+            "properties": {
+              "view": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "automatic"
+                ]
+              },
+              "model": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "any",
+                  "active",
+                  "attention",
+                  "completed"
+                ]
+              },
+              "modality": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "to": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "studyCount": {
+            "type": "integer",
+            "description": "Number of listed studies (kind studies). The UIDs are never returned."
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "latestVersion": {
+            "type": "integer",
+            "description": "Latest frozen version, 0 when never frozen."
+          },
+          "latestFrozenAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResearchCohortSnapshot"
+            }
+          }
+        }
+      },
+      "ResearchCohortSnapshot": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer"
+          },
+          "studyCount": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "frozenBy": {
+            "type": "string"
+          },
+          "frozenAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "ChatActivityStep": {
         "type": "object",
         "required": ["id", "key", "kind", "label", "status", "started_at"],

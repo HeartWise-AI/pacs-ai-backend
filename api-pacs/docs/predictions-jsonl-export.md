@@ -72,6 +72,10 @@ ID or free-text label is written.
 
 The viewer has no button for this export yet (planned separately).
 
+To export the same selection again and again (a saved filter set, an explicit
+list of studies, or a frozen membership for reproducible re-exports), use a
+[research cohort](research-cohorts.md).
+
 ## MedLog
 
 Every export is logged in the AI usage log before the first line is written

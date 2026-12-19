@@ -114,6 +114,9 @@ type predictionsQuery struct {
 	canViewAll bool
 	// stalledBefore is shared by the SQL status filter and the state mapping.
 	stalledBefore time.Time
+	// runsCreatedBefore keeps the export lines of runs created up to a
+	// research cohort's freeze; nil keeps every run.
+	runsCreatedBefore *time.Time
 }
 
 func parsePredictionsStatus(value string) (repositoryTypes.PredictionsExamStatus, bool) {

@@ -313,6 +313,30 @@ func (service *InferencePredictionsService) ExportPredictionsJSONL(
 	options types.PredictionsJSONLOptions,
 	start func(truncated bool) io.Writer,
 ) (types.PredictionsExportSummary, error) {
+	return service.exportPredictionsJSONL(ctx, data, options, start, nil)
+}
+
+// jsonlCohortScope narrows a JSON Lines export to a research cohort: the
+// exams of a study list (explicit or frozen) and, for a frozen version, the
+// runs created up to the freeze. It names the cohort in the summary line and
+// in MedLog.
+type jsonlCohortScope struct {
+	id       string
+	kind     string
+	version  int
+	frozenAt *time.Time
+	// restrict keeps only studies (an empty list exports no exam).
+	restrict bool
+	studies  []string
+}
+
+func (service *InferencePredictionsService) exportPredictionsJSONL(
+	ctx context.Context,
+	data types.ListPredictions,
+	options types.PredictionsJSONLOptions,
+	start func(truncated bool) io.Writer,
+	cohort *jsonlCohortScope,
+) (types.PredictionsExportSummary, error) {
 	if len(service.ExportPseudonymKey) < minimumExportPseudonymKeyLength {
 		return types.PredictionsExportSummary{}, errors.New(apiError.ExportPseudonymKeyMissing)
 	}
@@ -320,6 +344,10 @@ func (service *InferencePredictionsService) ExportPredictionsJSONL(
 	query, err := buildPredictionsQuery(data, predictionsExportBatch, service.stalledBefore())
 	if err != nil {
 		return types.PredictionsExportSummary{}, err
+	}
+	if cohort != nil {
+		query.exams.RestrictToStudies, query.exams.StudyInstanceUIDs = cohort.restrict, cohort.studies
+		query.runsCreatedBefore = cohort.frozenAt
 	}
 	examQuery := query.exams
 	page, err := service.Repository.ListPredictionExams(ctx, examQuery)
@@ -330,6 +358,9 @@ func (service *InferencePredictionsService) ExportPredictionsJSONL(
 		return types.PredictionsExportSummary{}, errors.New(apiError.ExportAuditUnavailable)
 	}
 	event := exportMedLogEvent(data, options)
+	if cohort != nil {
+		event.CohortID, event.CohortKind, event.CohortVersion = cohort.id, cohort.kind, cohort.version
+	}
 	logged, err := service.ExportLog.StartExport(ctx, query.exams.TenantID, event, service.now())
 	if err != nil {
 		log.Printf("[AI predictions] JSON Lines export refused: cannot log it in MedLog: %v", err)
@@ -338,7 +369,7 @@ func (service *InferencePredictionsService) ExportPredictionsJSONL(
 
 	summary := types.PredictionsExportSummary{Truncated: page.Total > MaximumPredictionsJSONLExams}
 	modelID := service.exportModelIDResolver(ctx, query.exams.TenantID)
-	writeErr := service.writePredictionsJSONL(ctx, query, examQuery, page, options, start(summary.Truncated), &summary, data.AllowModelName, modelID)
+	writeErr := service.writePredictionsJSONL(ctx, query, examQuery, page, options, start(summary.Truncated), &summary, data.AllowModelName, modelID, cohort)
 
 	event.Rows, event.Exams, event.Truncated = summary.Rows, summary.Exams, summary.Truncated
 	status := medlog.ExportCompleted
@@ -370,6 +401,7 @@ func (service *InferencePredictionsService) writePredictionsJSONL(
 	summary *types.PredictionsExportSummary,
 	allowModelName func(string) bool,
 	modelID func(string, string) string,
+	cohort *jsonlCohortScope,
 ) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetEscapeHTML(false)
@@ -395,11 +427,20 @@ func (service *InferencePredictionsService) writePredictionsJSONL(
 			return err
 		}
 	}
-	return encoder.Encode(types.PredictionsJSONLSummary{
+	line := types.PredictionsJSONLSummary{
 		Record: "summary", Format: types.PredictionsJSONLFormat, Rows: summary.Rows, Exams: summary.Exams,
 		Truncated: summary.Truncated, MaxExams: MaximumPredictionsJSONLExams, MaxRows: MaximumPredictionsJSONLRows,
 		GeneratedAt: service.now().UTC(),
-	})
+	}
+	if cohort != nil {
+		id, version := cohort.id, cohort.version
+		line.CohortID, line.CohortVersion = &id, &version
+		if cohort.frozenAt != nil {
+			frozenAt := cohort.frozenAt.UTC()
+			line.CohortFrozenAt = &frozenAt
+		}
+	}
+	return encoder.Encode(line)
 }
 
 func (service *InferencePredictionsService) writePredictionsJSONLBatch(
@@ -424,7 +465,7 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 	}
 	rows, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
 		TenantID: tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
-		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID,
+		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID, RunsCreatedBefore: query.runsCreatedBefore,
 	})
 	if err != nil {
 		return err

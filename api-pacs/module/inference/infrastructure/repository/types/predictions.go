@@ -60,8 +60,12 @@ type ListPredictionExams struct {
 	// job whose run was created before this time never ran (stalled). The
 	// zero time marks nothing as stalled.
 	StalledBefore time.Time
-	Limit         int
-	Offset        int
+	// RestrictToStudies keeps only the exams in StudyInstanceUIDs (research
+	// cohorts); an empty list then matches nothing.
+	RestrictToStudies bool
+	StudyInstanceUIDs []string
+	Limit             int
+	Offset            int
 }
 
 // PredictionExamRow is one exam of a page with the metadata the gateway
@@ -125,6 +129,9 @@ type ListPredictionExecutions struct {
 	// PredictionsScopeRequestedBy uses RequestedByUserID.
 	LaunchedBy        PredictionsScope
 	RequestedByUserID string
+	// RunsCreatedBefore optionally keeps the runs created at or before this
+	// time (export of a frozen research cohort).
+	RunsCreatedBefore *time.Time
 }
 
 // ListPredictionModelHistory pages the executions of one model on one exam, newest first.
