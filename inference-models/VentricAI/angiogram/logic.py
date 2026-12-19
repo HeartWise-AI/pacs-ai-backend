@@ -7,9 +7,12 @@ VentricAI's release bundle, scored on CPU with VentricAI's own scoring environme
 pandas 2.3.3, scikit-learn 1.7.2, tabpfn 8.0.3, torch 2.12.0 + CUDA 13.0). Values go in raw, in the fitted column order;
 a value left blank goes in as missing (NaN), which TabPFN takes natively, as in VentricAI.
 
-Every probability is shown with VentricAI's three thresholds from development out-of-fold predictions:
-sensitivity >= 90 % (rule-out), Youden, and specificity >= 90 % (rule-in). Below the rule-out threshold reads
-"low", at or above the rule-in threshold "high", in between "intermediate".
+Each outcome is read at one threshold, as in the VENTRIC-AI manuscript (models/operating_points.json): AKI at the
+rule-out threshold (sensitivity >= 90 %), MACE and HF hospitalization at the rule-in threshold (specificity >= 90 %),
+both from development out-of-fold predictions. Below it reads "low risk", at or above it "at risk". The report gives,
+for the patient's group, how many MHI held-out test-set patients had the outcome (NPV for low risk, PPV for at risk)
+and the overall rate; it does not show the probability, which is a model output and not a calibrated risk (it stays
+in the JSON result).
 
 models/ventricai.json says which models this container serves (`stage`): the clinical model ("noai", model 1,
 before the procedure) or the angiogram model ("pre", model 2, start of the procedure, which adds the AI values
@@ -40,10 +43,17 @@ from utils.http_utils import Config, JsonPredictionResponse, PredictRequest  # n
 ARTIFACTS = HERE / "artifacts"
 DECIMALS = 4            # stored precision of a probability; the category is read from the stored value
 CATEGORIES = {
-    "low": ("Low", "Faible"),
-    "intermediate": ("Intermediate", "Intermédiaire"),
-    "high": ("High", "Élevé"),
+    "low": ("Low risk", "Risque faible"),
+    "at_risk": ("At risk", "À risque"),
 }
+RULES = {   # threshold key in artifacts/manifest.json -> (JSON name, English, French)
+    "se90_rule_out": ("rule_out", "rule-out threshold (sensitivity ≥ 90 %)", "seuil d'exclusion (sensibilité ≥ 90 %)"),
+    "sp90_rule_in": ("rule_in", "rule-in threshold (specificity ≥ 90 %)", "seuil d'inclusion (spécificité ≥ 90 %)"),
+}
+SHORT = {"aki": ("AKI", "IRA"), "mace": ("MACE", "ÉCIM"),
+         "hf": ("HF hospitalization", "hospitalisation pour IC")}
+GROUPS = {"clinical": ("Clinical", "Clinique"), "ai": ("AI angiography", "Angiographie IA")}
+RV_THRESHOLD = 0.5      # DeepRV-CLIP class_mapping.json: abnormal RV at probability >= 0.5
 
 
 def _read_json(name: str) -> dict:
@@ -53,6 +63,7 @@ def _read_json(name: str) -> dict:
 CONFIG = _read_json("ventricai.json")
 FIELDS = _read_json("fields.json")["fields"]
 FIELD_BY_ID = {f["id"]: f for f in FIELDS}
+OPERATING = _read_json("operating_points.json")["models"]
 STAGE = CONFIG["stage"]
 MODEL_NAMES: list[str] = CONFIG["models"]
 NAME = {"noai": "VENTRIC-AI clinical", "pre": "VENTRIC-AI angiogram"}[STAGE]
@@ -87,6 +98,12 @@ class Outcome:
     fr: str
     inputs: tuple         # site columns in the fitted order
     thresholds: dict      # se90_rule_out, youden, sp90_rule_in
+    rule: str             # the threshold the outcome is read at (models/operating_points.json)
+    test: dict            # MHI test-set counts: n, events, below {n, events}, atOrAbove {n, events}
+
+    @property
+    def threshold(self) -> float:
+        return self.thresholds[self.rule]
 
 
 def outcomes() -> list[Outcome]:
@@ -97,8 +114,12 @@ def outcomes() -> list[Outcome]:
         if stage != STAGE:
             raise ValueError(f"{name} is not a stage-{STAGE} model")
         label = CONFIG["outcomes"][o]
+        point = OPERATING[name]
+        if point["rule"] not in RULES:
+            raise ValueError(f"{name}: unknown rule {point['rule']}")
         out.append(Outcome(name, o, label["en"], label["fr"], tuple(spec.inputs(name)),
-                           dict(manifest["models"][name]["thresholds"])))
+                           dict(manifest["models"][name]["thresholds"]), point["rule"],
+                           {k: point[k] for k in ("n", "events", "below", "atOrAbove")}))
     return out
 
 
@@ -115,13 +136,25 @@ def form_fields() -> list[str]:
 
 
 def supported_additional_metadata() -> list[dict]:
-    """data/model_info.json supportedAdditionalMetadata, derived from models/fields.json."""
-    return [{"id": f["id"], "name": f["en"] + (f" ({f['unit'] or f.get('range', '')})" if f["unit"] or f.get("range") else ""),
-             "type": "number", "required": bool(f.get("required", False))}
-            for f in FIELDS if f["id"] in form_fields()]
+    """data/model_info.json supportedAdditionalMetadata, derived from models/fields.json. `name` is what older viewers
+    show; `label`, `unit`, `group` and `options` let a viewer show the short label, group the fields and offer Yes/No."""
+    out = []
+    for f in FIELDS:
+        if f["id"] not in form_fields():
+            continue
+        hint = f["unit"] or f.get("range") or ("1 = yes, 0 = no" if f.get("binary") else "")
+        entry = {"id": f["id"], "name": f["en"] + (f" ({hint})" if hint else ""), "type": "number",
+                 "required": bool(f.get("required", False)), "label": f["en"], "unit": f["unit"] or f.get("range", ""),
+                 "group": f["group"], "groupLabel": GROUPS[f["group"]][0]}
+        if f.get("binary"):
+            entry["options"] = [{"value": 1, "label": "Yes"}, {"value": 0, "label": "No"}]
+        out.append(entry)
+    return out
 
 
-EMPTY_AI = {"values": {}, "sources": {}, "warnings": []}
+EMPTY_AI = {"values": {}, "sources": {}, "warnings": [], "counts": {}}
+COUNT_LIMITS = {"stenosis_segments": len(spec.STENOSIS_SEGMENTS),
+                "calcif_segments_aki": 15, "calcif_segments_macehf": 15}
 
 
 def model_values(values: dict[str, float], ai: Optional[dict] = None) -> dict[str, float]:
@@ -139,11 +172,12 @@ def model_values(values: dict[str, float], ai: Optional[dict] = None) -> dict[st
 def upstream_inputs(metadata: Optional[dict]) -> dict:
     """The AI values computed from additionalMetadata.upstreamResults (set by api-pacs, angiogram only)."""
     if STAGE != "pre" or not isinstance(metadata, dict) or not metadata.get("upstreamResults"):
-        return {"values": {}, "sources": {}, "warnings": []}
+        return {"values": {}, "sources": {}, "warnings": [], "counts": {}}
     import upstream
-    values, sources, warnings = upstream.derive(metadata.get("upstreamResults"))
+    values, sources, warnings, counts = upstream.derive(metadata.get("upstreamResults"))
     used = {c for name in MODEL_NAMES for c in spec.inputs(name)}
-    return {"values": {c: v for c, v in values.items() if c in used}, "sources": sources, "warnings": warnings}
+    return {"values": {c: v for c, v in values.items() if c in used}, "sources": sources, "warnings": warnings,
+            "counts": {k: v for k, v in counts.items() if k in COUNT_LIMITS}}
 
 
 def field_source(field_id: str, ai: dict) -> Optional[str]:
@@ -191,12 +225,19 @@ def parse_values(metadata: Optional[dict]) -> dict[str, float]:
     return values
 
 
-def category(probability: float, thresholds: dict) -> str:
-    if probability < thresholds["se90_rule_out"]:
-        return "low"
-    if probability >= thresholds["sp90_rule_in"]:
-        return "high"
-    return "intermediate"
+def category(probability: float, threshold: float) -> str:
+    """Low risk below the outcome's threshold, at risk at or above it."""
+    return "low" if probability < threshold else "at_risk"
+
+
+def test_set(o: Outcome, cat: str) -> dict:
+    """MHI held-out test-set counts for the patient's group: NPV below the threshold, PPV at or above it."""
+    group = o.test["below" if cat == "low" else "atOrAbove"]
+    rate = group["events"] / group["n"] if group["n"] else math.nan
+    return {"n": o.test["n"], "events": o.test["events"], "prevalence": round(o.test["events"] / o.test["n"], 4),
+            "group": "below" if cat == "low" else "atOrAbove", "groupN": group["n"], "groupEvents": group["events"],
+            "predictiveValue": "NPV" if cat == "low" else "PPV",
+            "value": round(1 - rate if cat == "low" else rate, 4)}
 
 
 class CustomPredictionService(BasePredictionService):
@@ -248,23 +289,67 @@ class CustomPredictionService(BasePredictionService):
     # -- output --------------------------------------------------------------------
 
     @staticmethod
-    def _value_text(name: str, value: float, ai: Optional[dict] = None) -> str:
-        unit = FIELD_BY_ID[name]["unit"]
-        fmt = lambda v: f"{round(v, 4):g}" + (f" {unit}" if unit else "")
+    def _shown(name: str, value: float, ai: dict, fr: bool = False) -> str:
+        """A value as the report shows it: Yes/No for yes/no fields, RV dysfunction as Yes/No at DeepRV's threshold,
+        the burdens with the number of segments JEPA called (when the value came from JEPA)."""
+        f = FIELD_BY_ID[name]
+        yes, no = ("Oui", "Non") if fr else ("Yes", "No")
+        num = lambda v: f"{round(v, 4):g}"
+        if f.get("binary"):
+            return yes if value >= 0.5 else no
+        if name == "ai_rv_abnormal_prob":
+            return f"{yes if value >= RV_THRESHOLD else no} ({'probabilité' if fr else 'probability'} {num(value)})"
+        counts = ai.get("counts", {})
+        if name == "ai_stenosis_burden" and "stenosis_segments" in counts:
+            n = counts["stenosis_segments"]
+            return (f"{n} segment(s) significatif(s) sur {COUNT_LIMITS['stenosis_segments']}, somme {num(value)}" if fr
+                    else f"{n} of {COUNT_LIMITS['stenosis_segments']} segments significant, sum {num(value)}")
+        if name == "ai_stenosis_burden":
+            return f"{'somme' if fr else 'sum'} {num(value)}"
+        unit = f["unit"]
+        return num(value) + (f" {unit}" if unit else "")
+
+    @classmethod
+    def _value_text(cls, name: str, value: float, ai: Optional[dict] = None, fr: bool = False) -> str:
         ai = ai or EMPTY_AI
         role = field_source(name, ai)
         if not math.isnan(value):
-            return fmt(value) + (" (entered on the form)" if role else "")
+            return cls._shown(name, value, EMPTY_AI, fr) + ((" (saisi dans le formulaire)" if fr else " (entered on the form)")
+                                                           if role else "")
         derived = [ai["values"].get(c, math.nan) for c in columns(name)]
         if role is None or all(math.isnan(v) for v in derived):
-            return "missing"
+            return "manquant" if fr else "missing"
         import upstream
         src = ai["sources"][role]
-        text = (fmt(derived[0]) if len(set(round(v, 6) for v in derived)) == 1 else
-                " / ".join(f"{fmt(v)} ({'AKI' if c.endswith('_aki') else 'MACE/HF'})"
-                           for c, v in zip(columns(name), derived)))
+        text = cls.derived_text(name, ai, fr)
         when = (src.get("completedAt") or "")[:10]
         return f"{text} · {upstream.ROLES[role]['label']} {src.get('modelVersion') or ''}".rstrip() + (f", {when}" if when else "")
+
+    @classmethod
+    def derived_text(cls, name: str, ai: dict, fr: bool = False) -> Optional[str]:
+        """The value computed from the upstream results for a form field, as shown (None when there is none)."""
+        derived = [ai["values"].get(c, math.nan) for c in columns(name)]
+        if all(math.isnan(v) for v in derived):
+            return None
+        if name == "ai_calcif_burden":
+            return cls._calcif_text(derived, ai.get("counts", {}), fr)
+        if len(set(round(v, 6) for v in derived)) == 1:
+            return cls._shown(name, derived[0], ai, fr)
+        return " / ".join(f"{cls._shown(name, v, ai, fr)} ({'AKI' if c.endswith('_aki') else 'MACE/HF'})"
+                          for c, v in zip(columns(name), derived) if not math.isnan(v))
+
+    @staticmethod
+    def _calcif_text(derived: list[float], counts: dict, fr: bool) -> str:
+        """Calcification: the segments JEPA called calcified, and the sum of probabilities of each model version
+        (AKI reads 15 segments, MACE/HF 13)."""
+        num = lambda v: "–" if math.isnan(v) else f"{round(v, 4):g}"
+        sums = (f"{'somme' if fr else 'sum'} {num(derived[0])}" if len(set(round(v, 6) for v in derived)) == 1 else
+                f"{'somme' if fr else 'sum'} {num(derived[0])} (AKI) / {num(derived[1])} (MACE/HF)")
+        n_aki, n_mh = counts.get("calcif_segments_aki"), counts.get("calcif_segments_macehf")
+        if n_aki is None and n_mh is None:
+            return sums
+        n = max(v for v in (n_aki, n_mh) if v is not None)
+        return f"{n} segment(s) calcifié(s), {sums}" if fr else f"{n} segment{'s' if n != 1 else ''} calcified, {sums}"
 
     def _missing(self, values: dict[str, float], ai: Optional[dict] = None) -> list[str]:
         by_column = model_values(values, ai)
@@ -273,32 +358,39 @@ class CustomPredictionService(BasePredictionService):
     def _entry(self, o: Outcome, preds: dict[str, float], values: dict[str, float], ai: Optional[dict] = None) -> dict:
         p = preds[o.model]
         by_column = model_values(values, ai)
+        c = category(p, o.threshold)
         return {
             "id": o.model,
             "outcome": o.outcome,
             "label": o.en,
             "probability": p,
-            "category": category(p, o.thresholds),
+            "category": c,
+            "rule": RULES[o.rule][0],
+            "threshold": round(o.threshold, 6),
             "thresholds": {k: round(v, 6) for k, v in o.thresholds.items()},
+            "testSet": test_set(o, c),
             "missingInputs": [f for f in form_fields()
                               if any(c in o.inputs and math.isnan(by_column[c]) for c in columns(f))],
         }
 
+    @staticmethod
+    def _pv(o: Outcome, p: float) -> str:
+        t = test_set(o, category(p, o.threshold))
+        return f"{t['predictiveValue']} {t['value']:.1%}"
+
     def _diagnosis(self, preds: dict[str, float]) -> str:
-        parts = [f"{o.en}: {CATEGORIES[category(preds[o.model], o.thresholds)][0].lower()} "
-                 f"({preds[o.model]:.1%})" for o in self.registry()]
+        parts = [f"{SHORT[o.outcome][0]} {CATEGORIES[category(preds[o.model], o.threshold)][0].lower()} "
+                 f"({self._pv(o, preds[o.model])})" for o in self.registry()]
         return f"{NAME}: " + "; ".join(parts) + " | research use only, not a clinical decision tool"
 
     def _recommendations(self, preds: dict[str, float], values: dict[str, float], ai: Optional[dict] = None) -> dict:
-        high = [o for o in self.registry() if category(preds[o.model], o.thresholds) == "high"]
+        by_cat = {k: [o for o in self.registry() if category(preds[o.model], o.threshold) == k] for k in CATEGORIES}
         missing = self._missing(values, ai)
         en, fr = [], []
-        if high:
-            en.append("At or above the rule-in threshold: " + ", ".join(o.en for o in high) + ".")
-            fr.append("Au-dessus du seuil d'inclusion : " + ", ".join(o.fr for o in high) + ".")
-        else:
-            en.append("No outcome at or above its rule-in threshold.")
-            fr.append("Aucune issue au-dessus de son seuil d'inclusion.")
+        for k, (label_en, label_fr) in CATEGORIES.items():
+            if by_cat[k]:
+                en.append(f"{label_en}: " + ", ".join(SHORT[o.outcome][0] for o in by_cat[k]) + ".")
+                fr.append(f"{label_fr} : " + ", ".join(SHORT[o.outcome][1] for o in by_cat[k]) + ".")
         if missing:
             en.append("Not entered (scored as missing): " + ", ".join(FIELD_BY_ID[m]["en"] for m in missing) + ".")
             fr.append("Non saisi (traité comme manquant) : " + ", ".join(FIELD_BY_ID[m]["fr"] for m in missing) + ".")
@@ -314,9 +406,12 @@ class CustomPredictionService(BasePredictionService):
                 "stage": STAGE,
                 "outcomes": [self._entry(o, preds, values, ai) for o in self.registry()],
                 "inputs": {n: (None if math.isnan(values[n]) else values[n]) for n in form_fields()},
-                "notes": "Probabilities are TabPFN model outputs (VentricAI V11), not calibrated risks. Low: below "
-                         "the rule-out threshold (sensitivity >= 90 %); high: at or above the rule-in threshold "
-                         "(specificity >= 90 %); thresholds from MHI development out-of-fold predictions.",
+                "notes": "One threshold per outcome, as in the VENTRIC-AI manuscript: AKI at the rule-out threshold "
+                         "(sensitivity >= 90 %), MACE and HF hospitalization at the rule-in threshold (specificity "
+                         ">= 90 %), set on MHI development out-of-fold predictions. Below it: low risk; at or above "
+                         "it: at risk. testSet gives the MHI held-out test set: patients in the same group, how many "
+                         "had the outcome, NPV (low risk) or PPV (at risk), and the overall rate. Probabilities are "
+                         "TabPFN model outputs (VentricAI V11), not calibrated risks; the report does not show them.",
             },
             "modelRecommendations": self._recommendations(preds, values, ai),
         }
@@ -325,6 +420,7 @@ class CustomPredictionService(BasePredictionService):
                 "values": {c: (None if math.isnan(v) else round(v, 6)) for c, v in sorted(ai["values"].items())},
                 "sources": {r: dict(sorted(v.items())) for r, v in sorted(ai["sources"].items())},
                 "warnings": list(ai["warnings"]),
+                "counts": dict(sorted(ai.get("counts", {}).items())),
             }
         return result
 
@@ -342,49 +438,72 @@ class CustomPredictionService(BasePredictionService):
 
         def both(en, fr_text):  # "English / Français" in headings
             return e(en) + (f" / {e(fr_text)}" if REPORT_FR else "")
-        colour = {"low": "#1e7b34", "intermediate": "#a35b00", "high": "#b42318"}
+        colour = {"low": ("#1e7b34", "#e8f5ec"), "at_risk": ("#b42318", "#fdecea")}
         rows = []
         for o in self.registry():
-            p = preds[o.model]
-            c = category(p, o.thresholds)
-            t = o.thresholds
+            c = category(preds[o.model], o.threshold)
+            t = test_set(o, c)
+            noun_en, noun_fr = SHORT[o.outcome]
+            if c == "low":
+                had_en = f"{t['groupN'] - t['groupEvents']:,} of {t['groupN']:,} patients below the threshold had no {noun_en}"
+                had_fr = (f"{t['groupN'] - t['groupEvents']} patients sur {t['groupN']} sous le seuil n'ont pas eu "
+                          f"d'événement ({noun_fr})")
+            else:
+                had_en = f"{t['groupEvents']:,} of {t['groupN']:,} patients at or above the threshold had {noun_en}"
+                had_fr = f"{t['groupEvents']} patients sur {t['groupN']} au-dessus du seuil ont eu l'événement ({noun_fr})"
+            fg, bg = colour[c]
             rows.append(
-                f"<tr><td>{e(o.en)}{fr(o.fr)}</td><td class='num'>{p:.1%}</td>"
-                f"<td class='num'>{t['se90_rule_out']:.1%} / {t['youden']:.1%} / {t['sp90_rule_in']:.1%}</td>"
-                f"<td style='color:{colour[c]};font-weight:600'>{both(*CATEGORIES[c])}</td></tr>")
-        inputs = "".join(
-            f"<tr><td>{e(FIELD_BY_ID[n]['en'])}{fr(FIELD_BY_ID[n]['fr'])}</td>"
-            f"<td class='num'>{e(self._value_text(n, values[n], ai))}</td></tr>" for n in form_fields())
-        if ai["warnings"]:
-            inputs += ("<tr><td colspan='2' class='fr' style='color:#a35b00'>AI inputs: "
-                       + e("; ".join(ai["warnings"])) + "</td></tr>")
-        if STAGE == "pre":
-            inputs += ("<tr><td colspan='2' class='fr'>Angiogram AI values are computed from the stored results of "
-                       "this study's CathEF-CLIP, DeepRV-CLIP and DeepCORO-JEPA runs unless entered on the form. "
-                       "The lesion values (calcification, occlusion, thrombus) come from DeepCORO-JEPA, not from the "
-                       "DeepCORO model VENTRIC-AI was trained with.</td></tr>")
+                f"<tr><td>{e(o.en)}{fr(o.fr)}</td>"
+                f"<td><span class='badge' style='color:{fg};background:{bg}'>{both(*CATEGORIES[c])}</span></td>"
+                f"<td><b>{t['predictiveValue']} {t['value']:.1%}</b><div class='small'>{e(had_en)}</div>{fr(had_fr)}</td>"
+                f"<td class='num'>{t['prevalence']:.1%}<div class='small'>{t['events']:,} / {t['n']:,}</div></td></tr>")
+        groups = []
+        for g, (g_en, g_fr) in GROUPS.items():
+            names = [n for n in form_fields() if FIELD_BY_ID[n]["group"] == g]
+            if not names:
+                continue
+            body = "".join(
+                f"<tr><td>{e(FIELD_BY_ID[n]['en'])}{fr(FIELD_BY_ID[n]['fr'])}</td>"
+                f"<td class='num'>{e(self._value_text(n, values[n], ai))}"
+                f"{fr(self._value_text(n, values[n], ai, fr=True))}</td></tr>" for n in names)
+            if g == "ai" and ai["warnings"]:
+                body += ("<tr><td colspan='2' class='small' style='color:#a35b00'>AI inputs: "
+                         + e("; ".join(ai["warnings"])) + "</td></tr>")
+            if g == "ai":
+                body += ("<tr><td colspan='2' class='small'>Computed from this study's stored CathEF-CLIP, DeepRV-CLIP "
+                         "and DeepCORO-JEPA runs unless entered on the form; the model reads the continuous values "
+                         "(probabilities and sums). RV dysfunction: yes at a DeepRV probability of 0.5 or more. "
+                         "Calcification, occlusion and thrombus come from DeepCORO-JEPA, not from the DeepCORO model "
+                         "VENTRIC-AI was trained with.</td></tr>")
+            groups.append(f"<h3>{both(g_en, g_fr)}</h3><table>{body}</table>")
         rec = self._recommendations(preds, values, ai)
         subtitle = {"noai": ("Before the procedure: clinical values only", "Avant l'intervention : valeurs cliniques seulement"),
                     "pre": ("Start of the procedure: clinical values and AI reading of the diagnostic angiogram",
                             "Début de l'intervention : valeurs cliniques et lecture IA de l'angiographie diagnostique")}[STAGE]
+        thresholds = "; ".join(f"{SHORT[o.outcome][0]}: {RULES[o.rule][1]}, {o.threshold:.1%}" for o in self.registry())
+        n_test = max(o.test["n"] for o in self.registry())
         return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 body{{font-family:Arial,Helvetica,sans-serif;background:#f6f7f9;color:#1f2933;margin:0;padding:24px}}
 .card{{background:#fff;border-radius:10px;max-width:940px;margin:auto;padding:24px 28px;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
-h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:16px;margin:22px 0 8px}} .sub{{color:#52606d;font-size:14px}}
+h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:16px;margin:22px 0 8px}} h3{{font-size:14px;margin:16px 0 6px;color:#3e4c59}}
+.sub{{color:#52606d;font-size:14px}}
 table{{width:100%;border-collapse:collapse;font-size:14px}} th,td{{text-align:left;padding:8px;border-bottom:1px solid #e4e7eb;vertical-align:top}}
 th{{background:#f5f7fa}} .num{{font-variant-numeric:tabular-nums}} .fr{{color:#7b8794;font-size:12px}}
+.small{{color:#52606d;font-size:12px;margin-top:2px}}
+.badge{{display:inline-block;white-space:nowrap;border-radius:999px;padding:3px 10px;font-weight:700;font-size:13px}}
 .box{{border-left:4px solid #e08a00;background:#fff6e8;padding:12px 16px;margin-top:18px;font-size:13px}}
 .rec{{border-left:4px solid #2f80ed;background:#eaf2fd;padding:12px 16px;margin-top:18px;font-size:13px}}
 </style></head><body><div class="card">
 <h1>{e(NAME)}</h1><div class="sub">{e(subtitle[0])}</div>{fr(subtitle[1], cls="sub fr")}
-<h2>{both("Predicted risk", "Risque prédit")}</h2>
-<table><tr><th>{both("Outcome", "Issue")}</th><th>{both("Probability", "Probabilité")}</th><th>Thresholds: rule-out / Youden / rule-in{fr("Seuils : exclusion / Youden / inclusion")}</th><th>{both("Category", "Catégorie")}</th></tr>{''.join(rows)}</table>
+<h2>{both("Risk", "Risque")}</h2>
+<table><tr><th>{both("Outcome", "Issue")}</th><th>{both("Result", "Résultat")}</th><th>In the MHI test set, patients with this result{fr("Dans l'ensemble de test de l'ICM, patients avec ce résultat")}</th><th>{both("Overall rate", "Taux global")}</th></tr>{''.join(rows)}</table>
 <div class="rec"><p>{e(rec['en'])}</p>{fr(rec['fr'], tag="p", cls="")}</div>
-<h2>{both("Values used", "Valeurs utilisées")}</h2><table>{inputs}</table>
-<div class="box"><b>Research use only — not for clinical decision-making.</b> Probabilities are model outputs
-(VENTRIC-AI V11, TabPFN), not calibrated risks. Thresholds: sensitivity &ge; 90 % (rule-out), Youden, specificity
-&ge; 90 % (rule-in), from MHI development data. MACE = death, myocardial infarction or stroke within 1 year.
-Developed and tested at the Montreal Heart Institute only; no external validation yet and no regulatory clearance.
+<h2>{both("Values used", "Valeurs utilisées")}</h2>{''.join(groups)}
+<div class="box"><b>Research use only — not for clinical decision-making.</b> Each outcome is read at one threshold,
+as in the VENTRIC-AI manuscript ({e(thresholds)}), set on MHI development data. Low risk: below the threshold; at
+risk: at or above it. NPV, PPV and overall rates come from the MHI held-out test set (up to {n_test:,} procedures).
+MACE = death, myocardial infarction or stroke within 1 year. Developed and tested at the Montreal Heart Institute
+only; no external validation yet and no regulatory clearance.
 {FR_DISCLAIMER if REPORT_FR else ""}</div>
 </div></body></html>"""
 
@@ -393,7 +512,9 @@ Developed and tested at the Montreal Heart Institute only; no external validatio
     @classmethod
     def report_html(cls, result) -> str:
         """The HTML report of a stored JSON-mode result. The result is regenerated from its stored probabilities
-        and inputs and must equal the stored one (ResultError otherwise); nothing stored is copied into the page."""
+        and inputs and must equal the stored one (ResultError otherwise); nothing stored is copied into the page.
+        A result stored by an earlier version (three categories, report_v1) is checked against what that version
+        wrote and drawn as this version's report."""
         result = unwrap(result)
         service = cls()
         predictions = result["predictions"]
@@ -417,7 +538,7 @@ Developed and tested at the Montreal Heart Institute only; no external validatio
                 fail(f"predictions.outcomes[{k}].id", "is not the model this container writes there")
             preds[o.model] = number(member(entry, "probability", f"predictions.outcomes[{k}]"),
                                     f"predictions.outcomes[{k}].probability", 0.0, 1.0, DECIMALS)
-        ai = {"values": {}, "sources": {}, "warnings": []}
+        ai = {"values": {}, "sources": {}, "warnings": [], "counts": {}}
         if STAGE == "pre":
             import upstream
             stored_ai = member(predictions, "aiInputs", "predictions")
@@ -442,10 +563,21 @@ Developed and tested at the Montreal Heart Institute only; no external validatio
             if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
                 fail("predictions.aiInputs.warnings", "must be a list of text")
             ai["warnings"] = warnings
+            counts = stored_ai.get("counts", {}) if isinstance(stored_ai, dict) else {}
+            if not isinstance(counts, dict):
+                fail("predictions.aiInputs.counts", "must be an object")
+            for k, v in counts.items():
+                if k not in COUNT_LIMITS:
+                    fail(f"predictions.aiInputs.counts.{k}", "is not a count this model writes")
+                ai["counts"][k] = int(number(v, f"predictions.aiInputs.counts.{k}", 0, COUNT_LIMITS[k], 0))
         regenerated = JsonPredictionResponse(**service._json_result(preds, values, ai)).model_dump()
         where = difference(regenerated, result)
         if where is not None:
-            fail(where, "is not what this model writes for these predictions")
+            import report_v1
+            earlier = JsonPredictionResponse(**report_v1.json_result(sys.modules[__name__], registry, preds, values,
+                                                                     ai)).model_dump()
+            if ai["counts"] or difference(earlier, result) is not None:
+                fail(where, "is not what this model writes for these predictions")
         return service._render_html(preds, values, ai)
 
     # -- handlers ------------------------------------------------------------------

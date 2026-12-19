@@ -14,6 +14,10 @@ the V11 refit used:
   ai_calcif_burden_{v}       JEPA: sum of {seg}.calcif_prob over the version's heads (ai_rules.json)
   ai_occlusion_any_{v}       JEPA: 1 if a segment of the version's heads is flagged cto, else 0
   ai_thrombus_any_{v}        JEPA: 1 if a segment of the version's heads is flagged thrombus, else 0
+
+Alongside the values, `derive` returns counts for the report and the form (they do not go into the models):
+  stenosis_segments          JEPA: how many of the 17 segments are called significant (JEPA's own call)
+  calcif_segments_{v}        JEPA: how many segments of the version's calcification heads are called calcified
 """
 from __future__ import annotations
 
@@ -83,6 +87,38 @@ def _predictions(entry: dict) -> dict:
     return _get(result, "predictions")
 
 
+def _flag(segment: dict, name: str) -> Optional[bool]:
+    v = segment.get(name) if isinstance(segment, dict) else None
+    return v if isinstance(v, bool) else None
+
+
+def _count(segments: dict, names: list[str], flag: str) -> Optional[int]:
+    """How many of `names` JEPA called `flag`; None when a segment lacks the call."""
+    calls = [_flag(segments.get(s), flag) for s in names]
+    return None if any(c is None for c in calls) else sum(calls)
+
+
+def jepa_counts(entry: dict) -> dict[str, Optional[int]]:
+    """Segment counts shown beside the burdens (see the module docstring); None where JEPA gives no call."""
+    out = {"stenosis_segments": None, **{f"calcif_segments_{v}": None for v in VERSIONS}}
+    try:
+        p = _predictions(entry)
+    except UpstreamError:
+        return out
+    segments, n_videos = p.get("segments"), p.get("n_videos")
+    if not isinstance(segments, dict) or isinstance(n_videos, bool) or not isinstance(n_videos, (int, float)) \
+            or n_videos <= 0:
+        return out
+    out["stenosis_segments"] = _count(segments, list(spec.STENOSIS_SEGMENTS), "significant")
+    for ver in VERSIONS:
+        try:
+            heads = [_segment_name(h) for h in AI_RULES[ver]["calcif_burden"]["heads"]]
+        except UpstreamError:
+            continue
+        out[f"calcif_segments_{ver}"] = _count(segments, heads, "calcif")
+    return out
+
+
 def from_cathef(entry: dict) -> dict[str, float]:
     v = _num(_get(_predictions(entry), "LVEF", "value"), "CathEF LVEF", 0, 100)
     return {f"ai_lvef_pct_{ver}": v for ver in VERSIONS}
@@ -128,16 +164,18 @@ def from_jepa(entry: dict) -> dict[str, float]:
 READERS = {"cathef": from_cathef, "deeprv": from_deeprv, "jepa": from_jepa}
 
 
-def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict], list[str]]:
-    """(columns, sources, warnings) from additionalMetadata.upstreamResults. A role whose result is absent or
-    unreadable adds a warning and leaves its columns missing; the model still scores."""
+def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict], list[str], dict[str, int]]:
+    """(columns, sources, warnings, counts) from additionalMetadata.upstreamResults. A role whose result is absent or
+    unreadable adds a warning and leaves its columns missing; the model still scores. `counts` holds the JEPA segment
+    counts that are known."""
     columns: dict[str, float] = {}
     sources: dict[str, dict] = {}
     warnings: list[str] = []
+    counts: dict[str, int] = {}
     if not upstream:
-        return columns, sources, warnings
+        return columns, sources, warnings, counts
     if not isinstance(upstream, dict):
-        return columns, sources, ["upstreamResults is not an object; AI values not used"]
+        return columns, sources, ["upstreamResults is not an object; AI values not used"], counts
     for role, entry in upstream.items():
         if role not in ROLES:
             warnings.append(f"unknown upstream role {role!r} ignored")
@@ -158,6 +196,8 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
             warnings.append(f"{ROLES[role]['label']}: {error}")
             continue
         columns.update(values)
+        if role == "jepa":
+            counts = {k: v for k, v in jepa_counts(entry).items() if v is not None}
         sources[role] = {k: (str(entry.get(k)) if entry.get(k) is not None else None)
                          for k in ("modelId", "modelVersion", "jobId", "completedAt")}
     for column, value in columns.items():
@@ -165,4 +205,10 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
         if not math.isnan(value) and not lo <= value <= hi:
             warnings.append(f"{column} = {value:g} outside {lo:g}–{hi:g}; not used")
             columns[column] = math.nan
-    return columns, sources, warnings
+    # a count is shown only next to the burden it belongs to
+    if math.isnan(columns.get("ai_stenosis_burden", math.nan)):
+        counts.pop("stenosis_segments", None)
+    for ver in VERSIONS:
+        if math.isnan(columns.get(f"ai_calcif_burden_{ver}", math.nan)):
+            counts.pop(f"calcif_segments_{ver}", None)
+    return columns, sources, warnings, counts
