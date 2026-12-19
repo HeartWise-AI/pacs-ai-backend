@@ -60,7 +60,7 @@ One JSON object per model execution (`"record": "prediction"`):
 | `run_number` | |
 | `skip_reason_code` | code only; free-text messages are not exported |
 | `created_at`, `started_at`, `completed_at`, `duration_seconds` | UTC |
-| `result` | `predictions` and `diagnosis` of the stored study-service result; every other key is dropped |
+| `result` | `predictions` and `diagnosis` of the stored study-service result; every other key is dropped. Every DICOM UID inside (a UID-shaped string, any string under a key ending in `uid`, or a UID used as an object key, e.g. JEPA explainability series/instance UIDs) is replaced by its `u_` pseudonym |
 | `result_status` | `included`, `not_requested`, `not_completed`, `unavailable` (lookup failed or job did not match), `unrecognized` (no predictions/diagnosis) |
 
 The last line is `{"record":"summary","format":"pacs-ai-predictions-jsonl/1",

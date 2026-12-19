@@ -407,3 +407,31 @@ func TestModelIDResolverWithoutRegistrationsResolvesNothing(t *testing.T) {
 	resolve := (&InferenceQueryService{}).ModelIDResolver(context.Background(), "tenant-a")
 	require.Equal(t, "", resolve("DeepCORO-JEPA", "2.2.6"))
 }
+
+func TestPseudonymiseResultUIDsReplacesDICOMUIDs(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	raw := json.RawMessage(`{"predictions":{"model_version":"2.2.6","explainability":[{"series_instance_uid":"1.2.840.113619.2.55.3.1","sop_instance_uid":"2.25.123456789","frame":3}],"by_series":{"1.2.840.10008.5.1.4":{"p":0.4}},"study_uid":"x-1","lvef":54.2,"ip":"10.0.0.1"},"diagnosis":"ok"}`)
+	out, ok := pseudonymiseResultUIDs(raw, key, "tenant-a")
+	if !ok {
+		t.Fatal("not encoded")
+	}
+	text := string(out)
+	for _, raw := range []string{"1.2.840.113619.2.55.3.1", "2.25.123456789", "1.2.840.10008.5.1.4", "x-1"} {
+		if strings.Contains(text, raw) {
+			t.Fatalf("raw UID %s left in %s", raw, text)
+		}
+	}
+	for _, kept := range []string{`"model_version":"2.2.6"`, `"lvef":54.2`, `"frame":3`, `"ip":"10.0.0.1"`, `"diagnosis":"ok"`} {
+		if !strings.Contains(text, kept) {
+			t.Fatalf("%s missing from %s", kept, text)
+		}
+	}
+	want := ExportPseudonym(key, "tenant-a", exportKindDICOMUID, "2.25.123456789")
+	if !strings.HasPrefix(want, "u_") || !strings.Contains(text, want) {
+		t.Fatalf("pseudonym %s not in %s", want, text)
+	}
+	again, _ := pseudonymiseResultUIDs(raw, key, "tenant-a")
+	if string(again) != text {
+		t.Fatal("pseudonyms not stable")
+	}
+}
