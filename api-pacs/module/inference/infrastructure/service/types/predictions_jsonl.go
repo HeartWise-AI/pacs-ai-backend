@@ -72,4 +72,10 @@ type PredictionsJSONLSummary struct {
 	MaxExams    int       `json:"max_exams"`
 	MaxRows     int       `json:"max_rows"`
 	GeneratedAt time.Time `json:"generated_at"`
+	// CohortID, CohortVersion and CohortFrozenAt are set by the export of a
+	// research cohort only: version 0 is the live definition, N > 0 the
+	// frozen membership N (frozen at CohortFrozenAt).
+	CohortID       *string    `json:"cohort_id,omitempty"`
+	CohortVersion  *int       `json:"cohort_version,omitempty"`
+	CohortFrozenAt *time.Time `json:"cohort_frozen_at,omitempty"`
 }

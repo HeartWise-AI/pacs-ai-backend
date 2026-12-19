@@ -64,7 +64,7 @@ func TestCatalogPartitions(t *testing.T) {
 	for _, permission := range GrantablePermissions {
 		require.True(t, IsGrantablePermission(permission))
 	}
-	require.Len(t, AllPermissions(), 13)
+	require.Len(t, AllPermissions(), 14)
 }
 
 func TestResearchModelsAreOutsideEveryModelAccessOfUsers(t *testing.T) {
@@ -145,4 +145,17 @@ func TestUploadPermissionsAreGrantableAndHeldByOwnerAndAdminOnly(t *testing.T) {
 	}
 	require.Equal(t, PermStudiesUpload, "studies.upload")
 	require.Equal(t, PermUploadsViewAll, "uploads.view_all")
+}
+
+func TestResearchCohortsPermissionIsGrantableAndHeldByOwnerAndAdminOnly(t *testing.T) {
+	require.Equal(t, PermResearchCohorts, "research.cohorts")
+	require.True(t, IsGrantablePermission(PermResearchCohorts))
+	require.False(t, IsBaselinePermission(PermResearchCohorts))
+	for _, role := range []string{iamEntity.OwnerRole, iamEntity.AdminRole} {
+		require.True(t, ForRole(role, nil).Has(PermResearchCohorts), role)
+	}
+	require.False(t, ForRole(iamEntity.UserRole, nil).Has(PermResearchCohorts))
+	require.False(t, ForRole(iamEntity.UserRole, &CustomRole{Permissions: []string{PermResultsViewAll}}).Has(PermResearchCohorts),
+		"results.view_all does not imply research.cohorts")
+	require.True(t, ForRole(iamEntity.UserRole, &CustomRole{Permissions: []string{PermResearchCohorts}}).Has(PermResearchCohorts))
 }

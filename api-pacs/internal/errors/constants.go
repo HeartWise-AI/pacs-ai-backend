@@ -112,6 +112,9 @@ const (
 	// ExportAuditUnavailable is returned when an export cannot be logged in
 	// the AI usage log (MedLog) before it starts.
 	ExportAuditUnavailable string = "EXPORT_AUDIT_UNAVAILABLE"
+	// CohortAuditUnavailable is returned when a research cohort change
+	// cannot be logged in MedLog; the change is rolled back.
+	CohortAuditUnavailable string = "COHORT_AUDIT_UNAVAILABLE"
 	// InferenceAdmissionTimeout asks callers to retry after managed GPU admission times out.
 	InferenceAdmissionTimeout string = "INFERENCE_ADMISSION_TIMEOUT"
 	// InferenceAdmissionBlocked asks callers to retry after a deployment transition completes.

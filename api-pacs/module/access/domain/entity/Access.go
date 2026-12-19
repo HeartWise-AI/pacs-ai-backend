@@ -29,6 +29,10 @@ const (
 	PermStudiesUpload = "studies.upload"
 	// PermUploadsViewAll shows every study uploaded in the workspace.
 	PermUploadsViewAll = "uploads.view_all"
+	// PermResearchCohorts allows creating, freezing, deleting and exporting
+	// research cohorts: pseudonymised JSON Lines of the AI outputs of any
+	// exam of the workspace (docs/research-cohorts.md).
+	PermResearchCohorts = "research.cohorts"
 )
 
 // BaselinePermissions are held by every OWNER, ADMIN and USER account.
@@ -47,6 +51,7 @@ var GrantablePermissions = []string{
 	PermWorkspaceManage,
 	PermStudiesUpload,
 	PermUploadsViewAll,
+	PermResearchCohorts,
 }
 
 // Custom role limits.
