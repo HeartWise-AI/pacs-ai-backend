@@ -23,6 +23,7 @@ type predictionsServiceFake struct {
 	listInputs    []serviceTypes.ListPredictions
 	historyInputs []serviceTypes.GetPredictionModelHistory
 	exportInputs  []serviceTypes.ListPredictions
+	jsonlOptions  []serviceTypes.PredictionsJSONLOptions
 	page          serviceTypes.PredictionsPage
 	history       serviceTypes.PredictionHistoryPage
 	err           error
@@ -50,6 +51,16 @@ func (fake *predictionsServiceFake) GetPredictionModelHistory(_ context.Context,
 
 func (fake *predictionsServiceFake) ExportPredictions(_ context.Context, data serviceTypes.ListPredictions, start func(bool) io.Writer) (serviceTypes.PredictionsExportSummary, error) {
 	fake.exportInputs = append(fake.exportInputs, data)
+	if fake.err != nil {
+		return serviceTypes.PredictionsExportSummary{}, fake.err
+	}
+	_, _ = io.WriteString(start(fake.truncated), fake.exportBody)
+	return serviceTypes.PredictionsExportSummary{Rows: 1}, fake.exportErr
+}
+
+func (fake *predictionsServiceFake) ExportPredictionsJSONL(_ context.Context, data serviceTypes.ListPredictions, options serviceTypes.PredictionsJSONLOptions, start func(bool) io.Writer) (serviceTypes.PredictionsExportSummary, error) {
+	fake.exportInputs = append(fake.exportInputs, data)
+	fake.jsonlOptions = append(fake.jsonlOptions, options)
 	if fake.err != nil {
 		return serviceTypes.PredictionsExportSummary{}, fake.err
 	}
@@ -152,7 +163,7 @@ func TestPredictionsRequireTenantAndUser(t *testing.T) {
 	} {
 		service := &predictionsServiceFake{}
 		controller := InferencePredictionsController{InferencePredictionsServiceInterface: service}
-		for _, handler := range []http.HandlerFunc{controller.ListPredictions, controller.ExportPredictions, controller.GetPredictionModelHistory} {
+		for _, handler := range []http.HandlerFunc{controller.ListPredictions, controller.ExportPredictions, controller.ExportPredictionsJSONL, controller.GetPredictionModelHistory} {
 			recorder := httptest.NewRecorder()
 			handler(recorder, predictionsRequest("/v1/inference/predictions?view=mine", identity, map[string]string{"studyInstanceUID": "1.2"}))
 			require.Equal(t, http.StatusUnauthorized, recorder.Code, name)
@@ -218,6 +229,7 @@ func TestPredictionsOpenAPIDocumentsTheRoutes(t *testing.T) {
 	for _, path := range []string{
 		"/inference/predictions",
 		"/inference/predictions/export.csv",
+		"/inference/predictions/export.jsonl",
 		"/inference/predictions/{studyInstanceUID}/history",
 	} {
 		operation := openAPIMap(t, openAPIMap(t, paths[path])["get"])
@@ -227,4 +239,61 @@ func TestPredictionsOpenAPIDocumentsTheRoutes(t *testing.T) {
 	}
 	list := openAPIMap(t, openAPIMap(t, paths["/inference/predictions"])["get"])
 	require.Contains(t, list["description"], "view=all requires ADMIN or OWNER")
+}
+
+func TestExportPredictionsJSONLStreamsNDJSONWithTheSessionScope(t *testing.T) {
+	service := &predictionsServiceFake{exportBody: "{\"record\":\"summary\"}\n", truncated: true}
+	controller := InferencePredictionsController{
+		InferencePredictionsServiceInterface: service,
+		Now:                                  func() time.Time { return time.Date(2026, 12, 19, 9, 30, 5, 0, time.UTC) },
+	}
+	recorder := httptest.NewRecorder()
+	controller.ExportPredictionsJSONL(recorder, predictionsRequest(
+		"/v1/inference/predictions/export.jsonl?view=automatic&model=DeepCORO-JEPA&tenantId=tenant-b&userId=user-b",
+		predictionsIdentityFor("USER"), nil))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "application/x-ndjson; charset=utf-8", recorder.Header().Get("Content-Type"))
+	require.Equal(t, `attachment; filename="ai-predictions-20261219-093005.jsonl"`, recorder.Header().Get("Content-Disposition"))
+	require.Equal(t, "true", recorder.Header().Get("X-Export-Truncated"))
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	require.Equal(t, "{\"record\":\"summary\"}\n", recorder.Body.String(), "no byte order mark in JSON Lines")
+	require.Equal(t, "tenant-a", service.exportInputs[0].TenantID, "the session decides the tenant")
+	require.Equal(t, "user-a", service.exportInputs[0].UserID)
+	require.Equal(t, serviceTypes.PredictionsViewAutomatic, service.exportInputs[0].View)
+	require.Equal(t, "DeepCORO-JEPA", service.exportInputs[0].Model)
+	require.True(t, service.jsonlOptions[0].IncludeResults, "results are included by default")
+
+	recorder = httptest.NewRecorder()
+	controller.ExportPredictionsJSONL(recorder, predictionsRequest(
+		"/v1/inference/predictions/export.jsonl?results=false", predictionsIdentityFor("USER"), nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.False(t, service.jsonlOptions[1].IncludeResults)
+
+	recorder = httptest.NewRecorder()
+	controller.ExportPredictionsJSONL(recorder, predictionsRequest(
+		"/v1/inference/predictions/export.jsonl?results=maybe", predictionsIdentityFor("USER"), nil))
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Len(t, service.exportInputs, 2)
+}
+
+func TestExportPredictionsJSONLRefusalsAreJSON(t *testing.T) {
+	for code, status := range map[string]int{
+		apiError.ExportPseudonymKeyMissing: http.StatusServiceUnavailable,
+		apiError.ExportAuditUnavailable:    http.StatusServiceUnavailable,
+		apiError.ForbiddenAccess:           http.StatusForbidden,
+	} {
+		service := &predictionsServiceFake{err: errors.New(code)}
+		controller := InferencePredictionsController{InferencePredictionsServiceInterface: service}
+		recorder := httptest.NewRecorder()
+		controller.ExportPredictionsJSONL(recorder, predictionsRequest(
+			"/v1/inference/predictions/export.jsonl?view=all", predictionsIdentityFor("USER"), nil))
+		require.Equal(t, status, recorder.Code, code)
+		require.NotEqual(t, "application/x-ndjson; charset=utf-8", recorder.Header().Get("Content-Type"), code)
+		body := decodePredictionsBody(t, recorder)
+		require.Equal(t, code, body["errorCode"], code)
+		if code == apiError.ExportPseudonymKeyMissing {
+			require.Contains(t, body["message"], "PACS_AI_EXPORT_PSEUDONYM_KEY")
+		}
+	}
 }

@@ -3789,6 +3789,156 @@
         }
       }
     },
+    "/inference/predictions/export.jsonl": {
+      "get": {
+        "tags": [
+          "inference"
+        ],
+        "summary": "AI Predictions JSON Lines export (pseudonymised, research)",
+        "description": "Requires the results.view_all permission (403 otherwise; ADMIN and OWNER have it by default). Same selection, view rules and tenant scope as GET /inference/predictions/export.csv, as JSON Lines (application/x-ndjson): one object per model execution (record=prediction), most recent exam first, then one record=summary line {format, rows, exams, truncated, max_exams, max_rows, generated_at}; a file without the summary line was cut short. At most 1000 exams and 20000 lines; X-Export-Truncated is true when more exams matched, and the summary line says whether the export was cut. Fields: patient_pseudonym, study_pseudonym, accession_pseudonym, run_pseudonym, execution_pseudonym, modality, exam_date (YYYY-MM-DD), model_name, model_version, model_id (model-info modelId or null), run_labels (canonical automatic label codes such as DIAGNOSTIC; free-text user labels are never exported), status, trigger (auto|manual), trigger_detail, run_number, skip_reason_code, created_at, started_at, completed_at, duration_seconds, result (the predictions and diagnosis of the stored study-service result) and result_status (included|not_requested|not_completed|unavailable|unrecognized). Pseudonyms are prefix + 32 hex characters of HMAC-SHA256(PACS_AI_EXPORT_PSEUDONYM_KEY, tenant, kind, value): stable across exports of a tenant. No MRN, name, birth date, Study Instance UID or accession number is written. 503 EXPORT_PSEUDONYM_KEY_MISSING when the key is not configured; 503 EXPORT_AUDIT_UNAVAILABLE when the export cannot be logged in MedLog. Every export is logged in MedLog (internal-artifact, trigger data-export).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "description": "mine (default): exams where the authenticated user launched at least one run; automatic: exams with at least one automatic run; all: every exam, ADMIN and OWNER only (403 otherwise).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "mine",
+                "automatic",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Patient ID (MRN) or accession number (contains, case-insensitive), or the exact Study Instance UID. Patient names are not stored by the gateway.",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "description": "Model name; the latest state, the activity time and the status filter then consider this model only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "any (default); active: a model is waiting, queued or running (stalled models excluded); attention: a model failed, was skipped or stalled (expired models excluded); completed: every model completed. Reads the latest execution of each model.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "any",
+                "active",
+                "attention",
+                "completed"
+              ]
+            }
+          },
+          {
+            "name": "modality",
+            "in": "query",
+            "required": false,
+            "description": "DICOM modality matched against the exam modalities and the dispatch modality.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]{1,16}$"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Last activity at or after (RFC 3339).",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Last activity before (RFC 3339).",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "launchedBy",
+            "in": "query",
+            "required": false,
+            "description": "view=all only (400 otherwise): any, automatic, people, or user:<user id>. In the CSV export it also keeps only the matching runs.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "results",
+            "in": "query",
+            "required": false,
+            "description": "true (default): add the stored result of each completed execution; false: leave results out (no study-service result lookups).",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON Lines file",
+            "headers": {
+              "X-Export-Truncated": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true",
+                    "false"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/WorklistUnavailable"
+          }
+        }
+      }
+    },
     "/inference/predictions/{studyInstanceUID}/history": {
       "get": {
         "tags": [

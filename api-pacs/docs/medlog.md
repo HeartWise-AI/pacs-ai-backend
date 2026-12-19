@@ -66,6 +66,11 @@ so searching by email or UID still works.
 | `output_ref` | Points to the result in study-service. Results and chat text stay in their own stores. |
 | `x` | Local additions only, with keys named `x-<name>`. |
 
+Bulk exports of model outputs (the AI Predictions JSON Lines export) are
+logged as `internal-artifact` events with trigger `data-export` and status
+system `https://pacs-ai.co/medlog/data-export`; see
+[predictions-jsonl-export.md](predictions-jsonl-export.md).
+
 The Elasticsearch mapping is `dynamic: strict`, so a document with an unknown
 field is rejected.
 
