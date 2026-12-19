@@ -18,7 +18,29 @@ Worked examples: DeepCORO-SCAD v1.0.0 (2026-11-12; PR HeartWise-AI/pacs-ai-backe
 - Is the model already on PACS-AI? Look in `HeartWise-AI/pacs-ai-backend` under `inference-models/` (renamed from `model-examples/` in #791), in `.github/model-image-repositories.json`, and in branches (`git ls-remote --heads`). Code search for short names gives false hits ("SCAD" matches `ON DELETE CASCADE`).
 - Is it already in CardioAgent? Check `MODEL_CONTAINERS` in `study-service/src/config/settings.py` on cardio-agent `main`.
 - Which checkpoint is final? Use the one the paper or talk reports (best validation epoch), not the last epoch. Write down the threshold and where it was fixed (validation).
+- Ask the input questions in section "Input contract and QC" below, before writing any container code. Their answers become the model's QC policy.
 - Pick the version. New or retrained weights: major bump. Compatible behaviour change: minor. Packaging or security fix with the same predictions: patch. A published version tag is never reused (`docs/model-image-release.md`, Version policy).
+
+## Input contract and QC (ask the user)
+
+Since 2026-12-19 every container model goes through the shared input QC stage in study-service (cardio-agent `study-service/docs/input-qc.md`): each series is checked against the model's policy, only passing series are sent, and when none pass the job ends `skipped` with a readable reason instead of scoring the wrong images. A model without a policy is scored on whatever series it receives (CathEF-CLIP used to read TEE-probe runs this way). So every new model, and every new version of a model without a policy, needs these answers. Ask them with AskUserQuestion (or in one message if the tool is not available); do not guess them from the code. Offer the training-data facts as the recommended option.
+
+1. **Modality**: which DICOM modality codes may reach the model (`XA`, `US`, `ECG`, `DX`/`CR`...)?
+2. **Views**: which view labels does the model need? Use the labels of the classifier it will be checked against: angiogram `angiogram_procedure_view_v1` (`Left Coronary`, `Right Coronary`, `Graft`, `LV`, `Aorta`, `Catheter`, `Femoral`, `Radial`, `TAVR`, `TEE probe`, `Pigtail`, `Other`) or echo `echo_prime_view_v1` (`A4C`, `A2C`, `PLAX`, `PSAX`... 20 labels). The answer is the views the model was trained on, not every view it tolerates.
+3. **Frames**: minimum number of frames (2 excludes single stills; raise it only with data).
+4. **How many series**: the most series the model reads (`num_videos` in `models/config.json`); `maxSeries` sends the first N passing series, in study order.
+5. **View confidence**: a minimum classifier confidence, only if one was chosen on the validation split. Otherwise leave it out.
+6. **When nothing passes**: skip (default, recommended) or run on all series (`allowFallbackToAllSeries: true`, needs a written reason).
+7. **Unit of selection**: does the model pick its own clips inside a series (PanEcho filters clip by clip)? Then a series-level view check can drop good clips: check on real studies before turning the view check on.
+8. **Automatic run label** (`automaticRunLabels`, e.g. `DIAGNOSTIC`) and whether the model reads other models' results (`upstreamInputs`, `docs/upstream-model-inputs.md`).
+
+Write the answers as the `qc` block of `data/model_facts.json` (schema: `version`, `requiredViews`, `minViewConfidence`, `minFrames`, `modalities`, `maxSeries`; unknown keys fail the job), e.g. CathEF-CLIP:
+
+```json
+"qc": {"version": "cathef-clip-qc-1", "requiredViews": ["Left Coronary"], "modalities": ["XA"], "minFrames": 2, "maxSeries": 4}
+```
+
+A view check also needs the classifier profile in study-service (`preprocess_profile` in `MODEL_CONTAINERS`, step 9). Without it every series fails the view check and every run is skipped. Before turning a policy on at a site, estimate the impact on the last 30 days from the stored classifications (`study_preprocess_runs` + `series_view_classifications` in `cardio_agent`): how many studies would be skipped, and what they contain. Report it to the PI; a large skip share is expected for non-coronary procedures, a large share of normal studies is a wrong policy.
 
 ## 1. Freeze the release bundle
 
@@ -65,7 +87,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 - `download_model.py`: this model's HF repo, pinned revision, and a SHA-256 check that fails on mismatch. The Dockerfile reads the HF token only through `RUN --mount=type=secret,id=hf_token`.
 - `models/config.json`: encoder settings, `num_videos`, pooling, checkpoint file name, and the training `dataset_mean`/`dataset_std` (wrong stats give garbage outputs).
 - `models/class_mapping.json`: heads, task, threshold.
-- `data/model_facts.json`: model card text with the held-out numbers.
+- `data/model_facts.json`: model card text with the held-out numbers, `automaticRunLabels`, and the `qc` policy from "Input contract and QC".
 - Add the Docker Hub mapping in `.github/model-image-repositories.json` (`heartwisehub/pacs-ai-<model>`). The publish workflow refuses unmapped directories.
 - Keep `utils/model_lifecycle.py` from master: since commit 915449a5 the lifecycle routes require `PACS_AI_MODEL_CONTROL_TOKEN` (see step 8).
 - Load the checkpoint with `strict=True` and run a parity check: deployed logic vs training predictions on a few test studies.
@@ -101,7 +123,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-cardio-model` only if the chat needs a dedicated tool; registry models are already runnable from chat).
 
 - Read the version, model name and resources from the release evidence or the live `/inference/model-info`, not from a directory name.
-- `study-service/src/config/settings.py` `MODEL_CONTAINERS`: set `version` (a new model also needs a dedicated queue, a `study-celery-worker-<model>` service in all four compose files, and a concurrency variable no higher than `resources.maxConcurrentInferences`).
+- `study-service/src/config/settings.py` `MODEL_CONTAINERS`: set `preprocess_profile` when the `qc` policy has `requiredViews` or `minViewConfidence` (`angiogram_procedure_view_v1` or `echo_prime_view_v1`; classifications are cached per study, so models sharing a profile do not classify twice), and set `version` (a new model also needs a dedicated queue, a `study-celery-worker-<model>` service in all four compose files, and a concurrency variable no higher than `resources.maxConcurrentInferences`).
 - `study-service/src/config/model_capabilities.json`: add the version to `versions` and check `weights_sha256`.
 - Echo models: `backend/src/agent/modalities/echo/echo_calibration_serving.json` (and the ensemble weights) are keyed by model version. Add the new version only if the outputs are unchanged or the calibration was refit; say which in the PR (#1070 accepted PanEcho 1.3.0 without refit, by Robert's decision).
 - Update `frontend/src/features/chat/__fixtures__/model-facts.json` and tests that pin the old version (`test_model_registry.py`, `test_routes_ingest.py`). Run the study-service unit suite with `-n0` and compare against `main`: under xdist real failures hide among environment errors.
@@ -113,6 +135,7 @@ Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-
 ## 10. Verify live
 
 - In the viewer, run the model from the AI menu on a de-identified demo study of its modality and read the full report. Check the version shown, the outputs against the parity numbers, and (echo) the calibrated values.
+- Input QC: rerun one typical study and one study without the required views. The first must show `qc.outcome` `passed` or `partial` with the excluded series and reasons (`pipeline_jobs.qc_json`); the second must end `skipped` with `REQUIRED_SERIES_MISSING` or `INPUT_QC_FAILED` and the model not called.
 - Stored results still render: the report may recompute display values from stored raw outputs, so old results can change appearance.
 - A newly arriving study is picked up by automatic ingestion, if the model has an ingestion job.
 - Check the gateway logs show one GPU UUID for the container and no lifecycle 401s.
@@ -126,5 +149,7 @@ Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-
 - Never print secrets. `.netrc` holds the W&B key: read it with tools that do not echo it, and rotate the key if it leaks into a log.
 
 ## Where practice differs from this flow
+
+The QC policies of CathEF-CLIP and DeepRV-CLIP went live on MHI on 2026-12-19 the same way (facts-only overlays, version unchanged, `~/security-20261127/deploy-20261219-qc/`); their next published versions carry the policy from master (#869).
 
 On MHI some models run local security overlay images instead of the published image: `FROM` the released `heartwisehub` version plus patched files from master, swapped in with a container swap tool (PanEcho 1.3.0 and CardioSyntax 1.1.2 on 2026-12-15, `~/security-20261127/deploy-20261215-echo-syntax/`). This was done because the released images lacked security fixes, and the overlay left `utils/model_lifecycle.py` at the released version because live containers have no control token yet. It is an exception, not the release path: such images have no release evidence and no catalog entry. To return to the flow, bump the patch version, publish it through step 7 and activate it through step 8.
