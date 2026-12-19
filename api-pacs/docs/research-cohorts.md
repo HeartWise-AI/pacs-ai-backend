@@ -53,6 +53,9 @@ session; a cohort of another tenant answers 404.
 | `GET /research/cohorts/{cohortId}` | the cohort and its frozen versions (`version`, `studyCount`, `truncated`, `frozenBy`, `frozenAt`) |
 | `DELETE /research/cohorts/{cohortId}` | deletes the cohort and its versions. Only its creator or an OWNER/ADMIN (403 otherwise) |
 | `POST /research/cohorts/{cohortId}/freeze` | → 201 with the new version. 409 if two freezes race |
+
+Create, freeze and delete answer 503 `COHORT_AUDIT_UNAVAILABLE`, changing
+nothing, when their MedLog event cannot be written.
 | `GET /research/cohorts/{cohortId}/export.jsonl` | `version`: empty = latest frozen version, else the live definition; `live`; or `N`. `results=false` leaves the stored results out |
 
 The export's last line is the predictions export's summary plus
@@ -95,8 +98,11 @@ service account whose token the collaborator uses).
   `created`/`frozen`/`deleted` (system `https://pacs-ai.co/medlog/research-cohort`),
   with `x-cohort_id`, `x-cohort_kind`, `x-study_count`, `x-cohort_version` and
   `x-truncated` (freeze) and the filters as `x-filter_<name>`. No study UID,
-  MRN or accession; the user is a pseudonym. These changes release no data,
-  so a MedLog failure is written to the server log and does not undo them.
+  MRN or accession; the user is a pseudonym. **Fail closed:** the event is
+  written to `medlog_outbox` (same database) in the same transaction as the
+  change, so if it cannot be written the change is rolled back and the
+  request answers 503 `COHORT_AUDIT_UNAVAILABLE` (also when MedLog is not
+  configured).
 - Every cohort export: the predictions export's `data-export` start and end
   events, plus `x-cohort_id`, `x-cohort_kind` and `x-cohort_version`. If the
   start cannot be logged the export answers 503 and writes nothing.

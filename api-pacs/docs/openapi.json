@@ -3991,7 +3991,7 @@
           "inference"
         ],
         "summary": "Create a research cohort",
-        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Exactly one of filters and studyInstanceUIDs (1 to 1000 DICOM UIDs; duplicates dropped; stored on the server and never returned). Logged in MedLog (trigger research-cohort, status created).",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Exactly one of filters and studyInstanceUIDs (1 to 1000 DICOM UIDs; duplicates dropped; stored on the server and never returned). Logged in MedLog (trigger research-cohort, status created) in the same transaction: 503 COHORT_AUDIT_UNAVAILABLE and nothing changed if the event cannot be written.",
         "security": [
           {
             "bearerAuth": []
@@ -4067,6 +4067,9 @@
           }
         },
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/WorklistUnavailable"
+          },
           "201": {
             "description": "Created",
             "content": {
@@ -4158,7 +4161,7 @@
           "inference"
         ],
         "summary": "Delete a research cohort",
-        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Deletes the cohort and its frozen versions. Only its creator or an OWNER/ADMIN may delete it (403 otherwise). Logged in MedLog (status deleted).",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Deletes the cohort and its frozen versions. Only its creator or an OWNER/ADMIN may delete it (403 otherwise). Logged in MedLog (status deleted) in the same transaction: 503 COHORT_AUDIT_UNAVAILABLE and nothing changed if the event cannot be written.",
         "security": [
           {
             "bearerAuth": []
@@ -4176,6 +4179,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/WorklistUnavailable"
+          },
           "200": {
             "description": "Deleted"
           },
@@ -4203,7 +4209,7 @@
           "inference"
         ],
         "summary": "Freeze a research cohort",
-        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Stores the exams the cohort selects now (at most 1000, most recent first; truncated says whether more matched) as the next version. Exports of that version list the same exams and only runs created up to frozenAt. Logged in MedLog (status frozen). 409 when two freezes race.",
+        "description": "Requires the research.cohorts permission (403 otherwise; ADMIN and OWNER have it by default, custom roles can grant it). The tenant and user come from the session. Stores the exams the cohort selects now (at most 1000, most recent first; truncated says whether more matched) as the next version. Exports of that version list the same exams and only runs created up to frozenAt. Logged in MedLog (status frozen) in the same transaction: 503 COHORT_AUDIT_UNAVAILABLE and nothing changed if the event cannot be written. 409 when two freezes race.",
         "security": [
           {
             "bearerAuth": []
@@ -4221,6 +4227,9 @@
           }
         ],
         "responses": {
+          "503": {
+            "$ref": "#/components/responses/WorklistUnavailable"
+          },
           "201": {
             "description": "Frozen",
             "content": {

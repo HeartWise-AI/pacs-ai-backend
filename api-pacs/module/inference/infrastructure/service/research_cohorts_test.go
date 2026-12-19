@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
 	apiError "api-pacs/internal/errors"
@@ -31,8 +32,14 @@ func newCohortRepositoryFake() *cohortRepositoryFake {
 	return &cohortRepositoryFake{cohorts: map[string]repositoryTypes.ResearchCohortRow{}, snapshots: map[string][]repositoryTypes.ResearchCohortSnapshotRow{}}
 }
 
-func (fake *cohortRepositoryFake) CreateResearchCohort(_ context.Context, data repositoryTypes.CreateResearchCohort) (repositoryTypes.ResearchCohortRow, error) {
+// cohortTxFake stands for the transaction the repository passes to the audit.
+type cohortTxFake struct{ sqlx.ExecerContext }
+
+func (fake *cohortRepositoryFake) CreateResearchCohort(ctx context.Context, data repositoryTypes.CreateResearchCohort, audit repositoryTypes.ResearchCohortAudit) (repositoryTypes.ResearchCohortRow, error) {
 	fake.calls++
+	if audit == nil {
+		return repositoryTypes.ResearchCohortRow{}, errors.New(apiError.CohortAuditUnavailable)
+	}
 	fake.next++
 	var studies []string
 	_ = json.Unmarshal([]byte(data.StudiesJSON), &studies)
@@ -40,6 +47,9 @@ func (fake *cohortRepositoryFake) CreateResearchCohort(_ context.Context, data r
 		ID: fmt.Sprintf("00000000-0000-4000-8000-%012d", fake.next), TenantID: data.TenantID, Name: data.Name,
 		Description: data.Description, Kind: data.Kind, FiltersJSON: []byte(data.FiltersJSON),
 		StudiesJSON: []byte(data.StudiesJSON), StudyCount: len(studies), CreatedBy: data.CreatedBy, CreatedAt: predictionsTestNow,
+	}
+	if err := audit(ctx, cohortTxFake{}, row.ID, 0); err != nil {
+		return repositoryTypes.ResearchCohortRow{}, err // rolled back
 	}
 	fake.cohorts[row.ID] = row
 	return row, nil
@@ -69,17 +79,23 @@ func (fake *cohortRepositoryFake) GetResearchCohort(_ context.Context, tenantID,
 	return row, nil
 }
 
-func (fake *cohortRepositoryFake) DeleteResearchCohort(_ context.Context, tenantID, cohortID string) error {
+func (fake *cohortRepositoryFake) DeleteResearchCohort(ctx context.Context, tenantID, cohortID string, audit repositoryTypes.ResearchCohortAudit) error {
 	fake.calls++
 	if row, ok := fake.cohorts[cohortID]; !ok || row.TenantID != tenantID {
 		return errors.New(apiError.MissingRecord)
+	}
+	if audit == nil {
+		return errors.New(apiError.CohortAuditUnavailable)
+	}
+	if err := audit(ctx, cohortTxFake{}, cohortID, 0); err != nil {
+		return err
 	}
 	delete(fake.cohorts, cohortID)
 	delete(fake.snapshots, cohortID)
 	return nil
 }
 
-func (fake *cohortRepositoryFake) CreateResearchCohortSnapshot(_ context.Context, data repositoryTypes.CreateResearchCohortSnapshot) (repositoryTypes.ResearchCohortSnapshotRow, error) {
+func (fake *cohortRepositoryFake) CreateResearchCohortSnapshot(ctx context.Context, data repositoryTypes.CreateResearchCohortSnapshot, audit repositoryTypes.ResearchCohortAudit) (repositoryTypes.ResearchCohortSnapshotRow, error) {
 	fake.calls++
 	if row, ok := fake.cohorts[data.CohortID]; !ok || row.TenantID != data.TenantID {
 		return repositoryTypes.ResearchCohortSnapshotRow{}, errors.New(apiError.MissingRecord)
@@ -87,6 +103,12 @@ func (fake *cohortRepositoryFake) CreateResearchCohortSnapshot(_ context.Context
 	snapshot := repositoryTypes.ResearchCohortSnapshotRow{
 		CohortID: data.CohortID, Version: len(fake.snapshots[data.CohortID]) + 1, StudyCount: data.StudyCount,
 		Truncated: data.Truncated, FrozenBy: data.FrozenBy, FrozenAt: data.FrozenAt, StudiesJSON: []byte(data.StudiesJSON),
+	}
+	if audit == nil {
+		return repositoryTypes.ResearchCohortSnapshotRow{}, errors.New(apiError.CohortAuditUnavailable)
+	}
+	if err := audit(ctx, cohortTxFake{}, data.CohortID, snapshot.Version); err != nil {
+		return repositoryTypes.ResearchCohortSnapshotRow{}, err
 	}
 	fake.snapshots[data.CohortID] = append(fake.snapshots[data.CohortID], snapshot)
 	return snapshot, nil
@@ -117,10 +139,12 @@ func (fake *cohortRepositoryFake) GetResearchCohortSnapshot(_ context.Context, t
 type cohortLogFake struct {
 	tenants []string
 	events  []medlog.CohortEvent
+	execs   []sqlx.ExecerContext
 	err     error
 }
 
-func (fake *cohortLogFake) LogCohort(_ context.Context, tenantID string, event medlog.CohortEvent, _ time.Time) error {
+func (fake *cohortLogFake) LogCohortIn(_ context.Context, exec sqlx.ExecerContext, tenantID string, event medlog.CohortEvent, _ time.Time) error {
+	fake.execs = append(fake.execs, exec)
 	fake.tenants = append(fake.tenants, tenantID)
 	fake.events = append(fake.events, event)
 	return fake.err
@@ -458,14 +482,39 @@ func TestDeleteResearchCohortIsForItsCreatorOrAnAdministrator(t *testing.T) {
 	require.Equal(t, medlog.CohortEvent{UserID: "admin-1", CohortID: second.ID, Kind: "studies", Action: medlog.CohortDeleted, StudyCount: 1}, deleted)
 }
 
-func TestCohortChangesSucceedWhenMedLogFails(t *testing.T) {
+func TestCohortChangesFailClosedWhenMedLogCannotLogThem(t *testing.T) {
 	fixture := newCohortFixture()
+	ctx := context.Background()
+	actor := cohortActor("tenant-a", "user-a", "OWNER")
+	kept, err := fixture.service.CreateResearchCohort(ctx, types.CreateResearchCohort{Actor: actor, Name: "kept", StudyInstanceUIDs: []string{syntheticUID}})
+	require.NoError(t, err)
+	require.Equal(t, cohortTxFake{}, fixture.cohortLog.execs[0], "the event is written in the change's transaction")
+
 	fixture.cohortLog.err = errors.New("outbox down")
-	_, err := fixture.service.CreateResearchCohort(context.Background(), types.CreateResearchCohort{
-		Actor: cohortActor("tenant-a", "user-a", "USER"), Name: "a", StudyInstanceUIDs: []string{syntheticUID},
-	})
-	require.NoError(t, err, "no data leaves the server on a cohort change")
-	require.Len(t, fixture.cohortLog.events, 1)
+	_, err = fixture.service.CreateResearchCohort(ctx, types.CreateResearchCohort{Actor: actor, Name: "lost", StudyInstanceUIDs: []string{syntheticUID}})
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.Len(t, fixture.cohorts.cohorts, 1, "the create is rolled back")
+
+	fixture.predictions.pages = []repositoryTypes.PredictionExamPage{examPage(syntheticUID)}
+	_, err = fixture.service.FreezeResearchCohort(ctx, types.ResearchCohortRequest{Actor: actor, CohortID: kept.ID})
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.Empty(t, fixture.cohorts.snapshots[kept.ID], "the freeze is rolled back")
+
+	require.EqualError(t, fixture.service.DeleteResearchCohort(ctx, types.ResearchCohortRequest{Actor: actor, CohortID: kept.ID}), apiError.CohortAuditUnavailable)
+	require.Contains(t, fixture.cohorts.cohorts, kept.ID, "the delete is rolled back")
+
+	// Without MedLog configured, nothing is changed at all.
+	fixture.service.Log = nil
+	fixture.cohortLog.err = nil
+	calls := fixture.cohorts.calls
+	_, err = fixture.service.CreateResearchCohort(ctx, types.CreateResearchCohort{Actor: actor, Name: "x", StudyInstanceUIDs: []string{syntheticUID}})
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.Equal(t, calls, fixture.cohorts.calls, "refused before the database")
+	_, err = fixture.service.FreezeResearchCohort(ctx, types.ResearchCohortRequest{Actor: actor, CohortID: kept.ID})
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.EqualError(t, fixture.service.DeleteResearchCohort(ctx, types.ResearchCohortRequest{Actor: actor, CohortID: kept.ID}), apiError.CohortAuditUnavailable)
+	require.Contains(t, fixture.cohorts.cohorts, kept.ID)
+	require.Empty(t, fixture.cohorts.snapshots[kept.ID])
 }
 
 func TestCohortExportIsRefusedWhenItCannotBeLogged(t *testing.T) {

@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jmoiron/sqlx"
+
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
 	"api-pacs/module/inference/domain/repository"
@@ -33,9 +35,10 @@ const (
 
 var researchCohortIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// ResearchCohortLog logs cohort changes in the AI usage log (MedLog).
+// ResearchCohortLog writes cohort changes in the AI usage log (MedLog) with
+// exec: the transaction of the change, so both are kept or neither is.
 type ResearchCohortLog interface {
-	LogCohort(ctx context.Context, tenantID string, event medlog.CohortEvent, at time.Time) error
+	LogCohortIn(ctx context.Context, exec sqlx.ExecerContext, tenantID string, event medlog.CohortEvent, at time.Time) error
 }
 
 // ResearchCohortService stores research cohorts (saved exam selections of
@@ -45,8 +48,9 @@ type ResearchCohortLog interface {
 type ResearchCohortService struct {
 	Repository  repository.ResearchCohortRepositoryInterface
 	Predictions *InferencePredictionsService
-	// Log records create, freeze and delete; nil or a failure is only
-	// reported in the server log (no data leaves the server on these).
+	// Log records create, freeze and delete in the change's transaction.
+	// Fail closed: without it, or when the event cannot be written, the
+	// change is refused or rolled back (COHORT_AUDIT_UNAVAILABLE).
 	Log ResearchCohortLog
 	Now func() time.Time
 }
@@ -202,17 +206,25 @@ func researchCohortView(row repositoryTypes.ResearchCohortRow) (types.ResearchCo
 	}, nil
 }
 
-func (service *ResearchCohortService) logCohort(ctx context.Context, actor types.ResearchCohortActor, event medlog.CohortEvent) {
-	event.UserID = actor.UserID
+// cohortAudit returns the MedLog write of a cohort change, run by the
+// repository inside the change's transaction. The cohort ID (create) and the
+// version (freeze) are known only there.
+func (service *ResearchCohortService) cohortAudit(actor types.ResearchCohortActor, event medlog.CohortEvent) (repositoryTypes.ResearchCohortAudit, error) {
 	if service.Log == nil {
-		log.Printf("[research cohorts] MedLog is not configured: cohort %s %s not logged", event.CohortID, event.Action)
-		return
+		log.Printf("[research cohorts] MedLog is not configured: cohort change %s refused", event.Action)
+		return nil, errors.New(apiError.CohortAuditUnavailable)
 	}
-	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if err := service.Log.LogCohort(logCtx, actor.TenantID, event, service.now()); err != nil {
-		log.Printf("[research cohorts] cannot log cohort %s %s in MedLog: %v", event.CohortID, event.Action, err)
-	}
+	return func(ctx context.Context, exec sqlx.ExecerContext, cohortID string, version int) error {
+		event.UserID, event.CohortID = actor.UserID, cohortID
+		if event.Action == medlog.CohortFrozen {
+			event.Version = version
+		}
+		if err := service.Log.LogCohortIn(ctx, exec, actor.TenantID, event, service.now()); err != nil {
+			log.Printf("[research cohorts] cohort %s %s rolled back: cannot log it in MedLog: %v", cohortID, event.Action, err)
+			return errors.New(apiError.CohortAuditUnavailable)
+		}
+		return nil
+	}, nil
 }
 
 // CreateResearchCohort stores a cohort of the caller's tenant.
@@ -247,12 +259,15 @@ func (service *ResearchCohortService) CreateResearchCohort(ctx context.Context, 
 		insert.Kind, insert.StudiesJSON = repositoryTypes.ResearchCohortKindStudies, string(encoded)
 		event.StudyCount = len(studies)
 	}
-	row, err := service.Repository.CreateResearchCohort(ctx, insert)
+	event.Kind = insert.Kind
+	audit, err := service.cohortAudit(data.Actor, event)
 	if err != nil {
 		return types.ResearchCohort{}, err
 	}
-	event.CohortID, event.Kind = row.ID, row.Kind
-	service.logCohort(ctx, data.Actor, event)
+	row, err := service.Repository.CreateResearchCohort(ctx, insert, audit)
+	if err != nil {
+		return types.ResearchCohort{}, err
+	}
 	return researchCohortView(row)
 }
 
@@ -325,13 +340,11 @@ func (service *ResearchCohortService) DeleteResearchCohort(ctx context.Context, 
 	if row.CreatedBy != data.Actor.UserID && !IsWorkspaceAdministrator(data.Actor.Role) {
 		return errors.New(apiError.ForbiddenAccess)
 	}
-	if err := service.Repository.DeleteResearchCohort(ctx, data.Actor.TenantID, row.ID); err != nil {
+	audit, err := service.cohortAudit(data.Actor, medlog.CohortEvent{Kind: row.Kind, Action: medlog.CohortDeleted, StudyCount: row.StudyCount})
+	if err != nil {
 		return err
 	}
-	service.logCohort(ctx, data.Actor, medlog.CohortEvent{
-		CohortID: row.ID, Kind: row.Kind, Action: medlog.CohortDeleted, StudyCount: row.StudyCount,
-	})
-	return nil
+	return service.Repository.DeleteResearchCohort(ctx, data.Actor.TenantID, row.ID, audit)
 }
 
 // resolveCohortStudies returns the exams a cohort's live definition selects
@@ -389,7 +402,18 @@ func (service *ResearchCohortService) FreezeResearchCohort(ctx context.Context, 
 	if err != nil {
 		return types.ResearchCohortSnapshot{}, err
 	}
+	if service.Log == nil {
+		return types.ResearchCohortSnapshot{}, errors.New(apiError.CohortAuditUnavailable)
+	}
 	studies, truncated, err := service.resolveCohortStudies(ctx, data.Actor, row)
+	if err != nil {
+		return types.ResearchCohortSnapshot{}, err
+	}
+	filters, _ := decodeCohortFilters(row)
+	audit, err := service.cohortAudit(data.Actor, medlog.CohortEvent{
+		Kind: row.Kind, Action: medlog.CohortFrozen, StudyCount: len(studies), Truncated: truncated,
+		Filters: cohortFilterMap(filters),
+	})
 	if err != nil {
 		return types.ResearchCohortSnapshot{}, err
 	}
@@ -397,15 +421,10 @@ func (service *ResearchCohortService) FreezeResearchCohort(ctx context.Context, 
 	snapshot, err := service.Repository.CreateResearchCohortSnapshot(ctx, repositoryTypes.CreateResearchCohortSnapshot{
 		TenantID: data.Actor.TenantID, CohortID: row.ID, StudiesJSON: string(encoded), StudyCount: len(studies),
 		Truncated: truncated, FrozenBy: data.Actor.UserID, FrozenAt: service.now().UTC().Truncate(time.Microsecond),
-	})
+	}, audit)
 	if err != nil {
 		return types.ResearchCohortSnapshot{}, err
 	}
-	filters, _ := decodeCohortFilters(row)
-	service.logCohort(ctx, data.Actor, medlog.CohortEvent{
-		CohortID: row.ID, Kind: row.Kind, Action: medlog.CohortFrozen, Version: snapshot.Version,
-		StudyCount: snapshot.StudyCount, Truncated: snapshot.Truncated, Filters: cohortFilterMap(filters),
-	})
 	return researchCohortSnapshotView(snapshot), nil
 }
 

@@ -139,6 +139,7 @@ func TestResearchCohortErrorsMapToStatuses(t *testing.T) {
 		apiError.DuplicateRecord:           http.StatusConflict,
 		apiError.ExportPseudonymKeyMissing: http.StatusServiceUnavailable,
 		apiError.ExportAuditUnavailable:    http.StatusServiceUnavailable,
+		apiError.CohortAuditUnavailable:    http.StatusServiceUnavailable,
 		"something else":                   http.StatusInternalServerError,
 	} {
 		service := &researchCohortServiceFake{err: errors.New(code)}
@@ -199,5 +200,20 @@ func TestResearchCohortsOpenAPIDocumentsTheRoutes(t *testing.T) {
 			require.Contains(t, responses, "403", path+" "+method)
 			require.Contains(t, operation["description"], "research.cohorts", path+" "+method)
 		}
+	}
+}
+
+func TestResearchCohortChangesThatCannotBeLoggedAnswer503(t *testing.T) {
+	params := map[string]string{"cohortId": testControllerCohortID}
+	service := &researchCohortServiceFake{err: errors.New(apiError.CohortAuditUnavailable)}
+	controller := ResearchCohortController{ResearchCohortServiceInterface: service}
+	for name, handler := range map[string]http.HandlerFunc{
+		"create": controller.CreateResearchCohort, "freeze": controller.FreezeResearchCohort, "delete": controller.DeleteResearchCohort,
+	} {
+		recorder := httptest.NewRecorder()
+		handler(recorder, cohortRequest(http.MethodPost, "/x", `{"name":"x","studyInstanceUIDs":["1.2.3.4"]}`, "ADMIN", params))
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, name)
+		body := decodePredictionsBody(t, recorder)
+		require.Equal(t, apiError.CohortAuditUnavailable, body["errorCode"], name)
 	}
 }

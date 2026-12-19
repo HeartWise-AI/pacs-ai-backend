@@ -435,3 +435,20 @@ func TestPseudonymiseResultUIDsReplacesDICOMUIDs(t *testing.T) {
 		t.Fatal("pseudonyms not stable")
 	}
 }
+
+func TestExportPseudonymisesResultUIDsWithTheServiceKey(t *testing.T) {
+	// Another key in the environment must not be used: the service's
+	// configured key (the same value in production) is.
+	t.Setenv(PredictionsExportPseudonymKeyEnv, "another-synthetic-key-0123456789abcdef")
+	repository, studyService := jsonlFixture()
+	seriesUID := "1.2.826.0.1.3680043.10.9999.1.5"
+	studyService.results["ss-1"] = completedJob("ss-1", "DeepCORO-JEPA", `{"predictions":{"series_uid":"`+seriesUID+`","lad":0.8}}`)
+	service := jsonlService(repository, studyService, &exportLogFake{})
+	var body bytes.Buffer
+	_, err := service.ExportPredictionsJSONL(context.Background(), basePredictionsRequest(types.PredictionsViewAll, "OWNER"),
+		types.PredictionsJSONLOptions{IncludeResults: true}, func(bool) io.Writer { return &body })
+	require.NoError(t, err)
+	require.NotContains(t, body.String(), seriesUID)
+	require.Contains(t, body.String(), ExportPseudonym(testExportKey, "tenant-a", exportKindDICOMUID, seriesUID))
+	require.NotContains(t, body.String(), ExportPseudonym([]byte("another-synthetic-key-0123456789abcdef"), "tenant-a", exportKindDICOMUID, seriesUID))
+}

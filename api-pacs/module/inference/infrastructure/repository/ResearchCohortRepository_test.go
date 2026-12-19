@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +124,7 @@ func TestPredictionExecutionsCanStopAtAFreezeTime(t *testing.T) {
 	require.NotContains(t, statement, "runs_created_before")
 }
 
-func TestResearchCohortRepositoryScopesEveryCallToTheTenant(t *testing.T) {
+func TestResearchCohortRepositoryScopesEveryReadToTheTenant(t *testing.T) {
 	var bound []map[string]interface{}
 	handler := &processingRunTestHandler{
 		queryRow: func(_ string, model interface{}, _ interface{}) error {
@@ -134,26 +135,19 @@ func TestResearchCohortRepositoryScopesEveryCallToTheTenant(t *testing.T) {
 			bound = append(bound, model.(map[string]interface{}))
 			return nil
 		},
-		execute: func(_ string, model interface{}) (sql.Result, error) {
-			bound = append(bound, model.(map[string]interface{}))
-			return sqlmock.NewResult(0, 0), nil
-		},
 	}
 	repository := ResearchCohortRepository{PostgresSQLDBHandlerInterface: handler}
 	ctx := context.Background()
 
 	_, err := repository.GetResearchCohort(ctx, "tenant-b", testCohortID)
 	require.EqualError(t, err, apiError.MissingRecord, "a cohort of another tenant is missing")
-	require.EqualError(t, repository.DeleteResearchCohort(ctx, "tenant-b", testCohortID), apiError.MissingRecord)
-	_, err = repository.CreateResearchCohortSnapshot(ctx, types.CreateResearchCohortSnapshot{TenantID: "tenant-b", CohortID: testCohortID, StudiesJSON: "[]", FrozenBy: "u"})
-	require.EqualError(t, err, apiError.MissingRecord)
 	_, err = repository.GetResearchCohortSnapshot(ctx, "tenant-b", testCohortID, 0)
 	require.EqualError(t, err, apiError.MissingRecord)
 	_, err = repository.ListResearchCohorts(ctx, "tenant-b")
 	require.NoError(t, err)
 	_, err = repository.ListResearchCohortSnapshots(ctx, "tenant-b", testCohortID)
 	require.NoError(t, err)
-	require.Len(t, bound, 6)
+	require.Len(t, bound, 4)
 	for _, args := range bound {
 		require.Equal(t, "tenant-b", args["tenant_id"])
 	}
@@ -164,13 +158,109 @@ func TestResearchCohortRepositoryScopesEveryCallToTheTenant(t *testing.T) {
 	require.EqualError(t, err, apiError.InvalidPayload)
 	_, err = repository.GetResearchCohortSnapshot(ctx, "tenant-a", testCohortID, -1)
 	require.EqualError(t, err, apiError.InvalidPayload)
-	require.Len(t, bound, 6, "invalid requests never reach the database")
+	require.Len(t, bound, 4, "invalid requests never reach the database")
 }
 
-func TestResearchCohortDeleteReportsSuccess(t *testing.T) {
-	handler := &processingRunTestHandler{execute: func(string, interface{}) (sql.Result, error) {
-		return sqlmock.NewResult(0, 1), nil
-	}}
-	repository := ResearchCohortRepository{PostgresSQLDBHandlerInterface: handler}
-	require.NoError(t, repository.DeleteResearchCohort(context.Background(), "tenant-a", testCohortID))
+func cohortTxRepository(t *testing.T) (ResearchCohortRepository, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	handler := &processingRunTestHandler{db: sqlx.NewDb(db, "pgx")}
+	return ResearchCohortRepository{PostgresSQLDBHandlerInterface: handler}, mock
+}
+
+var researchCohortReturnColumns = []string{
+	"id", "tenant_id", "name", "description", "kind", "filters", "study_instance_uids", "study_count",
+	"created_by", "created_at", "snapshots", "latest_version", "latest_frozen_at",
+}
+
+func TestResearchCohortChangesCommitWithTheirMedLogEvent(t *testing.T) {
+	repository, mock := cohortTxRepository(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO research_cohorts").
+		WithArgs("tenant-a", "n", "", "studies", "{}", `["1.2.3.4"]`, "user-a").
+		WillReturnRows(sqlmock.NewRows(researchCohortReturnColumns).AddRow(
+			testCohortID, "tenant-a", "n", "", "studies", []byte("{}"), []byte(`["1.2.3.4"]`), 1, "user-a", now, 0, 0, nil))
+	mock.ExpectExec("INSERT INTO medlog_outbox").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	var audited []string
+	audit := func(ctx context.Context, exec sqlx.ExecerContext, cohortID string, version int) error {
+		_, isTx := exec.(*sqlx.Tx)
+		require.True(t, isTx, "the event is written in the change's transaction")
+		audited = append(audited, cohortID)
+		_, err := exec.ExecContext(ctx, "INSERT INTO medlog_outbox (tenant_id) VALUES ($1)", "tenant-a")
+		return err
+	}
+	row, err := repository.CreateResearchCohort(context.Background(), types.CreateResearchCohort{
+		TenantID: "tenant-a", Name: "n", Kind: "studies", FiltersJSON: "{}", StudiesJSON: `["1.2.3.4"]`, CreatedBy: "user-a",
+	}, audit)
+	require.NoError(t, err)
+	require.Equal(t, testCohortID, row.ID)
+	require.Equal(t, []string{testCohortID}, audited)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestResearchCohortChangesRollBackWhenTheMedLogEventFails(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	failing := func(context.Context, sqlx.ExecerContext, string, int) error {
+		return errors.New(apiError.CohortAuditUnavailable)
+	}
+	ctx := context.Background()
+
+	repository, mock := cohortTxRepository(t)
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO research_cohorts").WillReturnRows(sqlmock.NewRows(researchCohortReturnColumns).AddRow(
+		testCohortID, "tenant-a", "n", "", "studies", []byte("{}"), []byte("[]"), 0, "user-a", now, 0, 0, nil))
+	mock.ExpectRollback()
+	_, err := repository.CreateResearchCohort(ctx, types.CreateResearchCohort{TenantID: "tenant-a", Name: "n", Kind: "studies", FiltersJSON: "{}", StudiesJSON: "[]", CreatedBy: "user-a"}, failing)
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	repository, mock = cohortTxRepository(t)
+	var version int
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO research_cohort_snapshots").WillReturnRows(sqlmock.NewRows(
+		[]string{"cohort_id", "version", "study_count", "truncated", "frozen_by", "frozen_at"}).AddRow(testCohortID, 3, 1, false, "user-a", now))
+	mock.ExpectRollback()
+	_, err = repository.CreateResearchCohortSnapshot(ctx, types.CreateResearchCohortSnapshot{TenantID: "tenant-a", CohortID: testCohortID, StudiesJSON: "[]", FrozenBy: "user-a", FrozenAt: now},
+		func(_ context.Context, _ sqlx.ExecerContext, _ string, v int) error {
+			version = v
+			return errors.New(apiError.CohortAuditUnavailable)
+		})
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.Equal(t, 3, version, "the audit gets the new version")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	repository, mock = cohortTxRepository(t)
+	mock.ExpectBegin()
+	mock.ExpectExec("DELETE FROM research_cohorts").WithArgs("tenant-a", testCohortID).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectRollback()
+	require.EqualError(t, repository.DeleteResearchCohort(ctx, "tenant-a", testCohortID, failing), apiError.CohortAuditUnavailable)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestResearchCohortChangesNeedAnAuditAndMatchTheTenant(t *testing.T) {
+	ctx := context.Background()
+	repository, mock := cohortTxRepository(t)
+	_, err := repository.CreateResearchCohort(ctx, types.CreateResearchCohort{TenantID: "tenant-a", CreatedBy: "user-a"}, nil)
+	require.EqualError(t, err, apiError.CohortAuditUnavailable)
+	require.EqualError(t, repository.DeleteResearchCohort(ctx, "tenant-a", testCohortID, nil), apiError.CohortAuditUnavailable)
+	require.NoError(t, mock.ExpectationsWereMet(), "no transaction without an audit")
+
+	called := false
+	audit := func(context.Context, sqlx.ExecerContext, string, int) error { called = true; return nil }
+	mock.ExpectBegin()
+	mock.ExpectExec("DELETE FROM research_cohorts").WithArgs("tenant-b", testCohortID).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	require.EqualError(t, repository.DeleteResearchCohort(ctx, "tenant-b", testCohortID, audit), apiError.MissingRecord)
+	mock.ExpectBegin()
+	mock.ExpectQuery("INSERT INTO research_cohort_snapshots").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "tenant-b", testCohortID).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectRollback()
+	_, err = repository.CreateResearchCohortSnapshot(ctx, types.CreateResearchCohortSnapshot{TenantID: "tenant-b", CohortID: testCohortID, StudiesJSON: "[]", FrozenBy: "u"}, audit)
+	require.EqualError(t, err, apiError.MissingRecord, "another tenant's cohort is missing")
+	require.False(t, called, "nothing to log when nothing changed")
+	require.NoError(t, mock.ExpectationsWereMet())
 }

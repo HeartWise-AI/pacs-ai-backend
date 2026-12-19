@@ -74,6 +74,9 @@ func writeResearchCohortError(w http.ResponseWriter, errorCode string) {
 	case apiError.ExportPseudonymKeyMissing:
 		status, message = http.StatusServiceUnavailable,
 			"The JSON Lines export is disabled: the server has no pseudonymisation key (PACS_AI_EXPORT_PSEUDONYM_KEY)."
+	case apiError.CohortAuditUnavailable:
+		status, message = http.StatusServiceUnavailable,
+			"The change cannot be logged in the AI usage log right now, so it was not made."
 	case apiError.ExportAuditUnavailable:
 		status, message = http.StatusServiceUnavailable,
 			"The export cannot be logged in the AI usage log right now, so it was not started."

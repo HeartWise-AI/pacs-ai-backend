@@ -95,3 +95,11 @@ func TestCohortExportsNameTheCohort(t *testing.T) {
 		t.Fatal("a predictions export names no cohort")
 	}
 }
+
+func TestLogCohortInNeedsAnExecutor(t *testing.T) {
+	err := (&Recorder{}).LogCohortIn(context.Background(), nil, "tenant-a",
+		CohortEvent{CohortID: testCohortID, Action: CohortCreated}, testNow)
+	if err == nil {
+		t.Fatal("no executor, no event")
+	}
+}

@@ -1,6 +1,11 @@
 package types
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+)
 
 // Research cohort kinds.
 const (
@@ -65,3 +70,8 @@ type CreateResearchCohortSnapshot struct {
 	FrozenBy    string
 	FrozenAt    time.Time
 }
+
+// ResearchCohortAudit writes the MedLog event of a cohort change with exec,
+// inside the change's transaction: when it fails, the change is rolled back
+// and its error returned. version is the frozen version (freeze only).
+type ResearchCohortAudit func(ctx context.Context, exec sqlx.ExecerContext, cohortID string, version int) error

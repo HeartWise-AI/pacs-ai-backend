@@ -634,7 +634,7 @@ func (service *InferencePredictionsService) readExportJob(
 	}
 	result, ok := exportResultFields(job.ResultJSON)
 	if ok {
-		result, ok = pseudonymiseResultUIDs(result, ConfiguredExportPseudonymKey(), tenantID)
+		result, ok = pseudonymiseResultUIDs(result, service.ExportPseudonymKey, tenantID)
 	}
 	if !ok {
 		data.resultStatus = types.PredictionResultUnrecognized

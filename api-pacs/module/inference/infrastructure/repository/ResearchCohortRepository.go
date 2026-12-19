@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/jmoiron/sqlx"
+
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/infrastructure/repository/types"
@@ -89,18 +91,65 @@ func requireCohortScope(tenantID, cohortID string) error {
 	return nil
 }
 
-// CreateResearchCohort inserts a cohort and returns it.
-func (repository *ResearchCohortRepository) CreateResearchCohort(_ context.Context, data types.CreateResearchCohort) (types.ResearchCohortRow, error) {
+// inCohortTransaction runs a cohort change and its MedLog event (the outbox
+// is in the same database) in one transaction: if either fails nothing is
+// kept. Without audit the change is refused.
+func (repository *ResearchCohortRepository) inCohortTransaction(
+	ctx context.Context,
+	audit types.ResearchCohortAudit,
+	change func(tx *sqlx.Tx) (cohortID string, version int, err error),
+) error {
+	if audit == nil {
+		return errors.New(apiError.CohortAuditUnavailable)
+	}
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return processingRunError(err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	cohortID, version, err := change(tx)
+	if err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, cohortID, version); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return processingRunError(err)
+	}
+	committed = true
+	return nil
+}
+
+// namedGet compiles a named statement exactly as the handler does and reads one row in tx.
+func namedGet(ctx context.Context, tx *sqlx.Tx, statement string, args map[string]interface{}, target interface{}) error {
+	query, values, err := sqlx.Named(statement, args)
+	if err != nil {
+		return processingRunError(err)
+	}
+	return processingRunError(tx.GetContext(ctx, target, tx.Rebind(query), values...))
+}
+
+// CreateResearchCohort inserts a cohort and its MedLog event, and returns it.
+func (repository *ResearchCohortRepository) CreateResearchCohort(ctx context.Context, data types.CreateResearchCohort, audit types.ResearchCohortAudit) (types.ResearchCohortRow, error) {
 	if strings.TrimSpace(data.TenantID) == "" || strings.TrimSpace(data.CreatedBy) == "" {
 		return types.ResearchCohortRow{}, errors.New(apiError.InvalidPayload)
 	}
 	var row types.ResearchCohortRow
-	err := repository.PostgresSQLDBHandlerInterface.QueryRow(createResearchCohortSQL, map[string]interface{}{
-		"tenant_id": data.TenantID, "name": data.Name, "description": data.Description, "kind": data.Kind,
-		"filters": data.FiltersJSON, "study_instance_uids": data.StudiesJSON, "created_by": data.CreatedBy,
-	}, &row)
+	err := repository.inCohortTransaction(ctx, audit, func(tx *sqlx.Tx) (string, int, error) {
+		err := namedGet(ctx, tx, createResearchCohortSQL, map[string]interface{}{
+			"tenant_id": data.TenantID, "name": data.Name, "description": data.Description, "kind": data.Kind,
+			"filters": data.FiltersJSON, "study_instance_uids": data.StudiesJSON, "created_by": data.CreatedBy,
+		}, &row)
+		return row.ID, 0, err
+	})
 	if err != nil {
-		return types.ResearchCohortRow{}, processingRunError(err)
+		return types.ResearchCohortRow{}, err
 	}
 	return row, nil
 }
@@ -133,36 +182,44 @@ func (repository *ResearchCohortRepository) GetResearchCohort(_ context.Context,
 	return row, nil
 }
 
-// DeleteResearchCohort deletes a cohort of the tenant and its snapshots.
-func (repository *ResearchCohortRepository) DeleteResearchCohort(_ context.Context, tenantID, cohortID string) error {
+// DeleteResearchCohort deletes a cohort of the tenant and its snapshots, with its MedLog event.
+func (repository *ResearchCohortRepository) DeleteResearchCohort(ctx context.Context, tenantID, cohortID string, audit types.ResearchCohortAudit) error {
 	if err := requireCohortScope(tenantID, cohortID); err != nil {
 		return err
 	}
-	result, err := repository.PostgresSQLDBHandlerInterface.Execute(deleteResearchCohortSQL, map[string]interface{}{
-		"tenant_id": tenantID, "id": cohortID,
+	return repository.inCohortTransaction(ctx, audit, func(tx *sqlx.Tx) (string, int, error) {
+		query, values, err := sqlx.Named(deleteResearchCohortSQL, map[string]interface{}{"tenant_id": tenantID, "id": cohortID})
+		if err != nil {
+			return "", 0, processingRunError(err)
+		}
+		result, err := tx.ExecContext(ctx, tx.Rebind(query), values...)
+		if err != nil {
+			return "", 0, processingRunError(err)
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return "", 0, processingRunError(err)
+		} else if affected == 0 {
+			return "", 0, errors.New(apiError.MissingRecord)
+		}
+		return cohortID, 0, nil
 	})
-	if err != nil {
-		return processingRunError(err)
-	}
-	if affected, err := result.RowsAffected(); err != nil {
-		return processingRunError(err)
-	} else if affected == 0 {
-		return errors.New(apiError.MissingRecord)
-	}
-	return nil
 }
 
-// CreateResearchCohortSnapshot stores the next frozen version of a cohort.
-func (repository *ResearchCohortRepository) CreateResearchCohortSnapshot(_ context.Context, data types.CreateResearchCohortSnapshot) (types.ResearchCohortSnapshotRow, error) {
+// CreateResearchCohortSnapshot stores the next frozen version of a cohort, with its MedLog event.
+func (repository *ResearchCohortRepository) CreateResearchCohortSnapshot(ctx context.Context, data types.CreateResearchCohortSnapshot, audit types.ResearchCohortAudit) (types.ResearchCohortSnapshotRow, error) {
 	if err := requireCohortScope(data.TenantID, data.CohortID); err != nil {
 		return types.ResearchCohortSnapshotRow{}, err
 	}
 	var row types.ResearchCohortSnapshotRow
-	if err := repository.PostgresSQLDBHandlerInterface.QueryRow(createResearchCohortSnapshotSQL, map[string]interface{}{
-		"tenant_id": data.TenantID, "cohort_id": data.CohortID, "study_instance_uids": data.StudiesJSON,
-		"study_count": data.StudyCount, "truncated": data.Truncated, "frozen_by": data.FrozenBy, "frozen_at": data.FrozenAt,
-	}, &row); err != nil {
-		return types.ResearchCohortSnapshotRow{}, processingRunError(err)
+	err := repository.inCohortTransaction(ctx, audit, func(tx *sqlx.Tx) (string, int, error) {
+		err := namedGet(ctx, tx, createResearchCohortSnapshotSQL, map[string]interface{}{
+			"tenant_id": data.TenantID, "cohort_id": data.CohortID, "study_instance_uids": data.StudiesJSON,
+			"study_count": data.StudyCount, "truncated": data.Truncated, "frozen_by": data.FrozenBy, "frozen_at": data.FrozenAt,
+		}, &row)
+		return row.CohortID, row.Version, err
+	})
+	if err != nil {
+		return types.ResearchCohortSnapshotRow{}, err
 	}
 	return row, nil
 }

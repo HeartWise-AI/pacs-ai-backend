@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 )
 
 // SourceResearchCohort is a change to a research cohort (created, frozen,
@@ -76,6 +78,15 @@ func (r *Recorder) LogCohort(ctx context.Context, tenantID string, event CohortE
 	if r == nil || r.DB == nil {
 		return errors.New("medlog: no database")
 	}
+	return r.LogCohortIn(ctx, r.DB, tenantID, event, at)
+}
+
+// LogCohortIn writes the event with exec, e.g. inside the transaction of the
+// cohort change, so the change and its event are kept or rolled back together.
+func (r *Recorder) LogCohortIn(ctx context.Context, exec sqlx.ExecerContext, tenantID string, event CohortEvent, at time.Time) error {
+	if exec == nil {
+		return errors.New("medlog: no database")
+	}
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
 		return invalid("tenant_id is required")
@@ -93,7 +104,7 @@ func (r *Recorder) LogCohort(ctx context.Context, tenantID string, event CohortE
 	if err := checkExport(tenantID, runID, nil, source, at); err != nil {
 		return err
 	}
-	_, err := r.DB.ExecContext(ctx, `
+	_, err := exec.ExecContext(ctx, `
 		INSERT INTO medlog_outbox (tenant_id, event_type, run_id, event_time, source)
 		VALUES ($1, 'internal-artifact', $2, $3, $4::jsonb)`,
 		tenantID, runID, at, string(encodeJSON(source)))
