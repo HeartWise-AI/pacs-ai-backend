@@ -153,7 +153,7 @@ def supported_additional_metadata() -> list[dict]:
 
 
 EMPTY_AI = {"values": {}, "sources": {}, "warnings": [], "counts": {}}
-COUNT_LIMITS = {"stenosis_segments": len(spec.STENOSIS_SEGMENTS),
+COUNT_LIMITS = {"stenosis_severe": len(spec.STENOSIS_SEGMENTS), "stenosis_possible": len(spec.STENOSIS_SEGMENTS),
                 "calcif_segments_aki": 15, "calcif_segments_macehf": 15}
 
 
@@ -300,10 +300,11 @@ class CustomPredictionService(BasePredictionService):
         if name == "ai_rv_abnormal_prob":
             return f"{yes if value >= RV_THRESHOLD else no} ({'probabilité' if fr else 'probability'} {num(value)})"
         counts = ai.get("counts", {})
-        if name == "ai_stenosis_burden" and "stenosis_segments" in counts:
-            n = counts["stenosis_segments"]
-            return (f"{n} segment(s) significatif(s) sur {COUNT_LIMITS['stenosis_segments']}, somme {num(value)}" if fr
-                    else f"{n} of {COUNT_LIMITS['stenosis_segments']} segments significant, sum {num(value)}")
+        if name == "ai_stenosis_burden" and "stenosis_severe" in counts:
+            sev, pos, of = counts["stenosis_severe"], counts.get("stenosis_possible", 0), len(spec.STENOSIS_SEGMENTS)
+            if fr:
+                return f"{sev} sévère(s)" + (f", {pos} possible(s)" if pos else "") + f" sur {of} segments, somme {num(value)}"
+            return f"{sev} severe" + (f", {pos} possible" if pos else "") + f" of {of} segments, sum {num(value)}"
         if name == "ai_stenosis_burden":
             return f"{'somme' if fr else 'sum'} {num(value)}"
         unit = f["unit"]

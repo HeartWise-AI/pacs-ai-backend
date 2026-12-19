@@ -16,7 +16,8 @@ the V11 refit used:
   ai_thrombus_any_{v}        JEPA: 1 if a segment of the version's heads is flagged thrombus, else 0
 
 Alongside the values, `derive` returns counts for the report and the form (they do not go into the models):
-  stenosis_segments          JEPA: how many of the 17 segments are called significant (JEPA's own call)
+  stenosis_severe            JEPA: how many of the 17 segments its report shows as severe (display_state)
+  stenosis_possible          JEPA: how many it shows as "possible significant lesion" (display_state)
   calcif_segments_{v}        JEPA: how many segments of the version's calcification heads are called calcified
 """
 from __future__ import annotations
@@ -98,9 +99,15 @@ def _count(segments: dict, names: list[str], flag: str) -> Optional[int]:
     return None if any(c is None for c in calls) else sum(calls)
 
 
+def _states(segments: dict, names: list[str]) -> Optional[list[str]]:
+    """JEPA's report state of each segment (container 2.2.3+); None when a segment lacks it."""
+    states = [segments.get(s, {}).get("display_state") if isinstance(segments.get(s), dict) else None for s in names]
+    return None if any(not isinstance(v, str) for v in states) else states
+
+
 def jepa_counts(entry: dict) -> dict[str, Optional[int]]:
     """Segment counts shown beside the burdens (see the module docstring); None where JEPA gives no call."""
-    out = {"stenosis_segments": None, **{f"calcif_segments_{v}": None for v in VERSIONS}}
+    out = {"stenosis_severe": None, "stenosis_possible": None, **{f"calcif_segments_{v}": None for v in VERSIONS}}
     try:
         p = _predictions(entry)
     except UpstreamError:
@@ -109,7 +116,10 @@ def jepa_counts(entry: dict) -> dict[str, Optional[int]]:
     if not isinstance(segments, dict) or isinstance(n_videos, bool) or not isinstance(n_videos, (int, float)) \
             or n_videos <= 0:
         return out
-    out["stenosis_segments"] = _count(segments, list(spec.STENOSIS_SEGMENTS), "significant")
+    states = _states(segments, list(spec.STENOSIS_SEGMENTS))
+    if states is not None:
+        out["stenosis_severe"] = states.count("severe")
+        out["stenosis_possible"] = states.count("possible")
     for ver in VERSIONS:
         try:
             heads = [_segment_name(h) for h in AI_RULES[ver]["calcif_burden"]["heads"]]
@@ -207,7 +217,8 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
             columns[column] = math.nan
     # a count is shown only next to the burden it belongs to
     if math.isnan(columns.get("ai_stenosis_burden", math.nan)):
-        counts.pop("stenosis_segments", None)
+        counts.pop("stenosis_severe", None)
+        counts.pop("stenosis_possible", None)
     for ver in VERSIONS:
         if math.isnan(columns.get(f"ai_calcif_burden_{ver}", math.nan)):
             counts.pop(f"calcif_segments_{ver}", None)
