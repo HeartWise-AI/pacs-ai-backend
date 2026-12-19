@@ -444,9 +444,10 @@ func TestDemotedAdminSessionRetainsWorkspaceControl(t *testing.T) {
 						reprocessStudies: actions.handler("processing.manage reprocess batch"),
 					},
 				)
-				mountInferencePredictionsRoutes(r, middleware.TokenSessionAuthGuard, middleware.PolicyAcceptanceGuard, inferencePredictionsHandlers{
-					list: predictions.ListPredictions,
-				})
+				mountInferencePredictionsRoutes(r, middleware.TokenSessionAuthGuard, middleware.PolicyAcceptanceGuard,
+					middleware.RequirePermission(accessEntity.PermResultsViewAll), inferencePredictionsHandlers{
+						list: predictions.ListPredictions,
+					})
 			})
 		})
 		r.Route("/orthanc", func(r chi.Router) {

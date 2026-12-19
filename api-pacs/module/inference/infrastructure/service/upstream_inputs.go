@@ -187,3 +187,17 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 	}
 	return response.Data, nil
 }
+
+// ModelIDResolver loads the tenant's viewer model directory once and returns
+// a resolver from a model name and version to its model-info modelId (the
+// same match the upstream inputs use), "" when the model is unknown. Used by
+// the AI Predictions JSON Lines export.
+func (service *InferenceQueryService) ModelIDResolver(ctx context.Context, tenantID string) func(modelName, modelVersion string) string {
+	directory := service.loadViewerModelDirectory(ctx, tenantID)
+	return func(modelName, modelVersion string) string {
+		if entry := directory.match(modelName, modelVersion); entry != nil {
+			return strings.TrimSpace(entry.artifactModelID())
+		}
+		return ""
+	}
+}
