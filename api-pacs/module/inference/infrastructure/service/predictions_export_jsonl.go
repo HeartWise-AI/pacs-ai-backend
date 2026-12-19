@@ -1,0 +1,513 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
+	"api-pacs/module/inference/domain/entity"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
+	"api-pacs/module/inference/infrastructure/service/types"
+)
+
+const (
+	// PredictionsExportPseudonymKeyEnv holds the secret of the export
+	// pseudonyms. Without it the JSON Lines export is refused.
+	PredictionsExportPseudonymKeyEnv = "PACS_AI_EXPORT_PSEUDONYM_KEY"
+	// minimumExportPseudonymKeyLength refuses a key too short to keep
+	// pseudonyms from being reversed by trying every MRN.
+	minimumExportPseudonymKeyLength = 32
+
+	// MaximumPredictionsJSONLExams bounds one JSON Lines export: each
+	// completed execution costs study-service calls. A larger selection is cut
+	// to the most recent exams and reported as truncated.
+	MaximumPredictionsJSONLExams = 1000
+	// MaximumPredictionsJSONLRows bounds the lines of one JSON Lines export.
+	MaximumPredictionsJSONLRows = 20000
+	// predictionsJSONLWorkers is the number of concurrent study-service calls.
+	predictionsJSONLWorkers = 8
+	// predictionsJSONLCallTimeout bounds one study-service call.
+	predictionsJSONLCallTimeout = 15 * time.Second
+)
+
+// Pseudonym kinds of the export. The kind is in the hashed input and in the
+// prefix, so a patient and a study never share a pseudonym.
+const (
+	exportKindPatient   = "patient"
+	exportKindStudy     = "study"
+	exportKindAccession = "accession"
+	exportKindRun       = "run"
+	exportKindExecution = "execution"
+)
+
+var exportPseudonymPrefix = map[string]string{
+	exportKindPatient: "p_", exportKindStudy: "s_", exportKindAccession: "a_",
+	exportKindRun: "r_", exportKindExecution: "e_",
+}
+
+// PredictionsExportResults reads the stored result of a study-service job.
+type PredictionsExportResults interface {
+	GetJobResultByID(ctx context.Context, tenantID, jobID string) (types.StudyServiceJobResult, bool, error)
+}
+
+// PredictionsExportLabels reads the run labels of a study-service job.
+type PredictionsExportLabels interface {
+	GetJobLabels(ctx context.Context, tenantID, jobID string) (types.StudyServiceJobLabels, bool, error)
+}
+
+// PredictionsExportLog logs exports in the AI usage log (MedLog).
+type PredictionsExportLog interface {
+	StartExport(ctx context.Context, tenantID string, event medlog.ExportEvent, at time.Time) (medlog.Execution, error)
+	FinishExport(ctx context.Context, execution medlog.Execution, event medlog.ExportEvent, status string, at time.Time) error
+}
+
+// ConfiguredExportPseudonymKey reads PACS_AI_EXPORT_PSEUDONYM_KEY. It returns
+// nil, and the JSON Lines export is refused, when the key is unset or shorter
+// than 32 characters.
+func ConfiguredExportPseudonymKey() []byte {
+	value := strings.TrimSpace(os.Getenv(PredictionsExportPseudonymKeyEnv))
+	if value == "" {
+		return nil
+	}
+	if len(value) < minimumExportPseudonymKeyLength {
+		log.Printf("[AI predictions] %s is shorter than %d characters: the JSON Lines export is disabled",
+			PredictionsExportPseudonymKeyEnv, minimumExportPseudonymKeyLength)
+		return nil
+	}
+	return []byte(value)
+}
+
+// ExportPseudonym is the pseudonym of an identifier in the JSON Lines export:
+// prefix + the first 32 hex characters of
+// HMAC-SHA256(key, "pacs-ai/export/v1" NUL tenant NUL kind NUL value).
+// The same identifier of the same tenant always gets the same pseudonym, so
+// exports link; another tenant gets another one. An empty value stays empty.
+func ExportPseudonym(key []byte, tenantID, kind, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("pacs-ai/export/v1\x00" + strings.TrimSpace(tenantID) + "\x00" + kind + "\x00" + value))
+	return exportPseudonymPrefix[kind] + hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+func optionalExportPseudonym(key []byte, tenantID, kind string, value *string) *string {
+	pseudonym := ExportPseudonym(key, tenantID, kind, trimmedPointerValue(value))
+	if pseudonym == "" {
+		return nil
+	}
+	return &pseudonym
+}
+
+// exportTrigger maps a run trigger to auto or manual.
+func exportTrigger(trigger entity.InferenceIngestionProcessingRunTrigger) string {
+	if types.IsAutomaticWorklistTrigger(trigger) {
+		return "auto"
+	}
+	return "manual"
+}
+
+// exportExamDate keeps the date of a DICOM StudyDate (YYYYMMDD or
+// YYYY-MM-DD) as YYYY-MM-DD, or nil when it is not a date.
+func exportExamDate(value *string) *string {
+	raw := strings.TrimSpace(trimmedPointerValue(value))
+	layout := "20060102"
+	if len(raw) == 10 {
+		layout = "2006-01-02"
+	}
+	parsed, err := time.Parse(layout, raw)
+	if err != nil {
+		return nil
+	}
+	date := parsed.Format("2006-01-02")
+	return &date
+}
+
+// exportResultFields keeps the "predictions" and "diagnosis" of a stored
+// result, at the top level or one object down (a wrapped result). Anything
+// else the result holds (reports, file names, echoed request fields) is left
+// out, so no identifier a model echoed reaches the export.
+func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, false
+	}
+	pick := func(object map[string]json.RawMessage) (json.RawMessage, bool) {
+		kept := map[string]json.RawMessage{}
+		for _, name := range []string{"predictions", "diagnosis"} {
+			if value, ok := object[name]; ok {
+				kept[name] = value
+			}
+		}
+		if len(kept) == 0 {
+			return nil, false
+		}
+		encoded, err := json.Marshal(kept)
+		return encoded, err == nil
+	}
+	if kept, ok := pick(top); ok {
+		return kept, true
+	}
+	for _, value := range top {
+		var inner map[string]json.RawMessage
+		if json.Unmarshal(value, &inner) == nil {
+			if kept, ok := pick(inner); ok {
+				return kept, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// exportJobMatches checks that a study-service job is the one the execution
+// names, for this tenant, study and model, and completed.
+func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
+	return strings.TrimSpace(job.JobID) == jobID &&
+		trimmedPointerValue(job.TenantID) == tenantID &&
+		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
+		strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) &&
+		strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted))
+}
+
+// exportJobData is what the study-service calls return for one execution.
+type exportJobData struct {
+	labels       []string
+	result       json.RawMessage
+	resultStatus string
+}
+
+// exportMedLogEvent describes the export for the AI usage log, without any
+// identifier: the free-text search (an MRN, an accession or a UID) is only
+// flagged as used and a launcher user ID is reduced to "user".
+func exportMedLogEvent(data types.ListPredictions, options types.PredictionsJSONLOptions) medlog.ExportEvent {
+	launchedBy := strings.TrimSpace(data.LaunchedBy)
+	if strings.HasPrefix(launchedBy, "user:") {
+		launchedBy = "user"
+	}
+	filters := map[string]string{
+		"view": string(data.View), "model": data.Model, "status": data.Status,
+		"modality": data.Modality, "launched_by": launchedBy,
+	}
+	if data.From != nil {
+		filters["from"] = data.From.UTC().Format(time.RFC3339)
+	}
+	if data.To != nil {
+		filters["to"] = data.To.UTC().Format(time.RFC3339)
+	}
+	if filters["view"] == "" {
+		filters["view"] = string(types.PredictionsViewMine)
+	}
+	return medlog.ExportEvent{
+		UserID: data.UserID, Format: "jsonl", Filters: filters,
+		SearchUsed: strings.TrimSpace(data.Search) != "", IncludeResults: options.IncludeResults,
+	}
+}
+
+// ExportPredictionsJSONL streams one JSON object per model execution of the
+// exams of the view and filters (the CSV export's selection and tenant
+// scope), with pseudonymous identifiers, then a summary line. It refuses
+// before writing anything when PACS_AI_EXPORT_PSEUDONYM_KEY is not set or
+// the export cannot be logged in MedLog.
+func (service *InferencePredictionsService) ExportPredictionsJSONL(
+	ctx context.Context,
+	data types.ListPredictions,
+	options types.PredictionsJSONLOptions,
+	start func(truncated bool) io.Writer,
+) (types.PredictionsExportSummary, error) {
+	if len(service.ExportPseudonymKey) < minimumExportPseudonymKeyLength {
+		return types.PredictionsExportSummary{}, errors.New(apiError.ExportPseudonymKeyMissing)
+	}
+	data.Limit, data.Offset = predictionsExportBatch, 0
+	query, err := buildPredictionsQuery(data, predictionsExportBatch, service.stalledBefore())
+	if err != nil {
+		return types.PredictionsExportSummary{}, err
+	}
+	examQuery := query.exams
+	page, err := service.Repository.ListPredictionExams(ctx, examQuery)
+	if err != nil {
+		return types.PredictionsExportSummary{}, err
+	}
+	if service.ExportLog == nil {
+		return types.PredictionsExportSummary{}, errors.New(apiError.ExportAuditUnavailable)
+	}
+	event := exportMedLogEvent(data, options)
+	logged, err := service.ExportLog.StartExport(ctx, query.exams.TenantID, event, service.now())
+	if err != nil {
+		log.Printf("[AI predictions] JSON Lines export refused: cannot log it in MedLog: %v", err)
+		return types.PredictionsExportSummary{}, errors.New(apiError.ExportAuditUnavailable)
+	}
+
+	summary := types.PredictionsExportSummary{Truncated: page.Total > MaximumPredictionsJSONLExams}
+	writeErr := service.writePredictionsJSONL(ctx, query, examQuery, page, options, start(summary.Truncated), &summary, data.AllowModelName)
+
+	event.Rows, event.Exams, event.Truncated = summary.Rows, summary.Exams, summary.Truncated
+	status := medlog.ExportCompleted
+	if writeErr != nil {
+		status = medlog.ExportFailed
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := service.ExportLog.FinishExport(logCtx, logged, event, status, service.now()); err != nil {
+		log.Printf("[AI predictions] cannot log the end of JSON Lines export %s: %v", logged.RunID, err)
+	}
+	return summary, writeErr
+}
+
+func (service *InferencePredictionsService) now() time.Time {
+	if service.Now != nil {
+		return service.Now()
+	}
+	return time.Now()
+}
+
+func (service *InferencePredictionsService) writePredictionsJSONL(
+	ctx context.Context,
+	query predictionsQuery,
+	examQuery repositoryTypes.ListPredictionExams,
+	page repositoryTypes.PredictionExamPage,
+	options types.PredictionsJSONLOptions,
+	writer io.Writer,
+	summary *types.PredictionsExportSummary,
+	allowModelName func(string) bool,
+) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	var err error
+	for {
+		if len(page.Exams) > MaximumPredictionsJSONLExams-summary.Exams {
+			page.Exams = page.Exams[:MaximumPredictionsJSONLExams-summary.Exams]
+		}
+		if err := service.writePredictionsJSONLBatch(ctx, query, page.Exams, options, encoder, summary, allowModelName); err != nil {
+			return err
+		}
+		summary.Exams += len(page.Exams)
+		if summary.Rows >= MaximumPredictionsJSONLRows || len(page.Exams) < examQuery.Limit ||
+			summary.Exams >= MaximumPredictionsJSONLExams || summary.Exams >= page.Total {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		examQuery.Offset += examQuery.Limit
+		page, err = service.Repository.ListPredictionExams(ctx, examQuery)
+		if err != nil {
+			return err
+		}
+	}
+	return encoder.Encode(types.PredictionsJSONLSummary{
+		Record: "summary", Format: types.PredictionsJSONLFormat, Rows: summary.Rows, Exams: summary.Exams,
+		Truncated: summary.Truncated, MaxExams: MaximumPredictionsJSONLExams, MaxRows: MaximumPredictionsJSONLRows,
+		GeneratedAt: service.now().UTC(),
+	})
+}
+
+func (service *InferencePredictionsService) writePredictionsJSONLBatch(
+	ctx context.Context,
+	query predictionsQuery,
+	exams []repositoryTypes.PredictionExamRow,
+	options types.PredictionsJSONLOptions,
+	encoder *json.Encoder,
+	summary *types.PredictionsExportSummary,
+	allowModelName func(string) bool,
+) error {
+	if len(exams) == 0 {
+		return nil
+	}
+	tenantID := query.exams.TenantID
+	uids := make([]string, 0, len(exams))
+	byUID := make(map[string]repositoryTypes.PredictionExamRow, len(exams))
+	for _, exam := range exams {
+		uids = append(uids, exam.StudyInstanceUID)
+		byUID[exam.StudyInstanceUID] = exam
+	}
+	rows, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
+		TenantID: tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
+		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID,
+	})
+	if err != nil {
+		return err
+	}
+	grouped := make(map[string][]*repositoryTypes.PredictionExecutionRow, len(exams))
+	selected := make([]*repositoryTypes.PredictionExecutionRow, 0, len(rows))
+	remaining := MaximumPredictionsJSONLRows - summary.Rows
+	for _, uid := range uids {
+		for index := range rows {
+			row := &rows[index]
+			if row.StudyInstanceUID != uid || (allowModelName != nil && !allowModelName(row.ModelName)) {
+				continue
+			}
+			if len(selected) >= remaining {
+				summary.Truncated = true
+				break
+			}
+			grouped[uid] = append(grouped[uid], row)
+			selected = append(selected, row)
+		}
+	}
+	jobs := service.exportJobData(ctx, tenantID, selected, options, query.stalledBefore)
+	// Keep the page order: most recent exam first, newest run first within it.
+	for _, uid := range uids {
+		exam := byUID[uid]
+		for _, row := range grouped[uid] {
+			execution := buildPredictionExecution(row, query.userID, nil, query.stalledBefore)
+			line := service.predictionJSONLLine(tenantID, exam, row, execution, jobs[row.ExecutionID], options)
+			if err := encoder.Encode(line); err != nil {
+				return err
+			}
+			summary.Rows++
+		}
+	}
+	return nil
+}
+
+func (service *InferencePredictionsService) predictionJSONLLine(
+	tenantID string,
+	exam repositoryTypes.PredictionExamRow,
+	row *repositoryTypes.PredictionExecutionRow,
+	execution types.PredictionExecution,
+	job exportJobData,
+	options types.PredictionsJSONLOptions,
+) types.PredictionJSONLLine {
+	key := service.ExportPseudonymKey
+	modality := execution.Modality
+	if trimmedPointerValue(modality) == "" {
+		modality = exam.ModalitiesInStudy
+	}
+	line := types.PredictionJSONLLine{
+		Record:             "prediction",
+		PatientPseudonym:   optionalExportPseudonym(key, tenantID, exportKindPatient, exam.PatientID),
+		StudyPseudonym:     ExportPseudonym(key, tenantID, exportKindStudy, exam.StudyInstanceUID),
+		AccessionPseudonym: optionalExportPseudonym(key, tenantID, exportKindAccession, exam.AccessionNumber),
+		RunPseudonym:       ExportPseudonym(key, tenantID, exportKindRun, execution.RunID),
+		ExecutionPseudonym: ExportPseudonym(key, tenantID, exportKindExecution, execution.ExecutionID),
+		Modality:           modality,
+		ExamDate:           exportExamDate(exam.StudyDate),
+		ModelName:          execution.ModelName,
+		ModelVersion:       execution.ModelVersion,
+		RunLabels:          job.labels,
+		Status:             string(execution.State),
+		Trigger:            exportTrigger(execution.Trigger),
+		TriggerDetail:      string(execution.Trigger),
+		RunNumber:          execution.RunNumber,
+		CreatedAt:          execution.CreatedAt.UTC(),
+		StartedAt:          execution.StartedAt,
+		CompletedAt:        execution.CompletedAt,
+		DurationSeconds:    execution.DurationSeconds,
+		Result:             job.result,
+		ResultStatus:       job.resultStatus,
+	}
+	if row.SkipReasonCode != nil {
+		code := string(*row.SkipReasonCode)
+		line.SkipReasonCode = &code
+	}
+	if line.Result == nil {
+		line.Result = json.RawMessage("null")
+	}
+	switch {
+	case !options.IncludeResults:
+		line.ResultStatus = types.PredictionResultNotRequested
+	case execution.State != types.PredictionStateCompleted:
+		line.ResultStatus = types.PredictionResultNotCompleted
+	case line.ResultStatus == "":
+		line.ResultStatus = types.PredictionResultUnavailable
+	}
+	return line
+}
+
+// exportJobData reads, with bounded concurrency, the run labels of every
+// execution that reached study-service and, when asked, the stored result of
+// every completed one. A failed call leaves the labels or result null.
+func (service *InferencePredictionsService) exportJobData(
+	ctx context.Context,
+	tenantID string,
+	rows []*repositoryTypes.PredictionExecutionRow,
+	options types.PredictionsJSONLOptions,
+	stalledBefore time.Time,
+) map[string]exportJobData {
+	out := make(map[string]exportJobData, len(rows))
+	if service.ExportResults == nil && service.ExportLabels == nil {
+		return out
+	}
+	var mutex sync.Mutex
+	tasks := make(chan *repositoryTypes.PredictionExecutionRow)
+	var workers sync.WaitGroup
+	for worker := 0; worker < predictionsJSONLWorkers; worker++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for row := range tasks {
+				data := service.readExportJob(ctx, tenantID, row, options, stalledBefore)
+				mutex.Lock()
+				out[row.ExecutionID] = data
+				mutex.Unlock()
+			}
+		}()
+	}
+	for _, row := range rows {
+		if trimmedPointerValue(row.StudyServiceJobID) == "" {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		tasks <- row
+	}
+	close(tasks)
+	workers.Wait()
+	return out
+}
+
+func (service *InferencePredictionsService) readExportJob(
+	ctx context.Context,
+	tenantID string,
+	row *repositoryTypes.PredictionExecutionRow,
+	options types.PredictionsJSONLOptions,
+	stalledBefore time.Time,
+) exportJobData {
+	jobID := strings.TrimSpace(trimmedPointerValue(row.StudyServiceJobID))
+	var data exportJobData
+	if service.ExportLabels != nil {
+		callCtx, cancel := context.WithTimeout(ctx, predictionsJSONLCallTimeout)
+		labels, found, err := service.ExportLabels.GetJobLabels(callCtx, tenantID, jobID)
+		cancel()
+		if err == nil && found && strings.TrimSpace(labels.JobID) == jobID &&
+			strings.TrimSpace(labels.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) {
+			data.labels = make([]string, 0, len(labels.Labels))
+			for _, label := range labels.Labels {
+				data.labels = append(data.labels, label.Label)
+			}
+		}
+	}
+	if !options.IncludeResults || service.ExportResults == nil ||
+		predictionExecutionState(row, stalledBefore) != types.PredictionStateCompleted {
+		return data
+	}
+	callCtx, cancel := context.WithTimeout(ctx, predictionsJSONLCallTimeout)
+	job, found, err := service.ExportResults.GetJobResultByID(callCtx, tenantID, jobID)
+	cancel()
+	if err != nil || !found || !exportJobMatches(job.StudyServiceJob, tenantID, jobID, row) ||
+		len(bytes.TrimSpace(job.ResultJSON)) == 0 {
+		data.resultStatus = types.PredictionResultUnavailable
+		return data
+	}
+	result, ok := exportResultFields(job.ResultJSON)
+	if !ok {
+		data.resultStatus = types.PredictionResultUnrecognized
+		return data
+	}
+	data.result, data.resultStatus = result, types.PredictionResultIncluded
+	return data
+}

@@ -68,6 +68,16 @@ type InferencePredictionsService struct {
 	StalledAfter time.Duration
 	// Now defaults to time.Now; tests pin it.
 	Now func() time.Time
+	// ExportPseudonymKey is PACS_AI_EXPORT_PSEUDONYM_KEY; without it the JSON
+	// Lines export is refused.
+	ExportPseudonymKey []byte
+	// ExportResults and ExportLabels read study-service results and run
+	// labels for the JSON Lines export; nil leaves them out.
+	ExportResults PredictionsExportResults
+	ExportLabels  PredictionsExportLabels
+	// ExportLog logs every JSON Lines export in MedLog; without it the
+	// export is refused.
+	ExportLog PredictionsExportLog
 }
 
 // stalledBefore is the run creation time before which an execution that

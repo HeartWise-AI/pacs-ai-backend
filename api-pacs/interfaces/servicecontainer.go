@@ -402,15 +402,35 @@ func (k *kernel) RegisterInferenceRESTQueryController() inferenceREST.InferenceQ
 
 // RegisterInferenceRESTPredictionsController wires the AI Predictions page.
 func (k *kernel) RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController {
+	// Results and run labels of the JSON Lines export, read with the
+	// operator token like the viewer's result lookups.
+	exportStudyService := &inferenceService.StudyServiceDispatcher{
+		StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
+		StudyServiceOperatorToken: os.Getenv("STUDY_SERVICE_OPERATOR_TOKEN"),
+		StudyServiceClient:        &http.Client{Timeout: 15 * time.Second},
+	}
 	return inferenceREST.InferencePredictionsController{
 		InferencePredictionsServiceInterface: &inferenceService.InferencePredictionsService{
 			Repository: &inferenceRepository.InferencePredictionsRepository{
 				PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
 			},
-			Users:        k.userQueryServiceContainer(),
-			StalledAfter: inferenceService.ConfiguredPredictionsStalledAfter(),
+			Users:              k.userQueryServiceContainer(),
+			StalledAfter:       inferenceService.ConfiguredPredictionsStalledAfter(),
+			ExportPseudonymKey: inferenceService.ConfiguredExportPseudonymKey(),
+			ExportResults:      exportStudyService,
+			ExportLabels:       exportStudyService,
+			ExportLog:          predictionsExportLog(),
 		},
 	}
+}
+
+// predictionsExportLog logs JSON Lines exports in MedLog; nil (export
+// refused) without a database.
+func predictionsExportLog() inferenceService.PredictionsExportLog {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
 }
 
 // RegisterOrchestratorRESTController performs dependency injection to the RegisterOrchestratorRESTController

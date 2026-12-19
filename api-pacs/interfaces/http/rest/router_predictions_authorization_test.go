@@ -30,11 +30,12 @@ func TestPredictionsRoutesRequireAuthenticationAndPolicyAndCarryTheSessionIdenti
 		UserQueryServiceInterface:  policyService,
 	}
 	mountInferencePredictionsRoutes(router, middleware.TokenSessionAuthGuard, middleware.PolicyAcceptanceGuard,
-		inferencePredictionsHandlers{list: respond, history: respond, export: respond})
+		inferencePredictionsHandlers{list: respond, history: respond, export: respond, exportJSONL: respond})
 
 	paths := []string{
 		"/predictions?view=mine",
 		"/predictions/export.csv?view=automatic",
+		"/predictions/export.jsonl?view=automatic",
 		"/predictions/1.2.3/history?model=DeepCORO-JEPA",
 	}
 	for _, path := range paths {
