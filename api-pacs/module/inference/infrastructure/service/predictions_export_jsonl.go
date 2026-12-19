@@ -51,11 +51,62 @@ const (
 	exportKindAccession = "accession"
 	exportKindRun       = "run"
 	exportKindExecution = "execution"
+	exportKindDICOMUID  = "dicom-uid"
 )
 
 var exportPseudonymPrefix = map[string]string{
 	exportKindPatient: "p_", exportKindStudy: "s_", exportKindAccession: "a_",
-	exportKindRun: "r_", exportKindExecution: "e_",
+	exportKindRun: "r_", exportKindExecution: "e_", exportKindDICOMUID: "u_",
+}
+
+// exportDICOMUID matches a DICOM UID (root 0, 1 or 2, at least four
+// components), e.g. a series or instance UID a model names in its result.
+var exportDICOMUID = regexp.MustCompile(`^[0-2](\.(0|[1-9][0-9]*)){3,}$`)
+
+// pseudonymiseResultUIDs replaces, anywhere in a kept result, every DICOM UID
+// (a string value that looks like one, any non-empty string under a key ending
+// in "uid", and object keys that look like one) by its export pseudonym, so
+// results that point at series or images (e.g. explainability maps) do not
+// carry the study's real identifiers. The same UID gets the same pseudonym.
+func pseudonymiseResultUIDs(raw json.RawMessage, key []byte, tenantID string) (json.RawMessage, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value interface{}
+	if err := decoder.Decode(&value); err != nil {
+		return nil, false
+	}
+	uid := func(text string) string {
+		return ExportPseudonym(key, tenantID, exportKindDICOMUID, strings.TrimSpace(text))
+	}
+	var walk func(v interface{}, uidField bool) interface{}
+	walk = func(v interface{}, uidField bool) interface{} {
+		switch typed := v.(type) {
+		case string:
+			if strings.TrimSpace(typed) != "" && (uidField || exportDICOMUID.MatchString(strings.TrimSpace(typed))) {
+				return uid(typed)
+			}
+			return typed
+		case []interface{}:
+			for i, item := range typed {
+				typed[i] = walk(item, uidField)
+			}
+			return typed
+		case map[string]interface{}:
+			out := make(map[string]interface{}, len(typed))
+			for name, item := range typed {
+				outName := name
+				if exportDICOMUID.MatchString(strings.TrimSpace(name)) {
+					outName = uid(name)
+				}
+				out[outName] = walk(item, strings.HasSuffix(strings.ToLower(name), "uid"))
+			}
+			return out
+		default:
+			return typed
+		}
+	}
+	encoded, err := json.Marshal(walk(value, false))
+	return encoded, err == nil
 }
 
 // PredictionsExportResults reads the stored result of a study-service job.
@@ -541,6 +592,9 @@ func (service *InferencePredictionsService) readExportJob(
 		return data
 	}
 	result, ok := exportResultFields(job.ResultJSON)
+	if ok {
+		result, ok = pseudonymiseResultUIDs(result, ConfiguredExportPseudonymKey(), tenantID)
+	}
 	if !ok {
 		data.resultStatus = types.PredictionResultUnrecognized
 		return data
