@@ -211,6 +211,7 @@ func mountInferencePredictionsRoutes(
 	r chi.Router,
 	authenticate func(http.Handler) http.Handler,
 	acceptPolicy func(http.Handler) http.Handler,
+	researchExport func(http.Handler) http.Handler,
 	handlers inferencePredictionsHandlers,
 ) {
 	r.Group(func(r chi.Router) {
@@ -218,9 +219,10 @@ func mountInferencePredictionsRoutes(
 		r.Use(acceptPolicy)
 		r.Get("/predictions", handlers.list)
 		r.Get("/predictions/export.csv", handlers.export)
-		// Same guards and tenant scope as the CSV export; pseudonymised and
-		// logged in MedLog (see docs/predictions-jsonl-export.md).
-		r.Get("/predictions/export.jsonl", handlers.exportJSONL)
+		// The research export (pseudonymised, with model results, logged in
+		// MedLog) also needs results.view_all; the tenant scope is the CSV
+		// export's (see docs/predictions-jsonl-export.md).
+		r.With(researchExport).Get("/predictions/export.jsonl", handlers.exportJSONL)
 		r.Get("/predictions/{studyInstanceUID}/history", handlers.history)
 	})
 }
@@ -517,6 +519,7 @@ func (router *router) InitRouter() *chi.Mux {
 					r,
 					iamMiddleware.TokenSessionAuthGuard,
 					iamMiddleware.PolicyAcceptanceGuard,
+					iamMiddleware.RequirePermission(accessEntity.PermResultsViewAll),
 					inferencePredictionsHandlers{
 						list:        inferencePredictionsController.ListPredictions,
 						history:     inferencePredictionsController.GetPredictionModelHistory,

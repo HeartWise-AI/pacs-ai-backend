@@ -420,6 +420,7 @@ func (k *kernel) RegisterInferenceRESTPredictionsController() inferenceREST.Infe
 			ExportResults:      exportStudyService,
 			ExportLabels:       exportStudyService,
 			ExportLog:          predictionsExportLog(),
+			ExportModelIDs:     k.inferenceQueryServiceContainer(),
 		},
 	}
 }

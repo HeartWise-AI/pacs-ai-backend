@@ -7,9 +7,10 @@ stored model results. The CSV export is unchanged.
 
 ## Access and scope
 
-- Same route guards as the CSV export: an authenticated session that accepted
-  the policies. The tenant, user and role come from the session, never from the
-  query.
+- An authenticated session that accepted the policies **and holds
+  `results.view_all`** (ADMIN and OWNER by default; custom roles can be given
+  it). Other users get 403. The CSV export stays open to every user. The
+  tenant, user and role come from the session, never from the query.
 - Same selection: `view` (`mine`, `automatic`, `all`; `all` needs
   ADMIN/OWNER or `results.view_all`), `q`, `model`, `status`, `modality`, `from`, `to`,
   `launchedBy`. Models withheld from the session's access are left out.
@@ -52,7 +53,8 @@ One JSON object per model execution (`"record": "prediction"`):
 | `modality` | dispatch modality, else the exam's modalities |
 | `exam_date` | study date only, `YYYY-MM-DD` |
 | `model_name`, `model_version` | |
-| `run_labels` | label texts from study-service; null when they could not be read |
+| `model_id` | model-info modelId resolved from the tenant's model directory (name + version, as the upstream inputs do); null when unknown |
+| `run_labels` | canonical label codes the platform set on the run from the model's facts (source `automatic`, e.g. `DIAGNOSTIC`); labels typed by users are free text and are never exported; null when the labels could not be read |
 | `status` | `completed`, `failed`, `skipped`, `cancelled`, `expired`, `stalled`, `running`, `queued`, `waiting` |
 | `trigger` | `auto` or `manual`; `trigger_detail` is the stored trigger (`AUTO`, `LEGACY_IMPORT`, `VIEWER_REQUEST`, `MANUAL_REPROCESS`) |
 | `run_number` | |
@@ -65,8 +67,10 @@ The last line is `{"record":"summary","format":"pacs-ai-predictions-jsonl/1",
 "rows",…,"exams",…,"truncated",…,"max_exams",…,"max_rows",…,"generated_at",…}`.
 A file without it was cut short.
 
-No MRN, patient name, birth date, Study Instance UID, accession number or user
-ID is written.
+No MRN, patient name, birth date, Study Instance UID, accession number, user
+ID or free-text label is written.
+
+The viewer has no button for this export yet (planned separately).
 
 ## MedLog
 

@@ -78,6 +78,9 @@ type InferencePredictionsService struct {
 	// ExportLog logs every JSON Lines export in MedLog; without it the
 	// export is refused.
 	ExportLog PredictionsExportLog
+	// ExportModelIDs resolves model-info modelIds for the JSON Lines export;
+	// nil leaves model_id null.
+	ExportModelIDs PredictionsExportModelIDs
 }
 
 // stalledBefore is the run creation time before which an execution that

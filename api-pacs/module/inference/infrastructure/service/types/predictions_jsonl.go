@@ -30,7 +30,11 @@ type PredictionJSONLLine struct {
 	ExamDate     *string `json:"exam_date"`
 	ModelName    string  `json:"model_name"`
 	ModelVersion *string `json:"model_version"`
-	// RunLabels is null when the labels could not be read.
+	// ModelID is the model-info modelId, null when it cannot be resolved.
+	ModelID *string `json:"model_id"`
+	// RunLabels are the canonical label codes the platform set on the run
+	// (e.g. DIAGNOSTIC); free-text user labels are never exported. Null when
+	// the labels could not be read.
 	RunLabels []string `json:"run_labels"`
 	Status    string   `json:"status"`
 	// Trigger is auto or manual; TriggerDetail is the stored run trigger.

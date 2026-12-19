@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,40 @@ type PredictionsExportResults interface {
 // PredictionsExportLabels reads the run labels of a study-service job.
 type PredictionsExportLabels interface {
 	GetJobLabels(ctx context.Context, tenantID, jobID string) (types.StudyServiceJobLabels, bool, error)
+}
+
+// PredictionsExportModelIDs resolves a model name and version to its
+// model-info modelId with the tenant's viewer model directory, as the
+// upstream inputs do. The resolver returns "" when the model is unknown.
+type PredictionsExportModelIDs interface {
+	ModelIDResolver(ctx context.Context, tenantID string) func(modelName, modelVersion string) string
+}
+
+// exportLabelSourceAutomatic marks a label set by the platform from the
+// model's facts (e.g. DIAGNOSTIC). Labels typed by users are free text and
+// may hold PHI: they are never exported.
+const exportLabelSourceAutomatic = "automatic"
+
+var exportLabelCode = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,39}$`)
+
+// exportLabelCodes keeps the canonical label codes of a run: labels the
+// platform set automatically, upper-cased, that look like a code. Free-text
+// user labels are dropped.
+func exportLabelCodes(labels []types.RunLabel) []string {
+	codes := make([]string, 0, len(labels))
+	seen := map[string]bool{}
+	for _, label := range labels {
+		if !strings.EqualFold(strings.TrimSpace(label.Source), exportLabelSourceAutomatic) {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(label.Label))
+		if !exportLabelCode.MatchString(code) || seen[code] {
+			continue
+		}
+		seen[code] = true
+		codes = append(codes, code)
+	}
+	return codes
 }
 
 // PredictionsExportLog logs exports in the AI usage log (MedLog).
@@ -251,7 +286,8 @@ func (service *InferencePredictionsService) ExportPredictionsJSONL(
 	}
 
 	summary := types.PredictionsExportSummary{Truncated: page.Total > MaximumPredictionsJSONLExams}
-	writeErr := service.writePredictionsJSONL(ctx, query, examQuery, page, options, start(summary.Truncated), &summary, data.AllowModelName)
+	modelID := service.exportModelIDResolver(ctx, query.exams.TenantID)
+	writeErr := service.writePredictionsJSONL(ctx, query, examQuery, page, options, start(summary.Truncated), &summary, data.AllowModelName, modelID)
 
 	event.Rows, event.Exams, event.Truncated = summary.Rows, summary.Exams, summary.Truncated
 	status := medlog.ExportCompleted
@@ -282,6 +318,7 @@ func (service *InferencePredictionsService) writePredictionsJSONL(
 	writer io.Writer,
 	summary *types.PredictionsExportSummary,
 	allowModelName func(string) bool,
+	modelID func(string, string) string,
 ) error {
 	encoder := json.NewEncoder(writer)
 	encoder.SetEscapeHTML(false)
@@ -290,7 +327,7 @@ func (service *InferencePredictionsService) writePredictionsJSONL(
 		if len(page.Exams) > MaximumPredictionsJSONLExams-summary.Exams {
 			page.Exams = page.Exams[:MaximumPredictionsJSONLExams-summary.Exams]
 		}
-		if err := service.writePredictionsJSONLBatch(ctx, query, page.Exams, options, encoder, summary, allowModelName); err != nil {
+		if err := service.writePredictionsJSONLBatch(ctx, query, page.Exams, options, encoder, summary, allowModelName, modelID); err != nil {
 			return err
 		}
 		summary.Exams += len(page.Exams)
@@ -322,6 +359,7 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 	encoder *json.Encoder,
 	summary *types.PredictionsExportSummary,
 	allowModelName func(string) bool,
+	modelID func(string, string) string,
 ) error {
 	if len(exams) == 0 {
 		return nil
@@ -363,7 +401,7 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 		exam := byUID[uid]
 		for _, row := range grouped[uid] {
 			execution := buildPredictionExecution(row, query.userID, nil, query.stalledBefore)
-			line := service.predictionJSONLLine(tenantID, exam, row, execution, jobs[row.ExecutionID], options)
+			line := service.predictionJSONLLine(tenantID, exam, row, execution, jobs[row.ExecutionID], options, modelID)
 			if err := encoder.Encode(line); err != nil {
 				return err
 			}
@@ -380,6 +418,7 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 	execution types.PredictionExecution,
 	job exportJobData,
 	options types.PredictionsJSONLOptions,
+	modelID func(string, string) string,
 ) types.PredictionJSONLLine {
 	key := service.ExportPseudonymKey
 	modality := execution.Modality
@@ -397,6 +436,7 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 		ExamDate:           exportExamDate(exam.StudyDate),
 		ModelName:          execution.ModelName,
 		ModelVersion:       execution.ModelVersion,
+		ModelID:            optionalString(strings.TrimSpace(modelID(execution.ModelName, trimmedPointerValue(execution.ModelVersion)))),
 		RunLabels:          job.labels,
 		Status:             string(execution.State),
 		Trigger:            exportTrigger(execution.Trigger),
@@ -485,10 +525,7 @@ func (service *InferencePredictionsService) readExportJob(
 		cancel()
 		if err == nil && found && strings.TrimSpace(labels.JobID) == jobID &&
 			strings.TrimSpace(labels.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) {
-			data.labels = make([]string, 0, len(labels.Labels))
-			for _, label := range labels.Labels {
-				data.labels = append(data.labels, label.Label)
-			}
+			data.labels = exportLabelCodes(labels.Labels)
 		}
 	}
 	if !options.IncludeResults || service.ExportResults == nil ||
@@ -510,4 +547,21 @@ func (service *InferencePredictionsService) readExportJob(
 	}
 	data.result, data.resultStatus = result, types.PredictionResultIncluded
 	return data
+}
+
+// exportModelIDResolver loads the tenant's model directory once per export.
+func (service *InferencePredictionsService) exportModelIDResolver(ctx context.Context, tenantID string) func(string, string) string {
+	if service.ExportModelIDs != nil {
+		if resolve := service.ExportModelIDs.ModelIDResolver(ctx, tenantID); resolve != nil {
+			return resolve
+		}
+	}
+	return func(string, string) string { return "" }
+}
+
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }

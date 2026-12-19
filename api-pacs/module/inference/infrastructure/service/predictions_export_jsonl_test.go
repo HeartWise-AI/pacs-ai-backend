@@ -142,16 +142,33 @@ func jsonlFixture() (*predictionsRepositoryFake, *exportStudyServiceFake) {
 		},
 		labels: map[string]types.StudyServiceJobLabels{
 			"ss-1": {JobID: "ss-1", StudyInstanceUID: syntheticUID, ModelName: "DeepCORO-JEPA",
-				Labels: []types.RunLabel{{Label: "DIAGNOSTIC", Key: "diagnostic"}, {Label: "McGill cohort", Key: "mcgill cohort"}}},
+				Labels: []types.RunLabel{
+					{Label: "DIAGNOSTIC", Key: "diagnostic", Source: "automatic"},
+					{Label: "Patient " + syntheticMRN, Key: "patient", Source: "user"},
+					{Label: "research", Key: "research", Source: "user"},
+				}},
 		},
 	}
 	return repository, studyService
+}
+
+type exportModelIDsFake struct{ tenants []string }
+
+func (fake *exportModelIDsFake) ModelIDResolver(_ context.Context, tenantID string) func(string, string) string {
+	fake.tenants = append(fake.tenants, tenantID)
+	return func(name, version string) string {
+		if name == "DeepCORO-JEPA" && version == "2.2.6" {
+			return "deepcoro-jepa"
+		}
+		return ""
+	}
 }
 
 func jsonlService(repository *predictionsRepositoryFake, studyService *exportStudyServiceFake, exportLog *exportLogFake) *InferencePredictionsService {
 	return &InferencePredictionsService{
 		Now: pinnedNow, Repository: repository, ExportPseudonymKey: testExportKey,
 		ExportResults: studyService, ExportLabels: studyService, ExportLog: exportLog,
+		ExportModelIDs: &exportModelIDsFake{},
 	}
 }
 
@@ -236,7 +253,9 @@ func TestExportPredictionsJSONLWritesPseudonymisedLinesAndASummary(t *testing.T)
 	require.Equal(t, "2026-12-01", first["exam_date"])
 	require.Equal(t, "DeepCORO-JEPA", first["model_name"])
 	require.Equal(t, "2.2.6", first["model_version"])
-	require.Equal(t, []any{"DIAGNOSTIC", "McGill cohort"}, first["run_labels"])
+	require.Equal(t, []any{"DIAGNOSTIC"}, first["run_labels"], "only canonical automatic labels; free-text labels are dropped")
+	require.NotContains(t, output, "research")
+	require.Equal(t, "deepcoro-jepa", first["model_id"])
 	require.Equal(t, "completed", first["status"])
 	require.Equal(t, "auto", first["trigger"])
 	require.Equal(t, "AUTO", first["trigger_detail"])
@@ -253,6 +272,8 @@ func TestExportPredictionsJSONLWritesPseudonymisedLinesAndASummary(t *testing.T)
 	require.Equal(t, "skipped", skipped["status"])
 	require.Equal(t, "REQUIRED_SERIES_MISSING", skipped["skip_reason_code"])
 	require.Equal(t, "not_completed", skipped["result_status"])
+	require.Nil(t, skipped["model_id"], "an unresolved model has a null model_id")
+	require.Contains(t, skipped, "model_id")
 	require.Nil(t, skipped["result"])
 	require.Nil(t, skipped["run_labels"], "no study-service job, no labels")
 
@@ -368,4 +389,21 @@ func TestExportResultFieldsKeepsOnlyPredictionsAndDiagnosis(t *testing.T) {
 	require.Nil(t, exportExamDate(strPointer("not a date")))
 	require.Equal(t, "2026-12-01", *exportExamDate(strPointer("2026-12-01")))
 	require.True(t, strings.HasPrefix(ExportPseudonym(testExportKey, "t", exportKindExecution, "x"), "e_"))
+}
+
+func TestExportLabelCodesKeepOnlyAutomaticCodes(t *testing.T) {
+	require.Equal(t, []string{"DIAGNOSTIC", "SCREENING"}, exportLabelCodes([]types.RunLabel{
+		{Label: "diagnostic", Source: "automatic"},
+		{Label: "DIAGNOSTIC", Source: "Automatic"},
+		{Label: "SCREENING", Source: "automatic"},
+		{Label: "Mr Synthetic Name", Source: "automatic"},
+		{Label: "CONTROL", Source: "user"},
+		{Label: "CONTROL"},
+	}))
+	require.Equal(t, []string{}, exportLabelCodes(nil))
+}
+
+func TestModelIDResolverWithoutRegistrationsResolvesNothing(t *testing.T) {
+	resolve := (&InferenceQueryService{}).ModelIDResolver(context.Background(), "tenant-a")
+	require.Equal(t, "", resolve("DeepCORO-JEPA", "2.2.6"))
 }
