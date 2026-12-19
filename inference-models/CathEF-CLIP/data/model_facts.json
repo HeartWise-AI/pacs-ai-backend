@@ -33,5 +33,12 @@
       "Confidence_Scores": "Reduced-EF threshold defaults to 0.5 on sigmoid probability and is tracked in class_mapping.json."
     }
   },
-  "automaticRunLabels": ["DIAGNOSTIC"]
+  "automaticRunLabels": ["DIAGNOSTIC"],
+  "qc": {
+    "version": "cathef-clip-qc-1",
+    "requiredViews": ["Left Coronary"],
+    "modalities": ["XA"],
+    "minFrames": 2,
+    "maxSeries": 4
+  }
 }
