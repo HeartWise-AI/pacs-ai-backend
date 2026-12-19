@@ -4,7 +4,7 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Angiogram",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "releaseChannel": "local",
   "resources": {
     "gpuRequired": true,
@@ -27,67 +27,131 @@
       "id": "age",
       "name": "Age (years)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Age",
+      "unit": "years",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "diabetes",
       "name": "Diabetes (1 = yes, 0 = no)",
       "type": "number",
-      "required": true
+      "required": true,
+      "label": "Diabetes",
+      "unit": "",
+      "group": "clinical",
+      "groupLabel": "Clinical",
+      "options": [
+        {
+          "value": 1,
+          "label": "Yes"
+        },
+        {
+          "value": 0,
+          "label": "No"
+        }
+      ]
     },
     {
       "id": "urgent",
-      "name": "Urgent procedure (1 = yes, 0 = elective)",
+      "name": "Urgent procedure (1 = yes, 0 = no)",
       "type": "number",
-      "required": true
+      "required": true,
+      "label": "Urgent procedure",
+      "unit": "",
+      "group": "clinical",
+      "groupLabel": "Clinical",
+      "options": [
+        {
+          "value": 1,
+          "label": "Yes"
+        },
+        {
+          "value": 0,
+          "label": "No"
+        }
+      ]
     },
     {
       "id": "creatinine_pre",
-      "name": "Creatinine before the procedure (µmol/L)",
+      "name": "Creatinine (µmol/L)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Creatinine",
+      "unit": "µmol/L",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "egfr",
       "name": "eGFR (mL/min/1.73 m²)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "eGFR",
+      "unit": "mL/min/1.73 m²",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "hemoglobin_pre",
-      "name": "Haemoglobin before the procedure (g/L)",
+      "name": "Haemoglobin (g/L)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Haemoglobin",
+      "unit": "g/L",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "hematocrit_pre",
-      "name": "Haematocrit before the procedure (L/L)",
+      "name": "Haematocrit (L/L)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Haematocrit",
+      "unit": "L/L",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "wbc_pre",
-      "name": "White blood cells before the procedure (×10⁹/L)",
+      "name": "White blood count (×10⁹/L)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "White blood count",
+      "unit": "×10⁹/L",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "rdw_pct",
-      "name": "RDW (%)",
+      "name": "Red cell distribution width (%)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Red cell distribution width",
+      "unit": "%",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "qtc_ms",
-      "name": "QTc, last resting ECG (ms)",
+      "name": "QTc (ms)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "QTc",
+      "unit": "ms",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     },
     {
       "id": "ventricular_rate_bpm",
-      "name": "Ventricular rate, last resting ECG (bpm)",
+      "name": "Ventricular rate (bpm)",
       "type": "number",
-      "required": false
+      "required": false,
+      "label": "Ventricular rate",
+      "unit": "bpm",
+      "group": "clinical",
+      "groupLabel": "Clinical"
     }
   ],
   "supportedOutputModes": [

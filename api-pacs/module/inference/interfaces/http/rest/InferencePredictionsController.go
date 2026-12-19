@@ -104,6 +104,12 @@ func writePredictionsError(w http.ResponseWriter, errorCode string) {
 		message = "Database error."
 	case apiError.HystrixTimeout:
 		status, message = http.StatusServiceUnavailable, "AI predictions are temporarily unavailable."
+	case apiError.ExportPseudonymKeyMissing:
+		status, message = http.StatusServiceUnavailable,
+			"The JSON Lines export is disabled: the server has no pseudonymisation key (PACS_AI_EXPORT_PSEUDONYM_KEY)."
+	case apiError.ExportAuditUnavailable:
+		status, message = http.StatusServiceUnavailable,
+			"The export cannot be logged in the AI usage log right now, so it was not started."
 	default:
 		errorCode = apiError.ServerError
 	}
@@ -234,6 +240,67 @@ func (controller *InferencePredictionsController) ExportPredictions(w http.Respo
 		}
 		if !errors.Is(err, r.Context().Err()) || r.Context().Err() == nil {
 			log.Printf("[AI predictions] export stopped after %d rows err=%v", summary.Rows, err)
+		}
+	}
+}
+
+// ExportPredictionsJSONL handles GET /v1/inference/predictions/export.jsonl:
+// the CSV export's selection (same view, filters and tenant scope) as one
+// JSON object per model execution with pseudonymous identifiers, then a
+// summary line. results=false leaves out the stored results. It answers 503
+// without writing anything when PACS_AI_EXPORT_PSEUDONYM_KEY is not set or
+// the export cannot be logged in MedLog.
+func (controller *InferencePredictionsController) ExportPredictionsJSONL(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	identity, ok := predictionsRequestIdentity(r)
+	if !ok {
+		writePredictionsError(w, apiError.UnauthorizedAccess)
+		return
+	}
+	request, err := parsePredictionsRequest(r, identity)
+	if err != nil {
+		writePredictionsError(w, apiError.InvalidPayload)
+		return
+	}
+	options := serviceTypes.PredictionsJSONLOptions{IncludeResults: true}
+	if value := strings.TrimSpace(r.URL.Query().Get("results")); value != "" {
+		include, parseErr := strconv.ParseBool(value)
+		if parseErr != nil {
+			writePredictionsError(w, apiError.InvalidPayload)
+			return
+		}
+		options.IncludeResults = include
+	}
+	now := time.Now
+	if controller.Now != nil {
+		now = controller.Now
+	}
+	started := false
+	start := func(truncated bool) io.Writer {
+		started = true
+		header := w.Header()
+		header.Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		header.Set("Content-Disposition", `attachment; filename="ai-predictions-`+now().UTC().Format("20060102-150405")+`.jsonl"`)
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Export-Truncated", strconv.FormatBool(truncated))
+		header.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Export-Truncated")
+		w.WriteHeader(http.StatusOK)
+		return w
+	}
+	if access, err := accessctx.Get(r.Context()); err != nil {
+		writeModelAccessError(w, apiError.AccessUnavailable)
+		return
+	} else if !access.Unrestricted() {
+		request.AllowModelName = access.AllowsModelName
+	}
+	summary, err := controller.InferencePredictionsServiceInterface.ExportPredictionsJSONL(r.Context(), request, options, start)
+	if err != nil {
+		if !started {
+			writePredictionsError(w, err.Error())
+			return
+		}
+		if !errors.Is(err, r.Context().Err()) || r.Context().Err() == nil {
+			log.Printf("[AI predictions] JSON Lines export stopped after %d rows err=%v", summary.Rows, err)
 		}
 	}
 }

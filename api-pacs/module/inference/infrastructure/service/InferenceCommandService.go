@@ -3778,6 +3778,11 @@ func (service *InferenceCommandService) predictPreparedInferenceModel(
 	if service.ModelManager != nil {
 		return service.ModelManager.Predict(ctx, containerID, predictRequest)
 	}
+	release, err := directPredictions.begin(containerID)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	defer release()
 	return service.DockerInferenceAPIInterface.Predict(ctx, containerName, predictRequest)
 }
 
@@ -3809,10 +3814,11 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 		return errors.New(apiError.MissingRecord)
 	}
 
-	// force remove container
-	err = service.DockerSDKInterface.RemoveContainer(ctx, inferenceModel.ContainerID)
-	if err != nil {
-		return errors.New(apiError.DockerError)
+	if !preparedCanonicalContainerID.MatchString(inferenceModel.ContainerID) {
+		return errors.New(apiError.MissingRecord)
+	}
+	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, service.DockerSDKInterface.RemoveContainer); err != nil {
+		return err
 	}
 
 	// delete inference model
@@ -3897,15 +3903,7 @@ func (service *InferenceCommandService) RestartInferenceModelContainer(ctx conte
 	if err != nil {
 		return err
 	}
-	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
-		return err
-	}
-	err = service.DockerSDKInterface.RestartContainer(ctx, containerID)
-	if err != nil {
-		return errors.New(apiError.DockerError)
-	}
-
-	return nil
+	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.RestartContainer)
 }
 
 // activeDeploymentChecker is implemented by the deployment operation manager.
@@ -3973,15 +3971,7 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 	if err != nil {
 		return err
 	}
-	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
-		return err
-	}
-	err = service.DockerSDKInterface.StopContainer(ctx, containerID)
-	if err != nil {
-		return errors.New(apiError.DockerError)
-	}
-
-	return nil
+	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job

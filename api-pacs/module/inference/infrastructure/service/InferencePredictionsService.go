@@ -68,6 +68,19 @@ type InferencePredictionsService struct {
 	StalledAfter time.Duration
 	// Now defaults to time.Now; tests pin it.
 	Now func() time.Time
+	// ExportPseudonymKey is PACS_AI_EXPORT_PSEUDONYM_KEY; without it the JSON
+	// Lines export is refused.
+	ExportPseudonymKey []byte
+	// ExportResults and ExportLabels read study-service results and run
+	// labels for the JSON Lines export; nil leaves them out.
+	ExportResults PredictionsExportResults
+	ExportLabels  PredictionsExportLabels
+	// ExportLog logs every JSON Lines export in MedLog; without it the
+	// export is refused.
+	ExportLog PredictionsExportLog
+	// ExportModelIDs resolves model-info modelIds for the JSON Lines export;
+	// nil leaves model_id null.
+	ExportModelIDs PredictionsExportModelIDs
 }
 
 // stalledBefore is the run creation time before which an execution that
@@ -101,6 +114,9 @@ type predictionsQuery struct {
 	canViewAll bool
 	// stalledBefore is shared by the SQL status filter and the state mapping.
 	stalledBefore time.Time
+	// runsCreatedBefore keeps the export lines of runs created up to a
+	// research cohort's freeze; nil keeps every run.
+	runsCreatedBefore *time.Time
 }
 
 func parsePredictionsStatus(value string) (repositoryTypes.PredictionsExamStatus, bool) {

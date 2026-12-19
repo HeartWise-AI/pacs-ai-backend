@@ -187,6 +187,9 @@ func (publisher *recordingDeploymentOperationPublisher) sequences() []int64 {
 func TestOperationManagerDetachesFromRequestAndPersistsEveryStage(t *testing.T) {
 	repository := newOperationTestRepository()
 	executor := operationTestExecutor(func(ctx context.Context, request UpgradeRequest) (UpgradeResult, error) {
+		if request.OperationID != "operation-1" {
+			t.Fatalf("missing deployment identity: %q", request.OperationID)
+		}
 		if ctx.Err() != nil {
 			t.Fatalf("background deployment inherited caller cancellation: %v", ctx.Err())
 		}
@@ -203,7 +206,8 @@ func TestOperationManagerDetachesFromRequestAndPersistsEveryStage(t *testing.T) 
 			Active: entity.InferenceModelDeployment{
 				ContainerID: "new-container", ImageReference: "heartwisehub/model:2.0.0",
 			},
-			ContainerName: "model-candidate",
+			ContainerName:  "model-candidate",
+			CleanupWarning: "stop_failed",
 		}, nil
 	})
 	publisher := &recordingDeploymentOperationPublisher{}
@@ -221,7 +225,8 @@ func TestOperationManagerDetachesFromRequestAndPersistsEveryStage(t *testing.T) 
 
 	completed := repository.snapshot(operation.ID)
 	if completed.Status != entity.InferenceModelDeploymentOperationCompleted || completed.Stage != UpgradeStageActivate ||
-		completed.Sequence != 10 || completed.Active == nil || completed.Active.ContainerID != "new-container" {
+		completed.Sequence != 10 || completed.Active == nil || completed.Active.ContainerID != "new-container" ||
+		completed.CleanupWarning != "stop_failed" {
 		t.Fatalf("completed operation = %+v", completed)
 	}
 	expectedSequences := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
@@ -276,6 +281,43 @@ func TestOperationManagerRecordsSafeRollbackFailureState(t *testing.T) {
 	}
 	if strings.Contains(failed.ErrorMessage, "secret") || failed.RollbackError != "" {
 		t.Fatalf("unsafe failure details = %+v", failed)
+	}
+}
+
+func TestInterruptedIngestionHoldsDeploymentLockUntilRecovery(t *testing.T) {
+	repo := newOperationTestRepository()
+	manager, queued := newControlledOperationManager(t, repo, operationTestExecutor(func(context.Context, UpgradeRequest) (UpgradeResult, error) {
+		t.Fatal("recovery must not restart the deployment")
+		return UpgradeResult{}, nil
+	}))
+	op, err := manager.Start(context.Background(), operationTestRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Stage, op.Status = UpgradeStageDrain, entity.InferenceModelDeploymentOperationRunning
+	op.Sequence++
+	if err := repo.UpdateInferenceModelDeploymentOperation(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	manager.config.RecoverIngestion = func(ctx context.Context, pending entity.InferenceModelDeploymentOperation) (int, error) {
+		if pending.ID != op.ID || pending.Stage != UpgradeStageDrain || ctx.Err() != nil {
+			t.Fatalf("invalid interrupted operation: %+v", pending)
+		}
+		return 0, errors.New("sensitive details")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := manager.ReconcileInterrupted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if repo.snapshot(op.ID).Terminal() {
+		t.Fatal("model lock released before recovery")
+	}
+	(*queued)()
+	got := repo.snapshot(op.ID)
+	if got.Status != entity.InferenceModelDeploymentOperationInterrupted || !strings.Contains(got.ErrorMessage, "operator review") ||
+		strings.Contains(got.ErrorMessage, "sensitive") {
+		t.Fatalf("expected safe operator warning: %+v", got)
 	}
 }
 

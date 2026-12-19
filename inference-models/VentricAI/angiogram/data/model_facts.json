@@ -4,11 +4,11 @@
       "Name": "VENTRIC-AI angiogram",
       "Description": "VENTRIC-AI V11 risk model, at the start of the procedure, with the angiogram AI values. Predicts acute kidney injury (AKI), major adverse cardiovascular events (MACE) and heart-failure hospitalisation (HF).",
       "Developed_by": "HeartWise.AI / MHI (VENTRIC-AI team)",
-      "Version": "1.1.0"
+      "Version": "1.2.1"
     },
     "Mechanism": {
-      "Outcome": "Probability of AKI, MACE and HF, each with a risk category (low / intermediate / high)",
-      "Output": "Probability per outcome; low below the rule-out threshold (90% sensitivity), high at or above the rule-in threshold (90% specificity)",
+      "Outcome": "Risk of AKI, MACE and HF hospitalization, each read at one threshold: low risk or at risk",
+      "Output": "One threshold per outcome, as in the VENTRIC-AI manuscript: AKI at the rule-out threshold (90% sensitivity), MACE and HF at the rule-in threshold (90% specificity). Low risk below it, at risk at or above it. The report gives the NPV (low risk) or PPV (at risk) and the overall rate in the MHI held-out test set; the probability stays in the JSON result and is not a calibrated risk.",
       "Target_population": "Adults undergoing coronary angiography at MHI",
       "Input_data_source": "Clinical and ECG values typed in the pre-inference form; six angiogram AI values computed from this study's stored CathEF-CLIP (LVEF), DeepRV-CLIP (RV) and DeepCORO-JEPA (stenosis burden, calcification, occlusion, thrombus) results, chosen in the form (latest run by default). A value typed on the form overrides the computed one.",
       "Input_data_type": "tabular (form values); the selected XA series is not read",
@@ -29,7 +29,7 @@
     "Résumé": {
       "Nom": "VENTRIC-AI angiogram",
       "Description": "Modèle de risque VENTRIC-AI V11, au début de l'intervention, avec les valeurs IA de l'angiographie. Prédit l'insuffisance rénale aiguë (IRA), les événements cardiovasculaires majeurs (ECIM) et l'hospitalisation pour insuffisance cardiaque (IC).",
-      "Version": "1.1.0"
+      "Version": "1.2.1"
     },
     "Mécanisme": {
       "Entrées": "Valeurs cliniques et ECG saisies dans le formulaire avant l'inférence; plus six valeurs IA de l'angiographie (FEVG, anomalie du VD, fardeau de sténoses, occlusion, fardeau de calcification, thrombus), saisies à la main pour l'instant",

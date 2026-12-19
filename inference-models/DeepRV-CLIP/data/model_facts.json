@@ -34,5 +34,12 @@
       "Confidence_Scores": "Abnormal-RV threshold defaults to 0.5 on sigmoid probability and is tracked in class_mapping.json."
     }
   },
-  "automaticRunLabels": ["DIAGNOSTIC"]
+  "automaticRunLabels": ["DIAGNOSTIC"],
+  "qc": {
+    "version": "deeprv-clip-qc-1",
+    "requiredViews": ["Left Coronary", "Right Coronary"],
+    "modalities": ["XA"],
+    "minFrames": 2,
+    "maxSeries": 6
+  }
 }

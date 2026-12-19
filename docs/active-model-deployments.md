@@ -30,6 +30,22 @@ POSTs `/ingest/deployments/refresh` using `STUDY_SERVICE_BASE_URL` and
 notified revision. Study-service independently refreshes on startup/periodically,
 so either startup order and lost notifications recover without manual intervention.
 
+## Confirming deployment before resuming ingestion
+
+For upgrades and GPU moves with linked ingestion jobs, the API keeps jobs paused
+while study-service pulls the new registration. The refresh response must be HTTP
+200 with a JSON `revision` matching a fresh API registry read. The same snapshot
+must contain the exact `READY` identity for that tenant and registration, including
+the new container, model name and version, catalog version, digest and local image.
+The HTTP request has a 15-second timeout within a 30-second confirmation deadline.
+
+Stale or unavailable discovery triggers activation rollback. Jobs return to their
+original routing and run states after the previous registration is restored. If
+that restoration fails, jobs stay paused and the operation reports rollback failure.
+Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
+and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
+Deployments with no linked jobs continue to use periodic discovery.
+
 New dispatches include `deployment`. Study-service persists that identity with
 the job and returns it in `X-PACS-Deployment` on predictions. Both buffered and
 streaming handlers validate tenant, registration and exact active identity before
@@ -38,6 +54,49 @@ target a replacement image. Old clients without this header retain their existin
 gateway behavior for rollout compatibility. Existing ingestion jobs deliberately
 pinned to an old version still require an explicit update/new execution; this
 does not rewrite ingestion configuration or historical results.
+
+## Interrupted deployment recovery
+
+Apply PostgreSQL migration `000022` before upgrading the API. Each deployment
+with linked jobs writes its pause record and stops the jobs in one transaction.
+The record contains the target identity and each job's original routing and status.
+If the record cannot be written, the pause fails. Activation and rollback consume
+the record in the same transaction as the corresponding job changes.
+
+After a restart, the API keeps the deployment lock while checking the registration,
+Docker identity and configured study-service discovery. For an unchanged source
+it restores the original routing. For a verified target it finishes propagation.
+Only jobs that were running resume. Recovery leaves processing history intact
+and never replays Docker operations. The operation remains `INTERRUPTED` even
+when the jobs were recovered.
+
+If any job has changed since the pause or the active deployment cannot be verified,
+the operation requests operator review. Compare the registration and container
+with the snapshot in `model_deployment_ingestion_pauses` for the operation ID.
+Check the current jobs and outstanding processing before manually resolving
+the affected set. Retain unresolved records until that review is complete.
+Do not roll back the migration with outstanding pauses. Operations interrupted
+before this migration have no saved job state to recover.
+
+## Retiring stopped predecessors
+
+Cleanup defaults to off. Apply PostgreSQL migration `000023` before setting
+`MODEL_PREDECESSOR_CLEANUP_ENABLED=true`. The retention period defaults to
+30 days. Set `MODEL_PREDECESSOR_RETENTION_DAYS` to an integer from 1 to 3650.
+An invalid value disables cleanup.
+
+Only version upgrades performed with cleanup enabled can add a record. After
+the switch the API records the full ID, image and exact Docker exit timestamp
+of a predecessor it stopped. It does not enroll historical containers,
+already-stopped containers or GPU moves.
+
+On startup and hourly, the API protects the newest recorded rollback container
+for each tenant and registration, regardless of age. Older records require a
+verified rollback container and a matching live successor. The API checks
+registrations across tenants, ingestion jobs, outstanding pause records and
+active operations. It skips changed containers and retries failures on the
+next pass. Docker removal uses the full ID without force or volume removal.
+The API never prunes images, networks or other Docker objects.
 
 ## Pinned metadata
 

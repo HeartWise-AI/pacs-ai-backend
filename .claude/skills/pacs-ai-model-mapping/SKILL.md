@@ -33,7 +33,7 @@ inference-models/<ModelName>/
   download_model.py   # snapshot_download(repo_id=…) — YOU set this model's HF repo_id
   data/
     model_info.json   # PACS-AI UI/ingestion contract  ← drives upload rules + Step-2 page
-    model_facts.json  # {"en": "...model card text..."}
+    model_facts.json  # {"en": "...model card text...", "automaticRunLabels": [...], "qc": {...input QC policy, see pacs-ai-model-deployment "Input contract and QC"}}
   models/
     config.json       # architecture + checkpoint filename + normalization  ← YOU write
     class_mapping.json# head → {head_dim, task, name, threshold?, min?, max?}  ← YOU write

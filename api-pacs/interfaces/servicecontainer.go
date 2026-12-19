@@ -90,6 +90,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTCommandController() inferenceREST.InferenceCommandController
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
+	RegisterResearchCohortController(predictions inferenceREST.InferencePredictionsController) *inferenceREST.ResearchCohortController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -402,15 +403,56 @@ func (k *kernel) RegisterInferenceRESTQueryController() inferenceREST.InferenceQ
 
 // RegisterInferenceRESTPredictionsController wires the AI Predictions page.
 func (k *kernel) RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController {
+	// Results and run labels of the JSON Lines export, read with the
+	// operator token like the viewer's result lookups.
+	exportStudyService := &inferenceService.StudyServiceDispatcher{
+		StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
+		StudyServiceOperatorToken: os.Getenv("STUDY_SERVICE_OPERATOR_TOKEN"),
+		StudyServiceClient:        &http.Client{Timeout: 15 * time.Second},
+	}
 	return inferenceREST.InferencePredictionsController{
 		InferencePredictionsServiceInterface: &inferenceService.InferencePredictionsService{
 			Repository: &inferenceRepository.InferencePredictionsRepository{
 				PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
 			},
-			Users:        k.userQueryServiceContainer(),
-			StalledAfter: inferenceService.ConfiguredPredictionsStalledAfter(),
+			Users:              k.userQueryServiceContainer(),
+			StalledAfter:       inferenceService.ConfiguredPredictionsStalledAfter(),
+			ExportPseudonymKey: inferenceService.ConfiguredExportPseudonymKey(),
+			ExportResults:      exportStudyService,
+			ExportLabels:       exportStudyService,
+			ExportLog:          predictionsExportLog(),
+			ExportModelIDs:     k.inferenceQueryServiceContainer(),
 		},
 	}
+}
+
+// RegisterResearchCohortController wires research cohorts on the AI
+// Predictions service of predictions, so cohort exports share its JSON Lines
+// writer, pseudonym key, study-service reads and MedLog.
+func (k *kernel) RegisterResearchCohortController(predictions inferenceREST.InferencePredictionsController) *inferenceREST.ResearchCohortController {
+	predictionsService, _ := predictions.InferencePredictionsServiceInterface.(*inferenceService.InferencePredictionsService)
+	if predictionsService == nil {
+		predictionsService = &inferenceService.InferencePredictionsService{}
+	}
+	service := &inferenceService.ResearchCohortService{
+		Repository: &inferenceRepository.ResearchCohortRepository{
+			PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+		},
+		Predictions: predictionsService,
+	}
+	if recorder, ok := predictionsExportLog().(*medlog.Recorder); ok && recorder != nil {
+		service.Log = recorder
+	}
+	return &inferenceREST.ResearchCohortController{ResearchCohortServiceInterface: service}
+}
+
+// predictionsExportLog logs JSON Lines exports in MedLog; nil (export
+// refused) without a database.
+func predictionsExportLog() inferenceService.PredictionsExportLog {
+	if postgresqlDBHanddler == nil || postgresqlDBHanddler.Conn == nil {
+		return nil
+	}
+	return &medlog.Recorder{DB: postgresqlDBHanddler.Conn}
 }
 
 // RegisterOrchestratorRESTController performs dependency injection to the RegisterOrchestratorRESTController
@@ -1147,6 +1189,35 @@ func registerHandlers() {
 		modelQueryRepository := &inferenceRepository.InferenceQueryRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		modelCommandRepository := &inferenceRepository.InferenceCommandRepository{FirebaseAdminSDK: firebaseAdminSDK}
 		modelVersionRepository := &inferenceRepository.InferenceModelVersionRepository{FirebaseAdminSDK: firebaseAdminSDK}
+		ingestionJobPropagator, propagationErr := modelupgrade.NewIngestionJobPropagator(
+			postgresqlDBHanddler,
+			modelupgrade.IngestionJobPropagatorConfig{
+				PollInterval: modelUpgradeDuration("MODEL_INGESTION_PROPAGATION_POLL_INTERVAL_SECONDS", 250*time.Millisecond),
+			},
+		)
+		if propagationErr != nil {
+			log.Fatalf("[SERVER] cannot initialize ingestion job upgrade propagation: %v", propagationErr)
+		}
+		registry := &inferenceService.InferenceCommandService{
+			InferenceQueryRepositoryInterface: modelQueryRepository,
+			DockerSDKInterface:                dockerSDK,
+			DockerInferenceAPIInterface:       dockerInferenceAPI,
+		}
+		var retention *modelupgrade.PredecessorRetention
+		if modelUpgradeBool("MODEL_PREDECESSOR_CLEANUP_ENABLED", false) {
+			days := 30
+			if value := strings.TrimSpace(os.Getenv("MODEL_PREDECESSOR_RETENTION_DAYS")); value != "" {
+				days, _ = strconv.Atoi(value)
+			}
+			if days < 1 || days > 3650 {
+				log.Print("[SERVER] invalid predecessor retention days, cleanup disabled")
+			} else {
+				retention = &modelupgrade.PredecessorRetention{
+					DB: postgresqlDBHanddler.Conn, Models: modelQueryRepository, Docker: dockerSDK,
+					Age: time.Duration(days) * 24 * time.Hour,
+				}
+			}
+		}
 		modelUpgradeCoordinator, validationErr = modelupgrade.NewUpgradeCoordinator(
 			dockerSDK,
 			dockerInferenceAPI,
@@ -1156,10 +1227,15 @@ func registerHandlers() {
 			modelVersionRepository,
 			modelCommandRepository,
 			modelupgrade.CoordinatorConfig{
+				Retention: retention,
+				ConfirmDeployment: registry.DeploymentConfirmation(
+					os.Getenv("STUDY_SERVICE_BASE_URL"), os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
+				),
 				DrainTimeout:              modelUpgradeDuration("MODEL_UPGRADE_DRAIN_TIMEOUT_SECONDS", 5*time.Minute),
 				RollbackTimeout:           modelUpgradeDuration("MODEL_UPGRADE_ROLLBACK_TIMEOUT_SECONDS", 5*time.Minute),
 				AllowCandidateDeployments: modelUpgradeBool("INFERENCE_ALLOW_CANDIDATE_DEPLOYMENTS", false),
 			},
+			ingestionJobPropagator,
 		)
 		if validationErr != nil {
 			log.Fatalf("[SERVER] cannot initialize model upgrade coordinator: %v", validationErr)
@@ -1172,6 +1248,7 @@ func registerHandlers() {
 			modelUpgradeCoordinator,
 			modelDeploymentEventBroker,
 			modelupgrade.OperationManagerConfig{
+				RecoverIngestion:   modelUpgradeCoordinator.RecoverIngestion,
 				OperationTimeout:   modelUpgradeDuration("MODEL_DEPLOYMENT_OPERATION_TIMEOUT_SECONDS", 30*time.Minute),
 				PersistenceTimeout: modelUpgradeDuration("MODEL_DEPLOYMENT_PERSISTENCE_TIMEOUT_SECONDS", 15*time.Second),
 			},
@@ -1187,6 +1264,10 @@ func registerHandlers() {
 		cancelDeploymentReconciliation()
 		if validationErr != nil {
 			log.Fatalf("[SERVER] model deployment operation reconciliation failed: %v", validationErr)
+		}
+		if retention != nil {
+			retention.Busy = modelDeploymentOperations.HasActiveDeployment
+			go retention.Run(context.Background())
 		}
 	}
 

@@ -1,0 +1,45 @@
+{
+  "_doc": "One decision threshold per outcome, as in the VENTRIC-AI manuscript (Supplemental Table 11): AKI at the rule-out threshold (sensitivity >= 90 %), MACE and HF at the rule-in threshold (specificity >= 90 %), both set on MHI development out-of-fold predictions (artifacts/manifest.json). Counts are the MHI held-out test set (all comers), scored with this container's model files on 2026-12-14: patients below and at or above the threshold, and how many of them had the outcome. Aggregates only.",
+  "testSet": "MHI held-out test set, all comers (VENTRIC-AI V11)",
+  "models": {
+    "aki_noai": {
+      "rule": "se90_rule_out",
+      "n": 1455,
+      "events": 87,
+      "below": {
+        "n": 582,
+        "events": 11
+      },
+      "atOrAbove": {
+        "n": 873,
+        "events": 76
+      }
+    },
+    "mace_noai": {
+      "rule": "sp90_rule_in",
+      "n": 1600,
+      "events": 151,
+      "below": {
+        "n": 1406,
+        "events": 101
+      },
+      "atOrAbove": {
+        "n": 194,
+        "events": 50
+      }
+    },
+    "hf_noai": {
+      "rule": "sp90_rule_in",
+      "n": 1513,
+      "events": 85,
+      "below": {
+        "n": 1384,
+        "events": 62
+      },
+      "atOrAbove": {
+        "n": 129,
+        "events": 23
+      }
+    }
+  }
+}

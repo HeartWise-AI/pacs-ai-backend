@@ -1,6 +1,8 @@
 # Upstream model inputs (a model that reads other models' stored results)
 
-Status: draft, 2026-12-14. First user: VENTRIC-AI angiogram 1.1.0.
+Status: published, 2026-12-19 (implemented in api-pacs, the viewer and VENTRIC-AI angiogram 1.2.1; live on
+MHI). First user: VENTRIC-AI angiogram. Code: `api-pacs/module/inference/infrastructure/service/upstream_inputs.go`,
+`inference-models/VentricAI/angiogram/upstream.py`, viewer `extensions/pacs-ai-inference/src/upstreamInputs/`.
 
 Some models need values that other PACS-AI models already computed for the same study. VENTRIC-AI
 angiogram reads, from the study's XA results:
@@ -31,6 +33,15 @@ user choose the runs and hands the stored results to the model.
 
 `modelIds` is the whitelist. `fields` are ids from `supportedAdditionalMetadata`.
 
+Optional keys on each `supportedAdditionalMetadata` entry (VENTRIC-AI 1.1.0/1.2.0+; viewers that do not know
+them show `name` as before):
+
+| Key | Meaning |
+|-----|---------|
+| `label`, `unit` | Short label and unit shown instead of `name` (e.g. `eGFR`, `mL/min/1.73 m²`) |
+| `group`, `groupLabel` | Section of the form (`clinical` / `ai`, "Clinical" / "AI angiography") |
+| `options` | Yes/No choice for a 0/1 field: `[{"value": 1, "label": "Yes"}, {"value": 0, "label": "No"}]` |
+
 ## 2. Viewer (pre-inference form)
 
 When the selected model has `upstreamInputs`:
@@ -42,8 +53,10 @@ When the selected model has `upstreamInputs`:
    completion time), **default = newest completed run**. No run: "Not available" (the field stays blank
    and is scored as missing; a later version may offer "Run it").
 3. On open and on every picker change, call **derive-inputs** (section 3) with the chosen job ids and
-   pre-fill the role's fields with `fields[id].value`, marked "from <label> <version>". A field whose
-   `sameForAllModels` is false shows `columns` (AKI / MACE-HF values) as a hint.
+   pre-fill the role's fields with `fields[id].value`, marked "from <label> <version>". When the field has
+   `display` (`{en, fr}`, e.g. "Yes (probability 0.63)", "3 severe, 1 possible of 17 segments, sum 3.6"), the
+   chip shows that text. A field whose `sameForAllModels` is false shows `columns` (AKI / MACE-HF values)
+   as a hint.
 4. The user may type over a pre-filled value; a typed value wins. Keep track: send a field only when the
    user typed it. Pre-filled values are **not** sent as form values (the model recomputes them from the
    results, per outcome model).
@@ -54,8 +67,9 @@ When the selected model has `upstreamInputs`:
 
 - `POST /v1/inference/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs`
   body `{"upstreamRuns": {"cathef": "<jobId>", ...}}` →
-  `{"fields": {"ai_lvef_pct": {"value": 54.2, "columns": {...}, "source": "cathef", "sameForAllModels": true}, ...},
-    "sources": {...}, "warnings": [...]}` (the container's `/inference/derive-inputs` answer).
+  `{"fields": {"ai_lvef_pct": {"value": 54.2, "columns": {...}, "source": "cathef", "sameForAllModels": true,
+    "display": {"en": "54.2 %", "fr": "54.2 %"}}, ...}, "sources": {...}, "warnings": [...], "counts": {...}}`
+  (the container's `/inference/derive-inputs` answer, passed through unchanged).
 - Predict: when the model declares `upstreamInputs` and `additionalMetadata.upstreamRuns` is present,
   api-pacs resolves every job **on the server** and sets
   `additionalMetadata.upstreamResults = {role: {modelId, modelVersion, jobId, completedAt, result}}`.
@@ -70,8 +84,20 @@ When the selected model has `upstreamInputs`:
 
 - `POST /inference/derive-inputs` `{"upstreamResults": {...}}` → the preview above. CPU only, no model load.
 - `/inference/predict` reads `additionalMetadata.upstreamResults`; a blank form field takes the computed
-  value; the JSON result stores `predictions.aiInputs = {values, sources, warnings}` and the report lists
-  each value with its source run.
+  value; the JSON result stores `predictions.aiInputs = {values, sources, warnings, counts}` and the report
+  lists each value with its source run. `counts` are display-only JEPA segment counts (`stenosis_severe`,
+  `stenosis_possible` from JEPA's `display_state`, `calcif_segments_{aki,macehf}`); the models read the
+  continuous values (probabilities and sums).
+- `/inference/render-report` regenerates a stored result and refuses one it would not have written, so a
+  stored `aiInputs` cannot inject values into a report.
+
+## Security
+
+- The client sends job ids only; results are always resolved on the server (section 3), so a user cannot
+  feed a model results of another study or tenant, or results they may not read.
+- The whitelist is per role (`modelIds`); a run of another model is refused even if its JSON looks right.
+- A refused or unreadable role adds a warning and leaves its fields missing; the model still scores, and the
+  report says so.
 
 ## Later
 

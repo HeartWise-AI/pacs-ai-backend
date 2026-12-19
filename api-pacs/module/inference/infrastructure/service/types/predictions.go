@@ -176,8 +176,10 @@ type PredictionHistoryPage struct {
 	HasMore          bool                  `json:"hasMore"`
 }
 
-// PredictionsExportSummary describes a written CSV export.
+// PredictionsExportSummary describes a written CSV or JSON Lines export.
 type PredictionsExportSummary struct {
 	Rows      int
 	Truncated bool
+	// Exams is the number of exams read (JSON Lines export only).
+	Exams int
 }

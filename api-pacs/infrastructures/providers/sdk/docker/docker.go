@@ -539,6 +539,30 @@ func (d *DockerSDK) InspectImage(ctx context.Context, imageName string) (types.I
 	}, nil
 }
 
+// RemoveStoppedPredecessor rechecks the exact stop immediately before deletion.
+// A concurrent start must cause Docker to reject removal. Keep all volumes.
+func (d *DockerSDK) RemoveStoppedPredecessor(ctx context.Context, id, image string, stoppedNS int64) error {
+	if len(id) != 64 || !containerIDReferencePattern.MatchString(id) || image == "" || stoppedNS <= 0 {
+		return fmt.Errorf("invalid predecessor identity")
+	}
+	info, err := d.GetContainerInfo(ctx, id)
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.ID != id || info.ImageID != image || info.Lifecycle != types.LifecycleStopped ||
+		info.FinishedAt.IsZero() || info.FinishedAt.UnixNano() != stoppedNS {
+		return fmt.Errorf("predecessor identity or lifecycle changed")
+	}
+	_, err = d.Client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // RemoveContainer removes a container
 func (d *DockerSDK) RemoveContainer(ctx context.Context, containerID string) error {
 	_, err := d.Client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{

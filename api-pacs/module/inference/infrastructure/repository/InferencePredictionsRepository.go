@@ -111,6 +111,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 	if err != nil {
 		return "", nil, err
 	}
+	if data.RestrictToStudies {
+		scope += ` AND r.study_instance_uid = ANY(:study_instance_uids)`
+	}
 	status, err := predictionsStatusFragment(data.Status)
 	if err != nil {
 		return "", nil, err
@@ -122,6 +125,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 		"stalled_before":       data.StalledBefore,
 		"limit":                data.Limit,
 		"offset":               data.Offset,
+	}
+	if data.RestrictToStudies {
+		args["study_instance_uids"] = pq.Array(data.StudyInstanceUIDs)
 	}
 
 	examKeys := `
@@ -226,6 +232,9 @@ func (repository *InferencePredictionsRepository) ListPredictionExams(_ context.
 		(data.Scope == types.PredictionsScopeRequestedBy && strings.TrimSpace(data.RequestedByUserID) == "") {
 		return types.PredictionExamPage{}, errors.New(apiError.InvalidPayload)
 	}
+	if data.RestrictToStudies && len(data.StudyInstanceUIDs) == 0 {
+		return types.PredictionExamPage{Exams: []types.PredictionExamRow{}}, nil
+	}
 	query, args, err := buildListPredictionExamsQuery(data)
 	if err != nil {
 		return types.PredictionExamPage{}, err
@@ -280,6 +289,10 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 		"study_instance_uids":  pq.Array(data.StudyInstanceUIDs),
 		"model_name":           data.ModelName,
 		"requested_by_user_id": data.RequestedByUserID,
+	}
+	if data.RunsCreatedBefore != nil {
+		filters += ` AND r.created_at <= :runs_created_before`
+		args["runs_created_before"] = *data.RunsCreatedBefore
 	}
 	where := `
 	WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ANY(:study_instance_uids)` + filters
