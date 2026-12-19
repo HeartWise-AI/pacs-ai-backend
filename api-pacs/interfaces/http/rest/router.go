@@ -227,6 +227,33 @@ func mountInferencePredictionsRoutes(
 	})
 }
 
+type researchCohortHandlers struct {
+	list, create, get, remove, freeze, export http.HandlerFunc
+}
+
+// mountResearchCohortRoutes exposes research cohorts to authenticated users
+// who accepted the policies and hold research.cohorts (OWNER and ADMIN by
+// default; grantable through a custom role). See docs/research-cohorts.md.
+func mountResearchCohortRoutes(
+	r chi.Router,
+	authenticate func(http.Handler) http.Handler,
+	acceptPolicy func(http.Handler) http.Handler,
+	useCohorts func(http.Handler) http.Handler,
+	handlers researchCohortHandlers,
+) {
+	r.Group(func(r chi.Router) {
+		r.Use(authenticate)
+		r.Use(acceptPolicy)
+		r.Use(useCohorts)
+		r.Get("/research/cohorts", handlers.list)
+		r.Post("/research/cohorts", handlers.create)
+		r.Get("/research/cohorts/{cohortId}", handlers.get)
+		r.Delete("/research/cohorts/{cohortId}", handlers.remove)
+		r.Post("/research/cohorts/{cohortId}/freeze", handlers.freeze)
+		r.Get("/research/cohorts/{cohortId}/export.jsonl", handlers.export)
+	})
+}
+
 type userMemberGuards struct {
 	invite       func(http.Handler) http.Handler
 	manage       func(http.Handler) http.Handler
@@ -298,6 +325,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
+	researchCohortController := interfaces.ServiceContainer().RegisterResearchCohortController(inferencePredictionsController)
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -525,6 +553,21 @@ func (router *router) InitRouter() *chi.Mux {
 						history:     inferencePredictionsController.GetPredictionModelHistory,
 						export:      inferencePredictionsController.ExportPredictions,
 						exportJSONL: inferencePredictionsController.ExportPredictionsJSONL,
+					},
+				)
+
+				mountResearchCohortRoutes(
+					r,
+					iamMiddleware.TokenSessionAuthGuard,
+					iamMiddleware.PolicyAcceptanceGuard,
+					iamMiddleware.RequirePermission(accessEntity.PermResearchCohorts),
+					researchCohortHandlers{
+						list:   researchCohortController.ListResearchCohorts,
+						create: researchCohortController.CreateResearchCohort,
+						get:    researchCohortController.GetResearchCohort,
+						remove: researchCohortController.DeleteResearchCohort,
+						freeze: researchCohortController.FreezeResearchCohort,
+						export: researchCohortController.ExportResearchCohortJSONL,
 					},
 				)
 			})

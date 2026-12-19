@@ -90,6 +90,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTCommandController() inferenceREST.InferenceCommandController
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
+	RegisterResearchCohortController(predictions inferenceREST.InferencePredictionsController) *inferenceREST.ResearchCohortController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -423,6 +424,26 @@ func (k *kernel) RegisterInferenceRESTPredictionsController() inferenceREST.Infe
 			ExportModelIDs:     k.inferenceQueryServiceContainer(),
 		},
 	}
+}
+
+// RegisterResearchCohortController wires research cohorts on the AI
+// Predictions service of predictions, so cohort exports share its JSON Lines
+// writer, pseudonym key, study-service reads and MedLog.
+func (k *kernel) RegisterResearchCohortController(predictions inferenceREST.InferencePredictionsController) *inferenceREST.ResearchCohortController {
+	predictionsService, _ := predictions.InferencePredictionsServiceInterface.(*inferenceService.InferencePredictionsService)
+	if predictionsService == nil {
+		predictionsService = &inferenceService.InferencePredictionsService{}
+	}
+	service := &inferenceService.ResearchCohortService{
+		Repository: &inferenceRepository.ResearchCohortRepository{
+			PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+		},
+		Predictions: predictionsService,
+	}
+	if recorder, ok := predictionsExportLog().(*medlog.Recorder); ok && recorder != nil {
+		service.Log = recorder
+	}
+	return &inferenceREST.ResearchCohortController{ResearchCohortServiceInterface: service}
 }
 
 // predictionsExportLog logs JSON Lines exports in MedLog; nil (export
