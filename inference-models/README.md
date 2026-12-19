@@ -77,6 +77,14 @@ exclude the padded slots, or their constant embedding dominates pooling and coll
 `VideoMILWrapper.forward` applies it when it matches the instance count. **Test:** holding the real video
 fixed and changing the padding content must move the logit by exactly **0.0**.
 
+## A model that reads other models' results
+
+A model can take values from other models' stored results for the same study (VENTRIC-AI angiogram reads
+CathEF-CLIP, DeepRV-CLIP and DeepCORO-JEPA). Declare `upstreamInputs` in `data/model_info.json`, implement
+`POST /inference/derive-inputs`, and read `additionalMetadata.upstreamResults` in `/inference/predict`. The
+contract, the viewer form keys (`label`, `group`, `options`, `display`) and the security checks are in
+[docs/upstream-model-inputs.md](../docs/upstream-model-inputs.md).
+
 ## Weights (HuggingFace)
 Weights live in a **gated** repo (e.g. `heartwise/CathEF_CLIP`, `heartwise/DeepRV_CLIP`), downloaded at
 build time. During development, pass the token only as a BuildKit secret:
