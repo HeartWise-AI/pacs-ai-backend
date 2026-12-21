@@ -93,13 +93,10 @@ type GetContainerInfoResult struct {
 	Name           string
 	// Address is the container's HTTP address on the model network. It is
 	// invalid when the container has no address there, e.g. while stopped.
-	Address   netip.AddrPort
-	Lifecycle Lifecycle
-	StartedAt time.Time
-	// RestartCount counts the restarts by the restart policy since the last
-	// start somebody asked for; such a start sets it back to zero.
-	RestartCount int
-	FinishedAt   time.Time
+	Address    netip.AddrPort
+	Lifecycle  Lifecycle
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 // InspectImageResult exposes only the immutable image identity and release
