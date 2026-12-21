@@ -34,6 +34,7 @@ from ventricai_validate import spec
 HERE = Path(__file__).resolve().parent
 AI_RULES = json.loads((HERE / "vendor" / "ai_rules.json").read_text())["versions"]
 VERSIONS = ("aki", "macehf")
+VERSION_LABELS = {"aki": "AKI", "macehf": "MACE/HF"}
 
 # role -> accepted modelIds (artifactModelId in PACS-AI) and what it feeds
 ROLES = {
@@ -156,7 +157,8 @@ def _bool(value, where: str) -> bool:
     return value
 
 
-def _jepa_value(segments: dict, names: list[str], not_assessed: set, what: str, read, notes: list[str]) -> float:
+def _jepa_value(segments: dict, names: list[str], not_assessed: set, what: str, read, notes: list[str],
+                side_blank: Optional[list] = None) -> float:
     """One JEPA column over `names`, or NaN with a note: a segment missing, not assessed by the run (its coronary
     side was not imaged) or unreadable leaves the column blank rather than counting it as 0."""
     missing = [s for s in names if not isinstance(segments.get(s), dict)]
@@ -165,6 +167,8 @@ def _jepa_value(segments: dict, names: list[str], not_assessed: set, what: str, 
                      f"{' …' if len(missing) > 3 else ''} missing")
         return math.nan
     if not_assessed.intersection(names):
+        if side_blank is not None:
+            side_blank.append(what)
         return math.nan
     try:
         return read(names)
@@ -175,11 +179,19 @@ def _jepa_value(segments: dict, names: list[str], not_assessed: set, what: str, 
 
 def from_jepa(entry: dict, notes: list[str]) -> dict[str, float]:
     p = _predictions(entry)
-    segments = _get(p, "segments")
-    if not isinstance(segments, dict):
-        raise UpstreamError("JEPA segments is not an object")
+    if not isinstance(p, dict):
+        raise UpstreamError("JEPA predictions is not an object")
     n_videos = p.get("n_videos")
-    if isinstance(n_videos, bool) or not isinstance(n_videos, (int, float)) or n_videos <= 0:
+    # DeepCORO-JEPA answers {"predictions": {}} when it could extract no video
+    no_video = not p or (n_videos is not None and (isinstance(n_videos, bool) or not isinstance(n_videos, (int, float))
+                                                    or n_videos <= 0))
+    if not no_video:
+        segments = _get(p, "segments")
+        if not isinstance(segments, dict):
+            raise UpstreamError("JEPA segments is not an object")
+        if n_videos is None:
+            raise UpstreamError("missing n_videos")
+    if no_video:
         notes.append("DeepCORO-JEPA: the run read no video; its values are not used")
         return {"ai_stenosis_burden": math.nan,
                 **{f"ai_{k}_{ver}": math.nan for ver in VERSIONS for k in ("calcif_burden", "occlusion_any",
@@ -190,18 +202,20 @@ def from_jepa(entry: dict, notes: list[str]) -> dict[str, float]:
         return lambda names: sum(_num(_get(segments, s, key), f"JEPA {s}.{key}", 0, 1) for s in names)
 
     def any_flag(key):
-        return lambda names: float(any(_bool(_get(segments, s, key), f"JEPA {s}.{key}") for s in names))
+        return lambda names: float(any([_bool(_get(segments, s, key), f"JEPA {s}.{key}") for s in names]))
 
+    side_blank: list[str] = []
     out = {"ai_stenosis_burden": _jepa_value(segments, list(spec.STENOSIS_SEGMENTS), not_assessed,
-                                             "stenosis burden", prob_sum("prob_significant"), notes)}
+                                             "stenosis burden", prob_sum("prob_significant"), notes, side_blank)}
     for ver in VERSIONS:
         rules = AI_RULES[ver]
         for column, rule, what, read in (("calcif_burden", "calcif_burden", "calcification burden", prob_sum("calcif_prob")),
                                          ("occlusion_any", "occlusion_any", "total occlusion", any_flag("cto")),
                                          ("thrombus_any", "thrombus_any", "thrombus", any_flag("thrombus"))):
             names = [_segment_name(h) for h in rules[rule]["heads"]]
-            out[f"ai_{column}_{ver}"] = _jepa_value(segments, names, not_assessed, what, read, notes)
-    if not_assessed and any(math.isnan(v) for v in out.values()):
+            out[f"ai_{column}_{ver}"] = _jepa_value(segments, names, not_assessed, f"{what} ({VERSION_LABELS[ver]})",
+                                                    read, notes, side_blank)
+    if side_blank:
         side = (p.get("side_check") or {}).get("not_assessed_side") if isinstance(p.get("side_check"), dict) else None
         side = side if side in ("left", "right") else None
         notes.append(f"DeepCORO-JEPA: the {side + ' coronary' if side else 'coronary'} side was not assessed in this"
@@ -231,8 +245,10 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
         if not isinstance(entry, dict):
             warnings.append(f"{ROLES[role]['label']}: result not readable")
             continue
-        if "error" in entry:
-            warnings.append(f"{ROLES[role]['label']}: {REFUSALS.get(entry.get('error'), REFUSALS['unavailable'])}")
+        code = entry.get("error")
+        if code not in (None, ""):
+            text = REFUSALS.get(code, REFUSALS["unavailable"]) if isinstance(code, str) else REFUSALS["unavailable"]
+            warnings.append(f"{ROLES[role]['label']}: {text}")
             continue
         model_id = entry.get("modelId")
         if model_id not in ROLES[role]["modelIds"]:

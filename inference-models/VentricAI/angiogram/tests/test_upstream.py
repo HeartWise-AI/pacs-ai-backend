@@ -214,7 +214,7 @@ def test_a_jepa_value_that_is_not_true_false_is_not_read_as_no():
     cols, _, warnings, _ = upstream.derive(_jepa(result))
     assert math.isnan(cols["ai_occlusion_any_aki"])
     assert cols["ai_thrombus_any_aki"] == 0.0 and cols["ai_stenosis_burden"] == pytest.approx(0.17)
-    assert any("total occlusion not used" in w and "cto is not true/false" in w for w in warnings)
+    assert any("total occlusion (AKI) not used" in w and "cto is not true/false" in w for w in warnings)
 
 
 def test_an_older_jepa_result_without_lesion_heads_keeps_its_stenosis_burden():
@@ -226,7 +226,8 @@ def test_an_older_jepa_result_without_lesion_heads_keeps_its_stenosis_burden():
     assert cols["ai_stenosis_burden"] == pytest.approx(0.17) and "jepa" in sources
     assert all(math.isnan(cols[f"ai_{c}_{v}"]) for v in upstream.VERSIONS
                for c in ("calcif_burden", "occlusion_any", "thrombus_any"))
-    assert any("calcification burden not used" in w for w in warnings)
+    assert any("calcification burden (AKI) not used" in w for w in warnings)
+    assert not any("side was not assessed" in w for w in warnings)
 
 
 def test_a_run_without_video_or_a_missing_segment_is_reported():
@@ -252,3 +253,48 @@ def test_a_typed_calcification_burden_must_fit_both_models():
     info = json.dumps(json.loads((ROOT / "data" / "model_info.json").read_text()), ensure_ascii=False)
     assert f"Calcification burden (0–{hi:g})" in info and "0–15" not in info
     assert logic.COUNT_LIMITS["calcif_segments_macehf"] == len(upstream.AI_RULES["macehf"]["calcif_burden"]["heads"])
+
+
+def test_the_real_jepa_no_video_answer_is_reported_as_no_video():
+    cols, sources, warnings, _ = upstream.derive(_jepa(
+        {"diagnosis": "No video could be extracted from the current DICOM series", "predictions": {}}))
+    assert warnings == ["DeepCORO-JEPA: the run read no video; its values are not used"]
+    assert all(math.isnan(v) for v in cols.values()) and "jepa" in sources
+
+
+def test_every_flag_is_checked_even_after_a_yes():
+    result = jepa_result()
+    heads = [upstream._segment_name(h) for h in upstream.AI_RULES["aki"]["occlusion_any"]["heads"]]
+    result["predictions"]["segments"][heads[0]]["cto"] = True
+    result["predictions"]["segments"][heads[-1]]["cto"] = None
+    cols, _, warnings, _ = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_occlusion_any_aki"])
+    assert any("total occlusion (AKI) not used" in w for w in warnings)
+
+
+@pytest.mark.parametrize("code", [{"code": "not_found"}, ["x"], 3])
+def test_an_error_that_is_not_a_known_string_is_a_fixed_warning(code):
+    _, sources, warnings, _ = upstream.derive({"cathef": {"jobId": "job-c", "error": code}})
+    assert not sources and warnings == ["CathEF-CLIP: " + upstream.REFUSALS["unavailable"]]
+
+
+@pytest.mark.parametrize("code", [None, ""])
+def test_an_empty_error_does_not_refuse_a_result(code):
+    cols, sources, warnings, _ = upstream.derive({"cathef": {**upstream_results()["cathef"], "error": code}})
+    assert warnings == [] and "cathef" in sources and cols["ai_lvef_pct_aki"] == 54.2
+
+
+def test_a_segment_only_one_version_reads_names_that_version(client):
+    aki_only = sorted({upstream._segment_name(h) for h in upstream.AI_RULES["aki"]["calcif_burden"]["heads"]}
+                      - {upstream._segment_name(h) for h in upstream.AI_RULES["macehf"]["calcif_burden"]["heads"]})
+    assert aki_only, "the AKI rules read a segment the MACE/HF rules do not"
+    result = jepa_result()
+    del result["predictions"]["segments"][aki_only[0]]["calcif_prob"]
+    cols, _, warnings, _ = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_calcif_burden_aki"]) and cols["ai_calcif_burden_macehf"] == pytest.approx(13 * 0.002)
+    assert any("calcification burden (AKI) not used" in w for w in warnings)
+    assert not any("MACE/HF" in w for w in warnings)
+    # the preview shows the value the MACE/HF model uses rather than blank
+    r = client.post("/inference/derive-inputs", json={"upstreamResults": _jepa(result)})
+    field = r.json()["data"]["fields"]["ai_calcif_burden"]
+    assert field["value"] == pytest.approx(13 * 0.002) and field["columns"]["ai_calcif_burden_aki"] is None
