@@ -3,12 +3,13 @@ package repository
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/inference/domain/entity"
@@ -125,4 +126,76 @@ func TestModelPowerSessionRepositoryAgainstPostgreSQL(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, sessions[0].LastUsedAt.Equal(at.Add(time.Hour)))
 	require.Equal(t, "u1", sessions[0].WokenBy)
+
+	// The container start is kept to the microsecond and survives writes
+	// without one.
+	require.Nil(t, sessions[0].StartedAt)
+	started := at.Add(1234567 * time.Microsecond)
+	used.StartedAt = &started
+	require.NoError(t, repository.TouchModelPowerSession(ctx, used))
+	moved, err = repository.MoveModelPowerSession(ctx, entity.ModelPowerWaking, powerSession("c", entity.ModelPowerRunning, 0, at))
+	require.NoError(t, err)
+	require.True(t, moved)
+	sessions, err = repository.LoadModelPowerSessions(ctx)
+	require.NoError(t, err)
+	require.True(t, sessions[0].StartedAt.Equal(started))
+
+	// Adoption opens a running session once.
+	adopted := powerSession("d", entity.ModelPowerRunning, 0, at)
+	adopted.StartedAt = &started
+	for _, want := range []bool{true, false} {
+		opened, err := repository.AdoptModelPowerSession(ctx, adopted)
+		require.NoError(t, err)
+		require.Equal(t, want, opened)
+	}
+}
+
+// Same database; also needs migrations 000001 to 000009.
+func TestHasActiveModelRunAgainstPostgreSQL(t *testing.T) {
+	url := os.Getenv("TEST_POSTGRES_URL")
+	if url == "" {
+		t.Skip("TEST_POSTGRES_URL not set")
+	}
+	db, err := sqlx.Connect("postgres", url)
+	require.NoError(t, err)
+	defer db.Close()
+	tx, err := db.Beginx()
+	require.NoError(t, err)
+	defer tx.Rollback()
+	// Only the two tables' own columns matter here.
+	_, err = tx.Exec(`SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+	_, err = tx.Exec(`INSERT INTO ingestion_jobs (id, tenant_id, dicom_modality, container_id, model_id, model_name, model_version, modalities, schedule_start_timestamp, schedule_end_timestamp, status)
+		VALUES ('mp-job', 't1', 'DX', 'container-a', 'm', 'Job-Name', '1', '{DX}', now(), now(), 'STOPPED')`)
+	require.NoError(t, err)
+	repository := &ModelPowerSessionRepository{DB: tx}
+	ctx := context.Background()
+	active := func(tenant, container string, names ...string) bool {
+		found, err := repository.HasActiveModelRun(ctx, tenant, container, names, time.Now().Add(-24*time.Hour))
+		require.NoError(t, err)
+		return found
+	}
+	for _, status := range []string{"pending", "queued", "running", "completed", "failed", "skipped", "cancelled"} {
+		_, err = tx.Exec(`DELETE FROM ingestion_processing_jobs`)
+		require.NoError(t, err)
+		_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status) VALUES ('mp-1', 'mp-c', 't1', 'Job-Name', CAST($1 AS inference_ingestion_processing_job_status))`, status)
+		require.NoError(t, err)
+		want := status == "pending" || status == "queued" || status == "running"
+		require.Equal(t, want, active("t1", "x", "other", "Job-Name"), "%s by name", status)
+		require.Equal(t, want, active("t1", "container-a", "other"), "%s by the container of its job", status)
+		require.False(t, active("t1", "container-b", "other"))
+		require.False(t, active("t2", "container-a", "Job-Name"))
+	}
+	_, err = tx.Exec(`UPDATE ingestion_processing_jobs SET status = 'running', updated_at = now() - interval '25 hours'`)
+	require.NoError(t, err)
+	require.False(t, active("t1", "container-a", "Job-Name"), "abandoned")
+	// Among many finished executions the query reads the unfinished ones only.
+	_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status)
+		SELECT 'mp-' || n, 'mp-c' || n, 't1', 'Job-Name', 'completed' FROM generate_series(2, 5000) AS n`)
+	require.NoError(t, err)
+	_, err = tx.Exec(`ANALYZE ingestion_processing_jobs`)
+	require.NoError(t, err)
+	var plan []string
+	require.NoError(t, tx.Select(&plan, "EXPLAIN "+activeModelRun, "t1", pq.Array([]string{"a"}), "container-a", time.Now()))
+	require.Contains(t, strings.Join(plan, "\n"), "idx_ingestion_processing_jobs_active_model")
 }

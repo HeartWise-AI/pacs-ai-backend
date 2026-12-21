@@ -7,6 +7,7 @@ func TestModelPowerTransitionTable(t *testing.T) {
 		{ModelPowerSleeping, ModelPowerWaking}:       true,
 		{ModelPowerWaking, ModelPowerRunning}:        true,
 		{ModelPowerWaking, ModelPowerUnavailable}:    true,
+		{ModelPowerWaking, ModelPowerSleeping}:       true,
 		{ModelPowerRunning, ModelPowerIdleStopping}:  true,
 		{ModelPowerRunning, ModelPowerSleeping}:      true,
 		{ModelPowerIdleStopping, ModelPowerSleeping}: true,

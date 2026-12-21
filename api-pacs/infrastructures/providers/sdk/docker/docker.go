@@ -449,6 +449,7 @@ func (d *DockerSDK) GetContainerInfo(ctx context.Context, containerID string) (t
 		Name:           containerJSON.Name,
 		Lifecycle:      types.LifecycleFromStatus(types.Status(containerJSON.State.Status)),
 		StartedAt:      startedAtTime,
+		RestartCount:   containerJSON.RestartCount,
 		FinishedAt:     finishedAtTime,
 	}, nil
 }

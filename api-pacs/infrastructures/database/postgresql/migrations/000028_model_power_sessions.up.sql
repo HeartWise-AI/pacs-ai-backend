@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS model_power_sessions (
     woken_by        TEXT NOT NULL DEFAULT '',
     woken_at        TIMESTAMPTZ NOT NULL,
     last_used_at    TIMESTAMPTZ NOT NULL,
+    -- Docker's start time of the container this session covers. Null until the
+    -- start is seen. A container started again since is never stopped.
+    started_at      TIMESTAMPTZ,
     CONSTRAINT model_power_sessions_state_check
         CHECK (state IN ('waking', 'running', 'idle_stopping', 'unavailable')),
     -- GPU memory is reserved while waking, and only then.
