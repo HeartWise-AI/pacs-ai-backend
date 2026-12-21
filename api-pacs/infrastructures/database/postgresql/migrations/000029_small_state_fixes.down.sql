@@ -11,6 +11,8 @@ ALTER TABLE ingestion_jobs ALTER COLUMN status TYPE inference_ingestion_job_stat
 DROP TYPE inference_ingestion_job_status_old;
 COMMIT;
 
+DROP INDEX IF EXISTS ix_iam_account_links_active_user;
+
 BEGIN;
 DROP TRIGGER IF EXISTS trigger_medlog_outbox_guard_status ON medlog_outbox;
 DROP FUNCTION IF EXISTS medlog_outbox_guard_status();

@@ -195,7 +195,7 @@ func (users *credentialUserRepository) InsertTenantUserEmailInvite(context.Conte
 	return nil
 }
 
-func (users *credentialUserRepository) UpdateTenantUserEmailInvite(context.Context, repositoryTypes.UpdateTenantUserEmailInvite) error {
+func (users *credentialUserRepository) ChangeTenantUserEmailInvite(context.Context, string, string, func(*entity.UserEmailInvite) error) error {
 	users.updateInviteCalls++
 	return nil
 }

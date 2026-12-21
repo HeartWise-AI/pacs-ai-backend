@@ -6,6 +6,7 @@
 -- 2. ingestion_jobs.status gains PAUSED_FOR_DEPLOY, and paused_from_status
 --    keeps the status to go back to. A deployment that is running while this
 --    migration is applied still resumes its STOPPED jobs (see 000022).
+-- 3. iam_account_links: an index to revoke the links of a deleted user.
 --
 -- Each phase is its own short transaction: the backfill takes row locks only,
 -- so jobs keep writing their events while it runs. Every step can be run again.
@@ -114,3 +115,7 @@ ALTER TABLE ingestion_jobs DROP CONSTRAINT IF EXISTS ingestion_jobs_pause_check;
 ALTER TABLE ingestion_jobs ADD CONSTRAINT ingestion_jobs_pause_check CHECK (
     (status::text = 'PAUSED_FOR_DEPLOY') = (paused_from_status IS NOT NULL)
     AND (paused_from_status IS NULL OR paused_from_status::text IN ('RUNNING', 'STOPPED')));
+
+-- One row per linked user: small table, short lock.
+CREATE INDEX IF NOT EXISTS ix_iam_account_links_active_user
+    ON iam_account_links (tenant_id, pacs_user_id) WHERE revoked_at IS NULL;

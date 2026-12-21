@@ -187,6 +187,7 @@ type GetTenantUserEmailInviteResponse struct {
 	TenantID   string  `json:"tenantId"`
 	Code       string  `json:"code"`
 	Email      string  `json:"email"`
+	Status     string  `json:"status"`
 	ExpiresAt  uint64  `json:"expiresAt"`
 	VerifiedAt *uint64 `json:"verifiedAt"`
 	CreatedAt  uint64  `json:"createdAt"`

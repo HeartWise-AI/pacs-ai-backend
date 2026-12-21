@@ -1025,6 +1025,9 @@ func (k *kernel) userCommandServiceContainer() *userService.UserCommandService {
 		MailgunSDKInterface:                  mailgunSDK,
 		PolicyCatalog:                        userService.PolicyCatalogFromEnvironment(),
 	}
+	if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+		service.AccountLinks = &iamRepository.AccountLinkRepository{DB: postgresqlDBHanddler.Conn}
+	}
 
 	return service
 }

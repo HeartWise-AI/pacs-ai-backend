@@ -27,10 +27,9 @@ type UserCommandRepositoryInterface interface {
 	UpdateTenantUserPassword(ctx context.Context, data repositoryTypes.UpdateTenantUserPassword) error
 	// UpdateTenantUserConsent updates a tenant user consent
 	UpdateTenantUserConsent(ctx context.Context, data repositoryTypes.UpdateTenantUserConsent) error
-	// UpdateTenantUserEmailInvite updates a tenant user email invite
-	UpdateTenantUserEmailInvite(ctx context.Context, data repositoryTypes.UpdateTenantUserEmailInvite) error
-	// UpdateTenantUserEmailInviteVerifiedAt updates the user email invite verified at
-	UpdateTenantUserEmailInviteVerifiedAt(ctx context.Context, ID string) error
+	// ChangeTenantUserEmailInvite reads an invite of the tenant, applies change and writes it back in one
+	// transaction. An error of change is returned as is and nothing is written; change may run more than once.
+	ChangeTenantUserEmailInvite(ctx context.Context, tenantID, ID string, change func(invite *entity.UserEmailInvite) error) error
 	// UpsertUserMetadata upserts user metadata
 	UpsertUserMetadata(ctx context.Context, data repositoryTypes.UpsertUserMetadata) error
 	// UpdateUserViewerTourCompletedAt sets or clears the viewer tour completion time
