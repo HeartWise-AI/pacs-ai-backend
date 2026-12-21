@@ -3,7 +3,7 @@
 -- upload query without these columns.
 --
 -- Kept: every open upload, and the latest closed one of each study. Lost: the
--- older rows of a study uploaded more than once (with the same uploader) and
+-- older rows of a study uploaded more than once in a tenant, and
 -- promoted rows, which the previous build deleted; migrating up again does not
 -- bring them back.
 --
