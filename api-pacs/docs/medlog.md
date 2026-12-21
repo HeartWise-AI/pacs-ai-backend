@@ -85,7 +85,10 @@ field is rejected.
   Retention is `MEDLOG_RETENTION_DAYS`: the default is 183 and the minimum is
   183 (six months). Choosing the final retention is still open.
 - **Verify a chain.** Run `docker exec api-pacs api-pacs medlog-verify <tenant>`.
-  It prints a JSON report and exits 0 when the chain is OK.
+  It prints a JSON report and exits 0 when the chain is OK. It fails when an
+  event has waited over a minute to be chained (`pending_over_a_minute`) or to
+  reach Elasticsearch (`missing_from_elasticsearch`), so also while the worker
+  or Elasticsearch is down.
 - **Handle set-aside events.** `medlog_outbox.status` is `pending`, `chained`,
   `shipped`, `set_aside` or `acknowledged` (moves: `internal/medlog/status.go`,
   enforced by migration 000029). `medlog-verify` fails while a tenant has
@@ -95,6 +98,10 @@ field is rejected.
     is fixed (parent first); it takes the next place in the chain;
   - `api-pacs medlog-acknowledge <tenant> <event-id> "<reason>"` closes it for
     good. The report still counts it under `acknowledged`.
+
+  An api-pacs older than migration 000029 cannot set an event aside after it:
+  its chain step fails and is retried, and the events wait until the new version
+  starts.
 - **Check counts.** Every job should have one `inference-start` per execution
   and one `human-output` per terminal state:
 

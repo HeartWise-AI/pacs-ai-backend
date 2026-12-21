@@ -225,6 +225,11 @@ func (emptySource) Next(context.Context) ([]byte, error) { return nil, nil }
 
 func mockVerify(t *testing.T, setAside, acknowledged, noStart, noOutput int) VerifyReport {
 	t.Helper()
+	return mockVerifyMissing(t, 0, 0, setAside, acknowledged, noStart, noOutput)
+}
+
+func mockVerifyMissing(t *testing.T, missing, pending, setAside, acknowledged, noStart, noOutput int) VerifyReport {
+	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +237,7 @@ func mockVerify(t *testing.T, setAside, acknowledged, noStart, noOutput int) Ver
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT last_seq FROM medlog_chain")).WillReturnRows(sqlmock.NewRows([]string{"last_seq"}).AddRow(0))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM medlog_outbox WHERE tenant_id = $1")).
-		WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d", "e"}).AddRow(0, setAside, acknowledged, 0, ""))
+		WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d", "e", "f"}).AddRow(0, setAside, acknowledged, missing, pending, ""))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ingestion_processing_jobs j, since")).WithArgs("tenant-a").
 		WillReturnRows(sqlmock.NewRows([]string{"a", "b"}).AddRow(noStart, noOutput))
 	report, err := Verify(context.Background(), sqlx.NewDb(db, "sqlmock"), "tenant-a", emptySource{})

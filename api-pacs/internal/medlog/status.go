@@ -108,6 +108,17 @@ func setAsideFacts(tenantID string, raw []byte) any {
 				source.ReasonCodes[i] = reasonCode(reason)
 			}
 		}
+		if strings.TrimSpace(source.SkipReasonCode) != "" {
+			source.SkipReasonCode = reasonCode(source.SkipReasonCode)
+		}
+		for key, value := range source.Local {
+			if !localPattern.MatchString(key) {
+				// Neither the name nor the value was checked: keep that there
+				// was a field, as hashes.
+				delete(source.Local, key)
+				source.Local["x-h_"+shortHash(key)] = "h-" + shortHash(fmt.Sprint(value))
+			}
+		}
 		source.Pseudonymised = true
 	}
 	return string(encodeJSON(source))

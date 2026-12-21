@@ -139,8 +139,12 @@ func reasonCode(value string) string {
 	if codePattern.MatchString(value) {
 		return value
 	}
+	return "h-" + shortHash(value)
+}
+
+func shortHash(value string) string {
 	sum := sha256.Sum256([]byte(value))
-	return "h-" + hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:8])
 }
 
 // OutboxRow is one unchained outbox row.

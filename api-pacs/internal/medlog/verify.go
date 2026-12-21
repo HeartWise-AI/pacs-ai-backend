@@ -38,9 +38,12 @@ type VerifyReport struct {
 	// only the first is a problem.
 	SetAside     int `json:"set_aside"`
 	Acknowledged int `json:"acknowledged"`
-	// Missing counts events shipped over a minute ago that come after the
-	// end of the stored chain: they should be in Elasticsearch.
+	// Missing counts events chained or shipped over a minute ago that come
+	// after the end of the stored chain: they should be in Elasticsearch.
 	Missing int `json:"missing_from_elasticsearch"`
+	// Pending counts events that wait for over a minute for their place in
+	// the chain: the worker is stopped or stuck.
+	Pending int `json:"pending_over_a_minute"`
 	// JobsWithoutStart counts processing jobs created since the tenant's log
 	// began that have no inference-start, and FinishedJobsWithoutOutput the
 	// finished ones that have no human-output: the job trigger (migration
@@ -54,9 +57,9 @@ type VerifyReport struct {
 
 // Verify walks a tenant's whole chain from its first event, checks every
 // hash and link and validates every document. It then checks that the last
-// stored event is the one the database chained at that seq, and that no
-// event shipped more than a minute ago is missing after it. Events chained
-// during the walk are not an error.
+// stored event is the one the database chained at that seq, that no event
+// chained more than a minute ago is missing after it, and that none waits
+// longer than that to be chained. Newer events are not an error.
 func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSource) (VerifyReport, error) {
 	report := VerifyReport{TenantID: tenantID}
 	verifier := NewVerifier(0, GenesisHash)
@@ -87,9 +90,10 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
 			       COUNT(*) FILTER (WHERE status = 'set_aside'),
 			       COUNT(*) FILTER (WHERE status = 'acknowledged'),
-			       COUNT(*) FILTER (WHERE chain_seq > $2 AND shipped_at < now() - interval '1 minute'),
+			       COUNT(*) FILTER (WHERE chain_seq > $2 AND COALESCE(shipped_at, received_time) < now() - interval '1 minute'),
+			       COUNT(*) FILTER (WHERE status = 'pending' AND created_at < now() - interval '1 minute'),
 			       COALESCE(MAX(hash) FILTER (WHERE chain_seq = $2), '')
-			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Acknowledged, &report.Missing, &databaseHash); err != nil {
+			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Acknowledged, &report.Missing, &report.Pending, &databaseHash); err != nil {
 			return report, err
 		}
 		if err := db.QueryRowxContext(ctx, jobCoverageQuery, tenantID).Scan(&report.JobsWithoutStart, &report.FinishedJobsWithoutOutput); err != nil {
@@ -105,7 +109,9 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 	case db != nil && report.LastSeq > 0 && databaseHash != report.LastHash:
 		report.Problem = fmt.Sprintf("event %d differs from the one the database chained", report.LastSeq)
 	case report.Missing > 0:
-		report.Problem = fmt.Sprintf("%d shipped events are missing from Elasticsearch after seq %d", report.Missing, report.LastSeq)
+		report.Problem = fmt.Sprintf("%d chained events are missing from Elasticsearch after seq %d", report.Missing, report.LastSeq)
+	case report.Pending > 0:
+		report.Problem = fmt.Sprintf("%d events wait for over a minute to enter the chain", report.Pending)
 	case report.SetAside > 0:
 		// A set-aside event has no place in the chain, so it leaves no gap: the
 		// log lacks it until it is requeued. Once acknowledged, someone knows.

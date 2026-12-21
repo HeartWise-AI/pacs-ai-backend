@@ -315,7 +315,7 @@ func (d *Document) Validate(now time.Time) error {
 	}
 	for key := range d.X {
 		if !localPattern.MatchString(key) {
-			return invalid("local field %q must be x-<name>", key)
+			return invalid("a local field is not named x-<name>") // the name is not logged
 		}
 	}
 	return nil
