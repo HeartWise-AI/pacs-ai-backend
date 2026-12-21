@@ -313,7 +313,7 @@ func (service *HandoffService) ExchangeHandoff(ctx context.Context, code, client
 		return ExchangeHandoffResult{}, ErrHandoffNotAllowed
 	}
 	// Read before the profile, as password login does: a revoke from here on
-	// also ends the session created below.
+	// also refuses the session created below.
 	epoch, err := service.Sessions.GetUserSessionEpoch(ctx, record.TenantID, record.PacsUserID)
 	if err != nil {
 		return ExchangeHandoffResult{}, ErrHandoffUnavailable
@@ -330,7 +330,7 @@ func (service *HandoffService) ExchangeHandoff(ctx context.Context, code, client
 		UserID:              user.ID,
 		Role:                user.Role,
 		ExpireTimeInSeconds: entity.ExpireTimeInSeconds,
-		Epoch:               &epoch,
+		Epoch:               epoch,
 	}); err != nil {
 		if err.Error() == apiError.AccountSuspended {
 			return ExchangeHandoffResult{}, ErrHandoffNotAllowed

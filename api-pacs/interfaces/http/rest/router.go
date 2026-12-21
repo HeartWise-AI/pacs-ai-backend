@@ -124,12 +124,6 @@ func mountChatFeedbackAdminRoutes(r chi.Router, canView func(http.Handler) http.
 	r.With(canView).Get("/feedback/{feedbackID}", handlers.get)
 }
 
-// mountIAMLogoutRoute exposes sign-out for the caller's own session. It has no
-// policy guard: a user who declines the policies must still be able to leave.
-func mountIAMLogoutRoute(r chi.Router, authenticate func(http.Handler) http.Handler, logout http.HandlerFunc) {
-	r.With(authenticate).Post("/logout", logout)
-}
-
 type iamHandoffHandlers struct {
 	exchange http.HandlerFunc
 	link     http.HandlerFunc
@@ -416,7 +410,7 @@ func (router *router) InitRouter() *chi.Mux {
 			// iam module
 			r.Route("/iam", func(r chi.Router) {
 				r.Post("/login", iamCommandController.LoginTenantUser)
-				mountIAMLogoutRoute(r, iamMiddleware.TokenSessionAuthGuard, iamCommandController.LogoutTenantUser)
+				r.Post("/logout", iamCommandController.LogoutTenantUser)
 				r.Post("/forgot-password", iamCommandController.ForgotTenantUserPassword)
 				r.Post("/verify-email", iamCommandController.VerifyTenantUserEmail)
 				mountIAMHandoffRoutes(r, iamMiddleware.TokenSessionAuthGuard, iamHandoffHandlers{

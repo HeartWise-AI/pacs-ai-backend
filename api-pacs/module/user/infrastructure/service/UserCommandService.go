@@ -128,7 +128,7 @@ func (service *UserCommandService) ChangeTenantUserAccess(ctx context.Context, d
 			return err
 		}
 		rollbackMarker := markerCreated && previousState != userEntity.AccountAccessSuspended
-		if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
+		if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
 			service.clearSuspensionMarkerAfterFailure(transitionContext, data.TenantID, target.ID, rollbackMarker)
 			service.logAccountAccessAudit(transitionContext, data, target, "REJECTED", err.Error())
 			return err
@@ -371,7 +371,7 @@ func (service *UserCommandService) DeleteTenantUser(ctx context.Context, data ty
 		return err
 	}
 	rollbackMarker := markerCreated && previousState != userEntity.AccountAccessSuspended
-	if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, user.ID); err != nil {
+	if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, user.ID); err != nil {
 		service.clearSuspensionMarkerAfterFailure(transitionContext, data.TenantID, user.ID, rollbackMarker)
 		return err
 	}
@@ -807,7 +807,7 @@ func (service *UserCommandService) UpdateTenantUser(ctx context.Context, data ty
 	// Sessions are revoked after the write so that a sign-in that read the
 	// previous role cannot leave a session behind.
 	if target.Role != data.Role {
-		if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
+		if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
 			return err
 		}
 	}
@@ -874,8 +874,15 @@ func (service *UserCommandService) UpdateTenantUserPassword(ctx context.Context,
 		return "", err
 	}
 
-	if err := service.IAMCommandServiceInterface.RevokeUserSessions(ctx, data.TenantID, data.ID); err != nil {
+	epoch, err := service.IAMCommandServiceInterface.RevokeUserSessions(ctx, data.TenantID, data.ID)
+	if err != nil {
 		log.Printf("[security] event=password_change_session_revocation_failed tenant_id=%s user_id=%s error=%v", data.TenantID, data.ID, err)
+		return "", err
+	}
+	// Read again: the role may have changed while the identity provider was
+	// called. A change after this read raises the epoch and refuses the session.
+	user, err = service.UserQueryRepositoryInterface.SelectTenantUserByID(ctx, data.TenantID, data.ID)
+	if err != nil {
 		return "", err
 	}
 
@@ -886,6 +893,7 @@ func (service *UserCommandService) UpdateTenantUserPassword(ctx context.Context,
 		UserID:              data.ID,
 		Role:                user.Role,
 		ExpireTimeInSeconds: iamEntity.ExpireTimeInSeconds,
+		Epoch:               epoch,
 	})
 	if err != nil {
 		return "", err

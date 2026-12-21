@@ -193,15 +193,26 @@ func (service *IAMCommandService) LoginTenantUser(ctx context.Context, data type
 		ClientIP: strings.TrimSpace(data.ClientIP),
 	}
 
+	// Read before the password is checked, when the user is not known yet: a
+	// revoke from here on has a higher number, so it also ends this sign-in.
+	revocations, err := service.IAMCommandRepositoryInterface.GetRevocationSequence()
+	if err != nil {
+		return "", newLoginError(apiError.LoginProtectionUnavailable, false, 0)
+	}
+
 	userID, challengeRequired, err := service.authenticatePassword(ctx, data, signals)
 	if err != nil {
 		return "", err
 	}
 
-	// Read before the profile: a suspension, role change or password change
-	// from here on also ends the session this sign-in is about to create.
+	// From here to the write, SetTokenSession refuses an epoch that moved.
 	epoch, err := service.GetUserSessionEpoch(ctx, data.TenantID, userID)
 	if err != nil {
+		return "", newLoginError(apiError.LoginProtectionUnavailable, challengeRequired, 0)
+	}
+
+	if epoch > revocations {
+		log.Printf("[security] event=login_superseded_by_revoke tenant_id=%s", data.TenantID)
 		return "", newLoginError(apiError.LoginProtectionUnavailable, challengeRequired, 0)
 	}
 
@@ -224,7 +235,7 @@ func (service *IAMCommandService) LoginTenantUser(ctx context.Context, data type
 		UserID:              user.ID,
 		Role:                user.Role,
 		ExpireTimeInSeconds: entity.ExpireTimeInSeconds,
-		Epoch:               &epoch,
+		Epoch:               epoch,
 	})
 	if err != nil {
 		if err.Error() == apiError.AccountSuspended {
@@ -551,7 +562,7 @@ func (service *IAMCommandService) ClearUserSuspension(_ context.Context, tenantI
 	return service.IAMCommandRepositoryInterface.ClearUserSuspension(tenantID, userID)
 }
 
-func (service *IAMCommandService) RevokeUserSessions(_ context.Context, tenantID, userID string) error {
+func (service *IAMCommandService) RevokeUserSessions(_ context.Context, tenantID, userID string) (int64, error) {
 	return service.IAMCommandRepositoryInterface.RevokeUserSessions(tenantID, userID)
 }
 
@@ -566,7 +577,7 @@ func (service *IAMCommandService) RefreshTokenSession(_ context.Context, session
 	if err != nil {
 		return err
 	}
-	if !state.CanBecome(entity.SessionActive) {
+	if state != entity.SessionActive {
 		return errors.New(apiError.UnauthorizedAccess)
 	}
 	return nil
@@ -574,11 +585,15 @@ func (service *IAMCommandService) RefreshTokenSession(_ context.Context, session
 
 // LogoutTenantUser deletes the caller's session, so its token stops working
 // everywhere at once. The user's other sessions are kept.
-func (service *IAMCommandService) LogoutTenantUser(_ context.Context, data types.LogoutTenantUser) error {
-	if err := service.IAMCommandRepositoryInterface.DeleteTokenSession(data.SessionID); err != nil {
+func (service *IAMCommandService) LogoutTenantUser(_ context.Context, sessionID string, session entity.TokenSession) error {
+	state, err := service.IAMCommandRepositoryInterface.EndTokenSession(sessionID, session)
+	if err != nil {
 		return err
 	}
-	log.Printf("[security] event=session_signed_out tenant_id=%s user_id=%s", data.TenantID, data.UserID)
+	if state != entity.SessionActive {
+		return errors.New(apiError.UnauthorizedAccess)
+	}
+	log.Printf("[security] event=session_signed_out tenant_id=%s user_id=%s", session.TenantID, session.UserID)
 	return nil
 }
 

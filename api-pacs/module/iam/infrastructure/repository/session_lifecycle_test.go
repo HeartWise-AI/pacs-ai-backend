@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -19,9 +20,8 @@ import (
 	repositoryTypes "api-pacs/module/iam/infrastructure/repository/types"
 )
 
-const lifecycleTenant = "tenant-lifecycle"
-
 type sessionLifecycle struct {
+	tenant  string
 	redis   *redisdb.RedisDBHandler
 	command *IAMCommandRepository
 	query   *IAMQueryRepository
@@ -32,10 +32,17 @@ type sessionLifecycle struct {
 func newSessionLifecycle(t *testing.T) sessionLifecycle {
 	t.Helper()
 	handler := &redisdb.RedisDBHandler{}
-	_, err := handler.Connect("localhost:6379", "", 1)
+	_, err := handler.Connect("localhost:6379", os.Getenv("REDIS_PASSWORD"), 1)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = handler.Client.Close() })
+	tenantID := ksuid.New().String()
+	t.Cleanup(func() {
+		// Epochs and suspension markers never expire. Sessions do.
+		keys, _ := handler.Client.Keys("iam:*:" + tenantID + ":*").Result()
+		handler.Client.Del(append(keys, "unused")...)
+		_ = handler.Client.Close()
+	})
 	return sessionLifecycle{
+		tenant:  tenantID,
 		redis:   handler,
 		command: &IAMCommandRepository{RedisDBHandlerInterface: handler},
 		query:   &IAMQueryRepository{RedisDBHandlerInterface: handler},
@@ -45,8 +52,15 @@ func newSessionLifecycle(t *testing.T) sessionLifecycle {
 func (lifecycle sessionLifecycle) issue(t *testing.T, userID string) string {
 	t.Helper()
 	sessionID := ksuid.New().String()
-	require.NoError(t, lifecycle.command.SetTokenSession(sessionData(sessionID, userID)))
+	require.NoError(t, lifecycle.command.SetTokenSession(lifecycle.data(sessionID, userID)))
 	return sessionID
+}
+
+func (lifecycle sessionLifecycle) revoke(t *testing.T, userID string) int64 {
+	t.Helper()
+	epoch, err := lifecycle.command.RevokeUserSessions(lifecycle.tenant, userID)
+	require.NoError(t, err)
+	return epoch
 }
 
 func (lifecycle sessionLifecycle) read(t *testing.T, sessionID string) entity.TokenSession {
@@ -71,21 +85,24 @@ func (lifecycle sessionLifecycle) lapse(t *testing.T, sessionID string) {
 	}, time.Second, time.Millisecond)
 }
 
-func sessionData(sessionID, userID string) repositoryTypes.SetTokenSession {
+func (lifecycle sessionLifecycle) data(sessionID, userID string) repositoryTypes.SetTokenSession {
 	return repositoryTypes.SetTokenSession{
-		SessionID: sessionID, TenantID: lifecycleTenant, UserID: userID, Role: entity.UserRole,
+		SessionID: sessionID, TenantID: lifecycle.tenant, UserID: userID, Role: entity.UserRole,
 		ExpireTimeInSeconds: entity.ExpireTimeInSeconds,
 	}
 }
 
 // TestSessionTransitions drives Redis from every state towards every state. A
-// move in the table lands there; any other move never yields a usable session.
+// move in the table lands there; any other move leaves the state as it was. A
+// token that was never issued reads as expired: Redis holds neither.
 func TestSessionTransitions(t *testing.T) {
 	allowed := map[[2]entity.SessionState]bool{
 		{entity.SessionNone, entity.SessionActive}:    true,
 		{entity.SessionActive, entity.SessionActive}:  true,
 		{entity.SessionActive, entity.SessionExpired}: true,
 		{entity.SessionActive, entity.SessionRevoked}: true,
+		// The expiry of a revoked record lapses and Redis drops it.
+		{entity.SessionRevoked, entity.SessionExpired}: true,
 	}
 	for _, from := range entity.SessionStates {
 		for _, to := range entity.SessionStates {
@@ -98,7 +115,7 @@ func TestSessionTransitions(t *testing.T) {
 				lifecycle := newSessionLifecycle(t)
 				userID := ksuid.New().String()
 				sessionID := ksuid.New().String()
-				session := entity.TokenSession{TenantID: lifecycleTenant, UserID: userID}
+				session := entity.TokenSession{TenantID: lifecycle.tenant, UserID: userID}
 				if from != entity.SessionNone {
 					sessionID = lifecycle.issue(t, userID)
 					session = lifecycle.read(t, sessionID)
@@ -107,25 +124,41 @@ func TestSessionTransitions(t *testing.T) {
 				case entity.SessionExpired:
 					lifecycle.lapse(t, sessionID)
 				case entity.SessionRevoked:
-					require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
+					lifecycle.revoke(t, userID)
+				}
+
+				before := from
+				if from == entity.SessionNone {
+					before = entity.SessionExpired
 				}
 
 				switch to {
 				case entity.SessionActive:
-					if from == entity.SessionNone {
-						require.NoError(t, lifecycle.command.SetTokenSession(sessionData(sessionID, userID)))
+					err := lifecycle.command.SetTokenSession(lifecycle.data(sessionID, userID))
+					switch from {
+					case entity.SessionNone:
+						require.NoError(t, err)
+					case entity.SessionActive, entity.SessionRevoked:
+						require.EqualError(t, err, apiError.SessionRevoked, "a token was issued twice")
+					case entity.SessionExpired:
+						// Redis forgot the token; that IDs are never reused is
+						// the caller's part (a fresh random ID per sign-in).
+						require.NoError(t, err)
+						return
 					}
 				case entity.SessionExpired:
-					lifecycle.lapse(t, sessionID)
+					if from == entity.SessionActive || from == entity.SessionRevoked {
+						lifecycle.lapse(t, sessionID)
+					}
 				case entity.SessionRevoked:
-					require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
+					lifecycle.revoke(t, userID)
 				}
 
 				state := lifecycle.refresh(t, sessionID, session)
 				if from.CanBecome(to) {
 					require.Equal(t, to, state)
 				} else {
-					require.NotEqual(t, entity.SessionActive, state)
+					require.Equal(t, before, state)
 				}
 			})
 		}
@@ -143,8 +176,8 @@ func TestRevokeBetweenReadAndRefresh(t *testing.T) {
 
 		record, err := lifecycle.redis.Get(sessionID)
 		require.NoError(t, err)
-		require.NoError(t, lifecycle.redis.Delete(sessionID)) // revoke
-		_, err = lifecycle.redis.SetIfKeyAbsent(userSuspensionKey(lifecycleTenant, userID), sessionID, record, time.Minute)
+		require.NoError(t, lifecycle.redis.Delete(sessionID))                        // revoke
+		_, err = lifecycle.redis.Client.Set(sessionID, record, time.Minute).Result() // refresh
 		require.NoError(t, err)
 
 		require.EqualValues(t, 1, lifecycle.redis.Client.Exists(sessionID).Val())
@@ -152,13 +185,14 @@ func TestRevokeBetweenReadAndRefresh(t *testing.T) {
 
 	for name, end := range map[string]func(lifecycle sessionLifecycle, sessionID, userID string) error{
 		"revoke": func(lifecycle sessionLifecycle, _, userID string) error {
-			return lifecycle.command.RevokeUserSessions(lifecycleTenant, userID)
+			_, err := lifecycle.command.RevokeUserSessions(lifecycle.tenant, userID)
+			return err
 		},
 		"logout": func(lifecycle sessionLifecycle, sessionID, _ string) error {
 			return lifecycle.command.DeleteTokenSession(sessionID)
 		},
 		"suspension": func(lifecycle sessionLifecycle, _, userID string) error {
-			_, err := lifecycle.command.SetUserSuspended(lifecycleTenant, userID)
+			_, err := lifecycle.command.SetUserSuspended(lifecycle.tenant, userID)
 			return err
 		},
 	} {
@@ -167,6 +201,7 @@ func TestRevokeBetweenReadAndRefresh(t *testing.T) {
 			userID := ksuid.New().String()
 			sessionID := lifecycle.issue(t, userID)
 			session := lifecycle.read(t, sessionID)
+			require.NoError(t, lifecycle.redis.Client.Expire(sessionID, time.Minute).Err())
 			before := lifecycle.redis.Client.PTTL(sessionID).Val()
 
 			require.NoError(t, end(lifecycle, sessionID, userID))
@@ -193,30 +228,33 @@ func TestRevokeEndsEverySessionOfThatUserOnly(t *testing.T) {
 	userID, otherID := ksuid.New().String(), ksuid.New().String()
 	first, second, other := lifecycle.issue(t, userID), lifecycle.issue(t, userID), lifecycle.issue(t, otherID)
 
-	require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
+	epoch := lifecycle.revoke(t, userID)
 
 	require.Equal(t, entity.SessionRevoked, lifecycle.refresh(t, first, lifecycle.read(t, first)))
 	require.Equal(t, entity.SessionRevoked, lifecycle.refresh(t, second, lifecycle.read(t, second)))
 	require.Equal(t, entity.SessionActive, lifecycle.refresh(t, other, lifecycle.read(t, other)))
 	// Password change signs the user in again right after the revoke.
-	fresh := lifecycle.issue(t, userID)
+	fresh := ksuid.New().String()
+	data := lifecycle.data(fresh, userID)
+	data.Epoch = epoch
+	require.NoError(t, lifecycle.command.SetTokenSession(data))
 	require.Equal(t, entity.SessionActive, lifecycle.refresh(t, fresh, lifecycle.read(t, fresh)))
 }
 
 // A sign-in that checked the account before a revoke, and writes its session
 // after it, must not leave a working session behind.
-func TestRevokeDuringSignInEndsTheNewSession(t *testing.T) {
+func TestRevokeDuringSignInRefusesTheNewSession(t *testing.T) {
 	lifecycle := newSessionLifecycle(t)
 	userID, sessionID := ksuid.New().String(), ksuid.New().String()
-	epoch, err := lifecycle.command.GetUserSessionEpoch(lifecycleTenant, userID)
+	epoch, err := lifecycle.command.GetUserSessionEpoch(lifecycle.tenant, userID)
 	require.NoError(t, err)
 
-	require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
-	data := sessionData(sessionID, userID)
-	data.Epoch = &epoch
-	require.NoError(t, lifecycle.command.SetTokenSession(data))
+	lifecycle.revoke(t, userID)
+	data := lifecycle.data(sessionID, userID)
+	data.Epoch = epoch
 
-	require.Equal(t, entity.SessionRevoked, lifecycle.refresh(t, sessionID, lifecycle.read(t, sessionID)))
+	require.EqualError(t, lifecycle.command.SetTokenSession(data), apiError.SessionRevoked)
+	require.Zero(t, lifecycle.redis.Client.Exists(sessionID).Val())
 }
 
 // A session written by the release before session epochs has no epoch field and
@@ -226,7 +264,7 @@ func TestSessionWrittenBeforeEpochsStaysValidUntilRevoked(t *testing.T) {
 	userID, sessionID := ksuid.New().String(), ksuid.New().String()
 	mac := hmac.New(sha256.New, sessionSigningKey())
 	var number [8]byte
-	for _, field := range []string{sessionID, lifecycleTenant, userID, entity.UserRole} {
+	for _, field := range []string{sessionID, lifecycle.tenant, userID, entity.UserRole} {
 		binary.BigEndian.PutUint64(number[:], uint64(len(field)))
 		mac.Write(number[:])
 		mac.Write([]byte(field))
@@ -234,7 +272,7 @@ func TestSessionWrittenBeforeEpochsStaysValidUntilRevoked(t *testing.T) {
 	binary.BigEndian.PutUint64(number[:], uint64(entity.SessionGeneration))
 	mac.Write(number[:])
 	record, err := json.Marshal(map[string]any{
-		"tenantId": lifecycleTenant, "userId": userID, "role": entity.UserRole,
+		"tenantId": lifecycle.tenant, "userId": userID, "role": entity.UserRole,
 		"generation": entity.SessionGeneration, "signature": base64.RawURLEncoding.EncodeToString(mac.Sum(nil)),
 	})
 	require.NoError(t, err)
@@ -242,19 +280,21 @@ func TestSessionWrittenBeforeEpochsStaysValidUntilRevoked(t *testing.T) {
 
 	require.Equal(t, entity.SessionActive, lifecycle.refresh(t, sessionID, lifecycle.read(t, sessionID)))
 
-	require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
+	lifecycle.revoke(t, userID)
 	require.Equal(t, entity.SessionRevoked, lifecycle.refresh(t, sessionID, lifecycle.read(t, sessionID)))
 }
 
 func TestSessionEpochIsSigned(t *testing.T) {
 	lifecycle := newSessionLifecycle(t)
 	userID := ksuid.New().String()
-	require.NoError(t, lifecycle.command.RevokeUserSessions(lifecycleTenant, userID))
-	sessionID := lifecycle.issue(t, userID)
+	current, sessionID := lifecycle.revoke(t, userID), ksuid.New().String()
+	data := lifecycle.data(sessionID, userID)
+	data.Epoch = current
+	require.NoError(t, lifecycle.command.SetTokenSession(data))
 	session := lifecycle.read(t, sessionID)
-	require.EqualValues(t, 1, session.Epoch)
+	require.Equal(t, current, session.Epoch)
 
-	for _, epoch := range []int64{0, 2} {
+	for _, epoch := range []int64{0, current + 1} {
 		session.Epoch = epoch
 		record, err := json.Marshal(session)
 		require.NoError(t, err)

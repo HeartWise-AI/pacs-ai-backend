@@ -209,14 +209,18 @@ func (middleware *IAMMiddleware) RequireAllModels(next http.Handler) http.Handle
 	})
 }
 
+// BearerToken returns the session token of a request, or "" without one.
+func BearerToken(r *http.Request) string {
+	return strings.TrimSpace(strings.Replace(r.Header.Get("Authorization"), "Bearer", "", 1))
+}
+
 // TokenSessionAuthGuard is the only session guard, for the API and for the
 // DICOMweb proxy. It accepts a session this server signed that is still valid
 // in Redis, and slides its expiry. Validity and refresh are one atomic step, so
 // a session revoked while a request is in flight is not brought back.
 func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorization := r.Header.Get("Authorization")
-		sessionToken := strings.TrimSpace(strings.Replace(authorization, "Bearer", "", 1))
+		sessionToken := BearerToken(r)
 
 		tokenSession, err := middleware.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
 		if err != nil {

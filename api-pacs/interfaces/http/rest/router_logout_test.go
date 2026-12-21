@@ -28,10 +28,10 @@ func TestLogoutEndsOnlyTheCallersSession(t *testing.T) {
 			IAMQueryRepositoryInterface: &iamRepository.IAMQueryRepository{RedisDBHandlerInterface: redis},
 		},
 	}
-	controller := iamRest.IAMCommandController{IAMCommandServiceInterface: command}
+	controller := iamRest.IAMCommandController{IAMCommandServiceInterface: command, IAMQueryServiceInterface: middleware.IAMQueryServiceInterface}
 	router := chi.NewRouter()
 	router.Route("/v1/iam", func(r chi.Router) {
-		mountIAMLogoutRoute(r, middleware.TokenSessionAuthGuard, controller.LogoutTenantUser)
+		r.Post("/logout", controller.LogoutTenantUser)
 	})
 	router.With(middleware.TokenSessionAuthGuard).Get("/protected", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

@@ -32,8 +32,8 @@ func (repository *IAMQueryRepository) GetTokenSession(key string) (entity.TokenS
 
 	// decode to struct
 	if err := json.Unmarshal([]byte(data), &session); err != nil {
-		log.Println(err)
-		return entity.TokenSession{}, errors.New(apiError.DatabaseError)
+		// Another kind of key: no session was issued for this token.
+		return entity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
 	if session.Generation != entity.SessionGeneration {
 		return entity.TokenSession{}, errors.New(apiError.MissingRecord)

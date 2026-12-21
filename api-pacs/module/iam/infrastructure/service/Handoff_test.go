@@ -197,7 +197,7 @@ func TestLinkThenHandoffOpensASessionOnce(t *testing.T) {
 	require.Equal(t, "t1", session.TenantID)
 	require.Equal(t, "/viewer?StudyInstanceUIDs=1.2.3", session.ReturnPath)
 	require.Equal(t, types.SetTokenSession{SessionID: session.SessionToken, TenantID: "t1", UserID: "u1", Role: "USER",
-		ExpireTimeInSeconds: 900, Epoch: &f.sessions.epoch}, f.sessions.created[0])
+		ExpireTimeInSeconds: 900}, f.sessions.created[0])
 
 	_, err = f.service.ExchangeHandoff(ctx, code, "10.0.0.1")
 	require.ErrorIs(t, err, ErrHandoffInvalidCode, "a code works once")
@@ -313,7 +313,7 @@ func TestExchangeIssuesTheSessionUnderTheEpochReadBeforeTheProfile(t *testing.T)
 	require.NoError(t, err)
 	_, err = f.service.ExchangeHandoff(ctx, codeFromURL(t, result.URL, "handoff"), "10.0.0.1")
 	require.NoError(t, err)
-	require.EqualValues(t, 4, *f.sessions.created[0].Epoch)
+	require.EqualValues(t, 4, f.sessions.created[0].Epoch)
 
 	f.sessions.epochErr = errors.New("redis unavailable")
 	result, err = f.service.MintHandoff(ctx, mintRequest())

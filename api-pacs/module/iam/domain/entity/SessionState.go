@@ -20,11 +20,14 @@ const (
 // SessionStates lists every state.
 var SessionStates = []SessionState{SessionNone, SessionActive, SessionExpired, SessionRevoked}
 
-// sessionTransitions is the only list of allowed moves. Expired and revoked
-// are final: signing in again issues a new session under a new token.
+// sessionTransitions is the only list of allowed moves. Neither expired nor
+// revoked leads back to active: signing in again issues a new session under a new
+// token. A revoked record still leaves Redis when its expiry lapses, and from then
+// on it reads as expired.
 var sessionTransitions = map[SessionState][]SessionState{
-	SessionNone:   {SessionActive},
-	SessionActive: {SessionActive, SessionExpired, SessionRevoked},
+	SessionNone:    {SessionActive},
+	SessionActive:  {SessionActive, SessionExpired, SessionRevoked},
+	SessionRevoked: {SessionExpired},
 }
 
 // CanBecome reports whether a session in this state may move to next.

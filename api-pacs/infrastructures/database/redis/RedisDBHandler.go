@@ -28,15 +28,28 @@ end
 return {tonumber(count), redis.call("PTTL", KEYS[1])}
 `)
 
-var setIfKeyAbsentScript = db.NewScript(`
-if redis.call("EXISTS", KEYS[1]) == 1 then
-  return 0
+// setIfCurrentScript returns a types.KeyResult.
+var setIfCurrentScript = db.NewScript(`
+if redis.call("EXISTS", KEYS[3]) == 1 then
+  return 2
 end
-redis.call("SET", KEYS[2], ARGV[1], "PX", ARGV[2])
+if (redis.call("GET", KEYS[2]) or "0") ~= ARGV[1] then
+  return 3
+end
+if not redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3], "NX") then
+  return 3
+end
 return 1
 `)
 
-// extendIfCurrentScript returns a types.ExtendResult.
+// incrementIntoScript copies the new value of a shared counter to one key.
+var incrementIntoScript = db.NewScript(`
+local value = redis.call("INCR", KEYS[1])
+redis.call("SET", KEYS[2], value)
+return value
+`)
+
+// extendIfCurrentScript returns a types.KeyResult.
 var extendIfCurrentScript = db.NewScript(`
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
@@ -45,7 +58,7 @@ if redis.call("EXISTS", KEYS[3]) == 1 then
   return 2
 end
 if (redis.call("GET", KEYS[2]) or "0") ~= ARGV[1] then
-  return 2
+  return 3
 end
 redis.call("PEXPIRE", KEYS[1], ARGV[2])
 return 1
@@ -129,19 +142,21 @@ func (r *RedisDBHandler) Get(key string) (string, error) {
 	return val, nil
 }
 
-// Increment atomically adds one to a counter that never expires.
-func (r *RedisDBHandler) Increment(key string) (int64, error) {
+// IncrementInto atomically adds one to the counter at counterKey and stores the
+// new value at key. Neither expires.
+func (r *RedisDBHandler) IncrementInto(counterKey, key string) (int64, error) {
 	r.rw.Lock()
 	defer r.rw.Unlock()
 
-	return r.Client.Incr(key).Result()
+	return incrementIntoScript.Run(r.Client, []string{counterKey, key}).Int64()
 }
 
 // ExtendIfCurrent resets the expiry of key in one atomic step, only when key
 // still exists, blockingKey does not, and the counter at counterKey (absent
-// reads as 0) equals expected. It never creates key. It runs on every request,
+// reads as 0) equals expected. An exp of zero deletes key instead, under the
+// same conditions. It never creates key. It runs on every request,
 // so it takes the shared lock: the script is already atomic in Redis.
-func (r *RedisDBHandler) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (types.ExtendResult, error) {
+func (r *RedisDBHandler) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (types.KeyResult, error) {
 	r.rw.RLock()
 	defer r.rw.RUnlock()
 
@@ -152,10 +167,10 @@ func (r *RedisDBHandler) ExtendIfCurrent(key, counterKey, blockingKey string, ex
 		exp.Milliseconds(),
 	).Int()
 	if err != nil {
-		return types.ExtendMissing, err
+		return types.KeyMissing, err
 	}
 
-	return types.ExtendResult(result), nil
+	return types.KeyResult(result), nil
 }
 
 // IncrementWithExpiry atomically increments a counter and starts its expiry
@@ -247,23 +262,25 @@ func (r *RedisDBHandler) DeleteIfValueMatches(key string, val interface{}) (bool
 	return result == 1, nil
 }
 
-// SetIfKeyAbsent atomically writes key only when blockingKey does not exist.
-// It prevents a concurrent request from recreating a session after suspension.
-func (r *RedisDBHandler) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {
+// SetIfCurrent creates key in one atomic step, only when key does not exist,
+// blockingKey does not either, and the counter at counterKey (absent reads as
+// 0) equals expected.
+func (r *RedisDBHandler) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (types.KeyResult, error) {
 	r.rw.Lock()
 	defer r.rw.Unlock()
 
-	result, err := setIfKeyAbsentScript.Run(
+	result, err := setIfCurrentScript.Run(
 		r.Client,
-		[]string{blockingKey, key},
+		[]string{key, counterKey, blockingKey},
+		expected,
 		val,
 		exp.Milliseconds(),
 	).Int()
 	if err != nil {
-		return false, err
+		return types.KeyMissing, err
 	}
 
-	return result == 1, nil
+	return types.KeyResult(result), nil
 }
 
 // GetAndDelete reads and deletes key atomically, so a value (a one-time code)

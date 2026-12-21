@@ -225,7 +225,7 @@
           "iam"
         ],
         "summary": "Logout Tenant User",
-        "description": "Ends the session that authenticates this request. The token stops working at once on every route, including the DICOMweb proxy. Other sessions of the user are kept. No request body.",
+        "description": "Ends the session that authenticates this request. The token stops working at once on every route, including the DICOMweb proxy. The request never extends the session. Other sessions of the user are kept. No request body.",
         "security": [
           {
             "bearerAuth": []
@@ -239,7 +239,7 @@
             "description": "The session is already expired, revoked or unknown"
           },
           "503": {
-            "description": "The session store is unavailable; the session may still be active"
+            "description": "The session store is unavailable; the session may still be active, so try again"
           }
         }
       }

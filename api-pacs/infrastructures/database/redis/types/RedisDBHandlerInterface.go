@@ -2,29 +2,32 @@ package types
 
 import "time"
 
-// ExtendResult is the outcome of ExtendIfCurrent.
-type ExtendResult int
+// KeyResult is the outcome of ExtendIfCurrent and SetIfCurrent.
+type KeyResult int
 
 const (
-	// ExtendMissing: the key does not exist; nothing was written.
-	ExtendMissing ExtendResult = 0
-	// Extended: the key exists and is current; its expiry was reset.
-	Extended ExtendResult = 1
-	// ExtendRefused: the key exists but is blocked or outdated; nothing was written.
-	ExtendRefused ExtendResult = 2
+	// KeyMissing: the key to extend does not exist; nothing was written.
+	KeyMissing KeyResult = 0
+	// KeyWritten: every condition held and the write was done.
+	KeyWritten KeyResult = 1
+	// KeyBlocked: the blocking key exists; nothing was written.
+	KeyBlocked KeyResult = 2
+	// KeyOutdated: the counter moved on, or the key to create is already
+	// taken; nothing was written.
+	KeyOutdated KeyResult = 3
 )
 
 // RedisDBHandlerInterface holds the list of implementable methods for the RedisDBHandler
 type RedisDBHandlerInterface interface {
 	Delete(key string) error
 	DeleteIfValueMatches(key string, val interface{}) (bool, error)
-	ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (ExtendResult, error)
+	ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (KeyResult, error)
 	Flush()
 	Get(key string) (string, error)
 	GetCounterWithExpiry(key string) (int64, time.Duration, error)
-	Increment(key string) (int64, error)
+	IncrementInto(counterKey, key string) (int64, error)
 	IncrementWithExpiry(key string, expiry time.Duration) (int64, time.Duration, error)
 	Set(key string, val interface{}, exp time.Duration) error
 	SetIfAbsent(key string, val interface{}, exp time.Duration) (bool, error)
-	SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error)
+	SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (KeyResult, error)
 }

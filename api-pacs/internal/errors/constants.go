@@ -43,6 +43,8 @@ const (
 	LoginChallengeRequired string = "LOGIN_CHALLENGE_REQUIRED"
 	// LoginRateLimited is returned when adaptive login protection reaches a hard limit.
 	LoginRateLimited string = "LOGIN_RATE_LIMITED"
+	// SessionRevoked is returned when a session cannot be issued because its user was revoked during the sign-in.
+	SessionRevoked string = "SESSION_REVOKED"
 	// LoginProtectionUnavailable is returned when adaptive login protection cannot make a safe decision.
 	LoginProtectionUnavailable string = "LOGIN_PROTECTION_UNAVAILABLE"
 	// RequestBodyTooLarge is returned when an HTTP request exceeds its configured body limit.

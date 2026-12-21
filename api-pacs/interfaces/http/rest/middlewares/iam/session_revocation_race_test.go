@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"net/http"
+	"os"
 	"testing"
 
 	goredis "github.com/go-redis/redis"
@@ -36,9 +37,8 @@ func (redis *interruptedRedis) Get(key string) (string, error) {
 func newRaceGuard(t *testing.T) (*interruptedRedis, *IAMMiddleware, *iamsvc.IAMCommandService, string) {
 	t.Helper()
 	handler := &redisdb.RedisDBHandler{}
-	_, err := handler.Connect("localhost:6379", "", documentedIAMRedisDB)
+	_, err := handler.Connect("localhost:6379", os.Getenv("REDIS_PASSWORD"), documentedIAMRedisDB)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = handler.Client.Close() })
 
 	redis := &interruptedRedis{RedisDBHandler: handler, sessionID: ksuid.New().String()}
 	command := &iamsvc.IAMCommandService{IAMCommandRepositoryInterface: &iamrepo.IAMCommandRepository{RedisDBHandlerInterface: redis}}
@@ -49,6 +49,10 @@ func newRaceGuard(t *testing.T) (*interruptedRedis, *IAMMiddleware, *iamsvc.IAMC
 		},
 	}
 	userID := ksuid.New().String()
+	t.Cleanup(func() {
+		handler.Client.Del("iam:session-epoch:tenant-race:" + userID)
+		_ = handler.Client.Close()
+	})
 	require.NoError(t, command.SetTokenSession(context.Background(), iamsvctypes.SetTokenSession{
 		SessionID: redis.sessionID, TenantID: "tenant-race", UserID: userID, Role: iamentity.UserRole,
 	}))
@@ -61,7 +65,8 @@ func newRaceGuard(t *testing.T) (*interruptedRedis, *IAMMiddleware, *iamsvc.IAMC
 func TestRequestInFlightCannotUndoARevoke(t *testing.T) {
 	redis, guard, command, userID := newRaceGuard(t)
 	redis.afterRead = func() {
-		require.NoError(t, command.RevokeUserSessions(context.Background(), "tenant-race", userID))
+		_, err := command.RevokeUserSessions(context.Background(), "tenant-race", userID)
+		require.NoError(t, err)
 	}
 
 	_, _, _ = roundTrip(t, guard.TokenSessionAuthGuard, redis.sessionID)

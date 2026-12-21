@@ -72,11 +72,11 @@ func (store *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, nil
 }
 
-func (store *memoryRedis) ExtendIfCurrent(string, string, string, int64, time.Duration) (redisTypes.ExtendResult, error) {
-	return redisTypes.ExtendMissing, nil
+func (store *memoryRedis) ExtendIfCurrent(string, string, string, int64, time.Duration) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyMissing, nil
 }
 
-func (store *memoryRedis) Increment(string) (int64, error) { return 0, nil }
+func (store *memoryRedis) IncrementInto(string, string) (int64, error) { return 0, nil }
 
 func (store *memoryRedis) Flush() {}
 
@@ -112,8 +112,8 @@ func (store *memoryRedis) SetIfAbsent(string, interface{}, time.Duration) (bool,
 	return false, nil
 }
 
-func (store *memoryRedis) SetIfKeyAbsent(string, string, interface{}, time.Duration) (bool, error) {
-	return false, nil
+func (store *memoryRedis) SetIfCurrent(string, string, string, interface{}, int64, time.Duration) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyBlocked, nil
 }
 
 type identityCall struct {

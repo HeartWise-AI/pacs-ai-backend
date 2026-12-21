@@ -167,8 +167,7 @@ func (sessions *recordingSessions) RefreshTokenSession(ctx context.Context, sess
 	return sessions.IAMCommandServiceInterface.RefreshTokenSession(ctx, sessionID, session)
 }
 
-// sessionStore follows the SetIfKeyAbsent script: the session id is the key,
-// and a suspension marker at the blocking key prevents the write.
+// sessionStore keeps sessions under their id, as Redis does.
 type sessionStore struct {
 	redistypes.RedisDBHandlerInterface
 	mu     sync.Mutex
@@ -187,40 +186,41 @@ func (store *sessionStore) Get(key string) (string, error) {
 }
 
 // ExtendIfCurrent follows the script in RedisDBHandler.
-func (store *sessionStore) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redistypes.ExtendResult, error) {
+func (store *sessionStore) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redistypes.KeyResult, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if _, ok := store.values[key]; !ok {
-		return redistypes.ExtendMissing, nil
+		return redistypes.KeyMissing, nil
 	}
 	epoch, ok := store.values[counterKey]
 	if !ok {
 		epoch = "0"
 	}
 	if _, blocked := store.values[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
-		return redistypes.ExtendRefused, nil
+		return redistypes.KeyOutdated, nil
 	}
 	store.ttl[key] = exp
-	return redistypes.Extended, nil
+	return redistypes.KeyWritten, nil
 }
 
-func (store *sessionStore) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {
+// SetIfCurrent follows the script in RedisDBHandler.
+func (store *sessionStore) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (redistypes.KeyResult, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if _, blocked := store.values[blockingKey]; blocked {
-		return false, nil
+		return redistypes.KeyBlocked, nil
 	}
-	switch typed := val.(type) {
-	case []byte:
-		store.values[key] = string(typed)
-	case string:
-		store.values[key] = typed
-	default:
-		return false, fmt.Errorf("unexpected session value %T", val)
+	epoch, ok := store.values[counterKey]
+	if !ok {
+		epoch = "0"
 	}
+	if _, taken := store.values[key]; taken || epoch != strconv.FormatInt(expected, 10) {
+		return redistypes.KeyOutdated, nil
+	}
+	store.values[key] = fmt.Sprintf("%s", val)
 	if store.ttl == nil {
 		store.ttl = map[string]time.Duration{}
 	}
 	store.ttl[key] = exp
-	return true, nil
+	return redistypes.KeyWritten, nil
 }

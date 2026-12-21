@@ -447,9 +447,8 @@ func (store *loginAuditDocuments) waitForUser(t *testing.T, userID string) {
 	t.Fatal("successful login did not write a login audit document")
 }
 
-// loginAuditRedis applies the SET PX script in RedisDBHandler: the session key
-// is written whenever the suspension key is absent, including when the session
-// key already exists, and the expiry argument replaces the previous TTL.
+// loginAuditRedis keeps values and expiries in memory and applies the session
+// scripts in RedisDBHandler.
 type loginAuditRedis struct {
 	mu        sync.Mutex
 	values    map[string]string
@@ -510,16 +509,29 @@ func (redis *loginAuditRedis) SetIfAbsent(key string, val interface{}, exp time.
 	return true, nil
 }
 
-func (redis *loginAuditRedis) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {
+// current reports whether the counter at counterKey reads as expected.
+func (redis *loginAuditRedis) current(counterKey string, expected int64) bool {
+	epoch, ok := redis.values[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	return epoch == strconv.FormatInt(expected, 10)
+}
+
+// SetIfCurrent follows the script in RedisDBHandler.
+func (redis *loginAuditRedis) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	now := time.Now()
 	if redis.alive(blockingKey, now) {
-		return false, nil
+		return redisTypes.KeyBlocked, nil
+	}
+	if redis.alive(key, now) || !redis.current(counterKey, expected) {
+		return redisTypes.KeyOutdated, nil
 	}
 	redis.values[key] = loginAuditRedisArg(val)
 	redis.deadlines[key] = now.Add(exp)
-	return true, nil
+	return redisTypes.KeyWritten, nil
 }
 
 func (redis *loginAuditRedis) Delete(key string) error {
@@ -542,31 +554,29 @@ func (redis *loginAuditRedis) DeleteIfValueMatches(key string, val interface{}) 
 }
 
 // ExtendIfCurrent follows the script in RedisDBHandler.
-func (redis *loginAuditRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.ExtendResult, error) {
+func (redis *loginAuditRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	now := time.Now()
 	if !redis.alive(key, now) {
-		return redisTypes.ExtendMissing, nil
+		return redisTypes.KeyMissing, nil
 	}
-	epoch, ok := redis.values[counterKey]
-	if !ok {
-		epoch = "0"
-	}
-	if redis.alive(blockingKey, now) || epoch != strconv.FormatInt(expected, 10) {
-		return redisTypes.ExtendRefused, nil
+	if redis.alive(blockingKey, now) || !redis.current(counterKey, expected) {
+		return redisTypes.KeyOutdated, nil
 	}
 	redis.deadlines[key] = now.Add(exp)
-	return redisTypes.Extended, nil
+	return redisTypes.KeyWritten, nil
 }
 
-func (redis *loginAuditRedis) Increment(key string) (int64, error) {
+func (redis *loginAuditRedis) IncrementInto(counterKey, key string) (int64, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
-	count, _ := strconv.ParseInt(redis.values[key], 10, 64)
+	count, _ := strconv.ParseInt(redis.values[counterKey], 10, 64)
 	count++
-	redis.values[key] = strconv.FormatInt(count, 10)
-	redis.deadlines[key] = time.Now().Add(24 * time.Hour)
+	for _, name := range []string{counterKey, key} {
+		redis.values[name] = strconv.FormatInt(count, 10)
+		redis.deadlines[name] = time.Now().Add(24 * time.Hour)
+	}
 	return count, nil
 }
 

@@ -158,42 +158,43 @@ func (redis *scriptRedis) Get(key string) (string, error) {
 	return value, nil
 }
 
-func (redis *scriptRedis) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {
+// SetIfCurrent follows the script in RedisDBHandler.
+func (redis *scriptRedis) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	if _, blocked := redis.keys[blockingKey]; blocked {
-		return false, nil
+		return redisTypes.KeyBlocked, nil
 	}
-	switch typed := val.(type) {
-	case []byte:
-		redis.keys[key] = string(typed)
-	case string:
-		redis.keys[key] = typed
-	default:
-		redis.keys[key] = fmt.Sprint(typed)
+	epoch, ok := redis.keys[counterKey]
+	if !ok {
+		epoch = "0"
 	}
+	if _, taken := redis.keys[key]; taken || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.KeyOutdated, nil
+	}
+	redis.keys[key] = fmt.Sprintf("%s", val)
 	redis.ttls[key] = exp
 	redis.sets++
-	return true, nil
+	return redisTypes.KeyWritten, nil
 }
 
 // ExtendIfCurrent follows the script in RedisDBHandler.
-func (redis *scriptRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.ExtendResult, error) {
+func (redis *scriptRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	if _, ok := redis.keys[key]; !ok {
-		return redisTypes.ExtendMissing, nil
+		return redisTypes.KeyMissing, nil
 	}
 	epoch, ok := redis.keys[counterKey]
 	if !ok {
 		epoch = "0"
 	}
 	if _, blocked := redis.keys[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
-		return redisTypes.ExtendRefused, nil
+		return redisTypes.KeyOutdated, nil
 	}
 	redis.ttls[key] = exp
 	redis.extends++
-	return redisTypes.Extended, nil
+	return redisTypes.KeyWritten, nil
 }
 
 func (redis *scriptRedis) ttl(key string) time.Duration {

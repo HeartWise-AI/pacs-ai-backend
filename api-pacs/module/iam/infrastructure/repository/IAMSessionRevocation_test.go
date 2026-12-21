@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 
 type sessionRevocationRedis struct {
 	redisTypes.RedisDBHandlerInterface
-	values            map[string]string
 	blocked           bool
 	blockingKey       string
 	writtenKey        string
@@ -27,18 +25,13 @@ func (redis *sessionRevocationRedis) SetIfAbsent(key string, _ interface{}, _ ti
 	return redis.setIfAbsentResult, nil
 }
 
-func (redis *sessionRevocationRedis) Get(key string) (string, error) {
-	value, ok := redis.values[key]
-	if !ok {
-		return "", errors.New("empty")
-	}
-	return value, nil
-}
-
-func (redis *sessionRevocationRedis) SetIfKeyAbsent(blockingKey, key string, _ interface{}, _ time.Duration) (bool, error) {
+func (redis *sessionRevocationRedis) SetIfCurrent(key, _, blockingKey string, _ interface{}, _ int64, _ time.Duration) (redisTypes.KeyResult, error) {
 	redis.blockingKey = blockingKey
 	redis.writtenKey = key
-	return !redis.blocked, nil
+	if redis.blocked {
+		return redisTypes.KeyBlocked, nil
+	}
+	return redisTypes.KeyWritten, nil
 }
 
 func TestSetTokenSessionCannotWriteThroughSuspensionMarker(t *testing.T) {
