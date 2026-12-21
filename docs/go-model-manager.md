@@ -162,22 +162,35 @@ restored at start-up. Each transition is logged as
 ### Which containers auto-sleep may stop
 
 Only a container with a stored session, and only while it still runs on the
-start that session recorded (`started_at`, Docker's start time). A container
-that anything else started is always on and is never stopped: one started by an
-administrator, by a dispatch, with the docker CLI, or by Docker after a host
-restart. While a model is `waking`, a restart by Docker's restart policy is
-still the same wake; later it cannot be told from a manual start, so a woken
-model that crashed and was restarted stays on until somebody stops it or puts it
-under auto-sleep again.
+start that session recorded (`started_at`, Docker's start time). A wake records a
+start only when it is provably its own: the container was stopped immediately
+before, Docker answered that this call started it (204, not 304), and the start
+time lies within the call. The proof compares Docker's clock with that of
+api-pacs, so both must run on the same host.
+
+Every other running container is always on and is never stopped: one started by an
+administrator, by a dispatch, with the docker CLI, by Docker's restart policy or
+after a host restart, and one whose wake api-pacs did not survive long enough to
+record. A woken model that crashed and was restarted by Docker therefore stays on
+until somebody stops it or puts it under auto-sleep again.
+
+An administrator's Start, Stop, Restart or Remove and the wake service never act
+on a container at the same time. The action waits up to 30 s for a start or stop
+of the wake service that is with Docker, then answers 409 `MODEL_GOING_TO_SLEEP`
+and changes nothing. Start of a container that already runs gives it no new start
+time, so it answers 503 `INFERENCE_UPGRADE_UNAVAILABLE` when the end of the wake
+session cannot be stored.
 
 ### When a model counts as in use
 
 An idle model is stopped only when none of these is true, checked before the
 decision and once more in `idle_stopping`, where new predictions are refused:
 
-- a prediction, report rendering or input preview through api-pacs is running;
-- an execution of the model is `pending`, `queued` or `running` in
-  `ingestion_processing_jobs` and was updated in the last 24 hours;
+- a prediction, report rendering, input preview, viewer run request or dispatch
+  through api-pacs is running;
+- an execution is `pending`, `queued` or `running` in
+  `ingestion_processing_jobs`, was updated in the last 24 hours, and its ingestion
+  job names the container or a registration of it, in any tenant;
 - the model's runtime reports a request, a load or an eviction in progress, or a
   request less than the idle time ago (this covers callers that go to the model
   directly);
@@ -185,6 +198,11 @@ decision and once more in `idle_stopping`, where new predictions are refused:
 - one of these answers is missing. The model is then kept and the reason logged
   (`[model-power] ... kept`). A model without the runtime endpoint (404) is
   judged by the other checks.
+
+A new viewer run is refused (503 `INFERENCE_MODEL_UNAVAILABLE`) while its model is
+`idle_stopping` or `unavailable`. An automatic or manual run that is accepted
+during a stop waits for its end and then starts the container again, which makes
+the model always on.
 
 An open result page of a web-app model is not a use.
 
@@ -205,7 +223,8 @@ A tick every 5 s reads memory only unless a model is waking (then one inspection
 and up to two model calls per waking model). A sweep every minute writes the last
 use of models used since the previous one. Each running woken model is inspected
 every 10 minutes. The run query (partial index
-`idx_ingestion_processing_jobs_active_model`) and the runtime call are made only
+`idx_ingestion_processing_jobs_active_model`), one read of the model
+registrations and the runtime call are made only
 for a model past its idle time: twice when it is stopped, once per minute while
 something still uses it.
 
