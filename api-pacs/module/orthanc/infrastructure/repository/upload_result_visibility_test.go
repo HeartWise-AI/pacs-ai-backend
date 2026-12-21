@@ -82,6 +82,8 @@ func TestUploadResultVisibility(t *testing.T) {
 		{"its uploader still reads it", "expired", "user-a", iamEntity.UserRole, true},
 		{"once the tenant owns the study, the tenant reads it", "retrieved", "user-b", iamEntity.UserRole, true},
 		{"no signed-in user reads an upload", "live", "", iamEntity.UserRole, false},
+		{"spaces around the study id change nothing", " live ", "user-b", iamEntity.UserRole, false},
+		{"an empty study id is not visible", " ", "user-b", iamEntity.UserRole, false},
 	}
 	for _, c := range cases {
 		got, err := visibility.ResultsVisible(resultViewer(c.user, c.role), "tenant-a", c.study)

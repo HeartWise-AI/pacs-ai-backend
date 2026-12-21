@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 
 	"api-pacs/module/orthanc/domain/entity"
 )
@@ -39,6 +40,10 @@ type UploadResultVisibility struct {
 func (visibility *UploadResultVisibility) ResultsVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
 	if visibility == nil || visibility.Uploads == nil {
 		return true, nil
+	}
+	tenantID, studyInstanceUID = strings.TrimSpace(tenantID), strings.TrimSpace(studyInstanceUID)
+	if tenantID == "" || studyInstanceUID == "" {
+		return false, nil
 	}
 	uploads, err := visibility.Uploads.SelectTenantUploadsAnyState(ctx, tenantID, []string{studyInstanceUID})
 	if err != nil {

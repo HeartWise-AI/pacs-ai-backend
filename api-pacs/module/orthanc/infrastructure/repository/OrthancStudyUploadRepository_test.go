@@ -122,11 +122,17 @@ func TestStudyUploadSQL(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, live)
 
-	// a closed upload of the same tenant and study is reused by a new upload
-	revived, created := claim("tenant-a", "u2", "1.2.9.1", start.Add(40*24*time.Hour))
+	// a closed upload is not taken over by another user of the tenant: its results stay its uploader's
+	refused, created := claim("tenant-a", "u2", "1.2.9.1", start.Add(40*24*time.Hour))
+	require.False(t, created)
+	require.Equal(t, first.ID, refused.ID)
+	require.Equal(t, first.UploadedByUserID, refused.UploadedByUserID)
+	require.NotNil(t, refused.DeletedAt)
+	// the same uploader reuses it
+	revived, created := claim("tenant-a", first.UploadedByUserID, "1.2.9.1", start.Add(40*24*time.Hour))
 	require.True(t, created)
 	require.Equal(t, first.ID, revived.ID)
-	require.Equal(t, "u2", revived.UploadedByUserID)
+	require.Equal(t, first.UploadedByUserID, revived.UploadedByUserID)
 	require.Zero(t, revived.InstanceCount)
 	require.Nil(t, revived.DeletedAt)
 

@@ -43,6 +43,7 @@ ON CONFLICT (tenant_id, study_instance_uid) DO UPDATE SET
     instance_count = 0,
     deleted_at = NULL
 WHERE tenant_study_uploads.deleted_at IS NOT NULL
+  AND tenant_study_uploads.uploaded_by_user_id = EXCLUDED.uploaded_by_user_id
 RETURNING ` + studyUploadColumns
 
 const updateUploadInstanceCountSQL = `
@@ -167,10 +168,19 @@ func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context,
 	if err != nil {
 		return entity.StudyUpload{}, false, err
 	}
-	if len(live) == 0 {
-		return entity.StudyUpload{}, false, errors.New("upload claim conflicted without a live upload")
+	if len(live) > 0 {
+		return live[0], false, nil
 	}
-	return live[0], false, nil
+	// A closed upload of another user of the tenant: its results stay theirs
+	// (UploadResultVisibility), so the study cannot be uploaded again by someone else.
+	closed, err := repository.SelectTenantUploadsAnyState(ctx, upload.TenantID, []string{upload.StudyInstanceUID})
+	if err != nil {
+		return entity.StudyUpload{}, false, err
+	}
+	if len(closed) > 0 {
+		return closed[0], false, nil
+	}
+	return entity.StudyUpload{}, false, errors.New("upload claim conflicted without a live upload")
 }
 
 // UpdateInstanceCount sets the number of instances of a live upload.
