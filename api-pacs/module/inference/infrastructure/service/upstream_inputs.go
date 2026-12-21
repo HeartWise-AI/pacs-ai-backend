@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
 	"time"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
-	"api-pacs/module/inference/infrastructure/containerready"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -36,6 +37,28 @@ type UpstreamResultResolver interface {
 	ResolveUpstreamResults(ctx context.Context, tenantID, studyInstanceUID string, inputs *dockerInferenceTypes.UpstreamInputs, runs map[string]string, allowModel func(string) bool) map[string]dockerInferenceTypes.UpstreamResult
 }
 
+const (
+	upstreamRefusalNotFound     = "not_found"
+	upstreamRefusalNotCompleted = "not_completed"
+	upstreamRefusalNotAllowed   = "not_allowed"
+	upstreamRefusalUnavailable  = "unavailable"
+	upstreamModelInfoTimeout    = 5 * time.Second
+)
+
+// upstreamRefusal is the code the model receives for a run api-pacs refused.
+func upstreamRefusal(err error) string {
+	switch err.Error() {
+	case apiError.MissingRecord, apiError.InvalidPayload:
+		return upstreamRefusalNotFound
+	case apiError.InferenceExecutionResultNotAvailable:
+		return upstreamRefusalNotCompleted
+	case apiError.ForbiddenAccess:
+		return upstreamRefusalNotAllowed
+	default:
+		return upstreamRefusalUnavailable
+	}
+}
+
 // UpstreamRunsFromMetadata reads additionalMetadata.upstreamRuns: role -> job id
 // strings only; anything else is dropped.
 func UpstreamRunsFromMetadata(metadata map[string]interface{}) map[string]string {
@@ -43,14 +66,23 @@ func UpstreamRunsFromMetadata(metadata map[string]interface{}) map[string]string
 	if !ok {
 		return nil
 	}
+	roles := make([]string, 0, len(raw))
+	for role := range raw {
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
 	runs := map[string]string{}
-	for role, value := range raw {
-		jobID, ok := value.(string)
+	for _, role := range roles {
+		jobID, ok := raw[role].(string)
 		jobID = strings.TrimSpace(jobID)
-		if !ok || jobID == "" || len(jobID) > maxUpstreamJobIDLength || len(runs) >= maxUpstreamRoles {
+		name := strings.TrimSpace(role)
+		if !ok || name == "" || jobID == "" || len(jobID) > maxUpstreamJobIDLength || len(runs) >= maxUpstreamRoles {
 			continue
 		}
-		runs[strings.TrimSpace(role)] = jobID
+		if _, seen := runs[name]; seen {
+			continue
+		}
+		runs[name] = jobID
 	}
 	return runs
 }
@@ -58,7 +90,8 @@ func UpstreamRunsFromMetadata(metadata map[string]interface{}) map[string]string
 // ResolveUpstreamResults returns, per declared role, the stored result of the
 // named job when every check holds: same tenant and study, completed, valid
 // result JSON, readable by the caller, and its model on the role's whitelist.
-// Refused roles are logged and left out; the model then scores them as missing.
+// A refused role is logged and passed with only an error code, so the model
+// reports it and scores its fields as missing.
 func (service *InferenceQueryService) ResolveUpstreamResults(
 	ctx context.Context,
 	tenantID, studyInstanceUID string,
@@ -90,6 +123,7 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 		})
 		if err != nil {
 			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s refused: %v", tenantID, roleName, runs[roleName], err)
+			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: runs[roleName], Error: upstreamRefusal(err)}
 			continue
 		}
 		if directory == nil {
@@ -106,6 +140,7 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 		}
 		if !role.Accepts(modelID) {
 			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s model %q (%s) not accepted", tenantID, roleName, job.StudyServiceJobID, modelID, job.ModelName)
+			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: job.StudyServiceJobID, Error: upstreamRefusalNotAllowed}
 			continue
 		}
 		completedAt := ""
@@ -136,38 +171,46 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 	if service.UpstreamInputsDeriver == nil || service.DockerSDKInterface == nil || service.DockerInferenceAPIInterface == nil {
 		return nil, errors.New(apiError.InferenceModelUnavailable)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return nil, err
+	}
+	// The preview never starts a container: a sleeping model is woken through
+	// the wake route (GPU admission, rate limit, auto-sleep, deployment lock).
 	var target *viewerModelEntry
 	directory := service.loadViewerModelDirectory(ctx, tenantID)
 	for index := range directory.entries {
 		entry := &directory.entries[index]
-		if strings.TrimSpace(entry.model.ID) == modelRef || strings.TrimSpace(entry.model.ContainerID) == modelRef {
+		if !entry.running {
+			continue
+		}
+		if strings.TrimSpace(entry.model.ID) == modelRef || strings.TrimSpace(entry.model.ContainerID) == modelRef ||
+			strings.TrimSpace(entry.artifactModelID()) == modelRef {
 			target = entry
 			break
 		}
 	}
 	if target == nil {
-		// The viewer names the model by its model-info modelId.
 		for index := range directory.entries {
 			entry := &directory.entries[index]
-			if entry.running && strings.TrimSpace(entry.artifactModelID()) == modelRef {
-				target = entry
-				break
+			if strings.TrimSpace(entry.model.ID) == modelRef || strings.TrimSpace(entry.model.ContainerID) == modelRef ||
+				strings.TrimSpace(entry.artifactModelID()) == modelRef {
+				// known but not running
+				return nil, errors.New(apiError.InferenceModelUnavailable)
 			}
 		}
-	}
-	if target == nil {
 		return nil, errors.New(apiError.MissingRecord)
 	}
-	containerName, info, err := containerready.Ensure(
-		ctx, service.DockerSDKInterface, service.DockerInferenceAPIInterface,
-		strings.TrimSpace(target.model.ContainerID), reportContainerReadyTimeout, reportContainerReadyPoll,
-	)
+	containerName, info, err := runningModelInfo(ctx, service.DockerSDKInterface, service.DockerInferenceAPIInterface,
+		strings.TrimSpace(target.model.ContainerID))
 	if err != nil {
 		log.Printf("[Upstream inputs] container not ready tenant_id=%s model_id=%s err=%v", tenantID, target.model.ID, err)
 		return nil, errors.New(apiError.InferenceModelUnavailable)
 	}
 	if info.UpstreamInputs == nil {
 		return nil, errors.New(apiError.InvalidPayload)
+	}
+	if data.AllowModel != nil && !data.AllowModel(strings.TrimSpace(info.ModelID)) {
+		return nil, errors.New(apiError.ForbiddenAccess)
 	}
 	results := service.ResolveUpstreamResults(ctx, tenantID, studyInstanceUID, info.UpstreamInputs, data.UpstreamRuns, data.AllowModel)
 	deriveCtx, cancel := context.WithTimeout(ctx, deriveInputsTimeout)
@@ -200,4 +243,30 @@ func (service *InferenceQueryService) ModelIDResolver(ctx context.Context, tenan
 		}
 		return ""
 	}
+}
+
+// runningModelInfo reads the model info of a container that is already
+// running; it never starts one.
+func runningModelInfo(ctx context.Context, docker dockerTypes.DockerSDKInterface, api dockerInferenceTypes.DockerInferenceAPIInterface, containerID string) (string, dockerInferenceTypes.ModelInfo, error) {
+	container, err := docker.GetContainerInfo(ctx, containerID)
+	if err != nil {
+		return "", dockerInferenceTypes.ModelInfo{}, err
+	}
+	if container.Lifecycle != dockerTypes.LifecycleRunning {
+		return "", dockerInferenceTypes.ModelInfo{}, fmt.Errorf("inference container %s is not running", containerID)
+	}
+	name := strings.TrimPrefix(strings.TrimSpace(container.Name), "/")
+	if name == "" {
+		return "", dockerInferenceTypes.ModelInfo{}, fmt.Errorf("inference container %s has no resolvable name", containerID)
+	}
+	infoCtx, cancel := context.WithTimeout(ctx, upstreamModelInfoTimeout)
+	defer cancel()
+	response, err := api.GetModelInfo(infoCtx, name)
+	if err != nil {
+		return "", dockerInferenceTypes.ModelInfo{}, err
+	}
+	if !response.Success {
+		return "", dockerInferenceTypes.ModelInfo{}, fmt.Errorf("inference container %s model-info failed", containerID)
+	}
+	return name, response.Data, nil
 }

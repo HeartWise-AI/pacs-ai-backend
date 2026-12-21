@@ -69,16 +69,26 @@ When the selected model has `upstreamInputs`:
   body `{"upstreamRuns": {"cathef": "<jobId>", ...}}` →
   `{"fields": {"ai_lvef_pct": {"value": 54.2, "columns": {...}, "source": "cathef", "sameForAllModels": true,
     "display": {"en": "54.2 %", "fr": "54.2 %"}}, ...}, "sources": {...}, "warnings": [...], "counts": {...}}`
-  (the container's `/inference/derive-inputs` answer, passed through unchanged).
+  (the container's `/inference/derive-inputs` answer, passed through unchanged). The preview only uses a
+  container that is already running: a sleeping model answers 503 (wake it through the wake route), and a
+  model without `upstreamInputs` answers 400. At most 8 roles and 128-character job ids.
+- Every route that reads a study's results (latest results, job result, job report, derive-inputs,
+  predict's resolution) first checks that the signed-in user may read the study, with the same rule as
+  predict: a private gateway upload is visible to its uploader and to holders of `uploads.view_all`.
 - Predict: when the model declares `upstreamInputs` and `additionalMetadata.upstreamRuns` is present,
   api-pacs resolves every job **on the server** and sets
   `additionalMetadata.upstreamResults = {role: {modelId, modelVersion, jobId, completedAt, result}}`.
   Any client-sent `upstreamResults` is dropped (it is not declared, so `declaredAdditionalMetadata`
   already removes it).
-- Resolution of one job, refused (role skipped, warning logged) unless all hold: same tenant, same
+- Resolution of one job, refused (logged, and passed to the model as `{role: {"jobId", "error": code}}`
+  with no result) unless all hold: same tenant, same
   `StudyInstanceUID`, status completed, valid result JSON, the caller may read that model's results
   (same check as `GET .../jobs/{jobId}/result`), and the job's model maps (viewer model directory:
   model name + version → model-info `modelId`) to one of the role's `modelIds`. Unknown roles are ignored.
+  Codes: `not_found` (no such job for this tenant and study, or a study the user may not read),
+  `not_completed`, `not_allowed` (model not on the whitelist, or results the user may not read),
+  `unavailable` (study-service could not answer). The model shows a fixed text per code, never the code
+  itself.
 
 ## 4. Model container
 
@@ -97,7 +107,8 @@ When the selected model has `upstreamInputs`:
   feed a model results of another study or tenant, or results they may not read.
 - The whitelist is per role (`modelIds`); a run of another model is refused even if its JSON looks right.
 - A refused or unreadable role adds a warning and leaves its fields missing; the model still scores, and the
-  report says so.
+  report says so. A JEPA column is also left missing, with a warning, when the run read no video or one of
+  its segments is missing, unreadable or not assessed (a run of one coronary side): never 0.
 
 ## Later
 

@@ -270,7 +270,11 @@ type UpstreamResult struct {
 	ModelVersion string          `json:"modelVersion,omitempty"`
 	JobID        string          `json:"jobId"`
 	CompletedAt  string          `json:"completedAt,omitempty"`
-	Result       json.RawMessage `json:"result"`
+	Result       json.RawMessage `json:"result,omitempty"`
+	// Error is set instead of the result for a run the user picked that
+	// api-pacs could not use: not_found, not_completed, not_allowed or
+	// unavailable. The model reports it and leaves the role's fields missing.
+	Error string `json:"error,omitempty"`
 }
 
 // DeriveInputsRequest is the body of POST /api/inference/derive-inputs.

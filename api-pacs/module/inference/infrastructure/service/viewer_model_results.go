@@ -236,6 +236,11 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 	if service.StudyResultsProvider == nil {
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
+	if visible, err := service.studyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyLatestModelResults{}, err
+	} else if !visible {
+		return response, nil
+	}
 
 	label := strings.TrimSpace(data.Label)
 	if label != "" {
@@ -440,6 +445,9 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	if service.ProcessingResultProviderInterface == nil {
 		return types.ModelReport{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.ModelReport{}, err
+	}
 	job, found, err := service.ProcessingResultProviderInterface.GetJobResultByID(ctx, tenantID, jobID)
 	if err != nil {
 		return types.ModelReport{}, errors.New(apiError.InferenceResultServiceUnavailable)
@@ -474,6 +482,9 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	}
 	if service.ProcessingResultProviderInterface == nil {
 		return types.StudyJobResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyJobResult{}, err
 	}
 	job, found, err := service.ProcessingResultProviderInterface.GetJobResultByID(ctx, tenantID, jobID)
 	if err != nil {

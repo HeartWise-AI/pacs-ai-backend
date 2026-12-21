@@ -11,10 +11,15 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	apiError "api-pacs/internal/errors"
+	inferenceService "api-pacs/module/inference/infrastructure/service"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
-const deriveInputsMaxBodyBytes = 16 << 10
+const (
+	deriveInputsMaxBodyBytes   = 16 << 10
+	deriveInputsMaxRoles       = 8
+	deriveInputsMaxJobIDLength = 128
+)
 
 // UpstreamInputsPreviewer previews upstream-derived form values.
 type UpstreamInputsPreviewer interface {
@@ -47,18 +52,26 @@ func (controller *InferenceCommandController) DeriveUpstreamInputs(w http.Respon
 		return
 	}
 	var request DeriveUpstreamInputsRequest
-	decoder := json.NewDecoder(io.LimitReader(r.Body, deriveInputsMaxBodyBytes))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, deriveInputsMaxBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}
-	runs := map[string]string{}
-	for role, jobID := range request.UpstreamRuns {
-		if role = strings.TrimSpace(role); role != "" && strings.TrimSpace(jobID) != "" && len(runs) < 8 {
-			runs[role] = strings.TrimSpace(jobID)
-		}
+	if decoder.More() || len(request.UpstreamRuns) > deriveInputsMaxRoles {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
 	}
+	raw := make(map[string]interface{}, len(request.UpstreamRuns))
+	for role, jobID := range request.UpstreamRuns {
+		if len(strings.TrimSpace(jobID)) > deriveInputsMaxJobIDLength {
+			writeViewerResultsError(w, apiError.InvalidPayload)
+			return
+		}
+		raw[role] = jobID
+	}
+	// the same parsing as predict's additionalMetadata.upstreamRuns
+	runs := inferenceService.UpstreamRunsFromMetadata(map[string]interface{}{inferenceService.UpstreamRunsMetadataKey: raw})
 	if controller.UpstreamInputs == nil {
 		writeViewerResultsError(w, apiError.InferenceModelUnavailable)
 		return

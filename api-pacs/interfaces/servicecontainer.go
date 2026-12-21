@@ -858,6 +858,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
 		UpstreamInputsDeriver:             dockerInferenceAPI,
+		TenantStudies:                     orthancVisibleStudyRepository(),
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),

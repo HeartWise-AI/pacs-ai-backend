@@ -21,6 +21,7 @@ import (
 	"api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
+	orthancRepository "api-pacs/module/orthanc/domain/repository"
 )
 
 // InferenceQueryService handles the Inference query service logic
@@ -45,6 +46,10 @@ type InferenceQueryService struct {
 	// UpstreamInputsDeriver previews the values a model computes from other
 	// models' stored results (docs/upstream-model-inputs.md). Nil disables it.
 	UpstreamInputsDeriver dockerInferenceTypes.UpstreamInputsDeriverInterface
+	// TenantStudies answers which studies the signed-in user may read (private
+	// gateway uploads included). The study result routes and the upstream
+	// inputs check it; nil disables the check.
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).

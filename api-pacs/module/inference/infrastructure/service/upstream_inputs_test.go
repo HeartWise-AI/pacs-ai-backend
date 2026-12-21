@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -41,24 +43,135 @@ func TestResolveUpstreamResultsReturnsWhitelistedResultOfTheSameStudy(t *testing
 	require.JSONEq(t, `{"summary":{"avVmax":{"value":4.2,"unit":"m/s"}}}`, string(got["jepa"].Result))
 }
 
+func requireRefused(t *testing.T, got map[string]dockerInferenceTypes.UpstreamResult, role, code string) {
+	t.Helper()
+	require.Len(t, got, 1)
+	require.Equal(t, code, got[role].Error)
+	require.Empty(t, got[role].Result, "a refused run carries no result")
+	require.Empty(t, got[role].ModelID)
+}
+
 func TestResolveUpstreamResultsRefusesOtherModelsStudiesAndAccess(t *testing.T) {
 	service, _, _ := viewerResultsService()
 	service.ProcessingResultProviderInterface = jobResultFixture("DeepCORO-JEPA", "completed", "tenant-a")
 	inputs := upstreamInputsFixture()
+	ctx := context.Background()
 
 	// JEPA's run named for the CathEF role: its model is not on that whitelist.
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", inputs, map[string]string{"cathef": "job-1"}, nil))
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", inputs, map[string]string{"cathef": "job-1"}, nil), "cathef", "not_allowed")
 	// Another study, another tenant.
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "9.9.9", inputs, map[string]string{"jepa": "job-1"}, nil))
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-b", "1.2.3", inputs, map[string]string{"jepa": "job-1"}, nil))
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "9.9.9", inputs, map[string]string{"jepa": "job-1"}, nil), "jepa", "not_found")
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-b", "1.2.3", inputs, map[string]string{"jepa": "job-1"}, nil), "jepa", "not_found")
 	// The caller may not read that model's results.
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", inputs, map[string]string{"jepa": "job-1"},
-		func(string) bool { return false }))
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", inputs, map[string]string{"jepa": "job-1"},
+		func(string) bool { return false }), "jepa", "not_allowed")
 	// Not completed.
 	service.ProcessingResultProviderInterface = jobResultFixture("DeepCORO-JEPA", "running", "tenant-a")
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", inputs, map[string]string{"jepa": "job-1"}, nil))
-	// A model without upstreamInputs reads nothing.
-	require.Empty(t, service.ResolveUpstreamResults(context.Background(), "tenant-a", "1.2.3", nil, map[string]string{"jepa": "job-1"}, nil))
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", inputs, map[string]string{"jepa": "job-1"}, nil), "jepa", "not_completed")
+	// A model without upstreamInputs reads nothing; an undeclared role is ignored.
+	require.Empty(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", nil, map[string]string{"jepa": "job-1"}, nil))
+	require.Empty(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", inputs, map[string]string{"undeclared": "job-1"}, nil))
+}
+
+// fakeTenantStudies lets the signed-in user read only the listed studies.
+type fakeTenantStudies struct{ visible map[string]bool }
+
+func (fake *fakeTenantStudies) InsertTenantStudy(context.Context, string, string) error { return nil }
+
+func (fake *fakeTenantStudies) SelectTenantStudies(_ context.Context, _ string, uids []string) ([]string, error) {
+	out := []string{}
+	for _, uid := range uids {
+		if fake.visible[uid] {
+			out = append(out, uid)
+		}
+	}
+	return out, nil
+}
+
+func TestAStudyTheUserMayNotSeeGivesNoResultsAndNoUpstreamInputs(t *testing.T) {
+	// a private gateway upload of another user of the same tenant
+	service, _, _ := viewerResultsService()
+	service.ProcessingResultProviderInterface = jobResultFixture("DeepCORO-JEPA", "completed", "tenant-a")
+	service.TenantStudies = &fakeTenantStudies{visible: map[string]bool{}}
+	info := renderingModelInfo(true)
+	info.UpstreamInputs = upstreamInputsFixture()
+	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
+	deriver := &fakeUpstreamDeriver{}
+	service.UpstreamInputsDeriver = deriver
+	ctx := context.Background()
+
+	_, err := service.GetStudyJobResult(ctx, serviceTypes.GetStudyJobResult{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
+	require.EqualError(t, err, apiError.MissingRecord)
+	_, err = service.GetStudyJobReport(ctx, serviceTypes.GetStudyJobReport{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
+	require.EqualError(t, err, apiError.MissingRecord)
+	latest, err := service.GetStudyLatestModelResults(ctx, serviceTypes.GetStudyLatestModelResults{TenantID: "tenant-a", StudyInstanceUID: "1.2.3"})
+	require.NoError(t, err)
+	require.Empty(t, latest.Results)
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", upstreamInputsFixture(), map[string]string{"jepa": "job-1"}, nil), "jepa", "not_found")
+	_, err = service.DeriveUpstreamInputs(ctx, serviceTypes.DeriveUpstreamInputs{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "deepcoro-jepa", UpstreamRuns: map[string]string{"jepa": "job-1"},
+	})
+	require.EqualError(t, err, apiError.MissingRecord)
+	require.Empty(t, deriver.container, "nothing is sent to the model")
+
+	// once visible, the same calls answer
+	service.TenantStudies = &fakeTenantStudies{visible: map[string]bool{"1.2.3": true}}
+	_, err = service.GetStudyJobResult(ctx, serviceTypes.GetStudyJobResult{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
+	require.NoError(t, err)
+}
+
+func TestDeriveUpstreamInputsNeverStartsAContainer(t *testing.T) {
+	service, _, _ := viewerResultsService()
+	docker := &viewerResultsDocker{lifecycle: dockerTypes.LifecycleStopped}
+	service.DockerSDKInterface = docker
+	info := renderingModelInfo(true)
+	info.UpstreamInputs = upstreamInputsFixture()
+	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
+	deriver := &fakeUpstreamDeriver{}
+	service.UpstreamInputsDeriver = deriver
+
+	for _, ref := range []string{"registration-1", "container-1"} {
+		_, err := service.DeriveUpstreamInputs(context.Background(), serviceTypes.DeriveUpstreamInputs{
+			TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: ref,
+		})
+		require.EqualError(t, err, apiError.InferenceModelUnavailable, ref)
+	}
+	require.Zero(t, docker.starts)
+	require.Empty(t, deriver.container)
+}
+
+func TestDeriveUpstreamInputsRefusesAModelWithoutUpstreamInputsOrNotAllowed(t *testing.T) {
+	service, _, _ := viewerResultsService()
+	deriver := &fakeUpstreamDeriver{}
+	service.UpstreamInputsDeriver = deriver
+	_, err := service.DeriveUpstreamInputs(context.Background(), serviceTypes.DeriveUpstreamInputs{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1",
+	})
+	require.EqualError(t, err, apiError.InvalidPayload)
+
+	info := renderingModelInfo(true)
+	info.UpstreamInputs = upstreamInputsFixture()
+	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
+	_, err = service.DeriveUpstreamInputs(context.Background(), serviceTypes.DeriveUpstreamInputs{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1",
+		AllowModel: func(string) bool { return false },
+	})
+	require.EqualError(t, err, apiError.ForbiddenAccess)
+	require.Empty(t, deriver.container)
+}
+
+func TestUpstreamRunsFromMetadataKeepsTheSameRolesEveryTime(t *testing.T) {
+	raw := map[string]interface{}{}
+	for _, role := range []string{"r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "jepa", " ", " jepa "} {
+		raw[role] = "job-" + role
+	}
+	first := UpstreamRunsFromMetadata(map[string]interface{}{"upstreamRuns": raw})
+	require.Len(t, first, maxUpstreamRoles)
+	require.Equal(t, "job- jepa", first["jepa"], "sorted: \" jepa \" comes first and wins the trimmed name")
+	require.NotContains(t, first, "")
+	for i := 0; i < 50; i++ {
+		require.Equal(t, first, UpstreamRunsFromMetadata(map[string]interface{}{"upstreamRuns": raw}))
+	}
 }
 
 type fakeUpstreamDeriver struct {
