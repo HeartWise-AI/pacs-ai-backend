@@ -445,6 +445,7 @@ type UpdateInferenceModel struct {
 
 type UpdateInferenceIngestionJob struct {
 	ID                     string
+	TenantID               string
 	Modalities             []string
 	StabilityMinutes       uint
 	RecentWindowMinutes    uint

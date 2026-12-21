@@ -53,7 +53,7 @@ type InferenceCommandServiceInterface interface {
 	// RemoveInferenceModel deletes an inference model
 	RemoveInferenceModel(ctx context.Context, tenantID, ID string) error
 	// RemoveInferenceIngestionJob removes an inference ingestion job
-	RemoveInferenceIngestionJob(ctx context.Context, ID string) error
+	RemoveInferenceIngestionJob(ctx context.Context, tenantID, ID string) error
 	// RemoveModelFeedback removes model feedback
 	RemoveModelFeedback(ctx context.Context, data types.RemoveModelFeedback) error
 	// RemoveOnboardingModelQuestionnaireAnswer removes an onboarding model questionnaire answer

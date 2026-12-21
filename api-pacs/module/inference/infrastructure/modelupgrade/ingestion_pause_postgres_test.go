@@ -14,6 +14,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 )
 
 func (database *propagationTestDatabase) Execute(statement string, model interface{}) (sql.Result, error) {
@@ -149,6 +150,40 @@ func TestAnotherTenantCannotStartStopOrReleaseAJob(t *testing.T) {
 	require.NoError(t, f.db.Get(&seenAt, `SELECT updated_at FROM ingestion_jobs WHERE id = 'pause-it-running'`))
 	require.Error(t, f.commands.ReleasePausedInferenceIngestionJob("other-tenant", "pause-it-running", "STOPPED", seenAt))
 	require.Equal(t, "PAUSED_FOR_DEPLOY", f.status("pause-it-running"))
+}
+
+// The harm: update and remove took any job id, whatever its tenant.
+func TestAnotherTenantCannotUpdateOrDeleteAJob(t *testing.T) {
+	f := newPauseFixture(t)
+	f.addJob("pause-it-running", "RUNNING")
+	update := repositoryTypes.UpdateInferenceIngestionJob{ID: "pause-it-running", TenantID: "other-tenant", Modalities: []string{"CT"}, StabilityMinutes: 5}
+	require.EqualError(t, f.commands.UpdateInferenceIngestionJob(update), apiError.MissingRecord)
+	require.EqualError(t, f.commands.DeleteInferenceIngestionJob("other-tenant", "pause-it-running"), apiError.MissingRecord)
+	modality := func() (value string) {
+		require.NoError(t, f.db.Get(&value, `SELECT modalities[1] FROM ingestion_jobs WHERE id = 'pause-it-running'`))
+		return value
+	}
+	require.Equal(t, "US", modality())
+	update.TenantID = pauseTenant
+	require.NoError(t, f.commands.UpdateInferenceIngestionJob(update))
+	require.Equal(t, "CT", modality())
+	require.NoError(t, f.commands.DeleteInferenceIngestionJob(pauseTenant, "pause-it-running"))
+	require.EqualError(t, f.commands.DeleteInferenceIngestionJob(pauseTenant, "pause-it-running"), apiError.MissingRecord)
+}
+
+// The harm: a job deleted during the pause made the resume of the others fail.
+func TestDeletingAPausedJobIsRefusedUntilTheResume(t *testing.T) {
+	f := newPauseFixture(t)
+	f.addJob("pause-it-running", "RUNNING")
+	f.addJob("pause-it-stopped", "STOPPED")
+	plan := f.pause("pause-it-1")
+	for _, id := range []string{"pause-it-running", "pause-it-stopped"} {
+		require.EqualError(t, f.commands.DeleteInferenceIngestionJob(pauseTenant, id), apiError.InferenceIngestionJobPausedForDeploy)
+	}
+	updated, err := f.propagator.Activate(context.Background(), plan)
+	require.NoError(t, err)
+	require.Equal(t, 2, updated)
+	require.NoError(t, f.commands.DeleteInferenceIngestionJob(pauseTenant, "pause-it-running"))
 }
 
 // A pause made before migration 000029 left the jobs STOPPED.

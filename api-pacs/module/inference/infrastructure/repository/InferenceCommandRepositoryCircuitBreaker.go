@@ -46,13 +46,13 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceModel
 }
 
 // DeleteInferenceIngestionJob is the decorator for the inference command repository to delete inference ingestion job
-func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceIngestionJob(ID string) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceIngestionJob(tenantID, ID string) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("delete_inference_ingestion_job", config.Settings())
 	errors := hystrix.Go("delete_inference_ingestion_job", func() error {
-		err := repository.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(ID)
+		err := repository.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(tenantID, ID)
 		if err != nil {
 			errChan <- err
 			return nil

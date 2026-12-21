@@ -3924,8 +3924,8 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 }
 
 // RemoveInferenceIngestionJob removes an inference ingestion job
-func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, ID string) error {
-	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(ID)
+func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, tenantID, ID string) error {
+	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(tenantID, ID)
 	if err != nil {
 		return err
 	}
@@ -4162,6 +4162,7 @@ func (service *InferenceCommandService) UpdateInferenceIngestionJob(ctx context.
 
 	err = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJob(repositoryTypes.UpdateInferenceIngestionJob{
 		ID:                     data.ID,
+		TenantID:               data.TenantID,
 		Modalities:             data.Modalities,
 		RecentWindowMinutes:    jobConfig.RecentWindowMinutes,
 		StabilityMinutes:       jobConfig.StabilityMinutes,

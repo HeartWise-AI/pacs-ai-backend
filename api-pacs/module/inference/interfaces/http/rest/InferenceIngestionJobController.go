@@ -829,6 +829,7 @@ func (controller *InferenceCommandController) ImportInferenceIngestionJobsCSVFil
 
 // RemoveInferenceIngestionJob deletes an inference ingestion job
 func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -842,12 +843,18 @@ func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.RemoveInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.RemoveInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. Delete it when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case errors.DatabaseError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Error occurred while saving inference ingestion job."
@@ -990,6 +997,7 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 
 // UpdateInferenceIngestionJob update an inference ingestion job
 func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -1059,6 +1067,7 @@ func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http
 
 	err = controller.InferenceCommandServiceInterface.UpdateInferenceIngestionJob(context.TODO(), serviceTypes.UpdateInferenceIngestionJob{
 		ID:                     ID,
+		TenantID:               tenantID,
 		Modalities:             request.Modalities,
 		StabilityMinutes:       stabilityMinutes,
 		RecentWindowMinutes:    request.RecentWindowMinutes,
@@ -1074,6 +1083,9 @@ func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case errors.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Invalid payload request."

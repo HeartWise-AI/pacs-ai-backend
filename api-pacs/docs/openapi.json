@@ -1045,6 +1045,9 @@
           "2xx": {
             "description": "Success"
           },
+          "404": {
+            "description": "MISSING_RECORD: no such job in this tenant"
+          },
           "4xx": {
             "description": "Client side errors"
           },
@@ -1229,6 +1232,12 @@
         "responses": {
           "2xx": {
             "description": "Success"
+          },
+          "404": {
+            "description": "MISSING_RECORD: no such job in this tenant"
+          },
+          "409": {
+            "description": "INFERENCE_INGESTION_JOB_PAUSED_FOR_DEPLOY: a running model deployment paused the job"
           },
           "4xx": {
             "description": "Client side errors"

@@ -51,20 +51,15 @@ func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.C
 	return nil
 }
 
-// DeleteInferenceIngestionJob deletes an inference ingestion job
-func (repository *InferenceCommandRepository) DeleteInferenceIngestionJob(ID string) error {
-	job := &entity.InferenceIngestionJob{
-		ID: ID,
-	}
-
-	stmt := fmt.Sprintf("DELETE FROM %s WHERE id = :id", job.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, job)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.DatabaseError)
-	}
-
-	return nil
+// DeleteInferenceIngestionJob deletes an inference ingestion job of the tenant.
+// A job paused for a model deployment stays: the deployment has to find it to
+// resume it.
+func (repository *InferenceCommandRepository) DeleteInferenceIngestionJob(tenantID, ID string) error {
+	job := &entity.InferenceIngestionJob{}
+	stmt := fmt.Sprintf("DELETE FROM %s WHERE id = :id AND tenant_id = :tenant_id AND status <> :paused_status", job.GetModelName())
+	return repository.executeOnUnpausedIngestionJob(stmt, map[string]interface{}{
+		"id": ID, "tenant_id": tenantID, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
+	})
 }
 
 // DeleteInferenceIngestionJobByContainerID deletes an inference ingestion job by container ID
@@ -757,11 +752,19 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJob(data t
 		"recent_window_minutes = :recent_window_minutes, "+
 		"missing_polls_threshold = :missing_polls_threshold, study_time_start = :study_time_start, study_time_end = :study_time_end, "+
 		"schedule_start_timestamp = :schedule_start_timestamp, schedule_end_timestamp = :schedule_end_timestamp, "+
-		"notifications_enabled = COALESCE(CAST(:notifications_enabled AS boolean), notifications_enabled) WHERE id = :id", job.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, updateInferenceIngestionJobParams(data))
+		"notifications_enabled = COALESCE(CAST(:notifications_enabled AS boolean), notifications_enabled) WHERE id = :id AND tenant_id = :tenant_id", job.GetModelName())
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, updateInferenceIngestionJobParams(data))
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		log.Println(err)
+		return errors.New(apiError.DatabaseError)
+	}
+	if updated == 0 {
+		return errors.New(apiError.MissingRecord)
 	}
 
 	return nil
@@ -774,6 +777,7 @@ func updateInferenceIngestionJobParams(data types.UpdateInferenceIngestionJob) m
 	}
 	return map[string]interface{}{
 		"id":                       data.ID,
+		"tenant_id":                data.TenantID,
 		"modalities":               pq.StringArray(data.Modalities),
 		"stability_minutes":        data.StabilityMinutes,
 		"recent_window_minutes":    data.RecentWindowMinutes,
@@ -855,6 +859,12 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(
 		"id": ID, "tenant_id": tenantID, "status": status, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
 	}
 	stmt := fmt.Sprintf("UPDATE %s SET status = :status WHERE id = :id AND tenant_id = :tenant_id AND status <> :paused_status", job.GetModelName())
+	return repository.executeOnUnpausedIngestionJob(stmt, params)
+}
+
+// executeOnUnpausedIngestionJob runs a statement that skips a job paused for a
+// model deployment. params needs the id and tenant_id of the job.
+func (repository *InferenceCommandRepository) executeOnUnpausedIngestionJob(stmt string, params map[string]interface{}) error {
 	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, params)
 	if err != nil {
 		log.Println(err)
@@ -873,6 +883,7 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(
 	var paused struct {
 		Paused bool `db:"paused"`
 	}
+	job := &entity.InferenceIngestionJob{}
 	stmt = fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE id = :id AND tenant_id = :tenant_id) AS paused", job.GetModelName())
 	if err = repository.PostgresSQLDBHandlerInterface.QueryRow(stmt, params, &paused); err != nil {
 		log.Println(err)

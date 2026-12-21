@@ -11,8 +11,8 @@ import (
 type InferenceCommandRepositoryInterface interface {
 	// DeleteInferenceModel deletes an inference model
 	DeleteInferenceModel(ctx context.Context, ID string) error
-	// DeleteInferenceIngestionJob deletes an inference ingestion job
-	DeleteInferenceIngestionJob(ID string) error
+	// DeleteInferenceIngestionJob deletes an inference ingestion job of the tenant, unless a deployment paused it
+	DeleteInferenceIngestionJob(tenantID, ID string) error
 	// DeleteModelFeedbacks deletes votes with their answers, in one transaction, and tells whether any existed
 	DeleteModelFeedbacks(ctx context.Context, IDs []string) (deleted bool, err error)
 	// DeleteOnboardingModelQuestionnaireAnswer deletes onboarding model questionnaire answer
