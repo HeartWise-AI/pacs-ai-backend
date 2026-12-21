@@ -11,6 +11,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/require"
 
+	"api-pacs/infrastructures/providers/api/dockerinference"
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
@@ -23,6 +24,8 @@ type powerStoreFake struct {
 	mu   sync.Mutex
 	rows map[string]entity.ModelPowerSession
 	err  error
+	// onMove runs while a transition is being stored.
+	onMove func(to entity.ModelPower)
 }
 
 func newPowerStore() *powerStoreFake {
@@ -40,6 +43,9 @@ func (store *powerStoreFake) LoadModelPowerSessions(context.Context) ([]entity.M
 }
 
 func (store *powerStoreFake) MoveModelPowerSession(_ context.Context, from entity.ModelPower, session entity.ModelPowerSession) (bool, error) {
+	if store.onMove != nil {
+		store.onMove(session.State)
+	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.err != nil {
@@ -60,11 +66,24 @@ func (store *powerStoreFake) MoveModelPowerSession(_ context.Context, from entit
 	return true, nil
 }
 
+func (store *powerStoreFake) AdoptModelPowerSession(_ context.Context, session entity.ModelPowerSession) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, ok := store.rows[session.ContainerID]; ok || store.err != nil {
+		return false, store.err
+	}
+	store.rows[session.ContainerID] = session
+	return true, nil
+}
+
 func (store *powerStoreFake) TouchModelPowerSession(_ context.Context, session entity.ModelPowerSession) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if row, ok := store.rows[session.ContainerID]; ok && store.err == nil {
 		row.LastUsedAt = session.LastUsedAt
+		if session.StartedAt != nil {
+			row.StartedAt = session.StartedAt
+		}
 		store.rows[session.ContainerID] = row
 	}
 	return store.err
@@ -79,11 +98,13 @@ func (store *powerStoreFake) state(id string) entity.ModelPower {
 // powerDockerFake is a Docker host whose containers really change state.
 type powerDockerFake struct {
 	mu       sync.Mutex
+	now      func() time.Time
 	info     map[string]dockerTypes.GetContainerInfoResult
 	started  []string
 	stopped  []string
 	inspects int
 	onStart  func()
+	onStop   func()
 	startErr error
 	stopErr  error
 }
@@ -117,11 +138,26 @@ func (fake *powerDockerFake) StartContainer(_ context.Context, id string) error 
 	if fake.startErr != nil {
 		return fake.startErr
 	}
-	fake.set(id, dockerTypes.LifecycleRunning)
+	fake.start(id)
 	return nil
 }
 
+// start is a container start by anybody: it gives a new start time.
+func (fake *powerDockerFake) start(id string) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	info := fake.info[id]
+	if info.Lifecycle == dockerTypes.LifecycleRunning {
+		return // as Docker does
+	}
+	info.Lifecycle, info.StartedAt, info.RestartCount = dockerTypes.LifecycleRunning, fake.now(), 0
+	fake.info[id] = info
+}
+
 func (fake *powerDockerFake) StopContainer(_ context.Context, id string) error {
+	if fake.onStop != nil {
+		fake.onStop()
+	}
 	if fake.stopErr != nil {
 		return fake.stopErr
 	}
@@ -143,7 +179,7 @@ type powerHost struct {
 }
 
 func newPowerHost(gpus ...GPUDeviceView) *powerHost {
-	return &powerHost{
+	host := &powerHost{
 		docker: &powerDockerFake{info: map[string]dockerTypes.GetContainerInfoResult{
 			"c1":        {ID: "c1", Name: "/med-gemma", Lifecycle: dockerTypes.LifecycleStopped, GPUUUID: "g0"},
 			"c2":        {ID: "c2", Name: "/other", Lifecycle: dockerTypes.LifecycleStopped, GPUUUID: "g0"},
@@ -153,6 +189,16 @@ func newPowerHost(gpus ...GPUDeviceView) *powerHost {
 		store: newPowerStore(), ready: true, gpus: gpus,
 		now: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC),
 	}
+	host.docker.now = func() time.Time { return host.now }
+	return host
+}
+
+// row is a stored session of a container started by it.
+func (host *powerHost) row(id string, state entity.ModelPower) {
+	host.docker.start(id)
+	started := host.docker.info[id].StartedAt
+	host.store.rows[id] = entity.ModelPowerSession{ContainerID: id, TenantID: "t1", ModelName: id, State: state,
+		StateSince: host.now, WokenAt: host.now, LastUsedAt: host.now, StartedAt: &started}
 }
 
 func (host *powerHost) process() *ModelWakeService {
@@ -235,7 +281,7 @@ func TestWokenModelSleepsAtItsDeadlineAfterARestart(t *testing.T) {
 	before.tick(context.Background())
 	require.Equal(t, entity.ModelPowerRunning, host.store.state("c1"))
 	host.now = host.now.Add(10 * time.Minute)
-	end, ok := before.Begin("med-gemma")
+	end, ok := before.Begin("c1")
 	require.True(t, ok)
 	end()
 	host.now = host.now.Add(time.Minute)
@@ -257,17 +303,17 @@ func TestRestartResumesAWakeAndAStopInProgress(t *testing.T) {
 	host := newPowerHost(gpu("g0", 40000))
 	host.ready = false
 	wake(t, host.process(), "m1")
-	host.store.rows["c2"] = entity.ModelPowerSession{ContainerID: "c2", ModelName: "other", State: entity.ModelPowerIdleStopping, StateSince: host.now}
-	host.docker.set("c2", dockerTypes.LifecycleRunning)
+	host.row("c2", entity.ModelPowerIdleStopping)
 
 	after := host.process()
 	after.tick(context.Background())
 	require.Equal(t, []string{"c2"}, host.docker.stopped)
-	require.Equal(t, 10000, after.reservedMiB("g0"), "the wake in progress keeps its reservation")
+	require.Equal(t, 10000, after.reservedMiB("g0", nil), "the wake in progress keeps its reservation")
 	host.ready = true
 	after.tick(context.Background())
 	require.Equal(t, entity.ModelPowerRunning, host.store.state("c1"))
-	require.Zero(t, after.reservedMiB("g0"))
+	sampled := host.now.Add(time.Second)
+	require.Zero(t, after.reservedMiB("g0", &sampled))
 }
 
 // Harm: a container that was not "running" at its idle deadline was forgotten.
@@ -331,7 +377,9 @@ func TestReservationEndsWithTheWake(t *testing.T) {
 			require.ErrorAs(t, err, new(*WakeCapacityError))
 			finish(host)
 			service.tick(context.Background())
-			require.Zero(t, service.reservedMiB("g0"))
+			sampled := host.now.Add(time.Second)
+			host.gpus[0].TelemetrySampledAt = &sampled
+			require.Zero(t, service.reservedMiB("g0", &sampled))
 			wake(t, service, "m2") // the GPU fake still reports 15000 MiB free
 		})
 	}
@@ -342,7 +390,8 @@ func TestReservationEndsWithTheWake(t *testing.T) {
 	_, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"})
 	require.EqualError(t, err, apiError.DockerError)
 	require.Equal(t, entity.ModelPowerUnavailable, host.store.state("c1"))
-	require.Zero(t, service.reservedMiB("g0"))
+	sampled := host.now.Add(time.Second)
+	require.Zero(t, service.reservedMiB("g0", &sampled))
 }
 
 func TestDoubleWakeIsOneStart(t *testing.T) {
@@ -392,7 +441,7 @@ func TestWakeTimeoutIsUnavailableThenSleeping(t *testing.T) {
 	host.now = host.now.Add(time.Minute)
 	service.tick(context.Background())
 	require.Equal(t, entity.ModelPowerUnavailable, service.PowerOf("c1", dockerTypes.LifecycleRunning))
-	_, admitted := service.Begin("med-gemma")
+	_, admitted := service.Begin("c1")
 	require.False(t, admitted)
 	_, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"})
 	require.EqualError(t, err, apiError.InferenceModelUnavailable)
@@ -440,7 +489,7 @@ func TestModelStartedByAnAdministratorIsNotPutToSleep(t *testing.T) {
 	wake(t, service, "m1")
 	service.tick(context.Background())
 	host.docker.set("c1", dockerTypes.LifecycleStopped)
-	service.StoppedByOperator(context.Background(), "c1")
+	service.TakenOverByOperator(context.Background(), "c1")
 	host.docker.set("c1", dockerTypes.LifecycleRunning)
 	host.now = host.now.Add(3 * time.Hour)
 	service.tick(context.Background())
@@ -472,13 +521,13 @@ func TestStoreFailureStartsNothingAndLosesNothing(t *testing.T) {
 	wake(t, service, "m1")
 	host.store.err = errors.New("database down")
 	service.tick(context.Background())
-	require.Equal(t, 10000, service.reservedMiB("g0"), "an unstored transition is taken back")
+	require.Equal(t, 10000, service.reservedMiB("g0", nil), "an unstored transition is taken back")
 	host.store.err = nil
 	service.tick(context.Background())
 	require.Equal(t, entity.ModelPowerRunning, host.store.state("c1"))
 }
 
-func TestTicksWithoutWorkMakeNoDockerCall(t *testing.T) {
+func TestTicksWithoutWorkAreCheap(t *testing.T) {
 	host := newPowerHost(gpu("g0", 40000))
 	service := host.process()
 	wake(t, service, "m1")
@@ -488,7 +537,7 @@ func TestTicksWithoutWorkMakeNoDockerCall(t *testing.T) {
 		host.now = host.now.Add(30 * time.Second)
 		service.tick(context.Background())
 	}
-	require.Equal(t, inspects, host.docker.inspects)
+	require.LessOrEqual(t, host.docker.inspects-inspects, 5, "one inspection of a woken model every 10 minutes")
 }
 
 type modelAPIFake struct {
@@ -509,5 +558,11 @@ func TestModelAnswers(t *testing.T) {
 	require.False(t, ModelAnswers(modelAPIFake{infoErr: down})(context.Background(), "m"))
 	require.False(t, ModelAnswers(modelAPIFake{state: dockerInferenceTypes.RuntimeLoading})(context.Background(), "m"))
 	require.True(t, ModelAnswers(modelAPIFake{state: dockerInferenceTypes.RuntimeUnloaded})(context.Background(), "m"))
-	require.True(t, ModelAnswers(modelAPIFake{runtimeErr: down})(context.Background(), "m"))
+	require.True(t, ModelAnswers(modelAPIFake{runtimeErr: &dockerinference.LifecycleStatusError{StatusCode: 404}})(context.Background(), "m"), "an image without the runtime endpoint")
+	for _, err := range []error{down, context.DeadlineExceeded, &dockerinference.LifecycleStatusError{StatusCode: 502}, &dockerinference.LifecycleStatusError{StatusCode: 401}} {
+		require.False(t, ModelAnswers(modelAPIFake{runtimeErr: err})(context.Background(), "m"), "%v", err)
+	}
+	for _, state := range []dockerInferenceTypes.ModelRuntimeState{dockerInferenceTypes.RuntimeError, dockerInferenceTypes.RuntimeEvicting} {
+		require.False(t, ModelAnswers(modelAPIFake{state: state})(context.Background(), "m"), "%s", state)
+	}
 }

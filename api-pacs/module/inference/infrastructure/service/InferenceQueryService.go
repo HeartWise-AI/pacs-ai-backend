@@ -231,6 +231,12 @@ func (service *InferenceQueryService) lastModelInfo(ctx context.Context, contain
 // registered. The store is updated only when the registered set changes.
 func (service *InferenceQueryService) retainModelInfo(ctx context.Context, registered map[string]struct{}) {
 	service.availableModels.retain(registered)
+	service.imageInfoTried.Range(func(containerID, _ any) bool {
+		if _, ok := registered[containerID.(string)]; !ok {
+			service.imageInfoTried.Delete(containerID)
+		}
+		return true
+	})
 	if service.AvailableModelStore == nil || !service.availableModels.storeUsable(time.Now()) {
 		return
 	}
@@ -249,6 +255,15 @@ func (service *InferenceQueryService) retainModelInfo(ctx context.Context, regis
 		service.availableModels.pauseStore(time.Now())
 		service.availableModels.forgetPersistedSet()
 	}
+}
+
+// beginModelUse keeps auto-sleep from stopping a container this service sends
+// a request to.
+func (service *InferenceQueryService) beginModelUse(containerID string) (end func(), ok bool) {
+	if service.ModelPower == nil {
+		return func() {}, true
+	}
+	return service.ModelPower.Begin(containerID)
 }
 
 // GetInferenceQuota returns the current tenant/user allowance and active work.
@@ -474,6 +489,15 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 						cached.OutputMode = inferenceModel.OutputMode
 						cached.Power = service.powerOf(containerInfo.ID, containerInfo.Lifecycle)
 						availableByIndex[index] = &cached
+					}
+				}
+
+				// A model that is waking or going to sleep does not answer in time:
+				// use what is known about it without asking.
+				if service.powerOf(containerInfo.ID, containerInfo.Lifecycle) != entity.ModelPowerRunning {
+					if _, ok := service.lastModelInfo(egCtx, inferenceModel.ContainerID); ok {
+						useCached(errors.New("the model is not ready"))
+						return nil
 					}
 				}
 

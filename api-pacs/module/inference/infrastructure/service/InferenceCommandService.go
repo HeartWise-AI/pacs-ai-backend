@@ -87,10 +87,12 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
-	// ModelPower is told when an administrator stops a container, which ends
-	// its wake session. Nil skips it.
+	// ModelPower counts the predictions on a container, so auto-sleep does not
+	// stop it meanwhile, and is told when an administrator starts, restarts,
+	// stops or removes a container, which ends its wake session. Nil skips it.
 	ModelPower interface {
-		StoppedByOperator(ctx context.Context, containerID string)
+		Begin(containerID string) (end func(), ok bool)
+		TakenOverByOperator(ctx context.Context, containerID string) bool
 	}
 }
 
@@ -3569,6 +3571,11 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	// TODO: remove this
 	predictionStartTime := time.Now()
 
+	endUse, err := service.beginModelUse(containerID)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	defer endUse()
 	payload := service.newPredictPayloadBudget()
 	defer payload.close()
 	predictRequest, containerName, err := service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
@@ -3708,6 +3715,19 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	return predictionResult, nil
 }
 
+// beginModelUse marks a use of a container for auto-sleep. It is refused while
+// auto-sleep is stopping that container.
+func (service *InferenceCommandService) beginModelUse(containerID string) (end func(), err error) {
+	if service.ModelPower == nil {
+		return func() {}, nil
+	}
+	end, ok := service.ModelPower.Begin(containerID)
+	if !ok {
+		return end, errors.New(apiError.ModelGoingToSleep)
+	}
+	return end, nil
+}
+
 // PredictPreparedInferenceModel authorizes an internal prepared request against
 // the tenant's model registry before using the same predictor as user traffic.
 func (service *InferenceCommandService) PredictPreparedInferenceModel(
@@ -3746,6 +3766,13 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	if containerID == "" || containerName == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
 	}
+	// Counted under the resolved ID: a name or a pinned deployment can mean
+	// another container than the reference suggests.
+	endUse, err := service.beginModelUse(containerID)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	defer endUse()
 
 	if execution != nil {
 		execution.source.ContainerName = containerName
@@ -3854,6 +3881,7 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, service.DockerSDKInterface.RemoveContainer); err != nil {
 		return err
 	}
+	service.endModelWakeSession(ctx, inferenceModel.ContainerID)
 
 	// delete inference model
 	err = service.InferenceCommandRepositoryInterface.DeleteInferenceModel(ctx, ID)
@@ -3937,7 +3965,36 @@ func (service *InferenceCommandService) RestartInferenceModelContainer(ctx conte
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.RestartContainer)
+	var refused error
+	err = service.withDrainedContainer(ctx, containerID, func(ctx context.Context, id string) error {
+		refused = service.startByOperator(ctx, id, service.DockerSDKInterface.RestartContainer)
+		return refused
+	})
+	if refused != nil {
+		return refused
+	}
+	return err
+}
+
+// startByOperator starts or restarts a container for an administrator. The
+// model is always on from then: its wake session ends before the start, so
+// auto-sleep cannot stop it, and again after it, in case a viewer woke the
+// model in between.
+func (service *InferenceCommandService) startByOperator(ctx context.Context, containerID string, start func(context.Context, string) error) error {
+	if service.ModelPower != nil && !service.ModelPower.TakenOverByOperator(ctx, containerID) {
+		return errors.New(apiError.ModelGoingToSleep)
+	}
+	if err := start(ctx, containerID); err != nil {
+		return errors.New(apiError.DockerError)
+	}
+	service.endModelWakeSession(ctx, containerID)
+	return nil
+}
+
+func (service *InferenceCommandService) endModelWakeSession(ctx context.Context, containerID string) {
+	if service.ModelPower != nil {
+		service.ModelPower.TakenOverByOperator(ctx, containerID)
+	}
 }
 
 // activeDeploymentChecker is implemented by the deployment operation manager.
@@ -3981,12 +4038,7 @@ func (service *InferenceCommandService) StartInferenceModelContainer(ctx context
 	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
 		return err
 	}
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
-	if err != nil {
-		return errors.New(apiError.DockerError)
-	}
-
-	return nil
+	return service.startByOperator(ctx, containerID, service.DockerSDKInterface.StartContainer)
 }
 
 // StartInferenceIngestionJob starts an inference ingestion job
@@ -4006,8 +4058,8 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 		return err
 	}
 	err = service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
-	if err == nil && service.ModelPower != nil {
-		service.ModelPower.StoppedByOperator(ctx, containerID)
+	if err == nil {
+		service.endModelWakeSession(ctx, containerID)
 	}
 	return err
 }

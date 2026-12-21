@@ -43,6 +43,12 @@ type ModelWakeService struct {
 	// Ready reports whether the model in a running container answers and is not
 	// loading. Nil takes a running container as ready.
 	Ready func(ctx context.Context, containerName string) bool
+	// Runs reports whether an execution of the model is waiting or running, and
+	// Activity what the model says about its own use. Both are asked before a
+	// container is stopped; an error means "unknown" and nothing is stopped.
+	// Nil skips them (tests).
+	Runs     func(ctx context.Context, session entity.ModelPowerSession) (bool, error)
+	Activity func(ctx context.Context, containerName string) (ModelActivity, error)
 
 	// DefaultGPUMiB is the GPU memory a model needs when nothing better is
 	// known; PerModelGPUMiB overrides it by registration name or model-info id.
@@ -67,8 +73,15 @@ type ModelWakeService struct {
 	restoreMu sync.Mutex
 	restored  bool
 
-	mu          sync.Mutex
-	sessions    map[string]*wakeSession
+	mu       sync.Mutex
+	sessions map[string]*wakeSession
+	// uses counts the running uses per container ID, with or without a session.
+	uses map[string]*modelUse
+	// sessionsKnown: restore has filled sessions (guarded by mu).
+	sessionsKnown bool
+	// released holds the containers an administrator took over whose session is
+	// not deleted yet. They count as having no session.
+	released    map[string]bool
 	lastWake    map[string]time.Time
 	transitions map[string]int
 	lastSweep   time.Time
@@ -78,14 +91,26 @@ type ModelWakeService struct {
 // fields are guarded by ModelWakeService.mu.
 type wakeSession struct {
 	entity.ModelPowerSession
-	// active counts the running predictions.
-	active int
 	// starting: this process is inside Docker's start call.
 	starting bool
 	// moving: a transition is being stored.
 	moving bool
 	// touched: LastUsedAt is newer than the stored one.
 	touched bool
+	// stopping: this process is inside the final checks and Docker's stop call.
+	stopping bool
+	// heldMiB is the reservation of a wake that ended at heldSince. It counts
+	// until the GPU is sampled again.
+	heldMiB   int
+	heldSince time.Time
+	// checkedAt is the last inspection of a running model's container.
+	checkedAt time.Time
+}
+
+// modelUse is the running uses of one container.
+type modelUse struct {
+	active int
+	last   time.Time
 }
 
 // WakeRequest identifies the model to wake. ModelGPUMiB is the memory the
@@ -210,7 +235,14 @@ func (service *ModelWakeService) Wake(ctx context.Context, request WakeRequest) 
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	startErr := service.Docker.StartContainer(startCtx, model.ContainerID)
+	started, inspectErr := dockerTypes.GetContainerInfoResult{}, startErr
+	if startErr == nil {
+		started, inspectErr = service.getContainer(startCtx, model.ContainerID)
+	}
 	service.mu.Lock()
+	if inspectErr == nil && session.StartedAt == nil && session.covers(started) {
+		session.recordStart(started) // stored by the next sweep
+	}
 	session.starting = false
 	service.mu.Unlock()
 	if startErr != nil {
@@ -224,7 +256,8 @@ func (service *ModelWakeService) wakeInProgress(containerID string) (WakeResult,
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	session := service.sessions[containerID]
-	if session == nil || session.State != entity.ModelPowerWaking {
+	// A claim that is still being stored may fail: the admission lock waits for it.
+	if session == nil || session.State != entity.ModelPowerWaking || session.moving || service.released[containerID] {
 		return WakeResult{}, false
 	}
 	return WakeResult{State: ModelStateWaking, ContainerID: containerID, RequiredMiB: session.ReservedMiB}, true
@@ -235,19 +268,27 @@ func (service *ModelWakeService) wakeInProgress(containerID string) (WakeResult,
 func (service *ModelWakeService) admitWake(ctx context.Context, model entity.InferenceModel, request WakeRequest) (*wakeSession, WakeResult, error) {
 	service.admission.Lock()
 	defer service.admission.Unlock()
+	service.settle(ctx, model.ContainerID)
 	if result, waking := service.wakeInProgress(model.ContainerID); waking {
 		return nil, result, nil
 	}
-	info, err := service.Docker.GetContainerInfo(ctx, model.ContainerID)
+	info, err := service.getContainer(ctx, model.ContainerID)
 	if err != nil || info.ID != model.ContainerID {
 		return nil, WakeResult{}, errors.New(apiError.DockerError)
 	}
 	service.mu.Lock()
 	old := service.sessions[model.ContainerID]
+	stopping := old != nil && old.stopping
+	over := old != nil && !stopping && (info.Lifecycle == dockerTypes.LifecycleStopped || service.released[model.ContainerID] || !old.covers(info))
+	if old == nil {
+		delete(service.released, model.ContainerID)
+	}
 	service.mu.Unlock()
-	if old != nil && info.Lifecycle == dockerTypes.LifecycleStopped {
-		// Stopped by somebody else, or after a failed start: that session is over.
-		service.move(ctx, old, entity.ModelPowerSleeping, "container found stopped", nil)
+	if stopping {
+		return nil, WakeResult{}, errors.New(apiError.ModelGoingToSleep)
+	}
+	if over && !service.move(ctx, old, entity.ModelPowerSleeping, "container stopped or started by somebody else", nil) {
+		return nil, WakeResult{}, errors.New(apiError.InferenceUpgradeUnavailable)
 	}
 	switch service.PowerOf(info.ID, info.Lifecycle) {
 	case entity.ModelPowerRunning:
@@ -313,15 +354,22 @@ func (service *ModelWakeService) admitWake(ctx context.Context, model entity.Inf
 	return session, WakeResult{State: ModelStateWaking, ContainerID: model.ContainerID, RequiredMiB: required}, nil
 }
 
-// reservedMiB is the memory held on a GPU by the models being woken. A model
-// that is not pinned may load on any GPU, so it counts on each.
-func (service *ModelWakeService) reservedMiB(uuid string) int {
+// reservedMiB is the memory of woken models that a GPU sample taken at
+// sampledAt (nil: unknown) does not show: the models being woken, and those
+// that finished waking after the sample. A model that is not pinned may load
+// on any GPU, so it counts on each.
+func (service *ModelWakeService) reservedMiB(uuid string, sampledAt *time.Time) int {
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	reserved := 0
 	for _, session := range service.sessions {
-		if session.GPUUUID == "" || session.GPUUUID == uuid {
-			reserved += session.ReservedMiB
+		if session.GPUUUID != "" && session.GPUUUID != uuid {
+			continue
+		}
+		reserved += session.ReservedMiB
+		if session.State != entity.ModelPowerWaking && service.now().Sub(session.heldSince) < processSampleMaxAge &&
+			(sampledAt == nil || !sampledAt.After(session.heldSince)) {
+			reserved += session.heldMiB
 		}
 	}
 	return reserved
@@ -347,7 +395,7 @@ func (service *ModelWakeService) availableMiB(ctx context.Context, tenantID, pin
 			continue
 		}
 		matched++
-		free, measured := deviceFreeMiB(device)
+		free, sampledAt, measured := deviceFreeMiB(device)
 		if !measured {
 			// Unmeasured GPU: refuse rather than risk an out-of-memory error
 			// in the models already on it.
@@ -356,7 +404,7 @@ func (service *ModelWakeService) availableMiB(ctx context.Context, tenantID, pin
 		if device.ManagerCapacityMiB > 0 && device.ManagerAvailableMiB < free {
 			free = device.ManagerAvailableMiB
 		}
-		free -= service.reservedMiB(device.UUID)
+		free -= service.reservedMiB(device.UUID, sampledAt)
 		if free < 0 {
 			free = 0
 		}
@@ -373,69 +421,239 @@ func (service *ModelWakeService) availableMiB(ctx context.Context, tenantID, pin
 // deviceFreeMiB is a GPU's free memory: the device telemetry (sampled through a
 // running container pinned to it), else, when every container on it sleeps,
 // the manager's fresh per-process usage sample against the GPU's capacity.
-func deviceFreeMiB(device GPUDeviceView) (int, bool) {
+func deviceFreeMiB(device GPUDeviceView) (int, *time.Time, bool) {
 	if device.FreeMemoryMiB != nil {
-		return *device.FreeMemoryMiB, true
+		return *device.FreeMemoryMiB, device.TelemetrySampledAt, true
 	}
 	if device.ManagerCapacityMiB > 0 && device.ForeignMiB != nil && device.ManagedMiB != nil {
 		free := device.ManagerCapacityMiB - *device.ForeignMiB - *device.ManagedMiB
 		if free < 0 {
 			free = 0
 		}
-		return free, true
+		return free, device.ProcessSampledAt, true
 	}
-	return 0, false
+	return 0, nil, false
 }
 
-// Begin marks a prediction on a woken container as running; the returned
-// function ends it. Auto-sleep never stops a container with a running
-// prediction, and the end of one restarts its idle clock. ok is false while
-// the container is being stopped or its wake failed: the prediction must not
-// be sent. The last use is stored by the next sweep, not here.
-func (service *ModelWakeService) Begin(ref string) (end func(), ok bool) {
+// Begin marks a use of a container (a prediction, a report rendering) as
+// running; the returned function ends it. containerID is the canonical ID the
+// caller resolved: names move from one container to another. Auto-sleep never
+// stops a container in use, and the end of a use restarts its idle clock. ok
+// is false while the container is being stopped or its wake failed: the
+// request must not be sent. Uses are counted even before the sessions are
+// known. The last use is stored by the next sweep, not here.
+func (service *ModelWakeService) Begin(containerID string) (end func(), ok bool) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	session := service.sessionLocked(ref)
-	if session == nil {
-		return func() {}, true
-	}
-	if session.State != entity.ModelPowerRunning && session.State != entity.ModelPowerWaking {
+	if session := service.sessions[containerID]; session != nil && (session.stopping || !service.released[containerID]) &&
+		session.State != entity.ModelPowerRunning && session.State != entity.ModelPowerWaking {
 		return func() {}, false
 	}
-	session.active++
-	session.LastUsedAt, session.touched = service.now(), true
-	return func() {
+	use := service.uses[containerID]
+	if use == nil {
+		if service.uses == nil {
+			service.uses = map[string]*modelUse{}
+		}
+		use = &modelUse{}
+		service.uses[containerID] = use
+	}
+	use.active++
+	service.usedLocked(containerID, use)
+	return sync.OnceFunc(func() {
 		service.mu.Lock()
 		defer service.mu.Unlock()
-		if session.active > 0 {
-			session.active--
+		use.active--
+		service.usedLocked(containerID, use)
+		if use.active == 0 && service.sessionsKnown {
+			delete(service.uses, containerID)
 		}
-		session.LastUsedAt, session.touched = service.now(), true
-	}, true
+	}), true
 }
 
-func (service *ModelWakeService) sessionLocked(ref string) *wakeSession {
-	ref = strings.TrimPrefix(strings.TrimSpace(ref), "/")
-	if ref == "" {
+func (service *ModelWakeService) usedLocked(containerID string, use *modelUse) {
+	use.last = service.now()
+	if session := service.sessions[containerID]; session != nil {
+		session.LastUsedAt, session.touched = use.last, true
+	}
+}
+
+func (service *ModelWakeService) inUseLocked(containerID string) bool {
+	use := service.uses[containerID]
+	return use != nil && use.active > 0
+}
+
+// startWindow is how long after the wake request its container start can be:
+// storing the session and Docker's start call are bounded by it.
+const startWindow = 70 * time.Second
+
+func containerStart(info dockerTypes.GetContainerInfoResult) time.Time {
+	return info.StartedAt.Truncate(time.Microsecond) // what Postgres keeps
+}
+
+// covers reports whether a container that is not stopped still runs on the
+// start of this session. Otherwise an administrator, a dispatch or a host
+// restart started it: it is not ours to stop. When the start was not seen
+// (api-pacs restarted meanwhile) only one right after the wake request counts.
+// While the model is being woken, a restart by Docker's restart policy (it
+// crashed) is still the same wake; later it cannot be told from a manual start
+// followed by a crash, so it is not.
+func (session *wakeSession) covers(info dockerTypes.GetContainerInfoResult) bool {
+	started := containerStart(info)
+	if session.StartedAt == nil {
+		return !started.Before(session.WokenAt.Truncate(time.Second)) && !started.After(session.WokenAt.Add(startWindow))
+	}
+	if started.Equal(*session.StartedAt) {
+		return true
+	}
+	waking := session.State == entity.ModelPowerWaking || session.State == entity.ModelPowerUnavailable
+	return waking && info.RestartCount > 0 && started.After(*session.StartedAt)
+}
+
+func (session *wakeSession) recordStart(info dockerTypes.GetContainerInfoResult) {
+	if started := containerStart(info); session.StartedAt == nil || !started.Equal(*session.StartedAt) {
+		session.StartedAt, session.touched = &started, true
+	}
+}
+
+// settle waits while a transition of the container's session is being stored.
+func (service *ModelWakeService) settle(ctx context.Context, containerID string) {
+	service.waitFor(ctx, modelPowerStoreTimeout+time.Second, func() bool {
+		session := service.sessions[containerID]
+		return session == nil || !session.moving
+	})
+}
+
+// waitFor polls done, called with mu held, until it is true.
+func (service *ModelWakeService) waitFor(ctx context.Context, limit time.Duration, done func() bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for {
+		service.mu.Lock()
+		ok := done()
+		service.mu.Unlock()
+		if ok {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// operatorWait is how long an administrator's action waits for an auto-sleep
+// stop that is already with Docker.
+const operatorWait = 30 * time.Second
+
+// TakenOverByOperator ends the wake session of a container an administrator
+// starts, restarts, stops or removes: from then on it is always on until it is
+// woken from the viewer again. It is false only while auto-sleep is still
+// inside Docker's stop call; the container must not be started then, or that
+// stop would hit it. A session the store cannot delete now is ignored at once
+// and deleted by a later tick.
+func (service *ModelWakeService) TakenOverByOperator(ctx context.Context, containerID string) bool {
+	service.mu.Lock()
+	if service.released == nil {
+		service.released = map[string]bool{}
+	}
+	service.released[containerID] = true
+	service.mu.Unlock()
+	if err := service.restore(ctx); err != nil {
+		return true // nothing is stopped before the sessions are known
+	}
+	free := service.waitFor(ctx, operatorWait, func() bool {
+		session := service.sessions[containerID]
+		return session == nil || !session.moving && !session.stopping && !session.starting
+	})
+	if free {
+		service.endReleased(ctx)
+	}
+	return free
+}
+
+// endReleased deletes the sessions of the containers administrators took over.
+func (service *ModelWakeService) endReleased(ctx context.Context) {
+	service.mu.Lock()
+	var sessions []*wakeSession
+	for id := range service.released {
+		session := service.sessions[id]
+		if session == nil {
+			delete(service.released, id)
+		} else if !session.moving && !session.stopping && !session.starting {
+			sessions = append(sessions, session)
+		}
+	}
+	service.mu.Unlock()
+	for _, session := range sessions {
+		service.move(ctx, session, entity.ModelPowerSleeping, "taken over by an administrator", nil)
+	}
+}
+
+// Adopt puts a running container without a wake session under auto-sleep, on
+// an administrator's request: for example a model that a version of api-pacs
+// without stored sessions woke. Nothing else can tell such a container from an
+// always-on one. Its idle clock starts now.
+func (service *ModelWakeService) Adopt(ctx context.Context, tenantID, userID, registrationID string) error {
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(registrationID) == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	if service.Models == nil || service.Docker == nil {
+		return errors.New(apiError.InferenceUpgradeUnavailable)
+	}
+	model, err := service.Models.SelectInferenceModelByID(ctx, registrationID)
+	if err != nil {
+		return err
+	}
+	if model.TenantID != tenantID || strings.TrimSpace(model.ContainerID) == "" {
+		return errors.New(apiError.MissingRecord)
+	}
+	if err := service.restore(ctx); err != nil {
+		return errors.New(apiError.InferenceUpgradeUnavailable)
+	}
+	if service.RefuseLifecycle != nil {
+		if err := service.RefuseLifecycle(ctx); err != nil {
+			return err
+		}
+	}
+	service.admission.Lock()
+	defer service.admission.Unlock()
+	service.settle(ctx, model.ContainerID)
+	info, err := service.getContainer(ctx, model.ContainerID)
+	if err != nil || info.ID != model.ContainerID {
+		return errors.New(apiError.DockerError)
+	}
+	service.mu.Lock()
+	session := service.sessions[model.ContainerID]
+	covered := session != nil && !service.released[model.ContainerID] && session.State == entity.ModelPowerRunning && session.covers(info)
+	service.mu.Unlock()
+	if covered {
 		return nil
 	}
-	for id, session := range service.sessions {
-		if id == ref || strings.HasPrefix(id, ref) && len(ref) >= 12 || strings.EqualFold(session.ModelName, ref) {
-			return session
+	if session != nil || info.Lifecycle != dockerTypes.LifecycleRunning || info.StartedAt.IsZero() {
+		return errors.New(apiError.InferenceModelUnavailable)
+	}
+	now, started := service.now(), containerStart(info)
+	row := entity.ModelPowerSession{
+		ContainerID: model.ContainerID, TenantID: tenantID, RegistrationID: model.ID,
+		ModelName: strings.TrimPrefix(info.Name, "/"), GPUUUID: info.GPUUUID, State: entity.ModelPowerRunning,
+		StateSince: now, WokenBy: userID, WokenAt: now, LastUsedAt: now, StartedAt: &started,
+	}
+	if service.Store != nil {
+		storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modelPowerStoreTimeout)
+		defer cancel()
+		opened, err := service.Store.AdoptModelPowerSession(storeCtx, row)
+		if err != nil || !opened {
+			log.Printf("[model-power] adoption of %s refused: opened=%t err=%v", row.ModelName, opened, err)
+			return errors.New(apiError.InferenceUpgradeUnavailable)
 		}
 	}
-	return nil
-}
-
-// StoppedByOperator ends the session of a running model an administrator
-// stopped, so a later manual start is not put to sleep.
-func (service *ModelWakeService) StoppedByOperator(ctx context.Context, containerID string) {
 	service.mu.Lock()
-	session := service.sessions[containerID]
+	service.sessions[model.ContainerID] = &wakeSession{ModelPowerSession: row}
+	delete(service.released, model.ContainerID)
 	service.mu.Unlock()
-	if session != nil {
-		service.move(ctx, session, entity.ModelPowerSleeping, "stopped by an administrator", nil)
-	}
+	log.Printf("[model-power] adopted model=%s container=%.12s tenant=%s user=%s", row.ModelName, row.ContainerID, tenantID, userID)
+	return nil
 }
 
 const (
@@ -445,11 +663,21 @@ const (
 	// stopped and the model can be woken again.
 	unavailableHold = 30 * time.Second
 	readyTimeout    = 3 * time.Second
+	// inspectTimeout and stopTimeout keep a hanging Docker call from blocking
+	// the loop. A stop takes at least the container's grace period (10 s
+	// unless configured).
+	inspectTimeout = 10 * time.Second
+	stopTimeout    = 2 * time.Minute
+	usageTimeout   = 5 * time.Second
+	// runningCheckInterval is how often the container of a running woken model
+	// is inspected before its idle deadline, to end the session of one that was
+	// stopped, removed or started again.
+	runningCheckInterval = 10 * time.Minute
 )
 
 // Run drives the timed exits: waking -> running or unavailable, idle running
 // -> idle_stopping -> sleeping, unavailable -> sleeping. A tick with no model
-// waking and no sweep due reads memory only.
+// waking and no sweep due reads memory only. All stops happen in this loop.
 func (service *ModelWakeService) Run(ctx context.Context) {
 	if service.Docker == nil {
 		return
@@ -481,6 +709,7 @@ func (service *ModelWakeService) tick(ctx context.Context) {
 		}
 		return
 	}
+	service.endReleased(ctx)
 	service.checkWaking(ctx)
 	if now := service.now(); now.Sub(service.lastSweep) >= service.sweepInterval() {
 		service.lastSweep = now
@@ -494,17 +723,47 @@ func (service *ModelWakeService) inState(state entity.ModelPower) []*wakeSession
 	defer service.mu.Unlock()
 	var found []*wakeSession
 	for _, session := range service.sessions {
-		if session.State == state && !session.moving && !session.starting {
+		if session.State == state && !session.moving && !session.starting && !service.released[session.ContainerID] {
 			found = append(found, session)
 		}
 	}
 	return found
 }
 
+func (service *ModelWakeService) getContainer(ctx context.Context, containerID string) (dockerTypes.GetContainerInfoResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
+	defer cancel()
+	return service.Docker.GetContainerInfo(ctx, containerID)
+}
+
+func (service *ModelWakeService) stopContainer(ctx context.Context, containerID string) error {
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
+	defer cancel()
+	if err := service.Docker.StopContainer(ctx, containerID); err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// endIfNotOurs ends the session of a container that was started again by
+// somebody else.
+func (service *ModelWakeService) endIfNotOurs(ctx context.Context, session *wakeSession, info dockerTypes.GetContainerInfoResult) bool {
+	service.mu.Lock()
+	ours := session.covers(info)
+	if ours {
+		session.recordStart(info)
+	}
+	service.mu.Unlock()
+	if !ours {
+		service.move(ctx, session, entity.ModelPowerSleeping, "container started by somebody else, always on from now", nil)
+	}
+	return !ours
+}
+
 // inspect returns the lifecycle of a session's container; a container that no
 // longer exists counts as stopped.
 func (service *ModelWakeService) inspect(ctx context.Context, session *wakeSession) (dockerTypes.GetContainerInfoResult, bool) {
-	info, err := service.Docker.GetContainerInfo(ctx, session.ContainerID)
+	info, err := service.getContainer(ctx, session.ContainerID)
 	if errdefs.IsNotFound(err) {
 		return dockerTypes.GetContainerInfoResult{Lifecycle: dockerTypes.LifecycleStopped}, true
 	}
@@ -528,12 +787,15 @@ func (service *ModelWakeService) checkWaking(ctx context.Context) {
 			service.move(ctx, session, entity.ModelPowerUnavailable, "container exited while starting", nil)
 			continue
 		}
+		if inspected && service.endIfNotOurs(ctx, session, info) {
+			continue
+		}
 		if inspected && info.Lifecycle == dockerTypes.LifecycleRunning && service.answers(ctx, info.Name) {
 			service.move(ctx, session, entity.ModelPowerRunning, "model answers", nil)
 			continue
 		}
 		service.move(ctx, session, entity.ModelPowerUnavailable, "wake timed out", func() bool {
-			return session.active == 0 && service.now().Sub(session.StateSince) >= timeout
+			return !service.inUseLocked(session.ContainerID) && service.now().Sub(session.StateSince) >= timeout
 		})
 	}
 }
@@ -551,13 +813,14 @@ func (service *ModelWakeService) answers(ctx context.Context, name string) bool 
 // failed wakes that are still open (also those of a previous process).
 func (service *ModelWakeService) sweep(ctx context.Context) {
 	service.storeLastUses(ctx)
+	running := service.inState(entity.ModelPowerRunning)
 	for _, session := range service.inState(entity.ModelPowerIdleStopping) {
 		service.finishStop(ctx, session)
 	}
 	for _, session := range service.inState(entity.ModelPowerUnavailable) {
 		service.retireUnavailable(ctx, session)
 	}
-	service.sleepIdle(ctx)
+	service.sleepIdle(ctx, running)
 }
 
 func (service *ModelWakeService) storeLastUses(ctx context.Context) {
@@ -568,7 +831,7 @@ func (service *ModelWakeService) storeLastUses(ctx context.Context) {
 	var used []*wakeSession
 	var stored []entity.ModelPowerSession
 	for _, session := range service.sessions {
-		if session.active > 0 {
+		if service.inUseLocked(session.ContainerID) {
 			session.LastUsedAt, session.touched = service.now(), true
 		}
 		if session.touched {
@@ -595,48 +858,151 @@ func (service *ModelWakeService) deploymentRuns(ctx context.Context) bool {
 	return service.RefuseLifecycle != nil && service.RefuseLifecycle(ctx) != nil
 }
 
-// sleepIdle stops woken models after IdleTimeout without a prediction. Only
-// containers with a wake session are ever stopped. A container that cannot be
-// stopped now keeps its session, so a later sweep retries.
-func (service *ModelWakeService) sleepIdle(ctx context.Context) {
-	if service.IdleTimeout <= 0 {
-		return
+// inUse asks the two places that know of runs Begin does not see: the stored
+// executions (a waiting or preprocessing run, a dispatch that calls the model
+// directly) and the model's own runtime. An unknown answer counts as in use.
+func (service *ModelWakeService) inUse(ctx context.Context, session *wakeSession, containerName string) bool {
+	service.mu.Lock()
+	row, busy := session.ModelPowerSession, service.inUseLocked(session.ContainerID)
+	service.mu.Unlock()
+	if busy {
+		return true
 	}
-	for _, session := range service.inState(entity.ModelPowerRunning) {
+	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	if service.Runs != nil {
+		waiting, err := service.Runs(ctx, row)
+		if err != nil {
+			log.Printf("[model-power] %s kept: its runs are unknown: %v", row.ModelName, err)
+		}
+		if err != nil || waiting {
+			return true
+		}
+	}
+	if service.Activity == nil {
+		return false
+	}
+	activity, err := service.Activity(ctx, strings.TrimPrefix(containerName, "/"))
+	if row.State == entity.ModelPowerUnavailable {
+		// It never answered: only a prediction it reports holds it.
+		return err == nil && activity.Predicting
+	}
+	if err != nil {
+		log.Printf("[model-power] %s kept: its runtime state is unknown: %v", row.ModelName, err)
+		return true
+	}
+	if activity.LastUsedAt.After(row.LastUsedAt) {
+		service.mu.Lock()
+		if activity.LastUsedAt.After(session.LastUsedAt) {
+			session.LastUsedAt, session.touched = activity.LastUsedAt, true
+		}
+		service.mu.Unlock()
+		if service.now().Sub(activity.LastUsedAt) < service.IdleTimeout {
+			return true
+		}
+	}
+	return activity.Predicting || activity.Changing
+}
+
+// claimStop marks a session as being stopped, unless it is in use or an
+// administrator took the container over. Until stopDone a wake is told the
+// model goes to sleep and administrators' actions wait.
+func (service *ModelWakeService) claimStop(session *wakeSession) bool {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if session.stopping || service.released[session.ContainerID] || service.inUseLocked(session.ContainerID) ||
+		service.sessions[session.ContainerID] != session {
+		return false
+	}
+	session.stopping = true
+	return true
+}
+
+func (service *ModelWakeService) stopDone(session *wakeSession) {
+	service.mu.Lock()
+	session.stopping = false
+	service.mu.Unlock()
+}
+
+func (service *ModelWakeService) isReleased(containerID string) bool {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	return service.released[containerID]
+}
+
+// sleepIdle stops woken models after IdleTimeout without a use. Only
+// containers with a wake session, still on the start of that session, are ever
+// stopped. A container that cannot be stopped now keeps its session, so a
+// later sweep retries.
+func (service *ModelWakeService) sleepIdle(ctx context.Context, running []*wakeSession) {
+	for _, session := range running {
 		idle := func() bool {
-			return session.active == 0 && service.now().Sub(session.LastUsedAt) >= service.IdleTimeout
+			return service.IdleTimeout > 0 && !service.inUseLocked(session.ContainerID) &&
+				service.now().Sub(session.LastUsedAt) >= service.IdleTimeout
 		}
 		service.mu.Lock()
 		due := idle()
+		if session.checkedAt.IsZero() {
+			session.checkedAt = session.StateSince
+		}
+		check := due || service.now().Sub(session.checkedAt) >= runningCheckInterval
+		if check {
+			session.checkedAt = service.now()
+		}
 		service.mu.Unlock()
-		if !due {
+		if !check {
 			continue
 		}
 		info, inspected := service.inspect(ctx, session)
 		if !inspected {
 			continue
 		}
-		switch info.Lifecycle {
-		case dockerTypes.LifecycleStopped:
+		if info.Lifecycle == dockerTypes.LifecycleStopped {
 			service.move(ctx, session, entity.ModelPowerSleeping, "container found stopped", nil)
-		case dockerTypes.LifecycleRunning, dockerTypes.LifecycleStarting:
-			// The idle check and the new state are one locked step: a prediction
-			// admitted by Begin either comes first (the model is not stopped) or
-			// is refused (it never runs on a container being stopped).
-			if !service.deploymentRuns(ctx) && service.move(ctx, session, entity.ModelPowerIdleStopping, "idle", idle) {
-				service.finishStop(ctx, session)
-			}
+			continue
+		}
+		if service.endIfNotOurs(ctx, session, info) || !due ||
+			info.Lifecycle != dockerTypes.LifecycleRunning && info.Lifecycle != dockerTypes.LifecycleStarting ||
+			service.deploymentRuns(ctx) || service.inUse(ctx, session, info.Name) {
+			continue
+		}
+		// The idle check and the new state are one locked step: a use admitted
+		// by Begin either comes first (the model is not stopped) or is refused
+		// (it never runs on a container being stopped).
+		if service.move(ctx, session, entity.ModelPowerIdleStopping, "idle", idle) {
+			service.finishStop(ctx, session)
 		}
 	}
 }
 
 // finishStop takes a model from idle_stopping to sleeping, or back to running
-// when its container cannot be stopped.
+// when it is in use after all or its container cannot be stopped. New uses are
+// refused in idle_stopping, so its checks are final.
 func (service *ModelWakeService) finishStop(ctx context.Context, session *wakeSession) {
-	if err := service.Docker.StopContainer(ctx, session.ContainerID); err != nil && !errdefs.IsNotFound(err) {
-		log.Printf("[model-wake] auto-sleep of %s failed, retried later: %v", session.ModelName, err)
-		service.move(ctx, session, entity.ModelPowerRunning, "stop failed", nil)
+	if !service.claimStop(session) {
+		service.move(ctx, session, entity.ModelPowerRunning, "still in use", nil)
 		return
+	}
+	defer service.stopDone(session)
+	info, inspected := service.inspect(ctx, session)
+	if !inspected {
+		return
+	}
+	if info.Lifecycle != dockerTypes.LifecycleStopped {
+		if service.endIfNotOurs(ctx, session, info) {
+			return
+		}
+		if service.deploymentRuns(ctx) || service.inUse(ctx, session, info.Name) || service.isReleased(session.ContainerID) {
+			service.move(ctx, session, entity.ModelPowerRunning, "still in use", nil)
+			return
+		}
+		if err := service.stopContainer(ctx, session.ContainerID); err != nil {
+			log.Printf("[model-wake] auto-sleep of %s failed, retried later: %v", session.ModelName, err)
+			if !errors.Is(err, context.DeadlineExceeded) { // else Docker may still be stopping it
+				service.move(ctx, session, entity.ModelPowerRunning, "stop failed", nil)
+			}
+			return
+		}
 	}
 	service.move(ctx, session, entity.ModelPowerSleeping, "stopped", nil)
 }
@@ -647,18 +1013,20 @@ func (service *ModelWakeService) retireUnavailable(ctx context.Context, session 
 	service.mu.Lock()
 	held := service.now().Sub(session.StateSince) < unavailableHold
 	service.mu.Unlock()
-	if held {
+	if held || !service.claimStop(session) {
 		return
 	}
+	defer service.stopDone(session)
 	info, inspected := service.inspect(ctx, session)
 	if !inspected {
 		return
 	}
 	if info.Lifecycle != dockerTypes.LifecycleStopped {
-		if service.deploymentRuns(ctx) {
+		if service.endIfNotOurs(ctx, session, info) || service.deploymentRuns(ctx) ||
+			service.inUse(ctx, session, info.Name) || service.isReleased(session.ContainerID) {
 			return
 		}
-		if err := service.Docker.StopContainer(ctx, session.ContainerID); err != nil && !errdefs.IsNotFound(err) {
+		if err := service.stopContainer(ctx, session.ContainerID); err != nil {
 			log.Printf("[model-power] stop of unavailable %s failed, retried later: %v", session.ModelName, err)
 			return
 		}

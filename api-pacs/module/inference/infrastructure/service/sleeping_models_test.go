@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	"api-pacs/module/inference/domain/entity"
 )
@@ -92,6 +93,8 @@ func (fake powerReaderFake) PowerOf(_ string, lifecycle dockerTypes.Lifecycle) e
 	return modelPowerFrom(lifecycle, fake.session)
 }
 
+func (powerReaderFake) Begin(string) (func(), bool) { return func() {}, true }
+
 // A container that is neither stopped nor running used to vanish from the list.
 func TestEveryNonRunningContainerIsListedWithItsPower(t *testing.T) {
 	for _, test := range []struct {
@@ -108,6 +111,7 @@ func TestEveryNonRunningContainerIsListedWithItsPower(t *testing.T) {
 		{dockerTypes.LifecycleUnknown, "", entity.ModelPowerUnavailable, ModelStateSleeping},
 		{dockerTypes.LifecycleRunning, entity.ModelPowerWaking, entity.ModelPowerWaking, ModelStateRunning},
 		{dockerTypes.LifecycleRunning, entity.ModelPowerIdleStopping, entity.ModelPowerIdleStopping, ModelStateRunning},
+		{dockerTypes.LifecycleRunning, entity.ModelPowerUnavailable, entity.ModelPowerUnavailable, ModelStateRunning},
 	} {
 		service, sdk := newSleepingFixture()
 		service.ModelPower = powerReaderFake{session: test.session}
@@ -153,4 +157,46 @@ func TestLegacyModelInfoWithoutResourcesIsNotOffered(t *testing.T) {
 	sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
 	require.NoError(t, err)
 	require.Empty(t, sleeping)
+}
+
+type countingInfoAPI struct {
+	dockerInferenceTypes.DockerInferenceAPIInterface
+	calls int
+}
+
+func (fake *countingInfoAPI) GetModelInfo(context.Context, string) (dockerInferenceTypes.GetModelInfoResponse, error) {
+	fake.calls++
+	return dockerInferenceTypes.GetModelInfoResponse{}, errors.New("not listening yet")
+}
+
+// A model that is waking or going to sleep is listed from what is known about
+// it, without waiting for an answer it cannot give.
+func TestKnownModelThatIsNotReadyIsListedWithoutAskingIt(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	_, err := service.GetInferenceSleepingModels(context.Background(), "t1") // remembers med-gemma
+	require.NoError(t, err)
+	delete(sdk.infos, "container-run")
+	sdk.errors["container-run"] = errors.New("no such container")
+	info := sdk.infos["container-mg"]
+	info.Lifecycle = dockerTypes.LifecycleRunning
+	sdk.infos["container-mg"] = info
+	service.ModelPower = powerReaderFake{session: entity.ModelPowerWaking}
+	api := &countingInfoAPI{}
+	service.DockerInferenceAPIInterface = api
+	models, err := service.GetInferenceAvailableModels(context.Background(), "t1")
+	require.NoError(t, err)
+	require.Len(t, models, 1, "still listed, as before")
+	require.Equal(t, entity.ModelPowerWaking, models[0].Power)
+	require.Zero(t, api.calls)
+}
+
+func TestTriedImagesOfRemovedContainersAreForgotten(t *testing.T) {
+	service, _ := newSleepingFixture()
+	service.imageInfoTried.Store("removed", true)
+	service.imageInfoTried.Store("container-mg", true)
+	service.retainModelInfo(context.Background(), map[string]struct{}{"container-mg": {}})
+	_, removed := service.imageInfoTried.Load("removed")
+	_, kept := service.imageInfoTried.Load("container-mg")
+	require.False(t, removed)
+	require.True(t, kept)
 }

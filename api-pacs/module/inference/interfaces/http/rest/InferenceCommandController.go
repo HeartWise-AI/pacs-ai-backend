@@ -274,18 +274,6 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 	userID := r.Context().Value(iamTypes.UserIDCtx).(string)
 
 	containerID := chi.URLParam(r, "containerID")
-	endModelUse, admitted := controller.beginModelUse(containerID)
-	defer endModelUse()
-	if !admitted {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusServiceUnavailable,
-			Success:   false,
-			Message:   modelGoingToSleepMessage,
-			ErrorCode: apiError.ModelGoingToSleep,
-		}
-		response.JSON(w)
-		return
-	}
 	if len(containerID) == 0 {
 		response := viewmodels.HTTPResponseVM{
 			Status:    http.StatusBadRequest,
@@ -392,6 +380,9 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.ModelGoingToSleep:
+			httpCode = http.StatusServiceUnavailable
+			errorMsg = modelGoingToSleepMessage
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -533,6 +524,9 @@ func (controller *InferenceCommandController) RestartInferenceModelContainer(w h
 		case apiError.InferenceUpgradeConflict:
 			httpCode = http.StatusConflict
 			errorMsg = "A model deployment is in progress. Try again when it has finished."
+		case apiError.ModelGoingToSleep:
+			httpCode = http.StatusConflict
+			errorMsg = "The model is going to sleep. Try again in a moment."
 		case apiError.InferenceUpgradeUnavailable:
 			httpCode = http.StatusServiceUnavailable
 			errorMsg = "Model deployment state is unavailable. Try again later."
@@ -592,6 +586,9 @@ func (controller *InferenceCommandController) StartInferenceModelContainer(w htt
 		case apiError.InferenceUpgradeConflict:
 			httpCode = http.StatusConflict
 			errorMsg = "A model deployment is in progress. Try again when it has finished."
+		case apiError.ModelGoingToSleep:
+			httpCode = http.StatusConflict
+			errorMsg = "The model is going to sleep. Try again in a moment."
 		case apiError.InferenceUpgradeUnavailable:
 			httpCode = http.StatusServiceUnavailable
 			errorMsg = "Model deployment state is unavailable. Try again later."

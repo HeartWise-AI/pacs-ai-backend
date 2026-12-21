@@ -37,6 +37,7 @@ func (fake fakeSleepingLister) GetInferenceAvailableModels(context.Context, stri
 
 type fakeWaker struct {
 	requests []service.WakeRequest
+	adopted  []string
 	err      error
 }
 
@@ -48,7 +49,10 @@ func (fake *fakeWaker) Wake(_ context.Context, request service.WakeRequest) (ser
 	return service.WakeResult{State: service.ModelStateWaking, ContainerID: "c-mg"}, nil
 }
 
-func (fake *fakeWaker) Begin(string) (func(), bool) { return func() {}, true }
+func (fake *fakeWaker) Adopt(_ context.Context, tenantID, userID, registrationID string) error {
+	fake.adopted = append(fake.adopted, tenantID+"/"+userID+"/"+registrationID)
+	return fake.err
+}
 
 func wakeRequest(t *testing.T, id string, access accessEntity.Access) *http.Request {
 	t.Helper()
@@ -133,6 +137,38 @@ func TestWakeInferenceModelReportsAModelGoingToSleep(t *testing.T) {
 	}
 }
 
+// A model that left "running" after the list was read is not reported as
+// running: Wake says where it is.
+func TestWakeInferenceModelChecksThePowerOfAListedModel(t *testing.T) {
+	for _, power := range []entity.ModelPower{entity.ModelPowerWaking, entity.ModelPowerIdleStopping, entity.ModelPowerUnavailable} {
+		waker := &fakeWaker{err: errors.New(apiError.ModelGoingToSleep)}
+		lister := fakeSleepingLister{running: []serviceTypes.GetInferenceAvailableModelResult{{RegistrationID: "mg", ContainerID: "c-mg", ModelID: "MedGemma_1.5", Power: power}}}
+		controller := &InferenceCommandController{ModelWake: waker, SleepingModels: lister}
+		recorder := httptest.NewRecorder()
+		controller.WakeInferenceModel(recorder, wakeRequest(t, "mg", accessEntity.ForRole(iamEntity.AdminRole, nil)))
+		if recorder.Code != http.StatusConflict || len(waker.requests) != 1 {
+			t.Fatalf("%s: got %d %s", power, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestAutoSleepInferenceModel(t *testing.T) {
+	for _, test := range []struct {
+		err    error
+		status int
+	}{
+		{nil, http.StatusOK}, {errors.New(apiError.MissingRecord), http.StatusNotFound},
+		{errors.New(apiError.InferenceModelUnavailable), http.StatusConflict}, {errors.New(apiError.InferenceUpgradeUnavailable), http.StatusServiceUnavailable},
+	} {
+		waker := &fakeWaker{err: test.err}
+		recorder := httptest.NewRecorder()
+		(&InferenceCommandController{ModelWake: waker}).AutoSleepInferenceModel(recorder, wakeRequest(t, "mg", accessEntity.ForRole(iamEntity.AdminRole, nil)))
+		if recorder.Code != test.status || !reflect.DeepEqual(waker.adopted, []string{"t1/u1/mg"}) {
+			t.Fatalf("%v: got %d %v", test.err, recorder.Code, waker.adopted)
+		}
+	}
+}
+
 type powerListService struct {
 	application.InferenceQueryServiceInterface
 	fakeSleepingLister
@@ -149,11 +185,13 @@ func TestAvailableModelsListReportsPower(t *testing.T) {
 		return serviceTypes.GetInferenceAvailableModelResult{RegistrationID: id, ContainerID: "c-" + id, ModelID: id, State: state, Power: power}
 	}
 	lister := fakeSleepingLister{
-		running: []serviceTypes.GetInferenceAvailableModelResult{model("run", "", entity.ModelPowerRunning), model("wake", "", entity.ModelPowerWaking)},
+		running: []serviceTypes.GetInferenceAvailableModelResult{model("run", "", entity.ModelPowerRunning), model("wake", "", entity.ModelPowerWaking),
+			model("stopping", "", entity.ModelPowerIdleStopping), model("timedout", "", entity.ModelPowerUnavailable)},
 		sleeping: []serviceTypes.GetInferenceAvailableModelResult{
 			model("wake", "running", entity.ModelPowerWaking), // its container already runs: in both lists
 			model("asleep", "sleeping", entity.ModelPowerSleeping),
-			model("stopping", "sleeping", entity.ModelPowerIdleStopping),
+			model("stopping", "running", entity.ModelPowerIdleStopping),
+			model("timedout", "running", entity.ModelPowerUnavailable),
 			model("paused", "sleeping", entity.ModelPowerUnavailable),
 		},
 	}
@@ -171,14 +209,24 @@ func TestAvailableModelsListReportsPower(t *testing.T) {
 		return rows
 	}
 	want := [][3]interface{}{
-		{"run", "running", "running"}, {"wake", "running", "waking"}, {"asleep", "sleeping", "sleeping"},
-		{"stopping", "sleeping", "idle_stopping"}, {"paused", "sleeping", "unavailable"},
+		{"run", "running", "running"}, {"wake", "running", "waking"},
+		{"stopping", "running", "idle_stopping"}, {"timedout", "running", "unavailable"},
+		{"asleep", "sleeping", "sleeping"}, {"paused", "sleeping", "unavailable"},
 	}
 	if got := list("?includeSleeping=true"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
 	}
 	// Callers that do not ask for sleeping models get the list they always got.
-	if got := list(""); !reflect.DeepEqual(got, [][3]interface{}{{"run", nil, nil}, {"wake", nil, nil}}) {
+	if got := list(""); !reflect.DeepEqual(got, [][3]interface{}{{"run", nil, nil}, {"wake", nil, nil}, {"stopping", nil, nil}, {"timedout", nil, nil}}) {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// The refusal of a prediction keeps its answer now that the service gives it.
+func TestPredictionsOnAModelGoingToSleepAnswer503(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeManagedPredictError(recorder, errors.New(apiError.ModelGoingToSleep))
+	if body := decodeWake(t, recorder); recorder.Code != http.StatusServiceUnavailable || body["errorCode"] != apiError.ModelGoingToSleep || body["message"] != modelGoingToSleepMessage {
+		t.Fatalf("got %d %v", recorder.Code, body)
 	}
 }

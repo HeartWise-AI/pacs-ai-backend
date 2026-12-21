@@ -123,6 +123,7 @@ var (
 	dockerInferenceAPI         *dockerinference.DockerInferenceAPI
 	autoGPUPlacementOnce       sync.Once
 	modelWakeOnce              sync.Once
+	modelWakeLoopOnce          sync.Once
 	modelWake                  *inferenceService.ModelWakeService
 	deploymentRegistryOnce     sync.Once
 	modelManager               *modelmanager.Manager
@@ -367,26 +368,13 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	}
 	// Returns at once unless MODEL_GPU_PLACEMENT=auto.
 	autoGPUPlacementOnce.Do(func() { go gpuAdministration.RunAutoPlacement(context.Background()) })
-	modelWakeOnce.Do(func() {
-		modelWake = inferenceService.NewModelWakeServiceFromEnv()
-		modelWake.Models = service.InferenceQueryRepositoryInterface
-		modelWake.Docker = dockerSDK
-		modelWake.GPUs = gpuAdministration
-		modelWake.RefuseLifecycle = service.RefuseLifecycleDuringDeployment
-		modelWake.Ready = inferenceService.ModelAnswers(dockerInferenceAPI)
-		// Wake sessions survive restarts (migration 000028).
-		if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
-			modelWake.Store = &inferenceRepository.ModelPowerSessionRepository{DB: postgresqlDBHanddler.Conn}
-		}
-		log.Printf("[model-wake] enabled: %s", modelWake)
-		go modelWake.Run(context.Background())
-	})
-	service.ModelPower = modelWake
+	// The timed exits (wake timeout, auto-sleep) run once per process.
+	modelWakeLoopOnce.Do(func() { go k.modelWakeContainer().Run(context.Background()) })
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
 		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
 		ViewerUploads:                    orthancStudyUploadRepository(),
-		ModelWake:                        modelWake,
+		ModelWake:                        k.modelWakeContainer(),
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
 		GPUAdministration:                gpuAdministration,
 		InferenceCommandServiceInterface: service,
@@ -626,6 +614,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		PredictDownloadLimits:                   inferenceService.ConfiguredPredictDownloadLimits(),
 		ModelManager:                            managedPredictor,
 		MedLog:                                  medLogRecorder(),
+		ModelPower:                              k.modelWakeContainer(),
 		ProcessingDispatcherInterface: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
 			StudyServiceIngestToken:   os.Getenv("STUDY_SERVICE_INGEST_TOKEN"),
@@ -832,6 +821,36 @@ func (k *kernel) iamQueryServiceContainer() *iamService.IAMQueryService {
 	return service
 }
 
+// modelWakeContainer is the one model power service of this process: every
+// service that reports a power state, uses a container or acts on one for an
+// administrator shares its wake sessions.
+func (k *kernel) modelWakeContainer() *inferenceService.ModelWakeService {
+	modelWakeOnce.Do(func() {
+		models := &inferenceRepository.InferenceQueryRepositoryCircuitBreaker{
+			InferenceQueryRepositoryInterface: &inferenceRepository.InferenceQueryRepository{
+				FirebaseAdminSDK:              firebaseAdminSDK,
+				PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
+			},
+		}
+		deployments := &inferenceService.InferenceCommandService{ModelDeploymentOperations: modelDeploymentOperations}
+		modelWake = inferenceService.NewModelWakeServiceFromEnv()
+		modelWake.Models = models
+		modelWake.Docker = dockerSDK
+		modelWake.GPUs = &inferenceService.GPUAdministrationService{Manager: modelManager, Models: models, Docker: dockerSDK, API: dockerInferenceAPI}
+		modelWake.RefuseLifecycle = deployments.RefuseLifecycleDuringDeployment
+		modelWake.Ready = inferenceService.ModelAnswers(dockerInferenceAPI)
+		modelWake.Activity = inferenceService.ModelRuntimeActivity(dockerInferenceAPI)
+		// Wake sessions survive restarts (migration 000028).
+		if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+			sessions := &inferenceRepository.ModelPowerSessionRepository{DB: postgresqlDBHanddler.Conn}
+			modelWake.Store = sessions
+			modelWake.Runs = inferenceService.ModelRuns(sessions, models)
+		}
+		log.Printf("[model-wake] enabled: %s", modelWake)
+	})
+	return modelWake
+}
+
 func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceCommandService {
 	service := InferenceCommandServiceDI()
 	if service.UpstreamResults == nil {
@@ -880,11 +899,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),
-	}
-	// Set once RegisterInferenceRESTCommandController has run; the router
-	// registers it before the controllers that list models.
-	if modelWake != nil {
-		service.ModelPower = modelWake
+		ModelPower:                        k.modelWakeContainer(),
 	}
 	// Last good model info survives restarts (migration 000014); without the
 	// table it is kept in memory only.

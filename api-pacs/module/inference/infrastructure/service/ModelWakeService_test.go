@@ -24,6 +24,7 @@ func (fake wakeModelsFake) SelectInferenceModelByID(_ context.Context, id string
 }
 
 type wakeDockerFake struct {
+	now     func() time.Time
 	info    map[string]dockerTypes.GetContainerInfoResult
 	started []string
 	stopped []string
@@ -39,6 +40,9 @@ func (fake *wakeDockerFake) GetContainerInfo(_ context.Context, id string) (dock
 
 func (fake *wakeDockerFake) StartContainer(_ context.Context, id string) error {
 	fake.started = append(fake.started, id)
+	info := fake.info[id]
+	info.StartedAt = fake.now()
+	fake.info[id] = info
 	return nil
 }
 
@@ -62,7 +66,7 @@ func newWakeFixture(lifecycle dockerTypes.Lifecycle, gpuUUID string, devices ...
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	docker := &wakeDockerFake{info: map[string]dockerTypes.GetContainerInfoResult{
 		"c1": {ID: "c1", Name: "/med-gemma", Lifecycle: lifecycle, GPUUUID: gpuUUID},
-	}}
+	}, now: func() time.Time { return now }}
 	service := &ModelWakeService{
 		Models:        wakeModelsFake{models: map[string]entity.InferenceModel{"m1": {ID: "m1", TenantID: "t1", Name: "med-gemma", ContainerID: "c1"}}},
 		Docker:        docker,
@@ -74,6 +78,10 @@ func newWakeFixture(lifecycle dockerTypes.Lifecycle, gpuUUID string, devices ...
 		Now:           func() time.Time { return now },
 	}
 	return service, docker, &now
+}
+
+func sweepIdle(service *ModelWakeService) {
+	service.sleepIdle(context.Background(), service.inState(entity.ModelPowerRunning))
 }
 
 func gpu(uuid string, free int) GPUDeviceView {
@@ -177,30 +185,30 @@ func TestIdleSleepStopsOnlyIdleWokenModels(t *testing.T) {
 
 	service.checkWaking(context.Background())
 	*now = now.Add(30 * time.Minute)
-	end, admitted := service.Begin("med-gemma") // a prediction by container name
+	end, admitted := service.Begin("c1")
 	if !admitted {
 		t.Fatal("a prediction on a running woken model must be admitted")
 	}
 	*now = now.Add(2 * time.Hour)
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 0 {
 		t.Fatal("a model with a running prediction must not be stopped")
 	}
 	end()
 	*now = now.Add(59 * time.Minute)
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 0 {
 		t.Fatal("stopped before the idle timeout")
 	}
 	*now = now.Add(2 * time.Minute)
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 1 || docker.stopped[0] != "c1" {
 		t.Fatalf("expected auto-sleep, got %v", docker.stopped)
 	}
 	// Models this process did not wake are never stopped.
 	endOther, _ := service.Begin("other")
 	endOther()
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 1 {
 		t.Fatal("unexpected stop")
 	}
@@ -246,16 +254,16 @@ func TestPredictionIsRefusedWhileAutoSleepStopsTheContainer(t *testing.T) {
 	service, docker, _ := wokenRunning(t)
 	admittedDuringStop := true
 	service.Docker = &blockingStopDocker{wakeDockerFake: docker, during: func() {
-		_, admittedDuringStop = service.Begin("med-gemma")
+		_, admittedDuringStop = service.Begin("c1")
 	}}
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if admittedDuringStop {
 		t.Fatal("a prediction must not be admitted on a container auto-sleep is stopping")
 	}
 	if len(docker.stopped) != 1 {
 		t.Fatalf("expected the stop, got %v", docker.stopped)
 	}
-	if _, ok := service.Begin("med-gemma"); !ok {
+	if _, ok := service.Begin("c1"); !ok {
 		t.Fatal("after the stop the session is gone: Begin no longer refuses")
 	}
 }
@@ -264,12 +272,12 @@ func TestInspectionFailureKeepsTheSessionForALaterTick(t *testing.T) {
 	service, docker, _ := wokenRunning(t)
 	failing := &blockingStopDocker{wakeDockerFake: docker, inspectErr: errors.New("docker busy")}
 	service.Docker = failing
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 0 {
 		t.Fatal("nothing can be stopped while inspection fails")
 	}
 	failing.inspectErr = nil
-	service.sleepIdle(context.Background())
+	sweepIdle(service)
 	if len(docker.stopped) != 1 {
 		t.Fatalf("the session must survive a failed inspection and stop later, got %v", docker.stopped)
 	}

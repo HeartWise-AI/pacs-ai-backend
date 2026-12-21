@@ -200,6 +200,11 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 		}
 		return nil, errors.New(apiError.MissingRecord)
 	}
+	endUse, ok := service.beginModelUse(strings.TrimSpace(target.model.ContainerID))
+	defer endUse()
+	if !ok {
+		return nil, errors.New(apiError.InferenceModelUnavailable)
+	}
 	containerName, info, err := runningModelInfo(ctx, service.DockerSDKInterface, service.DockerInferenceAPIInterface,
 		strings.TrimSpace(target.model.ContainerID))
 	if err != nil {
