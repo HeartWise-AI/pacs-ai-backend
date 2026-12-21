@@ -64,10 +64,13 @@ func (status InferenceIngestionProcessingJobStatus) CanTransitionTo(next Inferen
 		return true
 	}
 
-	// Terminal callbacks are authoritative and may arrive without the optional running event.
+	// Terminal callbacks are authoritative and may arrive without the optional
+	// running event. A running callback may arrive before the gateway has
+	// recorded that the dispatch was accepted, or when it never could.
 	switch status {
 	case InferenceIngestionProcessingJobStatusPending:
 		return next == InferenceIngestionProcessingJobStatusQueued ||
+			next == InferenceIngestionProcessingJobStatusRunning ||
 			next == InferenceIngestionProcessingJobStatusCompleted ||
 			next == InferenceIngestionProcessingJobStatusSkipped ||
 			next == InferenceIngestionProcessingJobStatusFailed ||
@@ -95,6 +98,7 @@ const (
 	InferenceIngestionProcessingJobSkipReasonModelNotApplicable    InferenceIngestionProcessingJobSkipReasonCode = "MODEL_NOT_APPLICABLE"
 	InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet    InferenceIngestionProcessingJobSkipReasonCode = "PREREQUISITE_NOT_MET"
 	InferenceIngestionProcessingJobSkipReasonModelDisabled         InferenceIngestionProcessingJobSkipReasonCode = "MODEL_DISABLED"
+	InferenceIngestionProcessingJobSkipReasonInputQCFailed         InferenceIngestionProcessingJobSkipReasonCode = "INPUT_QC_FAILED"
 	// InferenceIngestionProcessingJobSkipReasonExpiredNeverRan is set by the
 	// gateway, not by study-service: an automatic execution that was still
 	// pending or queued when the expiry of automatic runs closed it.
@@ -116,6 +120,7 @@ func (code InferenceIngestionProcessingJobSkipReasonCode) IsValid() bool {
 		InferenceIngestionProcessingJobSkipReasonModelNotApplicable,
 		InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet,
 		InferenceIngestionProcessingJobSkipReasonModelDisabled,
+		InferenceIngestionProcessingJobSkipReasonInputQCFailed,
 		InferenceIngestionProcessingJobSkipReasonExpiredNeverRan:
 		return true
 	default:

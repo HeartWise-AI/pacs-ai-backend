@@ -351,7 +351,14 @@ func TestPredictionsRepositoryAgainstPostgreSQL(t *testing.T) {
 	uids, _ = exams(types.ListPredictionExams{From: &from, To: &to})
 	require.Equal(t, []string{"9.2", "9.1"}, uids, "the completion two minutes ago is after the end")
 	started := now.Add(-4 * time.Hour)
-	_, err = tx.Exec(`UPDATE ingestion_processing_jobs SET started_at = $2, completed_at = NULL WHERE id = $1`, "aip-ex-6", started)
+	// A finished execution keeps its completion time, so a running one replaces it.
+	_, err = tx.Exec(`DELETE FROM ingestion_processing_jobs WHERE id = 'aip-ex-6'`)
+	require.NoError(t, err)
+	_, err = tx.Exec(`
+		INSERT INTO ingestion_processing_jobs (
+			id, processing_run_id, candidate_id, tenant_id, model_name, status, started_at, created_at, updated_at
+		) VALUES ('aip-ex-6', 'aip-run-d1', 'aip-cand-3', 'aip-tenant-a', 'DeepCORO-JEPA', 'running', $1, $2, $2)
+	`, started, now.Add(-48*time.Hour))
 	require.NoError(t, err)
 	page, err = repository.ListPredictionExams(ctx, types.ListPredictionExams{
 		TenantID: "aip-tenant-a", Scope: types.PredictionsScopeAll, Limit: 10,

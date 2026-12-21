@@ -112,6 +112,14 @@ func (repository *concurrentProcessingRunPlannerRepository) CreateProcessingRunP
 	return repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult{Run: run, Executions: executions, Created: true}, nil
 }
 
+// Dispatches started by a plan report to it; the planner tests do not look at them.
+func (repository *processingRunPlannerRepository) ApplyProcessingRunExecutionTransition(
+	context.Context,
+	repositoryTypes.ApplyInferenceIngestionProcessingTransition,
+) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
+	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "applied", Changed: true}, nil
+}
+
 // No earlier run of the study was cancelled by a user.
 func (repository *processingRunPlannerRepository) SelectLatestStudyWideProcessingRun(context.Context, string, string) (entity.InferenceIngestionProcessingRun, error) {
 	return entity.InferenceIngestionProcessingRun{}, errors.New(apiError.MissingRecord)

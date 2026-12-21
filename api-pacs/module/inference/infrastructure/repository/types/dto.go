@@ -170,7 +170,8 @@ type UpdateInferenceIngestionProcessingRunAggregate struct {
 }
 
 type ApplyInferenceIngestionProcessingTransition struct {
-	TenantID          string
+	TenantID string
+	// ProcessingRunID is empty only for an execution that belongs to no run.
 	ProcessingRunID   string
 	ExecutionID       string
 	CandidateID       string
@@ -193,7 +194,20 @@ type ApplyInferenceIngestionProcessingTransition struct {
 	// STUDY_SERVICE_JOB_MISSING flag when it planned the cancellation: a queued
 	// execution study-service no longer knows may then be cancelled too.
 	StudyServiceJobMissing bool
+	// ExpectedStatus makes the transition a no-op ("ignored") unless the locked
+	// execution still has the status the caller decided on: a failed dispatch
+	// only fails an execution that is still pending.
+	ExpectedStatus *entity.InferenceIngestionProcessingJobStatus
+	// AttentionReasonsToAdd are recorded on the run with the transition.
+	AttentionReasonsToAdd entity.InferenceIngestionProcessingRunAttentionReasons
 }
+
+// Outcomes of ApplyInferenceIngestionProcessingTransition.
+const (
+	ProcessingTransitionOutcomeApplied  = "applied"
+	ProcessingTransitionOutcomeIgnored  = "ignored"
+	ProcessingTransitionOutcomeReplayed = "replayed"
+)
 
 // MarkInferenceIngestionProcessingRunCancelled records the first user
 // cancellation of an active run.
@@ -262,30 +276,6 @@ type LegacyProcessingRunVerificationSnapshot struct {
 	Runs       []entity.InferenceIngestionProcessingRun
 	Executions []LegacyProcessingRunVerificationExecution
 	Orphans    []LegacyProcessingRunBackfillRow
-}
-
-type UpdateInferenceIngestionProcessingJob struct {
-	ID                string
-	Status            entity.InferenceIngestionProcessingJobStatus
-	ModelVersion      *string
-	Modality          *string
-	StudyServiceJobID *string
-	ErrorMessage      *string
-	LastEventID       *string
-	LastEventSequence *int64
-	StartedAt         *time.Time
-	CompletedAt       *time.Time
-}
-
-type FailPendingInferenceIngestionProcessingJob struct {
-	ID              string
-	ProcessingRunID string
-	CandidateID     string
-	TenantID        string
-	ModelName       string
-	ModelVersion    *string
-	Modality        *string
-	ErrorMessage    *string
 }
 
 type CreateInferenceIngestionJob struct {

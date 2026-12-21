@@ -268,6 +268,10 @@ func (repository *InferenceCommandRepository) InsertInferenceIngestionJob(data t
 
 // InsertInferenceIngestionProcessingJob inserts a new inference ingestion processing job
 func (repository *InferenceCommandRepository) InsertInferenceIngestionProcessingJob(data types.AddInferenceIngestionProcessingJob) error {
+	if data.Status.IsTerminal() && data.CompletedAt == nil {
+		now := time.Now().UTC()
+		data.CompletedAt = &now
+	}
 	processingJob := entity.InferenceIngestionProcessingJob{
 		ID:                data.ID,
 		CandidateID:       data.CandidateID,
@@ -297,41 +301,6 @@ func (repository *InferenceCommandRepository) InsertInferenceIngestionProcessing
 			}
 		}
 
-		return errors.New(apiError.DatabaseError)
-	}
-
-	return nil
-}
-
-// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
-func (repository *InferenceCommandRepository) UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error {
-	var processingJob entity.InferenceIngestionProcessingJob
-
-	stmt := fmt.Sprintf(`UPDATE %s
-SET status = :status,
-	model_version = COALESCE(:model_version, model_version),
-	modality = COALESCE(:modality, modality),
-	study_service_job_id = COALESCE(:study_service_job_id, study_service_job_id),
-	error_message = :error_message,
-	last_event_id = COALESCE(:last_event_id, last_event_id),
-	last_event_sequence = COALESCE(:last_event_sequence, last_event_sequence),
-	started_at = COALESCE(:started_at, started_at),
-	completed_at = COALESCE(:completed_at, completed_at)
-WHERE id = :id`, processingJob.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, map[string]interface{}{
-		"id":                   data.ID,
-		"status":               data.Status,
-		"model_version":        nullableStringValue(data.ModelVersion),
-		"modality":             nullableStringValue(data.Modality),
-		"study_service_job_id": nullableStringValue(data.StudyServiceJobID),
-		"error_message":        nullableStringValue(data.ErrorMessage),
-		"last_event_id":        nullableStringValue(data.LastEventID),
-		"last_event_sequence":  nullableInt64Value(data.LastEventSequence),
-		"started_at":           nullableTimeValue(data.StartedAt),
-		"completed_at":         nullableTimeValue(data.CompletedAt),
-	})
-	if err != nil {
-		log.Println(err)
 		return errors.New(apiError.DatabaseError)
 	}
 
@@ -1242,14 +1211,6 @@ func nullableStringValue(value *string) interface{} {
 }
 
 func nullableIntValue(value *int) interface{} {
-	if value == nil {
-		return nil
-	}
-
-	return *value
-}
-
-func nullableInt64Value(value *int64) interface{} {
 	if value == nil {
 		return nil
 	}

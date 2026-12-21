@@ -31,17 +31,18 @@ func (repository *processingRunCallbackQueryRepository) SelectInferenceIngestion
 
 type processingRunCallbackCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
-	updates []repositoryTypes.UpdateInferenceIngestionProcessingJob
+	inserts []repositoryTypes.AddInferenceIngestionProcessingJob
 }
 
 type processingRunCallbackRunRepository struct {
 	*processingRunAggregationRepository
-	selectedExecution      entity.InferenceIngestionProcessingJob
-	transitions            []repositoryTypes.ApplyInferenceIngestionProcessingTransition
-	transitionResult       *repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult
-	transitionErr          error
-	failPendingCalls       []repositoryTypes.FailPendingInferenceIngestionProcessingJob
-	failPendingBeforeApply func(*processingRunCallbackRunRepository)
+	selectedExecution entity.InferenceIngestionProcessingJob
+	transitions       []repositoryTypes.ApplyInferenceIngestionProcessingTransition
+	transitionResult  *repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult
+	transitionErr     error
+	// beforeApply runs between the service's read and the locked transition:
+	// what another event did in the meantime.
+	beforeApply func(*processingRunCallbackRunRepository)
 }
 
 func (repository *processingRunCallbackRunRepository) SelectProcessingRunExecution(context.Context, string, string, string, string) (entity.InferenceIngestionProcessingJob, error) {
@@ -59,27 +60,37 @@ func (repository *processingRunCallbackRunRepository) ApplyProcessingRunExecutio
 	if repository.transitionResult != nil {
 		return *repository.transitionResult, nil
 	}
+	if repository.beforeApply != nil {
+		repository.beforeApply(repository)
+	}
+	current := repository.selectedExecution.Status
+	if !current.CanTransitionTo(data.Status) || (data.ExpectedStatus != nil && current != *data.ExpectedStatus) {
+		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
+			Outcome: "ignored", Execution: repository.selectedExecution,
+		}, nil
+	}
 	outcome := "applied"
-	if data.EventID == nil && repository.selectedExecution.Status == data.Status {
+	if data.EventID == nil && current == data.Status {
 		outcome = "replayed"
 	}
-	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: outcome}, nil
+	repository.selectedExecution.Status = data.Status
+	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
+		Outcome: outcome, Execution: repository.selectedExecution,
+	}, nil
 }
 
-func (repository *processingRunCallbackRunRepository) FailPendingProcessingRunExecution(
-	_ context.Context,
-	data repositoryTypes.FailPendingInferenceIngestionProcessingJob,
-) (bool, error) {
-	repository.failPendingCalls = append(repository.failPendingCalls, data)
-	if repository.failPendingBeforeApply != nil {
-		repository.failPendingBeforeApply(repository)
-	}
-	if repository.selectedExecution.ID != data.ID ||
-		repository.selectedExecution.Status != entity.InferenceIngestionProcessingJobStatusPending {
-		return false, nil
-	}
-	repository.selectedExecution.Status = entity.InferenceIngestionProcessingJobStatusFailed
-	return true, nil
+// requireFailedDispatch checks the one event a failed dispatch sends: it only
+// fails a pending execution, and flags the run in the same transaction.
+func requireFailedDispatch(t *testing.T, transitions []repositoryTypes.ApplyInferenceIngestionProcessingTransition, executionID string) {
+	t.Helper()
+	require.Len(t, transitions, 1)
+	require.Equal(t, executionID, transitions[0].ExecutionID)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, transitions[0].Status)
+	require.NotNil(t, transitions[0].ExpectedStatus)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, *transitions[0].ExpectedStatus)
+	require.Equal(t, entity.InferenceIngestionProcessingRunAttentionReasons{{
+		Code: entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
+	}}, transitions[0].AttentionReasonsToAdd)
 }
 
 type recordingWorklistNotificationPublisher struct {
@@ -95,8 +106,8 @@ func (publisher *recordingWorklistNotificationPublisher) PublishWorklistNotifica
 	return publisher.err
 }
 
-func (repository *processingRunCallbackCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
-	repository.updates = append(repository.updates, data)
+func (repository *processingRunCallbackCommandRepository) InsertInferenceIngestionProcessingJob(data repositoryTypes.AddInferenceIngestionProcessingJob) error {
+	repository.inserts = append(repository.inserts, data)
 	return nil
 }
 
@@ -167,7 +178,7 @@ func TestProcessingCallbackRecalculatesLinkedRunAfterAppliedTransition(t *testin
 
 	require.NoError(t, err)
 	require.Equal(t, "applied", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Len(t, runRepository.transitions, 1)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusRunning, runRepository.transitions[0].Status)
 }
@@ -190,7 +201,7 @@ func TestProcessingCallbackPassesStructuredSkipReasonToAtomicTransition(t *testi
 
 	require.NoError(t, err)
 	require.Equal(t, "applied", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Len(t, runRepository.transitions, 1)
 	require.Equal(t, skipReason, runRepository.transitions[0].SkipReason)
 }
@@ -309,7 +320,7 @@ func TestProcessingCallbackReplayHealsLinkedRunAggregate(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "replayed", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Len(t, runRepository.transitions, 1)
 }
 
@@ -329,7 +340,7 @@ func TestProcessingCallbackTreatsDuplicateEventIDAsMutationFreeReplay(t *testing
 
 	require.NoError(t, err)
 	require.Equal(t, "replayed", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Empty(t, runRepository.updates)
 }
 
@@ -350,7 +361,7 @@ func TestProcessingCallbackIgnoresOlderEventBeforeStatusEvaluation(t *testing.T)
 
 	require.NoError(t, err)
 	require.Equal(t, "ignored", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Empty(t, runRepository.updates)
 }
 
@@ -370,7 +381,7 @@ func TestProcessingCallbackIgnoresDifferentEventAtAlreadyAppliedSequence(t *test
 
 	require.NoError(t, err)
 	require.Equal(t, "ignored", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Empty(t, runRepository.updates)
 }
 
@@ -391,7 +402,7 @@ func TestProcessingCallbackIgnoresNewerInvalidTerminalTransition(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "ignored", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Empty(t, runRepository.transitions)
 	// The aggregate repository is also untouched because validation happens before persistence.
 	require.Empty(t, runRepository.updates)
@@ -412,7 +423,7 @@ func TestProcessingCallbackPassesFirstOrderedEventToAtomicTransition(t *testing.
 
 	require.NoError(t, err)
 	require.Equal(t, "applied", result.Outcome)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Len(t, runRepository.transitions, 1)
 	require.Equal(t, "event-queued", *runRepository.transitions[0].EventID)
 	require.EqualValues(t, 1, *runRepository.transitions[0].EventSequence)
@@ -441,7 +452,7 @@ func TestProcessingCallbackRejectsPartialOrderingIdentity(t *testing.T) {
 		_, err := service.HandleStudyServiceProcessingCallback(context.Background(), callback)
 
 		require.EqualError(t, err, apiError.InvalidPayload)
-		require.Empty(t, commandRepository.updates)
+		require.Empty(t, commandRepository.inserts)
 		require.Empty(t, runRepository.updates)
 	}
 }
@@ -454,7 +465,10 @@ func TestProcessingCallbackLeavesLegacyExecutionAggregationUnchanged(t *testing.
 		},
 	}
 	commandRepository := &processingRunCallbackCommandRepository{}
-	runRepository := &processingRunAggregationRepository{}
+	runRepository := &processingRunCallbackRunRepository{
+		selectedExecution:                  queryRepository.execution,
+		processingRunAggregationRepository: &processingRunAggregationRepository{},
+	}
 	service := &InferenceCommandService{
 		InferenceQueryRepositoryInterface:         queryRepository,
 		InferenceCommandRepositoryInterface:       commandRepository,
@@ -467,7 +481,10 @@ func TestProcessingCallbackLeavesLegacyExecutionAggregationUnchanged(t *testing.
 
 	require.NoError(t, err)
 	require.Equal(t, "applied", result.Outcome)
-	require.Len(t, commandRepository.updates, 1)
+	require.Empty(t, commandRepository.inserts)
+	require.Len(t, runRepository.transitions, 1)
+	require.Equal(t, "legacy-execution", runRepository.transitions[0].ExecutionID)
+	require.Empty(t, runRepository.transitions[0].ProcessingRunID)
 	require.Empty(t, runRepository.updates)
 }
 
@@ -484,7 +501,7 @@ func TestProcessingCallbackRejectsRunlessPayloadAfterCompatibilityCutoff(t *test
 	})
 
 	require.EqualError(t, err, apiError.InvalidPayload)
-	require.Empty(t, commandRepository.updates)
+	require.Empty(t, commandRepository.inserts)
 	require.Empty(t, runRepository.transitions)
 }
 
@@ -596,7 +613,7 @@ func TestProcessingCallbackRejectsCorrelatedIdentityMismatchesBeforeMutation(t *
 			_, err := service.HandleStudyServiceProcessingCallback(context.Background(), callback)
 
 			require.EqualError(t, err, apiError.InvalidPayload)
-			require.Empty(t, commandRepository.updates)
+			require.Empty(t, commandRepository.inserts)
 			require.Empty(t, runRepository.updates)
 		})
 	}
@@ -717,10 +734,11 @@ func TestCorrelatedQueuedDispatchUpdatesPlannedExecution(t *testing.T) {
 	)
 
 	require.NoError(t, err)
-	require.Len(t, commandRepository.updates, 1)
-	require.Equal(t, "execution-1", commandRepository.updates[0].ID)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, commandRepository.updates[0].Status)
-	require.Equal(t, "study-job-1", *commandRepository.updates[0].StudyServiceJobID)
+	require.Empty(t, commandRepository.inserts)
+	require.Len(t, runRepository.transitions, 1)
+	require.Equal(t, "execution-1", runRepository.transitions[0].ExecutionID)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
+	require.Equal(t, "study-job-1", *runRepository.transitions[0].StudyServiceJobID)
 }
 
 func TestCorrelatedFailedDispatchMarksRunForAttention(t *testing.T) {
@@ -750,11 +768,7 @@ func TestCorrelatedFailedDispatchMarksRunForAttention(t *testing.T) {
 		errors.New("study-service rejected dispatch"),
 	)
 
-	require.Len(t, runRepository.failPendingCalls, 1)
-	require.Equal(t, "execution-1", runRepository.failPendingCalls[0].ID)
-	require.Len(t, runRepository.updates, 1)
-	require.True(t, runRepository.updates[0].AttentionRequired)
-	require.Equal(t, entity.InferenceIngestionProcessingRunAttentionDispatchFailed, runRepository.updates[0].AttentionReasons[0].Code)
+	requireFailedDispatch(t, runRepository.transitions, "execution-1")
 }
 
 func TestCorrelatedFailedDispatchPreservesAdvancedExecution(t *testing.T) {
@@ -785,8 +799,8 @@ func TestCorrelatedFailedDispatchPreservesAdvancedExecution(t *testing.T) {
 				errors.New("study-service response was lost"),
 			)
 
-			require.Empty(t, commandRepository.updates)
-			require.Empty(t, runRepository.failPendingCalls)
+			require.Empty(t, commandRepository.inserts)
+			require.Empty(t, runRepository.transitions)
 			require.Empty(t, runRepository.updates)
 		})
 	}
