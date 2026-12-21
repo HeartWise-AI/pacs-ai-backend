@@ -104,16 +104,11 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 
 	outcome := types.ProcessingTransitionOutcomeApplied
 	if data.EventID == nil && data.EventSequence == nil && execution.Status == data.Status {
+		// Only a replay that supplies the missing job ID gets this far.
 		outcome = types.ProcessingTransitionOutcomeReplayed
 	}
-	// An unordered replay changes nothing, except that a dispatch acknowledged
-	// after its own queued callback still supplies the job ID when that
-	// callback did not.
-	missingJobID := !execution.Status.IsTerminal() && data.StudyServiceJobID != nil && !execution.HasStudyServiceJob()
-	if outcome == types.ProcessingTransitionOutcomeApplied || missingJobID {
-		if err = writeExecutionTransition(ctx, tx, &execution, data); err != nil {
-			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
-		}
+	if err = writeExecutionTransition(ctx, tx, &execution, data); err != nil {
+		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 	}
 
 	var counts entity.InferenceIngestionProcessingRunExecutionCounts
@@ -154,6 +149,17 @@ func unappliedTransitionOutcome(
 		data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus,
 		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing):
 		return types.ProcessingTransitionOutcomeIgnored
+	case execution.Status != data.Status:
+		return ""
+	case execution.Status.IsTerminal():
+		// Final: a second event cannot replace the reason or the message.
+		return types.ProcessingTransitionOutcomeReplayed
+	case data.EventID == nil && data.EventSequence == nil &&
+		(data.StudyServiceJobID == nil || execution.HasStudyServiceJob()):
+		// Nothing new, so neither the run is written nor its viewers told. A
+		// dispatch acknowledged after its own queued callback still supplies
+		// the job ID when that callback did not.
+		return types.ProcessingTransitionOutcomeReplayed
 	}
 	return ""
 }
@@ -167,7 +173,7 @@ func writeExecutionTransition(
 	execution *entity.InferenceIngestionProcessingJob,
 	data types.ApplyInferenceIngestionProcessingTransition,
 ) error {
-	if !execution.Status.CanTransitionTo(data.Status) {
+	if execution.Status.IsTerminal() || !execution.Status.CanTransitionTo(data.Status) {
 		return fmt.Errorf("execution %s cannot go from %s to %s", execution.ID, execution.Status, data.Status)
 	}
 	completedAt := data.CompletedAt

@@ -130,6 +130,13 @@ func TestExecutionStatusGuardMigrationRepairsExistingRows(t *testing.T) {
 	insertGuardRun(t, tx, "guard-viewer", "8.6", 3, "VIEWER_REQUEST", "TERMINAL", "FAILED", completed)
 	require.NoError(t, insertGuardExecution(tx, "guard-viewer-x", "guard-viewer", "running", nil))
 
+	// A viewer run whose model was started again since is not opened again.
+	insertGuardRun(t, tx, "guard-viewer-old", "8.7", 1, "VIEWER_REQUEST", "TERMINAL", "FAILED", completed)
+	require.NoError(t, insertGuardExecution(tx, "guard-viewer-old-x", "guard-viewer-old", "queued", nil))
+	insertGuardRun(t, tx, "guard-viewer-new", "8.7", 2, "VIEWER_REQUEST", "QUEUED", nil, nil)
+	require.NoError(t, insertGuardExecution(tx, "guard-viewer-new-x", "guard-viewer-new", "queued", nil))
+	tx.MustExec(`UPDATE ingestion_processing_jobs SET model_name = 'same model' WHERE id IN ('guard-viewer-old-x', 'guard-viewer-new-x')`)
+
 	check := func(when string) {
 		t.Helper()
 		for id, want := range map[string]string{
@@ -140,6 +147,8 @@ func TestExecutionStatusGuardMigrationRepairsExistingRows(t *testing.T) {
 			"guard-replaced":    "TERMINAL/FAILED/failed",
 			"guard-replacement": "QUEUED/-/queued",
 			"guard-viewer":      "PROCESSING/-/running",
+			"guard-viewer-old":  "TERMINAL/FAILED/failed",
+			"guard-viewer-new":  "QUEUED/-/queued",
 		} {
 			var got string
 			require.NoError(t, tx.Get(&got, `
@@ -163,4 +172,91 @@ func TestExecutionStatusGuardMigrationRepairsExistingRows(t *testing.T) {
 	migrate("down")
 	migrate("up")
 	check("down and up again")
+}
+
+// The migration runs while the gateway works: a transaction that holds a run
+// and then writes its execution, and one that creates a run of the study.
+func TestExecutionStatusGuardMigrationWaitsForLiveTransactions(t *testing.T) {
+	databaseURL := os.Getenv("WORKLIST_INTEGRATION_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("WORKLIST_INTEGRATION_DATABASE_URL is not set")
+	}
+	script, err := os.ReadFile(executionStatusGuardMigration + ".up.sql")
+	require.NoError(t, err)
+	const study = "8.9"
+	for name, test := range map[string]struct {
+		outcome string
+		first   string
+		second  string
+		want    string
+	}{
+		"callback": {
+			"SUCCESS", `SELECT id FROM ingestion_processing_runs WHERE id = 'guard-live' FOR UPDATE`,
+			`UPDATE ingestion_processing_jobs SET modality = 'XA' WHERE id = 'guard-live-x'`, "completed",
+		},
+		"new run": {
+			"FAILED", `SELECT pg_advisory_xact_lock(hashtextextended('` + processingRunStudyLockKey("guard-live-tenant", study) + `', 0))`,
+			`INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
+			 VALUES ('guard-live-2', 'guard-live-tenant', '` + study + `', 2, 'AUTO', 'QUEUED')`, "failed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			database, err := sqlx.Connect("pgx", databaseURL)
+			require.NoError(t, err)
+			defer database.Close()
+			cleanup := func() {
+				for _, table := range []string{"ingestion_jobs", "ingestion_processing_runs"} {
+					_, _ = database.Exec(`DELETE FROM ` + table + ` WHERE tenant_id = 'guard-live-tenant'`)
+				}
+			}
+			cleanup()
+			defer cleanup()
+			database.MustExec(`
+				INSERT INTO ingestion_jobs (
+					id, tenant_id, dicom_modality, container_id, model_id, model_name,
+					model_version, modalities, stability_minutes, recent_window_minutes,
+					missing_polls_threshold, schedule_start_timestamp, schedule_end_timestamp, status
+				) VALUES ('guard-live', 'guard-live-tenant', 'XA', 'container', 'model', 'model', 'v1',
+					ARRAY['XA'], 1, 60, 3, now(), now(), 'RUNNING')`)
+			database.MustExec(`
+				INSERT INTO ingestion_candidates (
+					id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at, last_changed_at, status
+				) VALUES ('guard-live', 'guard-live-tenant', 'guard-live', $1, now(), now(), now(), 'RETRIEVED')`, study)
+			database.MustExec(`
+				INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase, outcome)
+				VALUES ('guard-live', 'guard-live-tenant', $1, 1, 'AUTO', 'TERMINAL', $2)`, study, test.outcome)
+			database.MustExec(`
+				INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status)
+				VALUES ('guard-live-x', 'guard-live', 'guard-live', 'guard-live-tenant', 'model', 'queued')`)
+
+			live, err := database.Beginx()
+			require.NoError(t, err)
+			defer live.Rollback()
+			live.MustExec(test.first)
+			if name == "new run" {
+				live.MustExec(test.second)
+			}
+			migrated := make(chan error, 1)
+			go func() {
+				_, migrateErr := database.Exec(string(script))
+				migrated <- migrateErr
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				return database.Get(&waiting, `SELECT EXISTS (
+					SELECT 1 FROM pg_stat_activity
+					WHERE wait_event_type = 'Lock' AND query LIKE '-- The status of a model execution%'
+					  AND pid <> pg_backend_pid())`) == nil && waiting
+			}, 4*time.Second, 5*time.Millisecond, "the migration waits")
+			if name == "callback" {
+				_, err = live.Exec(test.second)
+				require.NoError(t, err, "the live transaction is not a deadlock victim")
+			}
+			require.NoError(t, live.Commit())
+			require.NoError(t, <-migrated)
+			var status string
+			require.NoError(t, database.Get(&status, `SELECT status FROM ingestion_processing_jobs WHERE id = 'guard-live-x'`))
+			require.Equal(t, test.want, status)
+		})
+	}
 }

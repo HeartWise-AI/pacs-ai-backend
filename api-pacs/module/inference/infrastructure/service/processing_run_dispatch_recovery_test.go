@@ -230,11 +230,9 @@ func TestExecutionStudyServiceAlreadyKnowsIsNeverDispatchedAgain(t *testing.T) {
 			require.False(t, liveStudyServiceDispatches.isLive(fixture.key))
 			require.Empty(t, fixture.dispatched)
 			require.Zero(t, fixture.dispatcher.dispatchCalls)
-			if status == "queued" {
-				execution := fixture.runs.execution(fixture.runID)
-				require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, execution.Status, "the existing job is adopted")
-				require.Equal(t, "study-job-1", *execution.StudyServiceJobID)
-			}
+			execution := fixture.runs.execution(fixture.runID)
+			require.Equal(t, status, string(execution.Status), "the existing job is adopted")
+			require.Equal(t, "study-job-1", *execution.StudyServiceJobID)
 		})
 	}
 }

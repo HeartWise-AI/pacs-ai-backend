@@ -20,6 +20,7 @@ func TestInferenceIngestionProcessingJobStatusTransitionMatrix(t *testing.T) {
 	}
 	allowed := map[InferenceIngestionProcessingJobStatus]map[InferenceIngestionProcessingJobStatus]bool{
 		InferenceIngestionProcessingJobStatusPending: {
+			InferenceIngestionProcessingJobStatusRunning:   true,
 			InferenceIngestionProcessingJobStatusQueued:    true,
 			InferenceIngestionProcessingJobStatusCompleted: true,
 			InferenceIngestionProcessingJobStatusSkipped:   true,

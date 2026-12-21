@@ -185,10 +185,15 @@ func checkCallbackContract(t *testing.T, newExecution func(t *testing.T) (*Infer
 		},
 		"input check failed": {
 			{1, "queued", "", "", "applied"}, {2, "running", "", "", "applied"}, {3, "skipped", "", "INPUT_QC_FAILED", "applied"},
+			{4, "skipped", "", "", "replayed"}, // must not wipe the reason
+		},
+		"running before queued": {
+			{2, "running", "", "", "applied"}, {1, "queued", "", "", "ignored"}, {3, "completed", "", "", "applied"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, callback, stored := newExecution(t)
+			skipReason := ""
 			for index, event := range events {
 				callback.EventID = fmt.Sprintf("event-%d", index)
 				callback.Sequence = &event.sequence
@@ -203,6 +208,13 @@ func checkCallbackContract(t *testing.T, newExecution func(t *testing.T) (*Infer
 				result, err := service.HandleStudyServiceProcessingCallback(context.Background(), callback)
 				require.NoError(t, err)
 				require.Equal(t, event.wantOutcome, result.Outcome, "event %d", index)
+				if event.skipReason != "" {
+					skipReason = event.skipReason
+				}
+				if skipReason != "" {
+					require.NotNil(t, stored().SkipReasonCode)
+					require.Equal(t, skipReason, string(*stored().SkipReasonCode))
+				}
 				if event.wantOutcome != "applied" {
 					continue
 				}
@@ -210,9 +222,6 @@ func checkCallbackContract(t *testing.T, newExecution func(t *testing.T) (*Infer
 				require.Equal(t, event.status, string(execution.Status))
 				require.Equal(t, event.sequence, *execution.LastEventSequence)
 				require.Equal(t, event.message, trimmedPointerValue(execution.ErrorMessage), "a note does not outlive its event")
-				if event.skipReason != "" {
-					require.Equal(t, event.skipReason, string(*execution.SkipReasonCode))
-				}
 			}
 		})
 	}

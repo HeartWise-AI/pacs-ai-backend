@@ -64,10 +64,13 @@ func (status InferenceIngestionProcessingJobStatus) CanTransitionTo(next Inferen
 		return true
 	}
 
-	// Terminal callbacks are authoritative and may arrive without the optional running event.
+	// Terminal callbacks are authoritative and may arrive without the optional
+	// running event. A running callback may arrive before the gateway has
+	// recorded that the dispatch was accepted, or when it never could.
 	switch status {
 	case InferenceIngestionProcessingJobStatusPending:
 		return next == InferenceIngestionProcessingJobStatusQueued ||
+			next == InferenceIngestionProcessingJobStatusRunning ||
 			next == InferenceIngestionProcessingJobStatusCompleted ||
 			next == InferenceIngestionProcessingJobStatusSkipped ||
 			next == InferenceIngestionProcessingJobStatusFailed ||

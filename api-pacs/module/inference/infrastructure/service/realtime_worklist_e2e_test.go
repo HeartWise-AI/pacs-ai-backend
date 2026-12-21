@@ -290,6 +290,9 @@ func (state *realtimeWorklistE2EState) ApplyProcessingRunExecutionTransition(_ c
 	if !execution.Status.CanTransitionTo(data.Status) || (data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus) {
 		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "ignored", Execution: execution}, nil
 	}
+	if execution.Status.IsTerminal() {
+		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "replayed", Execution: execution}, nil
+	}
 	if data.StudyServiceJobID != nil {
 		execution.StudyServiceJobID = data.StudyServiceJobID
 	}

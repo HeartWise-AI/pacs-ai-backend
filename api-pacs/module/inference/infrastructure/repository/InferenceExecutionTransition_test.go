@@ -37,23 +37,21 @@ func TestApplyProcessingRunExecutionTransitionOverEveryPair(t *testing.T) {
 				t.Cleanup(func() { database.Close() })
 				now := time.Now().UTC()
 				legal := from.CanTransitionTo(to)
-				written := legal && from != to
+				written := legal && from != to // the same status without an event says nothing new
 
 				mock.ExpectBegin()
 				mock.ExpectQuery("SELECT \\* FROM ingestion_processing_runs").
 					WillReturnRows(processingRunStateRows(now, entity.InferenceIngestionProcessingRunPhaseQueued, 1, nil, nil))
 				mock.ExpectQuery("SELECT \\* FROM ingestion_processing_jobs").
 					WillReturnRows(processingExecutionStateRows(now, from, nil, nil, nil))
-				if legal {
-					if written {
-						completedAt := sqlmock.Argument(nilArgument{})
-						if to.IsTerminal() {
-							completedAt = recentTimeArgument{}
-						}
-						mock.ExpectQuery("UPDATE ingestion_processing_jobs").
-							WithArgs(to, nil, nil, nil, nil, nil, nil, nil, nil, nil, completedAt, "execution-1").
-							WillReturnRows(processingExecutionStateRows(now, to, nil, nil, nil))
+				if written {
+					completedAt := sqlmock.Argument(nilArgument{})
+					if to.IsTerminal() {
+						completedAt = recentTimeArgument{}
 					}
+					mock.ExpectQuery("UPDATE ingestion_processing_jobs").
+						WithArgs(to, nil, nil, nil, nil, nil, nil, nil, nil, nil, completedAt, "execution-1").
+						WillReturnRows(processingExecutionStateRows(now, to, nil, nil, nil))
 					mock.ExpectQuery("SELECT \\* FROM ingestion_processing_jobs").
 						WillReturnRows(processingExecutionStateRows(now, to, nil, nil, nil))
 					mock.ExpectQuery("UPDATE ingestion_processing_runs").
@@ -76,7 +74,7 @@ func TestApplyProcessingRunExecutionTransitionOverEveryPair(t *testing.T) {
 
 				require.NoError(t, err)
 				require.NoError(t, mock.ExpectationsWereMet())
-				require.Equal(t, legal, result.Changed)
+				require.Equal(t, written, result.Changed)
 				switch {
 				case !legal:
 					require.Equal(t, types.ProcessingTransitionOutcomeIgnored, result.Outcome)
@@ -102,6 +100,27 @@ func TestExecutionTransitionIsIgnoredWhenTheExpectedStatusIsGone(t *testing.T) {
 			require.Empty(t, outcome)
 		} else {
 			require.Equal(t, types.ProcessingTransitionOutcomeIgnored, outcome, current)
+		}
+	}
+}
+
+// A finished execution keeps its reason and message whatever event repeats its
+// status, and a repeated status only counts when it brings something new.
+func TestRepeatedStatusIsWrittenOnlyWhenItSaysSomethingNew(t *testing.T) {
+	jobID, eventID, sequence := "job-1", "event-9", int64(9)
+	for _, status := range allExecutionStatuses {
+		ordered := types.ApplyInferenceIngestionProcessingTransition{Status: status, EventID: &eventID, EventSequence: &sequence}
+		withJob := types.ApplyInferenceIngestionProcessingTransition{Status: status, StudyServiceJobID: &jobID}
+		bound := entity.InferenceIngestionProcessingJob{Status: status, StudyServiceJobID: &jobID}
+		unbound := entity.InferenceIngestionProcessingJob{Status: status}
+
+		require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(bound, withJob), status)
+		if status.IsTerminal() {
+			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(bound, ordered), status)
+			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(unbound, withJob), status)
+		} else {
+			require.Empty(t, unappliedTransitionOutcome(bound, ordered), "%s: a new attempt", status)
+			require.Empty(t, unappliedTransitionOutcome(unbound, withJob), "%s: the missing job ID", status)
 		}
 	}
 }
