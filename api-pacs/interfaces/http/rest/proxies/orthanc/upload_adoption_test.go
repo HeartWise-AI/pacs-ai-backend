@@ -101,6 +101,11 @@ func TestAnUploadDoesNotAdoptImagesItDidNotStore(t *testing.T) {
 			instance := tenantInstance(fmt.Sprintf("84%d", index), "PATIENT-PUSHED")
 			workspace.uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: instance.studyUID, UploadedByUserID: uploaderA.userID,
 				UploadedAt: uploadTestNow.Add(-30 * time.Minute), ExpiresAt: uploadTestNow.Add(24 * time.Hour), InstanceCount: tc.recorded})
+			if tc.recorded > 0 { // stored before instances were recorded
+				own := instance
+				own.sopUID, own.origin = instance.studyUID+".1.9", "Plugins"
+				workspace.push(own)
+			}
 			workspace.push(series(instance, 0, 4)...)
 			tc.act(t, workspace, instance)
 			workspace.requireNobodyOpens(t, instance)
@@ -122,7 +127,11 @@ func TestAnAnsweredRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
 	require.Equal(t, http.StatusOK, workspace.upload(t, uploaderA, instance, true).Code)
 	require.Equal(t, entity.UploadReceiving, workspace.lifetimes(t, instance.studyUID)[0].Status)
 
-	workspace.push(series(instance, 0, 3)...) // the first request's images
+	first := series(instance, 0, 3) // the first request's images
+	for index := range first {
+		first[index].origin = "Plugins"
+	}
+	workspace.push(first...)
 	workspace.retain(t, uploadTestNow.Add(entity.UploadReceivingLease))
 	upload := workspace.lifetimes(t, instance.studyUID)[0]
 	require.Equal(t, entity.UploadLive, upload.Status)
@@ -135,7 +144,7 @@ func TestAnAnsweredRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
 }
 
 // Instances land after their upload ended, however it ended. Nobody reads
-// them, and retention deletes them.
+// them, and they are deleted.
 func TestLateInstancesAreReadByNobodyAndPurged(t *testing.T) {
 	ctx := context.Background()
 	lapse := uploadTestNow.Add(entity.UploadReceivingLease)
@@ -151,21 +160,21 @@ func TestLateInstancesAreReadByNobodyAndPurged(t *testing.T) {
 					require.NoError(t, err)
 					return
 				}
-				_, err := workspace.uploads.TransitionUpload(ctx, entity.SettleIdleUpload(workspace.uploads.Get("u1"), 1, lapse))
+				_, err := workspace.uploads.TransitionUpload(ctx, entity.SettleIdleUpload(workspace.uploads.Get("u1"), []string{"earlier"}, nil, lapse))
 				require.NoError(t, err)
-				purging, err := workspace.uploads.TransitionUpload(ctx, entity.PurgeUpload("u1", lapse))
+				_, err = workspace.uploads.TransitionUpload(ctx, entity.PurgeUpload("u1", lapse))
 				require.NoError(t, err)
 				if ended == "deleted" {
-					_, err := workspace.uploads.TransitionUpload(ctx, entity.FinishPurge(purging, entity.UploadClosedDeleted, lapse))
+					_, err := workspace.uploads.TransitionUpload(ctx, entity.FinishPurge("u1", entity.UploadClosedDeleted, lapse))
 					require.NoError(t, err)
 				}
 			}
 			require.Equal(t, http.StatusConflict, workspace.upload(t, uploaderA, instance, true).Code)
-			require.True(t, workspace.store.containsSOP(instance.sopUID), "it landed")
+			require.False(t, workspace.store.containsSOP(instance.sopUID), "it landed and is deleted at once")
 			workspace.requireNobodyReads(t, instance)
 			workspace.requireNotTheTenants(t, instance)
 			workspace.retain(t, lapse.Add(entity.UploadSweepInterval))
-			require.False(t, workspace.store.containsSOP(instance.sopUID), "the next pass purges it")
+			require.False(t, workspace.store.containsSOP(instance.sopUID))
 			workspace.requireNotTheTenants(t, instance)
 		})
 	}
@@ -191,10 +200,8 @@ func TestInstancesLandingAtTheEndOfAPurgeAreStillPurged(t *testing.T) {
 		}
 	}
 	workspace.retain(t, lapse)
-	require.True(t, workspace.store.containsSOP(instance.sopUID))
+	require.False(t, workspace.store.containsSOP(instance.sopUID), "deleted by the request itself")
 	workspace.requireNobodyReads(t, instance)
-	workspace.retain(t, lapse.Add(entity.UploadSweepInterval))
-	require.False(t, workspace.store.containsSOP(instance.sopUID), "the next pass purges it")
 	workspace.requireNotTheTenants(t, instance)
 }
 

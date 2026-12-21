@@ -14,12 +14,12 @@ type UploadStatus string
 const (
 	// UploadClaimed: recorded, nothing stored yet.
 	UploadClaimed UploadStatus = "claimed"
-	// UploadReceiving: requests are storing instances, or one ended without a
-	// trusted instance count. The retention job settles it after LeaseUntil.
+	// UploadReceiving: requests are storing instances, or one ended without
+	// telling which it stored. The retention job settles it after LeaseUntil.
 	UploadReceiving UploadStatus = "receiving"
-	// UploadLive: instances stored, InstanceCount is what the upload stored.
+	// UploadLive: instances stored, each one recorded (UploadTransition.Stored).
 	UploadLive UploadStatus = "live"
-	// UploadPurging: the retention job is deleting the study from Orthanc. A
+	// UploadPurging: the retention job is deleting its instances from Orthanc. A
 	// pass that died is taken over after LeaseUntil.
 	UploadPurging UploadStatus = "purging"
 	// UploadClosed: ended, see UploadClosedReason. Final.
@@ -38,10 +38,10 @@ const (
 	// makes nobody the study's uploader. An upload that ever recorded an
 	// instance is never abandoned: AI results may exist for it.
 	UploadClosedAbandoned UploadClosedReason = "abandoned"
-	// UploadClosedDeleted: expired, the study was deleted from Orthanc.
+	// UploadClosedDeleted: expired, its instances were deleted from Orthanc.
 	UploadClosedDeleted UploadClosedReason = "deleted"
 	// UploadClosedKept: expired, the study stays in Orthanc (a tenant owns it,
-	// or it holds instances the upload did not store).
+	// or it holds instances the upload did not store; its own are deleted).
 	UploadClosedKept UploadClosedReason = "kept"
 	// UploadClosedMissing: expired, the study was already gone.
 	UploadClosedMissing UploadClosedReason = "missing"
@@ -54,7 +54,7 @@ const (
 
 // uploadTransitions is the transition table: the states each state may move
 // to. A state listed under itself may be written without changing it (another
-// request, a corrected count, a purge taken over).
+// request, instances recorded, a purge taken over).
 //
 // Claimed never becomes live directly: instances are stored in receiving
 // only, so whatever Orthanc holds for a claimed upload came some other way.
@@ -101,12 +101,12 @@ const (
 )
 
 // UploadPurgeLimit bounds the purge of one upload. UploadPurgeLease is how
-// long after its start another pass may take it over: longer than the limit,
-// so two passes never purge the same upload, and shorter than the interval, so
-// the next pass resumes a failed one.
+// long after its start another pass may take it over, and a retrieve of the
+// study need not wait for it: longer than the limit, so that no deletion is
+// under way any more.
 const (
-	UploadPurgeLimit = 20 * time.Minute
-	UploadPurgeLease = 30 * time.Minute
+	UploadPurgeLimit = 5 * time.Minute
+	UploadPurgeLease = 10 * time.Minute
 )
 
 // UploadSweepInterval is how often the retention job runs. An upload still
@@ -130,9 +130,14 @@ type UploadTransition struct {
 	At   time.Time
 	// Reason is set when To is closed, and only then.
 	Reason UploadClosedReason
-	// InstanceCount replaces the recorded count when set. Zero never replaces
-	// a positive one: an upload that stored something stays one that did.
-	InstanceCount *int
+	// Stored are the Orthanc IDs of instances the upload's requests stored,
+	// recorded with the change; Dropped those it recorded that are replaced.
+	// InstanceCount follows, but never returns to zero: an upload that stored
+	// something stays one that did.
+	Stored, Dropped []string
+	// Epoch, when set, requires that the upload has been in its state since
+	// then: a request does not end one the retention job settled without it.
+	Epoch *time.Time
 	// Requests is +1 when a request is accepted, -1 when one ended.
 	Requests int
 	// SettledAfter, when set, requires that no request is open and that none
@@ -141,8 +146,6 @@ type UploadTransition struct {
 	// Uncertain: the request ended without Orthanc's answer, so it may still
 	// be storing. No request settles the upload for UploadReceivingLease.
 	Uncertain bool
-	// Landed: instances landed during the purge, which must look again.
-	Landed bool
 	// Idle requires that the upload is past LeaseUntil.
 	Idle bool
 }
@@ -154,7 +157,7 @@ func (change UploadTransition) Lease() *time.Time {
 	switch {
 	case change.To == UploadReceiving && (change.Requests > 0 || change.Uncertain):
 		until = change.At.Add(UploadReceivingLease)
-	case change.To == UploadPurging && !change.Landed:
+	case change.To == UploadPurging:
 		until = change.At.Add(UploadPurgeLease)
 	default:
 		return nil
@@ -168,50 +171,44 @@ func AcceptUploadRequest(id string, at time.Time) UploadTransition {
 	return UploadTransition{ID: id, From: UploadSources(UploadReceiving), To: UploadReceiving, At: at, Requests: 1}
 }
 
-// ChangeUpload is AcceptUploadRequest for a request that rewrites what a live
-// upload stored.
-func ChangeUpload(id string, at time.Time) UploadTransition {
+// ChangeUpload is AcceptUploadRequest for a request that replaces the
+// instances of a live upload; stored are those it holds.
+func ChangeUpload(id string, stored []string, at time.Time) UploadTransition {
 	change := AcceptUploadRequest(id, at)
-	change.From = []UploadStatus{UploadLive}
+	change.From, change.Stored = []UploadStatus{UploadLive}, stored
 	return change
 }
 
-// EndUploadRequest records that an accepted request ended, certain when
-// Orthanc answered it. The upload stays in receiving until its instances are
-// counted.
-func EndUploadRequest(id string, certain bool, at time.Time) UploadTransition {
-	return UploadTransition{ID: id, From: []UploadStatus{UploadReceiving}, To: UploadReceiving, At: at, Requests: -1, Uncertain: !certain}
+// EndUploadRequest records that a request ended and what it stored, certain
+// when that is all of it. accepted is the upload as it was accepted.
+func EndUploadRequest(accepted StudyUpload, stored, dropped []string, certain bool, at time.Time) UploadTransition {
+	return UploadTransition{ID: accepted.ID, From: []UploadStatus{UploadReceiving}, To: UploadReceiving, At: at,
+		Requests: -1, Epoch: &accepted.StatusChangedAt, Stored: stored, Dropped: dropped, Uncertain: !certain}
 }
 
-// CountUploadInProgress updates the count shown while requests are open.
-func CountUploadInProgress(id string, count int, at time.Time) UploadTransition {
-	return UploadTransition{ID: id, From: []UploadStatus{UploadReceiving}, To: UploadReceiving, At: at, InstanceCount: &count}
+// RecordInstances records instances of a receiving or live upload that no open
+// request accounts for: its request outlived the lease.
+func RecordInstances(upload StudyUpload, stored, dropped []string, at time.Time) UploadTransition {
+	return UploadTransition{ID: upload.ID, From: []UploadStatus{upload.Status}, To: upload.Status, At: at, Stored: stored, Dropped: dropped}
 }
 
-// SettleUpload records the count of the upload's study, taken after upload was
-// read with no request open.
-func SettleUpload(upload StudyUpload, count int, at time.Time) UploadTransition {
-	change := settled(UploadTransition{ID: upload.ID, At: at, SettledAfter: &upload.AcceptedRequests}, upload, count)
-	if change.To == UploadLive {
-		// The retention job may have settled it while this request counted.
-		change.From = append(change.From, UploadLive)
-	}
-	return change
+// SettleUpload ends receiving once upload was read with no request open.
+func SettleUpload(upload StudyUpload, at time.Time) UploadTransition {
+	return settled(UploadTransition{ID: upload.ID, At: at, SettledAfter: &upload.AcceptedRequests}, upload)
 }
 
-// SettleIdleUpload settles an upload whose requests never reported back
-// (a crash, a lost connection, a count that failed).
-func SettleIdleUpload(upload StudyUpload, count int, at time.Time) UploadTransition {
-	return settled(UploadTransition{ID: upload.ID, At: at, Idle: true}, upload, count)
+// SettleIdleUpload settles an upload whose requests never reported back (a
+// crash, a lost connection) with the instances found to be its own.
+func SettleIdleUpload(upload StudyUpload, stored, dropped []string, at time.Time) UploadTransition {
+	return settled(UploadTransition{ID: upload.ID, At: at, Idle: true, Stored: stored, Dropped: dropped}, upload)
 }
 
 // settled: live, or claimed when the upload never stored anything. One that
-// did stays live with its last count when its images are gone: its uploader
-// may store them again, and it is closed as missing at its expiry.
-func settled(change UploadTransition, upload StudyUpload, count int) UploadTransition {
-	change.From, change.InstanceCount = []UploadStatus{UploadReceiving}, &count
-	change.To = UploadLive
-	if count == 0 && upload.InstanceCount == 0 {
+// did stays live when its images are gone: its uploader may store them again,
+// and it is closed as missing at its expiry.
+func settled(change UploadTransition, upload StudyUpload) UploadTransition {
+	change.From, change.To = []UploadStatus{UploadReceiving}, UploadLive
+	if len(change.Stored) == 0 && upload.InstanceCount == 0 {
 		change.To = UploadClaimed
 	}
 	return change
@@ -227,16 +224,9 @@ func ResumePurge(id string, at time.Time) UploadTransition {
 	return UploadTransition{ID: id, From: []UploadStatus{UploadPurging}, To: UploadPurging, At: at, Idle: true}
 }
 
-// LandDuringPurge tells the purge under way that instances landed, so that it
-// does not close the upload on what it saw before.
-func LandDuringPurge(id string, at time.Time) UploadTransition {
-	return UploadTransition{ID: id, From: []UploadStatus{UploadPurging}, To: UploadPurging, At: at, Landed: true}
-}
-
-// FinishPurge closes an upload being purged, unless instances landed since
-// upload was read.
-func FinishPurge(upload StudyUpload, reason UploadClosedReason, at time.Time) UploadTransition {
-	return UploadTransition{ID: upload.ID, From: []UploadStatus{UploadPurging}, To: UploadClosed, At: at, Reason: reason, SettledAfter: &upload.AcceptedRequests}
+// FinishPurge closes an upload being purged.
+func FinishPurge(id string, reason UploadClosedReason, at time.Time) UploadTransition {
+	return UploadTransition{ID: id, From: []UploadStatus{UploadPurging}, To: UploadClosed, At: at, Reason: reason}
 }
 
 // AbandonUpload closes an upload that stored nothing and has no request open.
@@ -290,10 +280,8 @@ func (change UploadTransition) Validate() error {
 		return refuse("one request at a time, in receiving only")
 	case change.Uncertain && change.To != UploadReceiving:
 		return refuse("uncertain outside receiving")
-	case change.Landed && change.To != UploadPurging:
-		return refuse("landed outside a purge")
-	case change.InstanceCount != nil && (*change.InstanceCount < 0 || (change.To == UploadClaimed && *change.InstanceCount != 0)):
-		return refuse("%s with %d instances", change.To, *change.InstanceCount)
+	case len(change.Stored) > 0 && change.To != UploadReceiving && change.To != UploadLive:
+		return refuse("%s with %d instances", change.To, len(change.Stored))
 	}
 	return nil
 }

@@ -2,13 +2,10 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -16,20 +13,22 @@ import (
 	"api-pacs/module/orthanc/domain/repository"
 )
 
-// UploadRetention deletes from Orthanc the studies whose upload expired
-// (UPLOAD_RETENTION_DAYS after the first instance) and closes their record.
+// UploadRetention deletes from Orthanc the instances of the uploads that
+// expired (UPLOAD_RETENTION_DAYS after the first one) and closes their record.
 // An expired upload moves to purging before Orthanc is touched, so no instance
 // is accepted into it any more; a purge that fails or is interrupted is taken
 // up by the next pass.
 //
-// A study is never deleted when a tenant owns it (a retrieve, ingestion
-// records of another tenant) or when it holds more instances than the upload
-// stored: the record is closed as kept. Unowned, such a study stays out of the
-// default tenant's reach (UploadAwareTenantStudies) until a tenant retrieves it.
+// Only the instances the upload's own requests stored are deleted, and none
+// when a tenant owns the study (a retrieve, ingestion records of another
+// tenant). A study that holds others is closed as kept: unowned, it stays out
+// of the default tenant's reach (UploadAwareTenantStudies) until a tenant
+// retrieves it.
 //
 // The job is also the timed exit of the other states: an upload left in
-// receiving past its lease is counted and settled, and one that stored nothing
-// for an hour is closed so it does not hold the study UID.
+// receiving past its lease is settled, one that stored nothing for an hour is
+// closed so it does not hold the study UID, and instances stored after their
+// upload ended are deleted if the request could not.
 type UploadRetention struct {
 	Uploads        repository.OrthancStudyUploadRepositoryInterface
 	Owners         StudyOwners
@@ -54,8 +53,8 @@ type UploadRetentionReport struct {
 	Missing int `json:"missing"`
 	// Resumed counts the purges a previous pass left unfinished.
 	Resumed int `json:"resumed"`
-	// Abandoned counts the empty uploads closed; Repaired those settled with
-	// the instances found in Orthanc.
+	// Abandoned counts the empty uploads closed; Repaired those left in
+	// receiving that were settled with instances.
 	Abandoned int `json:"abandoned"`
 	Repaired  int `json:"repaired"`
 	Failed    int `json:"failed"`
@@ -68,14 +67,11 @@ func (job *UploadRetention) now() time.Time {
 	return time.Now()
 }
 
-func (job *UploadRetention) client() *http.Client {
-	if job.Client != nil {
-		return job.Client
-	}
-	return &http.Client{Timeout: 2 * time.Minute}
+func (job *UploadRetention) instances() *uploadInstances {
+	return &uploadInstances{uploads: job.Uploads, owners: job.Owners, orthancBaseURL: job.OrthancBaseURL, client: job.Client}
 }
 
-// RunOnce finishes interrupted purges, settles the uploads left in receiving,
+// RunOnce deletes refused instances, finishes interrupted purges, settles the uploads left in receiving,
 // purges those expired now, then closes the abandoned ones.
 func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport, error) {
 	var report UploadRetentionReport
@@ -84,6 +80,13 @@ func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport,
 		next   func(limit int, skip []string) ([]entity.StudyUpload, error)
 		handle func(upload entity.StudyUpload) error
 	}{
+		{
+			name: "delete the refused instances of",
+			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
+				return job.Uploads.SelectRefusingUploads(ctx, limit, skip)
+			},
+			handle: func(upload entity.StudyUpload) error { return job.instances().deleteRefused(ctx, upload) },
+		},
 		{
 			name: "finish the purge of",
 			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
@@ -165,23 +168,6 @@ func (job *UploadRetention) takeAndPurge(ctx context.Context, take entity.Upload
 	return job.purge(ctx, upload, report)
 }
 
-// countStudy returns the Orthanc studies with the UID and their instances.
-func (job *UploadRetention) countStudy(ctx context.Context, studyInstanceUID string) ([]string, int, error) {
-	studies, err := job.lookupStudies(ctx, studyInstanceUID)
-	if err != nil {
-		return nil, 0, err
-	}
-	total := 0
-	for _, id := range studies {
-		count, err := job.countInstances(ctx, id)
-		if err != nil {
-			return nil, 0, err
-		}
-		total += count
-	}
-	return studies, total, nil
-}
-
 func uploadAuditEvent(name string, upload entity.StudyUpload) UploadAuditEvent {
 	return UploadAuditEvent{
 		Event:          name,
@@ -193,27 +179,35 @@ func uploadAuditEvent(name string, upload entity.StudyUpload) UploadAuditEvent {
 	}
 }
 
-// settle records what an upload left in receiving holds.
+// settle records what an upload left in receiving stored.
 func (job *UploadRetention) settle(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
-	_, total, err := job.countStudy(ctx, upload.StudyInstanceUID)
+	own, _, gone, err := job.instances().split(ctx, upload, true)
 	if err != nil {
 		return err
 	}
-	_, err = job.Uploads.TransitionUpload(ctx, entity.SettleIdleUpload(upload, total, job.now()))
+	_, err = job.Uploads.TransitionUpload(ctx, entity.SettleIdleUpload(upload, instanceIDs(own), gone, job.now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
 		return nil // a new request was accepted, or the upload was closed
 	}
-	if err == nil && total > 0 {
+	if err == nil && len(own) > 0 {
 		report.Repaired++
 	}
 	return err
+}
+
+func instanceIDs(instances []orthancInstance) []string {
+	ids := make([]string, 0, len(instances))
+	for _, instance := range instances {
+		ids = append(ids, instance.ID)
+	}
+	return ids
 }
 
 // abandon closes a claimed upload. Nothing was stored through it: images
 // Orthanc holds for the study came some other way and are left alone, neither
 // shown to the uploader nor deleted, until a tenant retrieves the study.
 func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
-	_, total, err := job.countStudy(ctx, upload.StudyInstanceUID)
+	others, err := job.instances().list(ctx, upload.StudyInstanceUID, "")
 	if err != nil {
 		return err
 	}
@@ -225,8 +219,8 @@ func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUplo
 	}
 	report.Abandoned++
 	event := uploadAuditEvent(UploadEventAbandoned, upload)
-	if total > 0 {
-		event.Reason = fmt.Sprintf("study holds %d instances the upload did not store", total)
+	if len(others) > 0 {
+		event.Reason = foreignInstances(others)
 	}
 	if job.Audit != nil {
 		job.Audit.LogUpload(ctx, event)
@@ -234,59 +228,52 @@ func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUplo
 	return nil
 }
 
-// purge deletes the study of a purging upload from Orthanc and closes the
+func foreignInstances(others []orthancInstance) string {
+	return fmt.Sprintf("study holds %d instances the upload did not store", len(others))
+}
+
+// purge deletes the instances of a purging upload from Orthanc and closes the
 // upload. On an error it stays in purging and the next pass starts over.
 //
-// The owners are read after the upload became purging, and again before each
+// The owners are read after the upload became purging, just before the
 // deletion. A retrieve records its owner first and looks for a purge next
 // (OrthancCommandService.waitForPurge), so either this keeps the study, or
-// the retrieve waits and fetches it again.
+// the retrieve starts once the deletion is over.
 func (job *UploadRetention) purge(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
-	owned := func() (bool, error) {
-		owners, err := job.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
-		return len(owners) > 0, err
-	}
-	studies, total, err := job.countStudy(ctx, upload.StudyInstanceUID)
+	own, others, _, err := job.instances().split(ctx, upload, true)
 	if err != nil {
 		return err
 	}
-	if len(studies) == 0 {
-		return job.finish(ctx, upload, entity.UploadClosedMissing, "", report)
-	}
-	if kept, err := owned(); err != nil {
+	owned, err := job.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
+	switch {
+	case err != nil:
 		return err
-	} else if kept {
+	case len(own)+len(others) == 0:
+		return job.finish(ctx, upload, entity.UploadClosedMissing, "", report)
+	case len(owned) > 0:
 		return job.finish(ctx, upload, entity.UploadClosedKept, "owned by a tenant", report)
 	}
-	if total > upload.InstanceCount {
-		return job.finish(ctx, upload, entity.UploadClosedKept,
-			fmt.Sprintf("study holds %d instances, upload stored %d", total, upload.InstanceCount), report)
-	}
-	for _, id := range studies {
-		if kept, err := owned(); err != nil {
-			return err
-		} else if kept {
-			return job.finish(ctx, upload, entity.UploadClosedKept, "owned by a tenant", report)
-		}
-		if err := job.deleteStudy(ctx, id); err != nil {
+	if len(own) > 0 {
+		if err := job.instances().delete(ctx, instanceIDs(own)); err != nil {
 			return err
 		}
+		left, foreign, _, err := job.instances().split(ctx, upload, true)
+		if err != nil {
+			return err
+		}
+		if len(left) > 0 {
+			return fmt.Errorf("%d instances are still in Orthanc", len(left))
+		}
+		others = foreign
 	}
-	left, err := job.lookupStudies(ctx, upload.StudyInstanceUID)
-	if err != nil {
-		return err
-	}
-	if len(left) > 0 {
-		return errors.New("instances arrived during the purge")
+	if len(others) > 0 {
+		return job.finish(ctx, upload, entity.UploadClosedKept, foreignInstances(others), report)
 	}
 	return job.finish(ctx, upload, entity.UploadClosedDeleted, "", report)
 }
 
 func (job *UploadRetention) finish(ctx context.Context, upload entity.StudyUpload, closed entity.UploadClosedReason, detail string, report *UploadRetentionReport) error {
-	_, err := job.Uploads.TransitionUpload(ctx, entity.FinishPurge(upload, closed, job.now()))
-	if errors.Is(err, entity.ErrUploadTransitionLost) {
-		return errors.New("instances landed during the purge")
-	}
+	_, err := job.Uploads.TransitionUpload(ctx, entity.FinishPurge(upload.ID, closed, job.now()))
 	if err != nil {
 		return err
 	}
@@ -329,87 +316,6 @@ func (job *UploadRetention) States(ctx context.Context) (string, error) {
 		}
 	}
 	return strings.Join(line, " "), nil
-}
-
-func (job *UploadRetention) endpoint(path string) string {
-	return strings.TrimSuffix(job.OrthancBaseURL, "/") + path
-}
-
-// lookupStudies returns the Orthanc IDs of the studies with the UID.
-func (job *UploadRetention) lookupStudies(ctx context.Context, studyInstanceUID string) ([]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, job.endpoint("/tools/lookup"), strings.NewReader(studyInstanceUID))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "text/plain")
-	response, err := job.client().Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, response.Body)
-		return nil, orthancStatusError{path: "/tools/lookup", status: response.StatusCode}
-	}
-	var resources []struct {
-		ID   string `json:"ID"`
-		Type string `json:"Type"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&resources); err != nil {
-		return nil, err
-	}
-	var studies []string
-	for _, resource := range resources {
-		if resource.Type == "Study" && resource.ID != "" {
-			studies = append(studies, resource.ID)
-		}
-	}
-	return studies, nil
-}
-
-func (job *UploadRetention) countInstances(ctx context.Context, orthancID string) (int, error) {
-	path := "/studies/" + url.PathEscape(orthancID) + "/statistics"
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, job.endpoint(path), nil)
-	if err != nil {
-		return 0, err
-	}
-	response, err := job.client().Do(request)
-	if err != nil {
-		return 0, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return 0, nil
-	}
-	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, response.Body)
-		return 0, orthancStatusError{path: "/studies/{id}/statistics", status: response.StatusCode}
-	}
-	var statistics struct {
-		CountInstances json.Number `json:"CountInstances"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&statistics); err != nil {
-		return 0, err
-	}
-	count, err := statistics.CountInstances.Int64()
-	return int(count), err
-}
-
-func (job *UploadRetention) deleteStudy(ctx context.Context, orthancID string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, job.endpoint("/studies/"+url.PathEscape(orthancID)), nil)
-	if err != nil {
-		return err
-	}
-	response, err := job.client().Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, response.Body)
-	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNotFound {
-		return orthancStatusError{path: "DELETE /studies/{id}", status: response.StatusCode}
-	}
-	return nil
 }
 
 // Run expires uploads once, then every interval.

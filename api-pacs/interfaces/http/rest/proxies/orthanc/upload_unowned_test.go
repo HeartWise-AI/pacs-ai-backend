@@ -3,7 +3,6 @@ package orthanc
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,13 +22,12 @@ import (
 type restOrthanc struct {
 	*pagedOrthanc
 	beforeStore func()
-	qidoDown    bool
+	qidoDown    bool // /tools/find too
 	deleteDown  bool
 	refuse      bool // STOW-RS stores nothing and answers 400
 }
 
 func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/studies/"), "/statistics")
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/dicom-web"):
 		if r.Method == http.MethodGet && store.qidoDown {
@@ -41,34 +39,21 @@ func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hook()
 		}
 		if r.Method == http.MethodPost && store.refuse {
-			http.Error(w, "cannot parse", http.StatusBadRequest)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"00081199":{"vr":"SQ"}}`))
 			return
 		}
 		store.pagedOrthanc.ServeHTTP(w, r)
-	case r.URL.Path == "/tools/lookup":
-		uid, _ := io.ReadAll(r.Body)
-		found := []map[string]string{}
-		if len(store.match(nil, string(uid), "", "")) > 0 {
-			found = append(found, map[string]string{"ID": string(uid), "Type": "Study"})
+	case strings.HasPrefix(r.URL.Path, "/tools/"):
+		if store.qidoDown {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
 		}
-		_ = json.NewEncoder(w).Encode(found)
-	case strings.HasSuffix(r.URL.Path, "/statistics"):
-		_ = json.NewEncoder(w).Encode(map[string]int{"CountInstances": len(store.match(nil, id, "", ""))})
-	case r.Method == http.MethodDelete:
-		if store.deleteDown {
+		if store.deleteDown && strings.HasSuffix(r.URL.Path, "delete") {
 			http.Error(w, "busy", http.StatusInternalServerError)
 			return
 		}
-		store.sharedOrthanc.mu.Lock()
-		var kept []cachedInstance
-		for _, instance := range store.instances {
-			if instance.studyUID != id {
-				kept = append(kept, instance)
-			}
-		}
-		store.instances = kept
-		store.sharedOrthanc.mu.Unlock()
-		_, _ = w.Write([]byte("{}"))
+		store.sharedOrthanc.serveTools(w, r)
 	case r.URL.Path == "/studies":
 		studies := []map[string]interface{}{}
 		for _, instance := range onePerStudy(store.match(nil, "", "", "")) {

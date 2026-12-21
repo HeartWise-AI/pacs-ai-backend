@@ -3,10 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -69,44 +70,91 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 	}
 }
 
-// retentionOrthanc serves /tools/lookup, /studies/{id}/statistics and
-// DELETE /studies/{id} like Orthanc's REST API.
+// retentionOrthanc serves /tools/find, /tools/bulk-delete and
+// /tools/bulk-modify like Orthanc 1.12.5.
 type retentionOrthanc struct {
 	mu        sync.Mutex
-	studies   map[string]string // Orthanc ID -> Study Instance UID
-	instances map[string]int    // Orthanc ID -> instances
+	instances []heldInstance
 	deleted   []string
+	modified  []map[string]interface{}
+}
+
+type heldInstance struct {
+	id, study, sop string
+	fromPACS       bool // a C-STORE; otherwise STOW-RS
+	modifiedFrom   string
+}
+
+// holding returns an Orthanc with instances prefix-1 to prefix-count of the study.
+func holding(study, prefix string, count int, fromPACS bool) *retentionOrthanc {
+	orthanc := &retentionOrthanc{}
+	orthanc.store(study, prefix, count, fromPACS)
+	return orthanc
+}
+
+func (orthanc *retentionOrthanc) store(study, prefix string, count int, fromPACS bool) {
+	orthanc.mu.Lock()
+	defer orthanc.mu.Unlock()
+	for index := range count {
+		id := fmt.Sprintf("%s-%d", prefix, index+1)
+		orthanc.instances = append(orthanc.instances, heldInstance{id: id, study: study, sop: id, fromPACS: fromPACS})
+	}
+}
+
+func (orthanc *retentionOrthanc) ids() []string {
+	orthanc.mu.Lock()
+	defer orthanc.mu.Unlock()
+	ids := []string{}
+	for _, instance := range orthanc.instances {
+		ids = append(ids, instance.id)
+	}
+	return ids
+}
+
+func (orthanc *retentionOrthanc) remove(ids []string) {
+	orthanc.instances = slices.DeleteFunc(orthanc.instances, func(instance heldInstance) bool { return slices.Contains(ids, instance.id) })
 }
 
 func (orthanc *retentionOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	orthanc.mu.Lock()
 	defer orthanc.mu.Unlock()
-	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/tools/lookup":
-		body, _ := io.ReadAll(r.Body)
-		found := []map[string]string{}
-		for id, uid := range orthanc.studies {
-			if uid == strings.TrimSpace(string(body)) {
-				found = append(found, map[string]string{"ID": id, "Type": "Study", "Path": "/studies/" + id})
+	content, _ := io.ReadAll(r.Body)
+	var body struct {
+		Query     map[string]string
+		Resources []string
+	}
+	_ = json.Unmarshal(content, &body)
+	switch r.URL.Path {
+	case "/tools/find":
+		found := []map[string]interface{}{}
+		for _, instance := range orthanc.instances {
+			if instance.study != body.Query["StudyInstanceUID"] || (body.Query["SOPInstanceUID"] != "" && instance.sop != body.Query["SOPInstanceUID"]) {
+				continue
 			}
+			metadata := map[string]string{"Origin": "Plugins"}
+			if instance.fromPACS {
+				metadata["Origin"] = "DicomProtocol"
+			}
+			if instance.modifiedFrom != "" {
+				metadata["Origin"], metadata["ModifiedFrom"] = "RestApi", instance.modifiedFrom
+			}
+			found = append(found, map[string]interface{}{"ID": instance.id, "ParentSeries": "series", "Metadata": metadata,
+				"MainDicomTags": map[string]string{"SOPInstanceUID": instance.sop}})
 		}
 		_ = json.NewEncoder(w).Encode(found)
-	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statistics"):
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/studies/"), "/statistics")
-		if _, ok := orthanc.studies[id]; !ok {
-			http.NotFound(w, r)
-			return
+	case "/tools/bulk-delete":
+		orthanc.remove(body.Resources)
+		orthanc.deleted = append(orthanc.deleted, body.Resources...)
+	case "/tools/bulk-modify":
+		var request map[string]interface{}
+		_ = json.Unmarshal(content, &request)
+		orthanc.modified = append(orthanc.modified, request)
+		for _, instance := range slices.Clone(orthanc.instances) {
+			if slices.Contains(body.Resources, instance.id) {
+				orthanc.instances = append(orthanc.instances, heldInstance{id: instance.id + "'", study: instance.study, sop: instance.id + "'", modifiedFrom: instance.id})
+			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"CountInstances": orthanc.instances[id]})
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/studies/"):
-		id := strings.TrimPrefix(r.URL.Path, "/studies/")
-		if _, ok := orthanc.studies[id]; !ok {
-			http.NotFound(w, r)
-			return
-		}
-		delete(orthanc.studies, id)
-		orthanc.deleted = append(orthanc.deleted, id)
-		_, _ = w.Write([]byte("{}"))
+		orthanc.remove(body.Resources)
 	default:
 		http.NotFound(w, r)
 	}
@@ -135,32 +183,32 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 	cases := []struct {
 		name        string
 		upload      entity.StudyUpload
-		orthancID   string
-		instances   int
+		stowed      int
+		pushed      int // by a PACS
 		ownedBy     string
 		wantDeleted bool
 		wantClosed  bool
 		wantEvent   string
 	}{
 		{
-			name:      "expired upload is deleted",
-			upload:    entity.StudyUpload{ID: "expired", StudyInstanceUID: expiredUID, ExpiresAt: now.Add(-time.Minute), InstanceCount: 3},
-			orthancID: "o-expired", instances: 3, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredDeleted,
+			name:   "expired upload is deleted",
+			upload: entity.StudyUpload{ID: "expired", StudyInstanceUID: expiredUID, ExpiresAt: now.Add(-time.Minute), InstanceCount: 3},
+			stowed: 3, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredDeleted,
 		},
 		{
-			name:      "upload not expired yet is left alone",
-			upload:    entity.StudyUpload{ID: "fresh", StudyInstanceUID: freshUID, ExpiresAt: now.Add(time.Hour), InstanceCount: 2},
-			orthancID: "o-fresh", instances: 2,
+			name:   "upload not expired yet is left alone",
+			upload: entity.StudyUpload{ID: "fresh", StudyInstanceUID: freshUID, ExpiresAt: now.Add(time.Hour), InstanceCount: 2},
+			stowed: 2,
 		},
 		{
-			name:      "study a tenant retrieved is kept",
-			upload:    entity.StudyUpload{ID: "retrieved", StudyInstanceUID: retrievedUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
-			orthancID: "o-retrieved", instances: 4, ownedBy: "tenant-b", wantClosed: true, wantEvent: UploadEventExpiredKept,
+			name:   "study a tenant retrieved is kept",
+			upload: entity.StudyUpload{ID: "retrieved", StudyInstanceUID: retrievedUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
+			stowed: 1, pushed: 3, ownedBy: "tenant-b", wantClosed: true, wantEvent: UploadEventExpiredKept,
 		},
 		{
-			name:      "study holding instances the upload did not store is kept",
-			upload:    entity.StudyUpload{ID: "grown", StudyInstanceUID: grownUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
-			orthancID: "o-grown", instances: 5, wantClosed: true, wantEvent: UploadEventExpiredKept,
+			name:   "study holding instances the upload did not store is kept, without the upload's",
+			upload: entity.StudyUpload{ID: "grown", StudyInstanceUID: grownUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
+			stowed: 1, pushed: 4, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredKept,
 		},
 		{
 			name:       "study already gone is closed",
@@ -170,11 +218,8 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			orthanc := &retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}}
-			if tc.orthancID != "" {
-				orthanc.studies[tc.orthancID] = tc.upload.StudyInstanceUID
-				orthanc.instances[tc.orthancID] = tc.instances
-			}
+			orthanc := holding(tc.upload.StudyInstanceUID, "stowed", tc.stowed, false)
+			orthanc.store(tc.upload.StudyInstanceUID, "pushed", tc.pushed, true)
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
 
@@ -193,7 +238,8 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, report.Failed)
 			if tc.wantDeleted {
-				require.Equal(t, []string{tc.orthancID}, orthanc.deleted)
+				require.Len(t, orthanc.deleted, tc.stowed)
+				require.Len(t, orthanc.ids(), tc.pushed, "only the upload's instances are deleted")
 			} else {
 				require.Empty(t, orthanc.deleted, "the study stays in Orthanc")
 			}
@@ -226,24 +272,22 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 		started   time.Duration
 		count     int
 		receiving bool
-		instances int // in Orthanc
+		stowed    int // in Orthanc
+		pushed    int // by a PACS
 		wantOpen  bool
 		wantCount int
 		wantEvent string
 	}{
 		{name: "empty for two hours, not in Orthanc: closed", started: 2 * time.Hour, wantEvent: UploadEventAbandoned},
 		{name: "empty for half an hour: left alone", started: 30 * time.Minute, wantOpen: true},
-		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, receiving: true, instances: 4, wantOpen: true, wantCount: 4},
-		{name: "empty for two hours, images from elsewhere in Orthanc: closed", started: 2 * time.Hour, instances: 4, wantEvent: UploadEventAbandoned},
-		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, instances: 2, wantOpen: true, wantCount: 2},
+		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, receiving: true, stowed: 4, wantOpen: true, wantCount: 4},
+		{name: "empty for two hours, images from a PACS in Orthanc: closed", started: 2 * time.Hour, pushed: 4, wantEvent: UploadEventAbandoned},
+		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, stowed: 2, wantOpen: true, wantCount: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			orthanc := &retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}}
-			if tc.instances > 0 {
-				orthanc.studies["o-study"] = study
-				orthanc.instances["o-study"] = tc.instances
-			}
+			orthanc := holding(study, "stowed", tc.stowed, false)
+			orthanc.store(study, "pushed", tc.pushed, true)
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
 			uploads := &uploadtest.Memory{}

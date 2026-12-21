@@ -17,8 +17,7 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// while no tenant owns them, any tenant: every one, closed ones included,
 	// but those promoted to their tenant.
 	SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
-	// ClaimUpload records a new upload of the study, claimed unless
-	// upload.Status is set (entity.LateUpload). When
+	// ClaimUpload records a new upload of the study, claimed. When
 	// another upload holds the study (an open one, or a closed one of another
 	// user of the tenant) that one is returned with created false and nothing
 	// is written; entity.ErrUploadTransitionLost when that one just let go.
@@ -27,6 +26,17 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// change if the upload is in one of the expected states and returns the
 	// upload after it, or entity.ErrUploadTransitionLost.
 	TransitionUpload(ctx context.Context, change entity.UploadTransition) (entity.StudyUpload, error)
+	// SelectUploadInstances returns the Orthanc IDs of the instances the
+	// upload stored, or with refused those stored after it ended, which are
+	// waiting to be deleted. Those stored are forgotten once it is closed.
+	SelectUploadInstances(ctx context.Context, uploadID string, refused bool) ([]string, error)
+	// RefuseInstances records instances a request stored after its upload ended.
+	RefuseInstances(ctx context.Context, uploadID string, instanceIDs []string) error
+	// ForgetRefusedInstances ends that, once they are deleted.
+	ForgetRefusedInstances(ctx context.Context, uploadID string, instanceIDs []string) error
+	// SelectRefusingUploads returns at most limit uploads with refused
+	// instances. Like those below, it leaves out the uploads with an ID in skip.
+	SelectRefusingUploads(ctx context.Context, limit int, skip []string) ([]entity.StudyUpload, error)
 	// ListUploads returns the tenant's readable uploads that stored at least
 	// one instance, newest first: the user's only, or every user's when userID
 	// is empty.
@@ -35,7 +45,6 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// to someone else: an upload the user may not see, or one purging or closed.
 	HasUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error)
 	// SelectExpiredUploads returns at most limit live uploads expired at now.
-	// This and the next three leave out the uploads with an ID in skip.
 	SelectExpiredUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error)
 	// SelectAbandonedUploads returns at most limit claimed uploads (nothing
 	// stored) that started at or before startedBefore.

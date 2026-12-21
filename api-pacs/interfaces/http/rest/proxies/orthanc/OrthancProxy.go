@@ -494,8 +494,11 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 	answer := &heldAnswer{header: http.Header{}}
 	limited, cancel := context.WithTimeout(r.Context(), entity.UploadRequestLimit)
 	defer cancel()
+	// It must list what was stored in the format recordUpload reads.
+	r.Header.Set("Accept", "application/dicom+json")
+	r.Header.Del("Accept-Encoding")
 	failure := answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
-	refused := proxy.recordUpload(r.Context(), targetURL, upload, answer.status)
+	refused := proxy.recordUpload(r.Context(), targetURL, upload, answer.status, answer.body.Bytes())
 	if failure != nil {
 		panic(failure) // the request is ended all the same
 	}
@@ -604,19 +607,25 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 		}
 	}
 
-	stored, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
+	_, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
 	if err != nil {
 		log.Println("[dicom-web] cannot check whether an uploaded study exists:", err)
 		return entity.StudyUpload{}, nil, err
 	}
 	if exists || continuing {
-		// Read after the count: an upload whose requests stored what was
-		// counted is receiving, or has recorded at least as much, by now.
+		// Read after the search: an upload whose requests stored what was
+		// found is receiving, or has recorded it, by now.
 		if open, err = proxy.Uploads.SelectOpenUploads(ctx, []string{study}); err != nil {
 			return entity.StudyUpload{}, nil, err
 		}
-		if len(open) == 1 && open[0].IsBy(tenantID, userID) && open[0].Continues(stored, now) {
-			return open[0], nil, nil
+		if len(open) == 1 && open[0].IsBy(tenantID, userID) && open[0].Accepts(now) {
+			if open[0].Status == entity.UploadReceiving {
+				return open[0], nil, nil
+			}
+			if continues, err := proxy.uploadRequests(targetURL).Continues(ctx, open[0]); err != nil || continues {
+				return open[0], nil, err
+			}
+			return entity.StudyUpload{}, writeStudyExists, nil
 		}
 		if !exists {
 			return entity.StudyUpload{}, nil, entity.ErrUploadTransitionLost // it ended just now
@@ -678,20 +687,23 @@ func (proxy *OrthancProxy) uploaderName(ctx context.Context, tenantID, userID st
 	return user.Name
 }
 
-// recordUpload ends the request: it records the number of instances the study
-// now holds and audits what the request added. It reports whether the request
-// must be refused because its upload ended before it did. A request that
-// stored nothing leaves the upload claimed; the retention job closes it.
-func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int) bool {
+func (proxy *OrthancProxy) uploadRequests(targetURL *url.URL) *orthancService.UploadRequests {
+	return &orthancService.UploadRequests{Uploads: proxy.Uploads, Owners: proxy.ownership(), Now: proxy.Now,
+		OrthancBaseURL: strings.TrimSuffix(strings.TrimSuffix(targetURL.String(), "/"), "/dicom-web")}
+}
+
+// recordUpload ends the request: it records the instances Orthanc's answer
+// lists as stored and audits what the request added. It reports whether the
+// request must be refused because its upload ended before it did. A request
+// that stored nothing leaves the upload claimed; the retention job closes it.
+func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int, answer []byte) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), 2*time.Minute)
 	defer cancel()
-	requests := &orthancService.UploadRequests{Uploads: proxy.Uploads, Owners: proxy.ownership(), Now: proxy.Now}
-	// Without an answer from Orthanc, it may still be storing the instances.
-	answered := status >= http.StatusOK && status < http.StatusInternalServerError
-	count, err := requests.End(ctx, upload, answered, func(ctx context.Context) (int, error) {
-		count, _, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), upload.StudyInstanceUID)
-		return count, err
-	})
+	// Without a list from Orthanc itself, it may have stored any instance of
+	// the request, or still be storing them.
+	stored, told := orthancService.StoredSOPInstances(answer)
+	told = told && status >= http.StatusOK && status < http.StatusInternalServerError
+	ended, err := proxy.uploadRequests(targetURL).End(ctx, upload, stored, told)
 	if errors.Is(err, orthancService.ErrUploadRefused) {
 		log.Printf("[dicom-web] refused a request of upload %s: %v", upload.ID, err)
 		proxy.audit(ctx, orthancService.UploadEventRefused, upload, 0, 0, "status "+strconv.Itoa(status))
@@ -701,8 +713,8 @@ func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *u
 		log.Printf("[dicom-web] cannot settle upload %s, left to the retention job: %v", upload.ID, err)
 		return false
 	}
-	if count != upload.InstanceCount || status < http.StatusBadRequest {
-		proxy.audit(ctx, orthancService.UploadEventStored, upload, count, count-upload.InstanceCount, "status "+strconv.Itoa(status))
+	if ended.InstanceCount != upload.InstanceCount || status < http.StatusBadRequest {
+		proxy.audit(ctx, orthancService.UploadEventStored, upload, ended.InstanceCount, ended.InstanceCount-upload.InstanceCount, "status "+strconv.Itoa(status))
 	}
 	return false
 }

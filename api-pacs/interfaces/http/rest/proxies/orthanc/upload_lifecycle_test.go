@@ -72,13 +72,12 @@ func TestInstancesLandingAfterTheUploadClosedAreRefusedAndPurged(t *testing.T) {
 	got := workspace.upload(t, uploaderA, instance, true)
 	require.Equal(t, http.StatusConflict, got.Code, got.Body.String())
 	require.False(t, decodeAnswer(t, got).Success)
-	require.True(t, workspace.store.containsSOP(instance.sopUID), "it landed")
+	require.False(t, workspace.store.containsSOP(instance.sopUID), "it landed and is deleted at once")
 	workspace.requireNotTheTenants(t, instance)
 	last := workspace.audit.events[len(workspace.audit.events)-1]
 	require.Equal(t, orthancService.UploadEventRefused, last.Event)
 
 	workspace.retain(t, uploadTestNow)
-	require.False(t, workspace.store.containsSOP(instance.sopUID), "the next pass purges it")
 	workspace.requireNotTheTenants(t, instance)
 }
 
@@ -128,7 +127,9 @@ func TestARequestOrthancDidNotAnswerIsSettledByRetention(t *testing.T) {
 	require.Equal(t, http.StatusBadGateway, workspace.upload(t, uploaderA, instance, true).Code)
 	require.Equal(t, entity.UploadReceiving, workspace.lifetimes(t, instance.studyUID)[0].Status, "Orthanc may still be storing")
 
-	workspace.store.instances = append(workspace.store.instances, instance) // it was
+	stowed := instance
+	stowed.origin = "Plugins"
+	workspace.push(stowed) // it was
 	workspace.retain(t, uploadTestNow.Add(30*time.Minute))
 	require.Equal(t, entity.UploadReceiving, workspace.lifetimes(t, instance.studyUID)[0].Status)
 	workspace.retain(t, uploadTestNow.Add(entity.UploadReceivingLease))

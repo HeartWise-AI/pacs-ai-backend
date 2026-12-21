@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"time"
 
 	"api-pacs/module/orthanc/domain/entity"
@@ -11,8 +12,8 @@ import (
 )
 
 // ErrUploadRefused: the upload ended while the request was storing instances.
-// What landed is private to the uploader and is purged by the next retention
-// pass; the client must be told that nothing was accepted.
+// What it stored is private and deleted; the client must be told that nothing
+// was accepted.
 var ErrUploadRefused = errors.New("the upload ended before the request did")
 
 // UploadRequests follows the requests that change what an upload holds in
@@ -21,7 +22,10 @@ var ErrUploadRefused = errors.New("the upload ended before the request did")
 type UploadRequests struct {
 	Uploads repository.OrthancStudyUploadRepositoryInterface
 	Owners  StudyOwners
-	Now     func() time.Time
+	// OrthancBaseURL is Orthanc's REST root.
+	OrthancBaseURL string
+	Client         *http.Client
+	Now            func() time.Time
 }
 
 func (requests *UploadRequests) now() time.Time {
@@ -31,80 +35,98 @@ func (requests *UploadRequests) now() time.Time {
 	return time.Now()
 }
 
-// End records that a request ended and returns how many instances the study
-// holds. upload is the row returned when the request was accepted. The last
-// open request settles the upload; its count is taken with no request open, so
-// a live upload's count can be trusted. With certain false (Orthanc did not
-// answer: it may still be storing), or when a step fails, the upload stays in
-// receiving until the retention job settles it, whatever later requests do.
-func (requests *UploadRequests) End(ctx context.Context, upload entity.StudyUpload, certain bool, count func(context.Context) (int, error)) (int, error) {
-	current, err := requests.close(ctx, upload, certain)
+func (requests *UploadRequests) instances() *uploadInstances {
+	return &uploadInstances{uploads: requests.Uploads, owners: requests.Owners, orthancBaseURL: requests.OrthancBaseURL, client: requests.Client}
+}
+
+// Continues reports whether the upload, claimed or live, may take more
+// instances: its study holds nothing but its own. It brings the record of
+// them up to date: some may be gone, or older than the record.
+func (requests *UploadRequests) Continues(ctx context.Context, upload entity.StudyUpload) (bool, error) {
+	own, others, gone, err := requests.instances().split(ctx, upload, false)
+	if err != nil {
+		return false, err
+	}
+	if len(others) > 0 {
+		current, err := requests.read(ctx, upload)
+		if err == nil && (current.Status != upload.Status || current.AcceptedRequests != upload.AcceptedRequests) {
+			err = entity.ErrUploadTransitionLost // another request is storing them
+		}
+		return false, err
+	}
+	if len(own)+len(gone) > 0 {
+		change := entity.RecordInstances(upload, instanceIDs(own), gone, requests.now())
+		change.SettledAfter = &upload.AcceptedRequests
+		_, err = requests.Uploads.TransitionUpload(ctx, change)
+	}
+	return err == nil, err
+}
+
+// End records the instances a STOW-RS request stored, and those only, and
+// returns the upload after it. accepted is the row returned when the request
+// was accepted, sops what Orthanc's answer lists as stored. The last open
+// request settles the upload.
+//
+// With certain false (no answer: Orthanc may still be storing), or when the
+// instances cannot be read, the upload stays in receiving until the retention
+// job settles it, whatever later requests do.
+func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, sops []string, certain bool) (entity.StudyUpload, error) {
+	stored, lookupErr := requests.instances().stored(ctx, accepted.StudyInstanceUID, sops)
+	ended, err := requests.end(ctx, accepted, stored, nil, certain && lookupErr == nil)
+	return ended, errors.Join(err, lookupErr)
+}
+
+func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUpload, stored, dropped []string, certain bool) (entity.StudyUpload, error) {
+	change := entity.EndUploadRequest(accepted, stored, dropped, certain, requests.now())
 	for attempt := 0; ; attempt++ {
-		if err != nil {
-			return 0, err
+		current, err := requests.Uploads.TransitionUpload(ctx, change)
+		if err == nil {
+			if change.Requests > 0 { // accepted again, see below
+				return requests.end(ctx, current, stored, dropped, certain)
+			}
+			return requests.settle(ctx, current)
+		}
+		if !errors.Is(err, entity.ErrUploadTransitionLost) {
+			return entity.StudyUpload{}, err
 		}
 		select { // another request won: give it a moment, longer each time
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return entity.StudyUpload{}, ctx.Err()
 		case <-time.After(min(time.Duration(attempt)*10*time.Millisecond, time.Second)):
 		}
-		if !current.Readable() {
-			stored, retry, err := requests.ended(ctx, current, count)
-			if !retry {
-				return stored, err
-			}
-			current, err = requests.read(ctx, upload)
-			if err != nil {
-				return 0, err
-			}
-			continue
-		}
-		stored, err := count(ctx)
-		if err != nil {
-			return 0, err
+		// The retention job settled or closed the upload without the request.
+		if current, err = requests.read(ctx, accepted); err != nil {
+			return entity.StudyUpload{}, err
 		}
 		now := requests.now()
-		change := entity.SettleUpload(current, stored, now)
-		unsettled := current.OpenRequests > 0 || (current.UncertainUntil != nil && current.UncertainUntil.After(now))
 		switch {
-		case current.Status == entity.UploadReceiving && unsettled:
-			change = entity.CountUploadInProgress(current.ID, stored, now)
-		case current.Status != entity.UploadReceiving && stored == 0:
-			return 0, nil
-		case current.Status == entity.UploadClaimed && current.Accepts(now):
-			// Settled as empty by the retention job past this request's
-			// lease, before its instances landed: count them as a new request.
+		case !current.Readable() || (current.Status == entity.UploadClaimed && !current.Accepts(now)):
+			return current, requests.refuse(ctx, current, stored, certain)
+		case certain && len(stored)+len(dropped) == 0:
+			return current, nil
+		case current.Status == entity.UploadReceiving:
+			change = entity.RecordInstances(current, stored, dropped, now)
+			change.Uncertain = !certain
+		case current.Status == entity.UploadLive && (certain || !current.Accepts(now)):
+			change = entity.RecordInstances(current, stored, dropped, now)
+		default:
 			change = entity.AcceptUploadRequest(current.ID, now)
-		case current.Status == entity.UploadClaimed:
-			change = entity.AbandonUpload(current.ID, now) // expired: they are late
-		}
-		changed, err := requests.Uploads.TransitionUpload(ctx, change)
-		if err == nil && change.Requests > 0 {
-			return requests.End(ctx, changed, true, count)
-		}
-		if !errors.Is(err, entity.ErrUploadTransitionLost) && (err != nil || change.To != entity.UploadClosed) {
-			return stored, err
-		}
-		// Another request or the retention job moved the upload: count again.
-		current, err = requests.read(ctx, upload)
-		if err != nil {
-			return stored, err
 		}
 	}
 }
 
-// close takes the request off the open ones. Past its lease the retention job
-// may have settled the upload without it, and the open requests are others'.
-func (requests *UploadRequests) close(ctx context.Context, upload entity.StudyUpload, certain bool) (entity.StudyUpload, error) {
+// settle ends receiving if no request is open. Another request that is
+// accepted meanwhile settles the upload in its turn.
+func (requests *UploadRequests) settle(ctx context.Context, current entity.StudyUpload) (entity.StudyUpload, error) {
 	now := requests.now()
-	if upload.LeaseUntil == nil || !upload.LeaseUntil.After(now) {
-		return requests.read(ctx, upload)
+	if current.Status != entity.UploadReceiving || current.OpenRequests > 0 || (current.UncertainUntil != nil && current.UncertainUntil.After(now)) {
+		return current, nil
 	}
-	current, err := requests.Uploads.TransitionUpload(ctx, entity.EndUploadRequest(upload.ID, certain, now))
+	settled, err := requests.Uploads.TransitionUpload(ctx, entity.SettleUpload(current, now))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
-		return requests.read(ctx, upload)
+		return current, nil
 	}
-	return current, err
+	return settled, err
 }
 
 // read returns the upload as it is now.
@@ -122,70 +144,29 @@ func (requests *UploadRequests) read(ctx context.Context, upload entity.StudyUpl
 	return upload, nil
 }
 
-// ended handles a request that outlived its upload. The receiving lease
-// prevents it, unless the tenant came to own the study: then the instances are
-// the tenant's, like any store into its studies. retry asks to read the
-// upload again.
-func (requests *UploadRequests) ended(ctx context.Context, upload entity.StudyUpload, count func(context.Context) (int, error)) (stored int, retry bool, err error) {
+// refuse handles a request that outlived its upload, and deletes exactly what
+// it stored; the retention job does when that fails. When a tenant came to own
+// the study, the instances are the tenant's, like any store into its studies.
+func (requests *UploadRequests) refuse(ctx context.Context, upload entity.StudyUpload, stored []string, certain bool) error {
 	owned, err := requests.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
 	if err != nil {
-		return 0, false, errors.Join(ErrUploadRefused, err)
+		log.Printf("[study-uploads] cannot read the owners of the study of upload %s: %v", upload.ID, err)
+	} else if len(owned) > 0 {
+		return nil
 	}
-	if len(owned) > 0 {
-		stored, err := count(ctx)
-		return stored, false, err
+	if !certain {
+		// What Orthanc may have stored is unknown: nothing is deleted on a
+		// guess. The ended upload keeps it private.
+		log.Printf("[study-uploads] a request ended without an answer after upload %s did", upload.ID)
 	}
-	if upload.Status == entity.UploadPurging {
-		return requests.landed(ctx, upload)
+	if len(stored) == 0 {
+		return ErrUploadRefused
 	}
-	stored, err = count(ctx)
-	if err != nil {
-		return 0, false, errors.Join(ErrUploadRefused, err)
+	if err := requests.Uploads.RefuseInstances(ctx, upload.ID, stored); err != nil {
+		return errors.Join(ErrUploadRefused, err)
 	}
-	if stored == 0 {
-		return 0, false, ErrUploadRefused
+	if err := requests.instances().deleteRefused(ctx, upload); err != nil {
+		log.Printf("[study-uploads] cannot delete the instances refused by upload %s, left to the retention job: %v", upload.ID, err)
 	}
-	if upload.ClosedReason == entity.UploadClosedKept || upload.ClosedReason == entity.UploadClosedPromoted {
-		// The study holds images that are not the upload's: it is not ours to
-		// delete. The closed upload keeps it private.
-		log.Printf("[study-uploads] instances landed after upload %s closed as %s, left private", upload.ID, upload.ClosedReason)
-		return 0, false, ErrUploadRefused
-	}
-	late, created, err := requests.Uploads.ClaimUpload(ctx, entity.LateUpload(upload, stored, requests.now()))
-	switch {
-	case errors.Is(err, entity.ErrUploadTransitionLost):
-		return 0, true, nil
-	case err != nil:
-		return 0, false, errors.Join(ErrUploadRefused, err)
-	case created:
-		log.Printf("[study-uploads] instances landed after upload %s closed, private as upload %s until the next purge", upload.ID, late.ID)
-		return 0, false, ErrUploadRefused
-	case late.Status == entity.UploadPurging:
-		return requests.landed(ctx, late)
-	case late.IsBy(upload.TenantID, upload.UploadedByUserID) && late.Accepts(requests.now()):
-		// The uploader started over meanwhile: the instances are part of that
-		// upload, which must count them to stay readable and be purged.
-		accepted, err := requests.Uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(late.ID, requests.now()))
-		if errors.Is(err, entity.ErrUploadTransitionLost) {
-			return 0, true, nil
-		}
-		if err == nil {
-			_, err = requests.End(ctx, accepted, true, count)
-		}
-		log.Printf("[study-uploads] instances landed after upload %s closed, counted in upload %s", upload.ID, late.ID)
-		return 0, false, errors.Join(ErrUploadRefused, err)
-	default:
-		log.Printf("[study-uploads] instances landed after upload %s closed, in the study of upload %s: not purged before it", upload.ID, late.ID)
-		return 0, false, ErrUploadRefused
-	}
-}
-
-// landed makes the purge under way look at the study again. Nobody reads it
-// meanwhile.
-func (requests *UploadRequests) landed(ctx context.Context, purging entity.StudyUpload) (int, bool, error) {
-	_, err := requests.Uploads.TransitionUpload(ctx, entity.LandDuringPurge(purging.ID, requests.now()))
-	if errors.Is(err, entity.ErrUploadTransitionLost) {
-		return 0, true, nil // the purge just closed it
-	}
-	return 0, false, errors.Join(ErrUploadRefused, err)
+	return ErrUploadRefused
 }

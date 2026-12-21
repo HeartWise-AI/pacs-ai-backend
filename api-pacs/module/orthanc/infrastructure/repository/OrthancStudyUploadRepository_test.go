@@ -2,9 +2,12 @@ package repository
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
@@ -31,18 +34,22 @@ func TestStudyUploadSQL(t *testing.T) {
 
 	store := func(id string, count int, at time.Time) {
 		t.Helper()
-		_, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(id, at))
+		accepted, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(id, at))
 		require.NoError(t, err)
-		ended, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(id, true, at))
+		var stored []string
+		for index := range count {
+			stored = append(stored, fmt.Sprintf("%s-%d", id[:8], index))
+		}
+		ended, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, stored, nil, true, at))
 		require.NoError(t, err)
-		_, err = uploads.TransitionUpload(ctx, entity.SettleUpload(ended, count, at))
+		_, err = uploads.TransitionUpload(ctx, entity.SettleUpload(ended, at))
 		require.NoError(t, err)
 	}
 	purge := func(id string, at time.Time) {
 		t.Helper()
-		purging, err := uploads.TransitionUpload(ctx, entity.PurgeUpload(id, at))
+		_, err := uploads.TransitionUpload(ctx, entity.PurgeUpload(id, at))
 		require.NoError(t, err)
-		_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(purging, entity.UploadClosedDeleted, at))
+		_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(id, entity.UploadClosedDeleted, at))
 		require.NoError(t, err)
 	}
 
@@ -151,4 +158,74 @@ func TestStudyUploadSQL(t *testing.T) {
 	taken, created := claim("tenant-a", "u1", "1.2.9.3", start.Add(10*time.Hour))
 	require.True(t, created)
 	require.Equal(t, "u1", taken.UploadedByUserID)
+}
+
+// The instances an upload stored are recorded with the change that says so,
+// counted once whatever is sent again, and forgotten once it is closed; those
+// refused wait for their deletion.
+func TestUploadInstancesSQL(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	ctx := context.Background()
+	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	upload, _, err := uploads.ClaimUpload(ctx, entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: "1.2.31.1", UploadedByUserID: "u1", UploadedAt: start, ExpiresAt: start.Add(time.Hour)})
+	require.NoError(t, err)
+	accepted, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, start))
+	require.NoError(t, err)
+
+	// requests that end at once: the settled count has them all
+	const files = 12
+	for range files - 1 {
+		_, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, start))
+		require.NoError(t, err)
+	}
+	var group sync.WaitGroup
+	for index := range files {
+		group.Go(func() {
+			_, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, []string{"sent-again", fmt.Sprint(index)}, nil, true, start))
+			assert.NoError(t, err)
+		})
+	}
+	group.Wait()
+	ended, err := uploads.SelectOpenUploads(ctx, []string{"1.2.31.1"})
+	require.NoError(t, err)
+	settled, err := uploads.TransitionUpload(ctx, entity.SettleUpload(ended[0], start))
+	require.NoError(t, err)
+	require.Equal(t, files+1, settled.InstanceCount)
+
+	// an ended request does not end one of a later epoch
+	later := start.Add(time.Minute)
+	_, err = uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, later))
+	require.NoError(t, err)
+	_, err = uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, nil, nil, true, later))
+	require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
+	idle := start.Add(2 * entity.UploadReceivingLease)
+	settled, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(settled, []string{"new"}, []string{"0", "1"}, idle))
+	require.NoError(t, err)
+	require.Equal(t, files, settled.InstanceCount)
+
+	require.NoError(t, uploads.RefuseInstances(ctx, upload.ID, []string{"late", "new"}))
+	refusing, err := uploads.SelectRefusingUploads(ctx, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, refusing, 1)
+	own, err := uploads.SelectUploadInstances(ctx, upload.ID, false)
+	require.NoError(t, err)
+	require.Len(t, own, files-1)
+	_, err = uploads.TransitionUpload(ctx, entity.PurgeUpload(upload.ID, idle))
+	require.NoError(t, err)
+	_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(upload.ID, entity.UploadClosedDeleted, idle))
+	require.NoError(t, err)
+	own, err = uploads.SelectUploadInstances(ctx, upload.ID, false)
+	require.NoError(t, err)
+	require.Empty(t, own)
+	refused, err := uploads.SelectUploadInstances(ctx, upload.ID, true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"late", "new"}, refused)
+	refusing, err = uploads.SelectRefusingUploads(ctx, 10, []string{upload.ID})
+	require.NoError(t, err)
+	require.Empty(t, refusing)
+	require.NoError(t, uploads.ForgetRefusedInstances(ctx, upload.ID, refused))
+	refusing, err = uploads.SelectRefusingUploads(ctx, 10, nil)
+	require.NoError(t, err)
+	require.Empty(t, refusing)
 }

@@ -30,11 +30,11 @@ func TestAnInterruptedPurgeIsFinishedByTheNextPass(t *testing.T) {
 		{name: "crash after the deletion", crash: true, wantReason: entity.UploadClosedMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			orthanc := &retentionOrthanc{studies: map[string]string{"o-1": study}, instances: map[string]int{"o-1": 2}}
+			orthanc := holding(study, "o", 2, false)
 			failing := tc.failDelete
 			uploads := &uploadtest.Memory{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodDelete {
+				if r.URL.Path == "/tools/bulk-delete" {
 					row := uploads.Get("u1")
 					require.Equal(t, entity.UploadPurging, row.Status, "purging before Orthanc is touched")
 					_, err := uploads.TransitionUpload(context.Background(), entity.AcceptUploadRequest("u1", now))
@@ -77,7 +77,7 @@ func TestAnInterruptedPurgeIsFinishedByTheNextPass(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, report.Resumed)
 			require.Zero(t, report.Failed)
-			require.Equal(t, []string{"o-1"}, orthanc.deleted)
+			require.Equal(t, []string{"o-1", "o-2"}, orthanc.deleted)
 			require.Equal(t, entity.UploadClosed, uploads.Get("u1").Status)
 			require.Equal(t, tc.wantReason, uploads.Get("u1").ClosedReason)
 			require.Len(t, audit.events, 1)
@@ -98,7 +98,7 @@ const purgedStudy = "1.2.826.0.1.3680043.10.543.99"
 
 func newPurgeStage(t *testing.T, onRequest func(*http.Request)) *purgeStage {
 	stage := &purgeStage{uploads: &uploadtest.Memory{}, owners: newSyncStore(), now: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC),
-		orthanc: &retentionOrthanc{studies: map[string]string{"o-1": purgedStudy}, instances: map[string]int{"o-1": 2}}}
+		orthanc: holding(purgedStudy, "o", 2, false)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if onRequest != nil {
 			onRequest(r)
@@ -117,7 +117,7 @@ func TestARetrieveDuringAPurgeKeepsTheStudy(t *testing.T) {
 	ctx := context.Background()
 	var stage *purgeStage
 	stage = newPurgeStage(t, func(r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/statistics") {
+		if r.URL.Path == "/tools/find" {
 			require.NoError(t, stage.owners.InsertTenantStudy(ctx, "tenant-a", purgedStudy))
 			_, err := stage.uploads.TransitionUpload(ctx, entity.PromoteUpload("u1", stage.now))
 			require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
@@ -136,7 +136,7 @@ func TestAPurgeUnderWayIsNotTakenOver(t *testing.T) {
 	var stage *purgeStage
 	var second UploadRetentionReport
 	stage = newPurgeStage(t, func(r *http.Request) {
-		if r.Method == http.MethodDelete {
+		if r.URL.Path == "/tools/bulk-delete" {
 			var err error
 			second, err = stage.job.RunOnce(ctx)
 			require.NoError(t, err)
@@ -157,8 +157,8 @@ func TestFailingUploadsDoNotStarveTheOthers(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
-		requests[string(body)]++
-		if strings.HasPrefix(string(body), "failing") {
+		if _, study, failing := strings.Cut(string(body), `"StudyInstanceUID":"failing`); failing {
+			requests[study]++
 			http.Error(w, "broken", http.StatusInternalServerError)
 			return
 		}
@@ -185,9 +185,8 @@ func TestFailingUploadsDoNotStarveTheOthers(t *testing.T) {
 	require.Equal(t, 9, report.Failed)
 	require.Equal(t, entity.UploadClosedMissing, stage.uploads.Get("resumable").ClosedReason)
 	require.Equal(t, entity.UploadClosedDeleted, stage.uploads.Get("u1").ClosedReason)
+	require.Len(t, requests, 9)
 	for study, count := range requests {
-		if strings.HasPrefix(study, "failing") {
-			require.Equal(t, 1, count, study)
-		}
+		require.Equal(t, 1, count, study)
 	}
 }

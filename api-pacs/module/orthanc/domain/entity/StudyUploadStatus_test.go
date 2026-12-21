@@ -50,14 +50,14 @@ func TestUploadTransitionsAreTheTablesOnly(t *testing.T) {
 func TestEveryUploadChangeFollowsTheTable(t *testing.T) {
 	now := time.Now()
 	empty, stored := StudyUpload{ID: "u", Status: UploadReceiving}, StudyUpload{ID: "u", Status: UploadReceiving, InstanceCount: 2}
-	negative, some := -1, 1
+	one := []string{"i"}
 	for _, change := range []UploadTransition{
-		AcceptUploadRequest("u", now), ChangeUpload("u", now), EndUploadRequest("u", true, now), EndUploadRequest("u", false, now),
-		CountUploadInProgress("u", 0, now), CountUploadInProgress("u", 1, now),
-		SettleUpload(empty, 0, now), SettleUpload(empty, 1, now), SettleUpload(stored, 0, now), SettleUpload(stored, 1, now),
-		SettleIdleUpload(empty, 0, now), SettleIdleUpload(empty, 1, now), SettleIdleUpload(stored, 0, now), SettleIdleUpload(stored, 1, now),
-		PurgeUpload("u", now), ResumePurge("u", now), LandDuringPurge("u", now),
-		FinishPurge(stored, UploadClosedDeleted, now), FinishPurge(stored, UploadClosedKept, now), FinishPurge(stored, UploadClosedMissing, now),
+		AcceptUploadRequest("u", now), ChangeUpload("u", one, now), EndUploadRequest(empty, nil, nil, true, now), EndUploadRequest(empty, one, one, false, now),
+		RecordInstances(empty, one, nil, now), RecordInstances(StudyUpload{ID: "u", Status: UploadLive}, one, one, now),
+		SettleUpload(empty, now), SettleUpload(stored, now),
+		SettleIdleUpload(empty, nil, nil, now), SettleIdleUpload(empty, one, nil, now), SettleIdleUpload(stored, nil, one, now), SettleIdleUpload(stored, one, nil, now),
+		PurgeUpload("u", now), ResumePurge("u", now),
+		FinishPurge("u", UploadClosedDeleted, now), FinishPurge("u", UploadClosedKept, now), FinishPurge("u", UploadClosedMissing, now),
 		AbandonUpload("u", now), PromoteUpload("u", now),
 	} {
 		require.NoError(t, change.Validate(), "%+v", change)
@@ -76,8 +76,8 @@ func TestEveryUploadChangeFollowsTheTable(t *testing.T) {
 		"receiving without a request":   {ID: "u", From: []UploadStatus{UploadClaimed}, To: UploadReceiving, At: now},
 		"receiving by ending a request": {ID: "u", From: []UploadStatus{UploadLive}, To: UploadReceiving, At: now, Requests: -1},
 		"two requests at once":          {ID: "u", From: []UploadStatus{UploadClaimed}, To: UploadReceiving, At: now, Requests: 2},
-		"a negative count":              {ID: "u", From: []UploadStatus{UploadReceiving}, To: UploadLive, At: now, InstanceCount: &negative},
-		"claimed with instances":        {ID: "u", From: []UploadStatus{UploadReceiving}, To: UploadClaimed, At: now, InstanceCount: &some},
+		"claimed with instances":        {ID: "u", From: []UploadStatus{UploadReceiving}, To: UploadClaimed, At: now, Stored: one},
+		"stored into a purge":           {ID: "u", From: []UploadStatus{UploadLive}, To: UploadPurging, At: now, Stored: one},
 	} {
 		require.ErrorIs(t, change.Validate(), ErrUploadTransitionInvalid, name)
 	}

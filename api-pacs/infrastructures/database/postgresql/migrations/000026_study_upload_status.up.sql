@@ -2,10 +2,10 @@
 -- instance_count and expires_at:
 --
 --   claimed    recorded, nothing stored
---   receiving  STOW-RS requests are storing instances, or one ended without a
---              trusted count
---   live       instances stored and counted
---   purging    retention is deleting the study from Orthanc
+--   receiving  STOW-RS requests are storing instances, or one ended without
+--              telling which it stored
+--   live       instances stored and recorded
+--   purging    retention is deleting those instances from Orthanc
 --   closed     ended, see closed_reason; the row stays as a tombstone that
 --              keeps the study out of the default tenant's reach
 --
@@ -18,9 +18,11 @@
 -- running on this schema cannot start uploads (its INSERT ... ON CONFLICT
 -- needs the key; it fails before storing anything), and its retention job
 -- cannot close them (the row stays open and the new build purges it again).
--- It can still store into an upload already open and record the count: open
--- rows without a count therefore become receiving, not claimed, and are
--- counted once their lease is over.
+-- It must be stopped all the same: what it stores into an upload already open
+-- is not recorded, so the new build hides that study until it is deleted.
+--
+-- Open rows without a count become claimed, whatever Orthanc holds of their
+-- study: it may be a PACS study received since, which is not the upload's.
 --
 -- One short transaction: the table has one row per uploaded study, and a
 -- half-applied change would let the running build write rows the constraints
@@ -36,7 +38,7 @@ ALTER TABLE tenant_study_uploads
     ADD COLUMN open_requests integer NOT NULL DEFAULT 0,
     ADD COLUMN accepted_requests integer NOT NULL DEFAULT 0,
     ADD COLUMN lease_until timestamptz NULL,
-    -- a request ended without Orthanc's answer: no count is trusted before
+    -- a request ended without telling what it stored: not settled before
     ADD COLUMN uncertain_until timestamptz NULL;
 
 -- Expired rows not purged yet stay live: the next retention pass purges them.
@@ -46,8 +48,7 @@ UPDATE tenant_study_uploads SET
     status = CASE
         WHEN deleted_at IS NOT NULL THEN 'closed'
         WHEN instance_count > 0 THEN 'live'
-        ELSE 'receiving' END,
-    lease_until = CASE WHEN deleted_at IS NULL AND instance_count <= 0 THEN now() + interval '1 hour' END,
+        ELSE 'claimed' END,
     closed_reason = CASE
         WHEN deleted_at IS NULL THEN NULL
         WHEN instance_count <= 0 AND deleted_at < expires_at THEN 'abandoned'
@@ -71,6 +72,20 @@ ALTER TABLE tenant_study_uploads
 -- Every upload of a study, closed ones included (who may read it).
 CREATE INDEX tenant_study_uploads_study_idx
     ON tenant_study_uploads (study_instance_uid, tenant_id);
+
+-- The instances (Orthanc IDs) an upload's own requests stored: the only ones
+-- shown, counted or deleted on its behalf. Forgotten once it is closed. An
+-- upload with a count and none recorded is older than this table: the new
+-- build records what it holds the first time it changes or purges it.
+-- refused: stored by a request that outlived its upload, to be deleted.
+CREATE TABLE tenant_study_upload_instances (
+    upload_id uuid NOT NULL REFERENCES tenant_study_uploads (id) ON DELETE CASCADE,
+    instance_id varchar(64) NOT NULL,
+    refused boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (upload_id, instance_id)
+);
+CREATE INDEX tenant_study_upload_instances_refused_idx
+    ON tenant_study_upload_instances (upload_id) WHERE refused;
 
 -- Retention's sweeps and the count of uploads in each state.
 CREATE INDEX tenant_study_uploads_status_idx

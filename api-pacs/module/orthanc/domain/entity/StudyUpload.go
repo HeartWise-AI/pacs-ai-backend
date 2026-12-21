@@ -19,7 +19,9 @@ type StudyUpload struct {
 	UploadedByName   string    `db:"uploaded_by_name"`
 	UploadedAt       time.Time `db:"uploaded_at"`
 	ExpiresAt        time.Time `db:"expires_at"`
-	InstanceCount    int       `db:"instance_count"`
+	// InstanceCount is how many instances the upload's requests stored
+	// (tenant_study_upload_instances).
+	InstanceCount int `db:"instance_count"`
 	// DeletedAt is when the upload was closed, for whatever reason.
 	DeletedAt       *time.Time         `db:"deleted_at"`
 	Status          UploadStatus       `db:"status"`
@@ -32,8 +34,8 @@ type StudyUpload struct {
 	// LeaseUntil is when an upload left in receiving or purging may be taken
 	// over by the retention job. Set in those states only.
 	LeaseUntil *time.Time `db:"lease_until"`
-	// UncertainUntil: a request ended without Orthanc's answer, so the count
-	// is not trusted before this time. Set in receiving only.
+	// UncertainUntil: a request ended without telling what it stored, so the
+	// upload is not settled before this time. Set in receiving only.
 	UncertainUntil *time.Time `db:"uncertain_until"`
 }
 
@@ -65,24 +67,6 @@ func (upload StudyUpload) Accepts(now time.Time) bool {
 func (upload StudyUpload) HoldsStudyFrom(userID string) bool {
 	return upload.Status == UploadClosed && upload.UploadedByUserID != userID &&
 		upload.ClosedReason != UploadClosedAbandoned && upload.ClosedReason != UploadClosedPromoted
-}
-
-// Continues reports whether the upload may take more instances while Orthanc
-// holds stored of its study. More than a settled upload recorded came some
-// other way (a PACS push): storing into it would make them the uploader's.
-func (upload StudyUpload) Continues(stored int, now time.Time) bool {
-	return upload.Accepts(now) && (upload.Status == UploadReceiving || stored <= upload.InstanceCount)
-}
-
-// LateUpload returns the record of instances that landed after upload was
-// closed: expired and purging from the start, so nobody reads them and the
-// next retention pass deletes them.
-func LateUpload(upload StudyUpload, stored int, at time.Time) StudyUpload {
-	return StudyUpload{
-		TenantID: upload.TenantID, StudyInstanceUID: upload.StudyInstanceUID,
-		UploadedByUserID: upload.UploadedByUserID, UploadedByName: upload.UploadedByName,
-		UploadedAt: at, ExpiresAt: at, InstanceCount: stored, Status: UploadPurging, LeaseUntil: &at,
-	}
 }
 
 // Readable reports whether an upload in this state may be shown to its viewers.

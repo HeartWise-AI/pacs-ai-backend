@@ -21,6 +21,7 @@ import (
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
 	"api-pacs/module/orthanc/domain/entity"
+	"api-pacs/module/orthanc/domain/repository"
 	"api-pacs/module/orthanc/domain/repository/uploadtest"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
@@ -107,7 +108,7 @@ func newUploadWorkspace(owners *evidenceOwnership, users ...workspaceUser) *uplo
 	}
 	workspace := &uploadWorkspace{owners: owners, uploads: &uploadtest.Memory{}, audit: &recordedAudit{}}
 	workspace.uploads.Owned = func(study string) bool { return len(owners.ownersOf(study)) > 0 }
-	integrity := &orthancService.UploadIntegrity{OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") }, TTL: time.Nanosecond}
+	integrity := &orthancService.UploadIntegrity{Uploads: func() repository.OrthancStudyUploadRepositoryInterface { return workspace.uploads }, OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") }, TTL: time.Nanosecond}
 	workspace.studies = &orthancRepository.UploadAwareTenantStudies{Owners: owners, Uploads: workspace.uploads, Intact: integrity.Intact}
 	proxy := &OrthancProxy{
 		TenantStudies: workspace.studies,

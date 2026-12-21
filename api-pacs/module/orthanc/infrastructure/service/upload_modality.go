@@ -2,12 +2,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/rand"
 	"errors"
-	"io"
 	"log"
+	"math/big"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,12 +44,12 @@ type UploadModality struct {
 	Audit          UploadAuditLogger
 }
 
-func (changer *UploadModality) orthanc() *UploadRetention {
+func (changer *UploadModality) requests() *UploadRequests {
 	client := changer.Client
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
-	return &UploadRetention{OrthancBaseURL: changer.OrthancBaseURL, Client: client}
+	return &UploadRequests{Uploads: changer.Uploads, Owners: changer.Owners, OrthancBaseURL: changer.OrthancBaseURL, Client: client}
 }
 
 // ChangeModality sets the exam type of the caller's uploaded study (any
@@ -89,20 +89,21 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 		return ErrUploadNotChangeable
 	}
 
-	orthanc := changer.orthanc()
-	studies, total, err := orthanc.countStudy(ctx, studyInstanceUID)
+	requests := changer.requests()
+	own, others, _, err := requests.instances().split(ctx, *upload, false)
 	if err != nil {
 		return err
 	}
-	if len(studies) == 0 {
-		return ErrUploadNotFound
-	}
-	if total > upload.InstanceCount {
+	if len(others) > 0 {
 		return ErrUploadNotChangeable
+	}
+	if len(own) == 0 {
+		return ErrUploadNotFound
 	}
 	// Orthanc stores the changed instances as new ones: the retention job must
 	// not purge the study meanwhile.
-	accepted, err := changer.Uploads.TransitionUpload(ctx, entity.ChangeUpload(upload.ID, time.Now()))
+	replaced := instanceIDs(own)
+	accepted, err := changer.Uploads.TransitionUpload(ctx, entity.ChangeUpload(upload.ID, replaced, time.Now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
 		return ErrUploadNotFound // expired, closed, or changing
 	}
@@ -113,22 +114,30 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	defer func() { // on a panic too: the upload must not stay open
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		requests := &UploadRequests{Uploads: changer.Uploads, Owners: changer.Owners}
-		_, err := requests.End(endCtx, accepted, answeredByOrthanc(modifyErr), func(ctx context.Context) (int, error) {
-			_, count, err := orthanc.countStudy(ctx, studyInstanceUID)
-			return count, err
-		})
+		// Only the instances modified from the upload's are its own; others
+		// may have arrived meanwhile.
+		listed, listErr := requests.instances().list(endCtx, studyInstanceUID, "")
+		var now, gone []string
+		for _, instance := range listed {
+			if slices.Contains(replaced, instance.ID) || slices.Contains(replaced, instance.Metadata.ModifiedFrom) {
+				now = append(now, instance.ID)
+			}
+		}
+		if listErr == nil {
+			gone = slices.DeleteFunc(slices.Clone(replaced), func(id string) bool { return slices.Contains(now, id) })
+		}
+		_, err := requests.end(endCtx, accepted, now, gone, listErr == nil && answeredByOrthanc(modifyErr))
 		if errors.Is(err, ErrUploadRefused) && failure == nil {
 			failure = ErrUploadNotFound // it ended meanwhile
 		}
-		if err != nil {
+		if err = errors.Join(err, listErr); err != nil {
 			log.Printf("[study-uploads] cannot settle upload %s after an exam type change: %v", upload.ID, err)
 		}
 	}()
 	modifyCtx, cancel := context.WithTimeout(ctx, entity.UploadRequestLimit)
 	defer cancel()
-	for _, id := range studies {
-		if modifyErr = changer.modify(modifyCtx, orthanc, id, modality); modifyErr != nil {
+	for _, series := range bySeries(own) {
+		if modifyErr = modifySeries(modifyCtx, requests.instances(), series, modality); modifyErr != nil {
 			return modifyErr
 		}
 	}
@@ -140,7 +149,7 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 			UploadID:       upload.ID,
 			StudyHash:      StudyUIDHash(studyInstanceUID),
 			StudyPseudonym: StudyPseudonym(upload.TenantID, studyInstanceUID),
-			InstanceCount:  total,
+			InstanceCount:  len(own),
 			Reason:         "modality " + modality,
 		})
 	}
@@ -154,31 +163,33 @@ func answeredByOrthanc(err error) bool {
 	return err == nil || (errors.As(err, &status) && (status.status < http.StatusBadGateway || status.status > http.StatusGatewayTimeout))
 }
 
-func (changer *UploadModality) modify(ctx context.Context, orthanc *UploadRetention, orthancID, modality string) error {
-	body, err := json.Marshal(map[string]interface{}{
-		"Replace":     map[string]string{"Modality": modality},
+// bySeries groups the instances by Orthanc series.
+func bySeries(instances []orthancInstance) map[string][]string {
+	series := map[string][]string{}
+	for _, instance := range instances {
+		series[instance.ParentSeries] = append(series[instance.ParentSeries], instance.ID)
+	}
+	return series
+}
+
+// modifySeries replaces the instances of a series, named one by one so that
+// none that arrives meanwhile is touched, by copies in a new series: Orthanc
+// takes the Modality of a series from its first instance.
+func modifySeries(ctx context.Context, instances *uploadInstances, ids []string, modality string) error {
+	unique := make([]byte, 16)
+	if _, err := rand.Read(unique); err != nil {
+		return err
+	}
+	return instances.post(ctx, "/tools/bulk-modify", map[string]interface{}{
+		"Resources": ids,
+		"Level":     "Instance",
+		"Replace": map[string]string{
+			"Modality":          modality,
+			"SeriesInstanceUID": "2.25." + new(big.Int).SetBytes(unique).String(),
+		},
 		"Keep":        []string{"StudyInstanceUID"},
 		"Force":       true,
 		"KeepSource":  false,
 		"Synchronous": true,
-	})
-	if err != nil {
-		return err
-	}
-	path := "/studies/" + url.PathEscape(orthancID) + "/modify"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, orthanc.endpoint(path), strings.NewReader(string(body)))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := orthanc.client().Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, response.Body)
-	if response.StatusCode != http.StatusOK {
-		return orthancStatusError{path: "/studies/{id}/modify", status: response.StatusCode}
-	}
-	return nil
+	}, nil)
 }

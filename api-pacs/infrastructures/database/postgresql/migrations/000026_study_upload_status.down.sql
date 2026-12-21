@@ -14,6 +14,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
+DROP TABLE IF EXISTS tenant_study_upload_instances;
 DELETE FROM tenant_study_uploads WHERE closed_reason = 'promoted';
 DELETE FROM tenant_study_uploads stale
 USING (
