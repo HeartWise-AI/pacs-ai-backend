@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 
@@ -30,28 +31,32 @@ func newFeedbackStore() *feedbackStore {
 	return &feedbackStore{feedbacks: map[string]entity.ModelFeedback{}, answers: map[string]entity.ModelFeedbackAnswer{}}
 }
 
-func (store *feedbackStore) SelectModelFeedbackByUserModelID(_ context.Context, data repositoryTypes.GetModelFeedbackByUserModelID) (entity.ModelFeedback, error) {
+func (store *feedbackStore) SelectModelFeedbackByUserModelID(ctx context.Context, data repositoryTypes.GetModelFeedbackByUserModelID) (entity.ModelFeedback, error) {
 	store.selections = append(store.selections, data)
-	// Mirrors the repository: the named vote among the report's votes wins,
-	// otherwise a deterministic pick (here the largest id stands in for the
-	// most recently updated one).
-	var selected entity.ModelFeedback
-	found := false
-	for _, feedback := range store.feedbacks {
-		if feedback.TenantID == data.TenantID && feedback.UserID == data.UserID && feedback.ModelID == data.ModelID &&
-			feedback.ExecutionID == strings.TrimSpace(data.ExecutionID) {
-			if data.PreferredID != "" && feedback.ID == data.PreferredID {
-				return feedback, nil
-			}
-			if !found || feedback.ID > selected.ID {
-				selected, found = feedback, true
-			}
-		}
-	}
-	if !found {
+	votes, _ := store.SelectModelFeedbacksOfReport(ctx, data)
+	if len(votes) == 0 {
 		return entity.ModelFeedback{}, errors.New(apiError.MissingRecord)
 	}
-	return selected, nil
+	return votes[0], nil
+}
+
+// Mirrors the repository: the named vote comes first, then the latest.
+func (store *feedbackStore) SelectModelFeedbacksOfReport(_ context.Context, data repositoryTypes.GetModelFeedbackByUserModelID) ([]entity.ModelFeedback, error) {
+	votes := []entity.ModelFeedback{}
+	for _, feedback := range store.feedbacks {
+		if feedback.TenantID == data.TenantID && feedback.UserID == data.UserID && feedback.ModelID == data.ModelID &&
+			feedback.ExecutionID == strings.TrimSpace(data.ExecutionID) &&
+			(data.InferenceModelID == "" || feedback.InferenceModelID == data.InferenceModelID) {
+			votes = append(votes, feedback)
+		}
+	}
+	sort.Slice(votes, func(i, j int) bool {
+		if data.PreferredID != "" && (votes[i].ID == data.PreferredID || votes[j].ID == data.PreferredID) {
+			return votes[i].ID == data.PreferredID
+		}
+		return votes[i].Supersedes(votes[j])
+	})
+	return votes, nil
 }
 
 func (store *feedbackStore) SelectModelFeedbackAnswersByFeedbackID(_ context.Context, feedbackID string) ([]entity.ModelFeedbackAnswer, error) {
@@ -80,26 +85,33 @@ func (store *feedbackStore) UpsertModelFeedback(_ context.Context, data reposito
 	feedback.ExecutionID = data.ExecutionID
 	feedback.StudyServiceJobID = data.StudyServiceJobID
 	store.feedbacks[data.ID] = feedback
+	store.replaceAnswers(data.ID, data.Answers)
 	return !exists, nil
 }
 
-func (store *feedbackStore) DeleteModelFeedback(_ context.Context, id string) error {
-	delete(store.feedbacks, id)
-	return nil
-}
-
-func (store *feedbackStore) InsertModelFeedbackAnswer(_ context.Context, data repositoryTypes.AddModelFeedbackAnswer) error {
-	id := data.ID
-	store.answers[id] = entity.ModelFeedbackAnswer{
-		ID: id, ModelFeedbackID: data.ModelFeedbackID, QuestionnaireID: data.QuestionnaireID,
-		QuestionnaireAnswerIDs: data.QuestionnaireAnswerIDs,
+func (store *feedbackStore) DeleteModelFeedbacks(_ context.Context, ids []string) (bool, error) {
+	deleted := false
+	for _, id := range ids {
+		_, exists := store.feedbacks[id]
+		deleted = deleted || exists
+		delete(store.feedbacks, id)
+		store.replaceAnswers(id, nil)
 	}
-	return nil
+	return deleted, nil
 }
 
-func (store *feedbackStore) DeleteModelFeedbackAnswer(_ context.Context, id string) error {
-	delete(store.answers, id)
-	return nil
+func (store *feedbackStore) replaceAnswers(feedbackID string, answers []repositoryTypes.AddModelFeedbackAnswer) {
+	for id, answer := range store.answers {
+		if answer.ModelFeedbackID == feedbackID {
+			delete(store.answers, id)
+		}
+	}
+	for _, answer := range answers {
+		store.answers[answer.ID] = entity.ModelFeedbackAnswer{
+			ID: answer.ID, ModelFeedbackID: answer.ModelFeedbackID, QuestionnaireID: answer.QuestionnaireID,
+			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+		}
+	}
 }
 
 func (store *feedbackStore) feedbackFor(executionID string) (entity.ModelFeedback, bool) {

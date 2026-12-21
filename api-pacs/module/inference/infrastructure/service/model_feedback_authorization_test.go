@@ -34,23 +34,11 @@ func (repository *feedbackUpdateQueryRepository) SelectModelFeedbackAnswersByFee
 type feedbackUpdateCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
 	upserts []repositoryTypes.UpsertModelFeedback
-	deletes []string
-	inserts []repositoryTypes.AddModelFeedbackAnswer
 }
 
 func (repository *feedbackUpdateCommandRepository) UpsertModelFeedback(_ context.Context, data repositoryTypes.UpsertModelFeedback) (bool, error) {
 	repository.upserts = append(repository.upserts, data)
 	return true, nil
-}
-
-func (repository *feedbackUpdateCommandRepository) DeleteModelFeedbackAnswer(_ context.Context, id string) error {
-	repository.deletes = append(repository.deletes, id)
-	return nil
-}
-
-func (repository *feedbackUpdateCommandRepository) InsertModelFeedbackAnswer(_ context.Context, data repositoryTypes.AddModelFeedbackAnswer) error {
-	repository.inserts = append(repository.inserts, data)
-	return nil
 }
 
 func TestUpdateModelFeedbackRejectsFeedbackOwnedByAnotherUser(t *testing.T) {
@@ -81,8 +69,6 @@ func TestUpdateModelFeedbackRejectsFeedbackOwnedByAnotherUser(t *testing.T) {
 
 	require.EqualError(t, err, apiError.ForbiddenAccess)
 	require.Empty(t, commandRepository.upserts)
-	require.Empty(t, commandRepository.deletes)
-	require.Empty(t, commandRepository.inserts)
 }
 
 func TestUpdateModelFeedbackRejectsUnknownExistingFeedbackID(t *testing.T) {
@@ -117,7 +103,6 @@ func TestUpdateModelFeedbackUpdatesOwnedFeedback(t *testing.T) {
 			InferenceModelID: "inference-model-a",
 			ModelID:          "model-a",
 		},
-		answers: []entity.ModelFeedbackAnswer{{ID: "old-answer"}},
 	}
 	commandRepository := &feedbackUpdateCommandRepository{}
 	service := &InferenceCommandService{
@@ -144,12 +129,13 @@ func TestUpdateModelFeedbackUpdatesOwnedFeedback(t *testing.T) {
 		UserID:      "user-a",
 		ModelID:     "model-a",
 		PreferredID: requestedID,
+
+		InferenceModelID: "inference-model-a",
 	}, queryRepository.selectionData)
 	require.Len(t, commandRepository.upserts, 1)
 	require.Equal(t, requestedID, commandRepository.upserts[0].ID)
-	require.Equal(t, []string{"old-answer"}, commandRepository.deletes)
-	require.Len(t, commandRepository.inserts, 1)
-	require.Equal(t, requestedID, commandRepository.inserts[0].ModelFeedbackID)
+	require.Len(t, commandRepository.upserts[0].Answers, 1)
+	require.Equal(t, requestedID, commandRepository.upserts[0].Answers[0].ModelFeedbackID)
 }
 
 func TestUpdateModelFeedbackForwardsReportReference(t *testing.T) {

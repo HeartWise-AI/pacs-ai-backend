@@ -13,14 +13,10 @@ type InferenceCommandRepositoryInterface interface {
 	DeleteInferenceModel(ctx context.Context, ID string) error
 	// DeleteInferenceIngestionJob deletes an inference ingestion job
 	DeleteInferenceIngestionJob(ID string) error
-	// DeleteModelFeedback deletes model feedback
-	DeleteModelFeedback(ctx context.Context, ID string) error
-	// DeleteModelFeedbackAnswer deletes model feedback answer
-	DeleteModelFeedbackAnswer(ctx context.Context, ID string) error
+	// DeleteModelFeedbacks deletes votes with their answers, in one transaction, and tells whether any existed
+	DeleteModelFeedbacks(ctx context.Context, IDs []string) (deleted bool, err error)
 	// DeleteOnboardingModelQuestionnaireAnswer deletes onboarding model questionnaire answer
 	DeleteOnboardingModelQuestionnaireAnswer(ctx context.Context, ID string) error
-	// InsertModelFeedbackAnswer inserts a new  model feedback answer
-	InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error
 	// InsertInferenceModel inserts an inference model
 	InsertInferenceModel(ctx context.Context, data types.AddInferenceModel) error
 	// InsertInferenceIngestionJob inserts a new inference ingestion job

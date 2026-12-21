@@ -84,52 +84,65 @@ func (repository *InferenceCommandRepository) DeleteInferenceIngestionJobByConta
 	return nil
 }
 
-// DeleteModelFeedback deletes model feedback
-func (repository *InferenceCommandRepository) DeleteModelFeedback(ctx context.Context, ID string) error {
+// DeleteModelFeedbacks deletes votes with their answers, in one transaction,
+// and tells whether any existed: of two withdrawals at the same time, one does.
+func (repository *InferenceCommandRepository) DeleteModelFeedbacks(ctx context.Context, IDs []string) (bool, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	// delete model feedback
-	var model entity.ModelFeedback
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
+	var vote entity.ModelFeedback
+	deleted := false
+	err = firestoreClient.RunTransaction(ctx, func(_ context.Context, transaction *firestore.Transaction) error {
+		deleted = false
+		stale := []*firestore.DocumentRef{}
+		for _, ID := range IDs {
+			docRef := firestoreClient.Collection(vote.GetModelName()).Doc(ID)
+			_, exists, err := modelFeedbackInTransaction(transaction, docRef)
+			if err != nil {
+				return err
+			}
+			deleted = deleted || exists
+			answers, err := modelFeedbackAnswersInTransaction(firestoreClient, transaction, ID)
+			if err != nil {
+				return err
+			}
+			stale = append(append(stale, answers...), docRef)
+		}
+		for _, docRef := range stale {
+			if err := transaction.Delete(docRef); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	return nil
+	return deleted, nil
 }
 
-// DeleteModelFeedbackAnswer deletes model feedback answer
-func (repository *InferenceCommandRepository) DeleteModelFeedbackAnswer(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+func modelFeedbackInTransaction(transaction *firestore.Transaction, docRef *firestore.DocumentRef) (*firestore.DocumentSnapshot, bool, error) {
+	snapshot, err := transaction.Get(docRef)
+	if status.Code(err) == codes.NotFound {
+		return nil, false, nil
 	}
+	return snapshot, err == nil, err
+}
 
-	// delete model feedback answer
-	var model entity.ModelFeedbackAnswer
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+func modelFeedbackAnswersInTransaction(client *firestore.Client, transaction *firestore.Transaction, feedbackID string) ([]*firestore.DocumentRef, error) {
+	var answer entity.ModelFeedbackAnswer
+	docs, err := transaction.Documents(client.Collection(answer.GetModelName()).Where("model_feedback_id", "==", feedbackID)).GetAll()
+	refs := make([]*firestore.DocumentRef, 0, len(docs))
+	for _, doc := range docs {
+		refs = append(refs, doc.Ref)
 	}
-
-	return nil
+	return refs, err
 }
 
 // DeleteOnboardingModelQuestionnaireAnswer deletes an onboarding model questionnaire answer
@@ -148,40 +161,6 @@ func (repository *InferenceCommandRepository) DeleteOnboardingModelQuestionnaire
 	docRef := firestoreClient.Doc(collectionPath)
 
 	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
-}
-
-// InsertModelFeedbackAnswer stores a model feedback answer. The same answer
-// sent twice (same id) is stored once.
-func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	// add model feedback answer
-	model := entity.ModelFeedbackAnswer{
-		ID:                     data.ID,
-		ModelFeedbackID:        data.ModelFeedbackID,
-		QuestionnaireID:        data.QuestionnaireID,
-		QuestionnaireQuestion:  data.QuestionnaireQuestion,
-		QuestionnaireAnswerIDs: data.QuestionnaireAnswerIDs,
-		QuestionnaireAnswers:   data.QuestionnaireAnswers,
-		CreatedAt:              int(time.Now().Unix()),
-		UpdatedAt:              int(time.Now().Unix()),
-	}
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Set(ctx, model)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
@@ -1179,11 +1158,10 @@ func (repository *InferenceCommandRepository) IncrementCandidateMissingPolls(ID 
 	return nil
 }
 
-// UpsertModelFeedback upserts model feedback and tells whether it created it.
-// Create is the guard: of two writers of one id, one creates and one updates.
+// UpsertModelFeedback stores a vote and replaces its answers in one
+// transaction, and tells whether it created the vote: of two writers of one id
+// one creates and one updates, and the answers are those of the last vote.
 func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (bool, error) {
-	var modelFeedback entity.ModelFeedback
-
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
@@ -1191,66 +1169,79 @@ func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Co
 		return false, errors.New(apiError.FirestoreError)
 	}
 
-	collectionPath := fmt.Sprintf("%s/%s", modelFeedback.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
+	var vote entity.ModelFeedback
+	var answerModel entity.ModelFeedbackAnswer
+	docRef := firestoreClient.Collection(vote.GetModelName()).Doc(data.ID)
 
-	// try to insert model feedback
-	_, err = docRef.Create(ctx, entity.ModelFeedback{
-		ID:                data.ID,
-		TenantID:          data.TenantID,
-		UserID:            data.UserID,
-		InferenceModelID:  data.InferenceModelID,
-		ModelID:           data.ModelID,
-		FeedbackType:      data.FeedbackType,
-		CreatedAt:         int(time.Now().Unix()),
-		UpdatedAt:         int(time.Now().Unix()),
-		RunID:             data.RunID,
-		ExecutionID:       data.ExecutionID,
-		StudyServiceJobID: data.StudyServiceJobID,
-	})
-	if err != nil {
-		if status.Code(err) == codes.AlreadyExists {
-			// update model feedback
-			updateModelFeedback := []firestore.Update{
-				{
-					Path:  "feedback_type",
-					Value: data.FeedbackType,
-				},
-				{
-					Path:  "updated_at",
-					Value: int(time.Now().Unix()),
-				},
+	created := false
+	err = firestoreClient.RunTransaction(ctx, func(_ context.Context, transaction *firestore.Transaction) error {
+		_, exists, err := modelFeedbackInTransaction(transaction, docRef)
+		if err != nil {
+			return err
+		}
+		stored, err := modelFeedbackAnswersInTransaction(firestoreClient, transaction, data.ID)
+		if err != nil {
+			return err
+		}
+		created = !exists
+		now := int(time.Now().Unix())
+		if exists {
+			err = transaction.Update(docRef, []firestore.Update{
+				{Path: "feedback_type", Value: data.FeedbackType},
+				{Path: "updated_at", Value: now},
 				// Always overwrite the report reference so a stale one never
 				// survives a vote change (empty when the vote came from a
 				// surface without a report).
-				{
-					Path:  "run_id",
-					Value: data.RunID,
-				},
-				{
-					Path:  "execution_id",
-					Value: data.ExecutionID,
-				},
-				{
-					Path:  "study_service_job_id",
-					Value: data.StudyServiceJobID,
-				},
-			}
-
-			_, err = docRef.Update(ctx, updateModelFeedback)
-			if err != nil {
-				log.Println(err)
-				return false, errors.New(apiError.FirestoreError)
-			}
-
-			return false, nil
+				{Path: "run_id", Value: data.RunID},
+				{Path: "execution_id", Value: data.ExecutionID},
+				{Path: "study_service_job_id", Value: data.StudyServiceJobID},
+			})
+		} else {
+			err = transaction.Create(docRef, entity.ModelFeedback{
+				ID:                data.ID,
+				TenantID:          data.TenantID,
+				UserID:            data.UserID,
+				InferenceModelID:  data.InferenceModelID,
+				ModelID:           data.ModelID,
+				FeedbackType:      data.FeedbackType,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+				RunID:             data.RunID,
+				ExecutionID:       data.ExecutionID,
+				StudyServiceJobID: data.StudyServiceJobID,
+			})
 		}
-
+		if err != nil {
+			return err
+		}
+		for _, answerRef := range stored {
+			if err = transaction.Delete(answerRef); err != nil {
+				return err
+			}
+		}
+		for _, answer := range data.Answers {
+			err = transaction.Set(firestoreClient.Collection(answerModel.GetModelName()).Doc(answer.ID), entity.ModelFeedbackAnswer{
+				ID:                     answer.ID,
+				ModelFeedbackID:        data.ID,
+				QuestionnaireID:        answer.QuestionnaireID,
+				QuestionnaireQuestion:  answer.QuestionnaireQuestion,
+				QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+				QuestionnaireAnswers:   answer.QuestionnaireAnswers,
+				CreatedAt:              now,
+				UpdatedAt:              now,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		log.Println(err)
 		return false, errors.New(apiError.FirestoreError)
 	}
 
-	return true, nil
+	return created, nil
 }
 
 func nullableStringValue(value *string) interface{} {

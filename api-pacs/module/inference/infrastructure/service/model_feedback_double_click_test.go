@@ -31,28 +31,10 @@ func (store *doubleClickStore) SelectModelFeedbackByUserModelID(ctx context.Cont
 	return feedback, err
 }
 
-func (store *doubleClickStore) SelectModelFeedbackAnswersByFeedbackID(ctx context.Context, id string) ([]entity.ModelFeedbackAnswer, error) {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	return store.feedbackStore.SelectModelFeedbackAnswersByFeedbackID(ctx, id)
-}
-
 func (store *doubleClickStore) UpsertModelFeedback(ctx context.Context, data repositoryTypes.UpsertModelFeedback) (bool, error) {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	return store.feedbackStore.UpsertModelFeedback(ctx, data)
-}
-
-func (store *doubleClickStore) InsertModelFeedbackAnswer(ctx context.Context, data repositoryTypes.AddModelFeedbackAnswer) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	return store.feedbackStore.InsertModelFeedbackAnswer(ctx, data)
-}
-
-func (store *doubleClickStore) DeleteModelFeedbackAnswer(ctx context.Context, id string) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	return store.feedbackStore.DeleteModelFeedbackAnswer(ctx, id)
 }
 
 type lockedRecorder struct {
@@ -120,4 +102,41 @@ func TestUnknownVoteIsRefused(t *testing.T) {
 		require.EqualError(t, command.UpdateModelFeedback(context.Background(), reportVote("execution-1", vote)), apiError.InvalidPayload)
 	}
 	require.Empty(t, store.feedbacks)
+}
+
+// Votes A1 and A2 on one registration, B1 on another, in the order A1, B1, A2.
+func threeVotes(store *feedbackStore) {
+	for id, vote := range map[string]entity.ModelFeedback{
+		"A1": {InferenceModelID: "registration-a", UpdatedAt: 30}, "B1": {InferenceModelID: "registration-b", UpdatedAt: 20},
+		"A2": {InferenceModelID: "registration-a", UpdatedAt: 10},
+	} {
+		vote.ID, vote.TenantID, vote.UserID, vote.ModelID = id, "tenant-a", "user-a", "inference-model-a-1.0.0"
+		vote.ExecutionID, vote.FeedbackType = "execution-1", entity.ApproveFeedbackType
+		store.feedbacks[id] = vote
+	}
+}
+
+// The harm: the vote on the other registration stopped the removal, and the
+// older duplicate came back.
+func TestWithdrawReachesDuplicatesOlderThanAnotherRegistrationsVote(t *testing.T) {
+	store := newFeedbackStore()
+	threeVotes(store)
+	command, _ := feedbackStoreServices(store)
+	require.NoError(t, command.RemoveModelFeedback(context.Background(), serviceTypes.RemoveModelFeedback{
+		TenantID: "tenant-a", UserID: "user-a", ModelID: "inference-model-a-1.0.0", ExecutionID: "execution-1"}))
+	require.Len(t, store.feedbacks, 1)
+	require.Contains(t, store.feedbacks, "B1")
+}
+
+// The harm: a newer vote on another registration hid the stored vote, and the
+// update stored a second one.
+func TestUpdateFindsTheVoteOfItsOwnRegistration(t *testing.T) {
+	store := newFeedbackStore()
+	threeVotes(store)
+	command, _ := feedbackStoreServices(store)
+	vote := reportVote("execution-1", entity.RejectFeedbackType)
+	vote.InferenceModelID = "registration-b"
+	require.NoError(t, command.UpdateModelFeedback(context.Background(), vote))
+	require.Len(t, store.feedbacks, 3)
+	require.Equal(t, entity.RejectFeedbackType, store.feedbacks["B1"].FeedbackType)
 }

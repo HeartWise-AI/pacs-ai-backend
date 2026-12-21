@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"os"
+	"sync"
 	"testing"
 
 	firebase "firebase.google.com/go/v4"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
@@ -29,7 +31,7 @@ func TestVoteIsCreatedOnceThenUpdatedInFirestore(t *testing.T) {
 		ID: entity.ModelFeedbackDocumentID("t", "u", "i", "m", "e"), TenantID: "t", UserID: "u",
 		InferenceModelID: "i", ModelID: "m", ExecutionID: "e", FeedbackType: entity.ApproveFeedbackType,
 	}
-	t.Cleanup(func() { _ = command.DeleteModelFeedback(ctx, vote.ID) })
+	t.Cleanup(func() { _, _ = command.DeleteModelFeedbacks(ctx, []string{vote.ID}) })
 	created, err := command.UpsertModelFeedback(ctx, vote)
 	require.NoError(t, err)
 	require.True(t, created)
@@ -42,8 +44,48 @@ func TestVoteIsCreatedOnceThenUpdatedInFirestore(t *testing.T) {
 	require.Len(t, votes, 1)
 	require.Equal(t, entity.RejectFeedbackType, votes[0].FeedbackType)
 
-	answer := types.AddModelFeedbackAnswer{ID: entity.ModelFeedbackAnswerDocumentID(vote.ID, "q", 0), ModelFeedbackID: vote.ID, QuestionnaireID: "q"}
-	require.NoError(t, command.InsertModelFeedbackAnswer(ctx, answer))
-	require.NoError(t, command.InsertModelFeedbackAnswer(ctx, answer), "the same answer twice")
-	t.Cleanup(func() { _ = command.DeleteModelFeedbackAnswer(ctx, answer.ID) })
+	// The answers are always those of the vote that was written last.
+	reject, approve := vote, vote
+	approve.FeedbackType = entity.ApproveFeedbackType
+	reject.Answers = []types.AddModelFeedbackAnswer{
+		{ID: entity.ModelFeedbackAnswerDocumentID(vote.ID, "q1", 0), ModelFeedbackID: vote.ID, QuestionnaireID: "q1"},
+		{ID: entity.ModelFeedbackAnswerDocumentID(vote.ID, "q2", 1), ModelFeedbackID: vote.ID, QuestionnaireID: "q2"},
+	}
+	for range 5 {
+		var clicks sync.WaitGroup
+		for _, click := range []types.UpsertModelFeedback{reject, approve} {
+			clicks.Add(1)
+			go func() {
+				defer clicks.Done()
+				_, err := command.UpsertModelFeedback(ctx, click)
+				assert.NoError(t, err)
+			}()
+		}
+		clicks.Wait()
+		stored, err := query.SelectModelFeedbackByUserModelID(ctx, types.GetModelFeedbackByUserModelID{TenantID: "t", UserID: "u", ModelID: "m", ExecutionID: "e"})
+		require.NoError(t, err)
+		answers, err := query.SelectModelFeedbackAnswersByFeedbackIDs(ctx, []string{vote.ID})
+		require.NoError(t, err)
+		require.Len(t, answers, map[entity.FeedbackType]int{entity.RejectFeedbackType: 2, entity.ApproveFeedbackType: 0}[stored.FeedbackType])
+	}
+
+	// Two withdrawals: one finds the vote, and no answer is left behind.
+	_, err = command.UpsertModelFeedback(ctx, reject)
+	require.NoError(t, err)
+	found := make([]bool, 2)
+	var clicks sync.WaitGroup
+	for i := range found {
+		clicks.Add(1)
+		go func() {
+			defer clicks.Done()
+			var err error
+			found[i], err = command.DeleteModelFeedbacks(ctx, []string{vote.ID})
+			assert.NoError(t, err)
+		}()
+	}
+	clicks.Wait()
+	require.ElementsMatch(t, []bool{true, false}, found)
+	answers, err := query.SelectModelFeedbackAnswersByFeedbackIDs(ctx, []string{vote.ID})
+	require.NoError(t, err)
+	require.Empty(t, answers)
 }

@@ -3943,69 +3943,41 @@ func (service *InferenceCommandService) RemoveOnboardingModelQuestionnaireAnswer
 	return nil
 }
 
-// maximumDuplicateVotes bounds how many stored votes on one report are
-// withdrawn at once (duplicates exist only from before votes had one id).
-const maximumDuplicateVotes = 20
-
 // RemoveModelFeedback withdraws the vote of a user on one report. Withdrawing
 // a vote that is not there succeeds: the second click of two asks for nothing
-// more. Older duplicates go too, or the next read would show one of them.
+// more. Older duplicates go too, or the next read would show one of them; a
+// vote on another registration of the model is not a duplicate.
 func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context, data types.RemoveModelFeedback) error {
-	registration := ""
-	for withdrawn := 0; withdrawn < maximumDuplicateVotes; withdrawn++ {
-		modelFeedback, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackByUserModelID(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
-			TenantID:    data.TenantID,
-			UserID:      data.UserID,
-			ModelID:     data.ModelID,
-			ExecutionID: data.ExecutionID,
-		})
-		if err != nil && err.Error() == apiError.MissingRecord {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-
-		// The vote on another registration of the model is not a duplicate.
-		if withdrawn > 0 && modelFeedback.InferenceModelID != registration {
-			return nil
-		}
-		registration = modelFeedback.InferenceModelID
-
-		// The answers go first: should a delete fail, the vote is still there
-		// to be withdrawn again.
-		if err = service.deleteModelFeedbackAnswers(ctx, modelFeedback.ID, nil); err != nil {
-			return err
-		}
-		if err = service.InferenceCommandRepositoryInterface.DeleteModelFeedback(ctx, modelFeedback.ID); err != nil {
-			return err
-		}
-		if withdrawn == 0 {
-			service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-				FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
-				StudyServiceJobID: modelFeedback.StudyServiceJobID, ModelID: data.ModelID,
-				UserID: data.UserID, Rating: "none", Action: "withdrawn",
-			}, data.TenantID)
-		}
-	}
-	return nil
-}
-
-// deleteModelFeedbackAnswers deletes the stored answers of a vote, except the
-// ids in keep.
-func (service *InferenceCommandService) deleteModelFeedbackAnswers(ctx context.Context, feedbackID string, keep map[string]bool) error {
-	answers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, feedbackID)
-	if err != nil && err.Error() != apiError.MissingRecord {
+	votes, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbacksOfReport(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
+		TenantID:    data.TenantID,
+		UserID:      data.UserID,
+		ModelID:     data.ModelID,
+		ExecutionID: data.ExecutionID,
+	})
+	if err != nil {
 		return err
 	}
-	for _, answer := range answers {
-		if keep[answer.ID] {
-			continue
-		}
-		if err = service.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, answer.ID); err != nil {
-			return err
+	if len(votes) == 0 {
+		return nil
+	}
+
+	current := votes[0]
+	ids := []string{}
+	for _, vote := range votes {
+		if vote.InferenceModelID == current.InferenceModelID {
+			ids = append(ids, vote.ID)
 		}
 	}
+	withdrawn, err := service.InferenceCommandRepositoryInterface.DeleteModelFeedbacks(ctx, ids)
+	if err != nil || !withdrawn {
+		return err
+	}
+
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: current.ID, ExecutionID: current.ExecutionID, ProcessingRunID: current.RunID,
+		StudyServiceJobID: current.StudyServiceJobID, ModelID: data.ModelID,
+		UserID: data.UserID, Rating: "none", Action: "withdrawn",
+	}, data.TenantID)
 	return nil
 }
 
@@ -4225,6 +4197,8 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		ModelID:     data.ModelID,
 		ExecutionID: data.ExecutionID,
 		PreferredID: preferredID,
+
+		InferenceModelID: data.InferenceModelID,
 	})
 	missing := err != nil && err.Error() == apiError.MissingRecord
 	if err != nil && !missing {
@@ -4256,6 +4230,17 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		modelFeedbackID = &documentID
 	}
 
+	answers := make([]repositoryTypes.AddModelFeedbackAnswer, len(data.ModelFeedbackAnswers))
+	for i, answer := range data.ModelFeedbackAnswers {
+		answers[i] = repositoryTypes.AddModelFeedbackAnswer{
+			ID:                     entity.ModelFeedbackAnswerDocumentID(*modelFeedbackID, answer.QuestionnaireID, i),
+			ModelFeedbackID:        *modelFeedbackID,
+			QuestionnaireID:        answer.QuestionnaireID,
+			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
+			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
+		}
+	}
 	created, err := service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
 		ID:                *modelFeedbackID,
 		TenantID:          data.TenantID,
@@ -4266,33 +4251,10 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		RunID:             data.RunID,
 		ExecutionID:       data.ExecutionID,
 		StudyServiceJobID: data.StudyServiceJobID,
+		Answers:           answers,
 	})
 	if err != nil {
 		return err
-	}
-
-	// replace the answers of the previous vote
-	answerIDs := make([]string, len(data.ModelFeedbackAnswers))
-	keep := map[string]bool{}
-	for i, answer := range data.ModelFeedbackAnswers {
-		answerIDs[i] = entity.ModelFeedbackAnswerDocumentID(*modelFeedbackID, answer.QuestionnaireID, i)
-		keep[answerIDs[i]] = true
-	}
-	if err = service.deleteModelFeedbackAnswers(ctx, *modelFeedbackID, keep); err != nil {
-		return err
-	}
-	for i, answer := range data.ModelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.InsertModelFeedbackAnswer(ctx, repositoryTypes.AddModelFeedbackAnswer{
-			ID:                     answerIDs[i],
-			ModelFeedbackID:        *modelFeedbackID,
-			QuestionnaireID:        answer.QuestionnaireID,
-			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
-			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
-			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
-		})
-		if err != nil {
-			return err
-		}
 	}
 
 	// The log says "set" for a vote record created now and "changed" for one
