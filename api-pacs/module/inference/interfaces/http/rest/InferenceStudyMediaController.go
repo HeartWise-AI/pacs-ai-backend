@@ -47,7 +47,23 @@ func (controller *InferenceQueryController) GetStudyMedia(w http.ResponseWriter,
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}
-	list, err := controller.StudyMedia.ListStudyMedia(r.Context(), tenantID, chi.URLParam(r, "studyInstanceUID"), kind, view)
+	studyInstanceUID := strings.TrimSpace(chi.URLParam(r, "studyInstanceUID"))
+	if studyInstanceUID == "" || len(studyInstanceUID) > 255 {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
+	}
+	if controller.ResultVisibility != nil {
+		visible, err := controller.ResultVisibility.ResultsVisible(r.Context(), tenantID, studyInstanceUID)
+		if err != nil {
+			writeViewerResultsError(w, apiError.DatabaseError)
+			return
+		}
+		if !visible {
+			writeViewerResultsError(w, apiError.MissingRecord)
+			return
+		}
+	}
+	list, err := controller.StudyMedia.ListStudyMedia(r.Context(), tenantID, studyInstanceUID, kind, view)
 	if err != nil {
 		log.Printf("[study media] list failed tenant_id=%s err=%v", tenantID, err)
 		writeViewerResultsError(w, err.Error())

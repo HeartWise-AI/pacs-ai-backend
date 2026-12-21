@@ -61,7 +61,10 @@ type PredictionsUserDirectory interface {
 // exam with the latest execution of each model, earlier executions on
 // demand, and a CSV export of the runs.
 type InferencePredictionsService struct {
-	Repository repository.InferencePredictionsRepositoryInterface
+	// ResultVisibility hides the history of a study whose results the user may
+	// not read (another user's private upload). Nil disables the check.
+	ResultVisibility StudyResultVisibility
+	Repository       repository.InferencePredictionsRepositoryInterface
 	// Users is optional; without it (or when it fails) names are left null.
 	Users PredictionsUserDirectory
 	// StalledAfter defaults to DefaultPredictionsStalledAfter when zero.
@@ -315,6 +318,15 @@ func (service *InferencePredictionsService) GetPredictionModelHistory(ctx contex
 	}
 	if limit > maximumPredictionsHistory {
 		return types.PredictionHistoryPage{}, errors.New(apiError.MaximumLimitReached)
+	}
+	if service.ResultVisibility != nil {
+		visible, err := service.ResultVisibility.ResultsVisible(ctx, tenantID, studyInstanceUID)
+		if err != nil {
+			return types.PredictionHistoryPage{}, errors.New(apiError.DatabaseError)
+		}
+		if !visible {
+			return types.PredictionHistoryPage{}, errors.New(apiError.MissingRecord)
+		}
 	}
 
 	rows, err := service.Repository.ListPredictionModelHistory(ctx, repositoryTypes.ListPredictionModelHistory{

@@ -219,6 +219,15 @@ func orthancStudyUploadRepository() *orthancRepository.OrthancStudyUploadReposit
 	}
 }
 
+// orthancResultVisibility answers whether a signed-in user may read a study's
+// AI results (private gateway uploads, live or expired).
+func orthancResultVisibility() *orthancRepository.UploadResultVisibility {
+	return &orthancRepository.UploadResultVisibility{
+		Owners:  orthancTenantStudyRepository(),
+		Uploads: orthancStudyUploadRepository(),
+	}
+}
+
 // orthancVisibleStudyRepository answers which studies a signed-in user may
 // read: the tenant's studies plus the user's own uploads.
 func orthancVisibleStudyRepository() *orthancRepository.UploadAwareTenantStudies {
@@ -390,6 +399,7 @@ func (k *kernel) RegisterInferenceRESTQueryController() inferenceREST.InferenceQ
 		WorklistNotificationSubscriberInterface: worklistNotificationBroker,
 		WorklistEventHeartbeatInterval:          20 * time.Second,
 		UserMetadataReader:                      k.userQueryServiceContainer(),
+		ResultVisibility:                        orthancResultVisibility(),
 		// Keyframes, thumbnails and loops saved by study-service (CA-267 M4).
 		StudyMedia: &inferenceService.StudyServiceDispatcher{
 			StudyServiceBaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
@@ -416,6 +426,7 @@ func (k *kernel) RegisterInferenceRESTPredictionsController() inferenceREST.Infe
 				PostgresSQLDBHandlerInterface: postgresqlDBHanddler,
 			},
 			Users:              k.userQueryServiceContainer(),
+			ResultVisibility:   orthancResultVisibility(),
 			StalledAfter:       inferenceService.ConfiguredPredictionsStalledAfter(),
 			ExportPseudonymKey: inferenceService.ConfiguredExportPseudonymKey(),
 			ExportResults:      exportStudyService,
@@ -858,6 +869,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
 		UpstreamInputsDeriver:             dockerInferenceAPI,
+		ResultVisibility:                  orthancResultVisibility(),
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),

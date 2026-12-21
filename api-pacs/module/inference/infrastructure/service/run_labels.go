@@ -58,6 +58,9 @@ func (service *InferenceQueryService) runLabelsOf(ctx context.Context, data type
 	if service.RunLabelProvider == nil {
 		return types.StudyServiceJobLabels{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyServiceJobLabels{}, err
+	}
 	labels, found, err := service.RunLabelProvider.GetJobLabels(ctx, tenantID, jobID)
 	if err != nil {
 		return types.StudyServiceJobLabels{}, runLabelError(tenantID, jobID, err)

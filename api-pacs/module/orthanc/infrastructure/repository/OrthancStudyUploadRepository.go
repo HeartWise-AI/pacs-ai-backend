@@ -43,6 +43,7 @@ ON CONFLICT (tenant_id, study_instance_uid) DO UPDATE SET
     instance_count = 0,
     deleted_at = NULL
 WHERE tenant_study_uploads.deleted_at IS NOT NULL
+  AND tenant_study_uploads.uploaded_by_user_id = EXCLUDED.uploaded_by_user_id
 RETURNING ` + studyUploadColumns
 
 const updateUploadInstanceCountSQL = `
@@ -86,6 +87,29 @@ WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL`
 const dropTenantUploadSQL = `
 DELETE FROM tenant_study_uploads
 WHERE tenant_id = :tenant_id AND study_instance_uid = :study_instance_uid AND deleted_at IS NULL`
+
+const selectTenantUploadsAnyStateSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE tenant_id = :tenant_id AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))`
+
+// SelectTenantUploadsAnyState returns the tenant's uploads of the studies,
+// live or deleted (an expired upload keeps its rows, and its results stay
+// private).
+func (repository *OrthancStudyUploadRepository) SelectTenantUploadsAnyState(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+	uploads := []entity.StudyUpload{}
+	if tenantID == "" || len(studyInstanceUIDs) == 0 {
+		return uploads, nil
+	}
+	if err := repository.PostgresSQLDBHandlerInterface.Query(selectTenantUploadsAnyStateSQL, map[string]interface{}{
+		"tenant_id":           tenantID,
+		"study_instance_uids": pq.Array(studyInstanceUIDs),
+	}, &uploads); err != nil {
+		log.Println(err)
+		return nil, err
+	}
+	return uploads, nil
+}
 
 // SelectLiveUploads returns the live uploads of the studies, any tenant.
 func (repository *OrthancStudyUploadRepository) SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
@@ -144,10 +168,19 @@ func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context,
 	if err != nil {
 		return entity.StudyUpload{}, false, err
 	}
-	if len(live) == 0 {
-		return entity.StudyUpload{}, false, errors.New("upload claim conflicted without a live upload")
+	if len(live) > 0 {
+		return live[0], false, nil
 	}
-	return live[0], false, nil
+	// A closed upload of another user of the tenant: its results stay theirs
+	// (UploadResultVisibility), so the study cannot be uploaded again by someone else.
+	closed, err := repository.SelectTenantUploadsAnyState(ctx, upload.TenantID, []string{upload.StudyInstanceUID})
+	if err != nil {
+		return entity.StudyUpload{}, false, err
+	}
+	if len(closed) > 0 {
+		return closed[0], false, nil
+	}
+	return entity.StudyUpload{}, false, errors.New("upload claim conflicted without a live upload")
 }
 
 // UpdateInstanceCount sets the number of instances of a live upload.
