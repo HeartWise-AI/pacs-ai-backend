@@ -156,7 +156,8 @@ func (repository *InferenceCommandRepository) DeleteOnboardingModelQuestionnaire
 	return nil
 }
 
-// InsertModelFeedbackAnswer inserts a new  model feedback answer
+// InsertModelFeedbackAnswer stores a model feedback answer. The same answer
+// sent twice (same id) is stored once.
 func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
@@ -180,7 +181,7 @@ func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx cont
 	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), data.ID)
 	docRef := firestoreClient.Doc(collectionPath)
 
-	_, err = docRef.Create(ctx, model)
+	_, err = docRef.Set(ctx, model)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
@@ -1178,15 +1179,16 @@ func (repository *InferenceCommandRepository) IncrementCandidateMissingPolls(ID 
 	return nil
 }
 
-// UpsertModelFeedback upserts model feedback
-func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error {
+// UpsertModelFeedback upserts model feedback and tells whether it created it.
+// Create is the guard: of two writers of one id, one creates and one updates.
+func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (bool, error) {
 	var modelFeedback entity.ModelFeedback
 
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
 	collectionPath := fmt.Sprintf("%s/%s", modelFeedback.GetModelName(), data.ID)
@@ -1238,17 +1240,17 @@ func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Co
 			_, err = docRef.Update(ctx, updateModelFeedback)
 			if err != nil {
 				log.Println(err)
-				return errors.New(apiError.FirestoreError)
+				return false, errors.New(apiError.FirestoreError)
 			}
 
-			return nil
+			return false, nil
 		}
 
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	return nil
+	return true, nil
 }
 
 func nullableStringValue(value *string) interface{} {

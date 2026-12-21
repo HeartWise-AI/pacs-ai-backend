@@ -885,28 +885,28 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) IncrementCandidateMi
 }
 
 // UpsertModelFeedback is the decorator for the inference command repository to upsert model feedback
-func (repository *InferenceCommandRepositoryCircuitBreaker) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (bool, error) {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("upsert_model_feedback", config.Settings())
 	errors := hystrix.Go("upsert_model_feedback", func() error {
-		err := repository.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, data)
+		created, err := repository.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, data)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
 
-		output <- true
+		output <- created
 		return nil
 	}, nil)
 
 	select {
-	case <-output:
-		return nil
+	case created := <-output:
+		return created, nil
 	case err := <-errChan:
-		return err
+		return false, err
 	case err := <-errors:
-		return err
+		return false, err
 	}
 }

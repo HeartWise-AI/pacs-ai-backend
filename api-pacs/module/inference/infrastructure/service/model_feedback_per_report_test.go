@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -25,7 +24,6 @@ type feedbackStore struct {
 	feedbacks  map[string]entity.ModelFeedback
 	answers    map[string]entity.ModelFeedbackAnswer
 	selections []repositoryTypes.GetModelFeedbackByUserModelID
-	nextAnswer int
 }
 
 func newFeedbackStore() *feedbackStore {
@@ -69,7 +67,7 @@ func (store *feedbackStore) SelectModelFeedbackAnswersByFeedbackID(_ context.Con
 	return answers, nil
 }
 
-func (store *feedbackStore) UpsertModelFeedback(_ context.Context, data repositoryTypes.UpsertModelFeedback) error {
+func (store *feedbackStore) UpsertModelFeedback(_ context.Context, data repositoryTypes.UpsertModelFeedback) (bool, error) {
 	feedback, exists := store.feedbacks[data.ID]
 	if !exists {
 		feedback = entity.ModelFeedback{
@@ -82,7 +80,7 @@ func (store *feedbackStore) UpsertModelFeedback(_ context.Context, data reposito
 	feedback.ExecutionID = data.ExecutionID
 	feedback.StudyServiceJobID = data.StudyServiceJobID
 	store.feedbacks[data.ID] = feedback
-	return nil
+	return !exists, nil
 }
 
 func (store *feedbackStore) DeleteModelFeedback(_ context.Context, id string) error {
@@ -91,8 +89,7 @@ func (store *feedbackStore) DeleteModelFeedback(_ context.Context, id string) er
 }
 
 func (store *feedbackStore) InsertModelFeedbackAnswer(_ context.Context, data repositoryTypes.AddModelFeedbackAnswer) error {
-	store.nextAnswer++
-	id := fmt.Sprintf("answer-%d", store.nextAnswer)
+	id := data.ID
 	store.answers[id] = entity.ModelFeedbackAnswer{
 		ID: id, ModelFeedbackID: data.ModelFeedbackID, QuestionnaireID: data.QuestionnaireID,
 		QuestionnaireAnswerIDs: data.QuestionnaireAnswerIDs,

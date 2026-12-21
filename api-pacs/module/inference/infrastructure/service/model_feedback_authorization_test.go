@@ -38,9 +38,9 @@ type feedbackUpdateCommandRepository struct {
 	inserts []repositoryTypes.AddModelFeedbackAnswer
 }
 
-func (repository *feedbackUpdateCommandRepository) UpsertModelFeedback(_ context.Context, data repositoryTypes.UpsertModelFeedback) error {
+func (repository *feedbackUpdateCommandRepository) UpsertModelFeedback(_ context.Context, data repositoryTypes.UpsertModelFeedback) (bool, error) {
 	repository.upserts = append(repository.upserts, data)
-	return nil
+	return true, nil
 }
 
 func (repository *feedbackUpdateCommandRepository) DeleteModelFeedbackAnswer(_ context.Context, id string) error {

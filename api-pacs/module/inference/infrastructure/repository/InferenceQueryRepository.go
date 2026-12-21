@@ -537,8 +537,7 @@ func selectModelFeedbackForExecution(feedbacks []entity.ModelFeedback, execution
 		if preferredID != "" && feedback.ID == preferredID {
 			return feedback, true
 		}
-		if !found || feedback.UpdatedAt > selected.UpdatedAt ||
-			(feedback.UpdatedAt == selected.UpdatedAt && feedback.ID < selected.ID) {
+		if !found || feedback.Supersedes(selected) {
 			selected = feedback
 			found = true
 		}
@@ -585,7 +584,8 @@ func (repository *InferenceQueryRepository) SelectModelFeedbackAnswersByFeedback
 	return modelFeedbackAnswers, nil
 }
 
-// SelectModelFeedbacksByTenantID selects every model feedback of a tenant.
+// SelectModelFeedbacksByTenantID selects every current model feedback of a
+// tenant: of duplicate votes on one report, only the latest.
 // It uses a single-field equality query so no composite index is required.
 func (repository *InferenceQueryRepository) SelectModelFeedbacksByTenantID(ctx context.Context, tenantID string) ([]entity.ModelFeedback, error) {
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
@@ -617,7 +617,7 @@ func (repository *InferenceQueryRepository) SelectModelFeedbacksByTenantID(ctx c
 		modelFeedbacks = append(modelFeedbacks, item)
 	}
 
-	return modelFeedbacks, nil
+	return entity.CurrentModelFeedbacks(modelFeedbacks), nil
 }
 
 // modelFeedbackAnswersInChunkSize is the Firestore limit for "in" filters.

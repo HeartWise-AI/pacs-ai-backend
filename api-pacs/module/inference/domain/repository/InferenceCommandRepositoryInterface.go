@@ -78,5 +78,5 @@ type InferenceCommandRepositoryInterface interface {
 	// IncrementCandidateMissingPolls increments missing polls of an ingestion candidate
 	IncrementCandidateMissingPolls(ID string) error
 	// UpsertModelFeedback upserts model feedback
-	UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error
+	UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (created bool, err error)
 }
