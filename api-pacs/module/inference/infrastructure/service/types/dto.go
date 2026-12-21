@@ -175,6 +175,10 @@ type StudyServiceJob struct {
 	CreatedAt             *time.Time `json:"created_at"`
 	StartedAt             *time.Time `json:"started_at"`
 	CompletedAt           *time.Time `json:"completed_at"`
+
+	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
+	// and from a study-service that does not send it.
+	RetryOfJobID *string `json:"retry_of_job_id"`
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so
@@ -219,6 +223,9 @@ type StudyServiceLatestResult struct {
 	Best bool `json:"best,omitempty"`
 	// Labels of the run (PACS-447); absent from an older study-service.
 	Labels []string `json:"labels,omitempty"`
+
+	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
+	RetryOfJobID *string `json:"retryOfJobId"`
 }
 
 // StudyServiceLatestResults is the study-service latest-results envelope.
@@ -275,6 +282,10 @@ type HandleStudyServiceProcessingCallback struct {
 	StudyServiceJobID     string
 	StartedAt             *time.Time
 	CompletedAt           *time.Time
+
+	// RetryOfJobID is set when study-service started the job by itself for new
+	// series of a study it had skipped: the study-service job it retries.
+	RetryOfJobID string
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {

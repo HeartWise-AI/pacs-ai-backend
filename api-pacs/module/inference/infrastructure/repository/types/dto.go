@@ -211,6 +211,30 @@ const (
 
 // MarkInferenceIngestionProcessingRunCancelled records the first user
 // cancellation of an active run.
+// OpenSkipRetryRun names a study-service job (StudyServiceJobID) that runs the
+// skipped job RetryOfJobID again for the same candidate.
+type OpenSkipRetryRun struct {
+	TenantID          string
+	StudyInstanceUID  string
+	CandidateID       string
+	ModelName         string
+	StudyServiceJobID string
+	RetryOfJobID      string
+	// ExecutionID is used when the run is created.
+	ExecutionID string
+}
+
+// OpenSkipRetryRunResult has no run ID when the job retries nothing that is
+// stored as skipped; Reason then says why.
+type OpenSkipRetryRunResult struct {
+	RunID   string
+	Created bool
+	Reason  string
+	// NotYet: the retried execution is still open here, because its own skip has
+	// not arrived. The job must be reported again.
+	NotYet bool
+}
+
 type MarkInferenceIngestionProcessingRunCancelled struct {
 	ID                string    `db:"id"`
 	TenantID          string    `db:"tenant_id"`

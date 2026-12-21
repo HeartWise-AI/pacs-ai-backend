@@ -606,6 +606,14 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 	lastEventID := nonEmptyStringPointer(eventID)
 
 	processingRunID := strings.TrimSpace(data.ProcessingRunID)
+	if processingRunID == "" && strings.TrimSpace(data.RetryOfJobID) != "" {
+		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, modelName, data); err != nil {
+			return types.HandleStudyServiceProcessingCallbackResult{}, err
+		}
+		if processingRunID == "" {
+			return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+		}
+	}
 	if service.RequireProcessingRunID && processingRunID == "" {
 		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
 	}
@@ -1655,6 +1663,9 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 		}
 		if applied {
 			repaired = true
+			if strings.TrimSpace(job.Status) == string(entity.InferenceIngestionProcessingJobStatusSkipped) {
+				service.adoptSkipRetriesOfCandidate(ctx, run.TenantID, strings.TrimSpace(target.CandidateID))
+			}
 		}
 	}
 
@@ -1863,6 +1874,7 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 			repaired = true
 		}
 	}
+	service.adoptSkipRetries(ctx, candidate.ID, jobs)
 
 	return matched, repaired, nil
 }
@@ -2067,26 +2079,10 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		processingRunID = run.ID
 		processingExecutionID = execution.ID
 	}
-	status := strings.TrimSpace(job.Status)
-	if status == studyServiceJobStatusRetryWait {
-		// Between two attempts: to the gateway the model is still running.
-		status = string(entity.InferenceIngestionProcessingJobStatusRunning)
-	}
-	result, err := service.HandleStudyServiceProcessingCallback(ctx, types.HandleStudyServiceProcessingCallback{
-		CandidateID:           strings.TrimSpace(execution.CandidateID),
-		RequestID:             fmt.Sprintf("reconcile:%s:%s", strings.TrimSpace(execution.CandidateID), strings.TrimSpace(job.JobID)),
-		ProcessingRunID:       processingRunID,
-		ProcessingExecutionID: processingExecutionID,
-		StudyInstanceUID:      strings.TrimSpace(job.StudyInstanceUID),
-		ModelName:             strings.TrimSpace(job.ModelName),
-		ModelVersion:          trimmedPointerValue(job.ModelVersion),
-		Modality:              strings.TrimSpace(job.Modality),
-		Status:                status,
-		ErrorMessage:          job.ErrorMessage,
-		StudyServiceJobID:     strings.TrimSpace(job.JobID),
-		StartedAt:             job.StartedAt,
-		CompletedAt:           job.CompletedAt,
-	})
+	callback := reconciledStudyServiceCallback(strings.TrimSpace(execution.CandidateID), job)
+	callback.ProcessingRunID = processingRunID
+	callback.ProcessingExecutionID = processingExecutionID
+	result, err := service.HandleStudyServiceProcessingCallback(ctx, callback)
 	if err != nil {
 		return types.HandleStudyServiceProcessingCallbackResult{}, err
 	}
@@ -2101,6 +2097,30 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		job.Status,
 	)
 	return result, nil
+}
+
+// reconciledStudyServiceCallback is the callback study-service would send for
+// the listed state of a job, without the run of the job.
+func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJob) types.HandleStudyServiceProcessingCallback {
+	status := strings.TrimSpace(job.Status)
+	if status == studyServiceJobStatusRetryWait {
+		// Between two attempts: to the gateway the model is still running.
+		status = string(entity.InferenceIngestionProcessingJobStatusRunning)
+	}
+	return types.HandleStudyServiceProcessingCallback{
+		CandidateID:       candidateID,
+		RequestID:         fmt.Sprintf("reconcile:%s:%s", candidateID, strings.TrimSpace(job.JobID)),
+		RetryOfJobID:      trimmedPointerValue(job.RetryOfJobID),
+		StudyInstanceUID:  strings.TrimSpace(job.StudyInstanceUID),
+		ModelName:         strings.TrimSpace(job.ModelName),
+		ModelVersion:      trimmedPointerValue(job.ModelVersion),
+		Modality:          strings.TrimSpace(job.Modality),
+		Status:            status,
+		ErrorMessage:      job.ErrorMessage,
+		StudyServiceJobID: strings.TrimSpace(job.JobID),
+		StartedAt:         job.StartedAt,
+		CompletedAt:       job.CompletedAt,
+	}
 }
 
 var reconciliationManagedAttentionReasonCodes = []string{

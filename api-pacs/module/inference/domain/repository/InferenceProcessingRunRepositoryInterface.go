@@ -17,6 +17,8 @@ type InferenceProcessingRunRepositoryInterface interface {
 	// CreateProcessingRunPlan atomically freezes a run and its expected executions.
 	// Automatic requests reuse the active plan; manual requests conflict while a run is active.
 	CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error)
+	// OpenSkipRetryRun opens, or finds, the run of a study-service job that runs a skipped execution again.
+	OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error)
 	// SelectActiveProcessingRun returns the tenant-scoped non-terminal run for a study.
 	SelectActiveProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
 	// SelectProcessingRun returns one tenant-scoped processing run by ID.

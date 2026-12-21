@@ -62,6 +62,7 @@ func TestStudyServiceProcessingCallbackMapsOrderedEventContract(t *testing.T) {
 		"study_instance_uid":"1.2.3.4",
 		"processing_run_id":"run-123",
 		"processing_execution_id":"execution-123",
+		"retry_of_job_id":" python-job-122 ",
 		"model_name":"PanEcho",
 		"model_version":"1.0.0",
 		"modality":"echocardiogram",
@@ -88,6 +89,7 @@ func TestStudyServiceProcessingCallbackMapsOrderedEventContract(t *testing.T) {
 	require.Equal(t, "retrieval-123", service.input.RetrievalAttemptID)
 	require.Equal(t, "run-123", service.input.ProcessingRunID)
 	require.Equal(t, "execution-123", service.input.ProcessingExecutionID)
+	require.Equal(t, "python-job-122", service.input.RetryOfJobID)
 	require.Equal(t, "1.2.3.4", service.input.StudyInstanceUID)
 	require.Equal(t, "python-job-123", service.input.StudyServiceJobID)
 	require.Equal(t, time.Date(2026, 8, 5, 12, 3, 4, 0, time.UTC), *service.input.OccurredAt)

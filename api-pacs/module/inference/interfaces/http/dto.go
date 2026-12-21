@@ -253,6 +253,10 @@ type StudyServiceProcessingCallbackRequest struct {
 	StudyServiceJobID     string                                            `json:"study_service_job_id" validate:"required"`
 	StartedAt             *string                                           `json:"started_at"`
 	CompletedAt           *string                                           `json:"completed_at"`
+
+	// RetryOfJobID is the skipped study-service job this one runs again; only
+	// jobs study-service started by itself carry it.
+	RetryOfJobID *string `json:"retry_of_job_id" validate:"omitempty,max=50"`
 }
 
 type GetContainerInfoResponse struct {

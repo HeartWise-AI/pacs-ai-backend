@@ -188,3 +188,23 @@ FROM (
     ORDER BY candidates.id
 ) stale;
 COMMIT;
+
+-- 5. A skipped study that study-service runs again by itself gets a run of its
+--    own (id skip-retry-<job>, entity.SkipRetryRunID), because the skipped
+--    execution is final. It holds one model, and its study may have another
+--    study-wide run open, or several retries, so like a viewer run it does not
+--    count as the study's one open run. The build holds back writes to the runs
+--    for one scan of the table and never for more than 2 s.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS uq_ingestion_processing_runs_active_study_new;
+LOCK TABLE ingestion_processing_runs IN SHARE MODE;
+SET LOCAL statement_timeout = '2s';
+CREATE UNIQUE INDEX uq_ingestion_processing_runs_active_study_new
+    ON ingestion_processing_runs (tenant_id, study_instance_uid)
+    WHERE phase <> 'TERMINAL' AND run_trigger <> 'VIEWER_REQUEST' AND id NOT LIKE 'skip-retry-%';
+SET LOCAL statement_timeout = 0;
+DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
+ALTER INDEX uq_ingestion_processing_runs_active_study_new
+    RENAME TO uq_inference_ingestion_processing_runs_active_study;
+COMMIT;

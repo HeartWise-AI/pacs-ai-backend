@@ -1,4 +1,32 @@
 -- The repaired rows keep their repaired state.
+
+-- The index of 000009 allows one open study-wide run per study: a retry of a
+-- skipped study that is open beside another one is closed first.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+CREATE TEMP TABLE conflicting_skip_retries AS
+SELECT retry.id FROM ingestion_processing_runs retry
+WHERE retry.id LIKE 'skip-retry-%' AND retry.phase <> 'TERMINAL'
+  AND EXISTS (
+      SELECT 1 FROM ingestion_processing_runs other
+      WHERE other.tenant_id = retry.tenant_id AND other.study_instance_uid = retry.study_instance_uid
+        AND other.phase <> 'TERMINAL' AND other.run_trigger <> 'VIEWER_REQUEST'
+        AND other.id <> retry.id AND (other.id NOT LIKE 'skip-retry-%' OR other.id < retry.id));
+UPDATE ingestion_processing_runs
+SET phase = 'TERMINAL', outcome = 'FAILED', completed_at = CURRENT_TIMESTAMP, version = version + 1
+WHERE id IN (SELECT id FROM conflicting_skip_retries);
+UPDATE ingestion_processing_jobs
+SET status = 'failed', completed_at = CURRENT_TIMESTAMP,
+    error_message = 'Closed by a database rollback; the result is in study-service'
+WHERE processing_run_id IN (SELECT id FROM conflicting_skip_retries)
+  AND status IN ('pending', 'queued', 'running');
+DROP TABLE conflicting_skip_retries;
+DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
+CREATE UNIQUE INDEX uq_inference_ingestion_processing_runs_active_study
+    ON ingestion_processing_runs (tenant_id, study_instance_uid)
+    WHERE phase <> 'TERMINAL' AND run_trigger <> 'VIEWER_REQUEST';
+COMMIT;
+
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 DROP TRIGGER IF EXISTS trigger_refresh_candidate_rollup_from_run ON ingestion_processing_runs;
