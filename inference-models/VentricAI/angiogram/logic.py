@@ -154,7 +154,7 @@ def supported_additional_metadata() -> list[dict]:
 
 EMPTY_AI = {"values": {}, "sources": {}, "warnings": [], "counts": {}}
 COUNT_LIMITS = {"stenosis_severe": len(spec.STENOSIS_SEGMENTS), "stenosis_possible": len(spec.STENOSIS_SEGMENTS),
-                "calcif_segments_aki": 15, "calcif_segments_macehf": 15}
+                "calcif_segments_aki": 15, "calcif_segments_macehf": 13}
 
 
 def model_values(values: dict[str, float], ai: Optional[dict] = None) -> dict[str, float]:

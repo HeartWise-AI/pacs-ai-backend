@@ -180,3 +180,121 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
     edited = copy.deepcopy(stored)
     edited["predictions"]["aiInputs"]["counts"]["stenosis_severe"] = 30
     assert client.post("/inference/render-report", json={"result": edited}).status_code != 200
+
+
+def _jepa(result):
+    return {"jepa": {**upstream_results()["jepa"], "result": result}}
+
+
+def test_a_single_side_run_leaves_the_unassessed_values_blank():
+    # left-only run: the side check marks the right coronary segments not assessed and forces their calls to False
+    result = jepa_result(prob=0.25, calcif=0.2)
+    right = {"prox_rca", "mid_rca", "dist_rca", "pda", "posterolateral"}
+    for name, seg in result["predictions"]["segments"].items():
+        if name in right:
+            seg.update(assessed=False, cto=False, thrombus=False, significant=False, calcif=False)
+            seg.pop("display_state")
+    result["predictions"]["side_check"] = {"not_assessed_side": "right"}
+    cols, sources, warnings, counts = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_stenosis_burden"])
+    for ver in upstream.VERSIONS:
+        heads = {upstream._segment_name(h) for rule in ("calcif_burden", "occlusion_any", "thrombus_any")
+                 for h in upstream.AI_RULES[ver][rule]["heads"]}
+        assert heads & right, "every rule reads a right coronary segment"
+        for column in ("calcif_burden", "occlusion_any", "thrombus_any"):
+            assert math.isnan(cols[f"ai_{column}_{ver}"]), (ver, column)   # never a phantom sum or a false "No"
+    assert any("right coronary side was not assessed" in w for w in warnings)
+    assert "jepa" in sources and counts == {}
+
+
+def test_a_jepa_value_that_is_not_true_false_is_not_read_as_no():
+    result = jepa_result()
+    occlusion_head = upstream._segment_name(upstream.AI_RULES["aki"]["occlusion_any"]["heads"][0])
+    result["predictions"]["segments"][occlusion_head]["cto"] = None
+    cols, _, warnings, _ = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_occlusion_any_aki"])
+    assert cols["ai_thrombus_any_aki"] == 0.0 and cols["ai_stenosis_burden"] == pytest.approx(0.17)
+    assert any("total occlusion (AKI) not used" in w and "cto is not true/false" in w for w in warnings)
+
+
+def test_an_older_jepa_result_without_lesion_heads_keeps_its_stenosis_burden():
+    result = jepa_result()
+    for seg in result["predictions"]["segments"].values():
+        for key in ("calcif_prob", "cto", "thrombus"):
+            del seg[key]
+    cols, sources, warnings, _ = upstream.derive(_jepa(result))
+    assert cols["ai_stenosis_burden"] == pytest.approx(0.17) and "jepa" in sources
+    assert all(math.isnan(cols[f"ai_{c}_{v}"]) for v in upstream.VERSIONS
+               for c in ("calcif_burden", "occlusion_any", "thrombus_any"))
+    assert any("calcification burden (AKI) not used" in w for w in warnings)
+    assert not any("side was not assessed" in w for w in warnings)
+
+
+def test_a_run_without_video_or_a_missing_segment_is_reported():
+    _, _, warnings, _ = upstream.derive(_jepa(jepa_result(n_videos=0)))
+    assert warnings == ["DeepCORO-JEPA: the run read no video; its values are not used"]
+    _, _, warnings, _ = upstream.derive(_jepa(jepa_result(drop="mid_lad")))
+    assert any("stenosis burden not used, segment mid_lad missing" in w for w in warnings)
+
+
+@pytest.mark.parametrize("code", ["not_found", "not_completed", "not_allowed", "unavailable", "something-else"])
+def test_a_run_api_pacs_could_not_use_is_reported(code):
+    cols, sources, warnings, _ = upstream.derive({"cathef": {"error": code}, "deeprv": upstream_results()["deeprv"]})
+    assert "cathef" not in sources and "ai_lvef_pct_aki" not in cols
+    assert len(warnings) == 1 and warnings[0].startswith("CathEF-CLIP: the selected run")
+    assert code not in warnings[0] or code in upstream.REFUSALS   # an unknown code is never echoed into the report
+
+
+def test_a_typed_calcification_burden_must_fit_both_models():
+    fields = json.loads((ROOT / "models" / "fields.json").read_text())
+    calcif = next(f for f in fields["fields"] if f["id"] == "ai_calcif_burden")
+    hi = min(spec.FEATURES[c].si_range[1] for c in calcif["columns"])
+    assert calcif["range"] == f"0–{hi:g}"
+    info = json.dumps(json.loads((ROOT / "data" / "model_info.json").read_text()), ensure_ascii=False)
+    assert f"Calcification burden (0–{hi:g})" in info and "0–15" not in info
+    assert logic.COUNT_LIMITS["calcif_segments_macehf"] == len(upstream.AI_RULES["macehf"]["calcif_burden"]["heads"])
+
+
+def test_the_real_jepa_no_video_answer_is_reported_as_no_video():
+    cols, sources, warnings, _ = upstream.derive(_jepa(
+        {"diagnosis": "No video could be extracted from the current DICOM series", "predictions": {}}))
+    assert warnings == ["DeepCORO-JEPA: the run read no video; its values are not used"]
+    assert all(math.isnan(v) for v in cols.values()) and "jepa" in sources
+
+
+def test_every_flag_is_checked_even_after_a_yes():
+    result = jepa_result()
+    heads = [upstream._segment_name(h) for h in upstream.AI_RULES["aki"]["occlusion_any"]["heads"]]
+    result["predictions"]["segments"][heads[0]]["cto"] = True
+    result["predictions"]["segments"][heads[-1]]["cto"] = None
+    cols, _, warnings, _ = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_occlusion_any_aki"])
+    assert any("total occlusion (AKI) not used" in w for w in warnings)
+
+
+@pytest.mark.parametrize("code", [{"code": "not_found"}, ["x"], 3])
+def test_an_error_that_is_not_a_known_string_is_a_fixed_warning(code):
+    _, sources, warnings, _ = upstream.derive({"cathef": {"jobId": "job-c", "error": code}})
+    assert not sources and warnings == ["CathEF-CLIP: " + upstream.REFUSALS["unavailable"]]
+
+
+@pytest.mark.parametrize("code", [None, ""])
+def test_an_empty_error_does_not_refuse_a_result(code):
+    cols, sources, warnings, _ = upstream.derive({"cathef": {**upstream_results()["cathef"], "error": code}})
+    assert warnings == [] and "cathef" in sources and cols["ai_lvef_pct_aki"] == 54.2
+
+
+def test_a_segment_only_one_version_reads_names_that_version(client):
+    aki_only = sorted({upstream._segment_name(h) for h in upstream.AI_RULES["aki"]["calcif_burden"]["heads"]}
+                      - {upstream._segment_name(h) for h in upstream.AI_RULES["macehf"]["calcif_burden"]["heads"]})
+    assert aki_only, "the AKI rules read a segment the MACE/HF rules do not"
+    result = jepa_result()
+    del result["predictions"]["segments"][aki_only[0]]["calcif_prob"]
+    cols, _, warnings, _ = upstream.derive(_jepa(result))
+    assert math.isnan(cols["ai_calcif_burden_aki"]) and cols["ai_calcif_burden_macehf"] == pytest.approx(13 * 0.002)
+    assert any("calcification burden (AKI) not used" in w for w in warnings)
+    assert not any("MACE/HF" in w for w in warnings)
+    # the preview shows the value the MACE/HF model uses rather than blank
+    r = client.post("/inference/derive-inputs", json={"upstreamResults": _jepa(result)})
+    field = r.json()["data"]["fields"]["ai_calcif_burden"]
+    assert field["value"] == pytest.approx(13 * 0.002) and field["columns"]["ai_calcif_burden_aki"] is None

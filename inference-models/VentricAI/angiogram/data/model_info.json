@@ -4,7 +4,7 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Angiogram",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "releaseChannel": "local",
   "resources": {
     "gpuRequired": true,
@@ -205,11 +205,11 @@
     },
     {
       "id": "ai_calcif_burden",
-      "name": "Calcification burden (0–15)",
+      "name": "Calcification burden (0–13)",
       "type": "number",
       "required": false,
       "label": "Calcification burden",
-      "unit": "0–15",
+      "unit": "0–13",
       "group": "ai",
       "groupLabel": "AI angiography"
     },
