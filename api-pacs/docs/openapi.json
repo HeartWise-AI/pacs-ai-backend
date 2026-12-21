@@ -219,6 +219,31 @@
         }
       }
     },
+    "/iam/logout": {
+      "post": {
+        "tags": [
+          "iam"
+        ],
+        "summary": "Logout Tenant User",
+        "description": "Ends the session that authenticates this request. The token stops working at once on every route, including the DICOMweb proxy. The request never extends the session. Other sessions of the user are kept. No request body.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session ended"
+          },
+          "401": {
+            "description": "The session is already expired, revoked or unknown"
+          },
+          "503": {
+            "description": "The session store is unavailable; the session may still be active, so try again"
+          }
+        }
+      }
+    },
     "/iam/forgot-password": {
       "post": {
         "tags": ["iam"],

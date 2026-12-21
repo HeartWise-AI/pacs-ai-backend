@@ -85,7 +85,6 @@ func TestServerIssuedSessionAuthorizesAndRawRedisWriteDoesNot(t *testing.T) {
 	copiedToken := "copied-server-session"
 	require.NoError(t, attacker.Set(copiedToken, serverRecord, time.Minute).Err())
 	assertForgedSessionRejected(t, middleware.TokenSessionAuthGuard, copiedToken)
-	assertForgedSessionRejected(t, middleware.TokenSessionOrthancProxyAuthGuard, copiedToken)
 
 	for _, roleName := range []string{iamentity.OwnerRole, iamentity.AdminRole, iamentity.UserRole} {
 		token := "forged-" + strings.ToLower(roleName)
@@ -100,9 +99,6 @@ func TestServerIssuedSessionAuthorizesAndRawRedisWriteDoesNot(t *testing.T) {
 
 		t.Run("token-guard-"+roleName, func(t *testing.T) {
 			assertForgedSessionRejected(t, middleware.TokenSessionAuthGuard, token)
-		})
-		t.Run("orthanc-proxy-guard-"+roleName, func(t *testing.T) {
-			assertForgedSessionRejected(t, middleware.TokenSessionOrthancProxyAuthGuard, token)
 		})
 	}
 

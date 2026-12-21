@@ -1065,6 +1065,11 @@ func (controller *UserCommandController) UpdateTenantUserPassword(w http.Respons
 			// Not 401: the session is valid, only the current password is wrong.
 			httpCode = http.StatusForbidden
 			errorMsg = "Current password is incorrect."
+		case errors.SessionRevoked:
+			// The password is changed, but the user was revoked meanwhile.
+			httpCode = http.StatusUnauthorized
+			errorMsg = "Your password was changed. Please sign in again."
+			code = errors.UnauthorizedAccess
 		case errors.LoginChallengeRequired, errors.TurnstileInvalid:
 			httpCode = http.StatusForbidden
 			errorMsg = "Too many failed attempts. Sign in again to change your password."

@@ -21,7 +21,6 @@ import (
 	accessEntity "api-pacs/module/access/domain/entity"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
-	iamServiceTypes "api-pacs/module/iam/infrastructure/service/types"
 	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
@@ -207,7 +206,7 @@ type keptSessions struct {
 	iamApplication.IAMCommandServiceInterface
 }
 
-func (*keptSessions) SetTokenSession(context.Context, iamServiceTypes.SetTokenSession) error {
+func (*keptSessions) RefreshTokenSession(context.Context, string, iamEntity.TokenSession) error {
 	return nil
 }
 
@@ -248,7 +247,7 @@ func newUploadWorkspace(owners *evidenceOwnership, users ...workspaceUser) *uplo
 	controller := &orthancREST.OrthancUploadController{Uploads: workspace.uploads}
 	router := chi.NewRouter()
 	router.Group(func(r chi.Router) {
-		r.Use(middleware.TokenSessionOrthancProxyAuthGuard)
+		r.Use(middleware.TokenSessionAuthGuard)
 		r.Use(middleware.PolicyAcceptanceGuard)
 		r.Handle("/proxy/orthanc/dicom-web/*", proxy.DICOMWebProxy())
 	})

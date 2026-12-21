@@ -84,10 +84,6 @@ func (query *tenantASessionQuery) GetSessionToken(_ context.Context, token strin
 	}, nil
 }
 
-func (query *tenantSessionQuery) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
 type acceptedPolicyQuery struct {
 	userApplication.UserQueryServiceInterface
 }
@@ -99,6 +95,7 @@ func (query *acceptedPolicyQuery) GetPolicyStatus(context.Context, string, strin
 // dicomWebRouter mounts the same guards and proxy as router.go.
 func dicomWebRouter(tenantID, userID, token string) http.Handler {
 	middleware := &iamMiddleware.IAMMiddleware{
+		IAMCommandServiceInterface: &keptSessions{},
 		IAMQueryServiceInterface: &tenantASessionQuery{
 			tenantID: tenantID,
 			userID:   userID,
@@ -119,7 +116,7 @@ func dicomWebRouter(tenantID, userID, token string) http.Handler {
 	router := chi.NewRouter()
 	router.Route("/proxy", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.TokenSessionOrthancProxyAuthGuard)
+			r.Use(middleware.TokenSessionAuthGuard)
 			r.Use(middleware.PolicyAcceptanceGuard)
 			r.Handle("/orthanc/dicom-web/*", requestbody.WithReadDeadline(readTimeout)(limited))
 		})

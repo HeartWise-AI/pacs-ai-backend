@@ -111,6 +111,9 @@ func (query *loginTestUserQuery) GetTenantUserByID(context.Context, string, stri
 
 type loginTestRepository struct {
 	iamRepository.IAMCommandRepositoryInterface
+	epoch        int64
+	epochErr     error
+	refreshState iamEntity.SessionState
 	setErr       error
 	deleteErr    error
 	setCalls     int
@@ -123,6 +126,18 @@ func (repository *loginTestRepository) SetTokenSession(data iamRepositoryTypes.S
 	repository.setCalls++
 	repository.session = data
 	return repository.setErr
+}
+
+func (repository *loginTestRepository) GetRevocationSequence() (int64, error) {
+	return repository.epoch, repository.epochErr
+}
+
+func (repository *loginTestRepository) RefreshTokenSession(string, iamEntity.TokenSession) (iamEntity.SessionState, error) {
+	return repository.refreshState, nil
+}
+
+func (repository *loginTestRepository) GetUserSessionEpoch(string, string) (int64, error) {
+	return repository.epoch, repository.epochErr
 }
 
 func (repository *loginTestRepository) DeleteTokenSession(token string) error {
@@ -397,4 +412,33 @@ func TestLoginTenantUserRollsBackSessionWhenAccountResetFails(t *testing.T) {
 	require.Equal(t, 1, repository.setCalls)
 	require.Equal(t, 1, repository.deleteCalls)
 	require.Equal(t, repository.session.SessionID, repository.deletedToken)
+}
+
+func TestLoginIssuesTheSessionUnderTheUsersEpoch(t *testing.T) {
+	service, _, _, _, repository := newLoginTestService()
+	repository.epoch = 7
+
+	_, err := service.LoginTenantUser(t.Context(), testLoginInput())
+
+	require.NoError(t, err)
+	require.EqualValues(t, 7, repository.session.Epoch)
+}
+
+func TestLoginFailsClosedWhenTheEpochCannotBeRead(t *testing.T) {
+	service, _, _, _, repository := newLoginTestService()
+	repository.epochErr = errors.New("redis unavailable")
+
+	_, err := service.LoginTenantUser(t.Context(), testLoginInput())
+
+	requireLoginError(t, err, apiError.LoginProtectionUnavailable, false)
+	require.Zero(t, repository.setCalls)
+}
+
+func TestRefreshAcceptsOnlyAnActiveSession(t *testing.T) {
+	service, _, _, _, repository := newLoginTestService()
+	for _, state := range iamEntity.SessionStates {
+		repository.refreshState = state
+		err := service.RefreshTokenSession(t.Context(), "session", iamEntity.TokenSession{})
+		require.Equal(t, state == iamEntity.SessionActive, err == nil, state)
+	}
 }

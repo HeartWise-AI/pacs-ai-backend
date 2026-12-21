@@ -410,6 +410,7 @@ func (router *router) InitRouter() *chi.Mux {
 			// iam module
 			r.Route("/iam", func(r chi.Router) {
 				r.Post("/login", iamCommandController.LoginTenantUser)
+				r.Post("/logout", iamCommandController.LogoutTenantUser)
 				r.Post("/forgot-password", iamCommandController.ForgotTenantUserPassword)
 				r.Post("/verify-email", iamCommandController.VerifyTenantUserEmail)
 				mountIAMHandoffRoutes(r, iamMiddleware.TokenSessionAuthGuard, iamHandoffHandlers{
@@ -728,7 +729,7 @@ func (router *router) InitRouter() *chi.Mux {
 
 			// protected routes
 			r.Group(func(r chi.Router) {
-				r.Use(iamMiddleware.TokenSessionOrthancProxyAuthGuard)
+				r.Use(iamMiddleware.TokenSessionAuthGuard)
 				r.Use(iamMiddleware.PolicyAcceptanceGuard)
 
 				dicomWebProxy := requestbody.LimitWithScope(requestbody.PositiveInt64FromEnvironment(

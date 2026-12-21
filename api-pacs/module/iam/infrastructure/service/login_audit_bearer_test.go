@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func TestLoginAuditRecordIsNotAReusableBearer(t *testing.T) {
 		r.Get("/me", currentUser)
 	})
 	proxyRouter := chi.NewRouter()
-	proxyRouter.With(middleware.TokenSessionOrthancProxyAuthGuard).Get("/proxy/orthanc/dicom-web/studies", func(w http.ResponseWriter, _ *http.Request) {
+	proxyRouter.With(middleware.TokenSessionAuthGuard).Get("/proxy/orthanc/dicom-web/studies", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	api := apiPrefix(userRouter)
@@ -87,7 +88,8 @@ func TestLoginAuditRecordIsNotAReusableBearer(t *testing.T) {
 	me := requestWithBearer(api, "/api/v1/user/me", sessionToken)
 	require.Equal(t, http.StatusOK, me.Code)
 	require.Contains(t, me.Body.String(), owner.user.Email)
-	require.Equal(t, 2, sessions.sets)
+	require.Equal(t, 1, sessions.sets)
+	require.Equal(t, 1, sessions.extends)
 	require.Equal(t, time.Duration(iamEntity.ExpireTimeInSeconds)*time.Second, sessions.ttl(sessionToken))
 
 	orthanc := requestWithBearer(proxy, "/api/proxy/orthanc/dicom-web/studies", sessionToken)
@@ -138,6 +140,8 @@ type scriptRedis struct {
 	keys map[string]string
 	ttls map[string]time.Duration
 	sets int
+	// extends counts refreshes, which never write the session itself.
+	extends int
 }
 
 func newScriptRedis() *scriptRedis {
@@ -154,23 +158,43 @@ func (redis *scriptRedis) Get(key string) (string, error) {
 	return value, nil
 }
 
-func (redis *scriptRedis) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {
+// SetIfCurrent follows the script in RedisDBHandler.
+func (redis *scriptRedis) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	if _, blocked := redis.keys[blockingKey]; blocked {
-		return false, nil
+		return redisTypes.KeyBlocked, nil
 	}
-	switch typed := val.(type) {
-	case []byte:
-		redis.keys[key] = string(typed)
-	case string:
-		redis.keys[key] = typed
-	default:
-		redis.keys[key] = fmt.Sprint(typed)
+	epoch, ok := redis.keys[counterKey]
+	if !ok {
+		epoch = "0"
 	}
+	if _, taken := redis.keys[key]; taken || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.KeyOutdated, nil
+	}
+	redis.keys[key] = fmt.Sprintf("%s", val)
 	redis.ttls[key] = exp
 	redis.sets++
-	return true, nil
+	return redisTypes.KeyWritten, nil
+}
+
+// ExtendIfCurrent follows the script in RedisDBHandler.
+func (redis *scriptRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	if _, ok := redis.keys[key]; !ok {
+		return redisTypes.KeyMissing, nil
+	}
+	epoch, ok := redis.keys[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	if _, blocked := redis.keys[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.KeyOutdated, nil
+	}
+	redis.ttls[key] = exp
+	redis.extends++
+	return redisTypes.KeyWritten, nil
 }
 
 func (redis *scriptRedis) ttl(key string) time.Duration {

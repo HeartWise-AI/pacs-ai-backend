@@ -314,6 +314,7 @@ func (k *kernel) RegisterIAMRESTCommandController() iamREST.IAMCommandController
 
 	controller := iamREST.IAMCommandController{
 		IAMCommandServiceInterface: service,
+		IAMQueryServiceInterface:   k.iamQueryServiceContainer(),
 		TrustedProxyCIDRs:          trustedProxyCIDRs,
 	}
 

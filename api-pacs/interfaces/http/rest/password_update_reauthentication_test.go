@@ -427,11 +427,7 @@ func (sessions *passwordReauthSessions) GetSessionToken(_ context.Context, key s
 	return sessions.session, nil
 }
 
-func (sessions *passwordReauthSessions) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
-func (sessions *passwordReauthSessions) SetTokenSession(context.Context, iamServiceTypes.SetTokenSession) error {
+func (sessions *passwordReauthSessions) RefreshTokenSession(context.Context, string, iamEntity.TokenSession) error {
 	return nil
 }
 
@@ -451,8 +447,8 @@ func (sessions *passwordReauthSessions) LoginTenantUser(context.Context, iamServ
 	return "", errors.New(apiError.UnauthorizedAccess)
 }
 
-func (sessions *passwordReauthSessions) RevokeUserSessions(context.Context, string, string) error {
-	return errors.New(apiError.ForbiddenAccess)
+func (sessions *passwordReauthSessions) RevokeUserSessions(context.Context, string, string) (int64, error) {
+	return 0, errors.New(apiError.ForbiddenAccess)
 }
 
 func (sessions *passwordReauthSessions) ReleaseUserAccessTransition(context.Context, string, string, string) error {
@@ -506,9 +502,19 @@ func (repository *passwordReauthLoginRepository) SetTokenSession(data iamReposit
 	return nil
 }
 
+func (repository *passwordReauthLoginRepository) GetRevocationSequence() (int64, error) {
+	return 0, nil
+}
+
+func (repository *passwordReauthLoginRepository) GetUserSessionEpoch(string, string) (int64, error) {
+	return 0, nil
+}
+
 func (repository *passwordReauthLoginRepository) DeleteTokenSession(string) error { return nil }
 
-func (repository *passwordReauthLoginRepository) RevokeUserSessions(string, string) error { return nil }
+func (repository *passwordReauthLoginRepository) RevokeUserSessions(string, string) (int64, error) {
+	return 0, nil
+}
 
 func (repository *passwordReauthLoginRepository) ClearUserSuspension(string, string) error {
 	return nil

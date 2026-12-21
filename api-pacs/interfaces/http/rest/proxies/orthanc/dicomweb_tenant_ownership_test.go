@@ -162,13 +162,14 @@ func onePerStudy(instances []cachedInstance) []cachedInstance {
 // ownedRouter mounts the proxy with an ownership store, signed in as tenantID.
 func ownedRouter(tenantID string, ownership repository.OrthancTenantStudyRepositoryInterface) http.Handler {
 	middleware := &iamMiddleware.IAMMiddleware{
-		IAMQueryServiceInterface:  &tenantASessionQuery{tenantID: tenantID, userID: "user-" + tenantID, token: "session-" + tenantID},
-		UserQueryServiceInterface: &acceptedPolicyQuery{},
+		IAMCommandServiceInterface: &keptSessions{},
+		IAMQueryServiceInterface:   &tenantASessionQuery{tenantID: tenantID, userID: "user-" + tenantID, token: "session-" + tenantID},
+		UserQueryServiceInterface:  &acceptedPolicyQuery{},
 	}
 	router := chi.NewRouter()
 	router.Route("/proxy", func(r chi.Router) {
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.TokenSessionOrthancProxyAuthGuard)
+			r.Use(middleware.TokenSessionAuthGuard)
 			r.Use(middleware.PolicyAcceptanceGuard)
 			r.Handle("/orthanc/dicom-web/*", (&OrthancProxy{TenantStudies: ownership}).DICOMWebProxy())
 		})
