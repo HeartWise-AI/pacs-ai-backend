@@ -19,6 +19,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository/types"
+	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 )
 
 // InferenceQueryRepository handles the inference query repository logic
@@ -324,6 +325,10 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 	if len(data.StudyInstanceUIDs) > 0 {
 		studyFilter = "AND candidates.study_instance_uid = ANY(:study_instance_uids)"
 		args["study_instance_uids"] = pq.Array(data.StudyInstanceUIDs)
+	}
+	if data.PrivateFrom != nil {
+		studyFilter += " AND " + orthancRepository.ResultsVisibleSQL("candidates.study_instance_uid")
+		args["results_viewer"] = data.PrivateFrom.UserID
 	}
 
 	stmt := fmt.Sprintf(`

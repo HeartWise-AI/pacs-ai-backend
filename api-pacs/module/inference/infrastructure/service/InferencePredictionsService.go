@@ -61,8 +61,9 @@ type PredictionsUserDirectory interface {
 // exam with the latest execution of each model, earlier executions on
 // demand, and a CSV export of the runs.
 type InferencePredictionsService struct {
-	// ResultVisibility hides the history of a study whose results the user may
-	// not read (another user's private upload). Nil disables the check.
+	// ResultVisibility hides the studies whose results the user may not read
+	// (another user's private upload) from the history, the lists and the
+	// exports. Nil disables the check.
 	ResultVisibility StudyResultVisibility
 	Repository       repository.InferencePredictionsRepositoryInterface
 	// Users is optional; without it (or when it fails) names are left null.
@@ -222,9 +223,17 @@ func buildPredictionsQuery(data types.ListPredictions, maximumLimit int, stalled
 	return query, nil
 }
 
+// predictionsQuery is buildPredictionsQuery for the signed-in user of ctx:
+// every list and export goes through it, so none shows a private upload.
+func (service *InferencePredictionsService) predictionsQuery(ctx context.Context, data types.ListPredictions, maximumLimit int) (predictionsQuery, error) {
+	query, err := buildPredictionsQuery(data, maximumLimit, service.stalledBefore())
+	query.exams.PrivateFrom = privateFrom(ctx, service.ResultVisibility)
+	return query, err
+}
+
 // ListPredictions returns one page of exams for the requested view.
 func (service *InferencePredictionsService) ListPredictions(ctx context.Context, data types.ListPredictions) (types.PredictionsPage, error) {
-	query, err := buildPredictionsQuery(data, maximumPredictionsPageSize, service.stalledBefore())
+	query, err := service.predictionsQuery(ctx, data, maximumPredictionsPageSize)
 	if err != nil {
 		return types.PredictionsPage{}, err
 	}

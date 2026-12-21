@@ -354,8 +354,10 @@ type ListInferenceIngestionCandidates struct {
 type ListWorklistStudyStatuses struct {
 	TenantID          string
 	StudyInstanceUIDs []string
-	Limit             int
-	Offset            int
+	// PrivateFrom: see ListPredictionExams.
+	PrivateFrom *ResultsViewer
+	Limit       int
+	Offset      int
 }
 
 // WorklistStudyStatus is the repository projection for one logical study and

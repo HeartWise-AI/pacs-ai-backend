@@ -10,6 +10,7 @@ import (
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/infrastructure/repository/types"
+	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 )
 
 // InferencePredictionsRepository reads the AI Predictions page: exams with
@@ -137,6 +138,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 	if data.RestrictToStudies {
 		scope += ` AND r.study_instance_uid = ANY(:study_instance_uids)`
 	}
+	if data.PrivateFrom != nil {
+		scope += ` AND ` + orthancRepository.ResultsVisibleSQL("r.study_instance_uid")
+	}
 	status, err := predictionsStatusFragment(data.Status)
 	if err != nil {
 		return "", nil, err
@@ -148,6 +152,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 		"stalled_before":       data.StalledBefore,
 		"limit":                data.Limit,
 		"offset":               data.Offset,
+	}
+	if data.PrivateFrom != nil {
+		args["results_viewer"] = data.PrivateFrom.UserID
 	}
 	if data.RestrictToStudies {
 		args["study_instance_uids"] = pq.Array(data.StudyInstanceUIDs)
