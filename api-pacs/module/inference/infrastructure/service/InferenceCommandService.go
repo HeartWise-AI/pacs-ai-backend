@@ -1620,6 +1620,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	}
 
 	repaired := false
+	findings := processingReconciliationAttentionFindings{}
 	for _, target := range targets {
 		jobID := strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID))
 		if jobID == "" {
@@ -1636,11 +1637,11 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			continue
 		}
 		applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+		var conflictErr *processingReconciliationStateConflictError
+		if errors.As(applyErr, &conflictErr) {
+			applied, applyErr = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, &findings, metrics)
+		}
 		if applyErr != nil {
-			var conflictErr *processingReconciliationStateConflictError
-			if errors.As(applyErr, &conflictErr) {
-				return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired, metrics)
-			}
 			return true, repaired, applyErr
 		}
 		if applied {
@@ -1660,11 +1661,11 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				continue
 			}
 			applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+			var conflictErr *processingReconciliationStateConflictError
+			if errors.As(applyErr, &conflictErr) {
+				applied, applyErr = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, &findings, metrics)
+			}
 			if applyErr != nil {
-				var conflictErr *processingReconciliationStateConflictError
-				if errors.As(applyErr, &conflictErr) {
-					return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired, metrics)
-				}
 				return true, repaired, applyErr
 			}
 			if applied {
@@ -1678,7 +1679,6 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 		appendFallbackTarget(target)
 	}
 
-	findings := processingReconciliationAttentionFindings{}
 	for candidateID, candidateTargets := range fallbackTargetsByCandidate {
 		candidate, candidateErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionCandidateByID(candidateID)
 		if candidateErr != nil {
@@ -1688,12 +1688,10 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			return true, repaired, fmt.Errorf("reconciliation candidate tenant mismatch for run %s", run.ID)
 		}
 
-		matched, candidateRepaired, reconcileErr := service.reconcileProcessingRunCandidate(ctx, run, candidate, candidateTargets)
+		matched, candidateRepaired, reconcileErr := service.reconcileProcessingRunCandidate(
+			ctx, run, candidate, candidateTargets, now, config, &findings, metrics,
+		)
 		if reconcileErr != nil {
-			var conflictErr *processingReconciliationStateConflictError
-			if errors.As(reconcileErr, &conflictErr) {
-				return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired || candidateRepaired, metrics)
-			}
 			return true, repaired, reconcileErr
 		}
 		repaired = repaired || candidateRepaired
@@ -1722,7 +1720,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 					repaired = repaired || closed
 					continue
 				}
-				if neverSentCloseDue(run, target, now, config) {
+				if neverSentCloseDue(run, candidate, target, now, config) {
 					closed, closeErr := service.closeStuckExecution(ctx, run, target, now, stuckExecutionNeverSent, metrics)
 					if closeErr != nil {
 						return true, repaired, closeErr
@@ -1763,7 +1761,13 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	}
 	findings.CallbackDeadLettered = processingRunHasCallbackDeadLetter(run, targets, deadLetters)
 
-	return true, repaired, service.syncProcessingRunReconciliationAttention(ctx, run, now, findings)
+	if err = service.syncProcessingRunReconciliationAttention(ctx, run, now, findings); err != nil && findings.Unresolved != nil {
+		return true, repaired, fmt.Errorf("%w; cannot record it: %v", findings.Unresolved, err)
+	}
+	if err == nil {
+		err = findings.Unresolved
+	}
+	return true, repaired, err
 }
 
 func reconciliationExecutionKey(candidateID, modelName string) string {
@@ -1799,6 +1803,10 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 	run entity.InferenceIngestionProcessingRun,
 	candidate entity.InferenceIngestionCandidate,
 	targets []entity.InferenceIngestionProcessingJob,
+	now time.Time,
+	config processingReconciliationConfig,
+	findings *processingReconciliationAttentionFindings,
+	metrics *ProcessingReconciliationCycleMetrics,
 ) (map[string]struct{}, bool, error) {
 	jobs, err := service.ProcessingDispatcherInterface.GetJobsByCandidate(ctx, candidate.TenantID, candidate.ID)
 	if err != nil {
@@ -1835,6 +1843,10 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 		matched[key] = struct{}{}
 
 		applied, err := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+		var conflictErr *processingReconciliationStateConflictError
+		if errors.As(err, &conflictErr) {
+			applied, err = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, findings, metrics)
+		}
 		if err != nil {
 			return matched, repaired, err
 		}
@@ -1847,6 +1859,10 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 }
 
 type processingReconciliationAttentionFindings struct {
+	// StateConflict is a study-service job that could not be applied to its
+	// execution; Unresolved is the first one whose execution is still open.
+	StateConflict          error
+	Unresolved             error
 	DispatchFailed         bool
 	ExpectedJobMissing     bool
 	StudyServiceJobMissing bool
@@ -1863,6 +1879,11 @@ func (service *InferenceCommandService) closeUnrecoverableOrphanedExecution(
 	now time.Time,
 	recovery orphanedExecutionRecoveryResult,
 ) (bool, error) {
+	release, claimed := claimUndispatchedExecution(run, execution)
+	if !claimed {
+		return false, nil
+	}
+	defer release()
 	message := strings.TrimSpace(recovery.Reason)
 	skipReason := entity.InferenceIngestionProcessingJobSkipReason{
 		Code:    recovery.SkipReason,
@@ -1995,7 +2016,9 @@ func validateReconciledStudyServiceJob(
 	if candidateID := strings.TrimSpace(trimmedPointerValue(job.CandidateID)); candidateID != "" && candidateID != strings.TrimSpace(execution.CandidateID) {
 		return fmt.Errorf("reconciliation job %s candidate mismatch", strings.TrimSpace(job.JobID))
 	}
-	if strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) {
+	// A model renamed in study-service keeps the job the execution is bound to.
+	if strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) &&
+		(!execution.HasStudyServiceJob() || strings.TrimSpace(job.JobID) != strings.TrimSpace(*execution.StudyServiceJobID)) {
 		return fmt.Errorf("reconciliation job %s model mismatch", strings.TrimSpace(job.JobID))
 	}
 	if tenantID := strings.TrimSpace(trimmedPointerValue(job.TenantID)); tenantID != "" && tenantID != strings.TrimSpace(run.TenantID) {
@@ -2012,8 +2035,7 @@ func isReusedAutomaticStudyServiceJob(
 	if run.RunTrigger != entity.InferenceIngestionProcessingRunTriggerAuto ||
 		strings.TrimSpace(trimmedPointerValue(execution.StudyServiceJobID)) == "" ||
 		strings.TrimSpace(trimmedPointerValue(execution.StudyServiceJobID)) != strings.TrimSpace(job.JobID) ||
-		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
-		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) {
+		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) {
 		return false
 	}
 	jobTenantID := strings.TrimSpace(trimmedPointerValue(job.TenantID))
@@ -2106,6 +2128,12 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 		configuredProcessingReconciliation(),
 	)
 	reasons := entity.InferenceIngestionProcessingRunAttentionReasons{}
+	if findings.StateConflict != nil {
+		reasons = append(reasons, entity.InferenceIngestionProcessingRunAttentionReason{
+			Code:    entity.InferenceIngestionProcessingRunAttentionStateConflict,
+			Message: stringPointer(findings.StateConflict.Error()),
+		})
+	}
 	for _, target := range evaluation.StaleExecutions {
 		reasons = appendReconciliationReason(reasons, target.ReasonCode)
 	}
@@ -2137,25 +2165,6 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 		AttentionReasonCodesToRemove: reconciliationManagedAttentionReasonCodes,
 	})
 	return err
-}
-
-func (service *InferenceCommandService) markProcessingRunStateConflict(
-	ctx context.Context,
-	run entity.InferenceIngestionProcessingRun,
-	conflictErr error,
-) error {
-	_, attentionErr := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID:        run.TenantID,
-		ProcessingRunID: run.ID,
-		AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-			Code:    entity.InferenceIngestionProcessingRunAttentionStateConflict,
-			Message: stringPointer(conflictErr.Error()),
-		}},
-	})
-	if attentionErr != nil {
-		return fmt.Errorf("%w; cannot mark state conflict: %v", conflictErr, attentionErr)
-	}
-	return conflictErr
 }
 
 func removeProcessingRunAttentionReasons(
@@ -2821,8 +2830,9 @@ func (service *InferenceCommandService) failPendingExecution(
 			candidate.ID, processingRunID, executionID, transition.Execution.Status)
 		return
 	}
-	ObserveProcessingRunTransition(transition.Run, transition.Execution, transition.Outcome)
-	service.finalizeProcessingRunQuota(transition.Run)
+	if processingRunID != "" {
+		service.publishCommittedWorklistNotification(ctx, transition)
+	}
 }
 
 func (service *InferenceCommandService) shouldDispatchCommittedProcessingExecution(
@@ -2943,7 +2953,7 @@ func (service *InferenceCommandService) recordAcceptedDispatch(
 	if err != nil {
 		return err
 	}
-	if !transition.Changed {
+	if transition.Outcome == repositoryTypes.ProcessingTransitionOutcomeIgnored {
 		log.Printf("[Ingestion dispatch] accepted dispatch did not queue the execution, it already moved on candidate_id=%s processing_run_id=%s execution_id=%s study_service_job_id=%s status=%s",
 			candidate.ID, processingRunID, executionID, studyServiceJobID, transition.Execution.Status)
 	}

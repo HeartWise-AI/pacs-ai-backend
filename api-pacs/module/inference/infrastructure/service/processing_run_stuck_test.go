@@ -179,3 +179,136 @@ func TestConflictingStudyServiceJobIsReportedThenClosed(t *testing.T) {
 		})
 	}
 }
+
+// conflictFixture is one automatic run whose executions share a candidate.
+func conflictFixture(executions []entity.InferenceIngestionProcessingJob, jobs map[string]serviceTypes.StudyServiceJob) (*reconciliationWorkerRunRepository, *InferenceCommandService, *reconciliationMetricsRecorderTestDouble) {
+	runID := "run-stuck"
+	runs := &reconciliationWorkerRunRepository{
+		runs: []entity.InferenceIngestionProcessingRun{{
+			ID: runID, TenantID: "tenant-a", StudyInstanceUID: "study-1", RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto,
+			Phase: entity.InferenceIngestionProcessingRunPhaseQueued,
+		}},
+		executions: map[string][]entity.InferenceIngestionProcessingJob{runID: executions},
+	}
+	retrievedAt := time.Now().Add(-25 * time.Hour)
+	recorder := &reconciliationMetricsRecorderTestDouble{}
+	return runs, &InferenceCommandService{
+		InferenceProcessingRunRepositoryInterface: runs,
+		InferenceQueryRepositoryInterface: &reconciliationWorkerQueryRepository{candidates: map[string]entity.InferenceIngestionCandidate{
+			"candidate-stuck": {
+				ID: "candidate-stuck", TenantID: "tenant-a", StudyInstanceUID: "study-1",
+				Status: entity.InferenceIngestionCandidateStatusRetrieved, RetrievedAt: &retrievedAt,
+			},
+		}},
+		ProcessingDispatcherInterface:           &reconciliationWorkerDispatcher{jobsByID: jobs},
+		ProcessingReconciliationMetricsRecorder: recorder,
+	}, recorder
+}
+
+func queuedExecution(id, model, jobID string, unchanged time.Duration) entity.InferenceIngestionProcessingJob {
+	runID := "run-stuck"
+	return entity.InferenceIngestionProcessingJob{
+		ID: id, ProcessingRunID: &runID, CandidateID: "candidate-stuck", TenantID: "tenant-a", ModelName: model,
+		StudyServiceJobID: &jobID, Status: entity.InferenceIngestionProcessingJobStatusQueued, UpdatedAt: time.Now().Add(-unchanged),
+	}
+}
+
+// A job that cannot be applied to one execution does not hold back the others,
+// and the run keeps saying why the execution was closed.
+func TestConflictOfOneExecutionDoesNotStopTheOthers(t *testing.T) {
+	runID, otherCandidate, candidateID := "run-stuck", "another-candidate", "candidate-stuck"
+	otherRun := "another-run"
+	for name, unchanged := range map[string]time.Duration{"reported": 3 * time.Hour, "closed": 25 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			runs, service, recorder := conflictFixture([]entity.InferenceIngestionProcessingJob{
+				queuedExecution("execution-conflict", "ModelA", "job-a", unchanged),
+				queuedExecution("execution-done", "ModelB", "job-b", unchanged),
+			}, map[string]serviceTypes.StudyServiceJob{
+				"job-a": {JobID: "job-a", ProcessingRunID: &otherRun, CandidateID: &otherCandidate, StudyInstanceUID: "another-study", ModelName: "ModelA", Status: "running"},
+				"job-b": {JobID: "job-b", ProcessingRunID: &runID, CandidateID: &candidateID, StudyInstanceUID: "study-1", ModelName: "ModelB", Status: "completed"},
+			})
+			require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+
+			require.Equal(t, entity.InferenceIngestionProcessingJobStatusCompleted, runs.executions[runID][1].Status)
+			require.True(t, hasProcessingRunAttentionReason(
+				runs.runs[0].AttentionReasons, entity.InferenceIngestionProcessingRunAttentionStateConflict))
+			if name == "closed" {
+				require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, runs.executions[runID][0].Status)
+				require.Zero(t, recorder.cycles[0].Failed)
+			} else {
+				require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runs.executions[runID][0].Status)
+				require.Equal(t, 1, recorder.cycles[0].Failed)
+			}
+		})
+	}
+}
+
+// study-service renamed the model after the job was sent: the job is still the
+// one the execution is bound to, so its result is taken.
+func TestLostCallbackOfARenamedModelIsRecovered(t *testing.T) {
+	runID, candidateID := "run-stuck", "candidate-stuck"
+	runs, service, _ := conflictFixture(
+		[]entity.InferenceIngestionProcessingJob{queuedExecution("execution-1", "EchoAlign (research use only)", "job-1", 25*time.Hour)},
+		map[string]serviceTypes.StudyServiceJob{"job-1": {
+			JobID: "job-1", ProcessingRunID: &runID, CandidateID: &candidateID, StudyInstanceUID: "study-1", ModelName: "EchoAlign", Status: "completed",
+		}})
+	require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusCompleted, runs.executions[runID][0].Status)
+}
+
+// A study can arrive long after its run was created: its dispatch is about to
+// start, or already handing over, and must not find the execution closed.
+func TestExecutionOfAStudyThatJustArrivedIsNotClosed(t *testing.T) {
+	now := time.Now()
+	config := configuredProcessingReconciliation()
+	old := now.Add(-48 * time.Hour)
+	run := entity.InferenceIngestionProcessingRun{ID: "run-stuck", TenantID: "tenant-a", RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto}
+	execution := entity.InferenceIngestionProcessingJob{
+		ID: "execution-1", CandidateID: "candidate-stuck", ModelName: "ModelA",
+		Status: entity.InferenceIngestionProcessingJobStatusPending, UpdatedAt: old,
+	}
+	service := &InferenceCommandService{}
+	for name, retrieved := range map[string]time.Duration{"a moment ago": time.Second, "an hour ago": time.Hour} {
+		retrievedAt := now.Add(-retrieved)
+		candidate := entity.InferenceIngestionCandidate{
+			ID: "candidate-stuck", TenantID: "tenant-a", Status: entity.InferenceIngestionCandidateStatusRetrieved, RetrievedAt: &retrievedAt,
+		}
+		require.False(t, func() (closes bool) {
+			defer func() { _ = recover() }() // past the age checks the bare service cannot dispatch
+			return service.redispatchOrphanedExecution(run, candidate, execution, now, config).ShouldClose
+		}(), name)
+	}
+	justNow := now.Add(-time.Second)
+	requested := run
+	requested.RunTrigger = entity.InferenceIngestionProcessingRunTriggerManualReprocess
+	require.False(t, neverSentCloseDue(requested, entity.InferenceIngestionCandidate{
+		Status: entity.InferenceIngestionCandidateStatusRetrieved, RetrievedAt: &justNow,
+	}, execution, now, config))
+
+	runs, closing, _ := conflictFixture([]entity.InferenceIngestionProcessingJob{execution}, nil)
+	release := studyServiceDispatchHandoffs.acquire(studyServiceDispatchKey("tenant-a", "run-stuck", "candidate-stuck", "ModelA"))
+	defer release()
+	closed, err := closing.closeUnrecoverableOrphanedExecution(context.Background(), run, execution, now, orphanedExecutionRecoveryResult{
+		SkipReason: entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan, Reason: "too old",
+	})
+	require.NoError(t, err)
+	require.False(t, closed, "its dispatch is handing it over")
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, runs.executions["run-stuck"][0].Status)
+}
+
+func TestFailedDispatchIsPublished(t *testing.T) {
+	runs, service, _ := conflictFixture([]entity.InferenceIngestionProcessingJob{{
+		ID: "execution-1", CandidateID: "candidate-stuck", ModelName: "ModelA", Status: entity.InferenceIngestionProcessingJobStatusPending,
+	}}, nil)
+	publisher := &recordingWorklistNotificationPublisher{}
+	service.WorklistNotificationPublisherInterface = publisher
+	runID := "run-stuck"
+	service.recordFailedProcessingDispatchWithAttention(
+		context.Background(), entity.InferenceIngestionCandidate{ID: "candidate-stuck", TenantID: "tenant-a"},
+		entity.InferenceIngestionJob{ModelName: "ModelA"}, serviceTypes.DispatchStudyRequest{ProcessingRunID: &runID, Modality: "US"},
+		errors.New("connection reset"), entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
+	)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, runs.executions[runID][0].Status)
+	require.Len(t, publisher.notifications, 1)
+	require.Equal(t, 1, publisher.notifications[0].FailedModels)
+}

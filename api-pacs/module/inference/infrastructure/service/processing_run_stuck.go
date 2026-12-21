@@ -82,6 +82,7 @@ func missingJobCloseDue(
 // redispatchOrphanedExecution and to the expiry of automatic runs.
 func neverSentCloseDue(
 	run entity.InferenceIngestionProcessingRun,
+	candidate entity.InferenceIngestionCandidate,
 	execution entity.InferenceIngestionProcessingJob,
 	now time.Time,
 	config processingReconciliationConfig,
@@ -89,7 +90,24 @@ func neverSentCloseDue(
 	if execution.Status == entity.InferenceIngestionProcessingJobStatusPending && !run.RunTrigger.IsUserRequested() {
 		return false
 	}
+	if candidate.Status == entity.InferenceIngestionCandidateStatusRetrieved &&
+		now.Before(candidateRetrievedAt(candidate).Add(config.PendingStaleAfter)) {
+		return false // its dispatch is about to start
+	}
 	return stuckExecutionDue(run, execution, now, config.StuckCloseAfter)
+}
+
+// claimUndispatchedExecution keeps a dispatch of the execution from starting
+// until it is released. It reports false when one is under way.
+func claimUndispatchedExecution(
+	run entity.InferenceIngestionProcessingRun,
+	execution entity.InferenceIngestionProcessingJob,
+) (func(), bool) {
+	key := studyServiceDispatchKey(run.TenantID, run.ID, execution.CandidateID, execution.ModelName)
+	if liveStudyServiceDispatches.isLive(key) {
+		return nil, false
+	}
+	return studyServiceDispatchHandoffs.tryAcquire(key)
 }
 
 // closeStuckExecution fails an execution nothing will move on. It reports
@@ -103,11 +121,7 @@ func (service *InferenceCommandService) closeStuckExecution(
 	reason stuckExecutionReason,
 	metrics *ProcessingReconciliationCycleMetrics,
 ) (bool, error) {
-	key := studyServiceDispatchKey(run.TenantID, run.ID, execution.CandidateID, execution.ModelName)
-	if liveStudyServiceDispatches.isLive(key) {
-		return false, nil
-	}
-	release, claimed := studyServiceDispatchHandoffs.tryAcquire(key)
+	release, claimed := claimUndispatchedExecution(run, execution)
 	if !claimed {
 		return false, nil
 	}
@@ -151,29 +165,31 @@ func (service *InferenceCommandService) closeStuckExecution(
 }
 
 // resolveReconciliationConflict handles a study-service job that cannot be
-// applied to its execution. It is reported for an operator, as before; once
-// the execution has been stuck on it for StuckCloseAfter it is closed.
+// applied to its execution. It is reported for an operator; once the execution
+// has been stuck on it for StuckCloseAfter it is closed. The conflict is kept
+// in findings, so the other executions of the run are still examined. It
+// reports whether the execution was closed.
 func (service *InferenceCommandService) resolveReconciliationConflict(
 	ctx context.Context,
 	run entity.InferenceIngestionProcessingRun,
 	conflict *processingReconciliationStateConflictError,
 	now time.Time,
 	config processingReconciliationConfig,
-	repaired bool,
+	findings *processingReconciliationAttentionFindings,
 	metrics *ProcessingReconciliationCycleMetrics,
-) (bool, bool, error) {
+) (bool, error) {
+	closed := false
 	if stuckExecutionDue(run, conflict.execution, now, config.StuckCloseAfter) {
-		closed, err := service.closeStuckExecution(ctx, run, conflict.execution, now, stuckExecutionJobConflict, metrics)
-		if err != nil {
-			return true, repaired, err
-		}
-		if closed {
-			// The other executions of the run are examined in the next cycle.
-			return true, true, service.syncProcessingRunReconciliationAttention(ctx, run, now, processingReconciliationAttentionFindings{})
+		var err error
+		if closed, err = service.closeStuckExecution(ctx, run, conflict.execution, now, stuckExecutionJobConflict, metrics); err != nil {
+			return false, err
 		}
 	}
-	if conflict.rejected {
-		return true, repaired, conflict.cause
+	if closed || !conflict.rejected {
+		findings.StateConflict = conflict.cause
 	}
-	return true, repaired, service.markProcessingRunStateConflict(ctx, run, conflict.cause)
+	if !closed && findings.Unresolved == nil {
+		findings.Unresolved = conflict.cause
+	}
+	return closed, nil
 }

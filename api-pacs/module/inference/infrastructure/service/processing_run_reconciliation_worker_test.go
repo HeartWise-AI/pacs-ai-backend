@@ -50,6 +50,18 @@ func (repository *reconciliationWorkerRunRepository) SelectProcessingRunExecutio
 	return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
 }
 
+func (repository *reconciliationWorkerRunRepository) SelectProcessingRunExecutionByStudyServiceJob(
+	_ context.Context,
+	_, processingRunID, candidateID, jobID string,
+) (entity.InferenceIngestionProcessingJob, error) {
+	for _, execution := range repository.executions[processingRunID] {
+		if execution.CandidateID == candidateID && trimmedPointerValue(execution.StudyServiceJobID) == jobID {
+			return execution, nil
+		}
+	}
+	return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
+}
+
 func (repository *reconciliationWorkerRunRepository) ApplyProcessingRunExecutionTransition(
 	_ context.Context,
 	data repositoryTypes.ApplyInferenceIngestionProcessingTransition,
