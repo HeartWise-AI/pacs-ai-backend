@@ -147,19 +147,67 @@ also holds the only transition table):
 | `sleeping` | Container stopped | Wake from the viewer |
 | `waking` | Started, does not answer yet; its GPU memory is reserved | Answers: `running`. Exits, or `PACS_AI_MODEL_WAKE_TIMEOUT_SECONDS` (600) passes: `unavailable` |
 | `running` | Container runs | Idle for `PACS_AI_MODEL_WAKE_IDLE_MINUTES` (60): `idle_stopping` |
-| `idle_stopping` | Being stopped | Stopped: `sleeping`. Stop failed: `running`, retried |
+| `idle_stopping` | Being stopped | Stopped: `sleeping`. Stop failed, or in use after all: `running`, retried |
 | `unavailable` | Wake failed, or container paused or dead | After a failed wake, the next sweep stops the container: `sleeping` |
 
-`ModelWakeService.move` is the only writer of a wake session. Sessions are rows
-of `model_power_sessions` (migration 000028, required before a wake works) and
-are restored at start-up. Each transition is logged as
+An administrator's Start, Stop, Restart or Remove ends the wake session in any
+state (`waking`, `running`, `idle_stopping` and `unavailable` can all go to
+`sleeping`).
+
+`ModelWakeService.move` is the only writer of a state. Sessions are rows of
+`model_power_sessions` (migration 000028, required before a wake works) and are
+restored at start-up. Each transition is logged as
 `[model-power] transition ... from= to= reason= count=`.
 
-Auto-sleep adopts a running container only if it has a stored session. The
-session is stored before the container starts, so a running container without
-one was not woken from the viewer: it is always on and is never stopped. Models
-woken by a version older than migration 000028 have no session; stop them once
-by hand. A model an administrator stops and starts again is always on too.
+### Which containers auto-sleep may stop
+
+Only a container with a stored session, and only while it still runs on the
+start that session recorded (`started_at`, Docker's start time). A container
+that anything else started is always on and is never stopped: one started by an
+administrator, by a dispatch, with the docker CLI, or by Docker after a host
+restart. While a model is `waking`, a restart by Docker's restart policy is
+still the same wake; later it cannot be told from a manual start, so a woken
+model that crashed and was restarted stays on until somebody stops it or puts it
+under auto-sleep again.
+
+### When a model counts as in use
+
+An idle model is stopped only when none of these is true, checked before the
+decision and once more in `idle_stopping`, where new predictions are refused:
+
+- a prediction, report rendering or input preview through api-pacs is running;
+- an execution of the model is `pending`, `queued` or `running` in
+  `ingestion_processing_jobs` and was updated in the last 24 hours;
+- the model's runtime reports a request, a load or an eviction in progress, or a
+  request less than the idle time ago (this covers callers that go to the model
+  directly);
+- a model deployment runs;
+- one of these answers is missing. The model is then kept and the reason logged
+  (`[model-power] ... kept`). A model without the runtime endpoint (404) is
+  judged by the other checks.
+
+An open result page of a web-app model is not a use.
+
+### Models woken before migration 000028
+
+They have no session, and nothing in Docker tells them from always-on models, so
+none is adopted automatically. After the upgrade an administrator (permission
+`models.manage`) does one of these once per such model:
+
+- `POST /v1/inference/model/{registration id}/auto-sleep` puts the running
+  container under auto-sleep; its idle time starts at that moment. The call is
+  idempotent, and Start makes the model always on again;
+- or stop it.
+
+### Cost
+
+A tick every 5 s reads memory only unless a model is waking (then one inspection
+and up to two model calls per waking model). A sweep every minute writes the last
+use of models used since the previous one. Each running woken model is inspected
+every 10 minutes. The run query (partial index
+`idx_ingestion_processing_jobs_active_model`) and the runtime call are made only
+for a model past its idle time: twice when it is stopped, once per minute while
+something still uses it.
 
 ## Reservations of containers replaced outside the gateway
 
