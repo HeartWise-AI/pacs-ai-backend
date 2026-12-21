@@ -14,7 +14,6 @@ import (
 	accessEntity "api-pacs/module/access/domain/entity"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
-	iamServiceTypes "api-pacs/module/iam/infrastructure/service/types"
 	userApplication "api-pacs/module/user/application"
 	userServiceTypes "api-pacs/module/user/infrastructure/service/types"
 )
@@ -31,15 +30,11 @@ func (service *worklistAuthQueryService) GetSessionToken(_ context.Context, toke
 	return iamEntity.TokenSession{TenantID: "tenant-a", UserID: "user-a", Role: service.role}, nil
 }
 
-func (*worklistAuthQueryService) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
 type worklistAuthCommandService struct {
 	iamApplication.IAMCommandServiceInterface
 }
 
-func (*worklistAuthCommandService) SetTokenSession(context.Context, iamServiceTypes.SetTokenSession) error {
+func (*worklistAuthCommandService) RefreshTokenSession(context.Context, string, iamEntity.TokenSession) error {
 	return nil
 }
 

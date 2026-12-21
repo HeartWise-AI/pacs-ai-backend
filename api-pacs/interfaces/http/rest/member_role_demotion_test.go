@@ -218,10 +218,6 @@ func (session *memberSession) GetSessionToken(_ context.Context, token string) (
 	return iamEntity.TokenSession{TenantID: "tenant-a", UserID: session.userID, Role: session.role}, nil
 }
 
-func (*memberSession) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
 func memberCommandRouter(directory *memberDirectory, iam *memberAccessIAM, session *memberSession) http.Handler {
 	return memberCommandRouterWithAccess(directory, iam, session, &stubAccessResolver{})
 }

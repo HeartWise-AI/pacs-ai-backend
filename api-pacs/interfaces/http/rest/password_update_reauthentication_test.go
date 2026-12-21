@@ -427,11 +427,7 @@ func (sessions *passwordReauthSessions) GetSessionToken(_ context.Context, key s
 	return sessions.session, nil
 }
 
-func (sessions *passwordReauthSessions) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
-func (sessions *passwordReauthSessions) SetTokenSession(context.Context, iamServiceTypes.SetTokenSession) error {
+func (sessions *passwordReauthSessions) RefreshTokenSession(context.Context, string, iamEntity.TokenSession) error {
 	return nil
 }
 
@@ -504,6 +500,10 @@ type passwordReauthLoginRepository struct {
 func (repository *passwordReauthLoginRepository) SetTokenSession(data iamRepositoryTypes.SetTokenSession) error {
 	repository.sessions = append(repository.sessions, data)
 	return nil
+}
+
+func (repository *passwordReauthLoginRepository) GetUserSessionEpoch(string, string) (int64, error) {
+	return 0, nil
 }
 
 func (repository *passwordReauthLoginRepository) DeleteTokenSession(string) error { return nil }

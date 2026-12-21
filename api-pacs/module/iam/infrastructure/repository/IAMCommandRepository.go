@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strconv"
 	"time"
 
 	"api-pacs/infrastructures/database/redis/types"
@@ -19,6 +20,10 @@ type IAMCommandRepository struct {
 
 func userSuspensionKey(tenantID, userID string) string {
 	return "iam:suspended:" + tenantID + ":" + userID
+}
+
+func userSessionEpochKey(tenantID, userID string) string {
+	return "iam:session-epoch:" + tenantID + ":" + userID
 }
 
 func userAccessTransitionKey(tenantID, userID string) string {
@@ -70,35 +75,65 @@ func (repository *IAMCommandRepository) ClearUserSuspension(tenantID, userID str
 	return nil
 }
 
-// RevokeUserSessions removes both current and pre-feature sessions for one user.
+// RevokeUserSessions ends every session of one user by raising the user's
+// session epoch: sessions issued under an earlier epoch are refused from then
+// on and leave Redis when their expiry lapses.
 func (repository *IAMCommandRepository) RevokeUserSessions(tenantID, userID string) error {
-	keys, err := repository.RedisDBHandlerInterface.Scan("*")
+	epoch, err := repository.RedisDBHandlerInterface.Increment(userSessionEpochKey(tenantID, userID))
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
 	}
-
-	for _, key := range keys {
-		encoded, getErr := repository.RedisDBHandlerInterface.Get(key)
-		if getErr != nil {
-			continue
-		}
-		var session entity.TokenSession
-		if json.Unmarshal([]byte(encoded), &session) != nil {
-			continue
-		}
-		if session.Role != entity.OwnerRole && session.Role != entity.AdminRole && session.Role != entity.UserRole {
-			continue
-		}
-		if session.TenantID == tenantID && session.UserID == userID {
-			if deleteErr := repository.RedisDBHandlerInterface.Delete(key); deleteErr != nil {
-				log.Println(deleteErr)
-				return errors.New(apiError.DatabaseError)
-			}
-		}
-	}
+	log.Printf("[security] event=user_sessions_revoked users=1 tenant_id=%s user_id=%s epoch=%d", tenantID, userID, epoch)
 
 	return nil
+}
+
+// GetUserSessionEpoch returns the epoch new sessions of the user are issued
+// under. A user who was never revoked has no counter and is at epoch 0.
+func (repository *IAMCommandRepository) GetUserSessionEpoch(tenantID, userID string) (int64, error) {
+	value, err := repository.RedisDBHandlerInterface.Get(userSessionEpochKey(tenantID, userID))
+	if err != nil {
+		if err.Error() == "empty" {
+			return 0, nil
+		}
+		log.Println(err)
+		return 0, errors.New(apiError.DatabaseError)
+	}
+	epoch, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		log.Println(err)
+		return 0, errors.New(apiError.DatabaseError)
+	}
+	return epoch, nil
+}
+
+// RefreshTokenSession is the one validity rule for a session read from Redis:
+// it slides the expiry and returns SessionActive only while the session still
+// exists, its epoch is current and its user is not suspended. The check and the
+// write are one atomic step and never create the key, so a session revoked
+// after it was read cannot come back.
+func (repository *IAMCommandRepository) RefreshTokenSession(sessionID string, session entity.TokenSession) (entity.SessionState, error) {
+	result, err := repository.RedisDBHandlerInterface.ExtendIfCurrent(
+		sessionID,
+		userSessionEpochKey(session.TenantID, session.UserID),
+		userSuspensionKey(session.TenantID, session.UserID),
+		session.Epoch,
+		time.Duration(entity.ExpireTimeInSeconds)*time.Second,
+	)
+	if err != nil {
+		log.Println(err)
+		return "", errors.New(apiError.DatabaseError)
+	}
+	switch result {
+	case types.Extended:
+		return entity.SessionActive, nil
+	case types.ExtendMissing:
+		// Also a session that signed out: its key is deleted, and both states are final.
+		return entity.SessionExpired, nil
+	default:
+		return entity.SessionRevoked, nil
+	}
 }
 
 // DeleteTokenSession delete token session
@@ -149,13 +184,26 @@ func (repository *IAMCommandRepository) IncrementPublicEmailRequests(key string,
 	return count, nil
 }
 
-// SetAuthSession places a new session (or update) to the redis instance
+// SetTokenSession issues a new session. Refreshing an existing one goes
+// through RefreshTokenSession.
 func (repository *IAMCommandRepository) SetTokenSession(data repositoryTypes.SetTokenSession) error {
+	var epoch int64
+	if data.Epoch != nil {
+		epoch = *data.Epoch
+	} else {
+		current, err := repository.GetUserSessionEpoch(data.TenantID, data.UserID)
+		if err != nil {
+			return err
+		}
+		epoch = current
+	}
+
 	session := entity.TokenSession{
 		TenantID:   data.TenantID,
 		UserID:     data.UserID,
 		Role:       data.Role,
 		Generation: entity.SessionGeneration,
+		Epoch:      epoch,
 	}
 	session.Signature = signTokenSession(data.SessionID, session)
 

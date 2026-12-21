@@ -728,7 +728,7 @@ func (router *router) InitRouter() *chi.Mux {
 
 			// protected routes
 			r.Group(func(r chi.Router) {
-				r.Use(iamMiddleware.TokenSessionOrthancProxyAuthGuard)
+				r.Use(iamMiddleware.TokenSessionAuthGuard)
 				r.Use(iamMiddleware.PolicyAcceptanceGuard)
 
 				dicomWebProxy := requestbody.LimitWithScope(requestbody.PositiveInt64FromEnvironment(

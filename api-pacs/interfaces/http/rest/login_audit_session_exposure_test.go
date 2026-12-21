@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	esdb "api-pacs/infrastructures/database/elasticsearch/types"
+	redisTypes "api-pacs/infrastructures/database/redis/types"
 	identitytypes "api-pacs/infrastructures/providers/api/identitytoolkit/types"
 	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	iammiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
@@ -277,7 +279,7 @@ func newLoginAuditRouter(command *iamsvc.IAMCommandService, query *iamsvc.IAMQue
 			r.Get("/whoami", who)
 		})
 		r.Route("/proxy-probe", func(r chi.Router) {
-			r.Use(middleware.TokenSessionOrthancProxyAuthGuard)
+			r.Use(middleware.TokenSessionAuthGuard)
 			r.Get("/whoami", who)
 		})
 	})
@@ -539,24 +541,40 @@ func (redis *loginAuditRedis) DeleteIfValueMatches(key string, val interface{}) 
 	return true, nil
 }
 
+// ExtendIfCurrent follows the script in RedisDBHandler.
+func (redis *loginAuditRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.ExtendResult, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	now := time.Now()
+	if !redis.alive(key, now) {
+		return redisTypes.ExtendMissing, nil
+	}
+	epoch, ok := redis.values[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	if redis.alive(blockingKey, now) || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.ExtendRefused, nil
+	}
+	redis.deadlines[key] = now.Add(exp)
+	return redisTypes.Extended, nil
+}
+
+func (redis *loginAuditRedis) Increment(key string) (int64, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	count, _ := strconv.ParseInt(redis.values[key], 10, 64)
+	count++
+	redis.values[key] = strconv.FormatInt(count, 10)
+	redis.deadlines[key] = time.Now().Add(24 * time.Hour)
+	return count, nil
+}
+
 func (redis *loginAuditRedis) Flush() {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	redis.values = map[string]string{}
 	redis.deadlines = map[string]time.Time{}
-}
-
-func (redis *loginAuditRedis) Scan(string) ([]string, error) {
-	redis.mu.Lock()
-	defer redis.mu.Unlock()
-	keys := make([]string, 0, len(redis.values))
-	now := time.Now()
-	for key := range redis.values {
-		if redis.alive(key, now) {
-			keys = append(keys, key)
-		}
-	}
-	return keys, nil
 }
 
 func (redis *loginAuditRedis) GetCounterWithExpiry(string) (int64, time.Duration, error) {

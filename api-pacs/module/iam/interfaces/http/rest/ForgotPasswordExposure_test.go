@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
 
+	redisTypes "api-pacs/infrastructures/database/redis/types"
 	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	mailgunsdk "api-pacs/infrastructures/providers/sdk/mailgun"
 	mailgunTypes "api-pacs/infrastructures/providers/sdk/mailgun/types"
@@ -71,6 +72,12 @@ func (store *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, nil
 }
 
+func (store *memoryRedis) ExtendIfCurrent(string, string, string, int64, time.Duration) (redisTypes.ExtendResult, error) {
+	return redisTypes.ExtendMissing, nil
+}
+
+func (store *memoryRedis) Increment(string) (int64, error) { return 0, nil }
+
 func (store *memoryRedis) Flush() {}
 
 func (store *memoryRedis) Get(key string) (string, error) {
@@ -90,8 +97,6 @@ func (store *memoryRedis) GetCounterWithExpiry(string) (int64, time.Duration, er
 func (store *memoryRedis) IncrementWithExpiry(string, time.Duration) (int64, time.Duration, error) {
 	return 0, 0, nil
 }
-
-func (store *memoryRedis) Scan(string) ([]string, error) { return nil, nil }
 
 func (store *memoryRedis) Set(key string, val interface{}, _ time.Duration) error {
 	store.mu.Lock()

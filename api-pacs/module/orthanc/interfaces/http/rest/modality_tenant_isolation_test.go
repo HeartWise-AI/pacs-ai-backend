@@ -27,7 +27,6 @@ import (
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
-	iamServiceTypes "api-pacs/module/iam/infrastructure/service/types"
 	"api-pacs/module/orthanc/domain/entity"
 	repositoryTypes "api-pacs/module/orthanc/infrastructure/repository/types"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
@@ -566,10 +565,6 @@ func (service *modalitySessionQuery) GetSessionToken(_ context.Context, token st
 	return iamEntity.TokenSession{TenantID: sessionTenantID, UserID: sessionUserID, Role: service.role}, nil
 }
 
-func (*modalitySessionQuery) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
 type modalityAccessResolver struct{}
 
 func (modalityAccessResolver) Resolve(_ context.Context, _, _, role string) (accessEntity.Access, error) {
@@ -580,7 +575,7 @@ type modalitySessionCommand struct {
 	iamApplication.IAMCommandServiceInterface
 }
 
-func (modalitySessionCommand) SetTokenSession(context.Context, iamServiceTypes.SetTokenSession) error {
+func (modalitySessionCommand) RefreshTokenSession(context.Context, string, iamEntity.TokenSession) error {
 	return nil
 }
 

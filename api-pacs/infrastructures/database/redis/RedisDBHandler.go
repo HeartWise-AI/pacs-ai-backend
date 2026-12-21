@@ -8,6 +8,8 @@ import (
 	"time"
 
 	db "github.com/go-redis/redis"
+
+	"api-pacs/infrastructures/database/redis/types"
 )
 
 var incrementWithExpiryScript = db.NewScript(`
@@ -31,6 +33,21 @@ if redis.call("EXISTS", KEYS[1]) == 1 then
   return 0
 end
 redis.call("SET", KEYS[2], ARGV[1], "PX", ARGV[2])
+return 1
+`)
+
+// extendIfCurrentScript returns a types.ExtendResult.
+var extendIfCurrentScript = db.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+  return 0
+end
+if redis.call("EXISTS", KEYS[3]) == 1 then
+  return 2
+end
+if (redis.call("GET", KEYS[2]) or "0") ~= ARGV[1] then
+  return 2
+end
+redis.call("PEXPIRE", KEYS[1], ARGV[2])
 return 1
 `)
 
@@ -112,6 +129,35 @@ func (r *RedisDBHandler) Get(key string) (string, error) {
 	return val, nil
 }
 
+// Increment atomically adds one to a counter that never expires.
+func (r *RedisDBHandler) Increment(key string) (int64, error) {
+	r.rw.Lock()
+	defer r.rw.Unlock()
+
+	return r.Client.Incr(key).Result()
+}
+
+// ExtendIfCurrent resets the expiry of key in one atomic step, only when key
+// still exists, blockingKey does not, and the counter at counterKey (absent
+// reads as 0) equals expected. It never creates key. It runs on every request,
+// so it takes the shared lock: the script is already atomic in Redis.
+func (r *RedisDBHandler) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (types.ExtendResult, error) {
+	r.rw.RLock()
+	defer r.rw.RUnlock()
+
+	result, err := extendIfCurrentScript.Run(
+		r.Client,
+		[]string{key, counterKey, blockingKey},
+		expected,
+		exp.Milliseconds(),
+	).Int()
+	if err != nil {
+		return types.ExtendMissing, err
+	}
+
+	return types.ExtendResult(result), nil
+}
+
 // IncrementWithExpiry atomically increments a counter and starts its expiry
 // window only when the key is first created. It returns the new count and TTL.
 func (r *RedisDBHandler) IncrementWithExpiry(key string, expiry time.Duration) (int64, time.Duration, error) {
@@ -168,25 +214,6 @@ func (r *RedisDBHandler) GetCounterWithExpiry(key string) (int64, time.Duration,
 	}
 
 	return count, time.Duration(ttlMilliseconds) * time.Millisecond, nil
-}
-
-// Scan returns all keys matching pattern without blocking Redis with KEYS.
-func (r *RedisDBHandler) Scan(pattern string) ([]string, error) {
-	var keys []string
-	var cursor uint64
-	for {
-		r.rw.RLock()
-		batch, nextCursor, err := r.Client.Scan(cursor, pattern, 100).Result()
-		r.rw.RUnlock()
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, batch...)
-		cursor = nextCursor
-		if cursor == 0 {
-			return keys, nil
-		}
-	}
 }
 
 // Set a key-value pair to redis database (case-sensitive)

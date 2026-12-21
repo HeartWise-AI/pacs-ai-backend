@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,6 @@ import (
 	iamrepository "api-pacs/module/iam/infrastructure/repository"
 	repositorytypes "api-pacs/module/iam/infrastructure/repository/types"
 	iamservice "api-pacs/module/iam/infrastructure/service"
-	iamservicetypes "api-pacs/module/iam/infrastructure/service/types"
 	orchestratorservice "api-pacs/module/orchestrator/infrastructure/service"
 	userapplication "api-pacs/module/user/application"
 	usertypes "api-pacs/module/user/infrastructure/service/types"
@@ -113,11 +113,8 @@ func TestAcceptedUserThreadLookupDoesNotPutSessionTokenInTheChatServiceURL(t *te
 		if replayUser != "user-1" || replayTenant != "tenant-1" {
 			t.Errorf("replayed session identity user=%q tenant=%q", replayUser, replayTenant)
 		}
-		if sessions.last.SessionID != copied || sessions.last.UserID != "user-1" || sessions.last.TenantID != "tenant-1" {
+		if sessions.lastID != copied || sessions.last.UserID != "user-1" || sessions.last.TenantID != "tenant-1" {
 			t.Errorf("replay did not refresh the caller's session: %+v", sessions.last)
-		}
-		if sessions.last.ExpireTimeInSeconds != iamentity.ExpireTimeInSeconds {
-			t.Errorf("replay did not extend the session by %d seconds", iamentity.ExpireTimeInSeconds)
 		}
 		if store.ttl[copied] != time.Duration(iamentity.ExpireTimeInSeconds)*time.Second {
 			t.Errorf("session store TTL = %s", store.ttl[copied])
@@ -158,15 +155,16 @@ func (acceptedPolicyQuery) GetPolicyStatus(context.Context, string, string) (use
 
 type recordingSessions struct {
 	iamapplication.IAMCommandServiceInterface
-	mu   sync.Mutex
-	last iamservicetypes.SetTokenSession
+	mu     sync.Mutex
+	lastID string
+	last   iamentity.TokenSession
 }
 
-func (sessions *recordingSessions) SetTokenSession(ctx context.Context, data iamservicetypes.SetTokenSession) error {
+func (sessions *recordingSessions) RefreshTokenSession(ctx context.Context, sessionID string, session iamentity.TokenSession) error {
 	sessions.mu.Lock()
-	sessions.last = data
+	sessions.lastID, sessions.last = sessionID, session
 	sessions.mu.Unlock()
-	return sessions.IAMCommandServiceInterface.SetTokenSession(ctx, data)
+	return sessions.IAMCommandServiceInterface.RefreshTokenSession(ctx, sessionID, session)
 }
 
 // sessionStore follows the SetIfKeyAbsent script: the session id is the key,
@@ -186,6 +184,24 @@ func (store *sessionStore) Get(key string) (string, error) {
 		return "", errors.New("empty")
 	}
 	return value, nil
+}
+
+// ExtendIfCurrent follows the script in RedisDBHandler.
+func (store *sessionStore) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redistypes.ExtendResult, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, ok := store.values[key]; !ok {
+		return redistypes.ExtendMissing, nil
+	}
+	epoch, ok := store.values[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	if _, blocked := store.values[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
+		return redistypes.ExtendRefused, nil
+	}
+	store.ttl[key] = exp
+	return redistypes.Extended, nil
 }
 
 func (store *sessionStore) SetIfKeyAbsent(blockingKey, key string, val interface{}, exp time.Duration) (bool, error) {

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +243,27 @@ func (redis *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, errors.New("not used")
 }
 
+// ExtendIfCurrent follows the script in RedisDBHandler.
+func (redis *memoryRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.ExtendResult, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	if _, ok := redis.values[key]; !ok {
+		return redisTypes.ExtendMissing, nil
+	}
+	epoch, ok := redis.values[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	if _, blocked := redis.values[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.ExtendRefused, nil
+	}
+	return redisTypes.Extended, nil
+}
+
+func (redis *memoryRedis) Increment(string) (int64, error) {
+	return 0, errors.New("not used")
+}
+
 func (redis *memoryRedis) Flush() {}
 
 func (redis *memoryRedis) Get(key string) (string, error) {
@@ -260,10 +282,6 @@ func (redis *memoryRedis) GetCounterWithExpiry(string) (int64, time.Duration, er
 
 func (redis *memoryRedis) IncrementWithExpiry(string, time.Duration) (int64, time.Duration, error) {
 	return 0, 0, errors.New("not used")
-}
-
-func (redis *memoryRedis) Scan(string) ([]string, error) {
-	return nil, errors.New("not used")
 }
 
 func (redis *memoryRedis) Set(string, interface{}, time.Duration) error {
