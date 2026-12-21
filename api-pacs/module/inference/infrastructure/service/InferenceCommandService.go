@@ -4106,16 +4106,17 @@ func (service *InferenceCommandService) StartInferenceModelContainer(ctx context
 }
 
 // StartInferenceIngestionJob starts an inference ingestion job
-func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, jobID string) error {
-	return service.setIngestionJobStatus(ctx, jobID, entity.InferenceIngestionJobStatusRunning)
+func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusRunning)
 }
 
-// setIngestionJobStatus starts or stops a job. A job paused for a deployment
+// setIngestionJobStatus starts or stops a job of the tenant; a job of another
+// tenant reads as missing. A job paused for a deployment
 // is refused while a deployment runs, which resumes it at the end. When none
 // runs, an interrupted deployment could not resume it and asked for a review:
 // the administrator's choice then ends the pause.
-func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Context, jobID string, status entity.InferenceIngestionJobStatus) error {
-	paused := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, status)
+func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Context, tenantID, jobID string, status entity.InferenceIngestionJobStatus) error {
+	paused := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
 	if paused == nil || paused.Error() != apiError.InferenceIngestionJobPausedForDeploy {
 		return paused
 	}
@@ -4124,11 +4125,15 @@ func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Contex
 	if err != nil {
 		return err
 	}
+	if job.Status != entity.InferenceIngestionJobStatusPausedForDeploy {
+		// The deployment ended in between and gave the job back.
+		return service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
+	}
 	if service.refuseLifecycleDuringDeployment(ctx) != nil {
 		return paused
 	}
 	log.Printf("[ingestion] event=abandoned_pause_released job_id=%s status=%s", jobID, status)
-	return service.InferenceCommandRepositoryInterface.ReleasePausedInferenceIngestionJob(jobID, status, job.UpdatedAt)
+	return service.InferenceCommandRepositoryInterface.ReleasePausedInferenceIngestionJob(tenantID, jobID, status, job.UpdatedAt)
 }
 
 // StopInferenceModelContainer stops an inference model container
@@ -4156,8 +4161,8 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job
-func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, jobID string) error {
-	return service.setIngestionJobStatus(ctx, jobID, entity.InferenceIngestionJobStatusStopped)
+func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusStopped)
 }
 
 // UpdateInferenceModel updates an inference model

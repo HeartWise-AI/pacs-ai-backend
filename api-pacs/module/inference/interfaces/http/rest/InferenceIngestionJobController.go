@@ -878,6 +878,7 @@ func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http
 
 // StartInferenceIngestionJob starts an inference ingestion job
 func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -891,7 +892,7 @@ func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.StartInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.StartInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
@@ -933,6 +934,7 @@ func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.
 
 // StopInferenceInferenceJob stops an inference ingestion job
 func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -946,7 +948,7 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.StopInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.StopInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string

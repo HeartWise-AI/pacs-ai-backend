@@ -85,7 +85,7 @@ func TestStartOrStopDuringAPauseDoesNotBreakTheResume(t *testing.T) {
 			plan := f.pause("pause-it-1")
 			for _, id := range []string{"pause-it-running", "pause-it-stopped"} {
 				for _, status := range []entity.InferenceIngestionJobStatus{"RUNNING", "STOPPED"} {
-					_ = f.commands.UpdateInferenceIngestionJobStatus(id, status)
+					_ = f.commands.UpdateInferenceIngestionJobStatus(pauseTenant, id, status)
 				}
 				require.NotEqual(t, "RUNNING", f.status(id), "a job polls while its model is swapped")
 			}
@@ -115,10 +115,10 @@ func TestPausedJobRefusesStartAndStop(t *testing.T) {
 	f.addJob("pause-it-running", "RUNNING")
 	f.pause("pause-it-1")
 	for _, status := range []entity.InferenceIngestionJobStatus{"RUNNING", "STOPPED"} {
-		require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus("pause-it-running", status), apiError.InferenceIngestionJobPausedForDeploy)
+		require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus(pauseTenant, "pause-it-running", status), apiError.InferenceIngestionJobPausedForDeploy)
 	}
-	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus("pause-it-running", entity.InferenceIngestionJobStatusPausedForDeploy), apiError.InvalidPayload)
-	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus("pause-it-none", "RUNNING"), apiError.MissingRecord)
+	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus(pauseTenant, "pause-it-running", entity.InferenceIngestionJobStatusPausedForDeploy), apiError.InvalidPayload)
+	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus(pauseTenant, "pause-it-none", "RUNNING"), apiError.MissingRecord)
 
 	// An interrupted deployment left the pause: the next one takes it over
 	// with the status from before the first.
@@ -127,12 +127,28 @@ func TestPausedJobRefusesStartAndStop(t *testing.T) {
 	plan := f.pause("pause-it-2")
 	require.Equal(t, entity.InferenceIngestionJobStatusRunning, plan.Jobs[0].Status)
 	// A release decided before that takeover loses.
-	require.EqualError(t, f.commands.ReleasePausedInferenceIngestionJob("pause-it-running", "STOPPED", seenAt), apiError.InferenceIngestionJobPausedForDeploy)
+	require.EqualError(t, f.commands.ReleasePausedInferenceIngestionJob(pauseTenant, "pause-it-running", "STOPPED", seenAt), apiError.InferenceIngestionJobPausedForDeploy)
 	require.NoError(t, f.db.Get(&seenAt, `SELECT updated_at FROM ingestion_jobs WHERE id = 'pause-it-running'`))
-	require.NoError(t, f.commands.ReleasePausedInferenceIngestionJob("pause-it-running", "STOPPED", seenAt))
+	require.NoError(t, f.commands.ReleasePausedInferenceIngestionJob(pauseTenant, "pause-it-running", "STOPPED", seenAt))
 	require.Equal(t, "STOPPED", f.status("pause-it-running"))
-	require.NoError(t, f.commands.UpdateInferenceIngestionJobStatus("pause-it-running", "RUNNING"))
+	require.NoError(t, f.commands.UpdateInferenceIngestionJobStatus(pauseTenant, "pause-it-running", "RUNNING"))
 	require.Equal(t, "RUNNING", f.status("pause-it-running"))
+}
+
+// The harm: an administrator of one tenant started, stopped or released the
+// jobs of another by their id.
+func TestAnotherTenantCannotStartStopOrReleaseAJob(t *testing.T) {
+	f := newPauseFixture(t)
+	f.addJob("pause-it-running", "RUNNING")
+	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus("other-tenant", "pause-it-running", "STOPPED"), apiError.MissingRecord)
+	require.Equal(t, "RUNNING", f.status("pause-it-running"))
+	f.pause("pause-it-1")
+	require.EqualError(t, f.commands.UpdateInferenceIngestionJobStatus("other-tenant", "pause-it-running", "STOPPED"), apiError.MissingRecord,
+		"the pause of another tenant's job is not told")
+	var seenAt time.Time
+	require.NoError(t, f.db.Get(&seenAt, `SELECT updated_at FROM ingestion_jobs WHERE id = 'pause-it-running'`))
+	require.Error(t, f.commands.ReleasePausedInferenceIngestionJob("other-tenant", "pause-it-running", "STOPPED", seenAt))
+	require.Equal(t, "PAUSED_FOR_DEPLOY", f.status("pause-it-running"))
 }
 
 // A pause made before migration 000029 left the jobs STOPPED.

@@ -474,13 +474,13 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) UpgradeInferenceInge
 }
 
 // UpdateInferenceIngestionJobStatus is the decorator for the inference command repository to update the status of an inference ingestion job
-func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("update_inference_ingestion_job_status", config.Settings())
 	errors := hystrix.Go("update_inference_ingestion_job_status", func() error {
-		err := repository.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(ID, status)
+		err := repository.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, ID, status)
 		if err != nil {
 			errChan <- err
 			return nil

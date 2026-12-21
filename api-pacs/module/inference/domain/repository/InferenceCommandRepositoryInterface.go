@@ -38,9 +38,9 @@ type InferenceCommandRepositoryInterface interface {
 	// UpgradeInferenceIngestionJob atomically retargets a safe, stopped ingestion job.
 	UpgradeInferenceIngestionJob(data types.UpgradeInferenceIngestionJob) error
 	// UpdateInferenceIngestionJobStatus starts or stops an ingestion job; a job paused for a deployment is refused
-	UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error
+	UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error
 	// ReleasePausedInferenceIngestionJob ends the pause of a job no deployment will resume, if it did not change since seenAt
-	ReleasePausedInferenceIngestionJob(ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error
+	ReleasePausedInferenceIngestionJob(tenantID, ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error
 	// UpdateInferenceIngestionJobLastExecutedAt updates last executed at of infererence ingestion job
 	UpdateInferenceIngestionJobLastExecutedAt(ID string) error
 	// ReplaceInferenceModelRegistration atomically replaces an expected active deployment.

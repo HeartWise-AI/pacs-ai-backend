@@ -63,11 +63,11 @@ type InferenceCommandServiceInterface interface {
 	// StartInferenceModelContainer starts an inference model container
 	StartInferenceModelContainer(ctx context.Context, tenantID, containerID string) error
 	// StartInferenceIngestionJob starts an inference ingestion job
-	StartInferenceIngestionJob(ctx context.Context, jobID string) error
+	StartInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error
 	// StopInferenceModelContainer stops an inference model container
 	StopInferenceModelContainer(ctx context.Context, tenantID, containerID string) error
 	// StopInferenceIngestionJob stops an inference ingestion job
-	StopInferenceIngestionJob(ctx context.Context, jobID string) error
+	StopInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error
 	// UpdateInferenceModel updates an inference model
 	UpdateInferenceModel(ctx context.Context, data types.UpdateInferenceModel) error
 	// UpdateInferenceIngestionJob updates an inference ingestion job

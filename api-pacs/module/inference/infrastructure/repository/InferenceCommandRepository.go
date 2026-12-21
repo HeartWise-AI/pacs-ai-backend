@@ -867,15 +867,15 @@ func (repository *InferenceCommandRepository) UpgradeInferenceIngestionJob(data 
 // UpdateInferenceIngestionJobStatus starts or stops an inference ingestion
 // job. The UPDATE skips a job paused for a model deployment: only the
 // deployment gives it back its status.
-func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error {
+func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error {
 	if status == entity.InferenceIngestionJobStatusPausedForDeploy {
 		return errors.New(apiError.InvalidPayload)
 	}
 	job := &entity.InferenceIngestionJob{}
 	params := map[string]interface{}{
-		"id": ID, "status": status, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
+		"id": ID, "tenant_id": tenantID, "status": status, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
 	}
-	stmt := fmt.Sprintf("UPDATE %s SET status = :status WHERE id = :id AND status <> :paused_status", job.GetModelName())
+	stmt := fmt.Sprintf("UPDATE %s SET status = :status WHERE id = :id AND tenant_id = :tenant_id AND status <> :paused_status", job.GetModelName())
 	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, params)
 	if err != nil {
 		log.Println(err)
@@ -894,7 +894,7 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(
 	var paused struct {
 		Paused bool `db:"paused"`
 	}
-	stmt = fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE id = :id) AS paused", job.GetModelName())
+	stmt = fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE id = :id AND tenant_id = :tenant_id) AS paused", job.GetModelName())
 	if err = repository.PostgresSQLDBHandlerInterface.QueryRow(stmt, params, &paused); err != nil {
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
@@ -909,15 +909,15 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(
 // administrator. The caller checked that no deployment is running after it
 // read the job at seenAt; a deployment that paused the job again since then
 // changed updated_at, so it is refused.
-func (repository *InferenceCommandRepository) ReleasePausedInferenceIngestionJob(ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error {
+func (repository *InferenceCommandRepository) ReleasePausedInferenceIngestionJob(tenantID, ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error {
 	if !entity.InferenceIngestionJobStatusPausedForDeploy.CanMoveTo(status) {
 		return errors.New(apiError.InvalidPayload)
 	}
 	job := &entity.InferenceIngestionJob{}
 	stmt := fmt.Sprintf(`UPDATE %s SET status = :status, paused_from_status = NULL
-		WHERE id = :id AND status = :paused_status AND updated_at = :seen_at`, job.GetModelName())
+		WHERE id = :id AND tenant_id = :tenant_id AND status = :paused_status AND updated_at = :seen_at`, job.GetModelName())
 	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, map[string]interface{}{
-		"id": ID, "status": status, "seen_at": seenAt,
+		"id": ID, "tenant_id": tenantID, "status": status, "seen_at": seenAt,
 		"paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
 	})
 	if err != nil {
