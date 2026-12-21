@@ -12,6 +12,7 @@ import (
 	"github.com/go-playground/validator/v10"
 
 	"api-pacs/interfaces/http/rest/clientip"
+	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
@@ -170,6 +171,50 @@ func (controller *IAMCommandController) LoginTenantUser(w http.ResponseWriter, r
 		Data: &types.LoginTenantUserResponse{
 			SessionToken: sessionToken,
 		},
+	}
+
+	response.JSON(w)
+}
+
+// LogoutTenantUser ends the session that authenticated this request. Mounted
+// behind TokenSessionAuthGuard, which supplies the session token.
+func (controller *IAMCommandController) LogoutTenantUser(w http.ResponseWriter, r *http.Request) {
+	sessionToken, _ := r.Context().Value(iamTypes.BearerTokenCtx).(string)
+	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
+	userID, _ := r.Context().Value(iamTypes.UserIDCtx).(string)
+	if sessionToken == "" {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusUnauthorized,
+			Success:   false,
+			Message:   "Unauthorized access.",
+			ErrorCode: apiError.UnauthorizedAccess,
+		}
+
+		response.JSON(w)
+		return
+	}
+
+	err := controller.IAMCommandServiceInterface.LogoutTenantUser(r.Context(), serviceTypes.LogoutTenantUser{
+		SessionID: sessionToken,
+		TenantID:  tenantID,
+		UserID:    userID,
+	})
+	if err != nil {
+		response := viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   "Sign-out is temporarily unavailable. Please try again later.",
+			ErrorCode: err.Error(),
+		}
+
+		response.JSON(w)
+		return
+	}
+
+	response := viewmodels.HTTPResponseVM{
+		Status:  http.StatusOK,
+		Success: true,
+		Message: "Successfully signed out.",
 	}
 
 	response.JSON(w)
