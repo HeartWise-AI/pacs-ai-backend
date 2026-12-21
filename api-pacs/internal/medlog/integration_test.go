@@ -123,6 +123,10 @@ func TestMedLogEndToEnd(t *testing.T) {
 	seedJob(t, db, "job-1", "pending")
 	exec(t, db, `UPDATE ingestion_processing_jobs SET status = 'queued', study_service_job_id = 'ss-1' WHERE id = 'job-1'`)
 	exec(t, db, `UPDATE ingestion_processing_jobs SET status = 'running' WHERE id = 'job-1'`)
+	// A rolled back job write leaves no event.
+	tx := db.MustBegin()
+	tx.MustExec(`UPDATE ingestion_processing_jobs SET status = 'cancelled' WHERE id = 'job-1'`)
+	_ = tx.Rollback()
 	exec(t, db, `UPDATE ingestion_processing_jobs SET status = 'completed' WHERE id = 'job-1'`)
 	seedJob(t, db, "job-2", "skipped")
 	// A failed job is final: the model runs again as another execution.
@@ -131,15 +135,11 @@ func TestMedLogEndToEnd(t *testing.T) {
 	if _, err := db.Exec(`UPDATE ingestion_processing_jobs SET status = 'pending' WHERE id = 'job-3'`); err == nil {
 		t.Fatal("a failed job was reopened")
 	}
-	seedJob(t, db, "job-4", "pending")
-	exec(t, db, `UPDATE ingestion_processing_jobs SET status = 'completed' WHERE id = 'job-4'`)
-	// A rolled back job write leaves no event.
-	tx := db.MustBegin()
-	tx.MustExec(`UPDATE ingestion_processing_jobs SET status = 'cancelled' WHERE id = 'job-1'`)
-	_ = tx.Rollback()
+	seedJob(t, db, "job-3-again", "pending")
+	exec(t, db, `UPDATE ingestion_processing_jobs SET status = 'completed' WHERE id = 'job-3-again'`)
 
 	if got := count(t, db, `SELECT COUNT(*) FROM medlog_outbox WHERE event_type = 'inference-start'`); got != 4 {
-		t.Fatalf("inference-start events = %d, want 4 (job-1 to job-4)", got)
+		t.Fatalf("inference-start events = %d, want 4 (job-1, job-2, job-3, job-3-again)", got)
 	}
 	if got := count(t, db, `SELECT COUNT(*) FROM medlog_outbox WHERE event_type = 'human-output'`); got != 4 {
 		t.Fatalf("human-output events = %d, want 4", got)
