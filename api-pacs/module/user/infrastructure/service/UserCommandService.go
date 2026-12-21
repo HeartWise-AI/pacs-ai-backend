@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -437,7 +438,7 @@ func (service *UserCommandService) DeleteTenantUser(ctx context.Context, data ty
 }
 
 // revokeInviteAndLinks revokes the sign-in links of an account to other apps
-// and the invite of its email.
+// and every invite of its email.
 func (service *UserCommandService) revokeInviteAndLinks(ctx context.Context, tenantID, userID, email string) error {
 	if service.AccountLinks != nil {
 		if err := service.AccountLinks.RevokeUserAccountLinks(ctx, tenantID, userID); err != nil {
@@ -445,14 +446,17 @@ func (service *UserCommandService) revokeInviteAndLinks(ctx context.Context, ten
 			return errors.New(apiError.DatabaseError)
 		}
 	}
-	invite, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, tenantID, email)
-	if err == nil {
+	invites, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, tenantID, email)
+	if err != nil {
+		return err
+	}
+	for _, invite := range invites {
 		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, tenantID, invite.ID, func(invite *userEntity.UserEmailInvite) error {
 			return invite.Revoke(time.Now())
 		})
-	}
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return err
+		if err != nil && err.Error() != apiError.MissingRecord {
+			return err
+		}
 	}
 	return nil
 }
@@ -537,17 +541,22 @@ func (service *UserCommandService) RegisterTenantUser(ctx context.Context, data 
 
 	// check if code is provided - from invite validate code and expiration
 	if data.Code != nil {
-		// get tenant email invite by email
-		emailInvite, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, data.TenantID, data.Email)
+		// get the tenant email invite that holds the code
+		emailInvites, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, data.TenantID, data.Email)
 		if err != nil {
 			return errors.New(apiError.UnauthorizedAccess)
 		}
+		issued := slices.IndexFunc(emailInvites, func(invite userEntity.UserEmailInvite) bool { return invite.Code == *data.Code })
+		if issued < 0 {
+			return errors.New(apiError.UnauthorizedAccess)
+		}
+		emailInvite := emailInvites[issued]
 
 		// use the code, once: refused when wrong, expired, revoked or already used
 		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, emailInvite.ID, func(invite *userEntity.UserEmailInvite) error {
 			return invite.Consume(*data.Code, time.Now())
 		})
-		if errors.Is(err, userEntity.ErrInviteNotUsable) {
+		if errors.Is(err, userEntity.ErrInviteNotUsable) || (err != nil && err.Error() == apiError.MissingRecord) {
 			return errors.New(apiError.UnauthorizedAccess)
 		}
 		if err != nil {
@@ -705,6 +714,14 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 		return err
 	}
 
+	// a person who has an account needs no code
+	_, err = service.UserQueryRepositoryInterface.SelectTenantUserByEmail(ctx, data.TenantID, userEntity.NormalizeInviteEmail(userInviteByID.Email))
+	if err == nil {
+		return errors.New(apiError.DuplicateRecord)
+	} else if err.Error() != apiError.MissingRecord {
+		return err
+	}
+
 	// generate code
 	code := generateID()
 
@@ -739,15 +756,18 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 
 // SendTenantUserEmailInvite sends a tenant user email invite to the email
 func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context, data types.SendTenantUserEmailInvite) error {
+	data.Email = userEntity.NormalizeInviteEmail(data.Email)
+
 	// check if an open email invite already exists; a used, revoked or
 	// expired one is issued again
-	existing, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, data.TenantID, data.Email)
-	if err != nil && err.Error() != apiError.MissingRecord {
+	existing, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, data.TenantID, data.Email)
+	if err != nil {
 		return err
 	}
-	hasInvite := err == nil
-	if hasInvite && existing.StatusAt(time.Now()) == userEntity.InvitePending {
-		return errors.New(apiError.DuplicateRecord)
+	for _, invite := range existing {
+		if invite.StatusAt(time.Now()) == userEntity.InvitePending {
+			return errors.New(apiError.DuplicateRecord)
+		}
 	}
 
 	// check if email already exists in users
@@ -762,8 +782,8 @@ func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context
 	code := generateID()
 
 	// insert tenant user invite, or issue the closed one again
-	if hasInvite {
-		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, existing.ID, func(invite *userEntity.UserEmailInvite) error {
+	if len(existing) > 0 {
+		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, existing[0].ID, func(invite *userEntity.UserEmailInvite) error {
 			if invite.StatusAt(time.Now()) == userEntity.InvitePending {
 				return errors.New(apiError.DuplicateRecord) // another administrator was first
 			}
@@ -771,7 +791,7 @@ func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context
 		})
 	} else {
 		err = service.UserCommandRepositoryInterface.InsertTenantUserEmailInvite(ctx, repositoryTypes.CreateTenantUserEmailInvite{
-			ID:        generateID(),
+			ID:        userEntity.UserEmailInviteDocumentID(data.TenantID, data.Email),
 			TenantID:  data.TenantID,
 			Code:      code,
 			Email:     data.Email,

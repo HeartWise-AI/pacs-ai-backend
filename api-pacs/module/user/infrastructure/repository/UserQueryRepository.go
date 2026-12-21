@@ -314,35 +314,52 @@ func backfillAccountAccessState(ctx context.Context, doc *firestore.DocumentSnap
 	}
 }
 
-// SelectTenantUserEmailInviteByEmail get tenant user email invite by email
-func (repository *UserQueryRepository) SelectTenantUserEmailInviteByEmail(ctx context.Context, tenantID, email string) (entity.UserEmailInvite, error) {
+// SelectTenantUserEmailInvitesByEmail gets every invite of an email in a
+// tenant, in a stable order: invites created before their document id came from
+// the email may be duplicates. The email is looked up normalized, and as given
+// for an invite stored that way.
+func (repository *UserQueryRepository) SelectTenantUserEmailInvitesByEmail(ctx context.Context, tenantID, email string) ([]entity.UserEmailInvite, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
+		return nil, errors.New(apiError.FirestoreError)
 	}
 
-	// query tenant user email invite by email
-	var userEmailInvite entity.UserEmailInvite
+	emails := []string{entity.NormalizeInviteEmail(email)}
+	if email != emails[0] {
+		emails = append(emails, email)
+	}
+	var model entity.UserEmailInvite
+	invites := []entity.UserEmailInvite{}
+	for _, email := range emails {
+		docs, err := firestoreClient.Collection(model.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
+		if err != nil {
+			log.Println(err)
+			return nil, errors.New(apiError.FirestoreError)
+		}
+		for _, doc := range docs {
+			invite, err := emailInviteFrom(doc)
+			if err != nil {
+				return nil, err
+			}
+			invites = append(invites, invite)
+		}
+	}
 
-	firestoreRes, err := firestoreClient.Collection(userEmailInvite.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
-	if err != nil {
+	return invites, nil
+}
+
+// emailInviteFrom decodes an invite into a new value: Firestore leaves a field
+// that the document lacks as it was, here the status of another invite.
+func emailInviteFrom(doc *firestore.DocumentSnapshot) (entity.UserEmailInvite, error) {
+	var invite entity.UserEmailInvite
+	if err := doc.DataTo(&invite); err != nil {
 		log.Println(err)
 		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
 	}
-
-	if len(firestoreRes) == 0 {
-		return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
-	}
-
-	err = firestoreRes[0].DataTo(&userEmailInvite)
-	if err != nil {
-		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
-	}
-
-	return userEmailInvite, nil
+	invite.ID = doc.Ref.ID
+	return invite, nil
 }
 
 // SelectTenantUserEmailInviteByID get tenant user email invite by id
@@ -370,10 +387,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInviteByID(ctx conte
 		return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
 	}
 
-	err = firestoreRes.DataTo(&userEmailInvite)
+	userEmailInvite, err = emailInviteFrom(firestoreRes)
 	if err != nil {
-		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
+		return entity.UserEmailInvite{}, err
 	}
 	// Invites of another tenant read as missing.
 	if userEmailInvite.TenantID != tenantID {
@@ -401,9 +417,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInvites(ctx context.
 		m.Lock()
 		defer m.Unlock()
 
-		var userEmailInvite entity.UserEmailInvite
+		var model entity.UserEmailInvite
 
-		iter := firestoreClient.Collection(userEmailInvite.GetModelName()).Where("tenant_id", "==", tenantID).Documents(egCtx)
+		iter := firestoreClient.Collection(model.GetModelName()).Where("tenant_id", "==", tenantID).Documents(egCtx)
 		for {
 			doc, err := iter.Next()
 			if err == iterator.Done {
@@ -414,10 +430,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInvites(ctx context.
 				return errors.New(apiError.FirestoreError)
 			}
 
-			err = doc.DataTo(&userEmailInvite)
+			userEmailInvite, err := emailInviteFrom(doc)
 			if err != nil {
-				log.Println(err)
-				return errors.New(apiError.FirestoreError)
+				return err
 			}
 
 			userEmailInvites = append(userEmailInvites, userEmailInvite)

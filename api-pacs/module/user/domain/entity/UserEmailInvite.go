@@ -1,8 +1,11 @@
 package entity
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -55,13 +58,28 @@ func (entity *UserEmailInvite) GetModelName() string {
 	return "user_email_invites"
 }
 
+// NormalizeInviteEmail returns the form invites are stored and looked up with.
+func NormalizeInviteEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// UserEmailInviteDocumentID is the same for every invite of one email in one
+// tenant: of two created at once, the store refuses the second.
+func UserEmailInviteDocumentID(tenantID, email string) string {
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + NormalizeInviteEmail(email)))
+	return hex.EncodeToString(sum[:])
+}
+
 // StatusAt returns the status of the invite at a time. Invites written before
 // the status field have only verified_at, which a resend did not clear: a code
-// that expires more than a lifetime after verified_at was issued after it.
+// that expires more than a lifetime after verified_at was issued after it. A
+// status this code does not know opens no account: it reads as revoked.
 func (entity UserEmailInvite) StatusAt(now time.Time) InviteStatus {
 	switch {
 	case entity.Status == InviteConsumed || entity.Status == InviteRevoked:
 		return entity.Status
+	case entity.Status != "" && entity.Status != InvitePending:
+		return InviteRevoked
 	case entity.VerifiedAt != nil && entity.ExpiresAt <= *entity.VerifiedAt+int(InviteLifetime.Seconds()):
 		return InviteConsumed
 	case now.Unix() > int64(entity.ExpiresAt):

@@ -357,6 +357,9 @@ func (repository *UserCommandRepository) InsertTenantUserEmailInvite(ctx context
 	docRef := firestoreClient.Doc(collectionPath)
 
 	_, err = docRef.Create(ctx, emailInvite)
+	if status.Code(err) == codes.AlreadyExists {
+		return errors.New(apiError.DuplicateRecord)
+	}
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)

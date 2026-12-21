@@ -57,8 +57,8 @@ func (repository *accountAccessQueryRepository) SelectTenantUserByID(_ context.C
 	return user, nil
 }
 
-func (repository *accountAccessQueryRepository) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (entity.UserEmailInvite, error) {
-	return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
+func (repository *accountAccessQueryRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return nil, nil
 }
 
 type accountAccessIAM struct {

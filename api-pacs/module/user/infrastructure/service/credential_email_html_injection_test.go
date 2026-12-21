@@ -204,8 +204,8 @@ func (users *credentialUserRepository) SelectTenantUserByEmail(context.Context, 
 	return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 }
 
-func (users *credentialUserRepository) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (entity.UserEmailInvite, error) {
-	return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
+func (users *credentialUserRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return nil, nil
 }
 
 func (users *credentialUserRepository) SelectTenantUserEmailInviteByID(context.Context, string, string) (entity.UserEmailInvite, error) {

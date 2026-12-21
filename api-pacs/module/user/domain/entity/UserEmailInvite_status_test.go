@@ -100,3 +100,11 @@ func TestInvitesWithoutStatusReadTheirState(t *testing.T) {
 		t.Error("a legacy invite resent after its use has a new, unused code")
 	}
 }
+
+func TestUnknownInviteStatusOpensNoAccount(t *testing.T) {
+	now := time.Now()
+	invite := inviteIn("suspended", now)
+	if invite.StatusAt(now) != InviteRevoked || invite.Consume("code", now) == nil {
+		t.Error("an unknown status was usable")
+	}
+}

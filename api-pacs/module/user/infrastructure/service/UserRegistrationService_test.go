@@ -74,8 +74,8 @@ func (repository *registrationQueryRepository) SelectTenantUserByEmail(context.C
 	return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 }
 
-func (repository *registrationQueryRepository) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (entity.UserEmailInvite, error) {
-	return repository.invite, nil
+func (repository *registrationQueryRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return []entity.UserEmailInvite{repository.invite}, nil
 }
 
 type registrationTenantQueryService struct {

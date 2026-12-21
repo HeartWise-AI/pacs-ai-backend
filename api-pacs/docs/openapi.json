@@ -2112,6 +2112,9 @@
           "2xx": {
             "description": "Success"
           },
+          "409": {
+            "description": "DUPLICATE_RECORD: the invited person already has an account"
+          },
           "4xx": {
             "description": "Client side errors"
           },

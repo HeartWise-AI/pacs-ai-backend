@@ -754,6 +754,9 @@ func (controller *UserCommandController) ResendTenantEmailInvite(w http.Response
 		case errors.MissingRecord:
 			httpCode = http.StatusUnauthorized
 			errorMsg = "Unauthorized access."
+		case errors.DuplicateRecord:
+			httpCode = http.StatusConflict
+			errorMsg = "This person already has an account."
 		case errors.DatabaseError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Error occurred while resending tenant user invite."
