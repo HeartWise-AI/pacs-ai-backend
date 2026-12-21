@@ -75,6 +75,18 @@ func main() {
 		os.Exit(medlogVerify(os.Args[2]))
 	}
 
+	// Events the AI usage log could not accept (set aside, not in the chain).
+	// List them, send one back to the chain once its cause is fixed, or close
+	// it for good:
+	//   api-pacs medlog-set-aside <tenant-id>
+	//   api-pacs medlog-requeue <tenant-id> <event-id>
+	//   api-pacs medlog-acknowledge <tenant-id> <event-id> <reason>
+	if len(os.Args) > 2 && os.Args[1] == "medlog-set-aside" ||
+		len(os.Args) == 4 && os.Args[1] == "medlog-requeue" ||
+		len(os.Args) == 5 && os.Args[1] == "medlog-acknowledge" {
+		os.Exit(medlogSetAside(os.Args[1], os.Args[2:]))
+	}
+
 	// Logs the stored model votes of a tenant in the AI usage log, once:
 	//   api-pacs medlog-backfill-feedback <tenant-id>
 	// States, once, the trigger code of every logged model-run event that has
@@ -177,6 +189,41 @@ func medlogVerify(tenantID string) int {
 	}
 	if !report.OK {
 		return 2
+	}
+	return 0
+}
+
+// medlogSetAside runs the medlog-set-aside, medlog-requeue and
+// medlog-acknowledge commands.
+func medlogSetAside(command string, args []string) int {
+	database := &postgresql.PostgreSQLDBHandler{}
+	if err := database.Connect(postgresqlTypes.ConnectionParams{
+		DBHost:     os.Getenv("POSTGRES_DB_HOST"),
+		DBPort:     os.Getenv("POSTGRES_DB_PORT"),
+		DBDatabase: os.Getenv("POSTGRES_DB_DATABASE"),
+		DBUsername: os.Getenv("POSTGRES_DB_USERNAME"),
+		DBPassword: os.Getenv("POSTGRES_DB_PASSWORD"),
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot connect to postgresql:", err)
+		return 1
+	}
+	ctx := context.Background()
+	var err error
+	switch command {
+	case "medlog-requeue":
+		err = medlog.Requeue(ctx, database.Conn, args[0], args[1])
+	case "medlog-acknowledge":
+		err = medlog.Acknowledge(ctx, database.Conn, args[0], args[1], args[2])
+	default:
+		var events []medlog.SetAsideEvent
+		if events, err = medlog.ListSetAside(ctx, database.Conn, args[0]); err == nil {
+			out, _ := json.Marshal(events)
+			fmt.Println(string(out))
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, command+" failed:", err)
+		return 1
 	}
 	return 0
 }

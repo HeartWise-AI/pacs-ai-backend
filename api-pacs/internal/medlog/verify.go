@@ -33,7 +33,11 @@ type VerifyReport struct {
 	// chained since then are not an error.
 	HeadSeq   int64 `json:"database_head_seq"`
 	Unshipped int   `json:"unshipped"`
-	SetAside  int   `json:"set_aside"`
+	// SetAside counts events that wait for a person (requeue or acknowledge),
+	// Acknowledged the ones a person closed: both are missing from the log,
+	// only the first is a problem.
+	SetAside     int `json:"set_aside"`
+	Acknowledged int `json:"acknowledged"`
 	// Missing counts events shipped over a minute ago that come after the
 	// end of the stored chain: they should be in Elasticsearch.
 	Missing int `json:"missing_from_elasticsearch"`
@@ -81,10 +85,11 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 		}
 		if err := db.QueryRowxContext(ctx, `
 			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
-			       COUNT(*) FILTER (WHERE rejected_at IS NOT NULL),
+			       COUNT(*) FILTER (WHERE status = 'set_aside'),
+			       COUNT(*) FILTER (WHERE status = 'acknowledged'),
 			       COUNT(*) FILTER (WHERE chain_seq > $2 AND shipped_at < now() - interval '1 minute'),
 			       COALESCE(MAX(hash) FILTER (WHERE chain_seq = $2), '')
-			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Missing, &databaseHash); err != nil {
+			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Acknowledged, &report.Missing, &databaseHash); err != nil {
 			return report, err
 		}
 		if err := db.QueryRowxContext(ctx, jobCoverageQuery, tenantID).Scan(&report.JobsWithoutStart, &report.FinishedJobsWithoutOutput); err != nil {
@@ -102,7 +107,8 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 	case report.Missing > 0:
 		report.Problem = fmt.Sprintf("%d shipped events are missing from Elasticsearch after seq %d", report.Missing, report.LastSeq)
 	case report.SetAside > 0:
-		// A set-aside event is never chained: the log lacks it.
+		// A set-aside event has no place in the chain, so it leaves no gap: the
+		// log lacks it until it is requeued. Once acknowledged, someone knows.
 		report.Problem = fmt.Sprintf("%d events were set aside and are not in the chain", report.SetAside)
 	case report.JobsWithoutStart > 0 || report.FinishedJobsWithoutOutput > 0:
 		report.Problem = fmt.Sprintf("%d jobs have no inference-start and %d finished jobs have no human-output",

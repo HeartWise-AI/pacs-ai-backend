@@ -19,8 +19,9 @@ existing Elasticsearch, with no person or patient identifier in clear.
    pseudonymised and validated. It is then linked into its tenant's SHA-256
    hash chain, where `chain.seq`, `chain.prev_hash` and `chain.hash` cover the
    whole document. The raw `source` column is cleared, and the chain head is
-   kept in `medlog_chain`. An event that fails validation is set aside in
-   `rejected_at` / `last_error`.
+   kept in `medlog_chain`. An event that fails validation is set aside: it
+   gets no place in the chain (so it leaves no gap) and its raw `source` is
+   replaced by `facts`, the same facts with pseudonyms for identifiers.
 3. **Ship.** The worker creates each event in the data stream
    `medlog-events-<tenant>` with `_id = event_id`. A resend of an existing
    event is accepted, not duplicated.
@@ -85,6 +86,15 @@ field is rejected.
   183 (six months). Choosing the final retention is still open.
 - **Verify a chain.** Run `docker exec api-pacs api-pacs medlog-verify <tenant>`.
   It prints a JSON report and exits 0 when the chain is OK.
+- **Handle set-aside events.** `medlog_outbox.status` is `pending`, `chained`,
+  `shipped`, `set_aside` or `acknowledged` (moves: `internal/medlog/status.go`,
+  enforced by migration 000029). `medlog-verify` fails while a tenant has
+  `set_aside` events. In the api-pacs container:
+  - `api-pacs medlog-set-aside <tenant>` lists them, with the reason;
+  - `api-pacs medlog-requeue <tenant> <event-id>` sends one back once its cause
+    is fixed (parent first); it takes the next place in the chain;
+  - `api-pacs medlog-acknowledge <tenant> <event-id> "<reason>"` closes it for
+    good. The report still counts it under `acknowledged`.
 - **Check counts.** Every job should have one `inference-start` per execution
   and one `human-output` per terminal state:
 

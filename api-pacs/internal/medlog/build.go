@@ -53,6 +53,9 @@ type Source struct {
 	HasComment     bool     `json:"has_comment,omitempty"`
 	// Local fields sent by another service, already checked by the intake.
 	Local map[string]any `json:"local,omitempty"`
+	// Pseudonymised says the user, study and series identifiers are already
+	// pseudonyms: the source of a requeued event (see setAsideFacts).
+	Pseudonymised bool `json:"pseudonymised,omitempty"`
 }
 
 // ProducerAPIPacs is the producer of the events api-pacs writes itself.
@@ -157,10 +160,15 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 	var source Source
 	if len(row.Source) > 0 {
 		if err := json.Unmarshal(row.Source, &source); err != nil {
-			return nil, invalid("unreadable source: %v", err)
+			// The decoder's message can quote the source; this error is stored.
+			return nil, invalid("unreadable source")
 		}
 	}
 	tenant := row.TenantID
+	pseudonym := logredact.Pseudonym
+	if source.Pseudonymised {
+		pseudonym = func(_, _, value string) string { return value }
+	}
 	eventTime := FormatTime(row.EventTime)
 	document := &Document{
 		Timestamp:     eventTime,
@@ -185,7 +193,7 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 	if user != "" {
 		document.Actor = Actor{
 			Type: Code{System: SystemActorType, Code: "user"},
-			ID:   logredact.Pseudonym(tenant, logredact.KindUser, user),
+			ID:   pseudonym(tenant, logredact.KindUser, user),
 		}
 	}
 	if source.ModelName != "" {
@@ -209,11 +217,11 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 		document.Trigger = &Code{System: SystemTrigger, Code: code}
 	}
 	if source.StudyInstanceUID != "" {
-		study := logredact.Pseudonym(tenant, logredact.KindStudy, source.StudyInstanceUID)
+		study := pseudonym(tenant, logredact.KindStudy, source.StudyInstanceUID)
 		document.Target = &Target{Type: TargetStudy, ID: study, StudyID: study}
 		if len(source.SeriesInstanceUIDs) == 1 {
 			document.Target.Type = TargetSeries
-			document.Target.ID = logredact.Pseudonym(tenant, logredact.KindSeries, source.SeriesInstanceUIDs[0])
+			document.Target.ID = pseudonym(tenant, logredact.KindSeries, source.SeriesInstanceUIDs[0])
 		}
 	}
 	if source.Status != "" && row.EventType != UserFeedback {

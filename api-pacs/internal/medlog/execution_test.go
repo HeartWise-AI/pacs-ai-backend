@@ -223,7 +223,7 @@ type emptySource struct{}
 
 func (emptySource) Next(context.Context) ([]byte, error) { return nil, nil }
 
-func mockVerify(t *testing.T, setAside, noStart, noOutput int) VerifyReport {
+func mockVerify(t *testing.T, setAside, acknowledged, noStart, noOutput int) VerifyReport {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -232,7 +232,7 @@ func mockVerify(t *testing.T, setAside, noStart, noOutput int) VerifyReport {
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT last_seq FROM medlog_chain")).WillReturnRows(sqlmock.NewRows([]string{"last_seq"}).AddRow(0))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM medlog_outbox WHERE tenant_id = $1")).
-		WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d"}).AddRow(0, setAside, 0, ""))
+		WillReturnRows(sqlmock.NewRows([]string{"a", "b", "c", "d", "e"}).AddRow(0, setAside, acknowledged, 0, ""))
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ingestion_processing_jobs j, since")).WithArgs("tenant-a").
 		WillReturnRows(sqlmock.NewRows([]string{"a", "b"}).AddRow(noStart, noOutput))
 	report, err := Verify(context.Background(), sqlx.NewDb(db, "sqlmock"), "tenant-a", emptySource{})
@@ -246,14 +246,14 @@ func mockVerify(t *testing.T, setAside, noStart, noOutput int) VerifyReport {
 }
 
 func TestVerifyFailsOnSetAsideEvents(t *testing.T) {
-	report := mockVerify(t, 2, 0, 0)
+	report := mockVerify(t, 2, 0, 0, 0)
 	if report.OK || report.SetAside != 2 || !strings.Contains(report.Problem, "set aside") {
 		t.Fatalf("report = %+v", report)
 	}
 }
 
 func TestVerifyReportsJobsTheTriggerDidNotLog(t *testing.T) {
-	report := mockVerify(t, 0, 1, 3)
+	report := mockVerify(t, 0, 0, 1, 3)
 	if report.OK || report.JobsWithoutStart != 1 || report.FinishedJobsWithoutOutput != 3 || !strings.Contains(report.Problem, "no inference-start") {
 		t.Fatalf("report = %+v", report)
 	}
@@ -261,7 +261,7 @@ func TestVerifyReportsJobsTheTriggerDidNotLog(t *testing.T) {
 	if !strings.Contains(string(raw), `"jobs_without_start":1`) || !strings.Contains(string(raw), `"finished_jobs_without_output":3`) {
 		t.Fatalf("json = %s", raw)
 	}
-	if report := mockVerify(t, 0, 0, 0); !report.OK {
+	if report := mockVerify(t, 0, 0, 0, 0); !report.OK {
 		t.Fatalf("clean log: %+v", report)
 	}
 }
