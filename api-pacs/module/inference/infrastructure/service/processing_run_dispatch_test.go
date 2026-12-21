@@ -23,6 +23,16 @@ type committedExecutionRepository struct {
 	execution entity.InferenceIngestionProcessingJob
 	err       error
 	calls     int
+
+	transitions []repositoryTypes.ApplyInferenceIngestionProcessingTransition
+}
+
+func (repository *committedExecutionRepository) ApplyProcessingRunExecutionTransition(
+	_ context.Context,
+	data repositoryTypes.ApplyInferenceIngestionProcessingTransition,
+) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
+	repository.transitions = append(repository.transitions, data)
+	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "applied", Changed: true}, nil
 }
 
 func (repository *committedExecutionRepository) SelectProcessingRunExecution(context.Context, string, string, string, string) (entity.InferenceIngestionProcessingJob, error) {
@@ -33,8 +43,6 @@ func (repository *committedExecutionRepository) SelectProcessingRunExecution(con
 type guardedDispatchCommandRepository struct {
 	domainRepository.InferenceCommandRepositoryInterface
 	dispatchStateUpdates []repositoryTypes.UpdateCandidateDispatchState
-	executionUpdates     []repositoryTypes.UpdateInferenceIngestionProcessingJob
-	executionUpdateErr   error
 	executionInserts     []repositoryTypes.AddInferenceIngestionProcessingJob
 	executionInsertErr   error
 }
@@ -42,11 +50,6 @@ type guardedDispatchCommandRepository struct {
 func (repository *guardedDispatchCommandRepository) UpdateCandidateDispatchState(data repositoryTypes.UpdateCandidateDispatchState) error {
 	repository.dispatchStateUpdates = append(repository.dispatchStateUpdates, data)
 	return nil
-}
-
-func (repository *guardedDispatchCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
-	repository.executionUpdates = append(repository.executionUpdates, data)
-	return repository.executionUpdateErr
 }
 
 func (repository *guardedDispatchCommandRepository) InsertInferenceIngestionProcessingJob(data repositoryTypes.AddInferenceIngestionProcessingJob) error {
@@ -336,9 +339,9 @@ func TestDispatchCallsStudyServiceForCommittedPendingExecution(t *testing.T) {
 	require.Nil(t, dispatched.ProcessingExecutionID)
 	require.Equal(t, 1, dispatcher.buildCalls)
 	require.Equal(t, 1, dispatcher.dispatchCalls)
-	require.Len(t, commandRepository.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, commandRepository.executionUpdates[0].Status)
-	require.Equal(t, "study-job-1", *commandRepository.executionUpdates[0].StudyServiceJobID)
+	require.Len(t, runRepository.transitions, 1)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
+	require.Equal(t, "study-job-1", *runRepository.transitions[0].StudyServiceJobID)
 }
 
 func TestDispatchFailsCommittedExecutionWhenContainerCannotStart(t *testing.T) {
@@ -387,10 +390,7 @@ func TestDispatchFailsCommittedExecutionWhenContainerCannotStart(t *testing.T) {
 	require.ErrorContains(t, err, "cannot start inference container")
 	require.Zero(t, dispatcher.buildCalls)
 	require.Zero(t, dispatcher.dispatchCalls)
-	require.Len(t, commandRepository.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, commandRepository.executionUpdates[0].Status)
-	require.Len(t, runRepository.updates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingRunAttentionDispatchFailed, runRepository.updates[0].AttentionReasons[0].Code)
+	requireFailedDispatch(t, runRepository.transitions, processingExecutionID)
 }
 
 func TestManualDispatchRejectsExecutionOutsideCommittedIdentity(t *testing.T) {
@@ -431,11 +431,7 @@ func TestManualDispatchRejectsExecutionOutsideCommittedIdentity(t *testing.T) {
 	require.ErrorIs(t, err, errManualDispatchExecutionOwnership)
 	require.Zero(t, dispatcher.buildCalls)
 	require.Zero(t, dispatcher.dispatchCalls)
-	require.Len(t, commandRepository.executionUpdates, 1)
-	require.Equal(t, committedExecutionID, commandRepository.executionUpdates[0].ID)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusFailed, commandRepository.executionUpdates[0].Status)
-	require.Len(t, runRepository.updates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingRunAttentionDispatchFailed, runRepository.updates[0].AttentionReasons[0].Code)
+	requireFailedDispatch(t, runRepository.transitions, committedExecutionID)
 }
 
 func TestValidateManualDispatchResponseCorrelationAcceptsOnlyExactExecutionOwnership(t *testing.T) {
@@ -556,9 +552,9 @@ func TestManualDispatchAcceptsSameExecutionReplay(t *testing.T) {
 	require.Equal(t, processingRunID, trimmedPointerValue(secondRequest.ProcessingRunID))
 	require.Equal(t, processingExecutionID, trimmedPointerValue(firstRequest.ProcessingExecutionID))
 	require.Equal(t, processingExecutionID, trimmedPointerValue(secondRequest.ProcessingExecutionID))
-	require.Len(t, commandRepository.executionUpdates, 1)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, commandRepository.executionUpdates[0].Status)
-	require.Equal(t, "study-job-1", *commandRepository.executionUpdates[0].StudyServiceJobID)
+	require.Len(t, runRepository.transitions, 1)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
+	require.Equal(t, "study-job-1", *runRepository.transitions[0].StudyServiceJobID)
 }
 
 func TestManualDispatchRejectsForeignCorrelationWithoutPersistingJob(t *testing.T) {
@@ -605,11 +601,7 @@ func TestManualDispatchRejectsForeignCorrelationWithoutPersistingJob(t *testing.
 	require.Equal(t, 1, dispatcher.dispatchCalls)
 	require.Len(t, commandRepository.dispatchStateUpdates, 1)
 	require.NotNil(t, commandRepository.dispatchStateUpdates[0].LastDispatchError)
-	require.Len(t, runRepository.failPendingCalls, 1)
-	require.Equal(t, processingExecutionID, runRepository.failPendingCalls[0].ID)
-	require.Len(t, runRepository.updates, 1)
-	require.True(t, runRepository.updates[0].AttentionRequired)
-	require.Equal(t, entity.InferenceIngestionProcessingRunAttentionDispatchFailed, runRepository.updates[0].AttentionReasons[0].Code)
+	requireFailedDispatch(t, runRepository.transitions, processingExecutionID)
 }
 
 func TestAcceptedDispatchReturnsErrorWhenJobCorrelationCannotBePersisted(t *testing.T) {
@@ -625,7 +617,8 @@ func TestAcceptedDispatchReturnsErrorWhenJobCorrelationCannotBePersisted(t *test
 			}},
 		},
 	}
-	commandRepository := &guardedDispatchCommandRepository{executionUpdateErr: errors.New("database unavailable")}
+	runRepository.transitionErr = errors.New("database unavailable")
+	commandRepository := &guardedDispatchCommandRepository{}
 	dispatcher := &guardedProcessingDispatcher{response: serviceTypes.DispatchStudyResponse{JobID: "study-job-1"}}
 	service := &InferenceCommandService{
 		InferenceCommandRepositoryInterface:       commandRepository,
@@ -684,8 +677,8 @@ func TestDispatchRetriesTransientResponseAndPersistsAcceptedJob(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 2, dispatcher.dispatchCalls)
-	require.Len(t, commandRepository.executionUpdates, 1)
-	require.Equal(t, "study-job-1", *commandRepository.executionUpdates[0].StudyServiceJobID)
+	require.Len(t, runRepository.transitions, 1)
+	require.Equal(t, "study-job-1", *runRepository.transitions[0].StudyServiceJobID)
 }
 
 func TestFinalDispatchFailurePreservesExecutionAdvancedByCallback(t *testing.T) {
@@ -754,8 +747,7 @@ func TestFinalDispatchFailurePreservesExecutionAdvancedByCallback(t *testing.T) 
 	require.Equal(t, 2, dispatcher.dispatchCalls)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.selectedExecution.Status)
 	require.Equal(t, downstreamJobID, trimmedPointerValue(runRepository.selectedExecution.StudyServiceJobID))
-	require.Empty(t, commandRepository.executionUpdates)
-	require.Empty(t, runRepository.failPendingCalls)
+	require.Empty(t, runRepository.transitions)
 	require.Empty(t, runRepository.updates)
 }
 
@@ -768,7 +760,7 @@ func TestFinalDispatchFailureIsAtomicWithConcurrentCallbackTransition(t *testing
 			Status: entity.InferenceIngestionProcessingJobStatusPending,
 		},
 		processingRunAggregationRepository: &processingRunAggregationRepository{},
-		failPendingBeforeApply: func(repository *processingRunCallbackRunRepository) {
+		beforeApply: func(repository *processingRunCallbackRunRepository) {
 			repository.selectedExecution.Status = entity.InferenceIngestionProcessingJobStatusRunning
 		},
 	}
@@ -785,8 +777,7 @@ func TestFinalDispatchFailureIsAtomicWithConcurrentCallbackTransition(t *testing
 		errors.New("study-service response was lost"),
 	)
 
-	require.Len(t, runRepository.failPendingCalls, 1)
-	require.Equal(t, processingExecutionID, runRepository.failPendingCalls[0].ID)
+	requireFailedDispatch(t, runRepository.transitions, processingExecutionID)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusRunning, runRepository.selectedExecution.Status)
 	require.Empty(t, runRepository.updates)
 }
@@ -825,10 +816,7 @@ func TestDispatchDoesNotRetryPermanentResponse(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, 1, dispatcher.dispatchCalls)
-	require.Len(t, runRepository.failPendingCalls, 1)
-	require.Equal(t, "execution-1", runRepository.failPendingCalls[0].ID)
-	require.Len(t, runRepository.updates, 1)
-	require.True(t, runRepository.updates[0].AttentionRequired)
+	requireFailedDispatch(t, runRepository.transitions, "execution-1")
 }
 
 func TestLegacyDispatchWithoutProcessingRunIDRemainsSupported(t *testing.T) {
@@ -913,7 +901,6 @@ func TestDispatchSkipsExecutionWhenStudyHasNoSeriesOfTheModality(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 1, dispatcher.dispatchCalls, "nothing to retry")
-	require.Empty(t, runRepository.failPendingCalls, "the execution is not failed")
 	require.Len(t, runRepository.transitions, 1)
 	transition := runRepository.transitions[0]
 	require.Equal(t, "execution-1", transition.ExecutionID)
@@ -1074,5 +1061,6 @@ func TestDispatchSucceedsOnceStudyServiceIsBackAfterNetworkErrors(t *testing.T) 
 
 	require.NoError(t, err)
 	require.Equal(t, 5, dispatcher.dispatchCalls)
-	require.Empty(t, runRepository.failPendingCalls, "the execution is not failed while study-service restarts")
+	require.Len(t, runRepository.transitions, 1, "the execution is not failed while study-service restarts")
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
 }

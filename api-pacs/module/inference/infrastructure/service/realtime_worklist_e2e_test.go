@@ -170,42 +170,6 @@ func (state *realtimeWorklistE2EState) SelectProcessingRunExecution(_ context.Co
 	return entity.InferenceIngestionProcessingJob{}, errors.New(apiError.MissingRecord)
 }
 
-func (state *realtimeWorklistE2EState) FailPendingProcessingRunExecution(
-	_ context.Context,
-	data repositoryTypes.FailPendingInferenceIngestionProcessingJob,
-) (bool, error) {
-	execution, exists := state.executions[data.ID]
-	if !exists || execution.ProcessingRunID == nil || *execution.ProcessingRunID != data.ProcessingRunID ||
-		execution.CandidateID != data.CandidateID || execution.TenantID != data.TenantID ||
-		execution.ModelName != data.ModelName || execution.Status != entity.InferenceIngestionProcessingJobStatusPending {
-		return false, nil
-	}
-	execution.Status = entity.InferenceIngestionProcessingJobStatusFailed
-	execution.ModelVersion = data.ModelVersion
-	execution.Modality = data.Modality
-	execution.ErrorMessage = data.ErrorMessage
-	execution.UpdatedAt = time.Now().UTC()
-	state.executions[data.ID] = execution
-	return true, nil
-}
-
-func (state *realtimeWorklistE2EState) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
-	execution, exists := state.executions[data.ID]
-	if !exists {
-		return errors.New(apiError.MissingRecord)
-	}
-	execution.Status = data.Status
-	execution.StudyServiceJobID = data.StudyServiceJobID
-	execution.ModelVersion = data.ModelVersion
-	execution.Modality = data.Modality
-	execution.UpdatedAt = time.Now().UTC()
-	state.executions[data.ID] = execution
-	if state.dispatchUpdates != nil {
-		state.dispatchUpdates <- data.ID
-	}
-	return nil
-}
-
 func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {
 	return nil
 }
@@ -323,6 +287,18 @@ func (state *realtimeWorklistE2EState) ApplyProcessingRunExecutionTransition(_ c
 	if !exists || execution.ProcessingRunID == nil || *execution.ProcessingRunID != data.ProcessingRunID {
 		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{}, errors.New(apiError.MissingRecord)
 	}
+	if !execution.Status.CanTransitionTo(data.Status) || (data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus) {
+		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "ignored", Execution: execution}, nil
+	}
+	if data.StudyServiceJobID != nil {
+		execution.StudyServiceJobID = data.StudyServiceJobID
+	}
+	if data.ModelVersion != nil {
+		execution.ModelVersion = data.ModelVersion
+	}
+	if data.Modality != nil {
+		execution.Modality = data.Modality
+	}
 	execution.Status = data.Status
 	execution.LastEventID = data.EventID
 	execution.LastEventSequence = data.EventSequence
@@ -339,6 +315,7 @@ func (state *realtimeWorklistE2EState) ApplyProcessingRunExecutionTransition(_ c
 	state.executions[execution.ID] = execution
 
 	run := state.runs[data.ProcessingRunID]
+	run.AttentionReasons = append(run.AttentionReasons, data.AttentionReasonsToAdd...)
 	executions, _ := state.ListProcessingRunExecutions(context.Background(), run.TenantID, run.ID)
 	aggregate := entity.AggregateInferenceIngestionProcessingRun(entity.InferenceIngestionProcessingRunAggregationInput{
 		Run: run, Executions: executions, WholeRunCancelled: verificationExecutionsAllCancelled(executions),
@@ -352,6 +329,9 @@ func (state *realtimeWorklistE2EState) ApplyProcessingRunExecutionTransition(_ c
 	run.Version = aggregate.NextVersion
 	run.UpdatedAt = time.Now().UTC()
 	state.runs[run.ID] = run
+	if state.dispatchUpdates != nil && data.Status == entity.InferenceIngestionProcessingJobStatusQueued && data.EventID == nil {
+		state.dispatchUpdates <- data.ExecutionID
+	}
 	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
 		Outcome: "applied", Changed: true, Execution: execution, Run: run, Counts: aggregate.Counts,
 	}, nil

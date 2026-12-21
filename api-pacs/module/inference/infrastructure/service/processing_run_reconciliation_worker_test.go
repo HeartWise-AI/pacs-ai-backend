@@ -55,12 +55,21 @@ func (repository *reconciliationWorkerRunRepository) ApplyProcessingRunExecution
 	data repositoryTypes.ApplyInferenceIngestionProcessingTransition,
 ) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
 	executions := repository.executions[data.ProcessingRunID]
+	applied := 0
 	for index := range executions {
 		if executions[index].ID != data.ExecutionID {
 			continue
 		}
+		if !executions[index].Status.CanTransitionTo(data.Status) ||
+			(data.ExpectedStatus != nil && executions[index].Status != *data.ExpectedStatus) {
+			return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Outcome: "ignored", Execution: executions[index]}, nil
+		}
+		applied = index
 		executions[index].Status = data.Status
-		executions[index].StudyServiceJobID = data.StudyServiceJobID
+		executions[index].ErrorMessage = data.ErrorMessage
+		if data.StudyServiceJobID != nil {
+			executions[index].StudyServiceJobID = data.StudyServiceJobID
+		}
 		if data.SkipReason != nil {
 			code := data.SkipReason.Code
 			executions[index].SkipReasonCode = &code
@@ -76,6 +85,7 @@ func (repository *reconciliationWorkerRunRepository) ApplyProcessingRunExecution
 		if repository.runs[index].ID != data.ProcessingRunID {
 			continue
 		}
+		repository.runs[index].AttentionReasons = append(repository.runs[index].AttentionReasons, data.AttentionReasonsToAdd...)
 		aggregate := entity.AggregateInferenceIngestionProcessingRun(
 			entity.InferenceIngestionProcessingRunAggregationInput{
 				Run: repository.runs[index], Executions: executions,
@@ -87,7 +97,7 @@ func (repository *reconciliationWorkerRunRepository) ApplyProcessingRunExecution
 		repository.runs[index].AttentionReasons = aggregate.AttentionReasons
 		repository.runs[index].Version = aggregate.NextVersion
 		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
-			Outcome: "applied", Changed: true, Execution: executions[0], Run: repository.runs[index], Counts: aggregate.Counts,
+			Outcome: "applied", Changed: true, Execution: executions[applied], Run: repository.runs[index], Counts: aggregate.Counts,
 		}, nil
 	}
 	return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{}, errors.New(apiError.MissingRecord)

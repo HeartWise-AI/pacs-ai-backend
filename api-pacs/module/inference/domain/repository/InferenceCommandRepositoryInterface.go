@@ -28,8 +28,6 @@ type InferenceCommandRepositoryInterface interface {
 	DeleteInferenceIngestionJobByContainerID(tenantID, containerID string) error
 	// InsertInferenceIngestionProcessingJob inserts a new inference ingestion processing job
 	InsertInferenceIngestionProcessingJob(data types.AddInferenceIngestionProcessingJob) error
-	// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
-	UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error
 	// InsertOnboardingModelQuestionnaireAnswer inserts an onboarding model questionnaire answer
 	InsertOnboardingModelQuestionnaireAnswer(ctx context.Context, data types.AddOnboardingModelQuestionnaireAnswer) error
 	// UpdateInferenceModel updates an inference model

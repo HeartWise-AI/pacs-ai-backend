@@ -719,69 +719,39 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
 	}
 
-	if processingRunID != "" {
-		transition, transitionErr := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
-			ctx,
-			repositoryTypes.ApplyInferenceIngestionProcessingTransition{
-				TenantID:          candidate.TenantID,
-				ProcessingRunID:   processingRunID,
-				ExecutionID:       existing.ID,
-				CandidateID:       candidate.ID,
-				ModelName:         modelName,
-				Status:            status,
-				ModelVersion:      modelVersion,
-				Modality:          modality,
-				StudyServiceJobID: studyServiceJobID,
-				ErrorMessage:      errorMessage,
-				SkipReason:        data.SkipReason,
-				EventID:           lastEventID,
-				EventSequence:     data.Sequence,
-				StartedAt:         data.StartedAt,
-				CompletedAt:       data.CompletedAt,
-			},
-		)
-		if transitionErr != nil {
-			return types.HandleStudyServiceProcessingCallbackResult{}, transitionErr
-		}
-		if transition.Changed {
-			service.publishCommittedWorklistNotification(ctx, transition)
-		}
-		return types.HandleStudyServiceProcessingCallbackResult{Outcome: transition.Outcome}, nil
+	// A callback without a run ID (legacy) goes through the same transition, on
+	// whatever run the execution it found belongs to.
+	executionRunID := processingRunID
+	if executionRunID == "" {
+		executionRunID = trimmedPointerValue(existing.ProcessingRunID)
 	}
-
-	if existing.Status == status && !orderedEvent {
-		log.Printf("[Ingestion callback] ignoring replayed callback candidate_id=%s model_name=%s request_id=%s status=%s",
-			candidate.ID,
-			modelName,
-			strings.TrimSpace(data.RequestID),
-			status,
-		)
-		if err := service.recalculateProcessingRunForExecution(ctx, candidate, existing); err != nil {
-			return types.HandleStudyServiceProcessingCallbackResult{}, err
-		}
-		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "replayed"}, nil
-	}
-
-	err = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-		ID:                existing.ID,
-		Status:            status,
-		ModelVersion:      modelVersion,
-		Modality:          modality,
-		StudyServiceJobID: studyServiceJobID,
-		ErrorMessage:      errorMessage,
-		LastEventID:       lastEventID,
-		LastEventSequence: data.Sequence,
-		StartedAt:         data.StartedAt,
-		CompletedAt:       data.CompletedAt,
-	})
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:          candidate.TenantID,
+			ProcessingRunID:   executionRunID,
+			ExecutionID:       existing.ID,
+			CandidateID:       candidate.ID,
+			ModelName:         modelName,
+			Status:            status,
+			ModelVersion:      modelVersion,
+			Modality:          modality,
+			StudyServiceJobID: studyServiceJobID,
+			ErrorMessage:      errorMessage,
+			SkipReason:        data.SkipReason,
+			EventID:           lastEventID,
+			EventSequence:     data.Sequence,
+			StartedAt:         data.StartedAt,
+			CompletedAt:       data.CompletedAt,
+		},
+	)
 	if err != nil {
 		return types.HandleStudyServiceProcessingCallbackResult{}, err
 	}
-	if err := service.recalculateProcessingRunForExecution(ctx, candidate, existing); err != nil {
-		return types.HandleStudyServiceProcessingCallbackResult{}, err
+	if transition.Changed && executionRunID != "" {
+		service.publishCommittedWorklistNotification(ctx, transition)
 	}
-
-	return types.HandleStudyServiceProcessingCallbackResult{Outcome: "applied"}, nil
+	return types.HandleStudyServiceProcessingCallbackResult{Outcome: transition.Outcome}, nil
 }
 
 func (service *InferenceCommandService) publishCommittedWorklistNotification(
@@ -888,18 +858,6 @@ func processingCallbackMatchesExecution(
 	return !callbackPointerMismatch(modelVersion, execution.ModelVersion) &&
 		!callbackModalityMismatch(modality, execution.Modality) &&
 		!callbackPointerMismatch(studyServiceJobID, execution.StudyServiceJobID)
-}
-
-func (service *InferenceCommandService) recalculateProcessingRunForExecution(ctx context.Context, candidate entity.InferenceIngestionCandidate, execution entity.InferenceIngestionProcessingJob) error {
-	if execution.ProcessingRunID == nil || strings.TrimSpace(*execution.ProcessingRunID) == "" {
-		return nil
-	}
-
-	_, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID:        candidate.TenantID,
-		ProcessingRunID: *execution.ProcessingRunID,
-	})
-	return err
 }
 
 // normalizeRegistrationImage accepts an image from any of the comma-separated
@@ -2754,29 +2712,54 @@ func (service *InferenceCommandService) recordKnownProcessingExecutionDispatchFa
 	if processingRunID == "" || processingExecutionID == "" {
 		return
 	}
-	if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(
-		repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID: processingExecutionID, Status: entity.InferenceIngestionProcessingJobStatusFailed,
-			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:     nonEmptyStringPointer(canonicalStudyServiceModality(job.DICOMModality)),
-			ErrorMessage: stringPointer(dispatchErr.Error()),
+	service.failPendingExecution(
+		ctx, candidate, job, processingRunID, processingExecutionID, canonicalStudyServiceModality(job.DICOMModality),
+		dispatchErr, entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
+	)
+}
+
+// failPendingExecution ends an execution study-service never accepted. An
+// execution that is no longer pending (a callback, a cancellation or the
+// expiry came first) keeps its state.
+func (service *InferenceCommandService) failPendingExecution(
+	ctx context.Context,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	processingRunID, executionID, modality string,
+	dispatchErr error,
+	attentionReasonCode string,
+) {
+	pending := entity.InferenceIngestionProcessingJobStatusPending
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:        candidate.TenantID,
+			ProcessingRunID: processingRunID,
+			ExecutionID:     executionID,
+			CandidateID:     candidate.ID,
+			ModelName:       job.ModelName,
+			Status:          entity.InferenceIngestionProcessingJobStatusFailed,
+			ExpectedStatus:  &pending,
+			ModelVersion:    nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+			Modality:        nonEmptyStringPointer(strings.TrimSpace(modality)),
+			ErrorMessage:    stringPointer(dispatchErr.Error()),
+			AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
+				Code: attentionReasonCode,
+			}},
 		},
-	); err != nil {
-		log.Printf("[Ingestion dispatch] cannot fail known pre-dispatch execution candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
-			candidate.ID, processingRunID, processingExecutionID, err,
-		)
+	)
+	if err != nil {
+		log.Printf("[Ingestion dispatch] cannot fail execution candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
+			candidate.ID, processingRunID, executionID, err)
 		return
 	}
-	if _, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID: candidate.TenantID, ProcessingRunID: processingRunID,
-		AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-			Code: entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
-		}},
-	}); err != nil {
-		log.Printf("[Ingestion dispatch] cannot aggregate known pre-dispatch failure candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
-			candidate.ID, processingRunID, processingExecutionID, err,
-		)
+	if !transition.Changed {
+		log.Printf("[Ingestion dispatch] dispatch failure not recorded, execution already moved on candidate_id=%s processing_run_id=%s execution_id=%s status=%s",
+			candidate.ID, processingRunID, executionID, transition.Execution.Status)
+		return
 	}
+	ObserveProcessingRunTransition(transition.Run, transition.Execution, transition.Outcome)
+	service.finalizeProcessingRunQuota(transition.Run)
 }
 
 func (service *InferenceCommandService) shouldDispatchCommittedProcessingExecution(
@@ -2832,17 +2815,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err != nil {
 			return fmt.Errorf("cannot load correlated queued execution: %w", err)
 		}
-		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
-			return nil
-		}
-		if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		}); err != nil {
+		if err := service.recordAcceptedDispatch(
+			ctx, candidate, job, processingRunID, existing.ID, dispatchRequest.Modality, studyServiceJobID,
+		); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
 		}
 		return nil
@@ -2868,18 +2843,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			return fmt.Errorf("cannot load duplicate queued processing dispatch: %w", queryErr)
 		}
 
-		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			return nil
-		}
-
-		updateErr := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		})
+		updateErr := service.recordAcceptedDispatch(
+			ctx, candidate, job, trimmedPointerValue(existing.ProcessingRunID), existing.ID, dispatchRequest.Modality, studyServiceJobID,
+		)
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
 		}
@@ -2887,6 +2853,38 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 	}
 
 	return fmt.Errorf("cannot persist queued processing dispatch: %w", err)
+}
+
+// recordAcceptedDispatch queues an execution study-service accepted. The job's
+// own callbacks can arrive first: the execution then keeps the later state.
+func (service *InferenceCommandService) recordAcceptedDispatch(
+	ctx context.Context,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	processingRunID, executionID, modality, studyServiceJobID string,
+) error {
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:          candidate.TenantID,
+			ProcessingRunID:   processingRunID,
+			ExecutionID:       executionID,
+			CandidateID:       candidate.ID,
+			ModelName:         job.ModelName,
+			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
+			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+			Modality:          nonEmptyStringPointer(strings.TrimSpace(modality)),
+			StudyServiceJobID: &studyServiceJobID,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if !transition.Changed {
+		log.Printf("[Ingestion dispatch] accepted dispatch did not queue the execution, it already moved on candidate_id=%s processing_run_id=%s execution_id=%s study_service_job_id=%s status=%s",
+			candidate.ID, processingRunID, executionID, studyServiceJobID, transition.Execution.Status)
+	}
+	return nil
 }
 
 func (service *InferenceCommandService) markProcessingRunDispatchAttention(ctx context.Context, tenantID, processingRunID string) error {
@@ -3041,36 +3039,9 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 		if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
 			return
 		}
-		transitioned, err := service.InferenceProcessingRunRepositoryInterface.FailPendingProcessingRunExecution(
-			ctx,
-			repositoryTypes.FailPendingInferenceIngestionProcessingJob{
-				ID:              existing.ID,
-				ProcessingRunID: processingRunID,
-				CandidateID:     candidate.ID,
-				TenantID:        candidate.TenantID,
-				ModelName:       job.ModelName,
-				ModelVersion:    nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-				Modality:        nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-				ErrorMessage:    stringPointer(dispatchErr.Error()),
-			},
+		service.failPendingExecution(
+			ctx, candidate, job, processingRunID, existing.ID, dispatchRequest.Modality, dispatchErr, attentionReasonCode,
 		)
-		if err != nil {
-			log.Printf("[Ingestion dispatch] cannot update correlated failed execution candidate_id=%s processing_run_id=%s model_name=%s err=%v",
-				candidate.ID, processingRunID, job.ModelName, err)
-			return
-		}
-		if !transitioned {
-			return
-		}
-		if _, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-			TenantID: candidate.TenantID, ProcessingRunID: processingRunID,
-			AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-				Code: attentionReasonCode,
-			}},
-		}); err != nil {
-			log.Printf("[Ingestion dispatch] cannot aggregate correlated failed execution candidate_id=%s processing_run_id=%s model_name=%s err=%v",
-				candidate.ID, processingRunID, job.ModelName, err)
-		}
 		return
 	}
 
@@ -3099,24 +3070,9 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 			return
 		}
 
-		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			return
-		}
-
-		updateErr := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:           existing.ID,
-			Status:       entity.InferenceIngestionProcessingJobStatusFailed,
-			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:     nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			ErrorMessage: stringPointer(dispatchErr.Error()),
-		})
-		if updateErr != nil {
-			log.Printf("[Ingestion dispatch] cannot update duplicate failed processing dispatch candidate_id=%s ingestion_job_id=%s err=%v",
-				candidate.ID,
-				job.ID,
-				updateErr,
-			)
-		}
+		service.failPendingExecution(
+			ctx, candidate, job, trimmedPointerValue(existing.ProcessingRunID), existing.ID, dispatchRequest.Modality, dispatchErr, attentionReasonCode,
+		)
 		return
 	}
 

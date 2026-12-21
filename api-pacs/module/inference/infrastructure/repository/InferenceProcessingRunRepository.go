@@ -24,12 +24,6 @@ type InferenceProcessingRunRepository struct {
 	postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
-const (
-	processingTransitionOutcomeApplied  = "applied"
-	processingTransitionOutcomeIgnored  = "ignored"
-	processingTransitionOutcomeReplayed = "replayed"
-)
-
 // processingRunStudyLockKey returns a collision-resistant, PostgreSQL-safe
 // representation of the tenant/study pair. PostgreSQL text values cannot
 // contain NUL bytes, so a NUL separator must not be used for advisory locks.
@@ -52,7 +46,17 @@ func processingRunError(err error) error {
 	return errors.New(apiError.DatabaseError)
 }
 
-// ApplyProcessingRunExecutionTransition serializes one execution event with its aggregate update.
+// ApplyProcessingRunExecutionTransition is the one way to change the status of
+// a stored execution. Every event (callback, cancellation, orphan close, skip,
+// dispatch accepted or failed) goes through it: it locks the run and the
+// execution, checks the transition against the state read under that lock,
+// writes it, and recalculates the run in the same transaction. Only the expiry
+// of automatic runs, which moves several executions at once, opens its own
+// transaction; it uses the same writeExecutionTransition and
+// writeProcessingRunAggregate.
+//
+// An execution without a processing run (written before runs existed) is
+// addressed with an empty ProcessingRunID; it has no run to recalculate.
 func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionTransition(
 	ctx context.Context,
 	data types.ApplyInferenceIngestionProcessingTransition,
@@ -64,91 +68,152 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 	defer tx.Rollback()
 
 	var run entity.InferenceIngestionProcessingRun
-	if err = tx.GetContext(ctx, &run, `
-		SELECT * FROM ingestion_processing_runs
-		WHERE id = $1 AND tenant_id = $2
-		FOR UPDATE
-	`, data.ProcessingRunID, data.TenantID); err != nil {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
-	}
-
 	var execution entity.InferenceIngestionProcessingJob
-	if err = tx.GetContext(ctx, &execution, `
-		SELECT * FROM ingestion_processing_jobs
-		WHERE id = $1 AND processing_run_id = $2 AND candidate_id = $3
-		  AND tenant_id = $4 AND model_name = $5
-		FOR UPDATE
-	`, data.ExecutionID, data.ProcessingRunID, data.CandidateID, data.TenantID, data.ModelName); err != nil {
+	runless := strings.TrimSpace(data.ProcessingRunID) == ""
+	if runless {
+		err = tx.GetContext(ctx, &execution, `
+			SELECT * FROM ingestion_processing_jobs
+			WHERE id = $1 AND processing_run_id IS NULL AND candidate_id = $2
+			  AND tenant_id = $3 AND model_name = $4
+			FOR UPDATE
+		`, data.ExecutionID, data.CandidateID, data.TenantID, data.ModelName)
+	} else {
+		if err = tx.GetContext(ctx, &run, `
+			SELECT * FROM ingestion_processing_runs
+			WHERE id = $1 AND tenant_id = $2
+			FOR UPDATE
+		`, data.ProcessingRunID, data.TenantID); err != nil {
+			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+		}
+		err = tx.GetContext(ctx, &execution, `
+			SELECT * FROM ingestion_processing_jobs
+			WHERE id = $1 AND processing_run_id = $2 AND candidate_id = $3
+			  AND tenant_id = $4 AND model_name = $5
+			FOR UPDATE
+		`, data.ExecutionID, data.ProcessingRunID, data.CandidateID, data.TenantID, data.ModelName)
+	}
+	if err != nil {
 		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 	}
 
-	if data.EventID != nil && execution.LastEventID != nil && *data.EventID == *execution.LastEventID {
+	if outcome := unappliedTransitionOutcome(execution, data); outcome != "" {
 		return types.ApplyInferenceIngestionProcessingTransitionResult{
-			Outcome: processingTransitionOutcomeReplayed, Execution: execution, Run: run,
-		}, nil
-	}
-	if data.EventSequence != nil && execution.LastEventSequence != nil && *data.EventSequence <= *execution.LastEventSequence {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{
-			Outcome: processingTransitionOutcomeIgnored, Execution: execution, Run: run,
-		}, nil
-	}
-	if !execution.Status.CanTransitionTo(data.Status) {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{
-			Outcome: processingTransitionOutcomeIgnored, Execution: execution, Run: run,
-		}, nil
-	}
-	if data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing) {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{
-			Outcome: processingTransitionOutcomeIgnored, Execution: execution, Run: run,
+			Outcome: outcome, Execution: execution, Run: run,
 		}, nil
 	}
 
-	legacyReplay := data.EventID == nil && data.EventSequence == nil && execution.Status == data.Status
-	if !legacyReplay {
-		var skipReasonCode interface{}
-		var skipReasonMessage interface{}
-		if data.SkipReason != nil {
-			skipReasonCode = data.SkipReason.Code
-			if data.SkipReason.Message != nil {
-				skipReasonMessage = *data.SkipReason.Message
-			}
-		}
-
-		if err = tx.GetContext(ctx, &execution, `
-			UPDATE ingestion_processing_jobs SET
-				status = $1,
-				model_version = COALESCE($2, model_version),
-				modality = COALESCE($3, modality),
-				study_service_job_id = COALESCE($4, study_service_job_id),
-				error_message = $5,
-				skip_reason_code = $6,
-				skip_reason_message = $7,
-				last_event_id = COALESCE($8, last_event_id),
-				last_event_sequence = COALESCE($9, last_event_sequence),
-				started_at = COALESCE($10, started_at),
-				completed_at = COALESCE($11, completed_at)
-			WHERE id = $12
-			RETURNING *
-		`, data.Status, data.ModelVersion, data.Modality, data.StudyServiceJobID,
-			data.ErrorMessage, skipReasonCode, skipReasonMessage, data.EventID,
-			data.EventSequence, data.StartedAt, data.CompletedAt, data.ExecutionID); err != nil {
+	outcome := types.ProcessingTransitionOutcomeApplied
+	if data.EventID == nil && data.EventSequence == nil && execution.Status == data.Status {
+		outcome = types.ProcessingTransitionOutcomeReplayed
+	}
+	// An unordered replay changes nothing, except that a dispatch acknowledged
+	// after its own queued callback still supplies the job ID when that
+	// callback did not.
+	missingJobID := !execution.Status.IsTerminal() && data.StudyServiceJobID != nil && !execution.HasStudyServiceJob()
+	if outcome == types.ProcessingTransitionOutcomeApplied || missingJobID {
+		if err = writeExecutionTransition(ctx, tx, &execution, data); err != nil {
 			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 		}
 	}
 
-	executions := make([]entity.InferenceIngestionProcessingJob, 0)
-	if err = tx.SelectContext(ctx, &executions, `
-		SELECT * FROM ingestion_processing_jobs
-		WHERE processing_run_id = $1
-		ORDER BY created_at ASC, id ASC
-	`, data.ProcessingRunID); err != nil {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+	var counts entity.InferenceIngestionProcessingRunExecutionCounts
+	if !runless {
+		executions := make([]entity.InferenceIngestionProcessingJob, 0)
+		if err = tx.SelectContext(ctx, &executions, `
+			SELECT * FROM ingestion_processing_jobs
+			WHERE processing_run_id = $1
+			ORDER BY created_at ASC, id ASC
+		`, data.ProcessingRunID); err != nil {
+			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+		}
+		run.AttentionReasons = append(run.AttentionReasons, data.AttentionReasonsToAdd...)
+		if counts, err = writeProcessingRunAggregate(ctx, tx, &run, executions); err != nil {
+			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+		}
 	}
 
+	if err = tx.Commit(); err != nil {
+		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+	}
+	return types.ApplyInferenceIngestionProcessingTransitionResult{
+		Outcome: outcome, Changed: true, Execution: execution, Run: run, Counts: counts,
+	}, nil
+}
+
+// unappliedTransitionOutcome checks an event against the locked execution and
+// returns why it must not be written, or "".
+func unappliedTransitionOutcome(
+	execution entity.InferenceIngestionProcessingJob,
+	data types.ApplyInferenceIngestionProcessingTransition,
+) string {
+	switch {
+	case data.EventID != nil && execution.LastEventID != nil && *data.EventID == *execution.LastEventID:
+		return types.ProcessingTransitionOutcomeReplayed
+	case data.EventSequence != nil && execution.LastEventSequence != nil && *data.EventSequence <= *execution.LastEventSequence,
+		!execution.Status.CanTransitionTo(data.Status),
+		data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus,
+		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing):
+		return types.ProcessingTransitionOutcomeIgnored
+	}
+	return ""
+}
+
+// writeExecutionTransition is the only statement that writes the status of a
+// stored execution. The caller holds the row lock under which execution was
+// read. A terminal status always gets a completion time.
+func writeExecutionTransition(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	execution *entity.InferenceIngestionProcessingJob,
+	data types.ApplyInferenceIngestionProcessingTransition,
+) error {
+	if !execution.Status.CanTransitionTo(data.Status) {
+		return fmt.Errorf("execution %s cannot go from %s to %s", execution.ID, execution.Status, data.Status)
+	}
+	completedAt := data.CompletedAt
+	if data.Status.IsTerminal() && completedAt == nil && execution.CompletedAt == nil {
+		now := time.Now().UTC()
+		completedAt = &now
+	}
+	var skipReasonCode interface{}
+	var skipReasonMessage interface{}
+	if data.SkipReason != nil {
+		skipReasonCode = data.SkipReason.Code
+		if data.SkipReason.Message != nil {
+			skipReasonMessage = *data.SkipReason.Message
+		}
+	}
+	return tx.GetContext(ctx, execution, `
+		UPDATE ingestion_processing_jobs SET
+			status = $1,
+			model_version = COALESCE($2, model_version),
+			modality = COALESCE($3, modality),
+			study_service_job_id = COALESCE($4, study_service_job_id),
+			error_message = $5,
+			skip_reason_code = $6,
+			skip_reason_message = $7,
+			last_event_id = COALESCE($8, last_event_id),
+			last_event_sequence = COALESCE($9, last_event_sequence),
+			started_at = COALESCE($10, started_at),
+			completed_at = COALESCE($11, completed_at)
+		WHERE id = $12
+		RETURNING *
+	`, data.Status, data.ModelVersion, data.Modality, data.StudyServiceJobID,
+		data.ErrorMessage, skipReasonCode, skipReasonMessage, data.EventID,
+		data.EventSequence, data.StartedAt, completedAt, execution.ID)
+}
+
+// writeProcessingRunAggregate recalculates a locked run from its executions.
+func writeProcessingRunAggregate(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	run *entity.InferenceIngestionProcessingRun,
+	executions []entity.InferenceIngestionProcessingJob,
+) (entity.InferenceIngestionProcessingRunExecutionCounts, error) {
 	aggregate := entity.AggregateInferenceIngestionProcessingRun(
-		entity.InferenceIngestionProcessingRunAggregationInput{Run: run, Executions: executions},
+		entity.InferenceIngestionProcessingRunAggregationInput{Run: *run, Executions: executions},
 	)
-	if err = tx.GetContext(ctx, &run, `
+	return aggregate.Counts, tx.GetContext(ctx, run, `
 		UPDATE ingestion_processing_runs SET
 			phase = $1, outcome = $2,
 			attention_required = $3, attention_reasons = $4,
@@ -157,63 +222,7 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 		RETURNING *
 	`, aggregate.Phase, aggregate.Outcome, aggregate.AttentionRequired,
 		aggregate.AttentionReasons, aggregate.StartedAt, aggregate.CompletedAt,
-		data.ProcessingRunID, data.TenantID); err != nil {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
-	}
-
-	if err = tx.Commit(); err != nil {
-		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
-	}
-	outcome := processingTransitionOutcomeApplied
-	if legacyReplay {
-		outcome = processingTransitionOutcomeReplayed
-	}
-	return types.ApplyInferenceIngestionProcessingTransitionResult{
-		Outcome: outcome, Changed: true, Execution: execution, Run: run, Counts: aggregate.Counts,
-	}, nil
-}
-
-// FailPendingProcessingRunExecution atomically fails one exact pending execution.
-func (repository *InferenceProcessingRunRepository) FailPendingProcessingRunExecution(
-	_ context.Context,
-	data types.FailPendingInferenceIngestionProcessingJob,
-) (bool, error) {
-	var processingJob entity.InferenceIngestionProcessingJob
-	result, err := repository.PostgresSQLDBHandlerInterface.Execute(fmt.Sprintf(`
-		UPDATE %s SET
-			status = :failed_status,
-			model_version = COALESCE(:model_version, model_version),
-			modality = COALESCE(:modality, modality),
-			error_message = :error_message
-		WHERE id = :id
-		  AND processing_run_id = :processing_run_id
-		  AND candidate_id = :candidate_id
-		  AND tenant_id = :tenant_id
-		  AND model_name = :model_name
-		  AND status = :pending_status
-	`, processingJob.GetModelName()), map[string]interface{}{
-		"id":                data.ID,
-		"processing_run_id": data.ProcessingRunID,
-		"candidate_id":      data.CandidateID,
-		"tenant_id":         data.TenantID,
-		"model_name":        data.ModelName,
-		"model_version":     nullableStringValue(data.ModelVersion),
-		"modality":          nullableStringValue(data.Modality),
-		"error_message":     nullableStringValue(data.ErrorMessage),
-		"failed_status":     entity.InferenceIngestionProcessingJobStatusFailed,
-		"pending_status":    entity.InferenceIngestionProcessingJobStatusPending,
-	})
-	if err != nil {
-		return false, processingRunError(err)
-	}
-	rowsAffected, err := result.RowsAffected()
-	if err != nil || rowsAffected > 1 {
-		if err == nil {
-			err = fmt.Errorf("pending execution failure updated %d rows", rowsAffected)
-		}
-		return false, processingRunError(err)
-	}
-	return rowsAffected == 1, nil
+		run.ID, run.TenantID)
 }
 
 // CreateProcessingRun atomically allocates the next study-local run number and inserts the run.
