@@ -36,7 +36,7 @@ type fakeLiveUploads struct {
 	err   error
 }
 
-func (uploads *fakeLiveUploads) SelectLiveUploads(_ context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+func (uploads *fakeLiveUploads) SelectOpenUploads(_ context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
 	uploads.asked = studyInstanceUIDs
 	if uploads.err != nil {
 		return nil, uploads.err

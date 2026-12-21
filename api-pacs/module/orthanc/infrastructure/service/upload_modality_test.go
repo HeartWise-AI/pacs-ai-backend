@@ -8,10 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
 
 // modifyOrthanc adds POST /studies/{id}/modify to retentionOrthanc.
@@ -73,8 +75,8 @@ func TestChangeModalityOfAnUploadedStudy(t *testing.T) {
 			if tc.ownedBy != "" {
 				require.NoError(t, owners.InsertTenantStudy(context.Background(), tc.ownedBy, study))
 			}
-			uploads := &uploadRows{}
-			uploads.add(entity.StudyUpload{ID: "u-1", TenantID: "tenant-a", UploadedByUserID: "uploader", StudyInstanceUID: study, InstanceCount: 2})
+			uploads := &uploadtest.Memory{}
+			uploads.Add(entity.StudyUpload{ID: "u-1", TenantID: "tenant-a", UploadedByUserID: "uploader", StudyInstanceUID: study, InstanceCount: 2, ExpiresAt: time.Now().Add(time.Hour)})
 			audit := &auditSink{}
 			changer := &UploadModality{Uploads: uploads, Owners: owners, OrthancBaseURL: server.URL, Audit: audit}
 

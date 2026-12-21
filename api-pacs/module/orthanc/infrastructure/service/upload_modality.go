@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,7 +25,7 @@ var UploadModalities = map[string]bool{"DX": true, "CR": true, "US": true, "XA":
 var (
 	// ErrUploadModalityInvalid: the exam type is not one of UploadModalities.
 	ErrUploadModalityInvalid = errors.New("invalid exam type")
-	// ErrUploadNotFound: no live upload of the study the caller may change.
+	// ErrUploadNotFound: no readable upload of the study the caller may change.
 	ErrUploadNotFound = errors.New("upload not found")
 	// ErrUploadNotChangeable: a tenant owns the study, or it holds instances
 	// the upload did not store.
@@ -62,14 +63,14 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	if studyInstanceUID == "" {
 		return ErrUploadNotFound
 	}
-	uploads, err := changer.Uploads.SelectLiveUploads(ctx, []string{studyInstanceUID})
+	uploads, err := changer.Uploads.SelectOpenUploads(ctx, []string{studyInstanceUID})
 	if err != nil {
 		return err
 	}
 	var upload *entity.StudyUpload
 	for i := range uploads {
 		candidate := uploads[i]
-		if candidate.TenantID == tenantID && (viewAll || candidate.IsBy(tenantID, userID)) {
+		if candidate.TenantID == tenantID && candidate.Readable() && (viewAll || candidate.IsBy(tenantID, userID)) {
 			upload = &candidate
 			break
 		}
@@ -86,28 +87,44 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	}
 
 	orthanc := changer.orthanc()
-	studies, err := orthanc.lookupStudies(ctx, studyInstanceUID)
+	studies, total, err := orthanc.countStudy(ctx, studyInstanceUID)
 	if err != nil {
 		return err
 	}
 	if len(studies) == 0 {
 		return ErrUploadNotFound
 	}
-	total := 0
-	for _, id := range studies {
-		count, err := orthanc.countInstances(ctx, id)
-		if err != nil {
-			return err
-		}
-		total += count
-	}
 	if upload.InstanceCount > 0 && total > upload.InstanceCount {
 		return ErrUploadNotChangeable
 	}
+	// Orthanc stores the changed instances as new ones: the retention job must
+	// not purge the study meanwhile.
+	accepted, err := changer.Uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, time.Now()))
+	if errors.Is(err, entity.ErrUploadTransitionLost) {
+		return ErrUploadNotFound // expired or closed
+	}
+	if err != nil {
+		return err
+	}
+	modifyCtx, cancel := context.WithTimeout(ctx, entity.UploadRequestLimit)
+	defer cancel()
+	var modifyErr error
 	for _, id := range studies {
-		if err := changer.modify(ctx, orthanc, id, modality); err != nil {
-			return err
+		if modifyErr = changer.modify(modifyCtx, orthanc, id, modality); modifyErr != nil {
+			break
 		}
+	}
+	endCtx, cancelEnd := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancelEnd()
+	requests := &UploadRequests{Uploads: changer.Uploads, Owners: changer.Owners}
+	if _, err := requests.End(endCtx, accepted, modifyErr == nil, func(ctx context.Context) (int, error) {
+		_, count, err := orthanc.countStudy(ctx, studyInstanceUID)
+		return count, err
+	}); err != nil {
+		log.Printf("[study-uploads] cannot settle upload %s after an exam type change: %v", upload.ID, err)
+	}
+	if modifyErr != nil {
+		return modifyErr
 	}
 	if changer.Audit != nil {
 		changer.Audit.LogUpload(ctx, UploadAuditEvent{

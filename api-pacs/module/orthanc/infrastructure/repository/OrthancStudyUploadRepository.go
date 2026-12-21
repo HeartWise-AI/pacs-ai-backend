@@ -16,136 +16,184 @@ import (
 )
 
 // OrthancStudyUploadRepository keeps the studies users uploaded through the
-// gateway in tenant_study_uploads (migration 000018).
+// gateway in tenant_study_uploads (migrations 000018 and 000026).
 type OrthancStudyUploadRepository struct {
 	PostgresSQLDBHandlerInterface postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
 const studyUploadColumns = `id, tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name,
-    uploaded_at, expires_at, instance_count, deleted_at`
+    uploaded_at, expires_at, instance_count, deleted_at, status, COALESCE(closed_reason, '') AS closed_reason,
+    status_changed_at, open_requests, accepted_requests, receiving_until`
 
-const selectLiveUploadsSQL = `
+const selectOpenUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE deleted_at IS NULL AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))`
+WHERE status <> 'closed' AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))
+ORDER BY uploaded_at DESC, id`
 
-// A closed (deleted) row of the same tenant and study is reused; a live one
-// is left alone and nothing is returned. A live upload of another tenant
-// violates tenant_study_uploads_live_study_idx.
+const selectPrivateUploadsSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE closed_reason IS DISTINCT FROM 'promoted' AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))
+ORDER BY uploaded_at DESC, id`
+
+// A closed upload of another user of the tenant that stored something holds
+// the study: its AI results stay that user's (UploadResultVisibility). An open
+// upload of any tenant violates tenant_study_uploads_live_study_idx.
 const claimUploadSQL = `
-INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name, uploaded_at, expires_at, instance_count)
-VALUES (:tenant_id, :study_instance_uid, :uploaded_by_user_id, :uploaded_by_name, :uploaded_at, :expires_at, 0)
-ON CONFLICT (tenant_id, study_instance_uid) DO UPDATE SET
-    uploaded_by_user_id = EXCLUDED.uploaded_by_user_id,
-    uploaded_by_name = EXCLUDED.uploaded_by_name,
-    uploaded_at = EXCLUDED.uploaded_at,
-    expires_at = EXCLUDED.expires_at,
-    instance_count = 0,
-    deleted_at = NULL
-WHERE tenant_study_uploads.deleted_at IS NOT NULL
-  AND tenant_study_uploads.uploaded_by_user_id = EXCLUDED.uploaded_by_user_id
+INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name, uploaded_at, expires_at, status, status_changed_at)
+SELECT CAST(:tenant_id AS text), CAST(:study_instance_uid AS text), CAST(:uploaded_by_user_id AS text), CAST(:uploaded_by_name AS text),
+    CAST(:uploaded_at AS timestamptz), CAST(:expires_at AS timestamptz), 'claimed', CAST(:uploaded_at AS timestamptz)
+WHERE NOT EXISTS (
+    SELECT 1 FROM tenant_study_uploads held
+    WHERE held.study_instance_uid = :study_instance_uid AND held.tenant_id = :tenant_id
+      AND held.uploaded_by_user_id <> :uploaded_by_user_id
+      AND held.status = 'closed' AND held.closed_reason NOT IN ('abandoned', 'promoted')
+)
 RETURNING ` + studyUploadColumns
 
-const updateUploadInstanceCountSQL = `
-UPDATE tenant_study_uploads SET instance_count = :instance_count
-WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL`
+// transitionUploadSQL is the only statement that changes an upload. It writes
+// nothing (no row returned) when the upload left the expected states, expired
+// before a request was accepted, or is still receiving.
+const transitionUploadSQL = `
+UPDATE tenant_study_uploads SET
+    status = :to_status,
+    closed_reason = NULLIF(CAST(:closed_reason AS text), ''),
+    deleted_at = CASE WHEN CAST(:to_status AS text) = 'closed' THEN CAST(:at AS timestamptz) END,
+    status_changed_at = CASE WHEN status = :to_status THEN status_changed_at ELSE CAST(:at AS timestamptz) END,
+    instance_count = COALESCE(CAST(:instance_count AS integer), instance_count),
+    open_requests = CASE WHEN CAST(:to_status AS text) = 'receiving' THEN GREATEST(open_requests + CAST(:requests AS integer), 0) ELSE 0 END,
+    accepted_requests = accepted_requests + GREATEST(CAST(:requests AS integer), 0),
+    receiving_until = CASE WHEN CAST(:requests AS integer) > 0
+        THEN GREATEST(receiving_until, CAST(:receiving_until AS timestamptz)) ELSE receiving_until END
+WHERE id = CAST(:id AS uuid) AND status = ANY(CAST(:from_statuses AS text[]))
+  AND (CAST(:requests AS integer) <= 0 OR expires_at > :at)
+  AND (CAST(:to_status AS text) <> 'purging' OR expires_at <= :at)
+  AND (CAST(:closed_reason AS text) <> 'abandoned' OR instance_count = 0)
+  AND (CAST(:settled_after AS integer) IS NULL OR (open_requests = 0 AND accepted_requests = :settled_after))
+  AND (NOT CAST(:idle AS boolean) OR status <> 'receiving' OR receiving_until <= :at)
+RETURNING ` + studyUploadColumns
 
 const listUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE tenant_id = :tenant_id AND deleted_at IS NULL AND instance_count > 0
+WHERE tenant_id = :tenant_id AND deleted_at IS NULL AND status IN ('claimed', 'receiving', 'live') AND instance_count > 0
   AND (CAST(:user_id AS text) = '' OR uploaded_by_user_id = :user_id)
 ORDER BY uploaded_at DESC, id`
 
 const hiddenUploadsSQL = `
 SELECT EXISTS (
-    SELECT 1 FROM tenant_study_uploads
-    WHERE deleted_at IS NULL
-      AND NOT (tenant_id = :tenant_id AND (CAST(:view_all AS boolean) OR uploaded_by_user_id = :user_id))
+    SELECT 1 FROM tenant_study_uploads upload
+    WHERE upload.closed_reason IS DISTINCT FROM 'promoted'
+      AND NOT (upload.status IN ('claimed', 'receiving', 'live')
+        AND upload.tenant_id = :tenant_id AND (CAST(:view_all AS boolean) OR upload.uploaded_by_user_id = :user_id))
+      AND NOT EXISTS (SELECT 1 FROM orthanc_tenant_studies owned WHERE owned.study_instance_uid = upload.study_instance_uid)
 )`
 
 const selectExpiredUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE deleted_at IS NULL AND expires_at <= :now
+WHERE status = 'live' AND expires_at <= :now
 ORDER BY expires_at, id
 LIMIT :limit`
 
 const selectAbandonedUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE deleted_at IS NULL AND instance_count = 0 AND uploaded_at <= :started_before
+WHERE status = 'claimed' AND uploaded_at <= :started_before
 ORDER BY uploaded_at, id
 LIMIT :limit`
 
-const markUploadDeletedSQL = `
-UPDATE tenant_study_uploads SET deleted_at = :deleted_at
-WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL`
+const selectIdleUploadsSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE status = 'receiving' AND receiving_until <= :now
+ORDER BY receiving_until, id
+LIMIT :limit`
 
-// dropTenantUploadSQL removes the live upload of a study the tenant now owns
-// through a retrieve: normal tenant rules apply from then on.
-const dropTenantUploadSQL = `
-DELETE FROM tenant_study_uploads
-WHERE tenant_id = :tenant_id AND study_instance_uid = :study_instance_uid AND deleted_at IS NULL`
+const selectPurgingUploadsSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE status = 'purging'
+ORDER BY status_changed_at, id
+LIMIT :limit`
+
+// Overdue: the retention job should have moved these on at its last pass.
+const countUploadsSQL = `
+SELECT status, count(*) AS uploads, count(*) FILTER (WHERE
+    (status = 'purging' AND status_changed_at < :sweep_before)
+    OR (status = 'receiving' AND receiving_until < :sweep_before)
+    OR (status = 'live' AND expires_at < :sweep_before)
+    OR (status = 'claimed' AND uploaded_at < :claimed_before)
+) AS overdue
+FROM tenant_study_uploads
+GROUP BY status`
 
 const selectTenantUploadsAnyStateSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE tenant_id = :tenant_id AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))`
+WHERE tenant_id = :tenant_id AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))
+ORDER BY uploaded_at DESC, id`
 
-// SelectTenantUploadsAnyState returns the tenant's uploads of the studies,
-// live or deleted (an expired upload keeps its rows, and its results stay
+func (repository *OrthancStudyUploadRepository) selectUploads(query string, arguments map[string]interface{}) ([]entity.StudyUpload, error) {
+	uploads := []entity.StudyUpload{}
+	if err := repository.PostgresSQLDBHandlerInterface.Query(query, arguments, &uploads); err != nil {
+		log.Println(err)
+		return nil, err
+	}
+	return uploads, nil
+}
+
+// SelectTenantUploadsAnyState returns the tenant's uploads of the studies, open
+// or closed, newest first (a closed upload keeps its row, and its results stay
 // private).
 func (repository *OrthancStudyUploadRepository) SelectTenantUploadsAnyState(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
-	uploads := []entity.StudyUpload{}
 	if tenantID == "" || len(studyInstanceUIDs) == 0 {
-		return uploads, nil
+		return []entity.StudyUpload{}, nil
 	}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(selectTenantUploadsAnyStateSQL, map[string]interface{}{
+	return repository.selectUploads(selectTenantUploadsAnyStateSQL, map[string]interface{}{
 		"tenant_id":           tenantID,
 		"study_instance_uids": pq.Array(studyInstanceUIDs),
-	}, &uploads); err != nil {
-		log.Println(err)
-		return nil, err
-	}
-	return uploads, nil
+	})
 }
 
-// SelectLiveUploads returns the live uploads of the studies, any tenant.
-func (repository *OrthancStudyUploadRepository) SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
-	uploads := []entity.StudyUpload{}
+// SelectOpenUploads returns the open uploads of the studies, any tenant.
+func (repository *OrthancStudyUploadRepository) SelectOpenUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
 	if len(studyInstanceUIDs) == 0 {
-		return uploads, nil
+		return []entity.StudyUpload{}, nil
 	}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(selectLiveUploadsSQL, map[string]interface{}{
-		"study_instance_uids": pq.Array(studyInstanceUIDs),
-	}, &uploads); err != nil {
-		log.Println(err)
-		return nil, err
-	}
-	return uploads, nil
+	return repository.selectUploads(selectOpenUploadsSQL, map[string]interface{}{"study_instance_uids": pq.Array(studyInstanceUIDs)})
 }
 
-// IsLiveTenantUpload reports whether the study is a live upload of the tenant.
-// The AI usage log uses it to check a viewer's upload-autorun claim.
+// SelectPrivateUploads returns the uploads, open or closed, that keep the
+// studies private while no tenant owns them.
+func (repository *OrthancStudyUploadRepository) SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+	if len(studyInstanceUIDs) == 0 {
+		return []entity.StudyUpload{}, nil
+	}
+	return repository.selectUploads(selectPrivateUploadsSQL, map[string]interface{}{"study_instance_uids": pq.Array(studyInstanceUIDs)})
+}
+
+// IsLiveTenantUpload reports whether the study is a readable upload of the
+// tenant. The AI usage log uses it to check a viewer's upload-autorun claim.
 func (repository *OrthancStudyUploadRepository) IsLiveTenantUpload(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
 	if tenantID == "" || studyInstanceUID == "" {
 		return false, nil
 	}
-	uploads, err := repository.SelectLiveUploads(ctx, []string{studyInstanceUID})
+	uploads, err := repository.SelectOpenUploads(ctx, []string{studyInstanceUID})
 	if err != nil {
 		return false, err
 	}
 	for _, upload := range uploads {
-		if upload.TenantID == tenantID {
+		if upload.TenantID == tenantID && upload.Readable() {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// ClaimUpload records upload as the live upload of its study, or returns the
-// live upload already recorded.
+// ClaimUpload records a new upload of the study, or returns the one that
+// already holds it.
 func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error) {
 	var created entity.StudyUpload
 	err := repository.PostgresSQLDBHandlerInterface.QueryRow(claimUploadSQL, map[string]interface{}{
@@ -164,55 +212,71 @@ func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context,
 		log.Println(err)
 		return entity.StudyUpload{}, false, err
 	}
-	live, err := repository.SelectLiveUploads(ctx, []string{upload.StudyInstanceUID})
+	open, err := repository.SelectOpenUploads(ctx, []string{upload.StudyInstanceUID})
 	if err != nil {
 		return entity.StudyUpload{}, false, err
 	}
-	if len(live) > 0 {
-		return live[0], false, nil
+	if len(open) > 0 {
+		return open[0], false, nil
 	}
-	// A closed upload of another user of the tenant: its results stay theirs
-	// (UploadResultVisibility), so the study cannot be uploaded again by someone else.
 	closed, err := repository.SelectTenantUploadsAnyState(ctx, upload.TenantID, []string{upload.StudyInstanceUID})
 	if err != nil {
 		return entity.StudyUpload{}, false, err
 	}
-	if len(closed) > 0 {
-		return closed[0], false, nil
+	for _, held := range closed {
+		if held.UploadedByUserID != upload.UploadedByUserID {
+			return held, false, nil
+		}
 	}
-	return entity.StudyUpload{}, false, errors.New("upload claim conflicted without a live upload")
+	return entity.StudyUpload{}, false, errors.New("upload claim conflicted without another upload")
 }
 
-// UpdateInstanceCount sets the number of instances of a live upload.
-func (repository *OrthancStudyUploadRepository) UpdateInstanceCount(ctx context.Context, id string, count int) error {
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(updateUploadInstanceCountSQL, map[string]interface{}{
-		"id": id, "instance_count": count,
-	})
+// TransitionUpload applies a change the transition table allows, if the upload
+// still is in one of the expected states.
+func (repository *OrthancStudyUploadRepository) TransitionUpload(ctx context.Context, change entity.UploadTransition) (entity.StudyUpload, error) {
+	if err := change.Validate(); err != nil {
+		log.Printf("[study-uploads] upload %s: %v", change.ID, err)
+		return entity.StudyUpload{}, err
+	}
+	from := make([]string, 0, len(change.From))
+	for _, status := range change.From {
+		from = append(from, string(status))
+	}
+	var changed entity.StudyUpload
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(transitionUploadSQL, map[string]interface{}{
+		"id":              change.ID,
+		"from_statuses":   pq.Array(from),
+		"to_status":       string(change.To),
+		"closed_reason":   string(change.Reason),
+		"at":              change.At,
+		"instance_count":  change.InstanceCount,
+		"requests":        change.Requests,
+		"receiving_until": change.At.Add(entity.UploadReceivingLease),
+		"settled_after":   change.SettledAfter,
+		"idle":            change.Idle,
+	}, &changed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return entity.StudyUpload{}, entity.ErrUploadTransitionLost
+	}
 	if err != nil {
 		log.Println(err)
+		return entity.StudyUpload{}, err
 	}
-	return err
+	return changed, nil
 }
 
-// ListUploads returns the tenant's live uploads, the user's only unless
+// ListUploads returns the tenant's readable uploads, the user's only unless
 // userID is empty.
 func (repository *OrthancStudyUploadRepository) ListUploads(ctx context.Context, tenantID, userID string) ([]entity.StudyUpload, error) {
-	uploads := []entity.StudyUpload{}
 	if tenantID == "" {
-		return uploads, nil
+		return []entity.StudyUpload{}, nil
 	}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(listUploadsSQL, map[string]interface{}{
-		"tenant_id": tenantID, "user_id": userID,
-	}, &uploads); err != nil {
-		log.Println(err)
-		return nil, err
-	}
-	return uploads, nil
+	return repository.selectUploads(listUploadsSQL, map[string]interface{}{"tenant_id": tenantID, "user_id": userID})
 }
 
-// HasLiveUploadsHiddenFrom reports whether a live upload exists that the user
-// may not see.
-func (repository *OrthancStudyUploadRepository) HasLiveUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error) {
+// HasUploadsHiddenFrom reports whether an unowned study is private to someone
+// else, or its upload is purging or closed.
+func (repository *OrthancStudyUploadRepository) HasUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error) {
 	var hidden []bool
 	if err := repository.PostgresSQLDBHandlerInterface.Query(hiddenUploadsSQL, map[string]interface{}{
 		"tenant_id": tenantID, "user_id": userID, "view_all": viewAll,
@@ -223,40 +287,38 @@ func (repository *OrthancStudyUploadRepository) HasLiveUploadsHiddenFrom(ctx con
 	return len(hidden) != 1 || hidden[0], nil
 }
 
-// SelectExpiredUploads returns at most limit live uploads expired at now.
+// SelectExpiredUploads returns live uploads expired at now.
 func (repository *OrthancStudyUploadRepository) SelectExpiredUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	uploads := []entity.StudyUpload{}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(selectExpiredUploadsSQL, map[string]interface{}{
-		"now": now, "limit": limit,
-	}, &uploads); err != nil {
-		log.Println(err)
-		return nil, err
-	}
-	return uploads, nil
+	return repository.selectUploads(selectExpiredUploadsSQL, map[string]interface{}{"now": now, "limit": limit})
 }
 
-// SelectAbandonedUploads returns live uploads that stored nothing and started
-// at or before startedBefore.
+// SelectAbandonedUploads returns claimed uploads that started at or before startedBefore.
 func (repository *OrthancStudyUploadRepository) SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
-	uploads := []entity.StudyUpload{}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(selectAbandonedUploadsSQL, map[string]interface{}{
-		"started_before": startedBefore, "limit": limit,
-	}, &uploads); err != nil {
+	return repository.selectUploads(selectAbandonedUploadsSQL, map[string]interface{}{"started_before": startedBefore, "limit": limit})
+}
+
+// SelectIdleUploads returns uploads left in receiving.
+func (repository *OrthancStudyUploadRepository) SelectIdleUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectIdleUploadsSQL, map[string]interface{}{"now": now, "limit": limit})
+}
+
+// SelectPurgingUploads returns uploads being purged, oldest first.
+func (repository *OrthancStudyUploadRepository) SelectPurgingUploads(ctx context.Context, limit int) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectPurgingUploadsSQL, map[string]interface{}{"limit": limit})
+}
+
+// CountUploadsByStatus counts the uploads in each state.
+func (repository *OrthancStudyUploadRepository) CountUploadsByStatus(ctx context.Context, now time.Time) ([]entity.UploadStateCount, error) {
+	counts := []entity.UploadStateCount{}
+	sweepBefore := now.Add(-entity.UploadSweepInterval)
+	if err := repository.PostgresSQLDBHandlerInterface.Query(countUploadsSQL, map[string]interface{}{
+		"sweep_before":   sweepBefore,
+		"claimed_before": sweepBefore.Add(-entity.AbandonedUploadAge),
+	}, &counts); err != nil {
 		log.Println(err)
 		return nil, err
 	}
-	return uploads, nil
-}
-
-// MarkUploadDeleted sets deleted_at of a live upload.
-func (repository *OrthancStudyUploadRepository) MarkUploadDeleted(ctx context.Context, id string, at time.Time) error {
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(markUploadDeletedSQL, map[string]interface{}{
-		"id": id, "deleted_at": at,
-	})
-	if err != nil {
-		log.Println(err)
-	}
-	return err
+	return counts, nil
 }
 
 var _ repository.OrthancStudyUploadRepositoryInterface = (*OrthancStudyUploadRepository)(nil)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -425,8 +426,8 @@ func resultStudyInstanceUID(result json.RawMessage) string {
 // the caller's own upload in progress, is accepted: any other study already
 // in PACS-AI (in Orthanc, owned by another tenant, or uploaded by someone
 // else) answers 409, so nobody reaches an existing study by uploading into
-// it. The upload is recorded (tenant_study_uploads) before the instances are
-// forwarded, which keeps the new study private to its uploader from its first
+// it. The upload is recorded (tenant_study_uploads) and moved to receiving
+// before the instances are forwarded, which keeps the new study private to its uploader from its first
 // instance on; it never makes the study the tenant's.
 func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID string, path dicomWebPath) {
 	study := path.studyInstanceUID
@@ -488,9 +489,17 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 	if !ok {
 		return
 	}
-	recorder := &statusRecorder{ResponseWriter: w}
-	forward(recorder, r, targetURL, target)
-	proxy.recordUpload(r.Context(), targetURL, upload, recorder.status)
+	// The answer is held back until the upload is recorded: a request whose
+	// upload ended meanwhile is refused whatever Orthanc answered.
+	answer := &heldAnswer{header: http.Header{}}
+	limited, cancel := context.WithTimeout(r.Context(), entity.UploadRequestLimit)
+	defer cancel()
+	answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
+	if refused := proxy.recordUpload(r.Context(), targetURL, upload, answer.status); refused {
+		writeUploadEnded(w)
+		return
+	}
+	answer.send(w)
 }
 
 // tenantOwnsStudy reports whether the caller's tenant owns the study in
@@ -519,73 +528,97 @@ func (proxy *OrthancProxy) tenantOwnsStudy(r *http.Request, tenantID, study stri
 	return false, nil
 }
 
+func (proxy *OrthancProxy) now() time.Time {
+	if proxy.Now != nil {
+		return proxy.Now()
+	}
+	return time.Now()
+}
+
+// claimAttempts bounds how often a claim starts over because the upload it
+// read changed before it was written.
+const claimAttempts = 3
+
 // claimUpload answers 409 unless the study is new or the caller's own upload,
-// and returns the caller's live upload of the study.
+// and returns the caller's upload of the study with this request accepted.
 func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID, userID, study string) (entity.StudyUpload, bool) {
-	ctx := r.Context()
-	ownership := proxy.ownership()
-	if ownership == nil {
+	if proxy.ownership() == nil {
 		writeServerError(w)
 		return entity.StudyUpload{}, false
 	}
-	owned, err := ownership.SelectOwnedStudies(ctx, []string{study})
+	for attempt := 0; attempt < claimAttempts; attempt++ {
+		upload, refuse, err := proxy.findOrClaimUpload(r.Context(), targetURL, tenantID, userID, study)
+		if err == nil && refuse == nil {
+			upload, err = proxy.Uploads.TransitionUpload(r.Context(), entity.AcceptUploadRequest(upload.ID, proxy.now()))
+		}
+		switch {
+		case errors.Is(err, entity.ErrUploadTransitionLost):
+			continue // the upload ended or was taken over: read it again
+		case err != nil:
+			writeServerError(w)
+			return entity.StudyUpload{}, false
+		case refuse != nil:
+			refuse(w)
+			return entity.StudyUpload{}, false
+		default:
+			return upload, true
+		}
+	}
+	writeUploadEnded(w)
+	return entity.StudyUpload{}, false
+}
+
+// findOrClaimUpload returns the caller's open upload of the study, a new one,
+// or how to refuse the request.
+func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url.URL, tenantID, userID, study string) (entity.StudyUpload, func(http.ResponseWriter), error) {
+	owned, err := proxy.ownership().SelectOwnedStudies(ctx, []string{study})
 	if err != nil {
-		writeServerError(w)
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, nil, err
 	}
 	if len(owned) > 0 {
-		writeStudyExists(w)
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, writeStudyExists, nil
 	}
-	live, err := proxy.Uploads.SelectLiveUploads(ctx, []string{study})
+	open, err := proxy.Uploads.SelectOpenUploads(ctx, []string{study})
 	if err != nil {
-		writeServerError(w)
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, nil, err
 	}
-	now := time.Now()
-	if proxy.Now != nil {
-		now = proxy.Now()
-	}
+	now := proxy.now()
 	var abandoned []entity.StudyUpload
-	for _, upload := range live {
+	for _, upload := range open {
 		switch {
+		case upload.IsBy(tenantID, userID) && upload.Accepts(now):
+			return upload, nil, nil // the caller continues their upload
 		case upload.IsBy(tenantID, userID):
-			return upload, true // the caller continues their upload
+			return entity.StudyUpload{}, writeUploadEnded, nil // expired or purging
 		case upload.Abandoned(now):
 			abandoned = append(abandoned, upload)
 		default:
-			writeStudyExists(w)
-			return entity.StudyUpload{}, false
+			return entity.StudyUpload{}, writeStudyExists, nil
 		}
 	}
 
 	_, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
 	if err != nil {
 		log.Println("[dicom-web] cannot check whether an uploaded study exists:", err)
-		writeServerError(w)
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, nil, err
 	}
 	if exists {
-		writeStudyExists(w)
-		return entity.StudyUpload{}, false
+		// Another request of the caller may have started this upload since.
+		if open, err = proxy.Uploads.SelectOpenUploads(ctx, []string{study}); err != nil {
+			return entity.StudyUpload{}, nil, err
+		}
+		if len(open) == 1 && open[0].IsBy(tenantID, userID) && open[0].Accepts(now) {
+			return open[0], nil, nil
+		}
+		return entity.StudyUpload{}, writeStudyExists, nil
 	}
 	// Someone else's first upload stored nothing over an hour ago and the
 	// study is not in Orthanc: close it so it does not hold the study UID.
 	for _, upload := range abandoned {
-		if err := proxy.Uploads.MarkUploadDeleted(ctx, upload.ID, now); err != nil {
-			writeServerError(w)
-			return entity.StudyUpload{}, false
+		if _, err := proxy.Uploads.TransitionUpload(ctx, entity.AbandonUpload(upload.ID, now)); err != nil {
+			return entity.StudyUpload{}, nil, err
 		}
-		if proxy.Audit != nil {
-			proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
-				Event:          orthancService.UploadEventAbandoned,
-				TenantID:       upload.TenantID,
-				UserID:         upload.UploadedByUserID,
-				UploadID:       upload.ID,
-				StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
-				StudyPseudonym: orthancService.StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
-			})
-		}
+		proxy.audit(ctx, orthancService.UploadEventAbandoned, upload, 0, 0, "")
 	}
 
 	claimed, _, err := proxy.Uploads.ClaimUpload(ctx, entity.StudyUpload{
@@ -597,14 +630,29 @@ func (proxy *OrthancProxy) claimUpload(w http.ResponseWriter, r *http.Request, t
 		ExpiresAt:        now.Add(entity.UploadRetention()),
 	})
 	if err != nil {
-		writeServerError(w)
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, nil, err
 	}
 	if !claimed.IsBy(tenantID, userID) {
-		writeStudyExists(w) // someone else started uploading it meanwhile
-		return entity.StudyUpload{}, false
+		return entity.StudyUpload{}, writeStudyExists, nil // someone else's, open or closed
 	}
-	return claimed, true
+	return claimed, nil, nil
+}
+
+func (proxy *OrthancProxy) audit(ctx context.Context, event string, upload entity.StudyUpload, count, added int, reason string) {
+	if proxy.Audit == nil {
+		return
+	}
+	proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
+		Event:          event,
+		TenantID:       upload.TenantID,
+		UserID:         upload.UploadedByUserID,
+		UploadID:       upload.ID,
+		StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
+		StudyPseudonym: orthancService.StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
+		InstanceCount:  count,
+		InstancesAdded: added,
+		Reason:         reason,
+	})
 }
 
 func (proxy *OrthancProxy) uploaderName(ctx context.Context, tenantID, userID string) string {
@@ -619,62 +667,93 @@ func (proxy *OrthancProxy) uploaderName(ctx context.Context, tenantID, userID st
 	return user.Name
 }
 
-// recordUpload stores the number of instances the study now holds and
-// audits what the request added. A claim that stored nothing is kept (with
-// no instances): another request of the same upload may be in flight, and
-// the retention job closes it.
-func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int) {
+// recordUpload ends the request: it records the number of instances the study
+// now holds and audits what the request added. It reports whether the request
+// must be refused because its upload ended before it did. A request that
+// stored nothing leaves the upload claimed; the retention job closes it.
+func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), 2*time.Minute)
 	defer cancel()
-	count, _, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), upload.StudyInstanceUID)
-	if err != nil {
-		log.Printf("[dicom-web] cannot count the instances of upload %s: %v", upload.ID, err)
-		return
+	requests := &orthancService.UploadRequests{Uploads: proxy.Uploads, Owners: proxy.ownership(), Now: proxy.Now}
+	// Without an answer from Orthanc, it may still be storing the instances.
+	answered := status < http.StatusInternalServerError
+	count, err := requests.End(ctx, upload, answered, func(ctx context.Context) (int, error) {
+		count, _, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), upload.StudyInstanceUID)
+		return count, err
+	})
+	if errors.Is(err, orthancService.ErrUploadRefused) {
+		log.Printf("[dicom-web] refused a request of upload %s: %v", upload.ID, err)
+		proxy.audit(ctx, orthancService.UploadEventRefused, upload, 0, 0, "status "+strconv.Itoa(status))
+		return true
 	}
-	if count != upload.InstanceCount {
-		if err := proxy.Uploads.UpdateInstanceCount(ctx, upload.ID, count); err != nil {
-			return
+	if err != nil {
+		log.Printf("[dicom-web] cannot settle upload %s, left to the retention job: %v", upload.ID, err)
+		return false
+	}
+	if count != upload.InstanceCount || status < http.StatusBadRequest {
+		proxy.audit(ctx, orthancService.UploadEventStored, upload, count, count-upload.InstanceCount, "status "+strconv.Itoa(status))
+	}
+	return false
+}
+
+// heldAnswer keeps Orthanc's answer to a STOW-RS request (a list of stored
+// instances) until it may be sent.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (answer *heldAnswer) Header() http.Header { return answer.header }
+
+func (answer *heldAnswer) WriteHeader(status int) {
+	if answer.status == 0 && status >= http.StatusOK { // 1xx is not the answer
+		answer.status = status
+	}
+}
+
+func (answer *heldAnswer) Write(body []byte) (int, error) {
+	answer.WriteHeader(http.StatusOK)
+	return answer.body.Write(body)
+}
+
+// hold runs forward. The reverse proxy panics with ErrAbortHandler when
+// Orthanc's answer breaks off; the request must still be ended.
+func (answer *heldAnswer) hold(forward func()) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			if failure != http.ErrAbortHandler {
+				panic(failure)
+			}
+			answer.header, answer.status = http.Header{}, http.StatusBadGateway
+			answer.body.Reset()
+		}
+	}()
+	forward()
+}
+
+func (answer *heldAnswer) send(w http.ResponseWriter) {
+	for name, values := range answer.header {
+		for _, value := range values {
+			w.Header().Add(name, value)
 		}
 	}
-	if proxy.Audit != nil && (count != upload.InstanceCount || status < http.StatusBadRequest) {
-		proxy.Audit.LogUpload(ctx, orthancService.UploadAuditEvent{
-			Event:          orthancService.UploadEventStored,
-			TenantID:       upload.TenantID,
-			UserID:         upload.UploadedByUserID,
-			UploadID:       upload.ID,
-			StudyHash:      orthancService.StudyUIDHash(upload.StudyInstanceUID),
-			StudyPseudonym: orthancService.StudyPseudonym(upload.TenantID, upload.StudyInstanceUID),
-			InstanceCount:  count,
-			InstancesAdded: count - upload.InstanceCount,
-			Reason:         "status " + strconv.Itoa(status),
-		})
+	if answer.status != 0 {
+		w.WriteHeader(answer.status)
 	}
+	_, _ = w.Write(answer.body.Bytes())
 }
 
-// statusRecorder remembers the status Orthanc answered a STOW-RS request with.
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-func (recorder *statusRecorder) WriteHeader(status int) {
-	if recorder.status == 0 {
-		recorder.status = status
+// writeUploadEnded refuses instances for an upload that expired, is being
+// purged or was closed. Once it is purged the study can be uploaded again.
+func writeUploadEnded(w http.ResponseWriter) {
+	response := viewmodels.HTTPResponseVM{
+		Status:    http.StatusConflict,
+		Success:   false,
+		Message:   "This upload has ended and no longer accepts images. Upload the study again later.",
+		ErrorCode: apiError.StudyAlreadyExists,
 	}
-	recorder.ResponseWriter.WriteHeader(status)
-}
-
-func (recorder *statusRecorder) Write(body []byte) (int, error) {
-	if recorder.status == 0 {
-		recorder.status = http.StatusOK
-	}
-	return recorder.ResponseWriter.Write(body)
-}
-
-func (recorder *statusRecorder) Flush() {
-	if flusher, ok := recorder.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
+	response.JSON(w)
 }
 
 func writeStudyExists(w http.ResponseWriter) {

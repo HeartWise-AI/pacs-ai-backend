@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -22,140 +21,11 @@ import (
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
 	"api-pacs/module/orthanc/domain/entity"
-	"api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 	orthancREST "api-pacs/module/orthanc/interfaces/http/rest"
 )
-
-// memoryUploads follows OrthancStudyUploadRepository: one live upload per
-// study, a closed row of the same tenant and study is reused.
-type memoryUploads struct {
-	mu      sync.Mutex
-	rows    []*entity.StudyUpload
-	counter int
-}
-
-func (store *memoryUploads) live(study string) *entity.StudyUpload {
-	for _, row := range store.rows {
-		if row.StudyInstanceUID == study && row.DeletedAt == nil {
-			return row
-		}
-	}
-	return nil
-}
-
-func (store *memoryUploads) SelectLiveUploads(_ context.Context, studies []string) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, study := range studies {
-		if row := store.live(study); row != nil {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *memoryUploads) ClaimUpload(_ context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if row := store.live(upload.StudyInstanceUID); row != nil {
-		return *row, false, nil
-	}
-	for _, row := range store.rows {
-		if row.TenantID == upload.TenantID && row.StudyInstanceUID == upload.StudyInstanceUID {
-			// a closed row of the same tenant and study is reused
-			id := row.ID
-			*row = upload
-			row.ID, row.InstanceCount, row.DeletedAt = id, 0, nil
-			return *row, true, nil
-		}
-	}
-	store.counter++
-	upload.ID = fmt.Sprintf("upload-%d", store.counter)
-	upload.InstanceCount = 0
-	upload.DeletedAt = nil
-	store.rows = append(store.rows, &upload)
-	return upload, true, nil
-}
-
-func (store *memoryUploads) find(id string) *entity.StudyUpload {
-	for _, row := range store.rows {
-		if row.ID == id {
-			return row
-		}
-	}
-	return nil
-}
-
-func (store *memoryUploads) UpdateInstanceCount(_ context.Context, id string, count int) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if row := store.find(id); row != nil && row.DeletedAt == nil {
-		row.InstanceCount = count
-	}
-	return nil
-}
-
-func (store *memoryUploads) ListUploads(_ context.Context, tenantID, userID string) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.TenantID == tenantID && row.DeletedAt == nil && row.InstanceCount > 0 && (userID == "" || row.UploadedByUserID == userID) {
-			out = append(out, *row)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].UploadedAt.After(out[j].UploadedAt) })
-	return out, nil
-}
-
-func (store *memoryUploads) HasLiveUploadsHiddenFrom(_ context.Context, tenantID, userID string, viewAll bool) (bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && !orthancRepository.UploadVisibleTo(*row, tenantID, userID, viewAll) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (store *memoryUploads) SelectExpiredUploads(_ context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && !row.ExpiresAt.After(now) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *memoryUploads) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && row.InstanceCount == 0 && !row.UploadedAt.After(startedBefore) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *memoryUploads) MarkUploadDeleted(_ context.Context, id string, at time.Time) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if row := store.find(id); row != nil && row.DeletedAt == nil {
-		row.DeletedAt = &at
-	}
-	return nil
-}
-
-var _ repository.OrthancStudyUploadRepositoryInterface = (*memoryUploads)(nil)
 
 type recordedAudit struct {
 	mu     sync.Mutex
@@ -214,7 +84,7 @@ var uploadTestNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 type uploadWorkspace struct {
 	owners  *evidenceOwnership
-	uploads *memoryUploads
+	uploads *uploadtest.Memory
 	audit   *recordedAudit
 	studies *orthancRepository.UploadAwareTenantStudies
 	router  http.Handler
@@ -235,7 +105,8 @@ func newUploadWorkspace(owners *evidenceOwnership, users ...workspaceUser) *uplo
 		UserQueryServiceInterface:  &acceptedPolicyQuery{},
 		AccessResolver:             sessions,
 	}
-	workspace := &uploadWorkspace{owners: owners, uploads: &memoryUploads{}, audit: &recordedAudit{}}
+	workspace := &uploadWorkspace{owners: owners, uploads: &uploadtest.Memory{}, audit: &recordedAudit{}}
+	workspace.uploads.Owned = func(study string) bool { return len(owners.ownersOf(study)) > 0 }
 	integrity := &orthancService.UploadIntegrity{OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") }, TTL: time.Nanosecond}
 	workspace.studies = &orthancRepository.UploadAwareTenantStudies{Owners: owners, Uploads: workspace.uploads, Intact: integrity.Intact}
 	proxy := &OrthancProxy{
@@ -342,7 +213,7 @@ func TestUploadNeedsTheStudiesUploadPermission(t *testing.T) {
 					require.Equal(t, "You do not have permission to upload studies", answer.Message)
 					require.NotEmpty(t, answer.ErrorCode)
 					require.False(t, store.containsSOP(instance.sopUID))
-					live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{instance.studyUID})
+					live, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{instance.studyUID})
 					require.NoError(t, err)
 					require.Empty(t, live)
 				} else {
@@ -400,7 +271,7 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 			name: "study another tenant's user is uploading, not yet in Orthanc",
 			setup: func(workspace *uploadWorkspace, _ *pagedOrthanc, existing cachedInstance) {
 				upload, _, _ := workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute)})
-				_ = workspace.uploads.UpdateInstanceCount(context.Background(), upload.ID, 1)
+				_, _ = workspace.uploads.TransitionUpload(context.Background(), entity.SettleIdleUpload(upload.ID, 1, uploadTestNow))
 			},
 			user: uploaderA,
 		},
@@ -429,7 +300,7 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 			workspace := newUploadWorkspace(newOwners("tenant-a"), uploaderA, colleagueA, adminA, uploaderB)
 			existing := tenantInstance(fmt.Sprintf("71%d", index), "PATIENT-EXISTING")
 			tc.setup(workspace, store, existing)
-			liveBefore, _ := workspace.uploads.SelectLiveUploads(context.Background(), []string{existing.studyUID})
+			liveBefore, _ := workspace.uploads.SelectOpenUploads(context.Background(), []string{existing.studyUID})
 
 			added := existing
 			added.sopUID = existing.studyUID + ".1.9"
@@ -443,7 +314,7 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 				require.Equal(t, "STUDY_ALREADY_EXISTS", answer.ErrorCode)
 				require.False(t, store.containsSOP(added.sopUID), "a refused upload must not reach Orthanc")
 			}
-			liveAfter, _ := workspace.uploads.SelectLiveUploads(context.Background(), []string{existing.studyUID})
+			liveAfter, _ := workspace.uploads.SelectOpenUploads(context.Background(), []string{existing.studyUID})
 			require.Equal(t, liveBefore, liveAfter, "a refused upload records nothing")
 			owned, _ := workspace.owners.SelectOwnedStudies(context.Background(), []string{existing.studyUID})
 			if len(owned) == 0 {
@@ -480,7 +351,7 @@ func TestTheUploaderContinuesTheirUploadOneInstanceAtATime(t *testing.T) {
 		instance.sopUID = step.sop
 		got := workspace.upload(t, step.user, instance, step.intoStudy)
 		require.Equal(t, step.status, got.Code, "%s: %s", step.name, got.Body.String())
-		live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{first.studyUID})
+		live, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{first.studyUID})
 		require.NoError(t, err)
 		require.Len(t, live, 1, step.name)
 		require.Equal(t, uploaderA.userID, live[0].UploadedByUserID, step.name)
@@ -650,7 +521,7 @@ func TestStoreIntoAStudyTheWorkspaceOwnsWorksAsBeforeUploads(t *testing.T) {
 			require.Equal(t, http.StatusOK, got.Code, got.Body.String())
 			require.True(t, store.containsSOP(report.sopUID))
 
-			live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{retrieved.studyUID})
+			live, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{retrieved.studyUID})
 			require.NoError(t, err)
 			require.Empty(t, live, "no upload record")
 			require.Empty(t, workspace.audit.events)
@@ -718,7 +589,7 @@ func TestAnAbandonedEmptyUploadDoesNotHoldTheStudy(t *testing.T) {
 			got := workspace.upload(t, uploaderA, instance, false)
 			require.Equal(t, http.StatusOK, got.Code, got.Body.String())
 			require.True(t, store.containsSOP(instance.sopUID))
-			live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{instance.studyUID})
+			live, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{instance.studyUID})
 			require.NoError(t, err)
 			require.Len(t, live, 1)
 			require.True(t, live[0].IsBy("tenant-a", uploaderA.userID))
@@ -758,7 +629,7 @@ func TestTheUploaderUploadsAgainIntoTheirUploadWhoseImagesWereDeleted(t *testing
 	original := tenantInstance("73", "PATIENT-UPLOAD")
 	got := workspace.upload(t, uploaderA, original, false)
 	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
-	before, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{original.studyUID})
+	before, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{original.studyUID})
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 
@@ -782,7 +653,7 @@ func TestTheUploaderUploadsAgainIntoTheirUploadWhoseImagesWereDeleted(t *testing
 	}
 	require.True(t, store.containsSOP(again.sopUID), "the uploaded images are back in Orthanc")
 
-	after, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{original.studyUID})
+	after, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{original.studyUID})
 	require.NoError(t, err)
 	require.Len(t, after, 1, "the same upload continues; no second record")
 	require.Equal(t, before[0].ID, after[0].ID)

@@ -8,28 +8,41 @@ import (
 )
 
 // OrthancStudyUploadRepositoryInterface keeps the studies users uploaded
-// through the gateway's DICOMweb STOW-RS. "Live" uploads are those not deleted.
+// through the gateway's DICOMweb STOW-RS. An "open" upload is one not closed;
+// a study has at most one, across tenants.
 type OrthancStudyUploadRepositoryInterface interface {
-	// SelectLiveUploads returns the live uploads of the studies, any tenant.
-	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
-	// ClaimUpload records upload as the live upload of its study. When a live
-	// upload of the study already exists it is returned with created false and
-	// nothing is written.
+	// SelectOpenUploads returns the open uploads of the studies, any tenant.
+	SelectOpenUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	// SelectPrivateUploads returns the uploads that keep the studies private
+	// while no tenant owns them, any tenant: every one, closed ones included,
+	// but those promoted to their tenant.
+	SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	// ClaimUpload records a new upload of the study in state claimed. When
+	// another upload holds the study (an open one, or a closed one of another
+	// user of the tenant) that one is returned with created false and nothing
+	// is written.
 	ClaimUpload(ctx context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error)
-	// UpdateInstanceCount sets the number of instances of a live upload.
-	UpdateInstanceCount(ctx context.Context, id string, count int) error
-	// ListUploads returns the tenant's live uploads that stored at least one
-	// instance, newest first: the user's only, or every user's when userID is
-	// empty.
+	// TransitionUpload is the only writer of an upload's state. It applies the
+	// change if the upload is in one of the expected states and returns the
+	// upload after it, or entity.ErrUploadTransitionLost.
+	TransitionUpload(ctx context.Context, change entity.UploadTransition) (entity.StudyUpload, error)
+	// ListUploads returns the tenant's readable uploads that stored at least
+	// one instance, newest first: the user's only, or every user's when userID
+	// is empty.
 	ListUploads(ctx context.Context, tenantID, userID string) ([]entity.StudyUpload, error)
-	// HasLiveUploadsHiddenFrom reports whether a live upload exists that the
-	// user may not see: another tenant's, or another user's without viewAll.
-	HasLiveUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error)
+	// HasUploadsHiddenFrom reports whether a study no tenant owns is private
+	// to someone else: an upload the user may not see, or one purging or closed.
+	HasUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error)
 	// SelectExpiredUploads returns at most limit live uploads expired at now.
 	SelectExpiredUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error)
-	// SelectAbandonedUploads returns at most limit live uploads that stored no
-	// instance and started at or before startedBefore.
+	// SelectAbandonedUploads returns at most limit claimed uploads (nothing
+	// stored) that started at or before startedBefore.
 	SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error)
-	// MarkUploadDeleted sets deleted_at of a live upload.
-	MarkUploadDeleted(ctx context.Context, id string, at time.Time) error
+	// SelectIdleUploads returns at most limit uploads left in receiving past
+	// their ReceivingUntil.
+	SelectIdleUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error)
+	// SelectPurgingUploads returns at most limit uploads being purged.
+	SelectPurgingUploads(ctx context.Context, limit int) ([]entity.StudyUpload, error)
+	// CountUploadsByStatus counts the uploads in each state at now.
+	CountUploadsByStatus(ctx context.Context, now time.Time) ([]entity.UploadStateCount, error)
 }

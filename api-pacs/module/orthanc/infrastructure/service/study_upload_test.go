@@ -14,97 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
-	"api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
-
-// uploadRows is an in-memory tenant_study_uploads.
-type uploadRows struct {
-	mu   sync.Mutex
-	rows []*entity.StudyUpload
-}
-
-func (store *uploadRows) add(upload entity.StudyUpload) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	row := upload
-	store.rows = append(store.rows, &row)
-}
-
-func (store *uploadRows) get(id string) entity.StudyUpload {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id {
-			return *row
-		}
-	}
-	return entity.StudyUpload{}
-}
-
-func (store *uploadRows) SelectLiveUploads(_ context.Context, studies []string) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		for _, study := range studies {
-			if row.StudyInstanceUID == study && row.DeletedAt == nil {
-				out = append(out, *row)
-			}
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) ClaimUpload(context.Context, entity.StudyUpload) (entity.StudyUpload, bool, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) UpdateInstanceCount(context.Context, string, int) error { panic("not used") }
-
-func (store *uploadRows) ListUploads(context.Context, string, string) ([]entity.StudyUpload, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) HasLiveUploadsHiddenFrom(context.Context, string, string, bool) (bool, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) SelectExpiredUploads(_ context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && !row.ExpiresAt.After(now) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && row.InstanceCount == 0 && !row.UploadedAt.After(startedBefore) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) MarkUploadDeleted(_ context.Context, id string, at time.Time) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id && row.DeletedAt == nil {
-			row.DeletedAt = &at
-		}
-	}
-	return nil
-}
-
-var _ repository.OrthancStudyUploadRepositoryInterface = (*uploadRows)(nil)
 
 func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *testing.T) {
 	cases := []struct {
@@ -134,9 +45,9 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 			if tc.evidence != nil {
 				store.evidence[study] = tc.evidence
 			}
-			uploads := &uploadRows{}
+			uploads := &uploadtest.Memory{}
 			if tc.uploaded {
-				uploads.add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader", InstanceCount: 1})
+				uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader", InstanceCount: 1})
 			}
 			sync := &TenantStudySync{Store: store, Uploads: uploads, OrthancBaseURL: server.URL, DefaultTenantID: tc.defaultTenant}
 
@@ -271,10 +182,10 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			if tc.ownedBy != "" {
 				require.NoError(t, owners.InsertTenantStudy(context.Background(), tc.ownedBy, tc.upload.StudyInstanceUID))
 			}
-			uploads := &uploadRows{}
+			uploads := &uploadtest.Memory{}
 			upload := tc.upload
 			upload.TenantID, upload.UploadedByUserID = "tenant-a", "uploader"
-			uploads.add(upload)
+			uploads.Add(upload)
 			audit := &auditSink{}
 			job := &UploadRetention{Uploads: uploads, Owners: owners, OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }, BatchSize: 1}
 
@@ -286,7 +197,7 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			} else {
 				require.Empty(t, orthanc.deleted, "the study stays in Orthanc")
 			}
-			require.Equal(t, tc.wantClosed, uploads.get(upload.ID).DeletedAt != nil)
+			require.Equal(t, tc.wantClosed, uploads.Get(upload.ID).DeletedAt != nil)
 			if tc.wantEvent == "" {
 				require.Empty(t, audit.events)
 				return
@@ -333,15 +244,15 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 			}
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
-			uploads := &countingRows{uploadRows: &uploadRows{}}
-			uploads.add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
+			uploads := &uploadtest.Memory{}
+			uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
 				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count})
 			audit := &auditSink{}
 			job := &UploadRetention{Uploads: uploads, Owners: newSyncStore(), OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }}
 
 			_, err := job.RunOnce(context.Background())
 			require.NoError(t, err)
-			row := uploads.get("u1")
+			row := uploads.Get("u1")
 			require.Equal(t, tc.wantOpen, row.DeletedAt == nil)
 			require.Equal(t, tc.wantCount, row.InstanceCount)
 			require.Empty(t, orthanc.deleted, "nothing is deleted from Orthanc")
@@ -353,20 +264,4 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 			}
 		})
 	}
-}
-
-// countingRows stores instance counts, which uploadRows does not.
-type countingRows struct {
-	*uploadRows
-}
-
-func (store *countingRows) UpdateInstanceCount(_ context.Context, id string, count int) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id && row.DeletedAt == nil {
-			row.InstanceCount = count
-		}
-	}
-	return nil
 }

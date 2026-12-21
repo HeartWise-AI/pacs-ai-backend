@@ -39,7 +39,7 @@ const TenantLabelPrefix = "pacs-ai-tenant-"
 // (/orthanc/modality/retrieve) record their tenant themselves; STOW-RS through
 // the gateway create private upload records instead (tenant_study_uploads).
 //
-// A study with a live upload record is never given to the default tenant nor
+// A study with an upload record, open or closed (unless promoted), is never given to the default tenant nor
 // to the uploading tenant (whose own model runs leave ingestion records): it
 // stays private to its uploader. Only ingestion records of another tenant
 // assign it, which ends the upload's visibility.
@@ -244,18 +244,18 @@ func (sync *TenantStudySync) tenantsOf(uid string, evidence map[string][]string)
 	return nil, ""
 }
 
-// StudyUploadLookup returns the live uploads of studies.
+// StudyUploadLookup returns the uploads, open or closed, that keep studies private.
 type StudyUploadLookup interface {
-	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
-// uploadingTenants returns, per uploaded study, the tenants of its live uploads.
+// uploadingTenants returns, per uploaded study, the tenants of its uploads.
 func (sync *TenantStudySync) uploadingTenants(ctx context.Context, uids []string) (map[string][]string, error) {
 	tenants := map[string][]string{}
 	if sync.Uploads == nil || len(uids) == 0 {
 		return tenants, nil
 	}
-	uploads, err := sync.Uploads.SelectLiveUploads(ctx, uids)
+	uploads, err := sync.Uploads.SelectPrivateUploads(ctx, uids)
 	if err != nil {
 		return nil, err
 	}

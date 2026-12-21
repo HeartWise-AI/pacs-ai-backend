@@ -21,6 +21,9 @@ const (
 	UploadEventExpiredMissing = "study_upload_expired_missing"
 	// UploadEventAbandoned closes a first upload that stored nothing for an hour.
 	UploadEventAbandoned = "study_upload_abandoned"
+	// UploadEventRefused: instances landed after the upload ended. The request
+	// was refused and what landed is purged.
+	UploadEventRefused = "study_upload_refused"
 )
 
 // UploadAuditEvent is one audit entry about a DICOMweb upload. It carries no

@@ -43,9 +43,9 @@ type OrthancCommandService struct {
 	MedLog StoreBackAcceptanceRecorder
 }
 
-// LiveUploadSource returns the live uploads of the studies, any tenant.
+// LiveUploadSource returns the open uploads of the studies, any tenant.
 type LiveUploadSource interface {
-	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	SelectOpenUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
 const (
@@ -111,7 +111,7 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 			studyInstanceUIDs = append(studyInstanceUIDs, uid)
 		}
 	}
-	liveUploads, err := service.LiveUploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	liveUploads, err := service.LiveUploads.SelectOpenUploads(ctx, studyInstanceUIDs)
 	if err != nil {
 		log.Println(err)
 		return err

@@ -2,15 +2,11 @@ package repository
 
 import (
 	"context"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"api-pacs/infrastructures/database/postgresql"
-	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/module/access/accessctx"
 	accessEntity "api-pacs/module/access/domain/entity"
@@ -66,6 +62,8 @@ func TestUploadResultVisibility(t *testing.T) {
 			{TenantID: "tenant-a", StudyInstanceUID: "live", UploadedByUserID: "user-a"},
 			{TenantID: "tenant-a", StudyInstanceUID: "expired", UploadedByUserID: "user-a", DeletedAt: &deleted},
 			{TenantID: "tenant-a", StudyInstanceUID: "retrieved", UploadedByUserID: "user-a"},
+			{TenantID: "tenant-a", StudyInstanceUID: "taken", UploadedByUserID: "user-b", DeletedAt: &deleted, ClosedReason: entity.UploadClosedAbandoned},
+			{TenantID: "tenant-a", StudyInstanceUID: "taken", UploadedByUserID: "user-a"},
 		}},
 		Owners: &fakeOwners{owner: map[string]string{"retrieved": "tenant-a", "other": "tenant-b"}},
 	}
@@ -81,6 +79,8 @@ func TestUploadResultVisibility(t *testing.T) {
 		{"an expired upload stays private", "expired", "user-b", iamEntity.UserRole, false},
 		{"its uploader still reads it", "expired", "user-a", iamEntity.UserRole, true},
 		{"once the tenant owns the study, the tenant reads it", "retrieved", "user-b", iamEntity.UserRole, true},
+		{"an empty upload abandoned earlier does not open the next user's", "taken", "user-b", iamEntity.UserRole, false},
+		{"that next user reads their own", "taken", "user-a", iamEntity.UserRole, true},
 		{"no signed-in user reads an upload", "live", "", iamEntity.UserRole, false},
 		{"spaces around the study id change nothing", " live ", "user-b", iamEntity.UserRole, false},
 		{"an empty study id is not visible", " ", "user-b", iamEntity.UserRole, false},
@@ -95,26 +95,7 @@ func TestUploadResultVisibility(t *testing.T) {
 // TestUploadResultVisibilitySQL checks the query against a scratch PostgreSQL
 // (ORTHANC_TENANT_STUDY_TEST_PG, see TestStudyUploadSQL).
 func TestUploadResultVisibilitySQL(t *testing.T) {
-	dsn := os.Getenv("ORTHANC_TENANT_STUDY_TEST_PG")
-	if dsn == "" {
-		t.Skip("ORTHANC_TENANT_STUDY_TEST_PG not set")
-	}
-	credentials, location, _ := strings.Cut(dsn, "@")
-	user, password, _ := strings.Cut(credentials, ":")
-	hostPort, database, _ := strings.Cut(location, "/")
-	host, port, _ := strings.Cut(hostPort, ":")
-	db := &postgresql.PostgreSQLDBHandler{}
-	require.NoError(t, db.Connect(postgresqlTypes.ConnectionParams{DBHost: host, DBPort: port, DBDatabase: database, DBUsername: user, DBPassword: password}))
-	statements := []string{"DROP TABLE IF EXISTS tenant_study_uploads", "DROP TABLE IF EXISTS orthanc_tenant_studies"}
-	for _, migration := range []string{"000017_add_orthanc_tenant_studies.up.sql", "000018_add_tenant_study_uploads.up.sql"} {
-		content, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/" + migration)
-		require.NoError(t, err)
-		statements = append(statements, string(content))
-	}
-	for _, statement := range statements {
-		_, err := db.Conn.Exec(statement)
-		require.NoError(t, err, statement)
-	}
+	db := uploadScratchDatabase(t, uploadMigrations...)
 	ctx := context.Background()
 	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
 	owners := &OrthancTenantStudyRepository{PostgresSQLDBHandlerInterface: db, DefaultTenantID: "tenant-a"}
@@ -133,7 +114,14 @@ func TestUploadResultVisibilitySQL(t *testing.T) {
 	}
 	check("user-a", true)
 	check("user-b", false)
-	require.NoError(t, uploads.MarkUploadDeleted(ctx, upload.ID, start.Add(2*time.Hour)))
+	for _, change := range []entity.UploadTransition{
+		entity.SettleIdleUpload(upload.ID, 1, start),
+		entity.PurgeUpload(upload.ID, start.Add(2*time.Hour)),
+		entity.FinishPurge(upload.ID, entity.UploadClosedDeleted, start.Add(2*time.Hour)),
+	} {
+		_, err := uploads.TransitionUpload(ctx, change)
+		require.NoError(t, err)
+	}
 	check("user-b", false) // expired: the default tenant's "unowned" rule does not open it
 	check("user-a", true)
 	require.NoError(t, owners.InsertTenantStudy(ctx, "tenant-a", "1.2.3"))

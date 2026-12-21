@@ -2,13 +2,14 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"api-pacs/module/orthanc/domain/entity"
 )
 
-// TenantUploadsReader lists a tenant's gateway uploads of studies, live or
-// deleted.
+// TenantUploadsReader lists a tenant's gateway uploads of studies, open or
+// closed.
 type TenantUploadsReader interface {
 	SelectTenantUploadsAnyState(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
@@ -24,8 +25,9 @@ type TenantStudyOwners interface {
 // results of a study (results are already scoped to the tenant):
 //
 //   - a study the tenant owns (a retrieve, ingestion) is visible to the tenant;
-//   - a study the tenant only has as a gateway upload, live or expired, is
-//     visible to its uploader and to holders of uploads.view_all;
+//   - a study the tenant only has as a gateway upload, open or closed, is
+//     visible to its uploader and to holders of uploads.view_all. An upload
+//     abandoned without storing anything makes nobody its uploader;
 //   - any other study (no upload of this tenant) is visible to the tenant.
 //
 // Unlike UploadAwareTenantStudies it does not ask whether the files are still
@@ -49,6 +51,9 @@ func (visibility *UploadResultVisibility) ResultsVisible(ctx context.Context, te
 	if err != nil {
 		return false, err
 	}
+	uploads = slices.DeleteFunc(uploads, func(upload entity.StudyUpload) bool {
+		return upload.ClosedReason == entity.UploadClosedPromoted
+	})
 	if len(uploads) == 0 {
 		return true, nil
 	}
@@ -69,7 +74,7 @@ func (visibility *UploadResultVisibility) ResultsVisible(ctx context.Context, te
 		return true, nil
 	}
 	for _, upload := range uploads {
-		if upload.IsBy(tenantID, userID) {
+		if upload.IsBy(tenantID, userID) && upload.ClosedReason != entity.UploadClosedAbandoned {
 			return true, nil
 		}
 	}

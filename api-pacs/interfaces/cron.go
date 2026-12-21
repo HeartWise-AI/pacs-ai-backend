@@ -210,8 +210,8 @@ func RunOrthancUploadRetentionHandler() {
 		return
 	}
 	job := OrthancUploadRetention()
-	log.Printf("[study-uploads] retention every %s, uploads kept %s", time.Hour, orthancEntity.UploadRetention())
-	job.Run(context.Background(), time.Hour)
+	log.Printf("[study-uploads] retention every %s, uploads kept %s", orthancEntity.UploadSweepInterval, orthancEntity.UploadRetention())
+	job.Run(context.Background(), orthancEntity.UploadSweepInterval)
 }
 
 // RunMedLogWorkerHandler chains the AI usage log (MedLog) outbox and ships it
