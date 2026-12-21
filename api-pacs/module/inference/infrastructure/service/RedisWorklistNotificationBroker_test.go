@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"api-pacs/module/inference/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -67,6 +68,7 @@ func TestRedisWorklistNotificationBrokerFansOutBetweenGoInstancesByTenant(t *tes
 	notification := serviceTypes.WorklistNotification{
 		Type:     serviceTypes.WorklistNotificationTypeStudyStatusUpdated,
 		TenantID: "tenant-a", StudyInstanceUID: "study-1", RunID: "run-1", Version: 4,
+		Phase: entity.InferenceIngestionProcessingRunPhaseProcessing, OutcomeRank: 30,
 	}
 
 	require.NoError(t, instanceA.PublishWorklistNotification(context.Background(), notification))

@@ -24,11 +24,12 @@ const (
 // PredictionsExportHeader is the first CSV line. "Patient name" and "Key
 // result" are not stored by the gateway and are left empty; the viewer fills
 // them in before saving the file. "Run ID" and "Execution ID" identify the
-// line for that and for audits.
+// line for that and for audits. "Status" is the state of the model; "Run
+// outcome" is the stored outcome of its run, empty while the run is active.
 var PredictionsExportHeader = []string{
 	"Run time", "Study Instance UID", "Accession number", "MRN", "Patient name", "Modality",
 	"Model", "Model version", "Trigger", "Launched by", "Status", "Duration (s)", "Key result",
-	"Failure or skip reason", "Run ID", "Execution ID",
+	"Failure or skip reason", "Run ID", "Execution ID", "Run outcome",
 }
 
 // CSVSafeCell neutralises spreadsheet formulas: a cell starting with = + - @,
@@ -93,6 +94,10 @@ func predictionExportLine(exam repositoryTypes.PredictionExamRow, execution type
 	if execution.DurationSeconds != nil {
 		duration = strconv.FormatFloat(*execution.DurationSeconds, 'f', 1, 64)
 	}
+	runOutcome := ""
+	if execution.RunOutcome != nil {
+		runOutcome = string(*execution.RunOutcome)
+	}
 	line := []string{
 		execution.RunCreatedAt.UTC().Format(time.RFC3339),
 		exam.StudyInstanceUID,
@@ -110,6 +115,7 @@ func predictionExportLine(exam repositoryTypes.PredictionExamRow, execution type
 		predictionReason(execution),
 		execution.RunID,
 		execution.ExecutionID,
+		runOutcome,
 	}
 	for index := range line {
 		line[index] = CSVSafeCell(line[index])

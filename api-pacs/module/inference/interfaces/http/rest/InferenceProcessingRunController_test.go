@@ -81,6 +81,7 @@ func TestReprocessStudyCreatesTenantScopedManualRun(t *testing.T) {
 	require.Equal(t, "run-3", response.Data.RunID)
 	require.Equal(t, 3, response.Data.RunNumber)
 	require.Equal(t, 2, response.Data.ExpectedModels)
+	require.Contains(t, recorder.Body.String(), `"phase":"QUEUED","outcome":null,"outcomeRank":20`)
 }
 
 func TestReprocessStudyReturnsConflictForActiveRun(t *testing.T) {

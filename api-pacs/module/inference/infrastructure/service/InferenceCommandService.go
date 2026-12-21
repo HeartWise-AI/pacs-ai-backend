@@ -798,6 +798,7 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 		Trigger:           transition.Run.RunTrigger,
 		Phase:             transition.Run.Phase,
 		Outcome:           transition.Run.Outcome,
+		OutcomeRank:       entity.ProcessingRunOutcomeRank(transition.Run.Phase, transition.Run.Outcome),
 		AttentionRequired: transition.Run.AttentionRequired,
 		AttentionReasons:  attentionReasons,
 		ExpectedModels:    transition.Counts.Expected,

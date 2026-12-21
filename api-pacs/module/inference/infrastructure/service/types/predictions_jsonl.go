@@ -3,6 +3,8 @@ package types
 import (
 	"encoding/json"
 	"time"
+
+	"api-pacs/module/inference/domain/entity"
 )
 
 // PredictionsJSONLFormat names the line format of the JSON Lines export.
@@ -37,6 +39,8 @@ type PredictionJSONLLine struct {
 	// the labels could not be read.
 	RunLabels []string `json:"run_labels"`
 	Status    string   `json:"status"`
+	// RunOutcome is the stored outcome of the run, null while it is active.
+	RunOutcome *entity.InferenceIngestionProcessingRunOutcome `json:"run_outcome"`
 	// Trigger is auto or manual; TriggerDetail is the stored run trigger.
 	Trigger         string     `json:"trigger"`
 	TriggerDetail   string     `json:"trigger_detail"`

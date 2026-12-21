@@ -531,6 +531,7 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 		ModelID:            optionalString(strings.TrimSpace(modelID(execution.ModelName, trimmedPointerValue(execution.ModelVersion)))),
 		RunLabels:          job.labels,
 		Status:             string(execution.State),
+		RunOutcome:         execution.RunOutcome,
 		Trigger:            exportTrigger(execution.Trigger),
 		TriggerDetail:      string(execution.Trigger),
 		RunNumber:          execution.RunNumber,

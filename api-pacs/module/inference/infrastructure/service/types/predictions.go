@@ -83,15 +83,18 @@ type PredictionExecution struct {
 	// RequestedByUserID is null for automatic runs.
 	RequestedByUserID *string `json:"requestedByUserId"`
 	// RequestedByName is null when the user is unknown or the lookup failed.
-	RequestedByName *string                                           `json:"requestedByName"`
-	RequestedByYou  bool                                              `json:"requestedByYou"`
-	ModelName       string                                            `json:"modelName"`
-	ModelVersion    *string                                           `json:"modelVersion"`
-	Modality        *string                                           `json:"modality"`
-	State           PredictionState                                   `json:"state"`
-	Status          entity.InferenceIngestionProcessingJobStatus      `json:"status"`
-	ErrorMessage    *string                                           `json:"errorMessage"`
-	SkipReason      *entity.InferenceIngestionProcessingJobSkipReason `json:"skipReason"`
+	RequestedByName *string                                      `json:"requestedByName"`
+	RequestedByYou  bool                                         `json:"requestedByYou"`
+	ModelName       string                                       `json:"modelName"`
+	ModelVersion    *string                                      `json:"modelVersion"`
+	Modality        *string                                      `json:"modality"`
+	State           PredictionState                              `json:"state"`
+	Status          entity.InferenceIngestionProcessingJobStatus `json:"status"`
+	// RunOutcome is the stored outcome of the run, nil while it is active. The
+	// exports write it.
+	RunOutcome   *entity.InferenceIngestionProcessingRunOutcome    `json:"-"`
+	ErrorMessage *string                                           `json:"errorMessage"`
+	SkipReason   *entity.InferenceIngestionProcessingJobSkipReason `json:"skipReason"`
 	// Cancellable is true while the execution has not started computing; the
 	// cancel endpoint cancels every such execution of the run.
 	Cancellable     bool       `json:"cancellable"`

@@ -58,6 +58,11 @@ type InferenceIngestionCandidate struct {
 	LastDispatchAttemptedAt   *time.Time `db:"last_dispatch_attempted_at"`
 	CreatedAt                 time.Time `db:"created_at"`
 	UpdatedAt                 time.Time `db:"updated_at"`
+
+	// RunPhase and RunOutcome are those of the run ProcessingStatus stands for.
+	// Only the tenant's candidate list reads them; they are not columns.
+	RunPhase   *InferenceIngestionProcessingRunPhase   `db:"run_phase"`
+	RunOutcome *InferenceIngestionProcessingRunOutcome `db:"run_outcome"`
 }
 
 // GetModelName returns the model name of inference ingestion candidate entity that can be used for naming schemas

@@ -665,6 +665,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context
 			Trigger:           status.RunTrigger,
 			Phase:             status.Phase,
 			Outcome:           status.Outcome,
+			OutcomeRank:       entity.OptionalProcessingRunOutcomeRank(status.Phase, status.Outcome),
 			AttentionRequired: status.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{
@@ -945,6 +946,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			Trigger:           run.RunTrigger,
 			Phase:             run.Phase,
 			Outcome:           run.Outcome,
+			OutcomeRank:       entity.ProcessingRunOutcomeRank(run.Phase, run.Outcome),
 			AttentionRequired: run.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{

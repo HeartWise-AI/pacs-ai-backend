@@ -1,0 +1,190 @@
+-- One status vocabulary for runs. The outcome of a run is derived in one place,
+-- AggregateInferenceIngestionProcessingRun (api-pacs), and stored on the run.
+-- The candidate's legacy processing_status stops counting executions by itself
+-- and is read from the stored phase and outcome.
+--
+-- Safe on a live table: each step is its own short transaction that gives up
+-- after waiting 5 s for a lock, and the scan of the runs (VALIDATE) does not
+-- block reads or writes. Every step can be repeated: after a timeout, force
+-- version 29 and run it again.
+
+-- 1. The rollup.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+-- The only translation of a run's stored state into the legacy status, whose
+-- enum has no value for skipped or cancelled. Readers that must tell them apart
+-- read the outcome of the run.
+CREATE OR REPLACE FUNCTION func_candidate_status_from_run(
+    p_phase inference_ingestion_processing_run_phase,
+    p_outcome inference_ingestion_processing_run_outcome
+) RETURNS inference_ingestion_candidate_processing_status AS $$
+    SELECT (CASE
+        WHEN p_phase = 'QUEUED' THEN 'queued'
+        WHEN p_phase = 'PROCESSING' THEN 'running'
+        WHEN p_outcome IN ('SUCCESS', 'SUCCESS_WITH_SKIPS', 'NO_RESULT') THEN 'completed'
+        WHEN p_outcome = 'PARTIAL_SUCCESS' THEN 'partial'
+        WHEN p_phase IS NOT NULL THEN 'failed'
+    END)::inference_ingestion_candidate_processing_status;
+$$ LANGUAGE sql IMMUTABLE;
+
+-- The candidate's status is that of its latest run: the highest run number among
+-- the runs that hold an execution of the candidate.
+CREATE OR REPLACE FUNCTION func_refresh_inference_ingestion_candidate_processing_rollup(p_candidate_id varchar)
+RETURNS void AS $$
+DECLARE
+    candidate_tenant_id varchar(50);
+    candidate_study_instance_uid varchar(255);
+    next_status inference_ingestion_candidate_processing_status;
+BEGIN
+    -- Locked before the run is read: of two transactions that end two runs of
+    -- one candidate, the second one waits here and then sees both.
+    SELECT tenant_id, study_instance_uid
+    INTO candidate_tenant_id, candidate_study_instance_uid
+    FROM ingestion_candidates WHERE id = p_candidate_id
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT func_candidate_status_from_run(runs.phase, runs.outcome)
+    INTO next_status
+    FROM ingestion_processing_runs runs
+    WHERE runs.tenant_id = candidate_tenant_id
+      AND runs.study_instance_uid = candidate_study_instance_uid
+      AND EXISTS (
+          SELECT 1 FROM ingestion_processing_jobs jobs
+          WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = p_candidate_id)
+    ORDER BY runs.run_number DESC
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        -- Executions written before runs existed have no stored outcome.
+        SELECT (CASE
+            WHEN COUNT(*) = 0 THEN NULL
+            WHEN COUNT(*) FILTER (WHERE status = 'running') > 0 THEN 'running'
+            WHEN COUNT(*) FILTER (WHERE status IN ('pending', 'queued')) > 0 THEN 'queued'
+            WHEN COUNT(*) FILTER (WHERE status IN ('failed', 'cancelled')) = 0 THEN 'completed'
+            WHEN COUNT(*) FILTER (WHERE status = 'completed') > 0 THEN 'partial'
+            ELSE 'failed'
+        END)::inference_ingestion_candidate_processing_status
+        INTO next_status
+        FROM ingestion_processing_jobs
+        WHERE candidate_id = p_candidate_id AND processing_run_id IS NULL;
+    END IF;
+
+    UPDATE ingestion_candidates
+    SET processing_status = next_status,
+        processing_status_at = CASE WHEN next_status IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END
+    WHERE id = p_candidate_id
+      AND (processing_status IS DISTINCT FROM next_status
+           OR (processing_status_at IS NULL) <> (next_status IS NULL));
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION trigger_refresh_candidate_rollup_from_run() RETURNS trigger AS $$
+BEGIN
+    PERFORM func_refresh_inference_ingestion_candidate_processing_rollup(candidates.candidate_id)
+    FROM (
+        SELECT DISTINCT candidate_id FROM ingestion_processing_jobs
+        WHERE processing_run_id = NEW.id
+        ORDER BY candidate_id
+    ) candidates;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+-- The execution trigger (000003) stays: it gives a candidate the status of a new
+-- run. A run is written after its executions, so its own trigger has the last word.
+DROP TRIGGER IF EXISTS trigger_refresh_candidate_rollup_from_run ON ingestion_processing_runs;
+CREATE TRIGGER trigger_refresh_candidate_rollup_from_run
+    AFTER UPDATE OF phase, outcome ON ingestion_processing_runs
+    FOR EACH ROW
+    WHEN (OLD.phase IS DISTINCT FROM NEW.phase OR OLD.outcome IS DISTINCT FROM NEW.outcome)
+    EXECUTE FUNCTION trigger_refresh_candidate_rollup_from_run();
+COMMIT;
+
+-- 2. Runs whose stored outcome is not the one the aggregate gives for their
+--    executions. This is the last time SQL applies its rules
+--    (aggregateProcessingRunOutcome, in the same order). A stored CANCELLED is
+--    kept: that a whole run was cancelled is not always visible in its
+--    executions. Runs that still hold an unfinished execution are left alone.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+UPDATE ingestion_processing_runs
+SET outcome = NULL, version = version + 1
+WHERE phase <> 'TERMINAL' AND outcome IS NOT NULL;
+
+WITH counts AS (
+    SELECT processing_run_id AS run_id,
+        COUNT(*) AS expected,
+        COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+        COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+        COUNT(*) FILTER (WHERE status = 'skipped') AS skipped,
+        COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled
+    FROM ingestion_processing_jobs
+    WHERE processing_run_id IS NOT NULL
+    GROUP BY processing_run_id
+), derived AS (
+    SELECT runs.id, runs.version, (CASE
+        -- An empty run is closed without a result (InferenceProcessingRunExpiry.go).
+        WHEN counts.run_id IS NULL THEN 'NO_RESULT'
+        WHEN runs.cancelled_at IS NOT NULL AND counts.cancelled > 0 AND counts.completed = 0 THEN 'CANCELLED'
+        WHEN counts.completed = counts.expected THEN 'SUCCESS'
+        WHEN counts.completed > 0 AND counts.failed + counts.cancelled > 0 THEN 'PARTIAL_SUCCESS'
+        WHEN counts.completed > 0 AND counts.skipped > 0 THEN 'SUCCESS_WITH_SKIPS'
+        WHEN counts.skipped = counts.expected THEN 'NO_RESULT'
+        ELSE 'FAILED'
+    END)::inference_ingestion_processing_run_outcome AS outcome
+    FROM ingestion_processing_runs runs
+    LEFT JOIN counts ON counts.run_id = runs.id
+    WHERE runs.phase = 'TERMINAL'
+      AND (runs.outcome IS NULL
+           OR (runs.outcome <> 'CANCELLED'
+               AND counts.expected = counts.completed + counts.failed + counts.skipped + counts.cancelled))
+)
+UPDATE ingestion_processing_runs runs
+SET outcome = derived.outcome, version = runs.version + 1
+FROM derived
+WHERE runs.id = derived.id
+  AND runs.version = derived.version
+  AND runs.outcome IS DISTINCT FROM derived.outcome;
+COMMIT;
+
+-- 3. A finished run has an outcome and an unfinished one has none.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE ingestion_processing_runs
+    DROP CONSTRAINT IF EXISTS ck_ingestion_processing_runs_terminal_outcome;
+ALTER TABLE ingestion_processing_runs
+    ADD CONSTRAINT ck_ingestion_processing_runs_terminal_outcome
+    CHECK ((phase = 'TERMINAL') = (outcome IS NOT NULL)) NOT VALID;
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE ingestion_processing_runs
+    VALIDATE CONSTRAINT ck_ingestion_processing_runs_terminal_outcome;
+COMMIT;
+
+-- 4. Candidates whose status is not that of their latest run, and only those.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SELECT COUNT(func_refresh_inference_ingestion_candidate_processing_rollup(stale.id)::text)
+FROM (
+    SELECT candidates.id
+    FROM ingestion_candidates candidates
+    CROSS JOIN LATERAL (
+        SELECT runs.phase, runs.outcome
+        FROM ingestion_processing_runs runs
+        WHERE runs.tenant_id = candidates.tenant_id
+          AND runs.study_instance_uid = candidates.study_instance_uid
+          AND EXISTS (
+              SELECT 1 FROM ingestion_processing_jobs jobs
+              WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+        ORDER BY runs.run_number DESC
+        LIMIT 1
+    ) latest
+    WHERE candidates.processing_status IS DISTINCT FROM func_candidate_status_from_run(latest.phase, latest.outcome)
+    ORDER BY candidates.id
+) stale;
+COMMIT;

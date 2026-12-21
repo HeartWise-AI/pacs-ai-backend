@@ -229,3 +229,33 @@ func TestAggregateInferenceIngestionProcessingRunClearsLegacyEmptyExpectedPlanAt
 	require.False(t, result.AttentionRequired)
 	require.Empty(t, result.AttentionReasons)
 }
+
+// The 8 rows of the run status contract shared with the viewer.
+func TestProcessingRunOutcomeRank(t *testing.T) {
+	previous := 0
+	for _, test := range []struct {
+		phase   InferenceIngestionProcessingRunPhase
+		outcome InferenceIngestionProcessingRunOutcome
+		rank    int
+	}{
+		{InferenceIngestionProcessingRunPhaseQueued, "", 20},
+		{InferenceIngestionProcessingRunPhaseProcessing, "", 30},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomeFailed, 40},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomeCancelled, 50},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomeNoResult, 60},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomePartialSuccess, 70},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomeSuccessWithSkips, 80},
+		{InferenceIngestionProcessingRunPhaseTerminal, InferenceIngestionProcessingRunOutcomeSuccess, 90},
+	} {
+		var outcome *InferenceIngestionProcessingRunOutcome
+		if test.outcome != "" {
+			outcome = processingOutcome(test.outcome)
+		}
+		require.Equal(t, test.rank, ProcessingRunOutcomeRank(test.phase, outcome), "%s %s", test.phase, test.outcome)
+		require.Equal(t, test.rank, *OptionalProcessingRunOutcomeRank(&test.phase, outcome))
+		require.Greater(t, test.rank, previous)
+		previous = test.rank
+	}
+	require.Equal(t, 40, ProcessingRunOutcomeRank(InferenceIngestionProcessingRunPhaseTerminal, nil), "a lost outcome reads as failed")
+	require.Nil(t, OptionalProcessingRunOutcomeRank(nil, nil), "no run, no rank")
+}

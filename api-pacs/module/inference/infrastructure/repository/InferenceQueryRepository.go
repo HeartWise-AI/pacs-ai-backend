@@ -252,12 +252,27 @@ LIMIT 1`, processingJob.GetModelName())
 	return processingJob, nil
 }
 
-// ListInferenceIngestionCandidates lists ingestion candidates with operator debug filters
+// ListInferenceIngestionCandidates lists ingestion candidates with operator debug filters,
+// each with the phase and outcome of its latest run: the run its
+// processing_status stands for (migration 000030).
 func (repository *InferenceQueryRepository) ListInferenceIngestionCandidates(data types.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
 	var candidate entity.InferenceIngestionCandidate
 	var candidates []entity.InferenceIngestionCandidate
 
-	stmt := fmt.Sprintf("SELECT * FROM %s WHERE tenant_id = :tenant_id", candidate.GetModelName())
+	stmt := fmt.Sprintf(`SELECT candidates.*, candidate_run.run_phase, candidate_run.run_outcome
+FROM %s candidates
+LEFT JOIN LATERAL (
+	SELECT runs.phase AS run_phase, runs.outcome AS run_outcome
+	FROM ingestion_processing_runs runs
+	WHERE runs.tenant_id = candidates.tenant_id AND runs.study_instance_uid = candidates.study_instance_uid
+		AND candidates.processing_status IS NOT NULL
+		AND EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs jobs
+			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+	ORDER BY runs.run_number DESC
+	LIMIT 1
+) candidate_run ON TRUE
+WHERE candidates.tenant_id = :tenant_id`, candidate.GetModelName())
 	args := map[string]interface{}{
 		"tenant_id": data.TenantID,
 	}

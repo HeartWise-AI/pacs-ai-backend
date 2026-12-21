@@ -5344,7 +5344,7 @@
           { "$ref": "#/components/schemas/ProcessingRunCounts" },
           {
             "type": "object",
-            "required": ["studyInstanceUID", "ingestionStatus", "retrievalState", "retrievalError", "runId", "runNumber", "trigger", "phase", "outcome", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "updatedAt"],
+            "required": ["studyInstanceUID", "ingestionStatus", "retrievalState", "retrievalError", "runId", "runNumber", "trigger", "phase", "outcome", "outcomeRank", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "updatedAt"],
             "properties": {
               "studyInstanceUID": { "type": "string" },
               "ingestionStatus": {
@@ -5370,6 +5370,7 @@
                 "nullable": true,
                 "enum": ["SUCCESS", "SUCCESS_WITH_SKIPS", "PARTIAL_SUCCESS", "NO_RESULT", "FAILED", "CANCELLED"]
               },
+              "outcomeRank": { "type": "integer", "nullable": true, "enum": [20, 30, 40, 50, 60, 70, 80, 90], "description": "Order of the run's state, from the furthest from a complete result: queued 20, processing 30, then by outcome FAILED 40, CANCELLED 50, NO_RESULT 60, PARTIAL_SUCCESS 70, SUCCESS_WITH_SKIPS 80, SUCCESS 90. Null without a run." },
               "attentionRequired": { "type": "boolean" },
               "attentionReasons": {
                 "type": "array",
@@ -5388,7 +5389,7 @@
           { "$ref": "#/components/schemas/ProcessingRunCounts" },
           {
             "type": "object",
-            "required": ["type", "studyInstanceUID", "runId", "runNumber", "trigger", "phase", "outcome", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "updatedAt"],
+            "required": ["type", "studyInstanceUID", "runId", "runNumber", "trigger", "phase", "outcome", "outcomeRank", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "updatedAt"],
             "properties": {
               "type": { "type": "string", "enum": ["study_status.updated"] },
               "studyInstanceUID": { "type": "string" },
@@ -5401,6 +5402,7 @@
                 "nullable": true,
                 "enum": ["SUCCESS", "SUCCESS_WITH_SKIPS", "PARTIAL_SUCCESS", "NO_RESULT", "FAILED", "CANCELLED"]
               },
+              "outcomeRank": { "type": "integer", "enum": [20, 30, 40, 50, 60, 70, 80, 90], "description": "Order of the run's state, from the furthest from a complete result: queued 20, processing 30, then by outcome FAILED 40, CANCELLED 50, NO_RESULT 60, PARTIAL_SUCCESS 70, SUCCESS_WITH_SKIPS 80, SUCCESS 90." },
               "attentionRequired": { "type": "boolean" },
               "attentionReasons": {
                 "type": "array",
@@ -5464,7 +5466,7 @@
           { "$ref": "#/components/schemas/ProcessingRunCounts" },
           {
             "type": "object",
-            "required": ["runId", "studyInstanceUID", "runNumber", "trigger", "phase", "outcome", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "createdAt", "updatedAt"],
+            "required": ["runId", "studyInstanceUID", "runNumber", "trigger", "phase", "outcome", "outcomeRank", "attentionRequired", "attentionReasons", "version", "startedAt", "completedAt", "createdAt", "updatedAt"],
             "properties": {
               "runId": { "type": "string" },
               "studyInstanceUID": { "type": "string" },
@@ -5476,6 +5478,7 @@
                 "nullable": true,
                 "enum": ["SUCCESS", "SUCCESS_WITH_SKIPS", "PARTIAL_SUCCESS", "NO_RESULT", "FAILED", "CANCELLED"]
               },
+              "outcomeRank": { "type": "integer", "enum": [20, 30, 40, 50, 60, 70, 80, 90], "description": "Order of the run's state, from the furthest from a complete result: queued 20, processing 30, then by outcome FAILED 40, CANCELLED 50, NO_RESULT 60, PARTIAL_SUCCESS 70, SUCCESS_WITH_SKIPS 80, SUCCESS 90." },
               "attentionRequired": { "type": "boolean" },
               "attentionReasons": {
                 "type": "array",
@@ -5719,12 +5722,14 @@
           "message": { "type": "string" },
           "data": {
             "type": "object",
-            "required": ["runId", "runNumber", "trigger", "phase", "executionId", "modelId", "modelName", "modelVersion"],
+            "required": ["runId", "runNumber", "trigger", "phase", "outcome", "outcomeRank", "executionId", "modelId", "modelName", "modelVersion"],
             "properties": {
               "runId": { "type": "string" },
               "runNumber": { "type": "integer", "minimum": 1 },
               "trigger": { "type": "string", "enum": ["VIEWER_REQUEST"] },
               "phase": { "type": "string", "enum": ["QUEUED"] },
+              "outcome": { "type": "string", "nullable": true, "description": "Null: the run has not ended." },
+              "outcomeRank": { "type": "integer", "enum": [20, 30, 40, 50, 60, 70, 80, 90], "description": "Order of the run's state, from the furthest from a complete result: queued 20, processing 30, then by outcome FAILED 40, CANCELLED 50, NO_RESULT 60, PARTIAL_SUCCESS 70, SUCCESS_WITH_SKIPS 80, SUCCESS 90." },
               "executionId": { "type": "string" },
               "modelId": { "type": "string" },
               "modelName": { "type": "string" },
@@ -5736,12 +5741,14 @@
       "CreatedStudyProcessingRun": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["runId", "runNumber", "trigger", "phase", "expectedModels"],
+        "required": ["runId", "runNumber", "trigger", "phase", "outcome", "outcomeRank", "expectedModels"],
         "properties": {
           "runId": { "type": "string" },
           "runNumber": { "type": "integer", "minimum": 1 },
           "trigger": { "type": "string", "enum": ["MANUAL_REPROCESS"] },
           "phase": { "type": "string", "enum": ["QUEUED"] },
+          "outcome": { "type": "string", "nullable": true, "description": "Null: the run has not ended." },
+          "outcomeRank": { "type": "integer", "enum": [20, 30, 40, 50, 60, 70, 80, 90], "description": "Order of the run's state, from the furthest from a complete result: queued 20, processing 30, then by outcome FAILED 40, CANCELLED 50, NO_RESULT 60, PARTIAL_SUCCESS 70, SUCCESS_WITH_SKIPS 80, SUCCESS 90." },
           "expectedModels": { "type": "integer", "minimum": 1 }
         }
       },

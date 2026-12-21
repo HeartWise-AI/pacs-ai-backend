@@ -203,15 +203,21 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 		Status:  http.StatusCreated,
 		Success: true,
 		Message: "Successfully created manual study processing run.",
-		Data: &types.CreateStudyProcessingRunResponse{
-			RunID:          result.Run.ID,
-			RunNumber:      result.Run.RunNumber,
-			Trigger:        result.Run.RunTrigger,
-			Phase:          result.Run.Phase,
-			ExpectedModels: len(result.Executions),
-		},
+		Data:    newStudyProcessingRunResponse(result),
 	}
 	response.JSON(w)
+}
+
+func newStudyProcessingRunResponse(result serviceTypes.CreateStudyProcessingRunResult) *types.CreateStudyProcessingRunResponse {
+	return &types.CreateStudyProcessingRunResponse{
+		RunID:          result.Run.ID,
+		RunNumber:      result.Run.RunNumber,
+		Trigger:        result.Run.RunTrigger,
+		Phase:          result.Run.Phase,
+		Outcome:        result.Run.Outcome,
+		OutcomeRank:    entity.ProcessingRunOutcomeRank(result.Run.Phase, result.Run.Outcome),
+		ExpectedModels: len(result.Executions),
+	}
 }
 
 // ReprocessStudies creates independent manual processing runs for a bounded
@@ -276,13 +282,7 @@ func (controller *InferenceCommandController) ReprocessStudies(w http.ResponseWr
 		results = append(results, types.BulkReprocessStudyResultResponse{
 			StudyInstanceUID: studyInstanceUID,
 			Accepted:         true,
-			Run: &types.CreateStudyProcessingRunResponse{
-				RunID:          result.Run.ID,
-				RunNumber:      result.Run.RunNumber,
-				Trigger:        result.Run.RunTrigger,
-				Phase:          result.Run.Phase,
-				ExpectedModels: len(result.Executions),
-			},
+			Run:              newStudyProcessingRunResponse(result),
 		})
 	}
 

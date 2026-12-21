@@ -87,6 +87,28 @@ const predictionExecutionEventSQL = `COALESCE(activity_jobs.completed_at, activi
 // run aliased r.
 const predictionActivitySQL = `COALESCE(j.completed_at, j.started_at, r.created_at)`
 
+// The status filter asks what the latest execution of each model means for the
+// exam. The execution says which of an exam's runs still counts for that model
+// (a failed model that was run again since no longer does); what it means
+// comes from the stored outcome of its run, never from counting executions
+// again:
+//
+//	SUCCESS, SUCCESS_WITH_SKIPS       completed
+//	PARTIAL_SUCCESS, FAILED           needs attention, for the model that failed or was cancelled
+//	NO_RESULT                         needs attention, unless the run expired
+//	CANCELLED                         neither: a person ended the run
+//
+// A skipped model therefore needs attention only when its run gave no result.
+// A model that failed in a run still active needs attention at once.
+const (
+	predictionNeedsAttentionSQL = `(
+					(latest.status = 'failed' AND latest.run_outcome IS DISTINCT FROM 'CANCELLED')
+					OR (latest.status = 'cancelled' AND latest.run_outcome IN ('PARTIAL_SUCCESS', 'FAILED'))
+					OR (latest.status = 'skipped' AND NOT latest.expired AND latest.run_outcome IN ('NO_RESULT', 'FAILED')))`
+	predictionIsDoneSQL = `latest.status = 'completed'
+					OR (latest.status = 'skipped' AND COALESCE(latest.run_outcome, '') IN ('SUCCESS_WITH_SKIPS', 'PARTIAL_SUCCESS'))`
+)
+
 // buildListPredictionExamsQuery returns the exam page statement and its arguments.
 //
 // The activity time of an execution is a real event: when it completed, else
@@ -187,7 +209,8 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 					AND NULLIF(BTRIM(j.study_service_job_id), '') IS NULL
 					AND r.created_at < :stalled_before) AS stalled,
 				(CAST(j.status AS text) = 'skipped'
-					AND COALESCE(j.skip_reason_code, '') = 'EXPIRED_NEVER_RAN') AS expired
+					AND COALESCE(j.skip_reason_code, '') = 'EXPIRED_NEVER_RAN') AS expired,
+				CAST(r.outcome AS text) AS run_outcome
 			FROM exam_keys
 			JOIN ingestion_processing_runs r
 				ON r.tenant_id = :tenant_id AND r.study_instance_uid = exam_keys.study_instance_uid
@@ -200,8 +223,8 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 			SELECT latest.study_instance_uid,
 				MAX(latest.activity_at) AS last_activity_at,
 				BOOL_OR(latest.status IN ('pending', 'queued', 'running') AND NOT latest.stalled) AS any_active,
-				BOOL_OR((latest.status IN ('failed', 'skipped') AND NOT latest.expired) OR latest.stalled) AS any_attention,
-				BOOL_AND(latest.status = 'completed') AS all_completed,
+				BOOL_OR(latest.stalled OR ` + predictionNeedsAttentionSQL + `) AS any_attention,
+				BOOL_AND(` + predictionIsDoneSQL + `) AS all_completed,
 				BOOL_OR(UPPER(COALESCE(latest.modality, '')) = :modality) AS dispatched_with_modality
 			FROM latest
 			GROUP BY latest.study_instance_uid
@@ -251,7 +274,7 @@ func (repository *InferencePredictionsRepository) ListPredictionExams(_ context.
 }
 
 const predictionExecutionColumns = `
-	r.study_instance_uid, r.id AS run_id, r.run_number, r.run_trigger, r.phase AS run_phase,
+	r.study_instance_uid, r.id AS run_id, r.run_number, r.run_trigger, r.phase AS run_phase, r.outcome AS run_outcome,
 	r.attention_reasons AS run_attention_reasons, r.requested_by_user_id,
 	r.created_at AS run_created_at, r.cancelled_at,
 	j.id AS execution_id, j.model_name, j.model_version, j.modality, j.status,

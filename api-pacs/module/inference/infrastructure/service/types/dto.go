@@ -295,6 +295,7 @@ type WorklistNotification struct {
 	Trigger           entity.InferenceIngestionProcessingRunTrigger          `json:"trigger"`
 	Phase             entity.InferenceIngestionProcessingRunPhase            `json:"phase"`
 	Outcome           *entity.InferenceIngestionProcessingRunOutcome         `json:"outcome"`
+	OutcomeRank       int                                                    `json:"outcomeRank"`
 	AttentionRequired bool                                                   `json:"attentionRequired"`
 	AttentionReasons  entity.InferenceIngestionProcessingRunAttentionReasons `json:"attentionReasons"`
 	ExpectedModels    int                                                    `json:"expectedModels"`

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -141,6 +142,9 @@ func (broker *RedisWorklistNotificationBroker) consume(
 			ObserveWorklistNotification("received")
 			envelope.Notification.TenantID = tenantID
 			envelope.Notification.Audience = envelope.Audience
+			// A gateway of the release before outcomeRank publishes without it.
+			envelope.Notification.OutcomeRank = entity.ProcessingRunOutcomeRank(
+				envelope.Notification.Phase, envelope.Notification.Outcome)
 			if err := broker.local.PublishWorklistNotification(ctx, envelope.Notification); err != nil && ctx.Err() == nil {
 				ObserveWorklistNotification("local_fanout_failed")
 				log.Printf("[Worklist SSE] event=local_fanout_failed err=%v", err)

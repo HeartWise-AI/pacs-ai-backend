@@ -61,14 +61,16 @@ func checkedViewerOrigin(ctx context.Context, uploads ViewerUploadChecker, tenan
 
 // ViewerModelRunResponse is returned with 201 after a viewer run is created.
 type ViewerModelRunResponse struct {
-	RunID        string                                        `json:"runId"`
-	RunNumber    int                                           `json:"runNumber"`
-	Trigger      entity.InferenceIngestionProcessingRunTrigger `json:"trigger"`
-	Phase        entity.InferenceIngestionProcessingRunPhase   `json:"phase"`
-	ExecutionID  string                                        `json:"executionId"`
-	ModelID      string                                        `json:"modelId"`
-	ModelName    string                                        `json:"modelName"`
-	ModelVersion string                                        `json:"modelVersion"`
+	RunID        string                                         `json:"runId"`
+	RunNumber    int                                            `json:"runNumber"`
+	Trigger      entity.InferenceIngestionProcessingRunTrigger  `json:"trigger"`
+	Phase        entity.InferenceIngestionProcessingRunPhase    `json:"phase"`
+	Outcome      *entity.InferenceIngestionProcessingRunOutcome `json:"outcome"`
+	OutcomeRank  int                                            `json:"outcomeRank"`
+	ExecutionID  string                                         `json:"executionId"`
+	ModelID      string                                         `json:"modelId"`
+	ModelName    string                                         `json:"modelName"`
+	ModelVersion string                                         `json:"modelVersion"`
 }
 
 // GetStudyLatestModelResults returns the latest completed result per model for
@@ -232,6 +234,8 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 			RunNumber:    result.Run.RunNumber,
 			Trigger:      result.Run.RunTrigger,
 			Phase:        result.Run.Phase,
+			Outcome:      result.Run.Outcome,
+			OutcomeRank:  entity.ProcessingRunOutcomeRank(result.Run.Phase, result.Run.Outcome),
 			ExecutionID:  result.Execution.ID,
 			ModelID:      result.ModelID,
 			ModelName:    result.ModelName,
