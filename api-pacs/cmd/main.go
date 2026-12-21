@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strconv"
@@ -48,55 +49,8 @@ func main() {
 	// and patient demographics are dropped (see internal/logredact).
 	log.SetOutput(logredact.NewWriter(os.Stderr))
 
-	// Prints the log form of a UID, to find its lines in the logs:
-	//   api-pacs log-hash <uid>
-	if len(os.Args) > 2 && os.Args[1] == "log-hash" {
-		// Without a shared key every process draws its own, and the hash
-		// printed here would not match the server's lines.
-		if strings.TrimSpace(os.Getenv(logredact.KeyEnv)) == "" {
-			fmt.Fprintln(os.Stderr, "log-hash needs "+logredact.KeyEnv+": without it the server hashes with a random per-process key")
-			os.Exit(1)
-		}
-		fmt.Println(logredact.UID(os.Args[2]))
-		return
-	}
-
-	// One-off admin command, run in the api-pacs container:
-	//   api-pacs backfill-orthanc-tenant-studies [--dry-run]
-	// assigns every study in the shared Orthanc to its tenant and prints a report.
-	if len(os.Args) > 1 && os.Args[1] == "backfill-orthanc-tenant-studies" {
-		os.Exit(backfillOrthancTenantStudies(len(os.Args) > 2 && os.Args[2] == "--dry-run"))
-	}
-
-	// Verifies the AI usage log hash chain of a tenant, from Elasticsearch,
-	// against the chain head in Postgres:
-	//   api-pacs medlog-verify <tenant-id>
-	if len(os.Args) > 2 && os.Args[1] == "medlog-verify" {
-		os.Exit(medlogVerify(os.Args[2]))
-	}
-
-	// Events the AI usage log could not accept (set aside, not in the chain).
-	// List them, send one back to the chain once its cause is fixed, or close
-	// it for good:
-	//   api-pacs medlog-set-aside <tenant-id>
-	//   api-pacs medlog-requeue <tenant-id> <event-id>
-	//   api-pacs medlog-acknowledge <tenant-id> <event-id> <reason>
-	if len(os.Args) > 2 && os.Args[1] == "medlog-set-aside" ||
-		len(os.Args) == 4 && os.Args[1] == "medlog-requeue" ||
-		len(os.Args) == 5 && os.Args[1] == "medlog-acknowledge" {
-		os.Exit(medlogSetAside(os.Args[1], os.Args[2:]))
-	}
-
-	// Logs the stored model votes of a tenant in the AI usage log, once:
-	//   api-pacs medlog-backfill-feedback <tenant-id>
-	// States, once, the trigger code of every logged model-run event that has
-	// no trigger field (appended annotations; stored events are not changed):
-	//   api-pacs medlog-annotate-triggers <tenant-id>
-	if len(os.Args) > 2 && os.Args[1] == "medlog-annotate-triggers" {
-		os.Exit(medlogAnnotateTriggers(os.Args[2]))
-	}
-	if len(os.Args) > 2 && os.Args[1] == "medlog-backfill-feedback" {
-		os.Exit(medlogBackfillFeedback(os.Args[2]))
+	if code, isCommand := runCommand(os.Args[1:], commands, os.Stderr); isCommand {
+		os.Exit(code)
 	}
 
 	location, err := time.LoadLocation(configuredTimezone())
@@ -116,6 +70,72 @@ func main() {
 
 	// serve rest server
 	rest.ChiRouter().Serve(restPort)
+}
+
+// command is a one-off command run in the api-pacs container instead of the
+// server: api-pacs <name> <arguments>.
+type command struct {
+	usage string
+	// least and most bound the number of arguments.
+	least, most int
+	run         func(args []string) int
+}
+
+var commands = map[string]command{
+	// Prints the log form of a UID, to find its lines in the logs.
+	"log-hash": {"<uid>", 1, 1, logHash},
+	// Assigns every study in the shared Orthanc to its tenant and prints a report.
+	"backfill-orthanc-tenant-studies": {"[--dry-run]", 0, 1, func(args []string) int {
+		return backfillOrthancTenantStudies(len(args) > 0 && args[0] == "--dry-run")
+	}},
+	// Verifies the AI usage log hash chain of a tenant, from Elasticsearch,
+	// against the chain head in Postgres.
+	"medlog-verify": {"<tenant-id>", 1, 1, func(args []string) int { return medlogVerify(args[0]) }},
+	// Events the AI usage log could not accept (set aside, not in the chain).
+	// List them, send one back to the chain once its cause is fixed, or close
+	// it for good.
+	"medlog-set-aside":   {"<tenant-id>", 1, 1, func(args []string) int { return medlogSetAside("medlog-set-aside", args) }},
+	"medlog-requeue":     {"<tenant-id> <event-id>", 2, 2, func(args []string) int { return medlogSetAside("medlog-requeue", args) }},
+	"medlog-acknowledge": {`<tenant-id> <event-id> "<reason>"`, 3, 3, func(args []string) int { return medlogSetAside("medlog-acknowledge", args) }},
+	// Logs the stored model votes of a tenant in the AI usage log, once.
+	"medlog-backfill-feedback": {"<tenant-id>", 1, 1, func(args []string) int { return medlogBackfillFeedback(args[0]) }},
+	// States, once, the trigger code of every logged model-run event that has
+	// no trigger field (appended annotations; stored events are not changed).
+	"medlog-annotate-triggers": {"<tenant-id>", 1, 1, func(args []string) int { return medlogAnnotateTriggers(args[0]) }},
+}
+
+// runCommand runs the command that args names. A command given the wrong
+// arguments, or an unknown medlog- one, prints its usage: it must never start
+// a second server, which would mark a running model deployment interrupted.
+func runCommand(args []string, commands map[string]command, stderr io.Writer) (code int, isCommand bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	name, args := args[0], args[1:]
+	named, known := commands[name]
+	if !known {
+		if !strings.HasPrefix(name, "medlog-") {
+			return 0, false
+		}
+		fmt.Fprintf(stderr, "unknown command %s\n", name)
+		return 64, true
+	}
+	if len(args) < named.least || len(args) > named.most {
+		fmt.Fprintf(stderr, "usage: api-pacs %s %s\n", name, named.usage)
+		return 64, true
+	}
+	return named.run(args), true
+}
+
+func logHash(args []string) int {
+	// Without a shared key every process draws its own, and the hash printed
+	// here would not match the server's lines.
+	if strings.TrimSpace(os.Getenv(logredact.KeyEnv)) == "" {
+		fmt.Fprintln(os.Stderr, "log-hash needs "+logredact.KeyEnv+": without it the server hashes with a random per-process key")
+		return 1
+	}
+	fmt.Println(logredact.UID(args[0]))
+	return 0
 }
 
 func configuredTimezone() string {
