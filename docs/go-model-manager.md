@@ -137,6 +137,30 @@ Reconciliation never cold-loads a model or starts a stopped container. Only one 
 the supported scope. Explicit multi-GPU placement and per-device budgets are
 now available; see [per-GPU placement and idle offloading](multi-gpu-model-placement.md).
 
+## Model power: wake and auto-sleep
+
+A registered model is in one `ModelPower` state (`entity.ModelPower`, which
+also holds the only transition table):
+
+| State | Meaning | Leaves it |
+| --- | --- | --- |
+| `sleeping` | Container stopped | Wake from the viewer |
+| `waking` | Started, does not answer yet; its GPU memory is reserved | Answers: `running`. Exits, or `PACS_AI_MODEL_WAKE_TIMEOUT_SECONDS` (600) passes: `unavailable` |
+| `running` | Container runs | Idle for `PACS_AI_MODEL_WAKE_IDLE_MINUTES` (60): `idle_stopping` |
+| `idle_stopping` | Being stopped | Stopped: `sleeping`. Stop failed: `running`, retried |
+| `unavailable` | Wake failed, or container paused or dead | After a failed wake, the next sweep stops the container: `sleeping` |
+
+`ModelWakeService.move` is the only writer of a wake session. Sessions are rows
+of `model_power_sessions` (migration 000028, required before a wake works) and
+are restored at start-up. Each transition is logged as
+`[model-power] transition ... from= to= reason= count=`.
+
+Auto-sleep adopts a running container only if it has a stored session. The
+session is stored before the container starts, so a running container without
+one was not woken from the viewer: it is always on and is never stopped. Models
+woken by a version older than migration 000028 have no session; stop them once
+by hand. A model an administrator stops and starts again is always on too.
+
 ## Reservations of containers replaced outside the gateway
 
 A model container can be replaced without the gateway, for example by a rollout
