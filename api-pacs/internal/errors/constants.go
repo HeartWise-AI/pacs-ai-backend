@@ -143,6 +143,8 @@ const (
 	InferenceUpgradeUnavailable string = "INFERENCE_UPGRADE_UNAVAILABLE"
 	// InferenceIngestionJobUpgradeConflict rejects stale or unsafe ingestion-job retargeting.
 	InferenceIngestionJobUpgradeConflict string = "INFERENCE_INGESTION_JOB_UPGRADE_CONFLICT"
+	// InferenceIngestionJobPausedForDeploy refuses to start or stop a job that a model deployment paused.
+	InferenceIngestionJobPausedForDeploy string = "INFERENCE_INGESTION_JOB_PAUSED_FOR_DEPLOY"
 	// InferenceCandidateDeploymentDisabled prevents development artifacts from running in protected environments.
 	InferenceCandidateDeploymentDisabled string = "INFERENCE_CANDIDATE_DEPLOYMENT_DISABLED"
 	// InferenceDeploymentFailed is the safe public code for an asynchronous deployment failure.

@@ -3,6 +3,9 @@
 -- 1. medlog_outbox.status: pending -> chained -> shipped, or
 --    pending -> set_aside -> pending (requeued) | acknowledged (closed).
 --    An event that is set aside no longer keeps its raw identifiers.
+-- 2. ingestion_jobs.status gains PAUSED_FOR_DEPLOY, and paused_from_status
+--    keeps the status to go back to. A deployment that is running while this
+--    migration is applied still resumes its STOPPED jobs (see 000022).
 --
 -- Each phase is its own short transaction: the backfill takes row locks only,
 -- so jobs keep writing their events while it runs. Every step can be run again.
@@ -99,3 +102,15 @@ COMMIT;
 
 -- Phase 4: check the existing rows without blocking writers.
 ALTER TABLE medlog_outbox VALIDATE CONSTRAINT medlog_outbox_status_check;
+
+-- Ingestion job pause. The new value may not be used in the transaction that
+-- adds it, so the checks compare text.
+ALTER TYPE inference_ingestion_job_status ADD VALUE IF NOT EXISTS 'PAUSED_FOR_DEPLOY';
+ALTER TABLE ingestion_jobs
+    ADD COLUMN IF NOT EXISTS paused_from_status inference_ingestion_job_status NULL;
+ALTER TABLE ingestion_jobs DROP CONSTRAINT IF EXISTS ingestion_jobs_pause_check;
+-- A plain "SET status" on a paused job breaks this check: only a resume, which
+-- also clears paused_from_status, can end a pause.
+ALTER TABLE ingestion_jobs ADD CONSTRAINT ingestion_jobs_pause_check CHECK (
+    (status::text = 'PAUSED_FOR_DEPLOY') = (paused_from_status IS NOT NULL)
+    AND (paused_from_status IS NULL OR paused_from_status::text IN ('RUNNING', 'STOPPED')));

@@ -105,11 +105,16 @@ func TestInterruptedIngestionRecovery(t *testing.T) {
 				mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses").WithArgs(op.ID).WillReturnResult(sqlmock.NewResult(0, 1))
 				rows := sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status", "updated_at"})
 				for _, job := range plan.Jobs {
-					stamp := paused
-					if scenario == "edited" && job.ID == "running" {
-						stamp = paused.Add(time.Second)
+					// A pause older than PAUSED_FOR_DEPLOY left the jobs
+					// STOPPED: one written since then is not resumed.
+					status, stamp := entity.InferenceIngestionJobStatusPausedForDeploy, paused.Add(time.Second)
+					if scenario == "edited" {
+						status = entity.InferenceIngestionJobStatusStopped
+						if job.ID != "running" {
+							stamp = paused
+						}
 					}
-					rows.AddRow(job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, "STOPPED", stamp)
+					rows.AddRow(job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, string(status), stamp)
 				}
 				mock.ExpectQuery("SELECT id, tenant_id, container_id").WillReturnRows(rows)
 				switch scenario {
@@ -118,14 +123,14 @@ func TestInterruptedIngestionRecovery(t *testing.T) {
 				case "source":
 					for _, job := range plan.Jobs {
 						mock.ExpectExec("UPDATE ingestion_jobs SET container_id").
-							WithArgs(job.ContainerID, job.ModelID, job.ModelVersion, string(job.Status), job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, "STOPPED").
+							WithArgs(job.ContainerID, job.ModelID, job.ModelVersion, string(job.Status), job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, "RUNNING").
 							WillReturnResult(sqlmock.NewResult(0, 1))
 					}
 					mock.ExpectCommit()
 				case "target":
 					mock.ExpectExec("UPDATE ingestion_jobs AS job").
 						WithArgs(active.ContainerID, op.ModelID, active.ModelVersion, `{"running"}`, "RUNNING", "STOPPED", op.TenantID,
-							`{"running","stopped"}`, "STOPPED", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+							`{"running","stopped"}`, "RUNNING", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 						WillReturnResult(sqlmock.NewResult(0, 2))
 					mock.ExpectCommit()
 				}

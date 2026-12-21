@@ -332,6 +332,9 @@ type GetInferenceIngestionJobResponse struct {
 	// CreatedByUserID is null for jobs created before the creator was recorded.
 	CreatedByUserID      *string `json:"createdByUserId"`
 	NotificationsEnabled bool    `json:"notificationsEnabled"`
+	// PausedForDeploy: a model deployment paused the job (status STOPPED here)
+	// and resumes it; start and stop answer 409 meanwhile.
+	PausedForDeploy bool `json:"pausedForDeploy,omitempty"`
 }
 
 type GetInferenceIngestionCandidateResponse struct {

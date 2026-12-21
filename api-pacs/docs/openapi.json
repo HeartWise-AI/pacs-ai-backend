@@ -592,6 +592,9 @@
           "2xx": {
             "description": "Success"
           },
+          "409": {
+            "description": "INFERENCE_INGESTION_JOB_PAUSED_FOR_DEPLOY: a running model deployment paused the job and resumes it at the end"
+          },
           "4xx": {
             "description": "Client side errors"
           },
@@ -625,6 +628,9 @@
         "responses": {
           "2xx": {
             "description": "Success"
+          },
+          "409": {
+            "description": "INFERENCE_INGESTION_JOB_PAUSED_FOR_DEPLOY: a running model deployment paused the job and resumes it at the end"
           },
           "4xx": {
             "description": "Client side errors"

@@ -4082,12 +4082,28 @@ func (service *InferenceCommandService) StartInferenceModelContainer(ctx context
 
 // StartInferenceIngestionJob starts an inference ingestion job
 func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusRunning)
+	return service.setIngestionJobStatus(ctx, jobID, entity.InferenceIngestionJobStatusRunning)
+}
+
+// setIngestionJobStatus starts or stops a job. A job paused for a deployment
+// is refused while a deployment runs, which resumes it at the end. When none
+// runs, an interrupted deployment could not resume it and asked for a review:
+// the administrator's choice then ends the pause.
+func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Context, jobID string, status entity.InferenceIngestionJobStatus) error {
+	paused := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, status)
+	if paused == nil || paused.Error() != apiError.InferenceIngestionJobPausedForDeploy {
+		return paused
+	}
+	// Read the job before the deployments: see ReleasePausedInferenceIngestionJob.
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(jobID)
 	if err != nil {
 		return err
 	}
-
-	return nil
+	if service.refuseLifecycleDuringDeployment(ctx) != nil {
+		return paused
+	}
+	log.Printf("[ingestion] event=abandoned_pause_released job_id=%s status=%s", jobID, status)
+	return service.InferenceCommandRepositoryInterface.ReleasePausedInferenceIngestionJob(jobID, status, job.UpdatedAt)
 }
 
 // StopInferenceModelContainer stops an inference model container
@@ -4116,12 +4132,7 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 
 // StopInferenceIngestionJob stops an inference ingestion job
 func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusStopped)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return service.setIngestionJobStatus(ctx, jobID, entity.InferenceIngestionJobStatusStopped)
 }
 
 // UpdateInferenceModel updates an inference model

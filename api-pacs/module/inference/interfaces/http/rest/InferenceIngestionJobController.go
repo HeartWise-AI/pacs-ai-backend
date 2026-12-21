@@ -897,6 +897,12 @@ func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. It resumes by itself when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -946,6 +952,12 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. It resumes by itself when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
