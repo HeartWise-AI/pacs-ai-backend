@@ -88,6 +88,11 @@ func (service *InferenceCommandService) verifyIngestionRegistration(ctx context.
 		if poll <= 0 {
 			poll = defaultInferenceContainerReadinessPollInterval
 		}
+		endUse, err := service.holdModel(ctx, model.ContainerID)
+		defer endUse()
+		if err != nil {
+			return err
+		}
 		// Only the current tenant-authorized registration may be started. Legacy
 		// containers must reach metadata readiness before identity/version checks.
 		_, info, err := containerready.Ensure(ctx, service.DockerSDKInterface, service.DockerInferenceAPIInterface, model.ContainerID, timeout, poll)

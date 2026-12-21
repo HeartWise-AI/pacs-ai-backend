@@ -364,12 +364,15 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 		return
 	}
 
-	// includeSleeping=true (the viewer's AI menu) adds registered models whose
-	// container is stopped, so the user can wake them. Other callers keep the
-	// running-only list.
-	if r.URL.Query().Get("includeSleeping") == "true" {
+	// includeSleeping=true (the viewer's AI menu) adds registered models that
+	// are not running, with their power state, so the user can wake them. Other
+	// callers keep the running-only list.
+	includeSleeping := r.URL.Query().Get("includeSleeping") == "true"
+	if includeSleeping {
+		listed := make(map[string]struct{}, len(inferenceAvailableModels))
 		for index := range inferenceAvailableModels {
 			inferenceAvailableModels[index].State = service.ModelStateRunning
+			listed[inferenceAvailableModels[index].ContainerID] = struct{}{}
 		}
 		if lister, ok := controller.InferenceQueryServiceInterface.(interface {
 			GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
@@ -378,7 +381,11 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			if sleepingErr != nil {
 				log.Printf("list sleeping models: %v", sleepingErr)
 			}
-			inferenceAvailableModels = append(inferenceAvailableModels, sleeping...)
+			for _, model := range sleeping {
+				if _, ok := listed[model.ContainerID]; !ok {
+					inferenceAvailableModels = append(inferenceAvailableModels, model)
+				}
+			}
 		}
 	}
 
@@ -391,6 +398,9 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 
 	inferenceAvailableModelsResponse := []types.GetInferenceAvailableModelResponse{}
 	for _, inferenceAvailableModel := range inferenceAvailableModels {
+		if !includeSleeping {
+			inferenceAvailableModel.Power = ""
+		}
 		inferenceAvailableModelsResponse = append(inferenceAvailableModelsResponse, types.GetInferenceAvailableModelResponse{
 			ContainerID:                   inferenceAvailableModel.ContainerID,
 			ContainerName:                 inferenceAvailableModel.ContainerName,
@@ -412,6 +422,7 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			OnboardingModelQuestionnaires: inferenceAvailableModel.OnboardingModelQuestionnaires,
 			OutputMode:                    inferenceAvailableModel.OutputMode,
 			State:                         inferenceAvailableModel.State,
+			Power:                         inferenceAvailableModel.Power,
 		})
 	}
 

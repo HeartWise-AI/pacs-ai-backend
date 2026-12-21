@@ -106,12 +106,6 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 		return
 	}
 
-	endModelUse, admitted := controller.beginModelUse(request.ContainerRef)
-	defer endModelUse()
-	if !admitted {
-		writeManagedInferenceResponse(w, http.StatusServiceUnavailable, modelGoingToSleepMessage, apiError.ModelGoingToSleep)
-		return
-	}
 	result, err := controller.InferenceCommandServiceInterface.PredictPreparedInferenceModel(
 		r.Context(), request.TenantID, request.ContainerRef, dockerInferenceTypes.PredictRequest{Raw: request.Request},
 	)
@@ -136,6 +130,8 @@ func writeManagedPredictError(w http.ResponseWriter, err error) {
 	switch err.Error() {
 	case apiError.InferenceUpgradeConflict:
 		writeManagedInferenceResponse(w, http.StatusConflict, "The requested model deployment is no longer active.", err.Error())
+	case apiError.ModelGoingToSleep:
+		writeManagedInferenceResponse(w, http.StatusServiceUnavailable, modelGoingToSleepMessage, err.Error())
 	case apiError.InvalidPayload:
 		writeManagedInferenceResponse(w, http.StatusBadRequest, "Invalid payload request.", err.Error())
 	case apiError.MissingRecord:

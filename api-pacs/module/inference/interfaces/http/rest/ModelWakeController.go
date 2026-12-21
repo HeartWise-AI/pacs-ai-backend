@@ -8,31 +8,23 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 
 	"github.com/go-chi/chi/v5"
 )
 
-// ModelWaker starts sleeping models and tracks predictions for auto-sleep.
+// ModelWaker starts sleeping models and puts running ones under auto-sleep.
 type ModelWaker interface {
 	Wake(ctx context.Context, request service.WakeRequest) (service.WakeResult, error)
-	Begin(ref string) (end func(), ok bool)
+	Adopt(ctx context.Context, tenantID, userID, registrationID string) error
 }
 
-// SleepingModelLister lists registered models whose container is stopped.
+// SleepingModelLister lists registered models that are not running.
 type SleepingModelLister interface {
 	GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
 	GetInferenceAvailableModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
-}
-
-// beginModelUse marks a prediction on a container for the auto-sleep clock.
-// ok is false while auto-sleep is stopping that container.
-func (controller *InferenceCommandController) beginModelUse(ref string) (end func(), ok bool) {
-	if controller.ModelWake == nil {
-		return func() {}, true
-	}
-	return controller.ModelWake.Begin(ref)
 }
 
 const modelGoingToSleepMessage = "The model is going to sleep. Start it again from the AI menu."
@@ -80,6 +72,11 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 		if runningErr == nil {
 			for _, model := range filterAvailableModels(access, running) {
 				if model.RegistrationID == registrationID {
+					if model.Power != "" && model.Power != entity.ModelPowerRunning {
+						model := model // left "running" since the first list: Wake says where it is
+						target = &model
+						break
+					}
 					response := viewmodels.HTTPResponseVM{Status: http.StatusOK, Success: true, Message: "The model is running.",
 						Data: service.WakeResult{State: service.ModelStateRunning, ContainerID: model.ContainerID}}
 					response.JSON(w)
@@ -87,6 +84,8 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 				}
 			}
 		}
+	}
+	if target == nil {
 		writeWakeError(w, http.StatusNotFound, "Model not found.", apiError.MissingRecord, nil)
 		return
 	}
@@ -107,6 +106,8 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 			writeWakeError(w, http.StatusNotFound, "Model not found.", apiError.MissingRecord, nil)
 		case err.Error() == apiError.InferenceUpgradeConflict:
 			writeWakeError(w, http.StatusConflict, "A model deployment is in progress. Try again when it has finished.", apiError.InferenceUpgradeConflict, nil)
+		case err.Error() == apiError.ModelGoingToSleep:
+			writeWakeError(w, http.StatusConflict, "The model is going to sleep. Try again in a moment.", apiError.ModelGoingToSleep, nil)
 		case err.Error() == apiError.InferenceModelUnavailable:
 			writeWakeError(w, http.StatusConflict, "The model container cannot be started from the viewer. Ask an administrator.", apiError.InferenceModelUnavailable, nil)
 		case err.Error() == apiError.InferenceUpgradeUnavailable:
@@ -117,6 +118,38 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 		return
 	}
 	response := viewmodels.HTTPResponseVM{Status: http.StatusOK, Success: true, Message: "The model is starting.", Data: result}
+	response.JSON(w)
+}
+
+// AutoSleepInferenceModel puts a running model under auto-sleep (POST
+// /v1/inference/model/{ID}/auto-sleep, ID = registration id, administrators).
+// The container's Start action makes the model always on again.
+func (controller *InferenceCommandController) AutoSleepInferenceModel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	tenantID, _ := r.Context().Value(iamTypes.TenantIDCtx).(string)
+	userID, _ := r.Context().Value(iamTypes.UserIDCtx).(string)
+	if controller.ModelWake == nil {
+		writeWakeError(w, http.StatusServiceUnavailable, "Auto-sleep is not available.", apiError.InferenceUpgradeUnavailable, nil)
+		return
+	}
+	if err := controller.ModelWake.Adopt(r.Context(), tenantID, userID, chi.URLParam(r, "ID")); err != nil {
+		switch err.Error() {
+		case apiError.InvalidPayload:
+			writeWakeError(w, http.StatusBadRequest, "Invalid model ID.", apiError.InvalidRequestPayload, nil)
+		case apiError.MissingRecord:
+			writeWakeError(w, http.StatusNotFound, "Model not found.", apiError.MissingRecord, nil)
+		case apiError.InferenceModelUnavailable:
+			writeWakeError(w, http.StatusConflict, "Only a running model can be put under auto-sleep.", apiError.InferenceModelUnavailable, nil)
+		case apiError.InferenceUpgradeConflict:
+			writeWakeError(w, http.StatusConflict, "A model deployment is in progress. Try again when it has finished.", apiError.InferenceUpgradeConflict, nil)
+		case apiError.InferenceUpgradeUnavailable:
+			writeWakeError(w, http.StatusServiceUnavailable, "Model state is unavailable. Try again later.", apiError.InferenceUpgradeUnavailable, nil)
+		default:
+			writeWakeError(w, http.StatusInternalServerError, "The model could not be put under auto-sleep.", apiError.DockerError, nil)
+		}
+		return
+	}
+	response := viewmodels.HTTPResponseVM{Status: http.StatusOK, Success: true, Message: "The model sleeps when it is idle."}
 	response.JSON(w)
 }
 

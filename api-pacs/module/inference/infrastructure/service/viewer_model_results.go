@@ -523,6 +523,11 @@ func (service *InferenceQueryService) renderStoredResult(ctx context.Context, te
 	if entry == nil {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
+	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))
+	defer endUse()
+	if !ok {
+		return types.ModelReport{}, errors.New(apiError.InferenceModelUnavailable)
+	}
 	// Same addressing as managed predict: the tenant's current registration,
 	// started if needed and reached by its Docker container name.
 	containerName, info, err := containerready.Ensure(
