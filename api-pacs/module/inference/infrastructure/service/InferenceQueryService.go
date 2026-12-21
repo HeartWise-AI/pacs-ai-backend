@@ -21,7 +21,6 @@ import (
 	"api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
-	orthancRepository "api-pacs/module/orthanc/domain/repository"
 )
 
 // InferenceQueryService handles the Inference query service logic
@@ -46,10 +45,11 @@ type InferenceQueryService struct {
 	// UpstreamInputsDeriver previews the values a model computes from other
 	// models' stored results (docs/upstream-model-inputs.md). Nil disables it.
 	UpstreamInputsDeriver dockerInferenceTypes.UpstreamInputsDeriverInterface
-	// TenantStudies answers which studies the signed-in user may read (private
-	// gateway uploads included). The study result routes and the upstream
-	// inputs check it; nil disables the check.
-	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
+	// ResultVisibility answers whether the signed-in user may read a study's
+	// results (a private gateway upload, live or expired, only by its uploader
+	// and uploads.view_all). The study result routes and the upstream inputs
+	// check it; nil disables the check.
+	ResultVisibility StudyResultVisibility
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).
@@ -698,6 +698,9 @@ func (service *InferenceQueryService) GetStudyProcessingRunHistory(ctx context.C
 	if studyInstanceUID == "" {
 		return types.StudyProcessingRunHistoryPage{}, errors.New(apiError.InvalidPayload)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyProcessingRunHistoryPage{}, err
+	}
 
 	repositoryPage, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunHistoryPage(ctx, repositoryTypes.ListInferenceIngestionProcessingRuns{
 		TenantID: tenantID, StudyInstanceUID: studyInstanceUID, Limit: limit, Offset: data.Offset,
@@ -752,6 +755,9 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 	if err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, run.StudyInstanceUID); err != nil {
+		return types.ProcessingRunDetail{}, err
+	}
 
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 	if err != nil {
@@ -775,6 +781,9 @@ func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx contex
 
 	run, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID)
 	if err != nil {
+		return types.ProcessingRunExecutionResult{}, err
+	}
+	if err := service.requireStudyVisible(ctx, tenantID, run.StudyInstanceUID); err != nil {
 		return types.ProcessingRunExecutionResult{}, err
 	}
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, runID, executionID)

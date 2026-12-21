@@ -58,7 +58,7 @@ func (controller *InferenceCommandController) DeriveUpstreamInputs(w http.Respon
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}
-	if decoder.More() || len(request.UpstreamRuns) > deriveInputsMaxRoles {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) || len(request.UpstreamRuns) > deriveInputsMaxRoles {
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}

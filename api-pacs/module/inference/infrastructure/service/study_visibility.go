@@ -8,20 +8,24 @@ import (
 	apiError "api-pacs/internal/errors"
 )
 
-// studyVisible reports whether the signed-in user of ctx may read the study
-// of the tenant. It applies the same rules as predict (tenantRetrievedStudy):
-// a private gateway upload is visible to its uploader and to holders of
-// uploads.view_all only. Nil TenantStudies disables the check.
+// StudyResultVisibility answers whether the signed-in user of ctx may read
+// the tenant's results of a study (orthanc UploadResultVisibility).
+type StudyResultVisibility interface {
+	ResultsVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error)
+}
+
+// studyVisible reports whether the signed-in user of ctx may read the
+// tenant's results of the study. Nil ResultVisibility disables the check.
 func (service *InferenceQueryService) studyVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
-	if service.TenantStudies == nil {
+	if service.ResultVisibility == nil {
 		return true, nil
 	}
-	studies, err := service.TenantStudies.SelectTenantStudies(ctx, tenantID, []string{studyInstanceUID})
+	visible, err := service.ResultVisibility.ResultsVisible(ctx, tenantID, studyInstanceUID)
 	if err != nil {
 		log.Printf("[Viewer results] study visibility lookup failed tenant_id=%s err=%v", tenantID, err)
 		return false, errors.New(apiError.DatabaseError)
 	}
-	return len(studies) > 0, nil
+	return visible, nil
 }
 
 // requireStudyVisible is studyVisible for routes that name one study: a study

@@ -87,6 +87,29 @@ const dropTenantUploadSQL = `
 DELETE FROM tenant_study_uploads
 WHERE tenant_id = :tenant_id AND study_instance_uid = :study_instance_uid AND deleted_at IS NULL`
 
+const selectTenantUploadsAnyStateSQL = `
+SELECT ` + studyUploadColumns + `
+FROM tenant_study_uploads
+WHERE tenant_id = :tenant_id AND study_instance_uid = ANY(CAST(:study_instance_uids AS text[]))`
+
+// SelectTenantUploadsAnyState returns the tenant's uploads of the studies,
+// live or deleted (an expired upload keeps its rows, and its results stay
+// private).
+func (repository *OrthancStudyUploadRepository) SelectTenantUploadsAnyState(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+	uploads := []entity.StudyUpload{}
+	if tenantID == "" || len(studyInstanceUIDs) == 0 {
+		return uploads, nil
+	}
+	if err := repository.PostgresSQLDBHandlerInterface.Query(selectTenantUploadsAnyStateSQL, map[string]interface{}{
+		"tenant_id":           tenantID,
+		"study_instance_uids": pq.Array(studyInstanceUIDs),
+	}, &uploads); err != nil {
+		log.Println(err)
+		return nil, err
+	}
+	return uploads, nil
+}
+
 // SelectLiveUploads returns the live uploads of the studies, any tenant.
 func (repository *OrthancStudyUploadRepository) SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
 	uploads := []entity.StudyUpload{}

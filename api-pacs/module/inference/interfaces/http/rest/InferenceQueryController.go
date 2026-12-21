@@ -29,6 +29,9 @@ type InferenceQueryController struct {
 	WorklistEventHeartbeatInterval time.Duration
 	// StudyMedia serves the media study-service saved per clip; nil answers 404.
 	StudyMedia StudyMediaProvider
+	// ResultVisibility hides the media of a study whose results the user may
+	// not read (another user's private upload). Nil disables the check.
+	ResultVisibility service.StudyResultVisibility
 }
 
 // GetInferenceModelVersions lists every catalog version for one registered model.

@@ -72,9 +72,12 @@ When the selected model has `upstreamInputs`:
   (the container's `/inference/derive-inputs` answer, passed through unchanged). The preview only uses a
   container that is already running: a sleeping model answers 503 (wake it through the wake route), and a
   model without `upstreamInputs` answers 400. At most 8 roles and 128-character job ids.
-- Every route that reads a study's results (latest results, job result, job report, derive-inputs,
-  predict's resolution) first checks that the signed-in user may read the study, with the same rule as
-  predict: a private gateway upload is visible to its uploader and to holders of `uploads.view_all`.
+- Every route that reads a study's results (latest results, job result and report, processing-run
+  detail, result and report, run history, run labels, study media, prediction history, derive-inputs,
+  predict's resolution) first checks that the signed-in user may read them (`UploadResultVisibility`): a
+  study the tenant only has as a gateway upload, live or expired, is visible to its uploader and to holders
+  of `uploads.view_all`; a study the tenant owns, or has no upload of, is visible to the tenant. It does not
+  ask whether the files are still in Orthanc (results outlive the local copy).
 - Predict: when the model declares `upstreamInputs` and `additionalMetadata.upstreamRuns` is present,
   api-pacs resolves every job **on the server** and sets
   `additionalMetadata.upstreamResults = {role: {modelId, modelVersion, jobId, completedAt, result}}`.

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -73,26 +75,18 @@ func TestResolveUpstreamResultsRefusesOtherModelsStudiesAndAccess(t *testing.T) 
 	require.Empty(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", inputs, map[string]string{"undeclared": "job-1"}, nil))
 }
 
-// fakeTenantStudies lets the signed-in user read only the listed studies.
-type fakeTenantStudies struct{ visible map[string]bool }
+// fakeResultVisibility lets the signed-in user read only the listed studies.
+type fakeResultVisibility struct{ visible map[string]bool }
 
-func (fake *fakeTenantStudies) InsertTenantStudy(context.Context, string, string) error { return nil }
-
-func (fake *fakeTenantStudies) SelectTenantStudies(_ context.Context, _ string, uids []string) ([]string, error) {
-	out := []string{}
-	for _, uid := range uids {
-		if fake.visible[uid] {
-			out = append(out, uid)
-		}
-	}
-	return out, nil
+func (fake *fakeResultVisibility) ResultsVisible(_ context.Context, _ string, uid string) (bool, error) {
+	return fake.visible[uid], nil
 }
 
 func TestAStudyTheUserMayNotSeeGivesNoResultsAndNoUpstreamInputs(t *testing.T) {
 	// a private gateway upload of another user of the same tenant
 	service, _, _ := viewerResultsService()
 	service.ProcessingResultProviderInterface = jobResultFixture("DeepCORO-JEPA", "completed", "tenant-a")
-	service.TenantStudies = &fakeTenantStudies{visible: map[string]bool{}}
+	service.ResultVisibility = &fakeResultVisibility{visible: map[string]bool{}}
 	info := renderingModelInfo(true)
 	info.UpstreamInputs = upstreamInputsFixture()
 	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
@@ -115,7 +109,7 @@ func TestAStudyTheUserMayNotSeeGivesNoResultsAndNoUpstreamInputs(t *testing.T) {
 	require.Empty(t, deriver.container, "nothing is sent to the model")
 
 	// once visible, the same calls answer
-	service.TenantStudies = &fakeTenantStudies{visible: map[string]bool{"1.2.3": true}}
+	service.ResultVisibility = &fakeResultVisibility{visible: map[string]bool{"1.2.3": true}}
 	_, err = service.GetStudyJobResult(ctx, serviceTypes.GetStudyJobResult{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
 	require.NoError(t, err)
 }
@@ -205,4 +199,12 @@ func TestDeriveUpstreamInputsFindsTheModelByModelInfoID(t *testing.T) {
 		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "other-model",
 	})
 	require.Error(t, err)
+}
+
+func TestARefusedRunIsSentToTheModelAsJobIDAndCodeOnly(t *testing.T) {
+	encoded, err := json.Marshal(dockerInferenceTypes.UpstreamResult{JobID: "job-1", Error: upstreamRefusalNotFound})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"jobId":"job-1","error":"not_found"}`, string(encoded))
+	require.Equal(t, upstreamRefusalUnavailable, upstreamRefusal(errors.New(apiError.InferenceResultServiceUnavailable)))
+	require.Equal(t, upstreamRefusalUnavailable, upstreamRefusal(errors.New(apiError.DatabaseError)))
 }

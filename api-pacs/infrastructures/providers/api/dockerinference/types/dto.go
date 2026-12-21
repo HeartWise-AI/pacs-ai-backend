@@ -266,7 +266,7 @@ func (role UpstreamRole) Accepts(modelID string) bool {
 
 // UpstreamResult is one resolved input handed to the model container.
 type UpstreamResult struct {
-	ModelID      string          `json:"modelId"`
+	ModelID      string          `json:"modelId,omitempty"`
 	ModelVersion string          `json:"modelVersion,omitempty"`
 	JobID        string          `json:"jobId"`
 	CompletedAt  string          `json:"completedAt,omitempty"`

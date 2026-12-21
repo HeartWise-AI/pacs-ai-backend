@@ -206,11 +206,11 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 		log.Printf("[Upstream inputs] container not ready tenant_id=%s model_id=%s err=%v", tenantID, target.model.ID, err)
 		return nil, errors.New(apiError.InferenceModelUnavailable)
 	}
-	if info.UpstreamInputs == nil {
-		return nil, errors.New(apiError.InvalidPayload)
-	}
 	if data.AllowModel != nil && !data.AllowModel(strings.TrimSpace(info.ModelID)) {
 		return nil, errors.New(apiError.ForbiddenAccess)
+	}
+	if info.UpstreamInputs == nil {
+		return nil, errors.New(apiError.InvalidPayload)
 	}
 	results := service.ResolveUpstreamResults(ctx, tenantID, studyInstanceUID, info.UpstreamInputs, data.UpstreamRuns, data.AllowModel)
 	deriveCtx, cancel := context.WithTimeout(ctx, deriveInputsTimeout)
