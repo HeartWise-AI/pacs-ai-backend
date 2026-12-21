@@ -50,6 +50,10 @@ func (uploads *fakeLiveUploads) SelectOpenUploads(_ context.Context, studyInstan
 	return result, nil
 }
 
+func (uploads *fakeLiveUploads) SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+	return uploads.SelectOpenUploads(ctx, studyInstanceUIDs)
+}
+
 func localStudy(id, uid string, age time.Duration) orthancAPITypes.GetLocalResourceResponse {
 	return orthancAPITypes.GetLocalResourceResponse{
 		ID:            id,
