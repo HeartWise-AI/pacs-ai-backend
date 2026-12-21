@@ -23,7 +23,7 @@ type OrthancStudyUploadRepository struct {
 
 const studyUploadColumns = `id, tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name,
     uploaded_at, expires_at, instance_count, deleted_at, status, COALESCE(closed_reason, '') AS closed_reason,
-    status_changed_at, open_requests, accepted_requests, receiving_until`
+    status_changed_at, open_requests, accepted_requests, lease_until, uncertain_until`
 
 const selectOpenUploadsSQL = `
 SELECT ` + studyUploadColumns + `
@@ -41,9 +41,11 @@ ORDER BY uploaded_at DESC, id`
 // the study: its AI results stay that user's (UploadResultVisibility). An open
 // upload of any tenant violates tenant_study_uploads_live_study_idx.
 const claimUploadSQL = `
-INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name, uploaded_at, expires_at, status, status_changed_at)
+INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name, uploaded_at, expires_at,
+    status, status_changed_at, instance_count, lease_until)
 SELECT CAST(:tenant_id AS text), CAST(:study_instance_uid AS text), CAST(:uploaded_by_user_id AS text), CAST(:uploaded_by_name AS text),
-    CAST(:uploaded_at AS timestamptz), CAST(:expires_at AS timestamptz), 'claimed', CAST(:uploaded_at AS timestamptz)
+    CAST(:uploaded_at AS timestamptz), CAST(:expires_at AS timestamptz),
+    CAST(:status AS text), CAST(:uploaded_at AS timestamptz), CAST(:instance_count AS integer), CAST(:lease_until AS timestamptz)
 WHERE NOT EXISTS (
     SELECT 1 FROM tenant_study_uploads held
     WHERE held.study_instance_uid = :study_instance_uid AND held.tenant_id = :tenant_id
@@ -54,24 +56,30 @@ RETURNING ` + studyUploadColumns
 
 // transitionUploadSQL is the only statement that changes an upload. It writes
 // nothing (no row returned) when the upload left the expected states, expired
-// before a request was accepted, or is still receiving.
+// before a request was accepted, or is still held by a lease. A count of zero
+// never replaces a positive one, so claimed and abandoned are out of reach of
+// an upload that ever stored something.
 const transitionUploadSQL = `
 UPDATE tenant_study_uploads SET
     status = :to_status,
     closed_reason = NULLIF(CAST(:closed_reason AS text), ''),
     deleted_at = CASE WHEN CAST(:to_status AS text) = 'closed' THEN CAST(:at AS timestamptz) END,
     status_changed_at = CASE WHEN status = :to_status THEN status_changed_at ELSE CAST(:at AS timestamptz) END,
-    instance_count = COALESCE(CAST(:instance_count AS integer), instance_count),
+    instance_count = COALESCE(NULLIF(CAST(:instance_count AS integer), 0), instance_count),
     open_requests = CASE WHEN CAST(:to_status AS text) = 'receiving' THEN GREATEST(open_requests + CAST(:requests AS integer), 0) ELSE 0 END,
-    accepted_requests = accepted_requests + GREATEST(CAST(:requests AS integer), 0),
-    receiving_until = CASE WHEN CAST(:requests AS integer) > 0
-        THEN GREATEST(receiving_until, CAST(:receiving_until AS timestamptz)) ELSE receiving_until END
+    accepted_requests = accepted_requests + GREATEST(CAST(:requests AS integer), 0) + CASE WHEN CAST(:landed AS boolean) THEN 1 ELSE 0 END,
+    lease_until = CASE WHEN status = :to_status
+        THEN GREATEST(lease_until, CAST(:lease_until AS timestamptz)) ELSE CAST(:lease_until AS timestamptz) END,
+    uncertain_until = CASE WHEN CAST(:to_status AS text) = 'receiving'
+        THEN GREATEST(uncertain_until, CASE WHEN CAST(:uncertain AS boolean) THEN CAST(:lease_until AS timestamptz) END) END
 WHERE id = CAST(:id AS uuid) AND status = ANY(CAST(:from_statuses AS text[]))
   AND (CAST(:requests AS integer) <= 0 OR expires_at > :at)
-  AND (CAST(:to_status AS text) <> 'purging' OR expires_at <= :at)
-  AND (CAST(:closed_reason AS text) <> 'abandoned' OR instance_count = 0)
-  AND (CAST(:settled_after AS integer) IS NULL OR (open_requests = 0 AND accepted_requests = :settled_after))
-  AND (NOT CAST(:idle AS boolean) OR status <> 'receiving' OR receiving_until <= :at)
+  AND (CAST(:to_status AS text) <> 'purging' OR status = 'purging' OR expires_at <= :at)
+  AND ((CAST(:closed_reason AS text) <> 'abandoned' AND CAST(:to_status AS text) <> 'claimed') OR instance_count = 0)
+  AND (CAST(:to_status AS text) <> 'live' OR instance_count > 0 OR CAST(:instance_count AS integer) > 0)
+  AND (CAST(:settled_after AS integer) IS NULL OR (open_requests = 0 AND accepted_requests = :settled_after
+    AND (uncertain_until IS NULL OR uncertain_until <= :at)))
+  AND (NOT CAST(:idle AS boolean) OR lease_until IS NULL OR lease_until <= :at)
 RETURNING ` + studyUploadColumns
 
 const listUploadsSQL = `
@@ -81,6 +89,10 @@ WHERE tenant_id = :tenant_id AND deleted_at IS NULL AND status IN ('claimed', 'r
   AND (CAST(:user_id AS text) = '' OR uploaded_by_user_id = :user_id)
 ORDER BY uploaded_at DESC, id`
 
+// Any closed upload whose study no tenant owns counts, for good: were its
+// study to arrive again, an unfiltered search would show it. The filtered
+// search costs two indexed queries (about 1 ms) a page of 100 results; this
+// one stops at the first hidden upload (28 ms at worst with 20000 uploads).
 const hiddenUploadsSQL = `
 SELECT EXISTS (
     SELECT 1 FROM tenant_study_uploads upload
@@ -93,36 +105,36 @@ SELECT EXISTS (
 const selectExpiredUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE status = 'live' AND expires_at <= :now
+WHERE status = 'live' AND expires_at <= :now AND NOT (id = ANY(CAST(:skip AS uuid[])))
 ORDER BY expires_at, id
 LIMIT :limit`
 
 const selectAbandonedUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE status = 'claimed' AND uploaded_at <= :started_before
+WHERE status = 'claimed' AND uploaded_at <= :started_before AND NOT (id = ANY(CAST(:skip AS uuid[])))
 ORDER BY uploaded_at, id
 LIMIT :limit`
 
 const selectIdleUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE status = 'receiving' AND receiving_until <= :now
-ORDER BY receiving_until, id
+WHERE status = 'receiving' AND lease_until <= :now AND NOT (id = ANY(CAST(:skip AS uuid[])))
+ORDER BY lease_until, id
 LIMIT :limit`
 
 const selectPurgingUploadsSQL = `
 SELECT ` + studyUploadColumns + `
 FROM tenant_study_uploads
-WHERE status = 'purging'
-ORDER BY status_changed_at, id
+WHERE status = 'purging' AND lease_until <= :now AND NOT (id = ANY(CAST(:skip AS uuid[])))
+ORDER BY lease_until, id
 LIMIT :limit`
 
 // Overdue: the retention job should have moved these on at its last pass.
 const countUploadsSQL = `
 SELECT status, count(*) AS uploads, count(*) FILTER (WHERE
     (status = 'purging' AND status_changed_at < :sweep_before)
-    OR (status = 'receiving' AND receiving_until < :sweep_before)
+    OR (status = 'receiving' AND lease_until < :sweep_before)
     OR (status = 'live' AND expires_at < :sweep_before)
     OR (status = 'claimed' AND uploaded_at < :claimed_before)
 ) AS overdue
@@ -193,8 +205,12 @@ func (repository *OrthancStudyUploadRepository) IsLiveTenantUpload(ctx context.C
 }
 
 // ClaimUpload records a new upload of the study, or returns the one that
-// already holds it.
+// already holds it. When that one was closed meanwhile and holds nothing any
+// more, it returns entity.ErrUploadTransitionLost: claim again.
 func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error) {
+	if upload.Status == "" {
+		upload.Status = entity.UploadClaimed
+	}
 	var created entity.StudyUpload
 	err := repository.PostgresSQLDBHandlerInterface.QueryRow(claimUploadSQL, map[string]interface{}{
 		"tenant_id":           upload.TenantID,
@@ -203,6 +219,9 @@ func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context,
 		"uploaded_by_name":    upload.UploadedByName,
 		"uploaded_at":         upload.UploadedAt,
 		"expires_at":          upload.ExpiresAt,
+		"status":              string(upload.Status),
+		"instance_count":      upload.InstanceCount,
+		"lease_until":         upload.LeaseUntil,
 	}, &created)
 	if err == nil {
 		return created, true, nil
@@ -224,11 +243,11 @@ func (repository *OrthancStudyUploadRepository) ClaimUpload(ctx context.Context,
 		return entity.StudyUpload{}, false, err
 	}
 	for _, held := range closed {
-		if held.UploadedByUserID != upload.UploadedByUserID {
+		if held.HoldsStudyFrom(upload.UploadedByUserID) {
 			return held, false, nil
 		}
 	}
-	return entity.StudyUpload{}, false, errors.New("upload claim conflicted without another upload")
+	return entity.StudyUpload{}, false, entity.ErrUploadTransitionLost
 }
 
 // TransitionUpload applies a change the transition table allows, if the upload
@@ -244,16 +263,18 @@ func (repository *OrthancStudyUploadRepository) TransitionUpload(ctx context.Con
 	}
 	var changed entity.StudyUpload
 	err := repository.PostgresSQLDBHandlerInterface.QueryRow(transitionUploadSQL, map[string]interface{}{
-		"id":              change.ID,
-		"from_statuses":   pq.Array(from),
-		"to_status":       string(change.To),
-		"closed_reason":   string(change.Reason),
-		"at":              change.At,
-		"instance_count":  change.InstanceCount,
-		"requests":        change.Requests,
-		"receiving_until": change.At.Add(entity.UploadReceivingLease),
-		"settled_after":   change.SettledAfter,
-		"idle":            change.Idle,
+		"id":             change.ID,
+		"from_statuses":  pq.Array(from),
+		"to_status":      string(change.To),
+		"closed_reason":  string(change.Reason),
+		"at":             change.At,
+		"instance_count": change.InstanceCount,
+		"requests":       change.Requests,
+		"lease_until":    change.Lease(),
+		"uncertain":      change.Uncertain,
+		"landed":         change.Landed,
+		"settled_after":  change.SettledAfter,
+		"idle":           change.Idle,
 	}, &changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return entity.StudyUpload{}, entity.ErrUploadTransitionLost
@@ -288,23 +309,23 @@ func (repository *OrthancStudyUploadRepository) HasUploadsHiddenFrom(ctx context
 }
 
 // SelectExpiredUploads returns live uploads expired at now.
-func (repository *OrthancStudyUploadRepository) SelectExpiredUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	return repository.selectUploads(selectExpiredUploadsSQL, map[string]interface{}{"now": now, "limit": limit})
+func (repository *OrthancStudyUploadRepository) SelectExpiredUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectExpiredUploadsSQL, map[string]interface{}{"now": now, "limit": limit, "skip": pq.Array(append([]string{}, skip...))})
 }
 
 // SelectAbandonedUploads returns claimed uploads that started at or before startedBefore.
-func (repository *OrthancStudyUploadRepository) SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
-	return repository.selectUploads(selectAbandonedUploadsSQL, map[string]interface{}{"started_before": startedBefore, "limit": limit})
+func (repository *OrthancStudyUploadRepository) SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectAbandonedUploadsSQL, map[string]interface{}{"started_before": startedBefore, "limit": limit, "skip": pq.Array(append([]string{}, skip...))})
 }
 
 // SelectIdleUploads returns uploads left in receiving.
-func (repository *OrthancStudyUploadRepository) SelectIdleUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	return repository.selectUploads(selectIdleUploadsSQL, map[string]interface{}{"now": now, "limit": limit})
+func (repository *OrthancStudyUploadRepository) SelectIdleUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectIdleUploadsSQL, map[string]interface{}{"now": now, "limit": limit, "skip": pq.Array(append([]string{}, skip...))})
 }
 
-// SelectPurgingUploads returns uploads being purged, oldest first.
-func (repository *OrthancStudyUploadRepository) SelectPurgingUploads(ctx context.Context, limit int) ([]entity.StudyUpload, error) {
-	return repository.selectUploads(selectPurgingUploadsSQL, map[string]interface{}{"limit": limit})
+// SelectPurgingUploads returns purges that failed or were interrupted.
+func (repository *OrthancStudyUploadRepository) SelectPurgingUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
+	return repository.selectUploads(selectPurgingUploadsSQL, map[string]interface{}{"now": now, "limit": limit, "skip": pq.Array(append([]string{}, skip...))})
 }
 
 // CountUploadsByStatus counts the uploads in each state.

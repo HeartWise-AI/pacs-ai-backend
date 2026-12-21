@@ -33,16 +33,16 @@ func TestStudyUploadSQL(t *testing.T) {
 		t.Helper()
 		_, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(id, at))
 		require.NoError(t, err)
-		ended, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(id, at))
+		ended, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(id, true, at))
 		require.NoError(t, err)
-		_, err = uploads.TransitionUpload(ctx, entity.SettleUpload(id, count, ended.AcceptedRequests, at))
+		_, err = uploads.TransitionUpload(ctx, entity.SettleUpload(ended, count, at))
 		require.NoError(t, err)
 	}
 	purge := func(id string, at time.Time) {
 		t.Helper()
-		_, err := uploads.TransitionUpload(ctx, entity.PurgeUpload(id, at))
+		purging, err := uploads.TransitionUpload(ctx, entity.PurgeUpload(id, at))
 		require.NoError(t, err)
-		_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(id, entity.UploadClosedDeleted, at))
+		_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(purging, entity.UploadClosedDeleted, at))
 		require.NoError(t, err)
 	}
 
@@ -70,11 +70,11 @@ func TestStudyUploadSQL(t *testing.T) {
 	other, _ := claim("tenant-b", "u9", "1.2.9.4", start.Add(4*time.Hour))
 	store(other.ID, 2, start.Add(5*time.Hour))
 
-	abandoned, err := uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour), 10)
+	abandoned, err := uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, abandoned, 1, "only the upload that stored nothing")
 	require.Equal(t, empty.ID, abandoned[0].ID)
-	abandoned, err = uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour-time.Second), 10)
+	abandoned, err = uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour-time.Second), 10, nil)
 	require.NoError(t, err)
 	require.Empty(t, abandoned)
 
@@ -105,7 +105,7 @@ func TestStudyUploadSQL(t *testing.T) {
 	require.True(t, hidden, "u2's uploads are hidden from u1")
 
 	// expiry
-	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(30*24*time.Hour+90*time.Minute), 10)
+	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(30*24*time.Hour+90*time.Minute), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, expired, 1)
 	require.Equal(t, first.ID, expired[0].ID)

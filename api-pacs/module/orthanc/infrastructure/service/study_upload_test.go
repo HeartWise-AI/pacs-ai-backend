@@ -225,6 +225,7 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 		name      string
 		started   time.Duration
 		count     int
+		receiving bool
 		instances int // in Orthanc
 		wantOpen  bool
 		wantCount int
@@ -232,7 +233,8 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 	}{
 		{name: "empty for two hours, not in Orthanc: closed", started: 2 * time.Hour, wantEvent: UploadEventAbandoned},
 		{name: "empty for half an hour: left alone", started: 30 * time.Minute, wantOpen: true},
-		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, instances: 4, wantOpen: true, wantCount: 4},
+		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, receiving: true, instances: 4, wantOpen: true, wantCount: 4},
+		{name: "empty for two hours, images from elsewhere in Orthanc: closed", started: 2 * time.Hour, instances: 4, wantEvent: UploadEventAbandoned},
 		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, instances: 2, wantOpen: true, wantCount: 2},
 	}
 	for _, tc := range cases {
@@ -245,8 +247,12 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
 			uploads := &uploadtest.Memory{}
-			uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
-				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count})
+			upload := entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
+				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count}
+			if tc.receiving {
+				upload.Status = entity.UploadReceiving
+			}
+			uploads.Add(upload)
 			audit := &auditSink{}
 			job := &UploadRetention{Uploads: uploads, Owners: newSyncStore(), OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }}
 

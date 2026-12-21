@@ -3,17 +3,24 @@
 --
 --   claimed    recorded, nothing stored
 --   receiving  STOW-RS requests are storing instances, or one ended without a
---              trusted count; receiving_until is its timed exit
+--              trusted count
 --   live       instances stored and counted
 --   purging    retention is deleting the study from Orthanc
 --   closed     ended, see closed_reason; the row stays as a tombstone that
 --              keeps the study out of the default tenant's reach
 --
--- The transitions are in module/orthanc/domain/entity/StudyUploadStatus.go.
--- One row per upload: uploading a closed study again inserts a new row, so the
--- (tenant_id, study_instance_uid) key goes. api-pacs builds older than this
--- migration cannot claim uploads (their INSERT ... ON CONFLICT needs that key,
--- the request fails and stores nothing): migrate, then start the new build.
+-- lease_until is the timed exit of receiving and purging. The transitions are
+-- in module/orthanc/domain/entity/StudyUploadStatus.go. One row per upload:
+-- uploading a closed study again inserts a new row, so the
+-- (tenant_id, study_instance_uid) key goes.
+--
+-- Deploy: stop api-pacs, migrate, start the new build. An older build left
+-- running on this schema cannot start uploads (its INSERT ... ON CONFLICT
+-- needs the key; it fails before storing anything), and its retention job
+-- cannot close them (the row stays open and the new build purges it again).
+-- It can still store into an upload already open and record the count: open
+-- rows without a count therefore become receiving, not claimed, and are
+-- counted once their lease is over.
 --
 -- One short transaction: the table has one row per uploaded study, and a
 -- half-applied change would let the running build write rows the constraints
@@ -28,7 +35,9 @@ ALTER TABLE tenant_study_uploads
     -- requests being stored now, and requests ever accepted
     ADD COLUMN open_requests integer NOT NULL DEFAULT 0,
     ADD COLUMN accepted_requests integer NOT NULL DEFAULT 0,
-    ADD COLUMN receiving_until timestamptz NULL;
+    ADD COLUMN lease_until timestamptz NULL,
+    -- a request ended without Orthanc's answer: no count is trusted before
+    ADD COLUMN uncertain_until timestamptz NULL;
 
 -- Expired rows not purged yet stay live: the next retention pass purges them.
 -- Why an old row was closed was only written to the audit log: 'legacy'.
@@ -37,7 +46,8 @@ UPDATE tenant_study_uploads SET
     status = CASE
         WHEN deleted_at IS NOT NULL THEN 'closed'
         WHEN instance_count > 0 THEN 'live'
-        ELSE 'claimed' END,
+        ELSE 'receiving' END,
+    lease_until = CASE WHEN deleted_at IS NULL AND instance_count <= 0 THEN now() + interval '1 hour' END,
     closed_reason = CASE
         WHEN deleted_at IS NULL THEN NULL
         WHEN instance_count <= 0 AND deleted_at < expires_at THEN 'abandoned'
@@ -53,8 +63,9 @@ ALTER TABLE tenant_study_uploads
         CHECK ((status = 'closed') = (closed_reason IS NOT NULL) AND (status = 'closed') = (deleted_at IS NOT NULL)),
     ADD CONSTRAINT tenant_study_uploads_count_check
         CHECK (instance_count >= 0 AND (status <> 'live' OR instance_count > 0) AND (status <> 'claimed' OR instance_count = 0)),
-    ADD CONSTRAINT tenant_study_uploads_receiving_check
-        CHECK (open_requests >= 0 AND (status = 'receiving' OR open_requests = 0) AND (status <> 'receiving' OR receiving_until IS NOT NULL)),
+    ADD CONSTRAINT tenant_study_uploads_lease_check
+        CHECK (open_requests >= 0 AND (status = 'receiving' OR (open_requests = 0 AND uncertain_until IS NULL))
+            AND (status IN ('receiving', 'purging')) = (lease_until IS NOT NULL)),
     DROP CONSTRAINT IF EXISTS tenant_study_uploads_tenant_study_key;
 
 -- Every upload of a study, closed ones included (who may read it).

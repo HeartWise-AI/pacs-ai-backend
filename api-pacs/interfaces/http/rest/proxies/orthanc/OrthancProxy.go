@@ -494,8 +494,12 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 	answer := &heldAnswer{header: http.Header{}}
 	limited, cancel := context.WithTimeout(r.Context(), entity.UploadRequestLimit)
 	defer cancel()
-	answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
-	if refused := proxy.recordUpload(r.Context(), targetURL, upload, answer.status); refused {
+	failure := answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
+	refused := proxy.recordUpload(r.Context(), targetURL, upload, answer.status)
+	if failure != nil {
+		panic(failure) // the request is ended all the same
+	}
+	if refused {
 		writeUploadEnded(w)
 		return
 	}
@@ -584,10 +588,13 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 	}
 	now := proxy.now()
 	var abandoned []entity.StudyUpload
+	continuing := false
 	for _, upload := range open {
 		switch {
-		case upload.IsBy(tenantID, userID) && upload.Accepts(now):
+		case upload.IsBy(tenantID, userID) && upload.Status == entity.UploadReceiving && upload.Accepts(now):
 			return upload, nil, nil // the caller continues their upload
+		case upload.IsBy(tenantID, userID) && upload.Accepts(now):
+			continuing = true
 		case upload.IsBy(tenantID, userID):
 			return entity.StudyUpload{}, writeUploadEnded, nil // expired or purging
 		case upload.Abandoned(now):
@@ -597,18 +604,22 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 		}
 	}
 
-	_, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
+	stored, exists, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), study)
 	if err != nil {
 		log.Println("[dicom-web] cannot check whether an uploaded study exists:", err)
 		return entity.StudyUpload{}, nil, err
 	}
-	if exists {
-		// Another request of the caller may have started this upload since.
+	if exists || continuing {
+		// Read after the count: an upload whose requests stored what was
+		// counted is receiving, or has recorded at least as much, by now.
 		if open, err = proxy.Uploads.SelectOpenUploads(ctx, []string{study}); err != nil {
 			return entity.StudyUpload{}, nil, err
 		}
-		if len(open) == 1 && open[0].IsBy(tenantID, userID) && open[0].Accepts(now) {
+		if len(open) == 1 && open[0].IsBy(tenantID, userID) && open[0].Continues(stored, now) {
 			return open[0], nil, nil
+		}
+		if !exists {
+			return entity.StudyUpload{}, nil, entity.ErrUploadTransitionLost // it ended just now
 		}
 		return entity.StudyUpload{}, writeStudyExists, nil
 	}
@@ -676,7 +687,7 @@ func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *u
 	defer cancel()
 	requests := &orthancService.UploadRequests{Uploads: proxy.Uploads, Owners: proxy.ownership(), Now: proxy.Now}
 	// Without an answer from Orthanc, it may still be storing the instances.
-	answered := status < http.StatusInternalServerError
+	answered := status >= http.StatusOK && status < http.StatusInternalServerError
 	count, err := requests.End(ctx, upload, answered, func(ctx context.Context) (int, error) {
 		count, _, err := orthancService.CountStudyInstances(ctx, qidoClient, targetURL.String(), upload.StudyInstanceUID)
 		return count, err
@@ -718,18 +729,21 @@ func (answer *heldAnswer) Write(body []byte) (int, error) {
 }
 
 // hold runs forward. The reverse proxy panics with ErrAbortHandler when
-// Orthanc's answer breaks off; the request must still be ended.
-func (answer *heldAnswer) hold(forward func()) {
+// Orthanc's answer breaks off, answered as 502; any other panic is returned
+// for the caller to raise once the request is ended. No answer is a 502 too.
+func (answer *heldAnswer) hold(forward func()) (failure interface{}) {
 	defer func() {
-		if failure := recover(); failure != nil {
-			if failure != http.ErrAbortHandler {
-				panic(failure)
-			}
+		failure = recover()
+		if failure != nil || answer.status == 0 {
 			answer.header, answer.status = http.Header{}, http.StatusBadGateway
 			answer.body.Reset()
 		}
+		if failure == http.ErrAbortHandler {
+			failure = nil
+		}
 	}()
 	forward()
+	return nil
 }
 
 func (answer *heldAnswer) send(w http.ResponseWriter) {

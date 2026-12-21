@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -241,6 +242,14 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 			return nil, errors.New(apiError.DatabaseError)
 		}
 	}
+	if service.waitForPurge(ctx, data.StudyInstanceUID) {
+		// The local copy found above may be gone: retrieve what is missing.
+		res, err = service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.UserID != nil)
+		if err != nil && err.Error() != apiError.DuplicateRecord {
+			log.Println(err)
+			return nil, err
+		}
+	}
 	if err != nil {
 		return nil, err // halt and proceed: the local copy is complete
 	}
@@ -277,6 +286,39 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 	}
 
 	return res, nil
+}
+
+// purgeWait bounds how long a retrieve waits for the purge of an expired
+// upload of the same study, purgePoll how often it looks.
+const (
+	purgeWait = 20 * time.Second
+	purgePoll = 200 * time.Millisecond
+)
+
+// waitForPurge reports whether an upload of the study was being purged, once
+// that purge ended. Call it after recording the tenant as owner: a purge that
+// starts later sees the owner and keeps the study. A purge that does not end
+// in time was interrupted; it is resumed later and then keeps the study too.
+func (service *OrthancCommandService) waitForPurge(ctx context.Context, studyInstanceUID string) bool {
+	if service.LiveUploads == nil {
+		return false
+	}
+	waited := false
+	for deadline := time.Now().Add(purgeWait); ; waited = true {
+		open, err := service.LiveUploads.SelectOpenUploads(ctx, []string{studyInstanceUID})
+		if err != nil {
+			log.Println("[study-uploads] cannot check for a purge of a retrieved study:", err)
+			return waited
+		}
+		if !slices.ContainsFunc(open, func(upload entity.StudyUpload) bool { return upload.Status == entity.UploadPurging }) || time.Now().After(deadline) {
+			return waited
+		}
+		select {
+		case <-ctx.Done():
+			return true
+		case <-time.After(purgePoll):
+		}
+	}
 }
 
 // TriggerDICOMEchoSCU trigger dicom echo scu

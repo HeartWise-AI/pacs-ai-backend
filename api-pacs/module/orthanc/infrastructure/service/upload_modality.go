@@ -27,8 +27,8 @@ var (
 	ErrUploadModalityInvalid = errors.New("invalid exam type")
 	// ErrUploadNotFound: no readable upload of the study the caller may change.
 	ErrUploadNotFound = errors.New("upload not found")
-	// ErrUploadNotChangeable: a tenant owns the study, or it holds instances
-	// the upload did not store.
+	// ErrUploadNotChangeable: a tenant owns the study, it holds instances the
+	// upload did not store, or the upload is still receiving instances.
 	ErrUploadNotChangeable = errors.New("upload cannot be changed")
 )
 
@@ -54,7 +54,7 @@ func (changer *UploadModality) orthanc() *UploadRetention {
 
 // ChangeModality sets the exam type of the caller's uploaded study (any
 // upload of the tenant with viewAll).
-func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, userID string, viewAll bool, studyInstanceUID, modality string) error {
+func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, userID string, viewAll bool, studyInstanceUID, modality string) (failure error) {
 	modality = strings.ToUpper(strings.TrimSpace(modality))
 	if !UploadModalities[modality] {
 		return ErrUploadModalityInvalid
@@ -78,6 +78,9 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	if upload == nil {
 		return ErrUploadNotFound
 	}
+	if upload.Status != entity.UploadLive {
+		return ErrUploadNotChangeable // what it stored is not known yet
+	}
 	owned, err := changer.Owners.SelectOwnedStudies(ctx, []string{studyInstanceUID})
 	if err != nil {
 		return err
@@ -94,37 +97,40 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 	if len(studies) == 0 {
 		return ErrUploadNotFound
 	}
-	if upload.InstanceCount > 0 && total > upload.InstanceCount {
+	if total > upload.InstanceCount {
 		return ErrUploadNotChangeable
 	}
 	// Orthanc stores the changed instances as new ones: the retention job must
 	// not purge the study meanwhile.
-	accepted, err := changer.Uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, time.Now()))
+	accepted, err := changer.Uploads.TransitionUpload(ctx, entity.ChangeUpload(upload.ID, time.Now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
-		return ErrUploadNotFound // expired or closed
+		return ErrUploadNotFound // expired, closed, or changing
 	}
 	if err != nil {
 		return err
 	}
+	modifyErr := errors.New("the exam type change did not finish")
+	defer func() { // on a panic too: the upload must not stay open
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		requests := &UploadRequests{Uploads: changer.Uploads, Owners: changer.Owners}
+		_, err := requests.End(endCtx, accepted, answeredByOrthanc(modifyErr), func(ctx context.Context) (int, error) {
+			_, count, err := orthanc.countStudy(ctx, studyInstanceUID)
+			return count, err
+		})
+		if errors.Is(err, ErrUploadRefused) && failure == nil {
+			failure = ErrUploadNotFound // it ended meanwhile
+		}
+		if err != nil {
+			log.Printf("[study-uploads] cannot settle upload %s after an exam type change: %v", upload.ID, err)
+		}
+	}()
 	modifyCtx, cancel := context.WithTimeout(ctx, entity.UploadRequestLimit)
 	defer cancel()
-	var modifyErr error
 	for _, id := range studies {
 		if modifyErr = changer.modify(modifyCtx, orthanc, id, modality); modifyErr != nil {
-			break
+			return modifyErr
 		}
-	}
-	endCtx, cancelEnd := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	defer cancelEnd()
-	requests := &UploadRequests{Uploads: changer.Uploads, Owners: changer.Owners}
-	if _, err := requests.End(endCtx, accepted, modifyErr == nil, func(ctx context.Context) (int, error) {
-		_, count, err := orthanc.countStudy(ctx, studyInstanceUID)
-		return count, err
-	}); err != nil {
-		log.Printf("[study-uploads] cannot settle upload %s after an exam type change: %v", upload.ID, err)
-	}
-	if modifyErr != nil {
-		return modifyErr
 	}
 	if changer.Audit != nil {
 		changer.Audit.LogUpload(ctx, UploadAuditEvent{
@@ -139,6 +145,13 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 		})
 	}
 	return nil
+}
+
+// answeredByOrthanc reports whether Orthanc itself ended a synchronous call,
+// so that it stores nothing more for it. A gateway answers 502 to 504 for it.
+func answeredByOrthanc(err error) bool {
+	var status orthancStatusError
+	return err == nil || (errors.As(err, &status) && (status.status < http.StatusBadGateway || status.status > http.StatusGatewayTimeout))
 }
 
 func (changer *UploadModality) modify(ctx context.Context, orthanc *UploadRetention, orthancID, modality string) error {

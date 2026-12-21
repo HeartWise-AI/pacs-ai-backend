@@ -81,6 +81,21 @@ func (visibility *UploadResultVisibility) ResultsVisible(ctx context.Context, te
 	return false, nil
 }
 
+// ResultsVisibleSQL is ResultsVisible as an SQL condition on the study UID
+// column of a list or export, for a user without uploads.view_all. The
+// statement binds :tenant_id and :results_viewer, the signed-in user's ID.
+// tenant_study_uploads_study_idx and the key of orthanc_tenant_studies serve it.
+func ResultsVisibleSQL(studyColumn string) string {
+	const uploads = `SELECT 1 FROM tenant_study_uploads upload
+		WHERE upload.tenant_id = :tenant_id AND upload.closed_reason IS DISTINCT FROM 'promoted' AND upload.study_instance_uid = `
+	return `(NOT EXISTS (` + uploads + studyColumn + `)
+		OR EXISTS (` + uploads + studyColumn + `
+			AND upload.uploaded_by_user_id = CAST(:results_viewer AS text) AND CAST(:results_viewer AS text) <> ''
+			AND upload.closed_reason IS DISTINCT FROM 'abandoned')
+		OR EXISTS (SELECT 1 FROM orthanc_tenant_studies owned
+			WHERE owned.tenant_id = :tenant_id AND owned.study_instance_uid = ` + studyColumn + `))`
+}
+
 // ownedByTenant: owned by some tenant, and readable by this one. The default
 // tenant's "unowned" rule needs no owner, so both hold only for the owner.
 func (visibility *UploadResultVisibility) ownedByTenant(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {

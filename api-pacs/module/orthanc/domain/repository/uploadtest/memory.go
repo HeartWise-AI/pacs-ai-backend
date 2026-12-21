@@ -35,6 +35,11 @@ func (store *Memory) Add(upload entity.StudyUpload) {
 			upload.Status = entity.UploadLive
 		}
 	}
+	if upload.LeaseUntil == nil && (upload.Status == entity.UploadReceiving || upload.Status == entity.UploadPurging) {
+		lapsed := upload.StatusChangedAt
+		upload.LeaseUntil = &lapsed
+	}
+	mustBeLegal(upload)
 	store.rows = append(store.rows, &upload)
 }
 
@@ -48,6 +53,27 @@ func (store *Memory) Get(id string) entity.StudyUpload {
 		}
 	}
 	return entity.StudyUpload{}
+}
+
+// mustBeLegal fails like the CHECK constraints of migration 000026.
+func mustBeLegal(row entity.StudyUpload) {
+	closed, receiving := row.Status == entity.UploadClosed, row.Status == entity.UploadReceiving
+	leased := receiving || row.Status == entity.UploadPurging
+	if !slices.Contains(entity.UploadStatuses, row.Status) ||
+		closed != (row.ClosedReason != "") || closed != (row.DeletedAt != nil) ||
+		row.InstanceCount < 0 || (row.Status == entity.UploadLive && row.InstanceCount == 0) ||
+		(row.Status == entity.UploadClaimed && row.InstanceCount != 0) ||
+		row.OpenRequests < 0 || (!receiving && row.OpenRequests != 0) ||
+		leased != (row.LeaseUntil != nil) || (!receiving && row.UncertainUntil != nil) {
+		panic(fmt.Sprintf("violates check constraint: %+v", row))
+	}
+}
+
+func later(current, next *time.Time) *time.Time {
+	if current == nil || (next != nil && next.After(*current)) {
+		return next
+	}
+	return current
 }
 
 func (store *Memory) filter(keep func(entity.StudyUpload) bool) []entity.StudyUpload {
@@ -90,8 +116,7 @@ func (store *Memory) ClaimUpload(_ context.Context, upload entity.StudyUpload) (
 			if row.StudyInstanceUID != upload.StudyInstanceUID || open != (row.Status != entity.UploadClosed) {
 				continue
 			}
-			if open || (row.TenantID == upload.TenantID && row.UploadedByUserID != upload.UploadedByUserID &&
-				row.ClosedReason != entity.UploadClosedAbandoned && row.ClosedReason != entity.UploadClosedPromoted) {
+			if open || (row.TenantID == upload.TenantID && row.HoldsStudyFrom(upload.UploadedByUserID)) {
 				return *row, false, nil
 			}
 		}
@@ -100,8 +125,13 @@ func (store *Memory) ClaimUpload(_ context.Context, upload entity.StudyUpload) (
 	created := entity.StudyUpload{
 		ID: fmt.Sprintf("upload-%d", store.counter), TenantID: upload.TenantID, StudyInstanceUID: upload.StudyInstanceUID,
 		UploadedByUserID: upload.UploadedByUserID, UploadedByName: upload.UploadedByName,
-		UploadedAt: upload.UploadedAt, ExpiresAt: upload.ExpiresAt, Status: entity.UploadClaimed, StatusChangedAt: upload.UploadedAt,
+		UploadedAt: upload.UploadedAt, ExpiresAt: upload.ExpiresAt, Status: upload.Status, StatusChangedAt: upload.UploadedAt,
+		InstanceCount: upload.InstanceCount, LeaseUntil: upload.LeaseUntil,
 	}
+	if created.Status == "" {
+		created.Status = entity.UploadClaimed
+	}
+	mustBeLegal(created)
 	store.rows = append(store.rows, &created)
 	return created, true, nil
 }
@@ -120,39 +150,45 @@ func (store *Memory) TransitionUpload(_ context.Context, change entity.UploadTra
 		if row.ID != change.ID {
 			continue
 		}
-		lapsed := row.ReceivingUntil != nil && !row.ReceivingUntil.After(change.At)
+		held := row.LeaseUntil != nil && row.LeaseUntil.After(change.At)
+		uncertain := row.UncertainUntil != nil && row.UncertainUntil.After(change.At)
 		expired := !row.ExpiresAt.After(change.At)
+		stored := row.InstanceCount > 0
 		if !slices.Contains(change.From, row.Status) ||
 			(change.Requests > 0 && expired) ||
-			(change.To == entity.UploadPurging && !expired) ||
-			(change.Reason == entity.UploadClosedAbandoned && row.InstanceCount != 0) ||
-			(change.SettledAfter != nil && (row.OpenRequests != 0 || row.AcceptedRequests != *change.SettledAfter)) ||
-			(change.Idle && row.Status == entity.UploadReceiving && !lapsed) {
+			(change.To == entity.UploadPurging && row.Status != entity.UploadPurging && !expired) ||
+			((change.Reason == entity.UploadClosedAbandoned || change.To == entity.UploadClaimed) && stored) ||
+			(change.To == entity.UploadLive && !stored && (change.InstanceCount == nil || *change.InstanceCount == 0)) ||
+			(change.SettledAfter != nil && (row.OpenRequests != 0 || row.AcceptedRequests != *change.SettledAfter || uncertain)) ||
+			(change.Idle && held) {
 			break
 		}
-		if row.Status != change.To {
-			row.StatusChangedAt = change.At
+		if row.Status == change.To {
+			row.LeaseUntil = later(row.LeaseUntil, change.Lease())
+		} else {
+			row.StatusChangedAt, row.LeaseUntil = change.At, change.Lease()
 		}
 		row.Status, row.ClosedReason = change.To, change.Reason
 		if change.To == entity.UploadClosed {
 			at := change.At
 			row.DeletedAt = &at
 		}
-		if change.InstanceCount != nil {
+		if change.InstanceCount != nil && *change.InstanceCount > 0 {
 			row.InstanceCount = *change.InstanceCount
 		}
 		if change.To == entity.UploadReceiving {
 			row.OpenRequests = max(row.OpenRequests+change.Requests, 0)
-		} else {
-			row.OpenRequests = 0
-		}
-		if change.Requests > 0 {
-			row.AcceptedRequests += change.Requests
-			until := change.At.Add(entity.UploadReceivingLease)
-			if row.ReceivingUntil == nil || until.After(*row.ReceivingUntil) {
-				row.ReceivingUntil = &until
+			if change.Uncertain {
+				row.UncertainUntil = later(row.UncertainUntil, change.Lease())
 			}
+		} else {
+			row.OpenRequests, row.UncertainUntil = 0, nil
 		}
+		row.AcceptedRequests += max(change.Requests, 0)
+		if change.Landed {
+			row.AcceptedRequests++
+		}
+		mustBeLegal(*row)
 		return *row, nil
 	}
 	return entity.StudyUpload{}, entity.ErrUploadTransitionLost
@@ -174,29 +210,31 @@ func (store *Memory) HasUploadsHiddenFrom(_ context.Context, tenantID, userID st
 }
 
 // SelectExpiredUploads implements the repository.
-func (store *Memory) SelectExpiredUploads(_ context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
+func (store *Memory) SelectExpiredUploads(_ context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
 	return first(store.filter(func(row entity.StudyUpload) bool {
-		return row.Status == entity.UploadLive && !row.ExpiresAt.After(now)
+		return row.Status == entity.UploadLive && !row.ExpiresAt.After(now) && !slices.Contains(skip, row.ID)
 	}), limit)
 }
 
 // SelectAbandonedUploads implements the repository.
-func (store *Memory) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
+func (store *Memory) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
 	return first(store.filter(func(row entity.StudyUpload) bool {
-		return row.Status == entity.UploadClaimed && !row.UploadedAt.After(startedBefore)
+		return row.Status == entity.UploadClaimed && !row.UploadedAt.After(startedBefore) && !slices.Contains(skip, row.ID)
 	}), limit)
 }
 
 // SelectIdleUploads implements the repository.
-func (store *Memory) SelectIdleUploads(_ context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
+func (store *Memory) SelectIdleUploads(_ context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
 	return first(store.filter(func(row entity.StudyUpload) bool {
-		return row.Status == entity.UploadReceiving && row.ReceivingUntil != nil && !row.ReceivingUntil.After(now)
+		return row.Status == entity.UploadReceiving && !row.LeaseUntil.After(now) && !slices.Contains(skip, row.ID)
 	}), limit)
 }
 
 // SelectPurgingUploads implements the repository.
-func (store *Memory) SelectPurgingUploads(_ context.Context, limit int) ([]entity.StudyUpload, error) {
-	return first(store.filter(func(row entity.StudyUpload) bool { return row.Status == entity.UploadPurging }), limit)
+func (store *Memory) SelectPurgingUploads(_ context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error) {
+	return first(store.filter(func(row entity.StudyUpload) bool {
+		return row.Status == entity.UploadPurging && !row.LeaseUntil.After(now) && !slices.Contains(skip, row.ID)
+	}), limit)
 }
 
 // CountUploadsByStatus implements the repository.
@@ -208,7 +246,7 @@ func (store *Memory) CountUploadsByStatus(_ context.Context, now time.Time) ([]e
 		for _, row := range store.filter(func(row entity.StudyUpload) bool { return row.Status == status }) {
 			count.Uploads++
 			if (status == entity.UploadPurging && row.StatusChangedAt.Before(before)) ||
-				(status == entity.UploadReceiving && row.ReceivingUntil != nil && row.ReceivingUntil.Before(before)) ||
+				(status == entity.UploadReceiving && row.LeaseUntil != nil && row.LeaseUntil.Before(before)) ||
 				(status == entity.UploadLive && row.ExpiresAt.Before(before)) ||
 				(status == entity.UploadClaimed && row.UploadedAt.Before(before.Add(-entity.AbandonedUploadAge))) {
 				count.Overdue++

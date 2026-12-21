@@ -270,8 +270,7 @@ func TestUploadIntoAStudyAlreadyInPACSAIIsRefused(t *testing.T) {
 		{
 			name: "study another tenant's user is uploading, not yet in Orthanc",
 			setup: func(workspace *uploadWorkspace, _ *pagedOrthanc, existing cachedInstance) {
-				upload, _, _ := workspace.uploads.ClaimUpload(context.Background(), entity.StudyUpload{TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute)})
-				_, _ = workspace.uploads.TransitionUpload(context.Background(), entity.SettleIdleUpload(upload.ID, 1, uploadTestNow))
+				workspace.uploads.Add(entity.StudyUpload{ID: "upload-b", TenantID: "tenant-b", StudyInstanceUID: existing.studyUID, UploadedByUserID: uploaderB.userID, UploadedAt: uploadTestNow.Add(-5 * time.Minute), InstanceCount: 1})
 			},
 			user: uploaderA,
 		},

@@ -25,6 +25,7 @@ type restOrthanc struct {
 	beforeStore func()
 	qidoDown    bool
 	deleteDown  bool
+	refuse      bool // STOW-RS stores nothing and answers 400
 }
 
 func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +39,10 @@ func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hook := store.beforeStore; r.Method == http.MethodPost && hook != nil {
 			store.beforeStore = nil
 			hook()
+		}
+		if r.Method == http.MethodPost && store.refuse {
+			http.Error(w, "cannot parse", http.StatusBadRequest)
+			return
 		}
 		store.pagedOrthanc.ServeHTTP(w, r)
 	case r.URL.Path == "/tools/lookup":
@@ -88,7 +93,7 @@ func newLifecycleWorkspace(t *testing.T) *lifecycleWorkspace {
 	t.Cleanup(upstream.Close)
 	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
 	return &lifecycleWorkspace{
-		uploadWorkspace: newUploadWorkspace(newOwners("tenant-a"), uploaderA, colleagueA, plainA, adminA),
+		uploadWorkspace: newUploadWorkspace(newOwners("tenant-a"), uploaderA, colleagueA, plainA, reviewerA, adminA),
 		store:           store, url: upstream.URL,
 	}
 }

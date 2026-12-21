@@ -114,12 +114,17 @@ func TestUploadResultVisibilitySQL(t *testing.T) {
 	}
 	check("user-a", true)
 	check("user-b", false)
-	for _, change := range []entity.UploadTransition{
-		entity.SettleIdleUpload(upload.ID, 1, start),
-		entity.PurgeUpload(upload.ID, start.Add(2*time.Hour)),
-		entity.FinishPurge(upload.ID, entity.UploadClosedDeleted, start.Add(2*time.Hour)),
+	for _, change := range []func() entity.UploadTransition{
+		func() entity.UploadTransition { return entity.AcceptUploadRequest(upload.ID, start) },
+		func() entity.UploadTransition { return entity.EndUploadRequest(upload.ID, true, start) },
+		func() entity.UploadTransition { return entity.SettleUpload(upload, 1, start) },
+		func() entity.UploadTransition { return entity.PurgeUpload(upload.ID, start.Add(2*time.Hour)) },
+		func() entity.UploadTransition {
+			return entity.FinishPurge(upload, entity.UploadClosedDeleted, start.Add(2*time.Hour))
+		},
 	} {
-		_, err := uploads.TransitionUpload(ctx, change)
+		var err error
+		upload, err = uploads.TransitionUpload(ctx, change())
 		require.NoError(t, err)
 	}
 	check("user-b", false) // expired: the default tenant's "unowned" rule does not open it

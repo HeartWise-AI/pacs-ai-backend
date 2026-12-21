@@ -17,10 +17,11 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// while no tenant owns them, any tenant: every one, closed ones included,
 	// but those promoted to their tenant.
 	SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
-	// ClaimUpload records a new upload of the study in state claimed. When
+	// ClaimUpload records a new upload of the study, claimed unless
+	// upload.Status is set (entity.LateUpload). When
 	// another upload holds the study (an open one, or a closed one of another
 	// user of the tenant) that one is returned with created false and nothing
-	// is written.
+	// is written; entity.ErrUploadTransitionLost when that one just let go.
 	ClaimUpload(ctx context.Context, upload entity.StudyUpload) (entity.StudyUpload, bool, error)
 	// TransitionUpload is the only writer of an upload's state. It applies the
 	// change if the upload is in one of the expected states and returns the
@@ -34,15 +35,17 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// to someone else: an upload the user may not see, or one purging or closed.
 	HasUploadsHiddenFrom(ctx context.Context, tenantID, userID string, viewAll bool) (bool, error)
 	// SelectExpiredUploads returns at most limit live uploads expired at now.
-	SelectExpiredUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error)
+	// This and the next three leave out the uploads with an ID in skip.
+	SelectExpiredUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error)
 	// SelectAbandonedUploads returns at most limit claimed uploads (nothing
 	// stored) that started at or before startedBefore.
-	SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error)
+	SelectAbandonedUploads(ctx context.Context, startedBefore time.Time, limit int, skip []string) ([]entity.StudyUpload, error)
 	// SelectIdleUploads returns at most limit uploads left in receiving past
-	// their ReceivingUntil.
-	SelectIdleUploads(ctx context.Context, now time.Time, limit int) ([]entity.StudyUpload, error)
-	// SelectPurgingUploads returns at most limit uploads being purged.
-	SelectPurgingUploads(ctx context.Context, limit int) ([]entity.StudyUpload, error)
+	// their LeaseUntil.
+	SelectIdleUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error)
+	// SelectPurgingUploads returns at most limit uploads left in purging past
+	// their LeaseUntil.
+	SelectPurgingUploads(ctx context.Context, now time.Time, limit int, skip []string) ([]entity.StudyUpload, error)
 	// CountUploadsByStatus counts the uploads in each state at now.
 	CountUploadsByStatus(ctx context.Context, now time.Time) ([]entity.UploadStateCount, error)
 }

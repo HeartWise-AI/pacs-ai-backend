@@ -80,56 +80,41 @@ func (job *UploadRetention) client() *http.Client {
 func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport, error) {
 	var report UploadRetentionReport
 	for _, step := range []struct {
-		name string
-		next func(limit int) ([]entity.StudyUpload, error)
-		// handle reports whether the upload left the state the step selects.
-		handle func(upload entity.StudyUpload) (bool, error)
+		name   string
+		next   func(limit int, skip []string) ([]entity.StudyUpload, error)
+		handle func(upload entity.StudyUpload) error
 	}{
 		{
 			name: "finish the purge of",
-			next: func(limit int) ([]entity.StudyUpload, error) { return job.Uploads.SelectPurgingUploads(ctx, limit) },
-			handle: func(upload entity.StudyUpload) (bool, error) {
-				report.Resumed++
-				err := job.purge(ctx, upload, &report)
-				return err == nil, err
+			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
+				return job.Uploads.SelectPurgingUploads(ctx, job.now(), limit, skip)
+			},
+			handle: func(upload entity.StudyUpload) error {
+				return job.takeAndPurge(ctx, entity.ResumePurge(upload.ID, job.now()), &report.Resumed, &report)
 			},
 		},
 		{
 			name: "settle",
-			next: func(limit int) ([]entity.StudyUpload, error) {
-				return job.Uploads.SelectIdleUploads(ctx, job.now(), limit)
+			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
+				return job.Uploads.SelectIdleUploads(ctx, job.now(), limit, skip)
 			},
-			handle: func(upload entity.StudyUpload) (bool, error) {
-				err := job.settle(ctx, upload, &report)
-				return err == nil, err
-			},
+			handle: func(upload entity.StudyUpload) error { return job.settle(ctx, upload, &report) },
 		},
 		{
 			name: "expire",
-			next: func(limit int) ([]entity.StudyUpload, error) {
-				return job.Uploads.SelectExpiredUploads(ctx, job.now(), limit)
+			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
+				return job.Uploads.SelectExpiredUploads(ctx, job.now(), limit, skip)
 			},
-			handle: func(upload entity.StudyUpload) (bool, error) {
-				purging, err := job.Uploads.TransitionUpload(ctx, entity.PurgeUpload(upload.ID, job.now()))
-				if errors.Is(err, entity.ErrUploadTransitionLost) {
-					return true, nil // promoted, or taken by another pass
-				}
-				if err != nil {
-					return false, err
-				}
-				report.Expired++
-				return true, job.purge(ctx, purging, &report)
+			handle: func(upload entity.StudyUpload) error {
+				return job.takeAndPurge(ctx, entity.PurgeUpload(upload.ID, job.now()), &report.Expired, &report)
 			},
 		},
 		{
 			name: "close abandoned",
-			next: func(limit int) ([]entity.StudyUpload, error) {
-				return job.Uploads.SelectAbandonedUploads(ctx, job.now().Add(-entity.AbandonedUploadAge), limit)
+			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
+				return job.Uploads.SelectAbandonedUploads(ctx, job.now().Add(-entity.AbandonedUploadAge), limit, skip)
 			},
-			handle: func(upload entity.StudyUpload) (bool, error) {
-				err := job.abandon(ctx, upload, &report)
-				return err == nil, err
-			},
+			handle: func(upload entity.StudyUpload) error { return job.abandon(ctx, upload, &report) },
 		},
 	} {
 		if err := job.sweep(step.name, step.next, step.handle, &report); err != nil {
@@ -139,31 +124,45 @@ func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport,
 	return report, nil
 }
 
-// sweep handles every upload next returns, a batch at a time.
-func (job *UploadRetention) sweep(name string, next func(int) ([]entity.StudyUpload, error), handle func(entity.StudyUpload) (bool, error), report *UploadRetentionReport) error {
+// sweep handles every upload next returns, a batch at a time and each once:
+// one that fails neither is tried again in this pass nor hides those after it.
+func (job *UploadRetention) sweep(name string, next func(int, []string) ([]entity.StudyUpload, error), handle func(entity.StudyUpload) error, report *UploadRetentionReport) error {
 	batch := job.BatchSize
 	if batch <= 0 {
 		batch = 100
 	}
+	tried := []string{}
 	for {
-		uploads, err := next(batch)
+		uploads, err := next(batch, tried)
 		if err != nil {
 			return err
 		}
-		moved := false
 		for _, upload := range uploads {
-			gone, err := handle(upload)
-			if err != nil {
+			tried = append(tried, upload.ID)
+			if err := handle(upload); err != nil {
 				report.Failed++
 				log.Printf("[study-uploads] cannot %s upload %s: %v", name, upload.ID, err)
 			}
-			moved = moved || gone
 		}
-		// A full batch that moved nothing would be read again as is.
-		if len(uploads) < batch || !moved {
+		if len(uploads) < batch {
 			return nil
 		}
 	}
+}
+
+// takeAndPurge purges the upload if this pass gets hold of it.
+func (job *UploadRetention) takeAndPurge(ctx context.Context, take entity.UploadTransition, taken *int, report *UploadRetentionReport) error {
+	upload, err := job.Uploads.TransitionUpload(ctx, take)
+	if errors.Is(err, entity.ErrUploadTransitionLost) {
+		return nil // promoted, or taken by another pass
+	}
+	if err != nil {
+		return err
+	}
+	*taken++
+	ctx, cancel := context.WithTimeout(ctx, entity.UploadPurgeLimit)
+	defer cancel()
+	return job.purge(ctx, upload, report)
 }
 
 // countStudy returns the Orthanc studies with the UID and their instances.
@@ -200,7 +199,7 @@ func (job *UploadRetention) settle(ctx context.Context, upload entity.StudyUploa
 	if err != nil {
 		return err
 	}
-	_, err = job.Uploads.TransitionUpload(ctx, entity.SettleIdleUpload(upload.ID, total, job.now()))
+	_, err = job.Uploads.TransitionUpload(ctx, entity.SettleIdleUpload(upload, total, job.now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
 		return nil // a new request was accepted, or the upload was closed
 	}
@@ -210,42 +209,42 @@ func (job *UploadRetention) settle(ctx context.Context, upload entity.StudyUploa
 	return err
 }
 
-// abandon closes a claimed upload, unless Orthanc does hold its instances.
+// abandon closes a claimed upload. Nothing was stored through it: images
+// Orthanc holds for the study came some other way and are left alone, neither
+// shown to the uploader nor deleted, until a tenant retrieves the study.
 func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
 	_, total, err := job.countStudy(ctx, upload.StudyInstanceUID)
 	if err != nil {
 		return err
 	}
-	change := entity.AbandonUpload(upload.ID, job.now())
-	if total > 0 {
-		change = entity.SettleIdleUpload(upload.ID, total, job.now())
-	}
-	if _, err := job.Uploads.TransitionUpload(ctx, change); err != nil {
+	if _, err := job.Uploads.TransitionUpload(ctx, entity.AbandonUpload(upload.ID, job.now())); err != nil {
 		if errors.Is(err, entity.ErrUploadTransitionLost) {
 			return nil // its uploader is storing instances after all
 		}
 		return err
 	}
-	if total > 0 {
-		report.Repaired++
-		return nil
-	}
 	report.Abandoned++
+	event := uploadAuditEvent(UploadEventAbandoned, upload)
+	if total > 0 {
+		event.Reason = fmt.Sprintf("study holds %d instances the upload did not store", total)
+	}
 	if job.Audit != nil {
-		job.Audit.LogUpload(ctx, uploadAuditEvent(UploadEventAbandoned, upload))
+		job.Audit.LogUpload(ctx, event)
 	}
 	return nil
 }
 
 // purge deletes the study of a purging upload from Orthanc and closes the
 // upload. On an error it stays in purging and the next pass starts over.
+//
+// The owners are read after the upload became purging, and again before each
+// deletion. A retrieve records its owner first and looks for a purge next
+// (OrthancCommandService.waitForPurge), so either this keeps the study, or
+// the retrieve waits and fetches it again.
 func (job *UploadRetention) purge(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
-	owned, err := job.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
-	if err != nil {
-		return err
-	}
-	if len(owned) > 0 {
-		return job.finish(ctx, upload, entity.UploadClosedKept, "owned by a tenant", report)
+	owned := func() (bool, error) {
+		owners, err := job.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
+		return len(owners) > 0, err
 	}
 	studies, total, err := job.countStudy(ctx, upload.StudyInstanceUID)
 	if err != nil {
@@ -254,11 +253,21 @@ func (job *UploadRetention) purge(ctx context.Context, upload entity.StudyUpload
 	if len(studies) == 0 {
 		return job.finish(ctx, upload, entity.UploadClosedMissing, "", report)
 	}
+	if kept, err := owned(); err != nil {
+		return err
+	} else if kept {
+		return job.finish(ctx, upload, entity.UploadClosedKept, "owned by a tenant", report)
+	}
 	if total > upload.InstanceCount {
 		return job.finish(ctx, upload, entity.UploadClosedKept,
 			fmt.Sprintf("study holds %d instances, upload stored %d", total, upload.InstanceCount), report)
 	}
 	for _, id := range studies {
+		if kept, err := owned(); err != nil {
+			return err
+		} else if kept {
+			return job.finish(ctx, upload, entity.UploadClosedKept, "owned by a tenant", report)
+		}
 		if err := job.deleteStudy(ctx, id); err != nil {
 			return err
 		}
@@ -274,10 +283,9 @@ func (job *UploadRetention) purge(ctx context.Context, upload entity.StudyUpload
 }
 
 func (job *UploadRetention) finish(ctx context.Context, upload entity.StudyUpload, closed entity.UploadClosedReason, detail string, report *UploadRetentionReport) error {
-	_, err := job.Uploads.TransitionUpload(ctx, entity.FinishPurge(upload.ID, closed, job.now()))
+	_, err := job.Uploads.TransitionUpload(ctx, entity.FinishPurge(upload, closed, job.now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
-		log.Printf("[study-uploads] upload %s was closed by someone else during its purge", upload.ID)
-		return nil
+		return errors.New("instances landed during the purge")
 	}
 	if err != nil {
 		return err

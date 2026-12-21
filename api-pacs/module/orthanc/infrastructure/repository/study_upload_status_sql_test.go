@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,13 +56,13 @@ func uploadScratchDatabase(t *testing.T, migrations ...string) *postgresql.Postg
 var uploadMigrations = []string{"000017_add_orthanc_tenant_studies.up.sql", "000018_add_tenant_study_uploads.up.sql", "000026_study_upload_status.up.sql"}
 
 const insertUploadRowSQL = `INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_at, expires_at,
-    instance_count, deleted_at, status, closed_reason, status_changed_at, open_requests, accepted_requests, receiving_until)
-VALUES ($1, $2, 'u1', $3, $4, $5, $6, $7, NULLIF($8, ''), $3, $9, $10, $11) RETURNING id`
+    instance_count, deleted_at, status, closed_reason, status_changed_at, open_requests, accepted_requests, lease_until, uncertain_until)
+VALUES ($1, $2, 'u1', $3, $4, $5, $6, $7, NULLIF($8, ''), $3, $9, $10, $11, $12) RETURNING id`
 
 func insertUploadRow(db *postgresql.PostgreSQLDBHandler, upload entity.StudyUpload) (string, error) {
 	var id string
 	err := db.Conn.QueryRow(insertUploadRowSQL, "tenant-a", upload.StudyInstanceUID, upload.UploadedAt, upload.ExpiresAt, upload.InstanceCount,
-		upload.DeletedAt, string(upload.Status), string(upload.ClosedReason), upload.OpenRequests, upload.AcceptedRequests, upload.ReceivingUntil).Scan(&id)
+		upload.DeletedAt, string(upload.Status), string(upload.ClosedReason), upload.OpenRequests, upload.AcceptedRequests, upload.LeaseUntil, upload.UncertainUntil).Scan(&id)
 	return id, err
 }
 
@@ -72,13 +73,27 @@ func uploadIn(status entity.UploadStatus, study string, now time.Time) entity.St
 	lapsed := now.Add(-time.Minute)
 	switch status {
 	case entity.UploadReceiving:
-		upload.OpenRequests, upload.AcceptedRequests, upload.ReceivingUntil = 1, 1, &lapsed
-	case entity.UploadLive, entity.UploadPurging:
+		upload.OpenRequests, upload.AcceptedRequests, upload.LeaseUntil = 1, 1, &lapsed
+	case entity.UploadLive:
 		upload.InstanceCount, upload.AcceptedRequests = 2, 1
+	case entity.UploadPurging:
+		upload.InstanceCount, upload.AcceptedRequests, upload.LeaseUntil = 2, 1, &lapsed
 	case entity.UploadClosed:
 		upload.DeletedAt, upload.ClosedReason = &lapsed, entity.UploadClosedDeleted
 	}
 	return upload
+}
+
+// reasonFrom returns a reason an upload in the state may be closed for.
+func reasonFrom(status entity.UploadStatus) entity.UploadClosedReason {
+	switch status {
+	case entity.UploadClaimed, entity.UploadReceiving:
+		return entity.UploadClosedAbandoned
+	case entity.UploadLive:
+		return entity.UploadClosedPromoted
+	default:
+		return entity.UploadClosedKept
+	}
 }
 
 // Every (from, to) pair against PostgreSQL: only the table's transitions
@@ -118,9 +133,11 @@ func TestUploadTransitionsSQL(t *testing.T) {
 		require.Equal(t, want.AcceptedRequests, got.AcceptedRequests, name)
 		require.True(t, want.StatusChangedAt.Equal(got.StatusChangedAt), name)
 		require.Equal(t, want.DeletedAt == nil, got.DeletedAt == nil, name)
-		require.Equal(t, want.ReceivingUntil == nil, got.ReceivingUntil == nil, name)
-		if want.ReceivingUntil != nil {
-			require.True(t, want.ReceivingUntil.Equal(*got.ReceivingUntil), name)
+		for _, times := range [][2]*time.Time{{want.LeaseUntil, got.LeaseUntil}, {want.UncertainUntil, got.UncertainUntil}} {
+			require.Equal(t, times[0] == nil, times[1] == nil, name)
+			if times[0] != nil {
+				require.True(t, times[0].Equal(*times[1]), name)
+			}
 		}
 		return wantErr
 	}
@@ -141,7 +158,7 @@ func TestUploadTransitionsSQL(t *testing.T) {
 			case entity.UploadPurging:
 				before.ExpiresAt = now
 			case entity.UploadClosed:
-				change.Reason = entity.UploadClosedKept
+				change.Reason, change.Idle = reasonFrom(from), true
 			}
 			name := fmt.Sprintf("%s to %s", from, to)
 			// asked for directly: refused before the database when not in the table
@@ -154,7 +171,9 @@ func TestUploadTransitionsSQL(t *testing.T) {
 			}
 			// asked for as every writer does, from the states the table allows:
 			// the conditional UPDATE matches no row in any other state
-			change.From = entity.UploadSources(to)
+			change.From = slices.DeleteFunc(entity.UploadSources(to), func(source entity.UploadStatus) bool {
+				return to == entity.UploadClosed && reasonFrom(source) != change.Reason
+			})
 			err = try(name, before, change)
 			if from.CanBecome(to) {
 				require.NoError(t, err, name)
@@ -168,28 +187,47 @@ func TestUploadTransitionsSQL(t *testing.T) {
 	for _, from := range entity.UploadStatuses {
 		for _, expires := range []time.Duration{-time.Minute, time.Hour} {
 			for _, leaseLeft := range []time.Duration{-time.Minute, time.Minute} {
-				for _, open := range []int{0, 1, 2} {
+				for open := range 6 {
 					before := uploadIn(from, "", now)
 					before.ExpiresAt = now.Add(expires)
+					until := now.Add(leaseLeft)
 					if from == entity.UploadReceiving {
-						until := now.Add(leaseLeft)
-						before.ReceivingUntil, before.OpenRequests = &until, open
+						before.LeaseUntil, before.OpenRequests = &until, open%3
+						if open >= 3 { // had stored something, and one request was not answered
+							before.InstanceCount, before.UncertainUntil = 4, &until
+						}
 					}
+					if from == entity.UploadPurging {
+						before.LeaseUntil = &until
+					}
+					outdated := before
+					outdated.AcceptedRequests--
 					for name, change := range map[string]entity.UploadTransition{
 						"accept":            entity.AcceptUploadRequest("x", now),
-						"end":               entity.EndUploadRequest("x", now),
+						"change":            entity.ChangeUpload("x", now),
+						"end":               entity.EndUploadRequest("x", true, now),
+						"end, unanswered":   entity.EndUploadRequest("x", false, now),
+						"nothing yet":       entity.CountUploadInProgress("x", 0, now),
 						"progress":          entity.CountUploadInProgress("x", 5, now),
-						"settle":            entity.SettleUpload("x", 5, 1, now),
-						"settle, outdated":  entity.SettleUpload("x", 5, 0, now),
-						"settle empty":      entity.SettleUpload("x", 0, 1, now),
-						"settle idle":       entity.SettleIdleUpload("x", 5, now),
-						"settle idle empty": entity.SettleIdleUpload("x", 0, now),
+						"settle":            entity.SettleUpload(before, 5, now),
+						"settle, outdated":  entity.SettleUpload(outdated, 5, now),
+						"settle empty":      entity.SettleUpload(before, 0, now),
+						"settle idle":       entity.SettleIdleUpload(before, 5, now),
+						"settle idle empty": entity.SettleIdleUpload(before, 0, now),
 						"purge":             entity.PurgeUpload("x", now),
-						"finish purge":      entity.FinishPurge("x", entity.UploadClosedDeleted, now),
+						"resume purge":      entity.ResumePurge("x", now),
+						"land":              entity.LandDuringPurge("x", now),
+						"finish purge":      entity.FinishPurge(before, entity.UploadClosedDeleted, now),
+						"finish, landed":    entity.FinishPurge(outdated, entity.UploadClosedDeleted, now),
 						"abandon":           entity.AbandonUpload("x", now),
 						"promote":           entity.PromoteUpload("x", now),
 					} {
+						// "x" may be read as settled empty or not: the row decides
 						_ = try(fmt.Sprintf("%s from %s, expires %s, lease %s, open %d", name, from, expires, leaseLeft, open), before, change)
+						if open >= 3 && change.To == entity.UploadLive {
+							change.To, change.InstanceCount, change.From = entity.UploadClaimed, new(int), []entity.UploadStatus{entity.UploadReceiving}
+							require.ErrorIs(t, try(name+", as if empty", before, change), entity.ErrUploadTransitionLost)
+						}
 					}
 				}
 			}
@@ -212,6 +250,9 @@ func TestIllegalUploadRowsAreRefusedByTheDatabase(t *testing.T) {
 		"live with open requests":  func(row *entity.StudyUpload) { row.OpenRequests = 1 },
 		"claimed with instances":   func(row *entity.StudyUpload) { row.Status = entity.UploadClaimed },
 		"receiving without an end": func(row *entity.StudyUpload) { row.Status = entity.UploadReceiving },
+		"purging without an end":   func(row *entity.StudyUpload) { row.Status = entity.UploadPurging },
+		"live with a lease":        func(row *entity.StudyUpload) { row.LeaseUntil = &now },
+		"live but uncertain":       func(row *entity.StudyUpload) { row.UncertainUntil = &now },
 		"closed without a reason":  func(row *entity.StudyUpload) { row.Status, row.DeletedAt = entity.UploadClosed, &now },
 		"closed without a date": func(row *entity.StudyUpload) {
 			row.Status, row.ClosedReason = entity.UploadClosed, entity.UploadClosedKept
@@ -219,7 +260,9 @@ func TestIllegalUploadRowsAreRefusedByTheDatabase(t *testing.T) {
 		"closed for an unknown reason": func(row *entity.StudyUpload) {
 			row.Status, row.DeletedAt, row.ClosedReason = entity.UploadClosed, &now, "other"
 		},
-		"negative count": func(row *entity.StudyUpload) { row.Status, row.InstanceCount = entity.UploadPurging, -1 },
+		"negative count": func(row *entity.StudyUpload) {
+			row.Status, row.InstanceCount, row.LeaseUntil = entity.UploadPurging, -1, &now
+		},
 	}
 	for name, spoil := range cases {
 		row := uploadIn(entity.UploadLive, "1.2.27.99", now)
@@ -265,7 +308,7 @@ func TestStudyUploadStatusMigration(t *testing.T) {
 		}
 		return out
 	}
-	want := map[string]string{"claimed": "claimed", "live": "live", "expired": "live", "negative": "claimed",
+	want := map[string]string{"claimed": "receiving", "live": "live", "expired": "live", "negative": "receiving",
 		"abandoned": "closed:abandoned", "purged": "closed:legacy", "purged-empty": "closed:legacy"}
 	up, down := migrationSQL(t, "000026_study_upload_status.up.sql"), migrationSQL(t, "000026_study_upload_status.down.sql")
 	_, err := db.Conn.Exec(up)
@@ -279,7 +322,7 @@ func TestStudyUploadStatusMigration(t *testing.T) {
 		UploadedAt: start.Add(800 * time.Hour), ExpiresAt: start.Add(1600 * time.Hour)})
 	require.NoError(t, err)
 	require.True(t, created)
-	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(time.Hour), 10)
+	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(time.Hour), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, expired, 1)
 	_, err = uploads.TransitionUpload(ctx, entity.PurgeUpload(expired[0].ID, start.Add(time.Hour)))
@@ -366,7 +409,7 @@ func TestUploadSweepsAndLookupsUseAnIndex(t *testing.T) {
 	} {
 		var plan []string
 		require.NoError(t, db.Query("EXPLAIN "+query, map[string]interface{}{
-			"now": now, "started_before": now, "limit": 100, "study_instance_uids": "{1.2.29.7}",
+			"now": now, "started_before": now, "limit": 100, "skip": "{}", "study_instance_uids": "{1.2.29.7}",
 		}, &plan), name)
 		require.NotContains(t, strings.Join(plan, "\n"), "Seq Scan", name)
 	}
@@ -379,4 +422,102 @@ func TestUploadSweepsAndLookupsUseAnIndex(t *testing.T) {
 	require.ElementsMatch(t, []entity.UploadStateCount{
 		{Status: entity.UploadClosed, Uploads: 20000}, {Status: entity.UploadPurging, Uploads: 1, Overdue: 1},
 	}, counts)
+}
+
+// The build before 000026 may still answer requests when the migration runs:
+// none of its writes may leave a private upload uncounted, unpurged or open to
+// the default tenant. The statements are that build's.
+func TestTheBuildBeforeTheStatusColumnOnTheNewSchema(t *testing.T) {
+	const (
+		oldCount = `UPDATE tenant_study_uploads SET instance_count = $2 WHERE study_instance_uid = $1 AND deleted_at IS NULL`
+		oldClose = `UPDATE tenant_study_uploads SET deleted_at = now() WHERE study_instance_uid = $1 AND deleted_at IS NULL`
+		oldClaim = `INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name, uploaded_at, expires_at, instance_count)
+			VALUES ('tenant-a', $1, 'u1', '', now(), now(), 0) ON CONFLICT (tenant_id, study_instance_uid) DO UPDATE SET deleted_at = NULL`
+	)
+	db := uploadScratchDatabase(t, uploadMigrations[:2]...)
+	for study, count := range map[string]int{"first": 0, "continued": 2, "expired": 2} {
+		_, err := db.Conn.Exec(`INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_at, expires_at, instance_count)
+			VALUES ('tenant-a', $1, 'u1', now() - interval '2 hours', now() + interval '1 day', $2)`, study, count)
+		require.NoError(t, err)
+	}
+	_, err := db.Conn.Exec(migrationSQL(t, "000026_study_upload_status.up.sql"))
+	require.NoError(t, err)
+
+	_, err = db.Conn.Exec(oldCount, "first", 4)
+	require.NoError(t, err, "a first request accepted before the migration records its count")
+	_, err = db.Conn.Exec(oldCount, "continued", 5)
+	require.NoError(t, err)
+	_, err = db.Conn.Exec(oldClaim, "another")
+	require.ErrorContains(t, err, "ON CONFLICT", "a new upload fails before anything is stored")
+	_, err = db.Conn.Exec(oldClose, "expired")
+	require.ErrorContains(t, err, "tenant_study_uploads_closed_check", "the row stays for the new build to purge")
+
+	ctx := context.Background()
+	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
+	open, err := uploads.SelectOpenUploads(ctx, []string{"first", "continued", "expired"})
+	require.NoError(t, err)
+	require.Len(t, open, 3)
+	for _, upload := range open {
+		require.Equal(t, map[string]entity.UploadStatus{"first": entity.UploadReceiving, "continued": entity.UploadLive, "expired": entity.UploadLive}[upload.StudyInstanceUID], upload.Status)
+	}
+	later := time.Now().Add(entity.UploadReceivingLease + time.Minute)
+	idle, err := uploads.SelectIdleUploads(ctx, later, 10, nil)
+	require.NoError(t, err)
+	require.Len(t, idle, 1, "counted again by the new build")
+	settled, err := uploads.TransitionUpload(ctx, entity.SettleIdleUpload(idle[0], 6, later))
+	require.NoError(t, err)
+	require.Equal(t, 6, settled.InstanceCount)
+
+	// back down while an upload is receiving: its count is not to be trusted
+	_, err = uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(settled.ID, later))
+	require.NoError(t, err)
+	_, err = db.Conn.Exec(migrationSQL(t, "000026_study_upload_status.down.sql"))
+	require.NoError(t, err)
+	var counts []int
+	require.NoError(t, db.Conn.Select(&counts, `SELECT instance_count FROM tenant_study_uploads WHERE deleted_at IS NULL ORDER BY study_instance_uid`))
+	require.Equal(t, []int{5, 2, 0}, counts, "the previous build recounts the one still receiving")
+}
+
+// The SQL condition of the lists and exports answers like ResultsVisible.
+func TestResultsVisibleSQLAnswersLikeResultsVisible(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
+	owners := &OrthancTenantStudyRepository{PostgresSQLDBHandlerInterface: db, DefaultTenantID: "tenant-a"}
+	visibility := &UploadResultVisibility{Owners: owners, Uploads: uploads}
+	studies := []string{"no-upload"}
+	for _, owner := range []string{"", "tenant-a", "tenant-b"} {
+		for _, status := range entity.UploadStatuses {
+			for _, reason := range []entity.UploadClosedReason{entity.UploadClosedAbandoned, entity.UploadClosedDeleted, entity.UploadClosedPromoted} {
+				study := fmt.Sprintf("%s/%s/%s", owner, status, reason)
+				row := uploadIn(status, study, now)
+				if status == entity.UploadClosed {
+					row.ClosedReason = reason
+				}
+				_, err := insertUploadRow(db, row)
+				require.NoError(t, err)
+				if owner != "" {
+					_, err := db.Conn.Exec("INSERT INTO orthanc_tenant_studies (tenant_id, study_instance_uid) VALUES ($1, $2)", owner, study)
+					require.NoError(t, err)
+				}
+				studies = append(studies, study)
+			}
+		}
+	}
+	hidden := 0
+	for _, user := range []string{"u1", "u2", ""} {
+		ctx := resultViewer(user, iamEntity.UserRole)
+		for _, study := range studies {
+			want, err := visibility.ResultsVisible(ctx, "tenant-a", study)
+			require.NoError(t, err)
+			var got []bool
+			require.NoError(t, db.Query("SELECT "+ResultsVisibleSQL("listed.uid")+" FROM (SELECT CAST(:study AS text) AS uid) listed",
+				map[string]interface{}{"tenant_id": "tenant-a", "results_viewer": user, "study": study}, &got))
+			require.Equal(t, []bool{want}, got, "%s for %q", study, user)
+			if !want {
+				hidden++
+			}
+		}
+	}
+	require.NotZero(t, hidden)
 }

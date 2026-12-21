@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,26 +85,109 @@ func TestAnInterruptedPurgeIsFinishedByTheNextPass(t *testing.T) {
 	}
 }
 
-// The tenant retrieves the study while its upload is being purged.
-func TestAPromotionDuringThePurgeWins(t *testing.T) {
-	const study = "1.2.826.0.1.3680043.10.543.99"
-	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
-	server := httptest.NewServer(&retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}})
-	defer server.Close()
-	uploads := &uploadtest.Memory{}
-	uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader", ExpiresAt: now, InstanceCount: 2})
-	uploads.BeforeTransition = func(change entity.UploadTransition) {
-		if change.Reason == entity.UploadClosedMissing {
-			uploads.BeforeTransition = nil
-			_, err := uploads.TransitionUpload(context.Background(), entity.PromoteUpload("u1", now))
+// purgeStage is an expired upload of two instances and a retention job at now.
+type purgeStage struct {
+	uploads *uploadtest.Memory
+	owners  *syncStore
+	orthanc *retentionOrthanc
+	job     *UploadRetention
+	now     time.Time
+}
+
+const purgedStudy = "1.2.826.0.1.3680043.10.543.99"
+
+func newPurgeStage(t *testing.T, onRequest func(*http.Request)) *purgeStage {
+	stage := &purgeStage{uploads: &uploadtest.Memory{}, owners: newSyncStore(), now: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC),
+		orthanc: &retentionOrthanc{studies: map[string]string{"o-1": purgedStudy}, instances: map[string]int{"o-1": 2}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest(r)
+		}
+		stage.orthanc.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	stage.uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: purgedStudy, UploadedByUserID: "uploader", ExpiresAt: stage.now, InstanceCount: 2})
+	stage.job = &UploadRetention{Uploads: stage.uploads, Owners: stage.owners, OrthancBaseURL: server.URL, Audit: &auditSink{}, Now: func() time.Time { return stage.now }}
+	return stage
+}
+
+// The tenant retrieves the study after its purge began and before Orthanc
+// deletes it: the study is kept, and the promotion does not end the purge.
+func TestARetrieveDuringAPurgeKeepsTheStudy(t *testing.T) {
+	ctx := context.Background()
+	var stage *purgeStage
+	stage = newPurgeStage(t, func(r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/statistics") {
+			require.NoError(t, stage.owners.InsertTenantStudy(ctx, "tenant-a", purgedStudy))
+			_, err := stage.uploads.TransitionUpload(ctx, entity.PromoteUpload("u1", stage.now))
+			require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
+		}
+	})
+	report, err := stage.job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Kept)
+	require.Empty(t, stage.orthanc.deleted)
+	require.Equal(t, entity.UploadClosedKept, stage.uploads.Get("u1").ClosedReason)
+}
+
+// A second api-pacs starts, and runs its first pass, during a purge.
+func TestAPurgeUnderWayIsNotTakenOver(t *testing.T) {
+	ctx := context.Background()
+	var stage *purgeStage
+	var second UploadRetentionReport
+	stage = newPurgeStage(t, func(r *http.Request) {
+		if r.Method == http.MethodDelete {
+			var err error
+			second, err = stage.job.RunOnce(ctx)
 			require.NoError(t, err)
 		}
-	}
-	audit := &auditSink{}
-	job := &UploadRetention{Uploads: uploads, Owners: newSyncStore(), OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }}
-	report, err := job.RunOnce(context.Background())
+	})
+	report, err := stage.job.RunOnce(ctx)
 	require.NoError(t, err)
-	require.Zero(t, report.Failed+report.Missing)
-	require.Equal(t, entity.UploadClosedPromoted, uploads.Get("u1").ClosedReason)
-	require.Empty(t, audit.events)
+	require.Equal(t, UploadRetentionReport{}, second)
+	require.Equal(t, 1, report.Deleted)
+	require.Equal(t, entity.UploadClosedDeleted, stage.uploads.Get("u1").ClosedReason)
+}
+
+// Uploads that cannot be purged are tried once a pass and do not keep the job
+// from those behind them.
+func TestFailingUploadsDoNotStarveTheOthers(t *testing.T) {
+	stage := newPurgeStage(t, nil)
+	requests := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		requests[string(body)]++
+		if strings.HasPrefix(string(body), "failing") {
+			http.Error(w, "broken", http.StatusInternalServerError)
+			return
+		}
+		stage.orthanc.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	stage.job.OrthancBaseURL, stage.job.BatchSize = server.URL, 2
+	for _, id := range []string{"1", "2", "3"} {
+		at := stage.now.Add(-time.Hour) // before u1
+		for step, upload := range map[string]entity.StudyUpload{
+			"purge":  {Status: entity.UploadPurging, InstanceCount: 1, LeaseUntil: &at},
+			"settle": {Status: entity.UploadReceiving, LeaseUntil: &at},
+			"claim":  {Status: entity.UploadClaimed},
+		} {
+			upload.ID, upload.StudyInstanceUID, upload.TenantID, upload.ExpiresAt = step+id, "failing-"+step+id, "tenant-a", at
+			upload.UploadedAt = stage.now.Add(time.Minute - 2*time.Hour)
+			stage.uploads.Add(upload)
+		}
+	}
+	stage.uploads.Add(entity.StudyUpload{ID: "resumable", TenantID: "tenant-a", StudyInstanceUID: "gone", UploadedByUserID: "uploader",
+		Status: entity.UploadPurging, InstanceCount: 1, ExpiresAt: stage.now, UploadedAt: stage.now.Add(-4 * time.Hour)})
+	report, err := stage.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 9, report.Failed)
+	require.Equal(t, entity.UploadClosedMissing, stage.uploads.Get("resumable").ClosedReason)
+	require.Equal(t, entity.UploadClosedDeleted, stage.uploads.Get("u1").ClosedReason)
+	for study, count := range requests {
+		if strings.HasPrefix(study, "failing") {
+			require.Equal(t, 1, count, study)
+		}
+	}
 }
