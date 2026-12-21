@@ -1544,7 +1544,7 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionReconciliationW
 		default:
 		}
 
-		attempted, repaired, reconcileErr := service.reconcileProcessingRun(ctx, run, now, config, &metrics.Redispatched)
+		attempted, repaired, reconcileErr := service.reconcileProcessingRun(ctx, run, now, config, &metrics)
 		if !attempted {
 			continue
 		}
@@ -1596,7 +1596,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	run entity.InferenceIngestionProcessingRun,
 	now time.Time,
 	config processingReconciliationConfig,
-	redispatched *int,
+	metrics *ProcessingReconciliationCycleMetrics,
 ) (bool, bool, error) {
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, run.TenantID, run.ID)
 	if err != nil {
@@ -1635,14 +1635,15 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			unresolvedTargets[reconciliationExecutionKey(target.CandidateID, target.ModelName)] = target
 			continue
 		}
-		if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-			return true, repaired, service.markProcessingRunStateConflict(ctx, run, correlationErr)
+		applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+		if applyErr != nil {
+			var conflictErr *processingReconciliationStateConflictError
+			if errors.As(applyErr, &conflictErr) {
+				return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired, metrics)
+			}
+			return true, repaired, applyErr
 		}
-		callbackResult, callbackErr := service.handleReconciledStudyServiceJob(ctx, run, target, job)
-		if callbackErr != nil {
-			return true, repaired, callbackErr
-		}
-		if callbackResult.Outcome == "applied" {
+		if applied {
 			repaired = true
 		}
 	}
@@ -1658,14 +1659,15 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			if !expected {
 				continue
 			}
-			if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-				return true, repaired, service.markProcessingRunStateConflict(ctx, run, correlationErr)
+			applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+			if applyErr != nil {
+				var conflictErr *processingReconciliationStateConflictError
+				if errors.As(applyErr, &conflictErr) {
+					return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired, metrics)
+				}
+				return true, repaired, applyErr
 			}
-			callbackResult, callbackErr := service.handleReconciledStudyServiceJob(ctx, run, target, job)
-			if callbackErr != nil {
-				return true, repaired, callbackErr
-			}
-			if callbackResult.Outcome == "applied" {
+			if applied {
 				repaired = true
 			}
 			delete(unresolvedTargets, key)
@@ -1690,7 +1692,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 		if reconcileErr != nil {
 			var conflictErr *processingReconciliationStateConflictError
 			if errors.As(reconcileErr, &conflictErr) {
-				return true, repaired, service.markProcessingRunStateConflict(ctx, run, conflictErr.Unwrap())
+				return service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, repaired || candidateRepaired, metrics)
 			}
 			return true, repaired, reconcileErr
 		}
@@ -1705,9 +1707,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				// leaving the study waiting for an operator.
 				recovery := service.redispatchOrphanedExecution(run, candidate, target, now, config)
 				if recovery.Started {
-					if redispatched != nil {
-						*redispatched++
-					}
+					metrics.Redispatched++
 					continue
 				}
 				if recovery.ShouldClose {
@@ -1715,8 +1715,23 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 					if closeErr != nil {
 						return true, repaired, closeErr
 					}
+					if closed {
+						metrics.ClosedStuck++
+						processingExecutionStuckCloses.Add(fmt.Sprintf("reason=%s,from=%s", strings.ToLower(string(recovery.SkipReason)), target.Status), 1)
+					}
 					repaired = repaired || closed
 					continue
+				}
+				if neverSentCloseDue(run, target, now, config) {
+					closed, closeErr := service.closeStuckExecution(ctx, run, target, now, stuckExecutionNeverSent, metrics)
+					if closeErr != nil {
+						return true, repaired, closeErr
+					}
+					if closed {
+						findings.DispatchFailed = true
+						repaired = true
+						continue
+					}
 				}
 				if target.Status == entity.InferenceIngestionProcessingJobStatusPending {
 					log.Printf("[Ingestion reconciliation worker] pending execution not re-dispatched processing_run_id=%s execution_id=%s candidate_id=%s reason=%q",
@@ -1724,6 +1739,16 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				}
 				findings.ExpectedJobMissing = true
 			} else {
+				if missingJobCloseDue(run, target, now, config) {
+					closed, closeErr := service.closeStuckExecution(ctx, run, target, now, stuckExecutionJobMissing, metrics)
+					if closeErr != nil {
+						return true, repaired, closeErr
+					}
+					if closed {
+						repaired = true
+						continue
+					}
+				}
 				findings.StudyServiceJobMissing = true
 				findings.MissingStudyServiceJobIDs = append(
 					findings.MissingStudyServiceJobIDs, strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)),
@@ -1807,16 +1832,13 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 		if !expected {
 			continue
 		}
-		if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-			return matched, repaired, &processingReconciliationStateConflictError{cause: correlationErr}
-		}
 		matched[key] = struct{}{}
 
-		result, err := service.handleReconciledStudyServiceJob(ctx, run, target, job)
+		applied, err := service.applyReconciledStudyServiceJob(ctx, run, target, job)
 		if err != nil {
 			return matched, repaired, err
 		}
-		if result.Outcome == "applied" {
+		if applied {
 			repaired = true
 		}
 	}
@@ -1825,6 +1847,7 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 }
 
 type processingReconciliationAttentionFindings struct {
+	DispatchFailed         bool
 	ExpectedJobMissing     bool
 	StudyServiceJobMissing bool
 	// MissingStudyServiceJobIDs are the jobs study-service no longer knows;
@@ -1872,8 +1895,35 @@ func (service *InferenceCommandService) closeUnrecoverableOrphanedExecution(
 	return true, nil
 }
 
+// processingReconciliationStateConflictError is a study-service job that
+// cannot be applied to its execution.
 type processingReconciliationStateConflictError struct {
-	cause error
+	cause     error
+	execution entity.InferenceIngestionProcessingJob
+	// rejected: the job names the right run, but its content was refused as a
+	// callback payload.
+	rejected bool
+}
+
+// applyReconciledStudyServiceJob applies the state study-service reports for
+// an execution's job and reports whether it changed the execution.
+func (service *InferenceCommandService) applyReconciledStudyServiceJob(
+	ctx context.Context,
+	run entity.InferenceIngestionProcessingRun,
+	execution entity.InferenceIngestionProcessingJob,
+	job types.StudyServiceJob,
+) (bool, error) {
+	if err := validateReconciledStudyServiceJob(run, execution, job); err != nil {
+		return false, &processingReconciliationStateConflictError{cause: err, execution: execution}
+	}
+	result, err := service.handleReconciledStudyServiceJob(ctx, run, execution, job)
+	if err != nil {
+		if err.Error() == apiError.InvalidPayload {
+			return false, &processingReconciliationStateConflictError{cause: err, execution: execution, rejected: true}
+		}
+		return false, err
+	}
+	return result.Outcome == repositoryTypes.ProcessingTransitionOutcomeApplied, nil
 }
 
 func (err *processingReconciliationStateConflictError) Error() string {
@@ -1970,6 +2020,10 @@ func isReusedAutomaticStudyServiceJob(
 	return jobTenantID == "" || jobTenantID == strings.TrimSpace(run.TenantID)
 }
 
+// studyServiceJobStatusRetryWait is a study-service job state that its
+// callbacks report as running but its job listing may show as it is.
+const studyServiceJobStatusRetryWait = "retry_wait"
+
 func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 	ctx context.Context,
 	run entity.InferenceIngestionProcessingRun,
@@ -1982,6 +2036,11 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		processingRunID = run.ID
 		processingExecutionID = execution.ID
 	}
+	status := strings.TrimSpace(job.Status)
+	if status == studyServiceJobStatusRetryWait {
+		// Between two attempts: to the gateway the model is still running.
+		status = string(entity.InferenceIngestionProcessingJobStatusRunning)
+	}
 	result, err := service.HandleStudyServiceProcessingCallback(ctx, types.HandleStudyServiceProcessingCallback{
 		CandidateID:           strings.TrimSpace(execution.CandidateID),
 		RequestID:             fmt.Sprintf("reconcile:%s:%s", strings.TrimSpace(execution.CandidateID), strings.TrimSpace(job.JobID)),
@@ -1991,7 +2050,7 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		ModelName:             strings.TrimSpace(job.ModelName),
 		ModelVersion:          trimmedPointerValue(job.ModelVersion),
 		Modality:              strings.TrimSpace(job.Modality),
-		Status:                strings.TrimSpace(job.Status),
+		Status:                status,
 		ErrorMessage:          job.ErrorMessage,
 		StudyServiceJobID:     strings.TrimSpace(job.JobID),
 		StartedAt:             job.StartedAt,
@@ -2052,6 +2111,9 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 	}
 	if len(currentExecutions) == 0 && currentRun.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal {
 		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionEmptyModelPlan)
+	}
+	if findings.DispatchFailed {
+		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionDispatchFailed)
 	}
 	if findings.ExpectedJobMissing {
 		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
@@ -2712,6 +2774,7 @@ func (service *InferenceCommandService) recordKnownProcessingExecutionDispatchFa
 	if processingRunID == "" || processingExecutionID == "" {
 		return
 	}
+	job.ModelName = strings.TrimSpace(job.ModelName) // as shouldDispatchCommittedProcessingExecution looks it up
 	service.failPendingExecution(
 		ctx, candidate, job, processingRunID, processingExecutionID, canonicalStudyServiceModality(job.DICOMModality),
 		dispatchErr, entity.InferenceIngestionProcessingRunAttentionDispatchFailed,

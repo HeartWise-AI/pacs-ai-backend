@@ -480,7 +480,7 @@ func TestReconciliationWorkerClosesAutomaticExecutionsThatCannotBeRedispatched(t
 			require.Equal(t, test.wantReason, *execution.SkipReasonCode)
 			require.NotNil(t, execution.CompletedAt)
 			require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, runRepository.runs[0].Phase)
-			require.Equal(t, []ProcessingReconciliationCycleMetrics{{Checked: 1, Repaired: 1}}, metricsRecorder.cycles)
+			require.Equal(t, []ProcessingReconciliationCycleMetrics{{Checked: 1, Repaired: 1, ClosedStuck: 1}}, metricsRecorder.cycles)
 		})
 	}
 }
