@@ -66,16 +66,6 @@ func (store *powerStoreFake) MoveModelPowerSession(_ context.Context, from entit
 	return true, nil
 }
 
-func (store *powerStoreFake) AdoptModelPowerSession(_ context.Context, session entity.ModelPowerSession) (bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if _, ok := store.rows[session.ContainerID]; ok || store.err != nil {
-		return false, store.err
-	}
-	store.rows[session.ContainerID] = session
-	return true, nil
-}
-
 func (store *powerStoreFake) TouchModelPowerSession(_ context.Context, session entity.ModelPowerSession) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -128,7 +118,12 @@ func (fake *powerDockerFake) set(id string, lifecycle dockerTypes.Lifecycle) {
 	fake.info[id] = info
 }
 
-func (fake *powerDockerFake) StartContainer(_ context.Context, id string) error {
+func (fake *powerDockerFake) StartContainer(ctx context.Context, id string) error {
+	_, err := fake.StartStoppedContainer(ctx, id)
+	return err
+}
+
+func (fake *powerDockerFake) StartStoppedContainer(_ context.Context, id string) (bool, error) {
 	if fake.onStart != nil {
 		fake.onStart()
 	}
@@ -136,22 +131,23 @@ func (fake *powerDockerFake) StartContainer(_ context.Context, id string) error 
 	fake.started = append(fake.started, id)
 	fake.mu.Unlock()
 	if fake.startErr != nil {
-		return fake.startErr
+		return false, fake.startErr
 	}
-	fake.start(id)
-	return nil
+	return fake.start(id), nil
 }
 
-// start is a container start by anybody: it gives a new start time.
-func (fake *powerDockerFake) start(id string) {
+// start is a container start by anybody: it gives a new start time. It reports
+// false, as Docker does, when the container already runs.
+func (fake *powerDockerFake) start(id string) bool {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	info := fake.info[id]
 	if info.Lifecycle == dockerTypes.LifecycleRunning {
-		return // as Docker does
+		return false
 	}
-	info.Lifecycle, info.StartedAt, info.RestartCount = dockerTypes.LifecycleRunning, fake.now(), 0
+	info.Lifecycle, info.StartedAt = dockerTypes.LifecycleRunning, fake.now()
 	fake.info[id] = info
+	return true
 }
 
 func (fake *powerDockerFake) StopContainer(_ context.Context, id string) error {
@@ -212,6 +208,13 @@ func (host *powerHost) process() *ModelWakeService {
 		Now:   func() time.Time { return host.now },
 		Ready: func(context.Context, string) bool { return host.ready },
 	}
+}
+
+// takeOver is an administrator's action that is over at once.
+func takeOver(service *ModelWakeService, id string) error {
+	done, err := service.TakeOver(context.Background(), id)
+	done()
+	return err
 }
 
 func wake(t *testing.T, service *ModelWakeService, registration string) {
@@ -489,7 +492,7 @@ func TestModelStartedByAnAdministratorIsNotPutToSleep(t *testing.T) {
 	wake(t, service, "m1")
 	service.tick(context.Background())
 	host.docker.set("c1", dockerTypes.LifecycleStopped)
-	service.TakenOverByOperator(context.Background(), "c1")
+	require.NoError(t, takeOver(service, "c1"))
 	host.docker.set("c1", dockerTypes.LifecycleRunning)
 	host.now = host.now.Add(3 * time.Hour)
 	service.tick(context.Background())

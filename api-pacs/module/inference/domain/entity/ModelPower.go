@@ -26,7 +26,9 @@ var ModelPowers = []ModelPower{
 
 // modelPowerTransitions is the only definition of the legal moves.
 var modelPowerTransitions = map[ModelPower][]ModelPower{
-	ModelPowerSleeping: {ModelPowerWaking},
+	// sleeping -> running: an administrator puts a container that already runs,
+	// and so has no session, under auto-sleep.
+	ModelPowerSleeping: {ModelPowerWaking, ModelPowerRunning},
 	// waking -> sleeping and running -> sleeping: somebody else stopped or
 	// started the container, so the wake session ends.
 	ModelPowerWaking:  {ModelPowerRunning, ModelPowerUnavailable, ModelPowerSleeping},
@@ -62,6 +64,7 @@ type ModelPowerSession struct {
 	WokenAt        time.Time  `db:"woken_at"`
 	LastUsedAt     time.Time  `db:"last_used_at"`
 	// StartedAt is the container start this session covers, as Docker reports
-	// it. A container started again since is somebody else's: never stopped.
+	// it. A container on any other start, or a session without one, is never
+	// stopped.
 	StartedAt *time.Time `db:"started_at"`
 }

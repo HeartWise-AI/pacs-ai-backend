@@ -50,17 +50,21 @@ const touchModelPowerSession = `
 	SET last_used_at = GREATEST(last_used_at, $2), started_at = COALESCE($3, started_at)
 	WHERE container_id = $1`
 
-// activeModelRun finds the tenant's unfinished executions of one model through
-// the partial index of migration 000009. An execution carries the name its
-// ingestion job had, which is not always the container name.
+// activeModelRun finds an unfinished execution of a container, whoever's tenant
+// it belongs to: its ingestion job names the container, or one of the
+// registrations ($2 tenants, $3 model IDs) of that container. A dispatch follows
+// the registration, so the container a job stores can be an older one. The
+// partial index of migration 000009 holds the unfinished executions only.
 const activeModelRun = `
 	SELECT EXISTS (
 		SELECT 1 FROM ingestion_processing_jobs AS execution
-		WHERE execution.tenant_id = $1
-		  AND execution.status IN ('pending', 'queued', 'running')
+		JOIN ingestion_candidates AS candidate ON candidate.id = execution.candidate_id
+		JOIN ingestion_jobs AS job ON job.id = candidate.ingestion_job_id
+		WHERE execution.status IN ('pending', 'queued', 'running')
 		  AND execution.updated_at > $4
-		  AND (execution.model_name = ANY($2)
-		       OR execution.model_name IN (SELECT model_name FROM ingestion_jobs WHERE container_id = $3)))`
+		  AND (job.container_id = $1
+		       OR (job.tenant_id, job.model_id) IN
+		          (SELECT * FROM unnest(CAST($2 AS text[]), CAST($3 AS text[])))))`
 
 // LoadModelPowerSessions returns every open session.
 func (repository *ModelPowerSessionRepository) LoadModelPowerSessions(ctx context.Context) ([]entity.ModelPowerSession, error) {
@@ -88,7 +92,7 @@ func (repository *ModelPowerSessionRepository) MoveModelPowerSession(ctx context
 	var err error
 	switch {
 	case from == entity.ModelPowerSleeping:
-		return repository.AdoptModelPowerSession(ctx, session)
+		return repository.openModelPowerSession(ctx, session)
 	case session.State == entity.ModelPowerSleeping:
 		result, err = repository.DB.ExecContext(ctx, endModelPowerSession, session.ContainerID, string(from))
 	default:
@@ -102,12 +106,9 @@ func (repository *ModelPowerSessionRepository) MoveModelPowerSession(ctx context
 	return changed == 1, err
 }
 
-// AdoptModelPowerSession opens a session in its given state. It reports false
-// when the container already has one.
-func (repository *ModelPowerSessionRepository) AdoptModelPowerSession(ctx context.Context, session entity.ModelPowerSession) (bool, error) {
-	if repository.DB == nil {
-		return false, errModelPowerSessionsNotConfigured
-	}
+// openModelPowerSession inserts a session. It reports false when the container
+// already has one.
+func (repository *ModelPowerSessionRepository) openModelPowerSession(ctx context.Context, session entity.ModelPowerSession) (bool, error) {
 	result, err := repository.DB.ExecContext(ctx, claimModelPowerSession, session.ContainerID, session.TenantID,
 		session.RegistrationID, session.ModelName, session.GPUUUID, session.ReservedMiB, string(session.State),
 		session.StateSince, session.WokenBy, session.WokenAt, session.LastUsedAt, session.StartedAt)
@@ -118,15 +119,23 @@ func (repository *ModelPowerSessionRepository) AdoptModelPowerSession(ctx contex
 	return opened == 1, err
 }
 
-// HasActiveModelRun reports whether an execution of the model, known by any of
-// names or through an ingestion job of its container, is pending, queued or
-// running and was updated after since.
-func (repository *ModelPowerSessionRepository) HasActiveModelRun(ctx context.Context, tenantID, containerID string, names []string, since time.Time) (bool, error) {
+// HasActiveModelRun reports whether an execution on the container is pending,
+// queued or running and was updated after since. registrations are the models
+// registered on the container. A job names one by its registration ID or by the
+// model ID of its artifact.
+func (repository *ModelPowerSessionRepository) HasActiveModelRun(ctx context.Context, containerID string, registrations []entity.InferenceModel, since time.Time) (bool, error) {
 	if repository.DB == nil {
 		return false, errModelPowerSessionsNotConfigured
 	}
+	tenants, models := []string{}, []string{}
+	for _, registration := range registrations {
+		tenants, models = append(tenants, registration.TenantID), append(models, registration.ID)
+		if deployment := registration.Deployment; deployment != nil && deployment.ArtifactModelID != "" {
+			tenants, models = append(tenants, registration.TenantID), append(models, deployment.ArtifactModelID)
+		}
+	}
 	var active []bool
-	if err := repository.DB.SelectContext(ctx, &active, activeModelRun, tenantID, pq.Array(names), containerID, since); err != nil {
+	if err := repository.DB.SelectContext(ctx, &active, activeModelRun, containerID, pq.Array(tenants), pq.Array(models), since); err != nil {
 		return false, err
 	}
 	return len(active) == 1 && active[0], nil

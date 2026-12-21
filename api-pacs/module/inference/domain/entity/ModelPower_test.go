@@ -5,6 +5,7 @@ import "testing"
 func TestModelPowerTransitionTable(t *testing.T) {
 	allowed := map[[2]ModelPower]bool{
 		{ModelPowerSleeping, ModelPowerWaking}:       true,
+		{ModelPowerSleeping, ModelPowerRunning}:      true,
 		{ModelPowerWaking, ModelPowerRunning}:        true,
 		{ModelPowerWaking, ModelPowerUnavailable}:    true,
 		{ModelPowerWaking, ModelPowerSleeping}:       true,

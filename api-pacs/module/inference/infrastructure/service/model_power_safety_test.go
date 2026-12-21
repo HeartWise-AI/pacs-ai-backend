@@ -108,7 +108,7 @@ func TestAdministratorsTakeAContainerOverInEveryState(t *testing.T) {
 			host := newPowerHost(gpu("g0", 40000))
 			host.row("c1", state)
 			service := host.process() // sessions not read yet
-			require.True(t, service.TakenOverByOperator(context.Background(), "c1"))
+			require.NoError(t, takeOver(service, "c1"))
 			if restarted {
 				host.docker.set("c1", dockerTypes.LifecycleStopped)
 				host.now = host.now.Add(time.Second)
@@ -129,43 +129,38 @@ func TestTakeoverDuringATransitionOrADatabaseFailureIsNotLost(t *testing.T) {
 	host := newPowerHost(gpu("g0", 40000))
 	service := host.process()
 	wake(t, service, "m1")
-	done := make(chan bool, 1)
+	done := make(chan error, 1)
 	host.store.onMove = func(to entity.ModelPower) {
 		if to == entity.ModelPowerRunning { // while "the model answers" is being stored
-			go func() { done <- service.TakenOverByOperator(context.Background(), "c1") }()
+			go func() { done <- takeOver(service, "c1") }()
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
 	service.tick(context.Background())
-	require.True(t, <-done)
+	require.NoError(t, <-done)
 	require.Empty(t, host.store.rows)
 
 	host, service = runningWoken(t)
 	host.store.err = errors.New("database down")
-	require.True(t, service.TakenOverByOperator(context.Background(), "c1"))
-	host.sweep(service)
-	host.store.err = nil
-	host.sweep(service)
-	require.Empty(t, host.docker.stopped)
-	require.Empty(t, host.store.rows, "deleted by a later tick")
+	require.EqualError(t, takeOver(service, "c1"), apiError.InferenceUpgradeUnavailable, "not reported as done")
 }
 
 // An administrator's start waits for the auto-sleep stop that is already with
 // Docker; otherwise that stop would hit the container just started.
 func TestTakeoverWaitsForAStopInProgress(t *testing.T) {
 	host, service := runningWoken(t)
-	done := make(chan bool, 1)
+	done := make(chan error, 1)
 	host.docker.onStop = func() {
 		go func() {
-			ok := service.TakenOverByOperator(context.Background(), "c1")
+			err := takeOver(service, "c1")
 			host.docker.start("c1")
-			done <- ok
+			done <- err
 		}()
 		time.Sleep(50 * time.Millisecond)
 		require.Equal(t, dockerTypes.LifecycleRunning, host.lifecycle("c1"))
 	}
 	service.tick(context.Background())
-	require.True(t, <-done)
+	require.NoError(t, <-done)
 	require.Equal(t, dockerTypes.LifecycleRunning, host.lifecycle("c1"), "started after the stop")
 	host.docker.onStop = nil
 	host.now = host.now.Add(5 * time.Hour)
@@ -190,32 +185,23 @@ func TestContainerStartedAgainOutsideIsNeverStopped(t *testing.T) {
 		require.Empty(t, host.docker.stopped, "%s", state)
 		require.Empty(t, host.store.rows, "%s", state)
 	}
-	// Also when api-pacs stopped between storing the wake and starting it.
-	host := newPowerHost(gpu("g0", 40000))
-	host.row("c1", entity.ModelPowerWaking)
-	row := host.store.rows["c1"]
-	row.StartedAt, row.WokenAt = nil, host.now.Add(-time.Hour)
-	host.store.rows["c1"] = row
-	service := host.process()
-	service.tick(context.Background())
-	require.Empty(t, host.store.rows)
 }
 
-func TestCrashWhileWakingIsStillAFailedWake(t *testing.T) {
+// A restart by Docker's restart policy cannot be told from a manual start
+// followed by a crash: the model stays on.
+func TestCrashWhileWakingEndsTheSessionWithoutAStop(t *testing.T) {
 	host := newPowerHost(gpu("g0", 40000))
 	host.ready = false
 	service := host.process()
 	wake(t, service, "m1")
 	host.now = host.now.Add(3 * time.Minute)
-	info := host.docker.info["c1"]
-	info.StartedAt, info.RestartCount = host.now, 2 // Docker's restart policy
-	host.docker.info["c1"] = info
+	host.docker.set("c1", dockerTypes.LifecycleStopped)
+	host.docker.start("c1")
 	service.tick(context.Background())
-	require.Equal(t, entity.ModelPowerWaking, host.store.state("c1"))
-	host.now = host.now.Add(10 * time.Minute)
+	require.Empty(t, host.store.rows)
+	host.now = host.now.Add(3 * time.Hour)
 	service.tick(context.Background())
-	host.sweep(service)
-	require.Equal(t, []string{"c1"}, host.docker.stopped, "a crash loop must not keep the GPU")
+	require.Empty(t, host.docker.stopped)
 }
 
 // Every source of use holds the model, and so does an unknown answer.
@@ -445,7 +431,7 @@ func TestAdoptedModelSleepsAndAnAlwaysOnOneCannotBeAdoptedByAccident(t *testing.
 
 	require.NoError(t, adopt("t1", "m1"))
 	require.NoError(t, adopt("t1", "m1"), "idempotent")
-	require.True(t, service.TakenOverByOperator(context.Background(), "c1"), "Start makes it always on again")
+	require.NoError(t, takeOver(service, "c1"), "Start makes it always on again")
 	host.now = host.now.Add(5 * time.Hour)
 	service.tick(context.Background())
 	require.Empty(t, host.docker.stopped)
@@ -482,22 +468,36 @@ func (fake runtimeFake) GetModelRuntime(context.Context, string) (api.ModelRunti
 	return fake.runtime, fake.err
 }
 
-type runsFake struct{ names []string }
+type registrationsFake struct {
+	models []entity.InferenceModel
+	err    error
+}
 
-func (fake *runsFake) HasActiveModelRun(_ context.Context, _, _ string, names []string, _ time.Time) (bool, error) {
-	fake.names = names
+func (fake registrationsFake) ListActiveModelRegistrations(context.Context) ([]entity.InferenceModel, error) {
+	return fake.models, fake.err
+}
+
+type runsFake struct{ registrations []string }
+
+func (fake *runsFake) HasActiveModelRun(_ context.Context, container string, registrations []entity.InferenceModel, _ time.Time) (bool, error) {
+	for _, registration := range registrations {
+		fake.registrations = append(fake.registrations, container+"/"+registration.TenantID+"/"+registration.ID)
+	}
 	return true, nil
 }
 
-func TestModelRunsAsksForEveryNameOfTheModel(t *testing.T) {
+// Harm: only the runs of the tenant that woke the model held it.
+func TestModelRunsAsksForEveryRegistrationOfTheContainer(t *testing.T) {
+	session := entity.ModelPowerSession{ContainerID: "c1", TenantID: "t1", RegistrationID: "m1"}
 	runs := &runsFake{}
-	models := wakeModelsFake{models: map[string]entity.InferenceModel{"m1": {Name: "MedGemma", Deployment: &entity.InferenceModelDeployment{ModelName: "MedGemma_1.5"}}}}
-	waiting, err := ModelRuns(runs, models)(context.Background(), entity.ModelPowerSession{RegistrationID: "m1", ModelName: "med-gemma"})
+	waiting, err := ModelRuns(runs, registrationsFake{models: []entity.InferenceModel{
+		{ID: "m9", TenantID: "t2", ContainerID: "c1"}, {ID: "m2", TenantID: "t1", ContainerID: "c2"},
+	}})(context.Background(), session)
 	require.NoError(t, err)
 	require.True(t, waiting)
-	require.Equal(t, []string{"med-gemma", "MedGemma", "MedGemma_1.5"}, runs.names)
-	_, err = ModelRuns(runs, models)(context.Background(), entity.ModelPowerSession{RegistrationID: "removed", ModelName: "x"})
-	require.NoError(t, err, "a removed registration has no other names")
+	require.Equal(t, []string{"c1/t1/m1", "c1/t2/m9"}, runs.registrations)
+	_, err = ModelRuns(runs, registrationsFake{err: errors.New("no answer")})(context.Background(), session)
+	require.Error(t, err, "unknown, so the model is kept")
 }
 
 // Harm: the gateway counted a prediction under the name in the request. That

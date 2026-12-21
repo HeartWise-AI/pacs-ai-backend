@@ -648,6 +648,9 @@ func (controller *InferenceCommandController) StopInferenceModelContainer(w http
 		case apiError.InferenceUpgradeConflict:
 			httpCode = http.StatusConflict
 			errorMsg = "A model deployment is in progress. Try again when it has finished."
+		case apiError.ModelGoingToSleep:
+			httpCode = http.StatusConflict
+			errorMsg = "The model is being started or stopped. Try again in a moment."
 		case apiError.InferenceUpgradeUnavailable:
 			httpCode = http.StatusServiceUnavailable
 			errorMsg = "Model deployment state is unavailable. Try again later."

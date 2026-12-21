@@ -12,7 +12,6 @@ import (
 	"api-pacs/infrastructures/providers/api/dockerinference"
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
-	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -22,9 +21,6 @@ type ModelPowerStore interface {
 	// MoveModelPowerSession stores session.State if the stored session is still
 	// in state from (no stored session = sleeping); false when it is not.
 	MoveModelPowerSession(ctx context.Context, from entity.ModelPower, session entity.ModelPowerSession) (bool, error)
-	// AdoptModelPowerSession opens a session for a container that already runs;
-	// false when it has one.
-	AdoptModelPowerSession(ctx context.Context, session entity.ModelPowerSession) (bool, error)
 	TouchModelPowerSession(ctx context.Context, session entity.ModelPowerSession) error
 }
 
@@ -70,7 +66,7 @@ func modelPowerFrom(lifecycle dockerTypes.Lifecycle, session entity.ModelPower) 
 func (service *ModelWakeService) PowerOf(containerID string, lifecycle dockerTypes.Lifecycle) entity.ModelPower {
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	if session := service.sessions[containerID]; session != nil && !service.released[containerID] {
+	if session := service.sessions[containerID]; session != nil {
 		return modelPowerFrom(lifecycle, session.State)
 	}
 	return modelPowerFrom(lifecycle, "")
@@ -87,7 +83,7 @@ func (service *ModelWakeService) move(ctx context.Context, session *wakeSession,
 	from := session.State
 	current := service.sessions[session.ContainerID]
 	known := current == session || current == nil && from == entity.ModelPowerSleeping
-	if !known || session.moving || !from.CanTransitionTo(to) || ready != nil && !ready() {
+	if !known || session.ended || session.moving || !from.CanTransitionTo(to) || ready != nil && !ready() {
 		service.mu.Unlock()
 		return false
 	}
@@ -143,9 +139,8 @@ func (service *ModelWakeService) move(ctx context.Context, session *wakeSession,
 		session.LastUsedAt = next.LastUsedAt
 	}
 	if to == entity.ModelPowerSleeping {
-		session.State, session.StateSince = to, at
+		session.State, session.StateSince, session.ended = to, at, true
 		delete(service.sessions, session.ContainerID)
-		delete(service.released, session.ContainerID)
 	}
 	key := string(from) + "->" + string(to)
 	if service.transitions == nil {
@@ -199,10 +194,11 @@ func (service *ModelWakeService) reload(ctx context.Context, containerID string)
 // has succeeded nothing is woken or stopped.
 //
 // Which running containers auto-sleep stops: exactly those with a stored
-// session for the start they still run on. The session is stored before the
-// container is started, so a running container without one was not woken from
-// the viewer: it is an always-on model (or one an administrator or a dispatch
-// started) and is never put to sleep.
+// session that recorded the start they still run on. The session is stored
+// before the container is started and the start right after it, so a running
+// container without them is an always-on model, or one an administrator or a
+// dispatch started. When api-pacs died between Docker's start and the record,
+// nothing proves whose start it was: that model stays on too.
 func (service *ModelWakeService) restore(ctx context.Context) error {
 	service.restoreMu.Lock()
 	defer service.restoreMu.Unlock()
@@ -330,25 +326,24 @@ func ModelRuntimeActivity(api interface {
 // model's runtime.
 const staleRunAge = 24 * time.Hour
 
-// ModelRuns reports whether an execution of the session's model is waiting or
-// running, under any name the registration gives the model.
+// ModelRuns reports whether an execution on the session's container is waiting
+// or running, for any tenant that registered the container.
 func ModelRuns(runs interface {
-	HasActiveModelRun(ctx context.Context, tenantID, containerID string, names []string, since time.Time) (bool, error)
+	HasActiveModelRun(ctx context.Context, containerID string, registrations []entity.InferenceModel, since time.Time) (bool, error)
 }, models interface {
-	SelectInferenceModelByID(ctx context.Context, ID string) (entity.InferenceModel, error)
+	ListActiveModelRegistrations(ctx context.Context) ([]entity.InferenceModel, error)
 }) func(ctx context.Context, session entity.ModelPowerSession) (bool, error) {
 	return func(ctx context.Context, session entity.ModelPowerSession) (bool, error) {
-		names := []string{session.ModelName}
-		model, err := models.SelectInferenceModelByID(ctx, session.RegistrationID)
-		if err != nil && err.Error() != apiError.MissingRecord {
+		all, err := models.ListActiveModelRegistrations(ctx)
+		if err != nil {
 			return false, err
 		}
-		if model.Name != "" {
-			names = append(names, model.Name)
+		registrations := []entity.InferenceModel{{ID: session.RegistrationID, TenantID: session.TenantID}}
+		for _, model := range all {
+			if model.ContainerID == session.ContainerID {
+				registrations = append(registrations, model)
+			}
 		}
-		if model.Deployment != nil && model.Deployment.ModelName != "" {
-			names = append(names, model.Deployment.ModelName)
-		}
-		return runs.HasActiveModelRun(ctx, session.TenantID, session.ContainerID, names, time.Now().Add(-staleRunAge))
+		return runs.HasActiveModelRun(ctx, session.ContainerID, registrations, time.Now().Add(-staleRunAge))
 	}
 }
