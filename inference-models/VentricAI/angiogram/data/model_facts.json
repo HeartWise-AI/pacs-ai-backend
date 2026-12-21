@@ -4,7 +4,7 @@
       "Name": "VENTRIC-AI angiogram",
       "Description": "VENTRIC-AI V11 risk model, at the start of the procedure, with the angiogram AI values. Predicts acute kidney injury (AKI), major adverse cardiovascular events (MACE) and heart-failure hospitalisation (HF).",
       "Developed_by": "HeartWise.AI / MHI (VENTRIC-AI team)",
-      "Version": "1.2.1"
+      "Version": "1.2.2"
     },
     "Mechanism": {
       "Outcome": "Risk of AKI, MACE and HF hospitalization, each read at one threshold: low risk or at risk",
@@ -29,10 +29,11 @@
     "Résumé": {
       "Nom": "VENTRIC-AI angiogram",
       "Description": "Modèle de risque VENTRIC-AI V11, au début de l'intervention, avec les valeurs IA de l'angiographie. Prédit l'insuffisance rénale aiguë (IRA), les événements cardiovasculaires majeurs (ECIM) et l'hospitalisation pour insuffisance cardiaque (IC).",
-      "Version": "1.2.1"
+      "Version": "1.2.2"
     },
     "Mécanisme": {
-      "Entrées": "Valeurs cliniques et ECG saisies dans le formulaire avant l'inférence; plus six valeurs IA de l'angiographie (FEVG, anomalie du VD, fardeau de sténoses, occlusion, fardeau de calcification, thrombus), saisies à la main pour l'instant",
+      "Entrées": "Valeurs cliniques et ECG saisies dans le formulaire avant l'inférence; plus six valeurs IA de l'angiographie (FEVG, anomalie du VD, fardeau de sténoses, occlusion, fardeau de calcification, thrombus), lues dans les résultats CathEF-CLIP, DeepRV-CLIP et DeepCORO-JEPA de l'examen, ou saisies dans le formulaire",
+      "Entrées_IA": "VENTRIC-AI V11 a été entraîné avec la calcification, l'occlusion et le thrombus du modèle de sténose DeepCORO et le fardeau de sténoses de DeepCORO-JEPA v16 ; ici ils viennent de DeepCORO-JEPA en service, donc les valeurs peuvent différer de l'entraînement.",
       "Type_de_modèle": "TabPFN 8.0.3, ajusté sur les données de développement de l'ICM"
     },
     "Avertissements": {

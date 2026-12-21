@@ -14,6 +14,8 @@ the V11 refit used:
   ai_calcif_burden_{v}       JEPA: sum of {seg}.calcif_prob over the version's heads (ai_rules.json)
   ai_occlusion_any_{v}       JEPA: 1 if a segment of the version's heads is flagged cto, else 0
   ai_thrombus_any_{v}        JEPA: 1 if a segment of the version's heads is flagged thrombus, else 0
+Each JEPA column is left blank (with a warning) when the run read no video, or when one of its segments is missing,
+unreadable or not assessed (single-side run: the side check marks the other side's segments assessed=false).
 
 Alongside the values, `derive` returns counts for the report and the form (they do not go into the models):
   stenosis_severe            JEPA: how many of the 17 segments its report shows as severe (display_state)
@@ -44,6 +46,15 @@ ROLES = {
 }
 MODALITY = "XA"
 MAX_RESULT_BYTES = 2_000_000
+
+
+# api-pacs sends {role: {"error": code}} for a run the user picked that it could not use
+REFUSALS = {
+    "not_found": "the selected run was not found for this exam; its values are not used",
+    "not_completed": "the selected run has not completed; its values are not used",
+    "not_allowed": "the selected run's model is not accepted for this input or not available to you; its values are not used",
+    "unavailable": "the selected run could not be read; its values are not used",
+}
 
 
 class UpstreamError(ValueError):
@@ -129,45 +140,72 @@ def jepa_counts(entry: dict) -> dict[str, Optional[int]]:
     return out
 
 
-def from_cathef(entry: dict) -> dict[str, float]:
+def from_cathef(entry: dict, notes: list[str]) -> dict[str, float]:
     v = _num(_get(_predictions(entry), "LVEF", "value"), "CathEF LVEF", 0, 100)
     return {f"ai_lvef_pct_{ver}": v for ver in VERSIONS}
 
 
-def from_deeprv(entry: dict) -> dict[str, float]:
+def from_deeprv(entry: dict, notes: list[str]) -> dict[str, float]:
     return {"ai_rv_abnormal_prob": _num(_get(_predictions(entry), "abnormalRV", "probability"),
                                         "DeepRV probability", 0, 1)}
 
 
-def from_jepa(entry: dict) -> dict[str, float]:
+def _bool(value, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise UpstreamError(f"{where} is not true/false")
+    return value
+
+
+def _jepa_value(segments: dict, names: list[str], not_assessed: set, what: str, read, notes: list[str]) -> float:
+    """One JEPA column over `names`, or NaN with a note: a segment missing, not assessed by the run (its coronary
+    side was not imaged) or unreadable leaves the column blank rather than counting it as 0."""
+    missing = [s for s in names if not isinstance(segments.get(s), dict)]
+    if missing:
+        notes.append(f"DeepCORO-JEPA: {what} not used, segment {', '.join(missing[:3])}"
+                     f"{' …' if len(missing) > 3 else ''} missing")
+        return math.nan
+    if not_assessed.intersection(names):
+        return math.nan
+    try:
+        return read(names)
+    except UpstreamError as error:
+        notes.append(f"DeepCORO-JEPA: {what} not used, {error}")
+        return math.nan
+
+
+def from_jepa(entry: dict, notes: list[str]) -> dict[str, float]:
     p = _predictions(entry)
     segments = _get(p, "segments")
     if not isinstance(segments, dict):
         raise UpstreamError("JEPA segments is not an object")
-    out: dict[str, float] = {}
     n_videos = p.get("n_videos")
-    read_video = isinstance(n_videos, (int, float)) and not isinstance(n_videos, bool) and n_videos > 0
-    if read_video and all(s in segments for s in spec.STENOSIS_SEGMENTS):
-        out["ai_stenosis_burden"] = sum(_num(_get(segments, s, "prob_significant"), f"JEPA {s}.prob_significant", 0, 1)
-                                        for s in spec.STENOSIS_SEGMENTS)
-    else:
-        out["ai_stenosis_burden"] = math.nan
-    if not read_video:
-        for ver in VERSIONS:
-            out[f"ai_calcif_burden_{ver}"] = out[f"ai_occlusion_any_{ver}"] = out[f"ai_thrombus_any_{ver}"] = math.nan
-        return out
+    if isinstance(n_videos, bool) or not isinstance(n_videos, (int, float)) or n_videos <= 0:
+        notes.append("DeepCORO-JEPA: the run read no video; its values are not used")
+        return {"ai_stenosis_burden": math.nan,
+                **{f"ai_{k}_{ver}": math.nan for ver in VERSIONS for k in ("calcif_burden", "occlusion_any",
+                                                                          "thrombus_any")}}
+    not_assessed = {s for s, v in segments.items() if isinstance(v, dict) and v.get("assessed") is False}
+
+    def prob_sum(key):
+        return lambda names: sum(_num(_get(segments, s, key), f"JEPA {s}.{key}", 0, 1) for s in names)
+
+    def any_flag(key):
+        return lambda names: float(any(_bool(_get(segments, s, key), f"JEPA {s}.{key}") for s in names))
+
+    out = {"ai_stenosis_burden": _jepa_value(segments, list(spec.STENOSIS_SEGMENTS), not_assessed,
+                                             "stenosis burden", prob_sum("prob_significant"), notes)}
     for ver in VERSIONS:
         rules = AI_RULES[ver]
-        calcif = [_segment_name(h) for h in rules["calcif_burden"]["heads"]]
-        cto = [_segment_name(h) for h in rules["occlusion_any"]["heads"]]
-        thrombus = [_segment_name(h) for h in rules["thrombus_any"]["heads"]]
-        if not all(s in segments for s in calcif + cto + thrombus):
-            out[f"ai_calcif_burden_{ver}"] = out[f"ai_occlusion_any_{ver}"] = out[f"ai_thrombus_any_{ver}"] = math.nan
-            continue
-        out[f"ai_calcif_burden_{ver}"] = sum(_num(_get(segments, s, "calcif_prob"), f"JEPA {s}.calcif_prob", 0, 1)
-                                             for s in calcif)
-        out[f"ai_occlusion_any_{ver}"] = float(any(_get(segments, s, "cto") is True for s in cto))
-        out[f"ai_thrombus_any_{ver}"] = float(any(_get(segments, s, "thrombus") is True for s in thrombus))
+        for column, rule, what, read in (("calcif_burden", "calcif_burden", "calcification burden", prob_sum("calcif_prob")),
+                                         ("occlusion_any", "occlusion_any", "total occlusion", any_flag("cto")),
+                                         ("thrombus_any", "thrombus_any", "thrombus", any_flag("thrombus"))):
+            names = [_segment_name(h) for h in rules[rule]["heads"]]
+            out[f"ai_{column}_{ver}"] = _jepa_value(segments, names, not_assessed, what, read, notes)
+    if not_assessed and any(math.isnan(v) for v in out.values()):
+        side = (p.get("side_check") or {}).get("not_assessed_side") if isinstance(p.get("side_check"), dict) else None
+        side = side if side in ("left", "right") else None
+        notes.append(f"DeepCORO-JEPA: the {side + ' coronary' if side else 'coronary'} side was not assessed in this"
+                     " run; the values that need it are left blank")
     return out
 
 
@@ -193,6 +231,9 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
         if not isinstance(entry, dict):
             warnings.append(f"{ROLES[role]['label']}: result not readable")
             continue
+        if "error" in entry:
+            warnings.append(f"{ROLES[role]['label']}: {REFUSALS.get(entry.get('error'), REFUSALS['unavailable'])}")
+            continue
         model_id = entry.get("modelId")
         if model_id not in ROLES[role]["modelIds"]:
             warnings.append(f"{ROLES[role]['label']}: model {model_id!r} is not accepted for this input")
@@ -200,11 +241,13 @@ def derive(upstream: Optional[dict]) -> tuple[dict[str, float], dict[str, dict],
         if len(json.dumps(entry.get("result"), default=str)) > MAX_RESULT_BYTES:
             warnings.append(f"{ROLES[role]['label']}: result too large")
             continue
+        notes: list[str] = []
         try:
-            values = READERS[role](entry)
+            values = READERS[role](entry, notes)
         except UpstreamError as error:
             warnings.append(f"{ROLES[role]['label']}: {error}")
             continue
+        warnings.extend(dict.fromkeys(notes))
         columns.update(values)
         if role == "jepa":
             counts = {k: v for k, v in jepa_counts(entry).items() if v is not None}

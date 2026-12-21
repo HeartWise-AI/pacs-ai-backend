@@ -276,7 +276,7 @@ def _derive_inputs(payload) -> dict:
             continue
         vals = {c: ai["values"].get(c) for c in logic.columns(name)}
         vals = {c: (None if v is None or v != v else round(v, 6)) for c, v in vals.items()}
-        first = next(iter(vals.values()))
+        first = next((v for v in vals.values() if v is not None), None)
         shown = {lang: logic.CustomPredictionService.derived_text(name, ai, fr=lang == "fr") for lang in ("en", "fr")}
         fields[name] = {"value": first, "columns": vals, "source": role,
                         "sameForAllModels": len(set(vals.values())) == 1,
