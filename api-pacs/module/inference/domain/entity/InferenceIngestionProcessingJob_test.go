@@ -95,6 +95,7 @@ func TestInferenceIngestionProcessingJobSkipReasonCodesAreValid(t *testing.T) {
 		InferenceIngestionProcessingJobSkipReasonModelNotApplicable,
 		InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet,
 		InferenceIngestionProcessingJobSkipReasonModelDisabled,
+		InferenceIngestionProcessingJobSkipReasonInputQCFailed,
 	}
 
 	for _, code := range codes {

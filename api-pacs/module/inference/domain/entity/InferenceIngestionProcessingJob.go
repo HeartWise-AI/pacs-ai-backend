@@ -95,6 +95,7 @@ const (
 	InferenceIngestionProcessingJobSkipReasonModelNotApplicable    InferenceIngestionProcessingJobSkipReasonCode = "MODEL_NOT_APPLICABLE"
 	InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet    InferenceIngestionProcessingJobSkipReasonCode = "PREREQUISITE_NOT_MET"
 	InferenceIngestionProcessingJobSkipReasonModelDisabled         InferenceIngestionProcessingJobSkipReasonCode = "MODEL_DISABLED"
+	InferenceIngestionProcessingJobSkipReasonInputQCFailed         InferenceIngestionProcessingJobSkipReasonCode = "INPUT_QC_FAILED"
 	// InferenceIngestionProcessingJobSkipReasonExpiredNeverRan is set by the
 	// gateway, not by study-service: an automatic execution that was still
 	// pending or queued when the expiry of automatic runs closed it.
@@ -116,6 +117,7 @@ func (code InferenceIngestionProcessingJobSkipReasonCode) IsValid() bool {
 		InferenceIngestionProcessingJobSkipReasonModelNotApplicable,
 		InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet,
 		InferenceIngestionProcessingJobSkipReasonModelDisabled,
+		InferenceIngestionProcessingJobSkipReasonInputQCFailed,
 		InferenceIngestionProcessingJobSkipReasonExpiredNeverRan:
 		return true
 	default:

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -34,42 +35,50 @@ func (repository *callbackDuringDispatchRepository) SelectProcessingRunExecution
 	return execution, err
 }
 
-// The callback of a fast model lands between the read and the write of the
-// dispatch path. The dispatch used to write queued over completed: the run
-// stayed TERMINAL, so nothing ever looked at the execution again.
-func TestCallbackDuringDispatchIsNotOverwrittenAgainstPostgreSQL(t *testing.T) {
+const raceTenant = "race-tenant"
+
+// raceDatabase opens a migrated database with one pending execution. All
+// identifiers are synthetic; the rows are removed at the end.
+func raceDatabase(t *testing.T) *sqlx.DB {
+	t.Helper()
 	databaseURL := os.Getenv("WORKLIST_INTEGRATION_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("WORKLIST_INTEGRATION_DATABASE_URL is not set")
 	}
 	database, err := sqlx.Connect("pgx", databaseURL)
 	require.NoError(t, err)
-	defer database.Close()
-	const tenant = "race-tenant"
-	cleanup := func() { _, _ = database.Exec(`DELETE FROM ingestion_jobs WHERE tenant_id = $1`, tenant) }
-	clearRuns := func() { _, _ = database.Exec(`DELETE FROM ingestion_processing_runs WHERE tenant_id = $1`, tenant) }
+	t.Cleanup(func() { database.Close() })
+	cleanup := func() { _, _ = database.Exec(`DELETE FROM ingestion_jobs WHERE tenant_id = $1`, raceTenant) }
+	clearRuns := func() { _, _ = database.Exec(`DELETE FROM ingestion_processing_runs WHERE tenant_id = $1`, raceTenant) }
 	cleanup()
 	clearRuns()
-	defer clearRuns()
-	defer cleanup()
+	t.Cleanup(clearRuns)
+	t.Cleanup(cleanup)
 	database.MustExec(`
 		INSERT INTO ingestion_jobs (
 			id, tenant_id, dicom_modality, container_id, model_id, model_name,
 			model_version, modalities, stability_minutes, recent_window_minutes,
 			missing_polls_threshold, schedule_start_timestamp, schedule_end_timestamp, status
 		) VALUES ('race-job', $1, 'US', 'container', 'model', 'EchoModel', 'v1',
-			ARRAY['US'], 1, 60, 3, now(), now(), 'RUNNING')`, tenant)
+			ARRAY['US'], 1, 60, 3, now(), now(), 'RUNNING')`, raceTenant)
 	database.MustExec(`
 		INSERT INTO ingestion_candidates (
 			id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at, last_changed_at, status
-		) VALUES ('race-cand', $1, 'race-job', '6.1', now(), now(), now(), 'RETRIEVED')`, tenant)
+		) VALUES ('race-cand', $1, 'race-job', '6.1', now(), now(), now(), 'RETRIEVED')`, raceTenant)
 	database.MustExec(`
 		INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
-		VALUES ('race-run', $1, '6.1', 1, 'AUTO', 'QUEUED')`, tenant)
+		VALUES ('race-run', $1, '6.1', 1, 'AUTO', 'QUEUED')`, raceTenant)
 	database.MustExec(`
 		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status)
-		VALUES ('race-execution', 'race-run', 'race-cand', $1, 'EchoModel', 'pending')`, tenant)
+		VALUES ('race-execution', 'race-run', 'race-cand', $1, 'EchoModel', 'pending')`, raceTenant)
+	return database
+}
 
+// The callback of a fast model lands between the read and the write of the
+// dispatch path. The dispatch used to write queued over completed: the run
+// stayed TERMINAL, so nothing ever looked at the execution again.
+func TestCallbackDuringDispatchIsNotOverwrittenAgainstPostgreSQL(t *testing.T) {
+	database := raceDatabase(t)
 	handler := &postgresql.PostgreSQLDBHandler{Conn: database}
 	runs := &repository.InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}
 	jobID, eventID := "study-job-1", "event-completed"
@@ -79,7 +88,7 @@ func TestCallbackDuringDispatchIsNotOverwrittenAgainstPostgreSQL(t *testing.T) {
 			InferenceProcessingRunRepositoryInterface: runs,
 			callback: func() {
 				result, applyErr := runs.ApplyProcessingRunExecutionTransition(context.Background(), repositoryTypes.ApplyInferenceIngestionProcessingTransition{
-					TenantID: tenant, ProcessingRunID: "race-run", ExecutionID: "race-execution",
+					TenantID: raceTenant, ProcessingRunID: "race-run", ExecutionID: "race-execution",
 					CandidateID: "race-cand", ModelName: "EchoModel",
 					Status:  entity.InferenceIngestionProcessingJobStatusCompleted,
 					EventID: &eventID, StudyServiceJobID: &jobID,
@@ -91,9 +100,9 @@ func TestCallbackDuringDispatchIsNotOverwrittenAgainstPostgreSQL(t *testing.T) {
 	}
 	runID, executionID := "race-run", "race-execution"
 
-	err = service.recordQueuedProcessingDispatch(
+	err := service.recordQueuedProcessingDispatch(
 		context.Background(),
-		entity.InferenceIngestionCandidate{ID: "race-cand", TenantID: tenant},
+		entity.InferenceIngestionCandidate{ID: "race-cand", TenantID: raceTenant},
 		entity.InferenceIngestionJob{ID: "race-job", ModelName: "EchoModel"},
 		serviceTypes.DispatchStudyRequest{ProcessingRunID: &runID, ProcessingExecutionID: &executionID, Modality: "US"},
 		serviceTypes.DispatchStudyResponse{JobID: jobID},
@@ -147,4 +156,102 @@ func TestDispatchResultNeverReplacesAFinalState(t *testing.T) {
 			require.Equal(t, final, runs.selectedExecution.Status)
 		}
 	}
+}
+
+// checkCallbackContract sends the callbacks of study-service's retry contract:
+// queued has sequence 1, attempt n runs at 2n, waits or ends at 2n+1, and a
+// job that ends while it waits uses 2n+2. A wait is sent as running.
+func checkCallbackContract(t *testing.T, newExecution func(t *testing.T) (*InferenceCommandService, serviceTypes.HandleStudyServiceProcessingCallback, func() entity.InferenceIngestionProcessingJob)) {
+	type event struct {
+		sequence    int64
+		status      string
+		message     string
+		skipReason  string
+		wantOutcome string
+	}
+	const waiting = "Attempt 1 failed, waiting to retry"
+	for name, events := range map[string][]event{
+		"no retry": {{1, "queued", "", "", "applied"}, {2, "running", "", "", "applied"}, {3, "completed", "", "", "applied"}},
+		"completed on the third attempt": {
+			{1, "queued", "", "", "applied"}, {2, "running", "", "", "applied"}, {3, "running", waiting, "", "applied"},
+			{4, "running", "", "", "applied"}, {5, "running", waiting, "", "applied"},
+			{4, "running", "", "", "ignored"}, // delivered again, late
+			{6, "running", "", "", "applied"}, {7, "completed", "", "", "applied"},
+			{8, "failed", "late", "", "ignored"},
+		},
+		"reaped while waiting": {
+			{1, "queued", "", "", "applied"}, {2, "running", "", "", "applied"}, {3, "running", waiting, "", "applied"},
+			{4, "failed", "STALE: no progress", "", "applied"},
+		},
+		"input check failed": {
+			{1, "queued", "", "", "applied"}, {2, "running", "", "", "applied"}, {3, "skipped", "", "INPUT_QC_FAILED", "applied"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, callback, stored := newExecution(t)
+			for index, event := range events {
+				callback.EventID = fmt.Sprintf("event-%d", index)
+				callback.Sequence = &event.sequence
+				callback.Status = event.status
+				callback.ErrorMessage = nonEmptyStringPointer(event.message)
+				callback.SkipReason = nil
+				if event.skipReason != "" {
+					reason, err := entity.NewInferenceIngestionProcessingJobSkipReason(event.skipReason, nil)
+					require.NoError(t, err)
+					callback.SkipReason = &reason
+				}
+				result, err := service.HandleStudyServiceProcessingCallback(context.Background(), callback)
+				require.NoError(t, err)
+				require.Equal(t, event.wantOutcome, result.Outcome, "event %d", index)
+				if event.wantOutcome != "applied" {
+					continue
+				}
+				execution := stored()
+				require.Equal(t, event.status, string(execution.Status))
+				require.Equal(t, event.sequence, *execution.LastEventSequence)
+				require.Equal(t, event.message, trimmedPointerValue(execution.ErrorMessage), "a note does not outlive its event")
+				if event.skipReason != "" {
+					require.Equal(t, event.skipReason, string(*execution.SkipReasonCode))
+				}
+			}
+		})
+	}
+}
+
+func TestStudyServiceRetryCallbackContract(t *testing.T) {
+	checkCallbackContract(t, func(*testing.T) (*InferenceCommandService, serviceTypes.HandleStudyServiceProcessingCallback, func() entity.InferenceIngestionProcessingJob) {
+		runID := "run-1"
+		state := &realtimeWorklistE2EState{
+			candidates: map[string]entity.InferenceIngestionCandidate{"candidate-1": {ID: "candidate-1", TenantID: "tenant-a", StudyInstanceUID: "6.1"}},
+			runs:       map[string]entity.InferenceIngestionProcessingRun{runID: {ID: runID, TenantID: "tenant-a", StudyInstanceUID: "6.1"}},
+			executions: map[string]entity.InferenceIngestionProcessingJob{"execution-1": {
+				ID: "execution-1", ProcessingRunID: &runID, CandidateID: "candidate-1", TenantID: "tenant-a",
+				ModelName: "EchoModel", Status: entity.InferenceIngestionProcessingJobStatusPending,
+			}},
+		}
+		return &InferenceCommandService{
+				InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
+				InferenceProcessingRunRepositoryInterface: state,
+			}, serviceTypes.HandleStudyServiceProcessingCallback{
+				CandidateID: "candidate-1", ProcessingRunID: runID, StudyInstanceUID: "6.1", ModelName: "EchoModel", StudyServiceJobID: "study-job-1",
+			}, func() entity.InferenceIngestionProcessingJob { return state.executions["execution-1"] }
+	})
+}
+
+func TestStudyServiceRetryCallbackContractAgainstPostgreSQL(t *testing.T) {
+	checkCallbackContract(t, func(t *testing.T) (*InferenceCommandService, serviceTypes.HandleStudyServiceProcessingCallback, func() entity.InferenceIngestionProcessingJob) {
+		database := raceDatabase(t)
+		handler := &postgresql.PostgreSQLDBHandler{Conn: database}
+		runs := &repository.InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}
+		return &InferenceCommandService{
+				InferenceQueryRepositoryInterface:         &repository.InferenceQueryRepository{PostgresSQLDBHandlerInterface: handler},
+				InferenceProcessingRunRepositoryInterface: runs,
+			}, serviceTypes.HandleStudyServiceProcessingCallback{
+				CandidateID: "race-cand", ProcessingRunID: "race-run", StudyInstanceUID: "6.1", ModelName: "EchoModel", StudyServiceJobID: "study-job-1",
+			}, func() entity.InferenceIngestionProcessingJob {
+				execution, err := runs.SelectProcessingRunExecution(context.Background(), raceTenant, "race-run", "race-cand", "EchoModel")
+				require.NoError(t, err)
+				return execution
+			}
+	})
 }

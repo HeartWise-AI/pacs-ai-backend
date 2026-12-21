@@ -5436,7 +5436,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "enum": ["NO_USABLE_DICOM", "UNSUPPORTED_MODALITY", "REQUIRED_SERIES_MISSING", "MODEL_NOT_APPLICABLE", "PREREQUISITE_NOT_MET", "MODEL_DISABLED", "EXPIRED_NEVER_RAN"]
+            "enum": ["NO_USABLE_DICOM", "UNSUPPORTED_MODALITY", "REQUIRED_SERIES_MISSING", "MODEL_NOT_APPLICABLE", "PREREQUISITE_NOT_MET", "MODEL_DISABLED", "INPUT_QC_FAILED", "EXPIRED_NEVER_RAN"]
           },
           "message": { "type": "string", "nullable": true }
         }
