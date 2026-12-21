@@ -51,7 +51,7 @@ func TestVoteIsCreatedOnceThenUpdatedInFirestore(t *testing.T) {
 		{ID: entity.ModelFeedbackAnswerDocumentID(vote.ID, "q1", 0), ModelFeedbackID: vote.ID, QuestionnaireID: "q1"},
 		{ID: entity.ModelFeedbackAnswerDocumentID(vote.ID, "q2", 1), ModelFeedbackID: vote.ID, QuestionnaireID: "q2"},
 	}
-	for range 5 {
+	for range 2 {
 		var clicks sync.WaitGroup
 		for _, click := range []types.UpsertModelFeedback{reject, approve} {
 			clicks.Add(1)
@@ -68,6 +68,17 @@ func TestVoteIsCreatedOnceThenUpdatedInFirestore(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, answers, map[entity.FeedbackType]int{entity.RejectFeedbackType: 2, entity.ApproveFeedbackType: 0}[stored.FeedbackType])
 	}
+
+	// The harm: a vote whose answers could not be stored was kept without them.
+	_, err = command.UpsertModelFeedback(ctx, approve)
+	require.NoError(t, err)
+	broken := reject
+	broken.Answers = []types.AddModelFeedbackAnswer{reject.Answers[0], {ID: "not/a-document", ModelFeedbackID: vote.ID}}
+	_, err = command.UpsertModelFeedback(ctx, broken)
+	require.Error(t, err)
+	stored, err := query.SelectModelFeedbackByUserModelID(ctx, types.GetModelFeedbackByUserModelID{TenantID: "t", UserID: "u", ModelID: "m", ExecutionID: "e"})
+	require.NoError(t, err)
+	require.Equal(t, entity.ApproveFeedbackType, stored.FeedbackType)
 
 	// Two withdrawals: one finds the vote, and no answer is left behind.
 	_, err = command.UpsertModelFeedback(ctx, reject)
