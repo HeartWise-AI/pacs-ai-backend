@@ -61,6 +61,12 @@ type InferenceQueryService struct {
 	// AvailableModelStore keeps that last good model info across api-pacs
 	// restarts. Nil keeps it in memory only.
 	AvailableModelStore AvailableModelInfoStore
+	// ModelPower knows the wake sessions. Nil derives the power state from the
+	// container alone.
+	ModelPower ModelPowerReader
+	// imageInfoTried holds the containers that are neither stopped nor starting
+	// whose metadata files were tried.
+	imageInfoTried sync.Map
 	// FeedbackUsers resolves voter names for the admin feedback list. Nil (or
 	// a failed lookup) leaves names and emails null.
 	FeedbackUsers PredictionsUserDirectory
@@ -466,6 +472,7 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 						log.Printf("model info for %s unavailable, using last known info", containerName)
 						cached.ContainerName = containerName
 						cached.OutputMode = inferenceModel.OutputMode
+						cached.Power = service.powerOf(containerInfo.ID, containerInfo.Lifecycle)
 						availableByIndex[index] = &cached
 					}
 				}
@@ -515,6 +522,7 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 					OutputMode:                    inferenceModel.OutputMode,
 				}
 				service.rememberModelInfo(egCtx, result)
+				result.Power = service.powerOf(containerInfo.ID, containerInfo.Lifecycle)
 				availableByIndex[index] = &result
 			}
 

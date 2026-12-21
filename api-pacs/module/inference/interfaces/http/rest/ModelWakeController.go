@@ -20,7 +20,7 @@ type ModelWaker interface {
 	Begin(ref string) (end func(), ok bool)
 }
 
-// SleepingModelLister lists registered models whose container is stopped.
+// SleepingModelLister lists registered models that are not running.
 type SleepingModelLister interface {
 	GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
 	GetInferenceAvailableModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
@@ -107,6 +107,8 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 			writeWakeError(w, http.StatusNotFound, "Model not found.", apiError.MissingRecord, nil)
 		case err.Error() == apiError.InferenceUpgradeConflict:
 			writeWakeError(w, http.StatusConflict, "A model deployment is in progress. Try again when it has finished.", apiError.InferenceUpgradeConflict, nil)
+		case err.Error() == apiError.ModelGoingToSleep:
+			writeWakeError(w, http.StatusConflict, "The model is going to sleep. Try again in a moment.", apiError.ModelGoingToSleep, nil)
 		case err.Error() == apiError.InferenceModelUnavailable:
 			writeWakeError(w, http.StatusConflict, "The model container cannot be started from the viewer. Ask an administrator.", apiError.InferenceModelUnavailable, nil)
 		case err.Error() == apiError.InferenceUpgradeUnavailable:

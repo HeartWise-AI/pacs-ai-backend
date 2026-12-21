@@ -373,9 +373,15 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 		modelWake.Docker = dockerSDK
 		modelWake.GPUs = gpuAdministration
 		modelWake.RefuseLifecycle = service.RefuseLifecycleDuringDeployment
+		modelWake.Ready = inferenceService.ModelAnswers(dockerInferenceAPI)
+		// Wake sessions survive restarts (migration 000028).
+		if postgresqlDBHanddler != nil && postgresqlDBHanddler.Conn != nil {
+			modelWake.Store = &inferenceRepository.ModelPowerSessionRepository{DB: postgresqlDBHanddler.Conn}
+		}
 		log.Printf("[model-wake] enabled: %s", modelWake)
-		go modelWake.RunIdleSleep(context.Background())
+		go modelWake.Run(context.Background())
 	})
+	service.ModelPower = modelWake
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
 		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
@@ -874,6 +880,11 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ReportRenderTimeout:               reportRenderTimeout,
 		ReportMaxBytes:                    reportMaxBytes,
 		FeedbackUsers:                     k.userQueryServiceContainer(),
+	}
+	// Set once RegisterInferenceRESTCommandController has run; the router
+	// registers it before the controllers that list models.
+	if modelWake != nil {
+		service.ModelPower = modelWake
 	}
 	// Last good model info survives restarts (migration 000014); without the
 	// table it is kept in memory only.

@@ -86,6 +86,56 @@ func TestStartingContainerIsReportedAsWaking(t *testing.T) {
 	require.Equal(t, ModelStateWaking, sleeping[0].State)
 }
 
+type powerReaderFake struct{ session entity.ModelPower }
+
+func (fake powerReaderFake) PowerOf(_ string, lifecycle dockerTypes.Lifecycle) entity.ModelPower {
+	return modelPowerFrom(lifecycle, fake.session)
+}
+
+// A container that is neither stopped nor running used to vanish from the list.
+func TestEveryNonRunningContainerIsListedWithItsPower(t *testing.T) {
+	for _, test := range []struct {
+		lifecycle dockerTypes.Lifecycle
+		session   entity.ModelPower
+		power     entity.ModelPower
+		state     string
+	}{
+		{dockerTypes.LifecycleStopped, "", entity.ModelPowerSleeping, ModelStateSleeping},
+		{dockerTypes.LifecycleStarting, "", entity.ModelPowerWaking, ModelStateWaking},
+		{dockerTypes.LifecycleStopping, "", entity.ModelPowerIdleStopping, ModelStateSleeping},
+		{dockerTypes.LifecyclePaused, "", entity.ModelPowerUnavailable, ModelStateSleeping},
+		{dockerTypes.LifecycleDegraded, "", entity.ModelPowerUnavailable, ModelStateSleeping},
+		{dockerTypes.LifecycleUnknown, "", entity.ModelPowerUnavailable, ModelStateSleeping},
+		{dockerTypes.LifecycleRunning, entity.ModelPowerWaking, entity.ModelPowerWaking, ModelStateRunning},
+		{dockerTypes.LifecycleRunning, entity.ModelPowerIdleStopping, entity.ModelPowerIdleStopping, ModelStateRunning},
+	} {
+		service, sdk := newSleepingFixture()
+		service.ModelPower = powerReaderFake{session: test.session}
+		delete(sdk.infos, "container-run")
+		info := sdk.infos["container-mg"]
+		info.Lifecycle = test.lifecycle
+		sdk.infos["container-mg"] = info
+		sleeping, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+		require.NoError(t, err)
+		require.Len(t, sleeping, 1, "%s must be listed", test.lifecycle)
+		require.Equal(t, test.power, sleeping[0].Power, "%s", test.lifecycle)
+		require.Equal(t, test.state, sleeping[0].State, "%s", test.lifecycle)
+	}
+}
+
+func TestUnreadableUnavailableContainerIsNotReadOnEveryList(t *testing.T) {
+	service, sdk := newSleepingFixture()
+	sdk.files = map[string]string{}
+	info := sdk.infos["container-mg"]
+	info.Lifecycle = dockerTypes.LifecycleDegraded
+	sdk.infos["container-mg"] = info
+	for range 3 {
+		_, err := service.GetInferenceSleepingModels(context.Background(), "t1")
+		require.NoError(t, err)
+	}
+	require.Equal(t, len(sleepingModelInfoPaths), sdk.reads)
+}
+
 func TestSleepingModelWithoutMetadataIsSkipped(t *testing.T) {
 	service, sdk := newSleepingFixture()
 	sdk.files = map[string]string{}

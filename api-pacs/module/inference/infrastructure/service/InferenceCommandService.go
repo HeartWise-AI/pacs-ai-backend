@@ -87,6 +87,11 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelPower is told when an administrator stops a container, which ends
+	// its wake session. Nil skips it.
+	ModelPower interface {
+		StoppedByOperator(ctx context.Context, containerID string)
+	}
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -4000,7 +4005,11 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
+	err = service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
+	if err == nil && service.ModelPower != nil {
+		service.ModelPower.StoppedByOperator(ctx, containerID)
+	}
+	return err
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job

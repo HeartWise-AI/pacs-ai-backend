@@ -302,7 +302,11 @@ type GetInferenceAvailableModelResponse struct {
 	OnboardingModelQuestionnaires []interface{}                         `json:"onboardingModelQuestionnaires"`
 	OutputMode                    entity.OutputMode                     `json:"outputMode"`
 	// State: "running", "sleeping" or "waking"; only with includeSleeping=true.
+	// Kept for deployed viewers; Power is the full state.
 	State string `json:"state,omitempty"`
+	// Power: "sleeping", "waking", "running", "idle_stopping" or "unavailable";
+	// only with includeSleeping=true.
+	Power entity.ModelPower `json:"power,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {

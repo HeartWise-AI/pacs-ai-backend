@@ -136,12 +136,20 @@ func TestWakeIsIdempotentAndRateLimited(t *testing.T) {
 	if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); err != nil {
 		t.Fatal(err)
 	}
-	// The fake container stays stopped: a second click within the window is refused.
-	if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); err == nil || err.Error() != apiError.ModelWakeRateLimited {
-		t.Fatalf("expected rate limit, got %v", err)
+	// A second click while the model is waking returns the wake in progress.
+	again, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"})
+	if err != nil || again.State != ModelStateWaking || again.RequiredMiB != 10000 {
+		t.Fatalf("expected the wake in progress, got %+v %v", again, err)
 	}
 	if len(docker.started) != 1 {
 		t.Fatalf("one start expected, got %v", docker.started)
+	}
+	// A refused wake asked again within the window is rate limited.
+	service, _, _ = newWakeFixture(dockerTypes.LifecycleStopped, "", gpu("g0", 2000))
+	for _, want := range []string{apiError.ModelWakeNoGPUCapacity, apiError.ModelWakeRateLimited} {
+		if _, err := service.Wake(context.Background(), WakeRequest{TenantID: "t1", UserID: "u1", RegistrationID: "m1"}); err == nil || err.Error() != want {
+			t.Fatalf("expected %s, got %v", want, err)
+		}
 	}
 }
 
@@ -167,6 +175,7 @@ func TestIdleSleepStopsOnlyIdleWokenModels(t *testing.T) {
 	info.Lifecycle = dockerTypes.LifecycleRunning
 	docker.info["c1"] = info
 
+	service.checkWaking(context.Background())
 	*now = now.Add(30 * time.Minute)
 	end, admitted := service.Begin("med-gemma") // a prediction by container name
 	if !admitted {
@@ -228,6 +237,7 @@ func wokenRunning(t *testing.T) (*ModelWakeService, *wakeDockerFake, *time.Time)
 	info := docker.info["c1"]
 	info.Lifecycle = dockerTypes.LifecycleRunning
 	docker.info["c1"] = info
+	service.checkWaking(context.Background())
 	*now = now.Add(2 * time.Hour)
 	return service, docker, now
 }

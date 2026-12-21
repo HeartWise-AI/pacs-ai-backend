@@ -378,9 +378,11 @@ type GetInferenceAvailableModelResult struct {
 	OnboardingModelQuestionnaires []interface{}
 	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs
 	OutputMode                    entity.OutputMode
-	// State is set only when sleeping models are listed: running, sleeping
-	// (registered, container stopped) or waking (container starting).
+	// State is set only when sleeping models are listed: running, sleeping or
+	// waking, as Docker sees the container (deployed viewers).
 	State string
+	// Power is the model's power state, one of the five entity.ModelPowers.
+	Power entity.ModelPower
 }
 
 type GetInferenceIngestionCandidates struct {

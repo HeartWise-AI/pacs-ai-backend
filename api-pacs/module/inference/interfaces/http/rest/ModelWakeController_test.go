@@ -3,8 +3,11 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -14,6 +17,8 @@ import (
 	"api-pacs/module/access/accessctx"
 	accessEntity "api-pacs/module/access/domain/entity"
 	iamEntity "api-pacs/module/iam/domain/entity"
+	"api-pacs/module/inference/application"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
@@ -116,5 +121,64 @@ func TestWakeInferenceModelReportsARunningModelWithoutStartingIt(t *testing.T) {
 	data, _ := body["data"].(map[string]interface{})
 	if recorder.Code != http.StatusOK || data["state"] != service.ModelStateRunning || len(waker.requests) != 0 {
 		t.Fatalf("expected running, got %d %v", recorder.Code, body)
+	}
+}
+
+func TestWakeInferenceModelReportsAModelGoingToSleep(t *testing.T) {
+	controller := &InferenceCommandController{ModelWake: &fakeWaker{err: errors.New(apiError.ModelGoingToSleep)}, SleepingModels: sleepingMedGemma()}
+	recorder := httptest.NewRecorder()
+	controller.WakeInferenceModel(recorder, wakeRequest(t, "mg", accessEntity.ForRole(iamEntity.AdminRole, nil)))
+	if body := decodeWake(t, recorder); recorder.Code != http.StatusConflict || body["errorCode"] != apiError.ModelGoingToSleep {
+		t.Fatalf("expected a conflict, got %d %v", recorder.Code, body)
+	}
+}
+
+type powerListService struct {
+	application.InferenceQueryServiceInterface
+	fakeSleepingLister
+}
+
+func (fake powerListService) GetInferenceAvailableModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error) {
+	models, err := fake.fakeSleepingLister.GetInferenceAvailableModels(ctx, tenantID)
+	return slices.Clone(models), err // the controller fills in State
+}
+
+// The list carries the five power states; "state" keeps its three values.
+func TestAvailableModelsListReportsPower(t *testing.T) {
+	model := func(id, state string, power entity.ModelPower) serviceTypes.GetInferenceAvailableModelResult {
+		return serviceTypes.GetInferenceAvailableModelResult{RegistrationID: id, ContainerID: "c-" + id, ModelID: id, State: state, Power: power}
+	}
+	lister := fakeSleepingLister{
+		running: []serviceTypes.GetInferenceAvailableModelResult{model("run", "", entity.ModelPowerRunning), model("wake", "", entity.ModelPowerWaking)},
+		sleeping: []serviceTypes.GetInferenceAvailableModelResult{
+			model("wake", "running", entity.ModelPowerWaking), // its container already runs: in both lists
+			model("asleep", "sleeping", entity.ModelPowerSleeping),
+			model("stopping", "sleeping", entity.ModelPowerIdleStopping),
+			model("paused", "sleeping", entity.ModelPowerUnavailable),
+		},
+	}
+	controller := &InferenceQueryController{InferenceQueryServiceInterface: powerListService{fakeSleepingLister: lister}}
+	list := func(query string) [][3]interface{} {
+		request := httptest.NewRequest(http.MethodGet, "/v1/inference/models/available"+query, nil)
+		ctx := context.WithValue(request.Context(), iamTypes.TenantIDCtx, "t1")
+		recorder := httptest.NewRecorder()
+		controller.GetInferenceAvailableModels(recorder, request.WithContext(accessctx.WithAccess(ctx, accessEntity.ForRole(iamEntity.AdminRole, nil))))
+		var rows [][3]interface{}
+		for _, item := range decodeWake(t, recorder)["data"].([]interface{}) {
+			row := item.(map[string]interface{})
+			rows = append(rows, [3]interface{}{row["registrationId"], row["state"], row["power"]})
+		}
+		return rows
+	}
+	want := [][3]interface{}{
+		{"run", "running", "running"}, {"wake", "running", "waking"}, {"asleep", "sleeping", "sleeping"},
+		{"stopping", "sleeping", "idle_stopping"}, {"paused", "sleeping", "unavailable"},
+	}
+	if got := list("?includeSleeping=true"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	// Callers that do not ask for sleeping models get the list they always got.
+	if got := list(""); !reflect.DeepEqual(got, [][3]interface{}{{"run", nil, nil}, {"wake", nil, nil}}) {
+		t.Fatalf("got %v", got)
 	}
 }
