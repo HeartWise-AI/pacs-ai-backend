@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 from fastapi.responses import JSONResponse
 
 class PhaseRule(BaseModel):
@@ -65,7 +65,18 @@ class PredictRequest(BaseModel):
     outputMode: str
 
 class JsonPredictionResponse(BaseModel):
-    predictions: list[dict[str, str | float | dict[str, float]]]  # labels as text; probabilities and angles as numbers
+    # Labels as text, probabilities and angles as numbers; null only in the entry of a run in error.
+    predictions: list[dict[str, str | int | float | dict[str, float] | None]]
+    # Only in a response where some runs have no result, so a complete study keeps the 1.x shape.
+    incomplete: bool | None = None
+    error_count: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_when_complete(self, handler):
+        data = handler(self)
+        if self.incomplete is None:
+            del data["incomplete"], data["error_count"]
+        return data
 
 class OHIFPredictionResponse(BaseModel):
     class Segmentation(BaseModel):

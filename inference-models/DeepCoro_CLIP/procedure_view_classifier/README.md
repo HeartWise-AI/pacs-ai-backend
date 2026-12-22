@@ -46,7 +46,14 @@ Send all multi-frame XA runs of the study in one request, before any selection. 
 SeriesTime. Runs that share a SeriesTime are ordered by AcquisitionTime, then ContentTime, when every one of
 them has a distinct value. When PCI timing stays tied, the request fails, unless it carries
 `additionalMetadata.ambiguousTimingStatus = "undetermined"`; every row then has `status: "undetermined"`.
-Invalid or single-image DICOMs fail the whole request: no partial result is returned.
+
+A run that cannot be read or classified fails the whole request, unless the request carries
+`additionalMetadata.runErrors = "entries"`. The good runs then keep their results, and the bad run gets an entry with
+`status: "error"`, a code in `error` and null class fields; it is never given a default class. Such a response also
+has `incomplete: true` and `error_count`. **Do not conclude from an incomplete response that a run is diagnostic**:
+the missing run may be the one that started PCI. Do not cache it as a complete classification. Even with the option,
+the request fails when every run is bad, when two inputs share a SOP Instance UID, when PCI timing is ambiguous (see
+above), or when the model or host fails.
 
 For diagnostic selection, require `status = diagnostic`, a left or right coronary `main_structure`,
 `contrast_agent = yes` and `stent_presence = absent`, and select SOP instances, not series.

@@ -202,21 +202,6 @@ def test_dominance_label_agrees_with_the_returned_probability(p, label):
     assert row["dominance"] == label and (row["dominance_left_probability"] >= 0.5) == (label == "left_dominant")
 
 
-def test_non_finite_output_fails(monkeypatch):
-    service, dicoms, _ = _batch_service(monkeypatch, 1)
-    full = CustomPredictionService.models[logic.MODEL_KEY]
-    monkeypatch.setattr(CustomPredictionService, "models",
-                        {logic.MODEL_KEY: lambda b: {**full(b), "stent_soft": np.array([np.nan])}})
-    with pytest.raises(ValueError, match="non-finite"):
-        service._run_inference(dicoms, ["1.2.3"] * 5)
-
-
-def test_invalid_input_cannot_return_a_partial_success():
-    with pytest.raises(ValueError, match="valid, uniquely identified"):
-        asyncio.run(CustomPredictionService()._handle_json_output(
-            SimpleNamespace(seriesInstanceImages={0: {0: "invalid-base64"}})))
-
-
 def test_unknown_head_labels_cannot_be_assigned_diagnostic_status():
     row = prediction("1", "12:00:00")
     row["stent_presence"] = None
@@ -426,8 +411,160 @@ def test_old_stent_or_not_coronary_device_does_not_start_post_pci(monkeypatch):
     assert [r["status"] for r in result] == ["diagnostic"] * 4
 
 
-def test_one_image_is_refused(monkeypatch):
-    service, dicoms, _ = _batch_service(monkeypatch, 1)
-    monkeypatch.setattr(service, "_process_dicom", lambda d: None)
-    with pytest.raises(ValueError, match="multi-frame"):
-        service._run_inference(dicoms, ["1.2.3"] * 5)
+# --- 2.0.0: one bad run does not fail the study ----------------------------------------------------------------
+
+BAD = {
+    "invalid_dicom": "not base64",
+    "missing_series_time": {"series_time": "1201"},
+    "not_multi_frame": {"prepared": None},
+    "unreadable_pixels": {"prepared": ValueError("broken pixel data")},
+    "invalid_output": {"prepared": float("nan")},
+}
+
+
+ENTRIES = {"runErrors": "entries"}
+
+
+def _post(monkeypatch, runs, metadata=ENTRIES):
+    """POST a study, by default asking for error entries: each run is {} (good), a head override of `head_outputs`, or one of BAD."""
+    service, encoded, prepared = CustomPredictionService(), [], {}
+    for i, run in enumerate(runs):
+        if isinstance(run, str):
+            encoded.append(run)
+            continue
+        video = _video(i, run.get("series_time", f"16{i:02d}00"))
+        prepared[video.SOPInstanceUID] = run.get("prepared", torch.full((16, 4, 4), float(i)))
+        encoded.append(_dicom_base64(video))
+
+    def process(dicom):
+        clip = prepared[dicom.SOPInstanceUID]
+        if isinstance(clip, Exception):
+            raise clip
+        return torch.full((16, 4, 4), clip) if isinstance(clip, float) else clip
+
+    def model(batch):
+        index = float(batch[0, 0, 0, 0])
+        return head_outputs([{"stent": np.nan} if np.isnan(index) else
+                             {k: v for k, v in runs[int(index)].items() if k in ("device", "structure", "contrast")}])
+
+    install(monkeypatch, model)
+    monkeypatch.setattr(service, "_process_dicom", process)
+    images = {i: {0: e} for i, e in enumerate(encoded)}
+    return asyncio.run(service._handle_json_output(SimpleNamespace(seriesInstanceImages=images, additionalMetadata=metadata)))
+
+
+def _json(response):
+    from utils.http_utils import JsonPredictionResponse
+    return json.loads(JsonPredictionResponse(**response).model_dump_json())
+
+
+@pytest.mark.parametrize("position", [0, 2, 3])  # first, in the middle, last
+@pytest.mark.parametrize("code", BAD)
+def test_a_bad_run_is_an_error_entry_and_the_good_runs_keep_their_results(monkeypatch, code, position):
+    runs = [{}, {"structure": 1}, {}, {}]
+    good = _json(_post(monkeypatch, runs))["predictions"]
+    runs[position] = BAD[code]
+    out = _json(_post(monkeypatch, runs))
+    assert out["incomplete"] is True and out["error_count"] == 1 and len(out["predictions"]) == 4
+    *rows, error = out["predictions"]
+    assert rows == [r for r in good if r["sop_instance_uid"] != f"1.2.{position}.1"]
+    assert error["status"] == "error" and error["error"] == code and error["error_message"] == logic.RUN_ERRORS[code]
+    assert error["input_index"] == position
+    assert all(error[field] is None for field in logic.CLASS_FIELDS)
+    uid = None if code == "invalid_dicom" else f"1.2.{position}"
+    assert error["series_instance_uid"] == error["dicom_name"] == uid
+    assert error["sop_instance_uid"] == (uid and uid + ".1")
+    assert (error["series_time"] is None) == (code in ("invalid_dicom", "missing_series_time"))
+
+
+def test_error_message_is_fixed_text_without_path_or_identifier(monkeypatch):
+    cause = ValueError("/data/patient_1/1.2.840.99.1.dcm of study 1.2.840.99 is broken")
+    error = _post(monkeypatch, [{}, {"prepared": cause}])["predictions"][-1]
+    assert error["error_message"] == logic.RUN_ERRORS["unreadable_pixels"] and "1.2.840" not in json.dumps(error)
+    for code, message in logic.RUN_ERRORS.items():
+        row = logic.error_row(code, None, "1.2.9", "1.2.9.1")
+        assert row["error_message"] == message  # the same whatever the run
+        assert not any(c.isdigit() or c in "/\\{}%" for c in message)
+    with pytest.raises(ValueError) as failure:  # every run bad: the exception names no run either
+        _post(monkeypatch, [{"prepared": cause}])
+    assert str(failure.value) == logic.RUN_ERRORS["unreadable_pixels"]
+
+
+def test_error_entries_have_every_class_field_of_a_good_row():
+    assert set(logic.CLASS_FIELDS) == set(labels())
+
+
+@pytest.mark.parametrize("code", BAD)
+def test_a_request_where_every_run_is_bad_fails(monkeypatch, code):
+    bad = [BAD[code]] * 2
+    with pytest.raises(ValueError, match=logic.RUN_ERRORS[code]):
+        _post(monkeypatch, bad)
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"runErrors": "other"}, {"ambiguousTimingStatus": "undetermined"}])
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("code", BAD)
+def test_without_the_request_flag_one_bad_run_fails_the_request_as_before(monkeypatch, code, position, metadata):
+    runs = [{}, {}, {}]
+    runs[position] = BAD[code]
+    with pytest.raises(ValueError, match=logic.RUN_ERRORS[code]):
+        _post(monkeypatch, runs, metadata)
+
+
+def test_failure_messages_are_those_of_1_0_5():
+    assert logic.RUN_ERRORS["invalid_dicom"] == "Classifier requires valid, uniquely identified DICOM inputs"
+    assert logic.RUN_ERRORS["missing_series_time"] == "Complete SeriesTime is required for procedure classification"
+    assert logic.RUN_ERRORS["not_multi_frame"] == "Classifier requires multi-frame video inputs"
+
+
+@pytest.mark.parametrize("metadata", [None, ENTRIES])
+def test_a_complete_study_has_no_new_field(monkeypatch, metadata):
+    out = _json(_post(monkeypatch, [{}, {"device": 0.9}, {}], metadata))
+    assert set(out) == {"predictions"}
+    fields = set(labels()) | {"series_time", "dicom_name", "series_instance_uid", "sop_instance_uid", "status"}
+    assert all(set(row) == fields and None not in row.values() for row in out["predictions"])
+
+
+def test_an_unreadable_device_run_leaves_later_runs_diagnostic_so_the_response_says_it_is_incomplete(monkeypatch):
+    """Why a consumer must refuse a diagnostic-only decision: the missing run is the one that started PCI."""
+    complete = _post(monkeypatch, [{}, {"device": 0.9}, {}])
+    assert [r["status"] for r in complete["predictions"]] == ["diagnostic", "PCI", "POST_PCI"]
+    out = _post(monkeypatch, [{}, {"device": 0.9, **BAD["unreadable_pixels"]}, {}])
+    assert [r["status"] for r in out["predictions"]] == ["diagnostic", "diagnostic", "error"]
+    assert out["incomplete"] is True
+
+
+def test_undetermined_status_of_the_good_runs_is_kept_beside_an_error(monkeypatch):
+    tied = {"series_time": "163824"}
+    runs = [tied, {**tied, "device": 0.9}, BAD["not_multi_frame"]]
+    out = _post(monkeypatch, runs, {**ENTRIES, "ambiguousTimingStatus": "undetermined"})
+    assert [r["status"] for r in out["predictions"]] == ["undetermined", "undetermined", "error"]
+    with pytest.raises(ValueError, match="Ambiguous PCI timing"):
+        _post(monkeypatch, runs)
+
+
+def test_a_repeated_sop_instance_fails_the_request(monkeypatch):
+    encoded = _dicom_base64(_video(1, "160000"))
+    with pytest.raises(ValueError, match="uniquely identified"):
+        _post(monkeypatch, [encoded, encoded])
+
+
+def test_an_empty_request_fails(monkeypatch):
+    with pytest.raises(ValueError, match="at least one video"):
+        _post(monkeypatch, [])
+
+
+@pytest.mark.parametrize("failure", [MemoryError(), OSError(28, "No space left on device")])
+def test_a_host_failure_is_not_blamed_on_the_run(monkeypatch, failure):
+    with pytest.raises(type(failure)):
+        _post(monkeypatch, [{}, {"prepared": failure}])
+
+
+def test_a_truncated_image_is_a_bad_run(monkeypatch):
+    out = _post(monkeypatch, [{}, {"prepared": OSError("image file is truncated")}])
+    assert out["predictions"][-1]["error"] == "unreadable_pixels"
+
+
+def test_declared_contract_advertises_run_errors():
+    info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
+    assert info["preprocessingContract"]["runErrors"] == "entries-on-request"

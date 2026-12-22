@@ -129,6 +129,7 @@
     "procedureStatusScope": "full_request",
     "chronologyTime": "series-time-ties-by-acquisition-time-v1",
     "ambiguousTimingStatus": "undetermined-on-request",
+    "runErrors": "entries-on-request",
     "identityFields": [
       "series_instance_uid",
       "sop_instance_uid"

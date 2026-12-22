@@ -31,6 +31,42 @@ CORONARY_STRUCTURES = frozenset({"Left Coronary", "Right Coronary"})
 NOT_CORONARY_MAIN_STRUCTURE = "Other"
 MODEL_KEY = "procedure_view"
 
+# A run that cannot be read or classified fails the request, unless the request carries
+# additionalMetadata.runErrors = "entries". The run then gets an entry with this status, a code from RUN_ERRORS and
+# null class fields. On request only: a consumer that does not know the entries must never act on a partial answer.
+RUN_ERRORS_REQUEST_KEY = "runErrors"
+RUN_ERRORS_REQUEST_VALUE = "entries"
+ERROR_STATUS = "error"
+RUN_ERRORS = {
+    "invalid_dicom": "Classifier requires valid, uniquely identified DICOM inputs",
+    "missing_series_time": "Complete SeriesTime is required for procedure classification",
+    "not_multi_frame": "Classifier requires multi-frame video inputs",
+    "unreadable_pixels": "The pixel data of this video cannot be read",
+    "invalid_output": "Classifier returned non-finite probabilities",
+}
+CLASS_FIELDS = (
+    "main_structure", "contrast_agent", "stent_presence", "dominance", "dominance_left_probability", "phase",
+    "phase_probabilities", "main_structure_model", "projection", "projection_angles", "stent_probability",
+)
+
+
+class RunError(ValueError):
+    """One run cannot be classified; the other runs of the request still can."""
+
+    def __init__(self, code: str):
+        super().__init__(RUN_ERRORS[code])
+        self.code = code
+
+
+def error_row(code: str, series_time: time | None = None, series_uid: str | None = None, sop_uid: str | None = None) -> dict:
+    """Entry of a run without a result. No class field has a default: a consumer cannot read it as a diagnostic run."""
+    return {
+        **dict.fromkeys(CLASS_FIELDS),
+        "series_time": series_time.isoformat() if series_time else None,
+        "dicom_name": series_uid, "series_instance_uid": series_uid, "sop_instance_uid": sop_uid,
+        "status": ERROR_STATUS, "error": code, "error_message": RUN_ERRORS[code],
+    }
+
 
 def video_labels(outputs: dict[str, np.ndarray], row: int, class_mapping: dict, phase_rule) -> dict:
     """Labels and probabilities of one video from the head outputs (response fields, without its identity)."""
@@ -203,27 +239,68 @@ class CustomPredictionService(BasePredictionService):
         return ordered
 
     async def _handle_json_output(self, request: PredictRequest) -> dict:
-        dicoms, identities = [], set()
-        for series in request.seriesInstanceImages.values():
-            for encoded in series.values():
-                try:
-                    raw = base64.b64decode(encoded, validate=True)
-                    if not self._is_valid_dicom(raw):
-                        raise ValueError("Invalid DICOM")
-                    dicom = pydicom.dcmread(BytesIO(raw))
-                    identity = (str(dicom.SeriesInstanceUID), str(dicom.SOPInstanceUID))
-                    if not all(identity) or identity[1] in identities:
-                        raise ValueError("Missing or duplicate SOP identity")
-                    identities.add(identity[1])
-                    dicoms.append(dicom)
-                except Exception as exc:
-                    raise ValueError("Classifier requires valid, uniquely identified DICOM inputs") from exc
-        if not dicoms:
-            raise ValueError("Classifier requires at least one video")
-        predictions = self._run_inference(dicoms, [str(d.SeriesInstanceUID) for d in dicoms])
+        """One entry per input, in acquisition order. A bad run fails the request; when the request asks for error
+        entries, they come after the good runs, in request order, and the request fails only if every run is bad."""
         metadata = getattr(request, "additionalMetadata", None) or {}
+        error_entries = metadata.get(RUN_ERRORS_REQUEST_KEY) == RUN_ERRORS_REQUEST_VALUE
+        encoded_runs = [encoded for series in request.seriesInstanceImages.values() for encoded in series.values()]
+        if not encoded_runs:
+            raise ValueError("Classifier requires at least one video")
+        rows, dicoms, positions, identities = [None] * len(encoded_runs), [], [], set()
+        for position, encoded in enumerate(encoded_runs):
+            try:
+                dicom = self._read_run(encoded)
+            except RunError as exc:
+                rows[position] = self._bad_run(exc.code, (), error_entries)
+                continue
+            if str(dicom.SOPInstanceUID) in identities:  # a malformed request, not a bad run
+                raise ValueError(RUN_ERRORS["invalid_dicom"])
+            identities.add(str(dicom.SOPInstanceUID))
+            dicoms.append(dicom)
+            positions.append(position)
+        results = self._run_inference(dicoms, [str(d.SeriesInstanceUID) for d in dicoms], error_entries)
+        for position, row in zip(positions, results):
+            rows[position] = row
+        errors = [{**row, "input_index": i} for i, row in enumerate(rows) if row.get("status") == ERROR_STATUS]
+        if len(errors) == len(rows):
+            raise ValueError(errors[0]["error_message"])
         undetermined = metadata.get(AMBIGUOUS_TIMING_REQUEST_KEY) == UNDETERMINED_STATUS
-        return {"predictions": self._assign_procedure_status(predictions, undetermined_on_ambiguity=undetermined)}
+        predictions = self._assign_procedure_status(
+            [row for row in rows if row.get("status") != ERROR_STATUS], undetermined_on_ambiguity=undetermined)
+        if not errors:
+            return {"predictions": predictions}
+        # A missing run may be the one that started PCI: "diagnostic" is only provisional in an incomplete response.
+        return {"predictions": predictions + errors, "incomplete": True, "error_count": len(errors)}
+
+    @staticmethod
+    def _bad_run(code: str, identity: tuple, error_entries: bool) -> dict:
+        if not error_entries:
+            raise RunError(code)
+        return error_row(code, *identity)
+
+    def _read_run(self, encoded: str) -> pydicom.Dataset:
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            if not self._is_valid_dicom(raw):
+                raise ValueError("Invalid DICOM")
+            dicom = pydicom.dcmread(BytesIO(raw))
+            if not str(dicom.SeriesInstanceUID) or not str(dicom.SOPInstanceUID):
+                raise ValueError("Missing identity")
+            return dicom
+        except Exception as exc:
+            raise RunError("invalid_dicom") from exc
+
+    def _prepare(self, dicom: pydicom.Dataset) -> torch.Tensor | RunError:
+        """The clip of one run, or why it has none. Host failures (memory, disk) still fail the request."""
+        try:
+            clip = self._process_dicom(dicom)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            if isinstance(exc, OSError) and exc.errno is not None:  # Pillow's decoding errors are OSErrors without errno
+                raise
+            return RunError("unreadable_pixels")
+        return RunError("not_multi_frame") if clip is None else clip
 
     def _process_dicom(self, dicom: pydicom.Dataset) -> torch.Tensor | None:
         """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
@@ -260,68 +337,65 @@ class CustomPredictionService(BasePredictionService):
         except (ValueError, IndexError):
             return None
 
-    def _run_inference(self, dicoms: List[pydicom.Dataset], dicom_names: List[str]) -> list[dict]:
-        """Classify every video, `forward_batch_size` videos per GPU forward; keep every prediction for chronology.
+    def _run_inference(self, dicoms: List[pydicom.Dataset], dicom_names: List[str], error_entries: bool = False) -> list[dict]:
+        """One row per video, in request order: its labels, or an error row (if requested) when it has none.
 
-        Videos are prepared on `preprocess_workers` CPU threads, a window of whole batches at a time,
-        and forwarded in request order, so at most one window of prepared videos is held in memory. No input is
-        silently dropped.
+        `forward_batch_size` videos per GPU forward. Videos are prepared on `preprocess_workers` CPU threads, a
+        window of whole batches at a time, so at most one window of prepared videos is held in memory. A model or
+        GPU failure is not the fault of one run and fails the request.
         """
         if len(dicoms) != len(dicom_names):
             raise ValueError("Classifier identity count mismatch")
+        results: list[dict | None] = [None] * len(dicoms)
         identities = []
         for dicom, dicom_name in zip(dicoms, dicom_names):
-            series_time = self._extract_series_time(dicom)
-            if series_time is None:
-                raise ValueError("Complete SeriesTime is required for procedure classification")
             series_uid = str(getattr(dicom, "SeriesInstanceUID", ""))
             sop_uid = str(getattr(dicom, "SOPInstanceUID", ""))
             if not series_uid or not sop_uid or series_uid != dicom_name:
                 raise ValueError("Classifier input identity mismatch")
-            identities.append((series_time, series_uid, sop_uid))
-        chronology = chronology_times([(series_time,
-                                        self._extract_dicom_time(dicom, 'AcquisitionTime'),
-                                        self._extract_dicom_time(dicom, 'ContentTime'))
-                                       for dicom, (series_time, _, _) in zip(dicoms, identities)])
+            identities.append((self._extract_series_time(dicom), series_uid, sop_uid))
+        timed = [i for i, (series_time, _, _) in enumerate(identities) if series_time is not None]
+        for i in sorted(set(range(len(dicoms))) - set(timed)):
+            results[i] = self._bad_run("missing_series_time", identities[i], error_entries)
+        chronology = dict(zip(timed, chronology_times([
+            (identities[i][0], self._extract_dicom_time(dicoms[i], 'AcquisitionTime'),
+             self._extract_dicom_time(dicoms[i], 'ContentTime')) for i in timed])))
         config = CustomPredictionService.config
         size = max(1, int(getattr(config, "forward_batch_size", 1)))
         workers = max(1, int(getattr(config, "preprocess_workers", 1)))
-        results = []
+        window = size * -(-workers // size)
         with torch.no_grad(), ThreadPoolExecutor(max_workers=workers) as pool:
-            # Prepare a window of videos in parallel, then forward it `size` videos at a time.
-            # The window is a whole number of batches, so a batch is short only at the end of the request.
-            window = size * -(-workers // size)
-            prepared = []
-            for start in range(0, len(dicoms), size):
-                if not prepared:
-                    todo = dicoms[start:start + window]
-                    prepared = list(pool.map(self._process_dicom, todo)) if workers > 1 else [self._process_dicom(d) for d in todo]
-                    if any(video is None for video in prepared):
-                        raise ValueError("Classifier requires multi-frame video inputs")
-                videos, prepared = prepared[:size], prepared[size:]
-                chunk = videos
-                batch = torch.stack(videos)
-                outputs = CustomPredictionService.models[MODEL_KEY](batch)
-                rows = len(chunk)
-                if rows != len(identities[start:start + size]):
-                    raise ValueError("Classifier batch does not match its identities")
-                for values in outputs.values():
-                    if values.shape[0] != rows:
+            for start in range(0, len(timed), window):
+                ready = []
+                for i, clip in zip(timed[start:start + window], pool.map(self._prepare, [dicoms[i] for i in timed[start:start + window]])):
+                    if isinstance(clip, RunError):
+                        results[i] = self._bad_run(clip.code, identities[i], error_entries)
+                    else:
+                        ready.append((i, clip))
+                for first in range(0, len(ready), size):
+                    chunk = ready[first:first + size]
+                    outputs = CustomPredictionService.models[MODEL_KEY](torch.stack([clip for _, clip in chunk]))
+                    if any(values.shape[0] != len(chunk) for values in outputs.values()):
                         raise ValueError("Classifier returned a different number of predictions than videos")
-                    if not np.isfinite(values).all():
-                        raise ValueError("Classifier returned non-finite probabilities")
-                for row, ((series_time, series_uid, sop_uid), (effective, source)) in enumerate(
-                        zip(identities[start:start + rows], chronology[start:start + rows])):
-                    result = video_labels(outputs, row, CustomPredictionService.class_mapping, config.phase_rule)
-                    result.update({
-                        "series_time": series_time.isoformat(),
-                        "dicom_name": series_uid,
-                        "series_instance_uid": series_uid,
-                        "sop_instance_uid": sop_uid,
-                    })
-                    if source != "SeriesTime":
-                        # Only for videos whose SeriesTime is shared: other predictions stay as before.
-                        result.update({"chronology_time": effective.isoformat(), "chronology_source": source})
-                    results.append(result)
-                del batch, outputs, videos
+                    for row, (i, _) in enumerate(chunk):
+                        if all(np.isfinite(values[row]).all() for values in outputs.values()):
+                            results[i] = self._result(outputs, row, identities[i], chronology[i], config.phase_rule)
+                        else:
+                            results[i] = self._bad_run("invalid_output", identities[i], error_entries)
         return results
+
+    @staticmethod
+    def _result(outputs: dict[str, np.ndarray], row: int, identity: tuple, chronology: tuple[time, str], phase_rule) -> dict:
+        series_time, series_uid, sop_uid = identity
+        result = video_labels(outputs, row, CustomPredictionService.class_mapping, phase_rule)
+        result.update({
+            "series_time": series_time.isoformat(),
+            "dicom_name": series_uid,
+            "series_instance_uid": series_uid,
+            "sop_instance_uid": sop_uid,
+        })
+        effective, source = chronology
+        if source != "SeriesTime":
+            # Only for videos whose SeriesTime is shared: other predictions stay as before.
+            result.update({"chronology_time": effective.isoformat(), "chronology_source": source})
+        return result

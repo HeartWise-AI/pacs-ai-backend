@@ -65,6 +65,7 @@
       "Training_labels": "Most training labels came from another model, not from human readers. Agreement with those labels is not accuracy.",
       "Unreviewed_stented_runs": "About 1,960 PCI runs that the previous production model called stented are kept as diagnostic by this model. No human has checked them.",
       "Old_stents": "stent_probability learned the previous model's calls and fires on old stents. Do not use it to detect PCI.",
+      "Incomplete_studies": "A run that cannot be read or classified fails the request, unless the request asks for error entries. The run is then returned with status error and no class, and the response is marked incomplete. The missing run may be the one that started PCI, so an incomplete response must not be used to select diagnostic runs.",
       "Unknown_runs": "Runs without contrast are called device only when the model is almost certain; most device runs without contrast are returned as unknown.",
       "Dominance": "Dominance labels also came from another model; use the majority over a study's diagnostic runs.",
       "Projection": "Projection labels came from DICOM angles. Human readers' projection labels agreed less well (accuracy 0.47 on 525 runs).",
