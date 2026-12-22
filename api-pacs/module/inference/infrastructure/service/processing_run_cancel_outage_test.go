@@ -195,3 +195,88 @@ func TestCancelWaitsForTheAttemptInFlight(t *testing.T) {
 		require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, executions[0].Status)
 	}
 }
+
+// Who cancelled a run is written with the cancellation of a model, or not at
+// all, and the first user stays.
+func TestCancellationIsRecordedWithTheModelItCancelsAgainstPostgreSQL(t *testing.T) {
+	database := raceDatabase(t)
+	database.MustExec(`
+		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, study_service_job_id)
+		VALUES ('sent', 'race-run', 'race-cand', $1, 'SentModel', 'queued', 'job-sent'), ('waiting', 'race-run', 'race-cand', $1, 'WaitingModel', 'pending', NULL)`, raceTenant)
+	database.MustExec(`
+		UPDATE ingestion_processing_runs SET attention_required = true, attention_reasons = '[{"code":"PENDING_STALE"},{"code":"QUEUE_STALE"}]'
+		WHERE id = 'race-run'`)
+	runs := &repository.InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &postgresql.PostgreSQLDBHandler{Conn: database}}
+	message := processingRunCancelledByUserMessage
+	cancel := func(userID, executionID, model string) repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult {
+		result, err := runs.ApplyProcessingRunExecutionTransition(context.Background(), repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID: raceTenant, ProcessingRunID: "race-run", ExecutionID: executionID, CandidateID: "race-cand", ModelName: model,
+			Status: entity.InferenceIngestionProcessingJobStatusCancelled, ErrorMessage: &message,
+			OnlyIfCancellableBeforeCompute: true, CancelledByUserID: userID,
+		})
+		require.NoError(t, err)
+		return result
+	}
+	attention := func() []string {
+		run, err := runs.SelectProcessingRun(context.Background(), raceTenant, "race-run")
+		require.NoError(t, err)
+		codes := []string{}
+		for _, reason := range run.AttentionReasons {
+			codes = append(codes, reason.Code)
+		}
+		return codes
+	}
+
+	require.False(t, cancel("user-a", "sent", "SentModel").Changed)
+	run, err := runs.SelectProcessingRun(context.Background(), raceTenant, "race-run")
+	require.NoError(t, err)
+	require.Nil(t, run.CancelledAt)
+	require.Nil(t, run.CancelledByUserID)
+	require.Equal(t, []string{"PENDING_STALE", "QUEUE_STALE"}, attention())
+
+	first := cancel("user-a", "race-execution", "EchoModel")
+	require.True(t, first.Changed)
+	require.Equal(t, "user-a", *first.Run.CancelledByUserID)
+	require.Equal(t, *first.Execution.CompletedAt, *first.Run.CancelledAt)
+	require.Equal(t, []string{"PENDING_STALE", "QUEUE_STALE"}, attention(), "another model is still pending")
+
+	second := cancel("user-b", "waiting", "WaitingModel")
+	require.True(t, second.Changed)
+	require.Equal(t, "user-a", *second.Run.CancelledByUserID)
+	require.Equal(t, *first.Run.CancelledAt, *second.Run.CancelledAt)
+	require.Equal(t, []string{"QUEUE_STALE"}, attention(), "the model that was sent still waits")
+	require.True(t, second.Run.AttentionRequired)
+}
+
+// Two users cancel the same run while one of its models is being sent: both
+// learn that the whole run is cancelled, and the first is recorded.
+func TestConcurrentCancellationsOfARunTakeTurnsAgainstPostgreSQL(t *testing.T) {
+	service := outageService(t, &outageDispatcher{attempts: make(chan struct{}, 1)}, 0)
+	database := service.InferenceProcessingRunRepositoryInterface.(*repository.InferenceProcessingRunRepository).
+		PostgresSQLDBHandlerInterface.(*postgresql.PostgreSQLDBHandler).Conn
+	database.MustExec(`
+		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status)
+		VALUES ('idle', 'race-run', 'race-cand', $1, 'IdleModel', 'pending')`, raceTenant)
+	attemptEnds := studyServiceDispatchHandoffs.acquire(studyServiceDispatchKey(raceTenant, "race-run", "race-cand", "EchoModel"))
+	type answer struct {
+		detail serviceTypes.ProcessingRunDetail
+		err    error
+	}
+	answers := make(chan answer, 2)
+	for range 2 {
+		go func() {
+			detail, err := cancelRaceRun(service)
+			answers <- answer{detail, err}
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	require.Empty(t, answers)
+	attemptEnds()
+	first, second := waitFor(t, answers, "a cancellation"), waitFor(t, answers, "the other cancellation")
+	for _, got := range []answer{first, second} {
+		require.NoError(t, got.err)
+		require.Equal(t, 2, got.detail.Cancelled)
+		require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, got.detail.Phase)
+	}
+	require.Equal(t, first.detail.Version, second.detail.Version, "the second changes nothing")
+}

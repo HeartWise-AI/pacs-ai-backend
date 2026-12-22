@@ -213,12 +213,6 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectLatestSt
 	})
 }
 
-func (repository *InferenceProcessingRunRepositoryCircuitBreaker) MarkProcessingRunCancelled(ctx context.Context, data types.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error) {
-	return withProcessingRunCircuit("mark_processing_run_cancelled", func() (entity.InferenceIngestionProcessingRun, error) {
-		return repository.InferenceProcessingRunRepositoryInterface.MarkProcessingRunCancelled(ctx, data)
-	})
-}
-
 // SelectProcessingRunExecutionByStudyServiceJob delegates when the wrapped
 // repository supports the lookup.
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessingRunExecutionByStudyServiceJob(ctx context.Context, tenantID, processingRunID, candidateID, studyServiceJobID string) (entity.InferenceIngestionProcessingJob, error) {

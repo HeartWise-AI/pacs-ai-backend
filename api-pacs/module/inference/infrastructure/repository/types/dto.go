@@ -194,6 +194,10 @@ type ApplyInferenceIngestionProcessingTransition struct {
 	// STUDY_SERVICE_JOB_MISSING flag when it planned the cancellation: a queued
 	// execution study-service no longer knows may then be cancelled too.
 	StudyServiceJobMissing bool
+	// CancelledByUserID is the user who cancels the execution. When, and only
+	// when, the execution is cancelled, the run records its first such user and
+	// time, and drops the attention reasons that concerned no other execution.
+	CancelledByUserID string
 	// ExpectedStatus makes the transition a no-op ("ignored") unless the locked
 	// execution still has the status the caller decided on: a failed dispatch
 	// only fails an execution that is still pending.
@@ -209,8 +213,6 @@ const (
 	ProcessingTransitionOutcomeReplayed = "replayed"
 )
 
-// MarkInferenceIngestionProcessingRunCancelled records the first user
-// cancellation of an active run.
 // OpenSkipRetryRun names a study-service job (StudyServiceJobID) that runs the
 // skipped job RetryOfJobID again for the same candidate.
 type OpenSkipRetryRun struct {
@@ -235,13 +237,6 @@ type OpenSkipRetryRunResult struct {
 	// NotYet: the retried execution is still open here, because its own skip has
 	// not arrived. The job must be reported again.
 	NotYet bool
-}
-
-type MarkInferenceIngestionProcessingRunCancelled struct {
-	ID                string    `db:"id"`
-	TenantID          string    `db:"tenant_id"`
-	CancelledByUserID string    `db:"cancelled_by_user_id"`
-	CancelledAt       time.Time `db:"cancelled_at"`
 }
 
 type ApplyInferenceIngestionProcessingTransitionResult struct {

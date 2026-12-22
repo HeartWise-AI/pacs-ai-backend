@@ -90,7 +90,6 @@ func TestCancelProcessingRunFollowsTheVisibilityOfTheRead(t *testing.T) {
 			require.Equal(t, serviceTypes.ProcessingRunDetail{}, detail, "no detail of the run")
 			require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, repository.executions[0].Status)
 			require.Nil(t, repository.run.CancelledAt)
-			require.Empty(t, repository.marks)
 			require.Empty(t, repository.transitions)
 			require.Empty(t, publisher.notifications)
 		})

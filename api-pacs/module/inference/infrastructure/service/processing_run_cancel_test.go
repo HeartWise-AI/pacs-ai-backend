@@ -22,7 +22,6 @@ type cancelRunRepository struct {
 	run         *entity.InferenceIngestionProcessingRun
 	executions  []entity.InferenceIngestionProcessingJob
 	transitions []repositoryTypes.ApplyInferenceIngestionProcessingTransition
-	marks       []repositoryTypes.MarkInferenceIngestionProcessingRunCancelled
 	created     []repositoryTypes.CreateInferenceIngestionProcessingRunPlan
 	// beforeTransition lets a test change state between the read and the lock.
 	beforeTransition func(*cancelRunRepository)
@@ -70,18 +69,6 @@ func (repository *cancelRunRepository) SelectLatestStudyWideProcessingRun(_ cont
 	return *repository.run, nil
 }
 
-func (repository *cancelRunRepository) MarkProcessingRunCancelled(_ context.Context, data repositoryTypes.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error) {
-	if !repository.ownsRun(data.TenantID, data.ID) || repository.run.Phase == entity.InferenceIngestionProcessingRunPhaseTerminal {
-		return entity.InferenceIngestionProcessingRun{}, errors.New(apiError.MissingRecord)
-	}
-	repository.marks = append(repository.marks, data)
-	if repository.run.CancelledAt == nil {
-		userID, at := data.CancelledByUserID, data.CancelledAt
-		repository.run.CancelledByUserID, repository.run.CancelledAt = &userID, &at
-	}
-	return *repository.run, nil
-}
-
 func (repository *cancelRunRepository) applyAggregate() entity.InferenceIngestionProcessingRunExecutionCounts {
 	aggregate := entity.AggregateInferenceIngestionProcessingRun(entity.InferenceIngestionProcessingRunAggregationInput{
 		Run: *repository.run, Executions: repository.executions,
@@ -125,6 +112,13 @@ func (repository *cancelRunRepository) ApplyProcessingRunExecutionTransition(
 		}
 		if data.CompletedAt != nil {
 			execution.CompletedAt = data.CompletedAt
+		}
+		if data.CancelledByUserID != "" {
+			if repository.run.CancelledAt == nil {
+				userID := data.CancelledByUserID
+				repository.run.CancelledByUserID, repository.run.CancelledAt = &userID, data.CompletedAt
+			}
+			repository.run.DropAttentionResolvedByCancellation(repository.executions)
 		}
 		counts := repository.applyAggregate()
 		return repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
@@ -264,8 +258,6 @@ func TestCancelProcessingRunCancelsWaitingModelsOfAPartialRun(t *testing.T) {
 	require.Empty(t, detail.AttentionReasons)
 
 	// Who and when.
-	require.Len(t, repository.marks, 1)
-	require.Equal(t, "user-a", repository.marks[0].CancelledByUserID)
 	require.Equal(t, "user-a", *repository.run.CancelledByUserID)
 	require.WithinDuration(t, time.Now(), *repository.run.CancelledAt, time.Minute)
 
@@ -273,6 +265,7 @@ func TestCancelProcessingRunCancelsWaitingModelsOfAPartialRun(t *testing.T) {
 	for _, transition := range repository.transitions {
 		require.Equal(t, entity.InferenceIngestionProcessingJobStatusCancelled, transition.Status)
 		require.True(t, transition.OnlyIfCancellableBeforeCompute)
+		require.Equal(t, "user-a", transition.CancelledByUserID)
 		require.Equal(t, "Cancelled by user", *transition.ErrorMessage)
 		require.NotNil(t, transition.CompletedAt)
 		require.Nil(t, transition.EventID)
@@ -357,7 +350,6 @@ func TestCancelProcessingRunLetsARunningModelFinishAndRecordItsResult(t *testing
 	require.NoError(t, err)
 	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, again.Phase)
 	require.Len(t, repository.transitions, transitions)
-	require.Len(t, repository.marks, 1)
 }
 
 func TestCancelProcessingRunCancelsAQueuedModelStudyServiceLost(t *testing.T) {
@@ -390,7 +382,6 @@ func TestCancelProcessingRunRejectsARunThatIsOnlyComputing(t *testing.T) {
 	_, err := cancelRun(service)
 
 	require.EqualError(t, err, apiError.ProcessingRunNotCancellable)
-	require.Empty(t, repository.marks)
 	require.Empty(t, repository.transitions)
 	require.Empty(t, publisher.notifications)
 	require.Nil(t, repository.run.CancelledAt)
@@ -412,7 +403,6 @@ func TestCancelProcessingRunIsIdempotent(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, first.Phase, second.Phase)
 		require.Equal(t, first.Version, second.Version)
-		require.Len(t, repository.marks, 1)
 		require.Len(t, repository.transitions, 1)
 		require.Len(t, publisher.notifications, 1)
 		require.Equal(t, firstCancelledAt, *repository.run.CancelledAt)
@@ -430,7 +420,6 @@ func TestCancelProcessingRunIsIdempotent(t *testing.T) {
 		require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, detail.Phase)
 		require.Equal(t, entity.InferenceIngestionProcessingRunOutcomeSuccess, *detail.Outcome)
 		require.Nil(t, detail.CancelledAt)
-		require.Empty(t, repository.marks)
 		require.Empty(t, repository.transitions)
 		require.Empty(t, publisher.notifications)
 	})
@@ -461,7 +450,6 @@ func TestCancelProcessingRunIsTenantScoped(t *testing.T) {
 			require.EqualError(t, err, apiError.InvalidPayload)
 		})
 	}
-	require.Empty(t, repository.marks)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, repository.executions[0].Status)
 }
 
@@ -470,6 +458,8 @@ func TestCancelProcessingRunLeavesAModelDispatchedMeanwhile(t *testing.T) {
 		entity.InferenceIngestionProcessingRunTriggerAuto,
 		cancelExecution("racing", entity.InferenceIngestionProcessingJobStatusPending, ""),
 	)
+	attention := entity.InferenceIngestionProcessingRunAttentionReasons{{Code: entity.InferenceIngestionProcessingRunAttentionPendingStale}}
+	repository.run.AttentionRequired, repository.run.AttentionReasons = true, attention
 	// The dispatcher hands the execution to study-service after the
 	// cancellation read it as pending, before the transition locks it.
 	repository.beforeTransition = func(repository *cancelRunRepository) {
@@ -486,6 +476,11 @@ func TestCancelProcessingRunLeavesAModelDispatchedMeanwhile(t *testing.T) {
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, repository.executions[0].Status)
 	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseQueued, repository.run.Phase)
 	require.Empty(t, publisher.notifications)
+	// The run is not marked: a mark would keep automatic processing from the
+	// study and refund the quota of a run that computes.
+	require.Nil(t, repository.run.CancelledAt)
+	require.Nil(t, repository.run.CancelledByUserID)
+	require.Equal(t, attention, repository.run.AttentionReasons)
 }
 
 func TestAutomaticIngestionDoesNotRecreateAUserCancelledRun(t *testing.T) {
@@ -736,4 +731,59 @@ func TestDispatchHandoffLockSerializesDispatchAndCancellation(t *testing.T) {
 	}, time.Second, time.Millisecond)
 	_, ok = lock.tryAcquire("k")
 	require.True(t, ok)
+}
+
+// One attempt in flight does not leave the other models free to go: they are
+// held first, whatever their order.
+func TestCancelHoldsIdleModelsWhileItWaitsForABusyOne(t *testing.T) {
+	busy := cancelExecution("busy", entity.InferenceIngestionProcessingJobStatusPending, "")
+	idle := cancelExecution("idle", entity.InferenceIngestionProcessingJobStatusPending, "")
+	key := func(execution entity.InferenceIngestionProcessingJob) string {
+		return studyServiceDispatchKey("tenant-a", "run-1", execution.CandidateID, execution.ModelName)
+	}
+	attemptEnds := studyServiceDispatchHandoffs.acquire(key(busy))
+	held := make(chan func(), 1)
+	go func() {
+		held <- holdStudyServiceDispatches("tenant-a", "run-1", []entity.InferenceIngestionProcessingJob{busy, idle})
+	}()
+	require.Eventually(t, func() bool {
+		release, free := studyServiceDispatchHandoffs.tryAcquire(key(idle))
+		if free {
+			release()
+		}
+		return !free
+	}, time.Second, 5*time.Millisecond, "the idle model can still be dispatched")
+
+	attemptEnds()
+	(<-held)()
+	for _, execution := range []entity.InferenceIngestionProcessingJob{busy, idle} {
+		release, free := studyServiceDispatchHandoffs.tryAcquire(key(execution))
+		require.True(t, free, execution.ID)
+		release()
+	}
+}
+
+// Two attempts in flight are waited for together: the second is taken when it
+// ends, not when the first one's wait is over and it already tries again.
+func TestCancelTakesEveryBusyModelWhenItsAttemptEnds(t *testing.T) {
+	stuck := cancelExecution("stuck", entity.InferenceIngestionProcessingJobStatusPending, "")
+	brief := cancelExecution("brief", entity.InferenceIngestionProcessingJobStatusPending, "")
+	key := func(execution entity.InferenceIngestionProcessingJob) string {
+		return studyServiceDispatchKey("tenant-a", "run-1", execution.CandidateID, execution.ModelName)
+	}
+	stuckEnds, briefEnds := studyServiceDispatchHandoffs.acquire(key(stuck)), studyServiceDispatchHandoffs.acquire(key(brief))
+	held := make(chan func(), 1)
+	go func() {
+		held <- holdStudyServiceDispatches("tenant-a", "run-1", []entity.InferenceIngestionProcessingJob{stuck, brief})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	briefEnds()
+	time.Sleep(50 * time.Millisecond)
+	release, free := studyServiceDispatchHandoffs.tryAcquire(key(brief))
+	if free {
+		release()
+	}
+	stuckEnds()
+	(<-held)()
+	require.False(t, free, "the next attempt of the second model got in")
 }
