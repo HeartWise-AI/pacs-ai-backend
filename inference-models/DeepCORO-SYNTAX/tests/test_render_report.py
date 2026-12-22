@@ -218,33 +218,61 @@ def test_badge_is_the_category_of_the_score(service, score, band, screening, col
         assert [other for other in BANDS if other in html] == [band]
 
 
-def test_a_result_stored_by_an_earlier_6_0_version_still_renders(service):
-    """render-report refuses text this version would not have written, so the JSON output of 6.0.x must not change."""
-    stored = {
-        "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 20.0 points (Low (1-22)) | left 15.0, right 5.0",
-        "predictions": {
-            "syntax": {"value": 20.0, "unit": "points", "band": "Low (1-22)", "bandIndex": 1},
-            "territory": {"left": 15.0, "right": 5.0, "unit": "points"},
-            "severityHead": {"class": "23-32", "probabilities": {"0": 0.0, "1-22": 0.25, "23-32": 0.568, ">=33": 0.182}},
-            "intermediateToHigh": {
-                "positive": True, "threshold": 16.979706,
-                "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory.",
-            },
-        },
-        "modelRecommendations": {
-            "en": "<strong>Estimated modified SYNTAX 20.0 points (Low (1-22)).</strong> Above the intermediate-to-high "
-                  "operating threshold. Confirm the score against the images before it informs any decision, and refer "
-                  "to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its "
-                  "positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
-            "fr": "<strong>Score SYNTAX modifié estimé à 20.0 points (Low (1-22)).</strong> Au-dessus du seuil "
-                  "intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe "
-                  "cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa "
-                  "valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou "
-                  "pluritronculaire.",
-            "presentable": None,
-        },
-    }
-    assert '<span class="badge">Low (1-22)</span>' in CustomPredictionService.report_html(stored)
+# The paragraph under the badge, for a score in each category and on both sides of the screening threshold.
+SUMMARIES = [
+    (0.2, "In the zero category, below the screening threshold for a score of 23 or more. ",
+     "Dans la catégorie zéro, sous le seuil de dépistage d'un score de 23 ou plus. "),
+    (10.0, "In the low category, below the screening threshold for a score of 23 or more. ",
+     "Dans la catégorie faible, sous le seuil de dépistage d'un score de 23 ou plus. "),
+    (20.0, "In the low category, but at or above the screening threshold for a score of 23 or more: an intermediate or "
+           "high score is not ruled out. ",
+     "Dans la catégorie faible, mais au seuil de dépistage d'un score de 23 ou plus ou au-dessus : un score "
+     "intermédiaire ou élevé n'est pas exclu. "),
+    (27.0, "In the intermediate category. ", "Dans la catégorie intermédiaire. "),
+    (40.0, "In the high category. ", "Dans la catégorie élevée. "),
+]
+STORED_OLD_WORDING = json.loads((ROOT / "tests" / "fixtures" / "stored_6.0.4_results.json").read_text(encoding="utf-8"))
+
+
+def _paragraph(html: str) -> str:
+    return html.split('<div class="rec">')[1].split("</div>")[0]
+
+
+@pytest.mark.parametrize("score, en, fr", SUMMARIES)
+def test_summary_says_the_category_and_the_screening_result(service, score, en, fr):
+    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    recommendations = service._recommendations(preds)
+    assert recommendations["en"].split("</strong> ")[1].startswith(en)
+    assert recommendations["fr"].split("</strong> ")[1].startswith(fr)
+    assert "intermediate-to-high" not in recommendations["en"] and "intermédiaire-à-élevé" not in recommendations["fr"]
+    rule_out = score < cases.THRESHOLD
+    assert ("rule-out" in recommendations["en"], "Heart Team" in recommendations["en"]) == (rule_out, not rule_out)
+    assert ("exclusion" in recommendations["fr"], "équipe cardiaque" in recommendations["fr"]) == (rule_out, not rule_out)
+    assert _paragraph(_live_html(service, preds)) == recommendations["en"]
+
+
+@pytest.mark.parametrize("stored, summary", list(zip(STORED_OLD_WORDING, SUMMARIES)))
+def test_a_result_stored_with_the_wording_before_6_0_5_gets_the_current_paragraph(service, stored, summary):
+    score, en, _ = summary
+    assert stored["predictions"]["syntax"]["value"] == score
+    assert "intermediate-to-high operating threshold" in stored["modelRecommendations"]["en"]
+    html = CustomPredictionService.report_html(stored)
+    assert _paragraph(html).split("</strong> ")[1].startswith(en)
+    assert "intermediate-to-high operating threshold" not in html
+
+
+def test_the_wording_before_6_0_5_is_accepted_only_as_it_was_written(service):
+    low, above = STORED_OLD_WORDING[1], STORED_OLD_WORDING[2]
+    current = _live_json(service, cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]))["modelRecommendations"]
+    for recommendations in (
+        {**above["modelRecommendations"], "en": above["modelRecommendations"]["en"] + SCRIPT},
+        {**above["modelRecommendations"], "fr": above["modelRecommendations"]["fr"] + SCRIPT},
+        {**above["modelRecommendations"], "presentable": True},
+        {**above["modelRecommendations"], "fr": current["fr"]},  # half old, half new
+        low["modelRecommendations"],  # of another score
+    ):
+        with pytest.raises(ResultError, match="modelRecommendations"):
+            CustomPredictionService.report_html({**above, "modelRecommendations": recommendations})
 
 
 # -- unusable and hostile input ------------------------------------------------------------------------------------

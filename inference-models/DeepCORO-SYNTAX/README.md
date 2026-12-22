@@ -134,12 +134,18 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version writes for those numbers (an edited recommendation, a result of
-another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
+text are not what this model version, or 6.0.0 to 6.0.4, writes for those numbers (an edited recommendation, a result
+of another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
 64 KB is refused with 413.
 
 ## Changelog
 
+- 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) says the category of the
+  score. It used to say "Above the intermediate-to-high operating threshold" for a low score of 17 to 22.9; it now
+  says that the score is in the low category but at or above the screening threshold, so 23 or more is not ruled out.
+  `render-report` still accepts results stored by 6.0.0 to 6.0.4, with their exact text, and draws them with the
+  current paragraph. Versions before 6.0.5 refuse results stored by 6.0.5. No change to weights, thresholds, scores or
+  `predictions`.
 - 6.0.4: the badge of the HTML report is the category of the score (`Zero`, `Low (1-22)`, `Intermediate (23-32)`,
   `High (>=33)`). It used to read "Intermediate-to-high (>=23)" for every score at or above the 16.98-point screening
   threshold, so a score of 17 to 22.9 was labelled both that and "Low (1-22)". The screening threshold is now a

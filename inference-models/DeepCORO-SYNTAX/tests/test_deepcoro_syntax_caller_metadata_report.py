@@ -32,7 +32,7 @@ MILD_SERIES = "1.2.840.113619.2.55.3.604865185.1"
 SEVERE_SERIES = "1.2.840.113619.2.55.3.604865185.2"
 BOTH_SERIES = (MILD_SERIES, SEVERE_SERIES)
 HEART_TEAM = "refer to the Heart Team"
-RULE_OUT = "Below the intermediate-to-high"
+RULE_OUT = "rule-out: negative predictive value"
 
 
 def _dicom_base64(series_uid: str) -> str:
