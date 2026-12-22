@@ -283,6 +283,12 @@ func (controller *InferenceCommandController) UpdateModelFeedback(w http.Respons
 		case apiError.ForbiddenAccess:
 			httpCode = http.StatusForbidden
 			errorMsg = "Access to this model feedback is forbidden."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "The rated report was not found."
+		case apiError.InferenceResultServiceUnavailable:
+			httpCode = http.StatusServiceUnavailable
+			errorMsg = "The rated report cannot be checked right now."
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Feedback type must be APPROVE or REJECT."

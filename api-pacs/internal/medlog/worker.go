@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+
+	"api-pacs/internal/logredact"
 )
 
 // Indexer creates one document with a fixed ID. It reports created=false,
@@ -321,6 +323,8 @@ const (
 	// RunPrefixGateway starts the run_id of a call through the internal
 	// inference gateway (/internal/v1/inference/predict).
 	RunPrefixGateway = "gw-"
+	// RunPrefixStudyService starts the run_id of a job study-service logged.
+	RunPrefixStudyService = "ss:"
 )
 
 // Execution is a model execution logged in two steps: its inference-start
@@ -376,6 +380,28 @@ func (r *Recorder) FinishExecution(ctx context.Context, execution Execution, sou
 		VALUES ($1, 'human-output', $2, $3::uuid, $4, $5::jsonb)`,
 		execution.TenantID, execution.RunID, execution.StartEventID, finished, string(encodeJSON(source)))
 	return err
+}
+
+// RequestedBy reports whether the logged run exists and was asked for by the
+// user. Once the event is chained, or set aside, only the pseudonyms are left.
+func (r *Recorder) RequestedBy(ctx context.Context, tenantID, runID, userID string) (bool, error) {
+	if r == nil || r.DB == nil {
+		return false, errors.New("medlog: no database")
+	}
+	if userID = strings.TrimSpace(userID); userID == "" {
+		return false, nil
+	}
+	var logged string
+	err := r.DB.GetContext(ctx, &logged, `
+		SELECT COALESCE(source->>'user_id', document#>>'{actor,id}', facts->>'user_id', '')
+		  FROM medlog_outbox
+		 WHERE tenant_id = $1 AND run_id = $2 AND event_type = 'inference-start'
+		 ORDER BY seq DESC
+		 LIMIT 1`, tenantID, runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && (logged == userID || logged == logredact.Pseudonym(tenantID, logredact.KindUser, userID)), err
 }
 
 // StudyServiceRun finds how a study-service job is logged: under the api-pacs

@@ -167,6 +167,10 @@ type CancelProcessingRun struct {
 	TenantID string
 	RunID    string
 	UserID   string
+	// AllowModelName and AllowModel, when set, must accept the recorded name
+	// and the model-info modelId of every model the request would cancel.
+	AllowModelName func(modelName string) bool
+	AllowModel     func(modelID string) bool
 }
 
 // ProcessingRunExecutionResult is the stable public envelope for one completed

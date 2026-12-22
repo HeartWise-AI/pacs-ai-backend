@@ -78,20 +78,18 @@ func TestEverySurfaceGivesTheStoredRunOutcomeAgainstPostgreSQL(t *testing.T) {
 					INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status)
 					VALUES ($1, $2, $3, $4, $5, 'queued')`, runID+model, runID, candidateID, raceTenant, model)
 			}
-			if test.cancelledAt {
-				_, err := runs.MarkProcessingRunCancelled(ctx, repositoryTypes.MarkInferenceIngestionProcessingRunCancelled{
-					ID: runID, TenantID: raceTenant, CancelledByUserID: "user-a", CancelledAt: time.Now().UTC(),
-				})
-				require.NoError(t, err)
-			}
 			publisher := &recordingWorklistNotificationPublisher{}
 			commands := &InferenceCommandService{WorklistNotificationPublisherInterface: publisher}
 			for number, status := range test.executions {
 				model := "Model-" + strconv.Itoa(number)
-				result, err := runs.ApplyProcessingRunExecutionTransition(ctx, repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+				transition := repositoryTypes.ApplyInferenceIngestionProcessingTransition{
 					TenantID: raceTenant, ProcessingRunID: runID, ExecutionID: runID + model,
 					CandidateID: candidateID, ModelName: model, Status: status,
-				})
+				}
+				if test.cancelledAt && status == cancelled {
+					transition.CancelledByUserID = "user-a"
+				}
+				result, err := runs.ApplyProcessingRunExecutionTransition(ctx, transition)
 				require.NoError(t, err)
 				commands.publishCommittedWorklistNotification(ctx, result)
 			}

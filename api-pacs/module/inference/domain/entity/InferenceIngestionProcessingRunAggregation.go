@@ -78,6 +78,39 @@ func CancellableProcessingRunExecutions(run InferenceIngestionProcessingRun, exe
 	return cancellable
 }
 
+// DropAttentionResolvedByCancellation removes, after an execution was
+// cancelled, the stale-execution reasons that none of the executions still
+// open can have. The reconciler adds a reason that applies again.
+func (entity *InferenceIngestionProcessingRun) DropAttentionResolvedByCancellation(executions []InferenceIngestionProcessingJob) {
+	pending, undispatched, queued, active := false, false, false, false
+	for index := range executions {
+		execution := &executions[index]
+		if execution.Status.IsTerminal() {
+			continue
+		}
+		active = true
+		pending = pending || execution.Status == InferenceIngestionProcessingJobStatusPending
+		queued = queued || execution.Status == InferenceIngestionProcessingJobStatusQueued
+		undispatched = undispatched || !execution.HasStudyServiceJob()
+	}
+	applies := map[string]bool{
+		InferenceIngestionProcessingRunAttentionPendingStale:           pending,
+		InferenceIngestionProcessingRunAttentionExpectedJobMissing:     undispatched,
+		InferenceIngestionProcessingRunAttentionQueueStale:             queued,
+		InferenceIngestionProcessingRunAttentionStudyServiceJobMissing: active,
+	}
+	kept := make(InferenceIngestionProcessingRunAttentionReasons, 0, len(entity.AttentionReasons))
+	for _, reason := range entity.AttentionReasons {
+		if still, stale := applies[reason.Code]; !stale || still {
+			kept = append(kept, reason)
+		}
+	}
+	if len(kept) == 0 && len(entity.AttentionReasons) > 0 {
+		entity.AttentionRequired = false
+	}
+	entity.AttentionReasons = kept
+}
+
 // InferenceIngestionProcessingRunExecutionCounts summarizes the frozen expected-model plan.
 type InferenceIngestionProcessingRunExecutionCounts struct {
 	Expected  int

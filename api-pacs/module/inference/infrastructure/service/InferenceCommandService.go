@@ -64,7 +64,11 @@ type InferenceCommandService struct {
 	WebAppViewerGrants                     WebAppViewerGrantStore
 	// TenantStudies lists the studies each tenant may read from the shared
 	// Orthanc. Nil leaves no local study reachable by a tenant's request.
-	TenantStudies                           orthancRepository.OrthancTenantStudyRepositoryInterface
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
+	// ResultVisibility answers whether the signed-in user may read a study's
+	// results: what the user cannot read, the user cannot cancel, reprocess or
+	// vote on. Nil disables the check.
+	ResultVisibility                        StudyResultVisibility
 	StudyServiceDispatchSemaphore           chan struct{}
 	ProcessingReconciliationMetricsRecorder ProcessingReconciliationMetricsRecorder
 	// AutoRunExpireAfter expires, in each reconciliation cycle, the waiting
@@ -90,6 +94,9 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelAccess maps recorded model names to the modelIds custom roles list.
+	// Without it a user restricted to some models cannot cancel a run.
+	ModelAccess RecordedModelAccess
 	// ModelPower counts the predictions on a container, so auto-sleep does not
 	// stop it meanwhile, and is told when an administrator starts, restarts,
 	// stops or removes a container, which ends its wake session. Nil skips it.
@@ -105,6 +112,13 @@ type MedLogRecorder interface {
 	StartExecution(ctx context.Context, tenantID, runPrefix, parentEventID string, source medlog.Source, started time.Time) (medlog.Execution, error)
 	FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, finished time.Time) error
 	StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error)
+	RequestedBy(ctx context.Context, tenantID, runID, userID string) (bool, error)
+}
+
+// RecordedModelAccess applies custom-role model access to the models an
+// execution names (InferenceQueryService).
+type RecordedModelAccess interface {
+	RecordedModelAccess(ctx context.Context, tenantID string, allow func(modelID string) bool) (func(modelName, modelVersion string) error, error)
 }
 
 // medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.
@@ -274,7 +288,15 @@ func (service *InferenceCommandService) CreateAutomaticStudyProcessingRun(ctx co
 }
 
 // CreateManualStudyProcessingRun freezes a new manual plan when no run is active.
+// The user must be able to read the study's results.
 func (service *InferenceCommandService) CreateManualStudyProcessingRun(ctx context.Context, data types.CreateStudyProcessingRun) (types.CreateStudyProcessingRunResult, error) {
+	tenantID, studyInstanceUID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyInstanceUID)
+	if tenantID == "" || studyInstanceUID == "" {
+		return types.CreateStudyProcessingRunResult{}, errors.New(apiError.InvalidPayload)
+	}
+	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID); err != nil {
+		return types.CreateStudyProcessingRunResult{}, err
+	}
 	return service.createStudyProcessingRun(ctx, data, entity.InferenceIngestionProcessingRunTriggerManualReprocess)
 }
 
@@ -2534,14 +2556,6 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 	if service.RequireProcessingRunID && strings.TrimSpace(processingRunID) == "" {
 		return errors.New(apiError.InvalidPayload)
 	}
-	if strings.TrimSpace(processingRunID) != "" {
-		// Hold the execution from the pending check until the accepted job is
-		// recorded, so a user cancellation cannot end it in between.
-		release := studyServiceDispatchHandoffs.acquire(
-			studyServiceDispatchKey(candidate.TenantID, processingRunID, candidate.ID, job.ModelName),
-		)
-		defer release()
-	}
 	shouldDispatch, committedExecutionID, err := service.shouldDispatchCommittedProcessingExecution(
 		ctx, candidate, job, processingRunID, processingExecutionID, dispatchIntent,
 	)
@@ -2608,10 +2622,44 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 		return err
 	}
 
+	// Each attempt holds the execution from the pending check until its answer
+	// is recorded. The wait before the next attempt holds nothing, so a user can
+	// cancel the execution while study-service is down; the next check then
+	// finds it cancelled and sends nothing.
+	release := func() {}
+	defer func() { release() }()
 	retrySchedule := append([]time.Duration(nil), studyServiceDispatchRetrySchedule...)
 	for attemptIndex, delay := range retrySchedule {
+		release()
+		release = func() {}
 		if delay > 0 {
 			time.Sleep(delay)
+		}
+		if strings.TrimSpace(processingRunID) != "" {
+			release = studyServiceDispatchHandoffs.acquire(
+				studyServiceDispatchKey(candidate.TenantID, processingRunID, candidate.ID, job.ModelName),
+			)
+			stillPending, _, checkErr := service.shouldDispatchCommittedProcessingExecution(
+				ctx, candidate, job, processingRunID, processingExecutionID, dispatchIntent,
+			)
+			if checkErr != nil {
+				log.Printf("[Ingestion dispatch] cannot check the execution before sending it candidate_id=%s ingestion_job_id=%s request_id=%s attempt=%d err=%v",
+					candidate.ID, job.ID, requestID, attemptIndex+1, checkErr)
+				if attemptIndex < len(retrySchedule)-1 {
+					continue
+				}
+				if persistErr := service.persistDispatchFailure(candidate.ID, checkErr); persistErr != nil {
+					log.Printf("[Ingestion dispatch] cannot persist dispatch failure candidate_id=%s ingestion_job_id=%s request_id=%s err=%v",
+						candidate.ID, job.ID, requestID, persistErr)
+				}
+				service.recordFailedProcessingDispatch(ctx, candidate, job, dispatchRequest, checkErr)
+				return checkErr
+			}
+			if !stillPending {
+				log.Printf("[Ingestion dispatch] not sent, the execution is no longer pending candidate_id=%s ingestion_job_id=%s request_id=%s attempt=%d",
+					candidate.ID, job.ID, requestID, attemptIndex+1)
+				return nil
+			}
 		}
 
 		attemptCtx, cancel := context.WithTimeout(ctx, studyServiceDispatchAttemptTimeout)
@@ -4208,6 +4256,9 @@ func (service *InferenceCommandService) UpdateInferenceIngestionJob(ctx context.
 
 // UpdateModelFeedback updates model feedback
 func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context, data types.UpdateModelFeedback) error {
+	if err := service.requireReportReadable(ctx, data); err != nil {
+		return err
+	}
 	modelFeedbackID := data.ID
 	preferredID := ""
 	if modelFeedbackID != nil {
