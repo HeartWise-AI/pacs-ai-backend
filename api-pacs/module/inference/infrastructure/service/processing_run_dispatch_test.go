@@ -681,7 +681,7 @@ func TestDispatchRetriesTransientResponseAndPersistsAcceptedJob(t *testing.T) {
 	require.Equal(t, "study-job-1", *runRepository.transitions[0].StudyServiceJobID)
 }
 
-func TestFinalDispatchFailurePreservesExecutionAdvancedByCallback(t *testing.T) {
+func TestLostDispatchAnswerPreservesExecutionAdvancedByCallback(t *testing.T) {
 	originalRetrySchedule := studyServiceDispatchRetrySchedule
 	studyServiceDispatchRetrySchedule = []time.Duration{0, 0}
 	t.Cleanup(func() { studyServiceDispatchRetrySchedule = originalRetrySchedule })
@@ -739,12 +739,11 @@ func TestFinalDispatchFailurePreservesExecutionAdvancedByCallback(t *testing.T) 
 	runRepository.executions[0].Status = entity.InferenceIngestionProcessingJobStatusQueued
 	runRepository.executions[0].StudyServiceJobID = &downstreamJobID
 	dispatchRelease <- struct{}{}
-	<-dispatchCalls
-	dispatchRelease <- struct{}{}
 
-	err := <-errCh
-	require.ErrorContains(t, err, "study-service unavailable")
-	require.Equal(t, 2, dispatcher.dispatchCalls)
+	// The execution is no longer pending: it is not sent a second time.
+	require.NoError(t, <-errCh)
+	require.Equal(t, 1, dispatcher.dispatchCalls)
+	require.Empty(t, commandRepository.dispatchStateUpdates)
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.selectedExecution.Status)
 	require.Equal(t, downstreamJobID, trimmedPointerValue(runRepository.selectedExecution.StudyServiceJobID))
 	require.Empty(t, runRepository.transitions)

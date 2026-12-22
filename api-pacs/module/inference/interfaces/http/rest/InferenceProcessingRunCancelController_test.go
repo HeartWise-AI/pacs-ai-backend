@@ -145,3 +145,29 @@ func TestCancelProcessingRunMapsErrors(t *testing.T) {
 		})
 	}
 }
+
+// The remaining models may only wait behind a busy model: the message must not
+// say that they compute.
+func TestCancelProcessingRunConflictDoesNotClaimTheModelsCompute(t *testing.T) {
+	controller := InferenceCommandController{InferenceCommandServiceInterface: &cancelRunCommandService{err: errors.New(apiError.ProcessingRunNotCancellable)}}
+	recorder := httptest.NewRecorder()
+
+	controller.CancelProcessingRun(recorder, cancelRunRequest("run-9", cancelRunIdentity()))
+
+	message := decodeCancelRunResponse(t, recorder)["message"]
+	require.Equal(t, "The remaining models of this run were already sent for processing and can no longer be cancelled.", message)
+}
+
+func TestCancelProcessingRunOfAnEndedRunDoesNotClaimACancellation(t *testing.T) {
+	ended := serviceTypes.ProcessingRunDetail{ProcessingRunSummary: serviceTypes.ProcessingRunSummary{
+		RunID: "run-1", Phase: entity.InferenceIngestionProcessingRunPhaseTerminal,
+		ProcessingRunCounts: serviceTypes.ProcessingRunCounts{Expected: 1, Completed: 1},
+	}}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: &cancelRunCommandService{result: ended}}
+	recorder := httptest.NewRecorder()
+
+	controller.CancelProcessingRun(recorder, cancelRunRequest("run-1", cancelRunIdentity()))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "The processing run has already ended.", decodeCancelRunResponse(t, recorder)["message"])
+}

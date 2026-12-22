@@ -17,6 +17,10 @@ import (
 // cancellation ended, next to the run's cancelled_by_user_id/cancelled_at.
 const processingRunCancelledByUserMessage = "Cancelled by user"
 
+// processingRunCancelHandoffWait bounds how long a cancellation waits for the
+// dispatch attempts in flight: one attempt and the write of its answer.
+const processingRunCancelHandoffWait = studyServiceDispatchAttemptTimeout + time.Second
+
 // errAutomaticProcessingSuppressedByCancellation stops automatic ingestion
 // from planning a new run for a study whose latest study-wide run a user
 // cancelled. A manual reprocess or a viewer run is not affected, and a later
@@ -28,8 +32,9 @@ var errAutomaticProcessingSuppressedByCancellation = errors.New(
 // CancelProcessingRun cancels every execution of the run that has not started
 // computing and lets the run reach its terminal phase through the ordinary
 // execution transition. Executions already handed to study-service are left to
-// finish and record their result. The run is missing for a user who may not
-// read its study, as it is for the run detail. Cancelling a terminal or
+// finish and record their result; when that is all that remains, the answer is
+// ProcessingRunNotCancellable. The run is missing for a user who may not read
+// its study, as it is for the run detail. Cancelling a terminal or
 // already-cancelled run returns its current state.
 func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context, data types.CancelProcessingRun) (types.ProcessingRunDetail, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
@@ -46,12 +51,21 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, run.StudyInstanceUID); err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
-	targets := entity.CancellableProcessingRunExecutions(run, executions)
-	if run.Phase == entity.InferenceIngestionProcessingRunPhaseTerminal || (len(targets) == 0 && run.IsUserCancelled()) {
-		return buildProcessingRunDetail(run, executions), nil
+	// From here on the cancellation completes even if the caller goes away.
+	ctx = context.WithoutCancel(ctx)
+
+	// Keep the dispatches from sending what is about to be cancelled, then
+	// read what the attempts in flight did.
+	waiting := entity.CancellableProcessingRunExecutions(run, executions)
+	if len(waiting) > 0 {
+		defer holdStudyServiceDispatches(tenantID, runID, waiting)()
+		if run, executions, err = service.loadProcessingRunWithExecutions(ctx, tenantID, runID); err != nil {
+			return types.ProcessingRunDetail{}, err
+		}
 	}
+	targets := entity.CancellableProcessingRunExecutions(run, executions)
 	if len(targets) == 0 {
-		return types.ProcessingRunDetail{}, errors.New(apiError.ProcessingRunNotCancellable)
+		return processingRunCancelResult(run, executions)
 	}
 
 	now := time.Now().UTC()
@@ -74,17 +88,6 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 	cancelled := 0
 	message := processingRunCancelledByUserMessage
 	for _, target := range targets {
-		// A dispatch that is handing this execution to study-service right now
-		// owns it: study-service may already be computing, and the dispatch
-		// records the accepted job. Leave it to finish instead of cancelling.
-		release, claimed := studyServiceDispatchHandoffs.tryAcquire(
-			studyServiceDispatchKey(tenantID, runID, target.CandidateID, target.ModelName),
-		)
-		if !claimed {
-			log.Printf("[Processing run cancel] execution left to finish: dispatch under way run_id=%s execution_id=%s model_name=%s",
-				runID, target.ID, target.ModelName)
-			continue
-		}
 		transition, transitionErr := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
 			ctx,
 			repositoryTypes.ApplyInferenceIngestionProcessingTransition{
@@ -100,7 +103,6 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 				StudyServiceJobMissing:         entity.ProcessingRunExecutionStudyServiceJobMissing(run.AttentionReasons, target),
 			},
 		)
-		release()
 		if transitionErr != nil {
 			// Executions cancelled so far stay cancelled; repeating the request resumes.
 			return types.ProcessingRunDetail{}, transitionErr
@@ -115,12 +117,52 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 	if err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
-	detail := buildProcessingRunDetail(run, executions)
+	detail, err := processingRunCancelResult(run, executions)
 	log.Printf(
-		"[Processing run cancel] run_id=%s tenant_id=%s user_id=%s trigger=%s cancelled_executions=%d left_to_finish=%d phase=%s",
-		runID, tenantID, userID, run.RunTrigger, cancelled, detail.Active, run.Phase,
+		"[Processing run cancel] run_id=%s tenant_id=%s user_id=%s trigger=%s cancelled_executions=%d not_cancelled=%d phase=%s",
+		runID, tenantID, userID, run.RunTrigger, cancelled, len(targets)-cancelled, run.Phase,
 	)
+	return detail, err
+}
+
+// processingRunCancelResult is the answer to a cancellation: the run as it is
+// now, or ProcessingRunNotCancellable when the run goes on and none of its
+// models is cancelled. A success therefore always means that the run has ended
+// or that at least one model will not run.
+func processingRunCancelResult(
+	run entity.InferenceIngestionProcessingRun,
+	executions []entity.InferenceIngestionProcessingJob,
+) (types.ProcessingRunDetail, error) {
+	detail := buildProcessingRunDetail(run, executions)
+	if run.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal && !(run.IsUserCancelled() && detail.Cancelled > 0) {
+		return types.ProcessingRunDetail{}, errors.New(apiError.ProcessingRunNotCancellable)
+	}
 	return detail, nil
+}
+
+// holdStudyServiceDispatches keeps the dispatches of the executions from
+// sending them until the returned function is called. It waits for the attempts
+// in flight, all together at most processingRunCancelHandoffWait. An execution
+// it could not hold is cancelled all the same: its row decides (see
+// studyServiceDispatchHandoffs).
+func holdStudyServiceDispatches(tenantID, runID string, executions []entity.InferenceIngestionProcessingJob) func() {
+	deadline := time.Now().Add(processingRunCancelHandoffWait)
+	releases := make([]func(), 0, len(executions))
+	for _, execution := range executions {
+		release, held := studyServiceDispatchHandoffs.acquireBefore(
+			studyServiceDispatchKey(tenantID, runID, execution.CandidateID, execution.ModelName), deadline)
+		if !held {
+			log.Printf("[Processing run cancel] a dispatch attempt did not end in time run_id=%s execution_id=%s model_name=%s",
+				runID, execution.ID, execution.ModelName)
+			continue
+		}
+		releases = append(releases, release)
+	}
+	return func() {
+		for _, release := range releases {
+			release()
+		}
+	}
 }
 
 func (service *InferenceCommandService) loadProcessingRunWithExecutions(

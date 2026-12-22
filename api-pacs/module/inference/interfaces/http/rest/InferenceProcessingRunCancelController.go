@@ -13,7 +13,8 @@ import (
 )
 
 // CancelProcessingRun cancels the models of one run of the authenticated
-// tenant that have not started computing, and returns the run detail. A run
+// tenant that were not sent for processing yet, and returns the run detail. A
+// run whose study the user may not read is not found, as when reading it. A run
 // that already ended, or was already cancelled, returns its current state.
 func (controller *InferenceCommandController) CancelProcessingRun(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -31,7 +32,7 @@ func (controller *InferenceCommandController) CancelProcessingRun(w http.Respons
 		if err.Error() == apiError.ProcessingRunNotCancellable {
 			response := viewmodels.HTTPResponseVM{
 				Status: http.StatusConflict, Success: false, ErrorCode: apiError.ProcessingRunNotCancellable,
-				Message: "Every remaining model of this run is already computing.",
+				Message: "The remaining models of this run were already sent for processing and can no longer be cancelled.",
 			}
 			response.JSON(w)
 			return
@@ -40,5 +41,9 @@ func (controller *InferenceCommandController) CancelProcessingRun(w http.Respons
 		return
 	}
 
-	writeWorklistQuerySuccess(w, "Successfully cancelled the waiting models of the processing run.", detail)
+	message := "Successfully cancelled the waiting models of the processing run."
+	if detail.Cancelled == 0 {
+		message = "The processing run has already ended."
+	}
+	writeWorklistQuerySuccess(w, message, detail)
 }

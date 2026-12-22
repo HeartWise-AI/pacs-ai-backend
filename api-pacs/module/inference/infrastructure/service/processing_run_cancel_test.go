@@ -478,11 +478,13 @@ func TestCancelProcessingRunLeavesAModelDispatchedMeanwhile(t *testing.T) {
 		repository.executions[0].StudyServiceJobID = &jobID
 	}
 
-	detail, err := cancelRun(service)
-
-	require.NoError(t, err)
+	// Nothing was cancelled, and neither this request nor the next claims it.
+	for range 2 {
+		_, err := cancelRun(service)
+		require.EqualError(t, err, apiError.ProcessingRunNotCancellable)
+	}
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, repository.executions[0].Status)
-	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseQueued, detail.Phase)
+	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseQueued, repository.run.Phase)
 	require.Empty(t, publisher.notifications)
 }
 
@@ -680,26 +682,28 @@ func TestCancelProcessingRunLeavesDispatchedModelsWhenTheMissingReasonNamesNoJob
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, repository.executions[0].Status)
 }
 
-// A dispatch that holds the execution is handing it to study-service: the
-// cancellation leaves it to finish. Once no dispatch holds it, it is cancelled.
-func TestCancelProcessingRunLeavesAModelWhoseDispatchIsUnderWay(t *testing.T) {
+// A dispatch attempt that never ends does not keep the user from cancelling:
+// the row decides, and what the attempt records later changes nothing.
+func TestCancelProcessingRunDoesNotWaitForeverForADispatchAttempt(t *testing.T) {
 	service, repository, _ := cancelFixture(
 		entity.InferenceIngestionProcessingRunTriggerAuto,
-		cancelExecution("handoff", entity.InferenceIngestionProcessingJobStatusPending, ""),
+		cancelExecution("stuck", entity.InferenceIngestionProcessingJobStatusPending, ""),
+		cancelExecution("free", entity.InferenceIngestionProcessingJobStatusPending, ""),
 	)
-	key := studyServiceDispatchKey("tenant-a", "run-1", "candidate-handoff", "model-handoff")
-	release := studyServiceDispatchHandoffs.acquire(key)
+	defer studyServiceDispatchHandoffs.acquire(studyServiceDispatchKey("tenant-a", "run-1", "candidate-stuck", "model-stuck"))()
+	started := time.Now()
 
 	detail, err := cancelRun(service)
 
 	require.NoError(t, err)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, repository.executions[0].Status)
-	require.Empty(t, repository.transitions)
-	require.Equal(t, 1, detail.Active)
+	require.Less(t, time.Since(started), processingRunCancelHandoffWait+2*time.Second)
+	require.Equal(t, 2, detail.Cancelled)
+	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, detail.Phase)
 
-	release()
-	_, err = cancelRun(service)
-	require.NoError(t, err)
+	require.NoError(t, service.recordAcceptedDispatch(
+		context.Background(), entity.InferenceIngestionCandidate{ID: "candidate-stuck", TenantID: "tenant-a"},
+		entity.InferenceIngestionJob{ModelName: "model-stuck"}, "run-1", "stuck", "US", "job-late",
+	))
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusCancelled, repository.executions[0].Status)
 }
 
