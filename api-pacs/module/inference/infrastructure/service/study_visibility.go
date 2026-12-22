@@ -83,8 +83,9 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 		return nil
 	}
 	if logged, ok := strings.CutPrefix(executionID, medlog.RunPrefixStudyService); ok {
-		// The log's name for a job api-pacs did not dispatch.
-		if logged == "" || jobID != "" && jobID != logged {
+		// The log's name for a job api-pacs did not dispatch, so one without a
+		// run here.
+		if logged == "" || runID != "" || jobID != "" && jobID != logged {
 			return missing
 		}
 		executionID, jobID = "", logged
@@ -93,7 +94,7 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 	var study string
 	var err error
 	if runID == "" && executionID == "" {
-		study, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID)
+		study, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
 	} else {
 		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
 	}
@@ -105,8 +106,9 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 
 // studyOfStudyServiceJob asks study-service, as reading the job's report does:
 // it knows the jobs api-pacs did not dispatch, and api-pacs has no index on
-// the job ID.
-func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string) (string, error) {
+// the job ID. With onlyForeign a job for one of api-pacs' own candidates is
+// missing: it is logged, and voted on, under its execution.
+func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string, onlyForeign bool) (string, error) {
 	if service.ProcessingDispatcherInterface == nil {
 		return "", errors.New(apiError.InferenceResultServiceUnavailable)
 	}
@@ -116,6 +118,9 @@ func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Conte
 		return "", errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID || trimmedPointerValue(job.TenantID) != tenantID {
+		return "", errors.New(apiError.MissingRecord)
+	}
+	if onlyForeign && (trimmedPointerValue(job.CandidateID) != "" || trimmedPointerValue(job.ProcessingRunID) != "" || trimmedPointerValue(job.ProcessingExecutionID) != "") {
 		return "", errors.New(apiError.MissingRecord)
 	}
 	return job.StudyInstanceUID, nil

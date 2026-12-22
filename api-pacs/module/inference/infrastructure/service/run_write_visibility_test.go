@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,7 +139,12 @@ func (jobs *reportJobs) GetJobByID(_ context.Context, tenantID, jobID string) (s
 	if jobs.down || tenantID != raceTenant {
 		return serviceTypes.StudyServiceJob{}, false, errors.New("dial tcp: connect: connection refused")
 	}
-	return serviceTypes.StudyServiceJob{JobID: jobID, StudyInstanceUID: study, TenantID: &tenantID}, found, nil
+	job := serviceTypes.StudyServiceJob{JobID: jobID, StudyInstanceUID: study, TenantID: &tenantID}
+	if !strings.HasPrefix(jobID, "direct-") {
+		candidateID := "candidate"
+		job.CandidateID = &candidateID
+	}
+	return job, found, nil
 }
 
 // A vote names its report by run, execution and study-service job. Every one
@@ -224,6 +230,9 @@ func TestVoteNamesOneReportTheUserCanReadAgainstPostgreSQL(t *testing.T) {
 			{"unknown run", "user-b", "unknown", "", "", false},
 			{"unknown execution", "user-b", "", "unknown", "", false},
 			{"unknown job", "user-b", "", "", "unknown", false},
+			// Logged and voted on under its execution, never as ss:<job>.
+			{"log run of a job api-pacs dispatched", "user-b", "", "ss:open-ss-job", "", false},
+			{"log run of a job api-pacs dispatched, with its run", "user-b", "open-run", "ss:open-ss-job", "", false},
 			{"unknown log run", "user-b", "", "ss:unknown", "", false},
 			{"unknown prediction", "user-b", "", "predict-unknown", "", false},
 			{"another user's prediction", "user-b", "", predictionA, "", false},
