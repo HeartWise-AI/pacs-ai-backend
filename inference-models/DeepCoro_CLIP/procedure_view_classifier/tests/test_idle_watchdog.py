@@ -153,6 +153,7 @@ def main_module(monkeypatch):
     import utils.diagnostic_contract as contract
 
     monkeypatch.setattr(contract, "verified_preprocessing_contract", lambda _root, declared, *_: dict(declared))
+    monkeypatch.setenv("PACS_AI_MODEL_CONTROL_TOKEN", "secret")
     sys.modules.pop("main", None)
     yield importlib.import_module("main")
     sys.modules.pop("main", None)
@@ -193,3 +194,83 @@ def test_a_request_without_images_is_a_client_error_and_loads_nothing(main_modul
     response = asyncio.run(run())
     assert response.status_code == 400 and response.json()["errorCode"] == "INVALID_REQUEST"
     assert asyncio.run(main_module.model_lifecycle.runtime())["state"] == "UNLOADED"
+
+
+@pytest.fixture
+def dying(main_module, monkeypatch):
+    """The real app with a loaded model whose idle limit has passed; SIGTERM is recorded instead of sent."""
+    service = main_module.CustomPredictionService
+    monkeypatch.setattr(service, "models", {"procedure_view": object()})
+    monkeypatch.setattr(service, "is_initialized", True)
+    loads, kills = [], []
+    monkeypatch.setattr(service, "load_model", lambda _self, _config: loads.append(1))
+    monkeypatch.setattr(main_module.model_lifecycle, "_process_terminator", lambda _pid, sig: kills.append(sig))
+    monkeypatch.setattr(main_module.model_lifecycle, "_restart_delay_seconds", 0.2)
+    monkeypatch.setattr(main_module.idle_watchdog, "_limit", -1)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main_module.app), base_url="http://model", headers=TOKEN)
+    return SimpleNamespace(main=main_module, service=service, loads=loads, kills=kills, client=client)
+
+
+def test_between_unload_and_exit_the_gateway_is_told_to_wait(dying):
+    """api-pacs reads /runtime first: UNLOADED would make it release the memory of a process that is still alive."""
+
+    async def run():
+        restart = asyncio.create_task(dying.main.check_inactivity())
+        while dying.service.is_initialized:
+            await asyncio.sleep(0.01)
+        image = {"seriesInstanceImages": {"0": {"0": "x"}}, "outputMode": "JSON"}
+        answers = [await dying.client.get("/inference/model/runtime"), await dying.client.post("/inference/model/load"),
+                   await dying.client.post("/inference/predict", json=image)]
+        unload = await dying.client.post("/inference/model/unload")
+        assert dying.kills == []  # all of this happened before the signal
+        assert [a.status_code for a in answers] == [503] * 3 and dying.loads == []
+        assert unload.status_code == 200 and unload.json()["data"]["state"] == "UNLOADED"
+        await restart
+        assert dying.kills == [signal.SIGTERM]
+        assert (await dying.client.get("/inference/model/runtime")).status_code == 503  # until the process is gone
+
+    asyncio.run(run())
+
+
+def test_a_runtime_request_overtaken_by_the_restart_does_not_report_unloaded(dying, monkeypatch):
+    lifecycle = dying.main.model_lifecycle
+    runtime = lifecycle.runtime
+
+    async def slow_runtime():
+        while dying.service.is_initialized:  # it entered before the unload and is answered after it
+            await asyncio.sleep(0)
+        return await runtime()
+
+    monkeypatch.setattr(lifecycle, "runtime", slow_runtime)
+
+    async def run():
+        request = asyncio.create_task(dying.client.get("/inference/model/runtime"))
+        await asyncio.sleep(0.01)
+        restart = asyncio.create_task(dying.main.check_inactivity())
+        assert (await request).status_code == 503
+        await restart
+
+    asyncio.run(run())
+
+
+def test_a_request_in_progress_keeps_the_process_and_is_answered(dying, monkeypatch):
+    async def run():
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def predict(_request):
+            entered.set()
+            await finish.wait()
+            return True, {"predictions": []}
+
+        monkeypatch.setattr(dying.main.PredictionService, "predict", predict)
+        body = {"seriesInstanceImages": {"0": {"0": "x"}}, "outputMode": "JSON"}
+        request = asyncio.create_task(dying.client.post("/inference/predict", json=body))
+        await entered.wait()
+        restart = asyncio.create_task(dying.main.check_inactivity())
+        await asyncio.sleep(1.1)  # past one check of the timer
+        assert dying.kills == [] and not dying.main.idle_watchdog.restarting
+        finish.set()
+        assert (await request).status_code == 200
+        restart.cancel()
+
+    asyncio.run(run())

@@ -66,6 +66,11 @@ class RunError(ValueError):
         self.code = code
 
 
+OUT_OF_MEMORY = re.compile(
+    r"DefaultCPUAllocator|out of memory|not enough memory|insufficient memory|MemoryError|Unable to allocate"
+    r"|can(?:'t|not) allocate memory", re.IGNORECASE)
+
+
 def host_failure(exc: BaseException | None) -> bool:
     """Whether memory, disk or the video encoder failed, also when another exception hides it."""
     seen = set()
@@ -76,6 +81,9 @@ def host_failure(exc: BaseException | None) -> bool:
         if isinstance(exc, OSError) and exc.errno is not None:  # Pillow's decoding errors are OSErrors without errno
             return True
         if isinstance(exc, cv2.error) and getattr(exc, "code", None) == cv2.Error.StsNoMem:
+            return True
+        # torch, and pydicom when it lists why its decoders failed, report it in the text of a RuntimeError.
+        if isinstance(exc, RuntimeError) and OUT_OF_MEMORY.search(str(exc)):
             return True
         exc = exc.__cause__ or exc.__context__
     return False

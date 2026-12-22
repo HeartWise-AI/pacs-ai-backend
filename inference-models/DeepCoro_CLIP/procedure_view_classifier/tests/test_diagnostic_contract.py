@@ -632,7 +632,12 @@ def _schema_problems(value, schema, schemas, where=""):
         problems.append(f"{where}: {value!r}")
     if isinstance(value, dict):
         problems += [f"{where}.{k}: missing" for k in schema.get("required", []) if k not in value]
-        problems += [f"{where}.{k}: undeclared" for k in value if k not in schema.get("properties", {})]
+        extra = schema.get("additionalProperties")
+        for k in value:
+            if k not in schema.get("properties", {}):
+                problems += _schema_problems(value[k], extra, schemas, f"{where}.{k}") if extra else [f"{where}.{k}: undeclared"]
+        if len(value) < schema.get("minProperties", 0):
+            problems.append(f"{where}: empty")
         for k in set(value) & set(schema.get("properties", {})):
             problems += _schema_problems(value[k], schema["properties"][k], schemas, f"{where}.{k}")
     if isinstance(value, list):
@@ -649,6 +654,21 @@ def test_responses_match_the_published_schema(monkeypatch):
     for response in (complete, incomplete):
         assert _schema_problems(response, schemas["PredictResponse"], schemas) == []
     assert set(schemas["VideoPredictionError"]["properties"]["error"]["enum"]) == set(logic.RUN_ERRORS)
+
+
+def test_the_published_request_schema_accepts_what_the_server_accepts():
+    from utils.http_utils import PredictRequest
+    schemas = json.loads((ROOT / "docs/openapi.json").read_text(encoding="utf-8"))["components"]["schemas"]
+    schema = {**schemas["PredictRequest"], "properties": {k: v for k, v in schemas["PredictRequest"]["properties"].items()}}
+    metadata = schema["properties"].pop("additionalMetadata")
+    assert metadata["type"] == "object" and "runErrors" in metadata["description"]
+    good = {"seriesInstanceImages": {"0": {"0": "AAAA"}, "1": {"0": "AAAA"}}, "outputMode": "JSON"}
+    assert _schema_problems(good, schema, schemas) == [] and PredictRequest(**good, additionalMetadata=ENTRIES)
+    for bad in ({"seriesInstanceMetadata": {}, "outputMode": "JSON"}, {**good, "seriesInstanceImages": {}}, {**good, "outputMode": "HTML"}):
+        assert _schema_problems(bad, schema, schemas)
+    supported = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))["supportedOutputModes"]
+    assert schema["properties"]["outputMode"]["enum"] == supported
+    assert set(schemas["PredictRequest"]["properties"]) == set(PredictRequest.model_fields)
 
 
 def test_a_request_without_images_fails_clearly(monkeypatch):

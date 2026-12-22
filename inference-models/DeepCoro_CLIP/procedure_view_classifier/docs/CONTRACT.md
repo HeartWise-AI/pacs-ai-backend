@@ -79,7 +79,7 @@ A run in error has no effect on the chronology of the other runs.
 
 Even with the flag, the whole request fails when every run is bad, when two inputs share a SOP Instance UID, when PCI timing is tied
 (unless `undetermined` was asked for), or when the model, GPU, memory, disk or video encoder fails.
-A request without any image gets HTTP 400.
+A request without any image gets HTTP 400. A request that arrives while the idle process restarts gets HTTP 503 or 502: send it again.
 
 ## `preprocessingContract` in `/inference/model-info`
 

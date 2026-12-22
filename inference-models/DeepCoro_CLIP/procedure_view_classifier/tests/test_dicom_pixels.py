@@ -224,3 +224,48 @@ def test_memory_error_hidden_by_the_decoder_is_a_host_failure(monkeypatch):
 def test_empty_frames_are_an_input_error():
     with pytest.raises(ValueError):
         training_video_frames(np.zeros((0, 16, 16), np.uint8))
+
+
+@pytest.mark.parametrize("low, high", [(-2e38, 2e38), (-3.4e38, 3.4e38)])
+def test_a_float_range_that_overflows_is_unreadable_not_black(low, high):
+    values = np.linspace(low, high, TWELVE_BIT.size, dtype=np.float32).reshape(TWELVE_BIT.shape)
+    assert np.isfinite(values).all()
+    assert CustomPredictionService()._prepare(make_float(values)).code == "unreadable_pixels"
+
+
+def test_a_large_float_range_that_fits_is_scaled():
+    values = np.linspace(-1e38, 1e38, TWELVE_BIT.size, dtype=np.float32).reshape(TWELVE_BIT.shape)
+    scaled = procedure_view.to_training_uint8(values)
+    assert scaled.min() == 0 and scaled.max() == 255 and len(np.unique(scaled)) > 200
+
+
+def test_the_integer_conversion_is_exactly_that_of_the_reference_script():
+    for raw in (TWELVE_BIT, TWELVE_BIT.astype(np.int16) - 2048, RNG.integers(0, 65536, (3, 16, 16), dtype=np.uint16)):
+        a = raw.astype(np.float32)
+        expected = ((a - a.min()) / max(a.max() - a.min(), 1) * 255).astype(np.uint8)  # infer_v2.py
+        assert np.array_equal(procedure_view.to_training_uint8(raw), expected)
+
+
+def test_a_real_torch_allocation_failure_is_a_host_failure(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(logic, "frames_to_clip", lambda _frames: torch.empty(2**50))
+    with pytest.raises(RuntimeError, match="DefaultCPUAllocator"):
+        CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+
+
+@pytest.mark.parametrize("message, host", [
+    ("Unable to decode as exceptions were raised by all available plugins:\n  pylibjpeg: Unable to allocate 1. GiB", True),
+    ("CUDA out of memory. Tried to allocate 20.00 MiB", True),
+    ("Unable to decode as exceptions were raised by all available plugins:\n  pylibjpeg: invalid marker", False),
+])
+def test_only_a_memory_text_makes_a_runtime_error_a_host_failure(monkeypatch, message, host):
+    def fail(_dicom):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(logic, "decode_pixel_array", fail)
+    if host:
+        with pytest.raises(RuntimeError):
+            CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+    else:
+        assert CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2")).code == "unreadable_pixels"

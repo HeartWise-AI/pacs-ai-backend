@@ -10,6 +10,7 @@ from utils.resource_config import create_inference_semaphore, load_model_info, m
 from utils.diagnostic_contract import verified_preprocessing_contract
 from utils.idle_watchdog import IdleWatchdog, restart_when_idle
 from utils.model_lifecycle import (
+    MODEL_ACTIVITY_PATHS,
     ModelLifecycle,
     install_model_lifecycle_routes,
     records_model_activity,
@@ -81,12 +82,31 @@ async def check_inactivity():
     await restart_when_idle(idle_watchdog, model_lifecycle)
 
 
+RESTARTING_PATHS = MODEL_ACTIVITY_PATHS | {"/inference/model/runtime"}  # an unload is still answered
+
+
+def refused_while_restarting(request: Request):
+    if not (idle_watchdog.restarting and request.url.path in RESTARTING_PATHS):
+        return None
+    return HTTPResponse(
+        status=503,
+        success=False,
+        message="The inference process is restarting",
+        error_code="MODEL_RESTARTING",
+    ).to_response()
+
+
 @app.middleware("http")
 async def track_model_requests(request: Request, call_next):
+    refused = refused_while_restarting(request)
+    if refused is not None:
+        return refused
     if records_model_activity(request.url.path):
         with idle_watchdog.request():
             return await call_next(request)
-    return await call_next(request)
+    response = await call_next(request)
+    # A runtime request that entered just before the unload would otherwise report UNLOADED.
+    return refused_while_restarting(request) or response
 
 
 @app.post("/inference/predict")

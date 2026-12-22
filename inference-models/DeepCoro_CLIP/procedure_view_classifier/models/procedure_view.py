@@ -74,6 +74,8 @@ def to_training_uint8(pixels: np.ndarray, photometric_interpretation: str | None
         if not np.isfinite(values).all():
             raise ValueError("Pixel data has non-finite values")
         low, high = values.min(), values.max()
+        if float(high) - float(low) > np.finfo(np.float32).max:  # only float pixel data can span this much
+            raise ValueError("Pixel data range is too large")
         pixels = ((values - low) / max(high - low, 1) * 255).astype(np.uint8)
     if str(photometric_interpretation or "").strip().upper() == "MONOCHROME1":
         pixels = 255 - pixels

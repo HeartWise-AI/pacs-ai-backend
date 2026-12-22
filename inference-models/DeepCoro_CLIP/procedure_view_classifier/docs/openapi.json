@@ -129,6 +129,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The idle process is restarting; ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -369,6 +379,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The idle process is restarting; ask again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -405,6 +425,16 @@
           },
           "500": {
             "description": "Model failed to load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The idle process is restarting; ask again",
             "content": {
               "application/json": {
                 "schema": {
@@ -454,13 +484,35 @@
     "schemas": {
       "PredictRequest": {
         "required": [
-          "seriesInstanceMetadata",
+          "seriesInstanceImages",
           "outputMode"
         ],
         "type": "object",
         "properties": {
+          "seriesInstanceImages": {
+            "type": "object",
+            "minProperties": 1,
+            "description": "Base64 DICOM files: series index, then image index within the series. All multi-frame XA runs of the study in one request.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "format": "byte"
+              }
+            },
+            "example": {
+              "0": {
+                "0": "<base64 DICOM>"
+              },
+              "1": {
+                "0": "<base64 DICOM>"
+              }
+            }
+          },
           "seriesInstanceMetadata": {
-            "type": "object"
+            "type": "object",
+            "nullable": true,
+            "description": "Accepted, not used"
           },
           "additionalMetadata": {
             "type": "object",
@@ -470,11 +522,7 @@
           "outputMode": {
             "type": "string",
             "enum": [
-              "JSON",
-              "OHIF_ANNOTATIONS",
-              "HTML",
-              "WEB_APP",
-              "PDF"
+              "JSON"
             ],
             "description": "Output mode"
           }

@@ -20,6 +20,7 @@ class IdleWatchdog:
         self._limit = limit_seconds
         self._clock = clock
         self._active = 0
+        self.restarting = False  # the model is unloaded and this process is about to exit
         self._last_used = clock()
 
     @contextmanager
@@ -38,8 +39,10 @@ class IdleWatchdog:
 async def restart_when_idle(watchdog: IdleWatchdog, lifecycle: Any, poll_seconds: float = 1.0) -> None:
     """Unload the idle model and restart the process, once.
 
-    It uses the unload of the lifecycle routes, so api-pacs never sees a READY model whose process is about to exit:
-    an unload it sends at the same moment waits for this one and is answered "already unloaded".
+    Until the process exits, ``restarting`` makes the server answer 503 (main.py). api-pacs reads that as a restart
+    and waits for the new process; UNLOADED would let it release the GPU memory this process still holds, or send it
+    a model load. No request can start between the idle check and the flag: ``unload`` does not yield to the event
+    loop when nothing else holds its locks, and only a request (then not idle) or another unload can hold them.
     """
     while True:
         await asyncio.sleep(poll_seconds)
@@ -47,6 +50,7 @@ async def restart_when_idle(watchdog: IdleWatchdog, lifecycle: Any, poll_seconds
             continue
         _, restart_required = await lifecycle.unload()
         if restart_required:
+            watchdog.restarting = True
             print("The model was idle for its whole idle timeout. Restarting the server...")
             await lifecycle.restart_process()
             return
