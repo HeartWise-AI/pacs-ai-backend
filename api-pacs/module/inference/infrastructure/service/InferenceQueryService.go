@@ -862,7 +862,7 @@ func executionResultJobMatches(job types.StudyServiceJob, run entity.InferenceIn
 	if strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
 		trimmedPointerValue(job.TenantID) != tenantID ||
-		(trimmedPointerValue(job.ProcessingRunID) != runID && !run.IsSkipRetry()) ||
+		(trimmedPointerValue(job.ProcessingRunID) != runID && !(run.IsSkipRetry() && trimmedPointerValue(job.ProcessingRunID) == "")) ||
 		trimmedPointerValue(job.CandidateID) != strings.TrimSpace(execution.CandidateID) ||
 		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) ||
 		!strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted)) {

@@ -60,6 +60,7 @@ var (
 		"StudyServiceProcessingCallbackRequest.StudyServiceJobID":                                               "Study-service job ID is required.",
 		"StudyServiceProcessingCallbackRequest.EventID":                                                         "Event ID must be a UUID.",
 		"StudyServiceProcessingCallbackRequest.Sequence":                                                        "Sequence must be greater than zero.",
+		"StudyServiceProcessingCallbackRequest.RetryOfJobID":                                                    "Retried job ID must be at most 50 characters.",
 	}
 )
 

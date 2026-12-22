@@ -1605,7 +1605,8 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionReconciliationW
 		}
 	}
 
-	return nil
+	service.adoptUnreportedSkipRetries(ctx)
+	return ctx.Err()
 }
 
 func (service *InferenceCommandService) reconcileProcessingRun(
@@ -1663,9 +1664,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 		}
 		if applied {
 			repaired = true
-			if strings.TrimSpace(job.Status) == string(entity.InferenceIngestionProcessingJobStatusSkipped) {
-				service.adoptSkipRetriesOfCandidate(ctx, run.TenantID, strings.TrimSpace(target.CandidateID))
-			}
+			service.adoptSkipRetriesAfter(ctx, run.TenantID, target.CandidateID, job)
 		}
 	}
 
@@ -1690,6 +1689,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			}
 			if applied {
 				repaired = true
+				service.adoptSkipRetriesAfter(ctx, run.TenantID, target.CandidateID, job)
 			}
 			delete(unresolvedTargets, key)
 		}
@@ -1874,7 +1874,7 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 			repaired = true
 		}
 	}
-	service.adoptSkipRetries(ctx, candidate.ID, jobs)
+	service.adoptSkipRetries(ctx, candidate.TenantID, jobs)
 
 	return matched, repaired, nil
 }
@@ -2109,6 +2109,7 @@ func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJo
 	}
 	return types.HandleStudyServiceProcessingCallback{
 		CandidateID:       candidateID,
+		TenantID:          trimmedPointerValue(job.TenantID),
 		RequestID:         fmt.Sprintf("reconcile:%s:%s", candidateID, strings.TrimSpace(job.JobID)),
 		RetryOfJobID:      trimmedPointerValue(job.RetryOfJobID),
 		StudyInstanceUID:  strings.TrimSpace(job.StudyInstanceUID),

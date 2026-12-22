@@ -4,11 +4,78 @@
 -- and is read from the stored phase and outcome.
 --
 -- Safe on a live table: each step is its own short transaction that gives up
--- after waiting 5 s for a lock, and the scan of the runs (VALIDATE) does not
--- block reads or writes. Every step can be repeated: after a timeout, force
--- version 29 and run it again.
+-- after waiting 5 s for a lock, the scan of the runs (VALIDATE) does not block
+-- reads or writes, and no transaction takes a stronger table lock than its first
+-- one. Every step can be repeated: after a timeout, force version 29 and run it
+-- again.
 
--- 1. The rollup.
+-- 1. A finished run has an outcome and an unfinished one has none. New writes are
+--    held to it before the old rows are repaired, so that none slips in between.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE ingestion_processing_runs
+    DROP CONSTRAINT IF EXISTS ck_ingestion_processing_runs_terminal_outcome;
+ALTER TABLE ingestion_processing_runs
+    ADD CONSTRAINT ck_ingestion_processing_runs_terminal_outcome
+    CHECK ((phase = 'TERMINAL') = (outcome IS NOT NULL)) NOT VALID;
+COMMIT;
+
+-- 2. Runs whose stored outcome is not the one the aggregate gives for their
+--    executions. This is the last time SQL applies its rules
+--    (aggregateProcessingRunOutcome, in the same order). A stored CANCELLED is
+--    kept: that a whole run was cancelled is not always visible in its
+--    executions. Runs that still hold an unfinished execution are left alone,
+--    and so is the outcome of a run whose executions are gone: they were deleted
+--    with their candidate after the run had ended.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+UPDATE ingestion_processing_runs
+SET outcome = NULL, version = version + 1
+WHERE phase <> 'TERMINAL' AND outcome IS NOT NULL;
+
+WITH counts AS (
+    SELECT processing_run_id AS run_id,
+        COUNT(*) AS expected,
+        COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+        COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+        COUNT(*) FILTER (WHERE status = 'skipped') AS skipped,
+        COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled
+    FROM ingestion_processing_jobs
+    WHERE processing_run_id IS NOT NULL
+    GROUP BY processing_run_id
+), derived AS (
+    SELECT runs.id, runs.version, (CASE
+        -- An empty run is closed without a result (InferenceProcessingRunExpiry.go).
+        WHEN counts.run_id IS NULL THEN 'NO_RESULT'
+        WHEN runs.cancelled_at IS NOT NULL AND counts.cancelled > 0 AND counts.completed = 0 THEN 'CANCELLED'
+        WHEN counts.completed = counts.expected THEN 'SUCCESS'
+        WHEN counts.completed > 0 AND counts.failed + counts.cancelled > 0 THEN 'PARTIAL_SUCCESS'
+        WHEN counts.completed > 0 AND counts.skipped > 0 THEN 'SUCCESS_WITH_SKIPS'
+        WHEN counts.skipped = counts.expected THEN 'NO_RESULT'
+        ELSE 'FAILED'
+    END)::inference_ingestion_processing_run_outcome AS outcome
+    FROM ingestion_processing_runs runs
+    LEFT JOIN counts ON counts.run_id = runs.id
+    WHERE runs.phase = 'TERMINAL'
+      AND (runs.outcome IS NULL
+           OR (runs.outcome <> 'CANCELLED'
+               AND counts.expected = counts.completed + counts.failed + counts.skipped + counts.cancelled))
+)
+UPDATE ingestion_processing_runs runs
+SET outcome = derived.outcome, version = runs.version + 1
+FROM derived
+WHERE runs.id = derived.id
+  AND runs.version = derived.version
+  AND runs.outcome IS DISTINCT FROM derived.outcome;
+COMMIT;
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+ALTER TABLE ingestion_processing_runs
+    VALIDATE CONSTRAINT ck_ingestion_processing_runs_terminal_outcome;
+COMMIT;
+
+-- 3. The rollup. After the repair, whose rows it need not follow one by one.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -94,76 +161,30 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- The execution trigger (000003) stays: it gives a candidate the status of a new
--- run. A run is written after its executions, so its own trigger has the last word.
+-- The execution trigger (000003) stays for what the run's trigger does not see: an
+-- execution that is added, deleted, moved to another run or has none. The new
+-- status of an execution changes the candidate through its run, which is written
+-- in the same transaction. Refreshed from both, one candidate was locked before
+-- the others of its run, out of order, and two transactions could deadlock.
+CREATE OR REPLACE FUNCTION trigger_refresh_inference_ingestion_candidate_processing_rollup()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.processing_run_id IS NOT NULL
+        AND NEW.processing_run_id IS NOT DISTINCT FROM OLD.processing_run_id
+        AND NEW.candidate_id = OLD.candidate_id THEN
+        RETURN NEW;
+    END IF;
+    PERFORM func_refresh_inference_ingestion_candidate_processing_rollup(COALESCE(NEW.candidate_id, OLD.candidate_id));
+    RETURN COALESCE(NEW, OLD);
+END;
+$$ language 'plpgsql';
+
 DROP TRIGGER IF EXISTS trigger_refresh_candidate_rollup_from_run ON ingestion_processing_runs;
 CREATE TRIGGER trigger_refresh_candidate_rollup_from_run
     AFTER UPDATE OF phase, outcome ON ingestion_processing_runs
     FOR EACH ROW
     WHEN (OLD.phase IS DISTINCT FROM NEW.phase OR OLD.outcome IS DISTINCT FROM NEW.outcome)
     EXECUTE FUNCTION trigger_refresh_candidate_rollup_from_run();
-COMMIT;
-
--- 2. Runs whose stored outcome is not the one the aggregate gives for their
---    executions. This is the last time SQL applies its rules
---    (aggregateProcessingRunOutcome, in the same order). A stored CANCELLED is
---    kept: that a whole run was cancelled is not always visible in its
---    executions. Runs that still hold an unfinished execution are left alone.
-BEGIN;
-SET LOCAL lock_timeout = '5s';
-UPDATE ingestion_processing_runs
-SET outcome = NULL, version = version + 1
-WHERE phase <> 'TERMINAL' AND outcome IS NOT NULL;
-
-WITH counts AS (
-    SELECT processing_run_id AS run_id,
-        COUNT(*) AS expected,
-        COUNT(*) FILTER (WHERE status = 'completed') AS completed,
-        COUNT(*) FILTER (WHERE status = 'failed') AS failed,
-        COUNT(*) FILTER (WHERE status = 'skipped') AS skipped,
-        COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled
-    FROM ingestion_processing_jobs
-    WHERE processing_run_id IS NOT NULL
-    GROUP BY processing_run_id
-), derived AS (
-    SELECT runs.id, runs.version, (CASE
-        -- An empty run is closed without a result (InferenceProcessingRunExpiry.go).
-        WHEN counts.run_id IS NULL THEN 'NO_RESULT'
-        WHEN runs.cancelled_at IS NOT NULL AND counts.cancelled > 0 AND counts.completed = 0 THEN 'CANCELLED'
-        WHEN counts.completed = counts.expected THEN 'SUCCESS'
-        WHEN counts.completed > 0 AND counts.failed + counts.cancelled > 0 THEN 'PARTIAL_SUCCESS'
-        WHEN counts.completed > 0 AND counts.skipped > 0 THEN 'SUCCESS_WITH_SKIPS'
-        WHEN counts.skipped = counts.expected THEN 'NO_RESULT'
-        ELSE 'FAILED'
-    END)::inference_ingestion_processing_run_outcome AS outcome
-    FROM ingestion_processing_runs runs
-    LEFT JOIN counts ON counts.run_id = runs.id
-    WHERE runs.phase = 'TERMINAL'
-      AND (runs.outcome IS NULL
-           OR (runs.outcome <> 'CANCELLED'
-               AND counts.expected = counts.completed + counts.failed + counts.skipped + counts.cancelled))
-)
-UPDATE ingestion_processing_runs runs
-SET outcome = derived.outcome, version = runs.version + 1
-FROM derived
-WHERE runs.id = derived.id
-  AND runs.version = derived.version
-  AND runs.outcome IS DISTINCT FROM derived.outcome;
-COMMIT;
-
--- 3. A finished run has an outcome and an unfinished one has none.
-BEGIN;
-SET LOCAL lock_timeout = '5s';
-ALTER TABLE ingestion_processing_runs
-    DROP CONSTRAINT IF EXISTS ck_ingestion_processing_runs_terminal_outcome;
-ALTER TABLE ingestion_processing_runs
-    ADD CONSTRAINT ck_ingestion_processing_runs_terminal_outcome
-    CHECK ((phase = 'TERMINAL') = (outcome IS NOT NULL)) NOT VALID;
-COMMIT;
-BEGIN;
-SET LOCAL lock_timeout = '5s';
-ALTER TABLE ingestion_processing_runs
-    VALIDATE CONSTRAINT ck_ingestion_processing_runs_terminal_outcome;
 COMMIT;
 
 -- 4. Candidates whose status is not that of their latest run, and only those.
@@ -193,18 +214,37 @@ COMMIT;
 --    own (id skip-retry-<job>, entity.SkipRetryRunID), because the skipped
 --    execution is final. It holds one model, and its study may have another
 --    study-wide run open, or several retries, so like a viewer run it does not
---    count as the study's one open run. The build holds back writes to the runs
---    for one scan of the table and never for more than 2 s.
+--    count as the study's one open run. The build holds back writes to the runs,
+--    not reads, for one scan of the table and never for more than 2 s. (This
+--    file runs as one statement, in which CONCURRENTLY is not allowed.)
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 DROP INDEX IF EXISTS uq_ingestion_processing_runs_active_study_new;
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
 LOCK TABLE ingestion_processing_runs IN SHARE MODE;
 SET LOCAL statement_timeout = '2s';
 CREATE UNIQUE INDEX uq_ingestion_processing_runs_active_study_new
     ON ingestion_processing_runs (tenant_id, study_instance_uid)
     WHERE phase <> 'TERMINAL' AND run_trigger <> 'VIEWER_REQUEST' AND id NOT LIKE 'skip-retry-%';
-SET LOCAL statement_timeout = 0;
+COMMIT;
+-- The swap blocks reads too, for two changes of the catalog.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_runs IN ACCESS EXCLUSIVE MODE;
 DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
 ALTER INDEX uq_ingestion_processing_runs_active_study_new
     RENAME TO uq_inference_ingestion_processing_runs_active_study;
+COMMIT;
+
+-- 6. The execution of a study-service job, looked up for a retry whatever its
+--    tenant and candidate. Same limits as the index above.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_jobs IN SHARE MODE;
+SET LOCAL statement_timeout = '2s';
+CREATE INDEX IF NOT EXISTS idx_ingestion_processing_jobs_study_service_job
+    ON ingestion_processing_jobs (study_service_job_id)
+    WHERE study_service_job_id IS NOT NULL;
 COMMIT;

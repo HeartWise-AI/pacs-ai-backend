@@ -96,6 +96,7 @@ const predictionActivitySQL = `COALESCE(j.completed_at, j.started_at, r.created_
 //	SUCCESS, SUCCESS_WITH_SKIPS       completed
 //	PARTIAL_SUCCESS, FAILED           needs attention, for the model that failed or was cancelled
 //	NO_RESULT                         needs attention, unless the run expired
+//	any, for a model that expired     neither: it never ran
 //	CANCELLED                         neither: a person ended the run
 //
 // A skipped model therefore needs attention only when its run gave no result.
@@ -106,7 +107,7 @@ const (
 					OR (latest.status = 'cancelled' AND latest.run_outcome IN ('PARTIAL_SUCCESS', 'FAILED'))
 					OR (latest.status = 'skipped' AND NOT latest.expired AND latest.run_outcome IN ('NO_RESULT', 'FAILED')))`
 	predictionIsDoneSQL = `latest.status = 'completed'
-					OR (latest.status = 'skipped' AND COALESCE(latest.run_outcome, '') IN ('SUCCESS_WITH_SKIPS', 'PARTIAL_SUCCESS'))`
+					OR (latest.status = 'skipped' AND NOT latest.expired AND COALESCE(latest.run_outcome, '') IN ('SUCCESS_WITH_SKIPS', 'PARTIAL_SUCCESS'))`
 )
 
 // buildListPredictionExamsQuery returns the exam page statement and its arguments.

@@ -299,6 +299,9 @@ func TestPredictionsRepositoryAgainstPostgreSQL(t *testing.T) {
 			fixture.skipReasonCode, fixture.at)
 		require.NoError(t, err)
 	}
+	// The other model of its run gave a result: that does not make this one done.
+	_, err = tx.Exec(`UPDATE ingestion_processing_runs SET phase = 'TERMINAL', outcome = 'SUCCESS_WITH_SKIPS' WHERE id = 'aip-run-c8.6'`)
+	require.NoError(t, err)
 	uids, total = exams(types.ListPredictionExams{TenantID: "aip-tenant-c", StalledBefore: stalledBefore})
 	require.Equal(t, []string{"8.3", "8.1", "8.2", "8.4", "8.5", "8.6"}, uids)
 	require.Equal(t, 6, total)

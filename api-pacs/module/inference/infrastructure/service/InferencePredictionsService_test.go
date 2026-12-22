@@ -278,8 +278,15 @@ func predictionsFixture() *predictionsRepositoryFake {
 			{StudyInstanceUID: "1.2", RunTrigger: entity.InferenceIngestionProcessingRunTriggerManualReprocess, RequestedByUserID: strPointer("user-a"), Runs: 1, FirstAt: now.Add(-time.Hour)},
 		},
 	}
+	success, failed := entity.InferenceIngestionProcessingRunOutcomeSuccess, entity.InferenceIngestionProcessingRunOutcomeFailed
 	for index := range fake.executions {
 		fake.executions[index].RunCreatedAt = now.Add(-30 * time.Minute)
+		switch fake.executions[index].RunID {
+		case "run-1":
+			fake.executions[index].RunOutcome = &success
+		case "run-3":
+			fake.executions[index].RunOutcome = &failed
+		}
 	}
 	return fake
 }
@@ -433,6 +440,10 @@ func TestExportPredictionsWritesOneEscapedLinePerRun(t *testing.T) {
 	require.Equal(t, "'=HYPERLINK(\"http://x\")", lines[5][13], "formula in an error message is neutralised")
 	require.Equal(t, "Work list reprocess", lines[5][8])
 	require.Equal(t, "ex-5", lines[5][15])
+	require.Equal(t, "Run outcome", lines[0][len(lines[0])-1])
+	for index, outcome := range []string{"SUCCESS", "", "", "FAILED", "FAILED"} {
+		require.Equal(t, outcome, lines[index+1][len(lines[0])-1], "the outcome of the run, empty while it is active")
+	}
 }
 
 func TestExportPredictionsRefusesBeforeWritingAndReportsTruncation(t *testing.T) {

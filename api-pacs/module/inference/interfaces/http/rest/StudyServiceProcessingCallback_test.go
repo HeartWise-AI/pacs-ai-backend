@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +20,7 @@ type callbackCaptureService struct {
 	application.InferenceCommandServiceInterface
 	input serviceTypes.HandleStudyServiceProcessingCallback
 	calls int
+	err   error
 }
 
 func (service *callbackCaptureService) HandleStudyServiceProcessingCallback(
@@ -27,7 +29,7 @@ func (service *callbackCaptureService) HandleStudyServiceProcessingCallback(
 ) (serviceTypes.HandleStudyServiceProcessingCallbackResult, error) {
 	service.input = data
 	service.calls++
-	return serviceTypes.HandleStudyServiceProcessingCallbackResult{Outcome: "applied"}, nil
+	return serviceTypes.HandleStudyServiceProcessingCallbackResult{Outcome: "applied"}, service.err
 }
 
 func studyServiceCallbackRequest(t *testing.T, payload string) *http.Request {
@@ -97,6 +99,35 @@ func TestStudyServiceProcessingCallbackMapsOrderedEventContract(t *testing.T) {
 	require.Equal(t, "NO_USABLE_DICOM", string(service.input.SkipReason.Code))
 	require.NotNil(t, service.input.SkipReason.Message)
 	require.Equal(t, "No usable DICOM series", *service.input.SkipReason.Message)
+}
+
+// What study-service sends for a job that runs a skipped one again: no run and
+// no execution, but the job it retries.
+func TestStudyServiceProcessingCallbackOfARetriedSkip(t *testing.T) {
+	send := func(retryOf string, err error) (*callbackCaptureService, *httptest.ResponseRecorder) {
+		service := &callbackCaptureService{err: err}
+		recorder := httptest.NewRecorder()
+		(&InferenceCommandController{InferenceCommandServiceInterface: service}).StudyServiceProcessingCallback(recorder, studyServiceCallbackRequest(t, `{
+			"event_id":"f97e0237-6f92-5e89-8889-17ed5cf81152","sequence":1,"occurred_at":"2026-08-05T12:03:04Z",
+			"tenant_id":"tenant-123","ingestion_job_id":"ingestion-123","candidate_id":"candidate-123","retrieval_attempt_id":null,
+			"study_instance_uid":"1.2.3.4","processing_run_id":null,"processing_execution_id":null,
+			"model_name":"PanEcho","model_version":"1.0.0","modality":"echocardiogram","status":"queued","skip_reason":null,
+			"error_message":null,"study_service_job_id":"python-job-124","retry_of_job_id":"`+retryOf+`","started_at":null,"completed_at":null}`))
+		return service, recorder
+	}
+
+	service, recorder := send("python-job-123", nil)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "python-job-123", service.input.RetryOfJobID)
+	require.Empty(t, service.input.ProcessingRunID)
+
+	_, recorder = send("python-job-123", errors.New("the retried execution is still running"))
+	require.Equal(t, http.StatusInternalServerError, recorder.Code, "study-service sends a 5xx again")
+
+	service, recorder = send(strings.Repeat("a", 51), nil)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "Retried job ID must be at most 50 characters.")
+	require.Zero(t, service.calls)
 }
 
 func TestStudyServiceProcessingCallbackPreservesLegacyPayloadCompatibility(t *testing.T) {

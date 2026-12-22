@@ -244,6 +244,7 @@ type StudyServiceCallbackDeadLetterPayload struct {
 	CandidateID     string `json:"candidate_id"`
 	ProcessingRunID string `json:"processing_run_id"`
 	ModelName       string `json:"model_name"`
+	RetryOfJobID    string `json:"retry_of_job_id"`
 }
 
 type StudyServiceCallbackDeadLetter struct {

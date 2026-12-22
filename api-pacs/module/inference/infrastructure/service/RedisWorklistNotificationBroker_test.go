@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -71,7 +72,15 @@ func TestRedisWorklistNotificationBrokerFansOutBetweenGoInstancesByTenant(t *tes
 		Phase: entity.InferenceIngestionProcessingRunPhaseProcessing, OutcomeRank: 30,
 	}
 
+	raw, err := transport.Subscribe(t.Context())
+	require.NoError(t, err)
 	require.NoError(t, instanceA.PublishWorklistNotification(context.Background(), notification))
+	var envelope struct {
+		Notification map[string]any `json:"notification"`
+	}
+	require.NoError(t, json.Unmarshal(<-raw, &envelope))
+	require.EqualValues(t, 30, envelope.Notification["outcomeRank"], "the rank is part of the event in Redis")
+	require.Contains(t, envelope.Notification, "outcome")
 	select {
 	case received := <-tenantAEvents:
 		require.Equal(t, notification, received)

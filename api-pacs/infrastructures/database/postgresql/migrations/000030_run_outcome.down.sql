@@ -1,9 +1,17 @@
 -- The repaired rows keep their repaired state.
 
 -- The index of 000009 allows one open study-wide run per study: a retry of a
--- skipped study that is open beside another one is closed first.
+-- skipped study that is open beside another one is closed first. The runs are
+-- locked against writes, not reads, from before they are read until the index is
+-- there: nothing ends or opens a run in between.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS uq_ingestion_processing_runs_active_study_old;
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_runs IN EXCLUSIVE MODE;
+SET LOCAL statement_timeout = '2s';
 CREATE TEMP TABLE conflicting_skip_retries AS
 SELECT retry.id FROM ingestion_processing_runs retry
 WHERE retry.id LIKE 'skip-retry-%' AND retry.phase <> 'TERMINAL'
@@ -14,17 +22,28 @@ WHERE retry.id LIKE 'skip-retry-%' AND retry.phase <> 'TERMINAL'
         AND other.id <> retry.id AND (other.id NOT LIKE 'skip-retry-%' OR other.id < retry.id));
 UPDATE ingestion_processing_runs
 SET phase = 'TERMINAL', outcome = 'FAILED', completed_at = CURRENT_TIMESTAMP, version = version + 1
-WHERE id IN (SELECT id FROM conflicting_skip_retries);
+WHERE id IN (SELECT id FROM conflicting_skip_retries) AND phase <> 'TERMINAL';
 UPDATE ingestion_processing_jobs
 SET status = 'failed', completed_at = CURRENT_TIMESTAMP,
     error_message = 'Closed by a database rollback; the result is in study-service'
 WHERE processing_run_id IN (SELECT id FROM conflicting_skip_retries)
   AND status IN ('pending', 'queued', 'running');
 DROP TABLE conflicting_skip_retries;
-DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
-CREATE UNIQUE INDEX uq_inference_ingestion_processing_runs_active_study
+CREATE UNIQUE INDEX uq_ingestion_processing_runs_active_study_old
     ON ingestion_processing_runs (tenant_id, study_instance_uid)
     WHERE phase <> 'TERMINAL' AND run_trigger <> 'VIEWER_REQUEST';
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_runs IN ACCESS EXCLUSIVE MODE;
+DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
+ALTER INDEX uq_ingestion_processing_runs_active_study_old
+    RENAME TO uq_inference_ingestion_processing_runs_active_study;
+COMMIT;
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS idx_ingestion_processing_jobs_study_service_job;
 COMMIT;
 
 BEGIN;
@@ -33,6 +52,15 @@ DROP TRIGGER IF EXISTS trigger_refresh_candidate_rollup_from_run ON ingestion_pr
 DROP FUNCTION IF EXISTS trigger_refresh_candidate_rollup_from_run();
 ALTER TABLE ingestion_processing_runs
     DROP CONSTRAINT IF EXISTS ck_ingestion_processing_runs_terminal_outcome;
+
+-- The execution trigger of 000003.
+CREATE OR REPLACE FUNCTION trigger_refresh_inference_ingestion_candidate_processing_rollup()
+RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM func_refresh_inference_ingestion_candidate_processing_rollup(COALESCE(NEW.candidate_id, OLD.candidate_id));
+    RETURN COALESCE(NEW, OLD);
+END;
+$$ language 'plpgsql';
 
 -- The rollup of 000005.
 CREATE OR REPLACE FUNCTION func_refresh_inference_ingestion_candidate_processing_rollup(p_candidate_id varchar)

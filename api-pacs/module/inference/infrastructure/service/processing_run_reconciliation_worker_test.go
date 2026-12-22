@@ -26,6 +26,10 @@ type reconciliationWorkerRunRepository struct {
 	attempts           []repositoryTypes.RecordInferenceIngestionProcessingRunReconciliationAttempt
 }
 
+func (repository *reconciliationWorkerRunRepository) ListIngestionTenants(context.Context) ([]string, error) {
+	return nil, nil
+}
+
 func (repository *reconciliationWorkerRunRepository) SelectProcessingRun(
 	_ context.Context,
 	_, processingRunID string,

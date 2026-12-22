@@ -214,14 +214,14 @@ func TestCandidateStatusSurvivesTwoRunsEndingTogetherAgainstPostgreSQL(t *testin
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := database.Exec(`UPDATE ingestion_processing_jobs SET status = 'failed' WHERE id = 'race-execution'`)
+		_, err := database.Exec(`UPDATE ingestion_processing_runs SET phase = 'TERMINAL', outcome = 'FAILED' WHERE id = 'race-run'`)
 		done <- err
 	}()
 	require.Eventually(t, func() bool {
 		var waiting int
 		require.NoError(t, database.Get(&waiting, `
 			SELECT COUNT(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%race-execution%'`))
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%race-run%'`))
 		return waiting == 1
 	}, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, latest.Commit())
