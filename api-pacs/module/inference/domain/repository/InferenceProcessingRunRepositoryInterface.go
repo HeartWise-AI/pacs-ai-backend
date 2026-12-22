@@ -29,8 +29,6 @@ type InferenceProcessingRunRepositoryInterface interface {
 	SelectLatestProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
 	// SelectLatestStudyWideProcessingRun returns the newest tenant-scoped run for a study, single-model viewer runs excluded.
 	SelectLatestStudyWideProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
-	// MarkProcessingRunCancelled records who cancelled an active run and when; the first cancellation wins.
-	MarkProcessingRunCancelled(ctx context.Context, data types.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error)
 	// ListProcessingRunHistory returns tenant-scoped runs ordered newest first.
 	ListProcessingRunHistory(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) ([]entity.InferenceIngestionProcessingRun, error)
 	// ListProcessingRunHistoryPage returns bounded tenant-scoped history with has-more information.
@@ -62,6 +60,9 @@ type InferenceProcessingRunRepositoryInterface interface {
 	SelectProcessingRunExecution(ctx context.Context, tenantID, processingRunID, candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error)
 	// SelectProcessingRunExecutionByID returns one exact tenant/run/execution match.
 	SelectProcessingRunExecutionByID(ctx context.Context, tenantID, processingRunID, executionID string) (entity.InferenceIngestionProcessingJob, error)
+	// SelectReportStudy returns the study of the tenant's stored report that the given run, execution and
+	// study-service job name together; missing when they do not belong together. Run or execution is required.
+	SelectReportStudy(ctx context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) (string, error)
 	// UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.
 	UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error)
 }

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
+	"api-pacs/module/inference/infrastructure/service/types"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 )
 
@@ -16,13 +19,13 @@ type StudyResultVisibility interface {
 	ResultsVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error)
 }
 
-// studyVisible reports whether the signed-in user of ctx may read the
-// tenant's results of the study. Nil ResultVisibility disables the check.
-func (service *InferenceQueryService) studyVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
-	if service.ResultVisibility == nil {
+// studyResultsVisible reports whether the signed-in user of ctx may read the
+// tenant's results of the study. A nil visibility disables the check.
+func studyResultsVisible(ctx context.Context, visibility StudyResultVisibility, tenantID, studyInstanceUID string) (bool, error) {
+	if visibility == nil {
 		return true, nil
 	}
-	visible, err := service.ResultVisibility.ResultsVisible(ctx, tenantID, studyInstanceUID)
+	visible, err := visibility.ResultsVisible(ctx, tenantID, studyInstanceUID)
 	if err != nil {
 		log.Printf("[Viewer results] study visibility lookup failed tenant_id=%s err=%v", tenantID, err)
 		return false, errors.New(apiError.DatabaseError)
@@ -30,10 +33,11 @@ func (service *InferenceQueryService) studyVisible(ctx context.Context, tenantID
 	return visible, nil
 }
 
-// requireStudyVisible is studyVisible for routes that name one study: a study
-// the user may not read is answered as missing.
-func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, tenantID, studyInstanceUID string) error {
-	visible, err := service.studyVisible(ctx, tenantID, studyInstanceUID)
+// requireStudyResultsVisible is studyResultsVisible for requests that name one
+// study or one of its runs, reads and writes alike: a study the user may not
+// read is answered as missing.
+func requireStudyResultsVisible(ctx context.Context, visibility StudyResultVisibility, tenantID, studyInstanceUID string) error {
+	visible, err := studyResultsVisible(ctx, visibility, tenantID, studyInstanceUID)
 	if err != nil {
 		return err
 	}
@@ -41,6 +45,85 @@ func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, t
 		return errors.New(apiError.MissingRecord)
 	}
 	return nil
+}
+
+func (service *InferenceQueryService) studyVisible(ctx context.Context, tenantID, studyInstanceUID string) (bool, error) {
+	return studyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID)
+}
+
+func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, tenantID, studyInstanceUID string) error {
+	return requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID)
+}
+
+// requireReportReadable refuses a vote unless the report it names exists and
+// is one the user can read. All the identifiers given must name that same
+// report. An unknown report and one of a study the user may not read are the
+// same answer. A vote that names no report is on the model as a whole.
+func (service *InferenceCommandService) requireReportReadable(ctx context.Context, data types.UpdateModelFeedback) error {
+	runID, executionID, jobID := data.RunID, data.ExecutionID, data.StudyServiceJobID
+	if service.ResultVisibility == nil || runID == "" && executionID == "" && jobID == "" {
+		return nil
+	}
+	missing := errors.New(apiError.MissingRecord)
+
+	if strings.HasPrefix(executionID, medlog.RunPrefixDirectPredict) {
+		// A direct prediction is stored nowhere but in the AI usage log, and
+		// only the user who asked for it was given its result.
+		if runID != "" || jobID != "" || service.MedLog == nil {
+			return missing
+		}
+		own, err := service.MedLog.RequestedBy(ctx, data.TenantID, executionID, data.UserID)
+		if err != nil {
+			log.Printf("[Model feedback] AI usage log lookup failed tenant_id=%s err=%v", data.TenantID, err)
+			return errors.New(apiError.DatabaseError)
+		}
+		if !own {
+			return missing
+		}
+		return nil
+	}
+	if logged, ok := strings.CutPrefix(executionID, medlog.RunPrefixStudyService); ok {
+		// The log's name for a job api-pacs did not dispatch, so one without a
+		// run here.
+		if logged == "" || runID != "" || jobID != "" && jobID != logged {
+			return missing
+		}
+		executionID, jobID = "", logged
+	}
+
+	var study string
+	var err error
+	if runID == "" && executionID == "" {
+		study, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
+	} else {
+		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
+	}
+	if err != nil {
+		return err
+	}
+	return requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study)
+}
+
+// studyOfStudyServiceJob asks study-service, as reading the job's report does:
+// it knows the jobs api-pacs did not dispatch, and api-pacs has no index on
+// the job ID. With onlyForeign a job for one of api-pacs' own candidates is
+// missing: it is logged, and voted on, under its execution.
+func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string, onlyForeign bool) (string, error) {
+	if service.ProcessingDispatcherInterface == nil {
+		return "", errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	job, found, err := service.ProcessingDispatcherInterface.GetJobByID(ctx, tenantID, jobID)
+	if err != nil {
+		log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", tenantID, err)
+		return "", errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	if !found || strings.TrimSpace(job.JobID) != jobID || trimmedPointerValue(job.TenantID) != tenantID {
+		return "", errors.New(apiError.MissingRecord)
+	}
+	if onlyForeign && (trimmedPointerValue(job.CandidateID) != "" || trimmedPointerValue(job.ProcessingRunID) != "" || trimmedPointerValue(job.ProcessingExecutionID) != "") {
+		return "", errors.New(apiError.MissingRecord)
+	}
+	return job.StudyInstanceUID, nil
 }
 
 // privateFrom returns the user whose view of a list leaves out other users'

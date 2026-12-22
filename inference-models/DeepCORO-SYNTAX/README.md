@@ -134,12 +134,27 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version writes for those numbers (an edited recommendation, a result of
-another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
+text are not what this model version, or 6.0.0 to 6.0.4, writes for those numbers (an edited recommendation, a result
+of another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
 64 KB is refused with 413.
 
 ## Changelog
 
+- 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) states the category of the
+  score ("In the low category.") and no longer mentions the operating threshold. It used to say "Above the
+  intermediate-to-high operating threshold" for a low score of 17 to 22.9.
+  `render-report` still accepts results stored by 6.0.0 to 6.0.4, with their exact text, and draws them with the
+  current paragraph. Versions before 6.0.5 refuse results stored by 6.0.5. No change to weights, thresholds, scores or
+  `predictions`.
+- 6.0.4: the badge of the HTML report is the category of the score (`Zero`, `Low (1-22)`, `Intermediate (23-32)`,
+  `High (>=33)`). It used to read "Intermediate-to-high (>=23)" for every score at or above the 16.98-point screening
+  threshold, so a score of 17 to 22.9 was labelled both that and "Low (1-22)". The screening threshold is now a
+  separate line, and the badge is orange for a low score at or above it. The JSON output is unchanged, so
+  `render-report` also draws results stored by 6.0.2 and 6.0.3 with the new badge. No change to weights, thresholds or
+  scores. This is also the first version number to include changes merged after 6.0.3 was published: caller labels in
+  `additionalMetadata` no longer select series (#700), the model lifecycle routes require
+  `PACS_AI_MODEL_CONTROL_TOKEN` (#675), bounded pixel decoding (#714), and deflated DICOM is refused and AVIs go to a
+  private temporary directory (#747, #748).
 - 6.0.3: release-only patch bump so the existing 6.0.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 6.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python

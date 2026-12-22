@@ -217,7 +217,50 @@ class CustomPredictionService(BasePredictionService):
         return (f"DeepCORO-SYNTAX: modified SYNTAX = {glob} points ({band}) "
                 f"| left {left}, right {right}")
 
+    # The categories of _band, as the summary paragraph words them.
+    CATEGORY_EN = ("zero", "low", "intermediate", "high")
+    CATEGORY_FR = ("zéro", "faible", "intermédiaire", "élevée")
+
     def _recommendations(self, preds: dict[str, object]) -> dict[str, object]:
+        """The paragraph under the badge: the category of the score, then how to use the estimate."""
+        glob = float(preds.get("syntax", 0.0))
+        threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
+        band_idx, band = self._band(glob)
+        head_en = (f"<strong>Estimated modified SYNTAX {glob:.1f} points ({band}).</strong> "
+                   f"In the {self.CATEGORY_EN[band_idx]} category. ")
+        head_fr = (f"<strong>Score SYNTAX modifié estimé à {glob:.1f} points ({band}).</strong> "
+                   f"Dans la catégorie {self.CATEGORY_FR[band_idx]}. ")
+
+        if glob >= threshold:
+            return {
+                "en": (
+                    f"{head_en}Confirm the score against the images before it informs any decision, and refer to "
+                    "the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its "
+                    "positive predictive value is modest, and it is biased downward in occlusive and multivessel "
+                    "disease."
+                ),
+                "fr": (
+                    f"{head_fr}Confirmer le score sur les images avant toute décision et référer à l'équipe "
+                    "cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au "
+                    "triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de "
+                    "maladie occlusive ou pluritronculaire."
+                ),
+            }
+        return {
+            "en": (
+                f"{head_en}The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the "
+                "two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline "
+                "result deserves a closer look."
+            ),
+            "fr": (
+                f"{head_fr}L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 "
+                "dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat "
+                "limite mérite un examen attentif."
+            ),
+        }
+
+    def _recommendations_before_6_0_5(self, preds: dict[str, object]) -> dict[str, object]:
+        """The text versions 6.0.0 to 6.0.4 stored. Only used to recognise their results, never shown."""
         glob = float(preds.get("syntax", 0.0))
         threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
         _, band = self._band(glob)
@@ -267,10 +310,12 @@ class CustomPredictionService(BasePredictionService):
         glob = round(float(preds.get("syntax", 0.0)), 1)
         left = round(float(preds.get("syntax_left", 0.0)), 1)
         right = round(float(preds.get("syntax_right", 0.0)), 1)
-        _, band = self._band(float(preds.get("syntax", 0.0)))
+        band_idx, band = self._band(float(preds.get("syntax", 0.0)))
         flagged = float(preds.get("syntax", 0.0)) >= threshold
-        badge_color = "#c0392b" if flagged else "#27ae60"
-        badge_label = "Intermediate-to-high (>=23)" if flagged else "Below >=23 threshold"
+        # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
+        # above it and still be in the low category: it gets its own line and never names a category.
+        badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
+        screening = "At or above" if flagged else "Below"
         en = recs.get("en", "")
 
         html = f"""<!DOCTYPE html>
@@ -295,7 +340,7 @@ class CustomPredictionService(BasePredictionService):
  <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>
  <div class=\"metric\">
    <div><div class=\"val\">{glob}</div><div class=\"lbl\">Modified SYNTAX, points</div></div>
-   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{badge_label}</span><div style=\"margin-top:8px;color:#6c757d;\">{band}</div></div>
+   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening} the screening threshold for a score of 23 or more</div></div>
  </div>
  <div class=\"terr\">
    <div><div class=\"v\">{left}</div><div class=\"lbl\">Left territory</div></div>
@@ -319,7 +364,10 @@ class CustomPredictionService(BasePredictionService):
 
         Nothing stored is copied into the page. The stored numbers are checked, then a raw model output is found
         whose JSON output, regenerated by the code that serves predict, is the stored result; the report is
-        rendered from that output. A result this model would not have written raises ResultError."""
+        rendered from that output. A result this model would not have written raises ResultError.
+
+        A result stored by 6.0.0 to 6.0.4 carries their recommendation text; it is recognised by that exact text and
+        drawn with the current paragraph, written from the score."""
         result = unwrap(result)
         if not result["predictions"]:
             if difference(NO_VIDEO_RESULT, result) is not None:
@@ -333,14 +381,18 @@ class CustomPredictionService(BasePredictionService):
         service = cls()
         first, beyond_predictions = None, None
         for preds in service._stored_candidates(result["predictions"]):
-            regenerated = JsonPredictionResponse(
-                diagnosis=service._diagnosis_text(preds),
-                predictions=service._format_predictions(preds),
-                modelRecommendations=service._recommendations(preds),
-            ).model_dump()
-            where = difference(regenerated, result)
-            if where is None:
-                return service._render_html(preds, service._recommendations(preds))
+            current = service._recommendations(preds)
+            wheres = [
+                difference(JsonPredictionResponse(
+                    diagnosis=service._diagnosis_text(preds),
+                    predictions=service._format_predictions(preds),
+                    modelRecommendations=recommendations,
+                ).model_dump(), result)
+                for recommendations in (current, service._recommendations_before_6_0_5(preds))
+            ]
+            if None in wheres:
+                return service._render_html(preds, current)
+            where = wheres[0]
             first = first or where
             if not where.startswith("predictions"):
                 beyond_predictions = beyond_predictions or where

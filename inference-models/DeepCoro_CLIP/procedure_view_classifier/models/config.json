@@ -1,0 +1,9 @@
+{
+  "class_mapping": "class_mapping.json",
+  "model_path": "best.pt",
+  "phase_rule": {
+    "not_coronary_threshold": 0.5,
+    "device_threshold_contrast": 0.1878,
+    "device_threshold_no_contrast": 0.9967
+  }
+}

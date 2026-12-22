@@ -186,6 +186,90 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     assert _html(rendered) == NO_VIDEO_HTML
 
 
+# -- the badge is the category of the score ------------------------------------------------------------------------
+
+BANDS = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")
+AT_THRESHOLD = "At or above the screening threshold for a score of 23 or more"
+BELOW_THRESHOLD = "Below the screening threshold for a score of 23 or more"
+
+
+@pytest.mark.parametrize("score, band, screening, color", [
+    (0.0, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.49, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.5, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
+    (cases.THRESHOLD - 1e-6, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
+    (cases.THRESHOLD, "Low (1-22)", AT_THRESHOLD, "#e67e22"),  # was badged "Intermediate-to-high (>=23)"
+    (20.0, "Low (1-22)", AT_THRESHOLD, "#e67e22"),
+    (22.9, "Low (1-22)", AT_THRESHOLD, "#e67e22"),
+    (23.0, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
+    (32.9, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
+    (33.0, "High (>=33)", AT_THRESHOLD, "#c0392b"),
+    (61.2, "High (>=33)", AT_THRESHOLD, "#c0392b"),
+])
+def test_badge_is_the_category_of_the_score(service, score, band, screening, color):
+    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    stored = _live_json(service, preds)
+    assert stored["predictions"]["syntax"]["band"] == band
+    for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
+        assert f'<span class="badge">{band}</span>' in html
+        assert f"font-size:13px;background:{color};" in html
+        assert f">{screening}</div>" in html
+        assert "Intermediate-to-high" not in html
+        assert [other for other in BANDS if other in html] == [band]
+
+
+# The paragraph under the badge, for a score in each category and on both sides of the screening threshold.
+SUMMARIES = [
+    (0.2, "In the zero category. The model's value", "Dans la catégorie zéro. L'utilité du modèle"),
+    (10.0, "In the low category. The model's value", "Dans la catégorie faible. L'utilité du modèle"),
+    (20.0, "In the low category. Confirm the score", "Dans la catégorie faible. Confirmer le score"),
+    (27.0, "In the intermediate category. Confirm the score", "Dans la catégorie intermédiaire. Confirmer le score"),
+    (40.0, "In the high category. Confirm the score", "Dans la catégorie élevée. Confirmer le score"),
+]
+STORED_OLD_WORDING = json.loads((ROOT / "tests" / "fixtures" / "stored_6.0.4_results.json").read_text(encoding="utf-8"))
+
+
+def _paragraph(html: str) -> str:
+    return html.split('<div class="rec">')[1].split("</div>")[0]
+
+
+@pytest.mark.parametrize("score, en, fr", SUMMARIES)
+def test_summary_says_only_the_category(service, score, en, fr):
+    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    recommendations = service._recommendations(preds)
+    assert recommendations["en"].split("</strong> ")[1].startswith(en)
+    assert recommendations["fr"].split("</strong> ")[1].startswith(fr)
+    assert "threshold" not in recommendations["en"] and "seuil" not in recommendations["fr"]
+    rule_out = score < cases.THRESHOLD
+    assert ("rule-out" in recommendations["en"], "Heart Team" in recommendations["en"]) == (rule_out, not rule_out)
+    assert ("exclusion" in recommendations["fr"], "équipe cardiaque" in recommendations["fr"]) == (rule_out, not rule_out)
+    assert _paragraph(_live_html(service, preds)) == recommendations["en"]
+
+
+@pytest.mark.parametrize("stored, summary", list(zip(STORED_OLD_WORDING, SUMMARIES)))
+def test_a_result_stored_with_the_wording_before_6_0_5_gets_the_current_paragraph(service, stored, summary):
+    score, en, _ = summary
+    assert stored["predictions"]["syntax"]["value"] == score
+    assert "intermediate-to-high operating threshold" in stored["modelRecommendations"]["en"]
+    html = CustomPredictionService.report_html(stored)
+    assert _paragraph(html).split("</strong> ")[1].startswith(en)
+    assert "intermediate-to-high operating threshold" not in html
+
+
+def test_the_wording_before_6_0_5_is_accepted_only_as_it_was_written(service):
+    low, above = STORED_OLD_WORDING[1], STORED_OLD_WORDING[2]
+    current = _live_json(service, cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]))["modelRecommendations"]
+    for recommendations in (
+        {**above["modelRecommendations"], "en": above["modelRecommendations"]["en"] + SCRIPT},
+        {**above["modelRecommendations"], "fr": above["modelRecommendations"]["fr"] + SCRIPT},
+        {**above["modelRecommendations"], "presentable": True},
+        {**above["modelRecommendations"], "fr": current["fr"]},  # half old, half new
+        low["modelRecommendations"],  # of another score
+    ):
+        with pytest.raises(ResultError, match="modelRecommendations"):
+            CustomPredictionService.report_html({**above, "modelRecommendations": recommendations})
+
+
 # -- unusable and hostile input ------------------------------------------------------------------------------------
 
 MAIN_PATH = ".".join(cases.MAIN)

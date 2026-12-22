@@ -66,12 +66,16 @@ func (tracker *studyServiceDispatchTracker) isLive(key string) bool {
 
 // studyServiceDispatchHandoffs makes the handoff of an execution to
 // study-service and its cancellation by a user mutually exclusive. A dispatch
-// holds the execution's key from the moment it checks that the execution is
-// still pending until it has recorded the job study-service accepted (or
-// given up); a cancellation only cancels an execution whose key it can take
-// without waiting. So an execution is never cancelled while study-service may
-// already be computing it, and a dispatch that starts after a cancellation
-// finds the execution cancelled and sends nothing.
+// holds the execution's key during each attempt, from the check that the
+// execution is still pending until the answer is recorded, and not while it
+// waits to try again. A cancellation waits for the attempt in flight, which
+// ends within studyServiceDispatchAttemptTimeout. So a cancellation knows
+// whether study-service took the execution, and a dispatch that goes on after
+// a cancellation finds the execution cancelled and sends nothing.
+//
+// The lock only gives the better answer. The execution's row decides: a
+// terminal status is final, so a job accepted, started or finished after the
+// cancellation changes nothing.
 var studyServiceDispatchHandoffs = &dispatchHandoffLock{held: map[string]*dispatchHandoff{}}
 
 type dispatchHandoffLock struct {
@@ -111,6 +115,27 @@ func (lock *dispatchHandoffLock) acquire(key string) func() {
 	return func() {
 		<-handoff.slot
 		lock.drop(key, handoff)
+	}
+}
+
+// acquireBefore waits for the key until the deadline. A free key is taken even
+// after it.
+func (lock *dispatchHandoffLock) acquireBefore(key string, deadline time.Time) (func(), bool) {
+	if release, ok := lock.tryAcquire(key); ok {
+		return release, true
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	handoff := lock.entry(key)
+	select {
+	case handoff.slot <- struct{}{}:
+		return func() {
+			<-handoff.slot
+			lock.drop(key, handoff)
+		}, true
+	case <-timer.C:
+		lock.drop(key, handoff)
+		return nil, false
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/access/accessctx"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
@@ -39,7 +41,7 @@ func cancelRunRequest(runID string, identity map[interface{}]interface{}) *http.
 	for key, value := range identity {
 		ctx = context.WithValue(ctx, key, value)
 	}
-	return request.WithContext(ctx)
+	return request.WithContext(accessctx.WithAccess(ctx, accessEntity.ForRole("ADMIN", nil)))
 }
 
 func cancelRunIdentity() map[interface{}]interface{} {
@@ -128,6 +130,8 @@ func TestCancelProcessingRunMapsErrors(t *testing.T) {
 		{apiError.ProcessingRunNotCancellable, http.StatusConflict, apiError.ProcessingRunNotCancellable},
 		{apiError.InvalidPayload, http.StatusBadRequest, apiError.InvalidPayload},
 		{apiError.HystrixTimeout, http.StatusServiceUnavailable, apiError.HystrixTimeout},
+		{apiError.ForbiddenAccess, http.StatusForbidden, apiError.ForbiddenAccess},
+		{apiError.AccessUnavailable, http.StatusServiceUnavailable, apiError.AccessUnavailable},
 		{apiError.DatabaseError, http.StatusInternalServerError, apiError.DatabaseError},
 	} {
 		t.Run(test.serviceError, func(t *testing.T) {
@@ -144,4 +148,78 @@ func TestCancelProcessingRunMapsErrors(t *testing.T) {
 			require.NotContains(t, recorder.Body.String(), "runId")
 		})
 	}
+}
+
+// The remaining models may only wait behind a busy model: the message must not
+// say that they compute.
+func TestCancelProcessingRunConflictDoesNotClaimTheModelsCompute(t *testing.T) {
+	controller := InferenceCommandController{InferenceCommandServiceInterface: &cancelRunCommandService{err: errors.New(apiError.ProcessingRunNotCancellable)}}
+	recorder := httptest.NewRecorder()
+
+	controller.CancelProcessingRun(recorder, cancelRunRequest("run-9", cancelRunIdentity()))
+
+	message := decodeCancelRunResponse(t, recorder)["message"]
+	require.Equal(t, "The remaining models of this run were already sent for processing and can no longer be cancelled.", message)
+}
+
+func TestCancelProcessingRunOfAnEndedRunDoesNotClaimACancellation(t *testing.T) {
+	ended := serviceTypes.ProcessingRunDetail{ProcessingRunSummary: serviceTypes.ProcessingRunSummary{
+		RunID: "run-1", Phase: entity.InferenceIngestionProcessingRunPhaseTerminal,
+		ProcessingRunCounts: serviceTypes.ProcessingRunCounts{Expected: 1, Completed: 1},
+	}}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: &cancelRunCommandService{result: ended}}
+	recorder := httptest.NewRecorder()
+
+	controller.CancelProcessingRun(recorder, cancelRunRequest("run-1", cancelRunIdentity()))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "The processing run has already ended.", decodeCancelRunResponse(t, recorder)["message"])
+}
+
+// The answer follows the run detail: the models the role hides are left out,
+// also when the run had already ended.
+func TestCancelProcessingRunFollowsTheModelAccessOfTheRunDetail(t *testing.T) {
+	t.Setenv("PACS_RESEARCH_MODEL_IDS", "ResearchModel")
+	result := serviceTypes.ProcessingRunDetail{
+		ProcessingRunSummary: serviceTypes.ProcessingRunSummary{RunID: "run-1", Phase: entity.InferenceIngestionProcessingRunPhaseTerminal},
+		Executions:           []serviceTypes.ProcessingRunExecutionSummary{{ModelName: "ModelA"}, {ModelName: "ResearchModel"}},
+	}
+	for role, shown := range map[string]int{"USER": 1, "ADMIN": 2} {
+		service := &cancelRunCommandService{result: result}
+		request := cancelRunRequest("run-1", cancelRunIdentity())
+		request = request.WithContext(accessctx.WithAccess(request.Context(), accessEntity.ForRole(role, nil)))
+		recorder := httptest.NewRecorder()
+
+		(&InferenceCommandController{InferenceCommandServiceInterface: service}).CancelProcessingRun(recorder, request)
+
+		require.Equal(t, http.StatusOK, recorder.Code, role)
+		data := decodeCancelRunResponse(t, recorder)["data"].(map[string]interface{})
+		require.Len(t, data["executions"], shown, role)
+		if role == "USER" {
+			require.NotContains(t, recorder.Body.String(), "ResearchModel")
+			require.False(t, service.inputs[0].AllowModelName("ResearchModel"))
+			require.False(t, service.inputs[0].AllowModel("ResearchModel"))
+		} else {
+			require.Nil(t, service.inputs[0].AllowModel)
+		}
+	}
+}
+
+func TestCancelProcessingRunNeedsTheAccessOfTheUser(t *testing.T) {
+	service := &cancelRunCommandService{}
+	request := httptest.NewRequest(http.MethodPost, "/v1/inference/processing/runs/run-1/cancel", nil)
+	ctx := request.Context()
+	for key, value := range cancelRunIdentity() {
+		ctx = context.WithValue(ctx, key, value)
+	}
+	recorder := httptest.NewRecorder()
+	(&InferenceCommandController{InferenceCommandServiceInterface: service}).CancelProcessingRun(recorder, request.WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Empty(t, service.inputs)
+
+	service.err = errors.New(apiError.ForbiddenAccess)
+	recorder = httptest.NewRecorder()
+	(&InferenceCommandController{InferenceCommandServiceInterface: service}).CancelProcessingRun(recorder, cancelRunRequest("run-1", cancelRunIdentity()))
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Equal(t, "This model is not available to your role.", decodeCancelRunResponse(t, recorder)["message"])
 }

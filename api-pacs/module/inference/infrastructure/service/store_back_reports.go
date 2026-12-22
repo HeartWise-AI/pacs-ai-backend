@@ -38,14 +38,15 @@ func (reports *StoreBackReports) RegisteredStoreBackReport(ctx context.Context, 
 	if !found || strings.TrimSpace(runID) == "" || strings.TrimSpace(executionID) == "" {
 		return fail(apiError.MissingRecord)
 	}
-	result, err := reports.Results.GetProcessingRunExecutionResult(ctx, types.GetProcessingRunExecutionResult{
+	directory := reports.Results.newRequestModelDirectory(strings.TrimSpace(tenantID))
+	result, currentName, err := reports.Results.processingRunExecutionResult(ctx, directory, types.GetProcessingRunExecutionResult{
 		TenantID: tenantID, RunID: runID, ExecutionID: executionID,
 	})
 	if err != nil {
 		return fail(apiError.MissingRecord)
 	}
 	modelVersion := trimmedPointerValue(result.ModelVersion)
-	report, err := reports.Results.renderStoredResult(ctx, strings.TrimSpace(tenantID), result.ModelName, modelVersion, result.Result)
+	report, err := reports.Results.renderStoredResultIn(ctx, directory, currentName, modelVersion, result.Result)
 	if err != nil {
 		return fail(apiError.MissingRecord)
 	}

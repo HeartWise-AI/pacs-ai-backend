@@ -227,10 +227,12 @@ def test_extreme_frame_time_does_not_exhaust_the_address_space(tmp_path):
 if __name__ == "__main__":
     import resource
 
-    # One gibibyte is enough to import the loader and far too small for the
-    # timeline a 16-digit frame time asks for.
-    resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+    # Import first: the CUDA build of torch maps several gibibytes. One more
+    # gibibyte is far too small for the timeline a 16-digit frame time asks for.
     module = loader_module()
+    with open("/proc/self/statm", encoding="ascii") as statm:
+        mapped = int(statm.read().split()[0]) * resource.getpagesize()
+    resource.setrlimit(resource.RLIMIT_AS, (mapped + (1 << 30),) * 2)
     try:
         module.read_frames(sys.argv[1], target_fps=module.TARGET_FPS)
     except MemoryError:

@@ -466,10 +466,16 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
             elif kind == "ordinal" and head.get("type") == "ordinal":
                 grade = str(head.get("grade") or "")
                 probs = head.get("probabilities") if isinstance(head.get("probabilities"), Mapping) else {}
-                probability = sum(float(probs.get(g) or 0.0) for g in rule["positive"]) if probs else None
                 positive = grade in rule["positive"]
+                # The grade comes from the expected grade, so its own probability can be low beside a worse
+                # one: the percentage is of several grades, and the line names them. No percentage without
+                # both (thresholds before 2026-12-22.1 have none).
+                percentage = ((rule.get("percentages") or {}).get(grade) if positive else None) or {}
+                parts = [_finite(probs.get(g)) for g in percentage.get("sumOf") or []]
                 out.append({**base, "positive": positive, "text": rule["positive"].get(grade) if positive else None,
-                            "probability": probability, "called": grade})
+                            "probability": sum(parts) if parts and None not in parts else None,
+                            "probabilityOf": percentage,
+                            "called": grade})
             elif kind == "regression" and head.get("type") == "regression":
                 value = _finite(head.get("value"))
                 if value is None:
@@ -596,7 +602,11 @@ def _ai_text(finding: Mapping[str, Any], cfg: Mapping[str, Any], lang: str) -> s
         return f"{label} ({', '.join(parts)})"
     parts = [ai]
     if pct:
-        parts.append(pct)
+        named = finding.get("probabilityOf")
+        if named is None:
+            parts.append(pct)
+        elif named.get(lang):  # never a sum that does not say what it is of
+            parts.append(f"P({named[lang]}) {pct}")
     if finding.get("threshold") is not None:
         parts.append(f"{strings['threshold'][lang]} {format_percent(finding['threshold'])}")
     return f"{label} ({', '.join(parts)})"

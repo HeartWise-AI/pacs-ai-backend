@@ -217,18 +217,22 @@ func BearerToken(r *http.Request) string {
 // TokenSessionAuthGuard is the only session guard, for the API and for the
 // DICOMweb proxy. It accepts a session this server signed that is still valid
 // in Redis, and slides its expiry. Validity and refresh are one atomic step, so
-// a session revoked while a request is in flight is not brought back.
+// a session revoked while a request is in flight is not brought back. While Redis
+// cannot answer it refuses with 503, not 401: a 401 makes the viewer sign out.
 func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessionToken := BearerToken(r)
-
-		tokenSession, err := middleware.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
-		if err != nil {
+		if sessionToken == "" {
 			writeUnauthorized(w)
 			return
 		}
-		if err := middleware.IAMCommandServiceInterface.RefreshTokenSession(r.Context(), sessionToken, tokenSession); err != nil {
-			writeUnauthorized(w)
+
+		tokenSession, err := middleware.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
+		if err == nil {
+			err = middleware.IAMCommandServiceInterface.RefreshTokenSession(r.Context(), sessionToken, tokenSession)
+		}
+		if err != nil {
+			writeSessionError(w, err)
 			return
 		}
 
@@ -247,6 +251,18 @@ func writeAccessUnavailable(w http.ResponseWriter) {
 	response := viewmodels.HTTPResponseVM{
 		Status: http.StatusServiceUnavailable, Success: false,
 		Message: "Access verification is temporarily unavailable.", ErrorCode: apiError.AccessUnavailable,
+	}
+	response.JSON(w)
+}
+
+func writeSessionError(w http.ResponseWriter, err error) {
+	if code := err.Error(); code == apiError.MissingRecord || code == apiError.UnauthorizedAccess {
+		writeUnauthorized(w)
+		return
+	}
+	response := viewmodels.HTTPResponseVM{
+		Status: http.StatusServiceUnavailable, Success: false,
+		Message: "Session verification is temporarily unavailable.", ErrorCode: apiError.DatabaseError,
 	}
 	response.JSON(w)
 }

@@ -95,7 +95,7 @@ func TestExecutionTransitionIsIgnoredWhenTheExpectedStatusIsGone(t *testing.T) {
 		Status: entity.InferenceIngestionProcessingJobStatusFailed, ExpectedStatus: &pending,
 	}
 	for _, current := range allExecutionStatuses {
-		outcome := unappliedTransitionOutcome(entity.InferenceIngestionProcessingJob{Status: current}, event)
+		outcome := unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, entity.InferenceIngestionProcessingJob{Status: current}, event)
 		if current == pending {
 			require.Empty(t, outcome)
 		} else {
@@ -114,13 +114,13 @@ func TestRepeatedStatusIsWrittenOnlyWhenItSaysSomethingNew(t *testing.T) {
 		bound := entity.InferenceIngestionProcessingJob{Status: status, StudyServiceJobID: &jobID}
 		unbound := entity.InferenceIngestionProcessingJob{Status: status}
 
-		require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(bound, withJob), status)
+		require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, bound, withJob), status)
 		if status.IsTerminal() {
-			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(bound, ordered), status)
-			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(unbound, withJob), status)
+			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, bound, ordered), status)
+			require.Equal(t, types.ProcessingTransitionOutcomeReplayed, unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, unbound, withJob), status)
 		} else {
-			require.Empty(t, unappliedTransitionOutcome(bound, ordered), "%s: a new attempt", status)
-			require.Empty(t, unappliedTransitionOutcome(unbound, withJob), "%s: the missing job ID", status)
+			require.Empty(t, unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, bound, ordered), "%s: a new attempt", status)
+			require.Empty(t, unappliedTransitionOutcome(entity.InferenceIngestionProcessingRun{}, unbound, withJob), "%s: the missing job ID", status)
 		}
 	}
 }

@@ -1,6 +1,8 @@
 """0.1.6 structured echo report: SR sent with the request, shared engine and thresholds. Synthetic data only."""
+import copy
 import json
 
+import pytest
 from pydicom.dataset import Dataset
 
 from utils import echo_report
@@ -100,3 +102,120 @@ def test_echoalign_bicuspid_still_uses_the_released_call():
         return [c for c in report["conclusion"] if c["concept"] == "bicuspid"]
     assert len(bav(0.04, True)) == 1 and "threshold 3 %" in bav(0.04, True)[0]["line"]["en"]
     assert bav(0.03, False) == []
+
+
+# Synthetic grade probabilities: the named grade can be less probable than a worse one.
+GRADE_PROBABILITIES = [0.2, 0.1, 0.4]
+MILD, MODERATE = ("mild, moderate or severe", "légère, modérée ou sévère"), ("moderate or severe", "modérée ou sévère")
+REDUCED = ("moderately or severely reduced", "modérément ou sévèrement réduite")
+GRADE_II = ("grade II or III", "grade II ou III")
+GRADED_LINES = [
+    ("lv_enlargement_grade", "mild_enlargement", "Mild LV dilation", "Dilatation VG légère", MILD, 70),
+    ("lv_enlargement_grade", "moderate_enlargement", "Moderate LV dilation", "Dilatation VG modérée", MODERATE, 50),
+    ("lv_enlargement_grade", "severe_enlargement", "Severe LV dilation", "Dilatation VG sévère", MODERATE, 50),
+    ("lvh_grade", "mild", "Mild LV hypertrophy", "HVG légère", MILD, 70),
+    ("lvh_grade", "moderate", "Moderate LV hypertrophy", "HVG modérée", MODERATE, 50),
+    ("lvh_grade", "severe", "Severe LV hypertrophy", "HVG sévère", MODERATE, 50),
+    ("lv_systolic_dysfunction_grade", "mildly_reduced", "Mildly reduced LV systolic function",
+     "Fonction systolique VG légèrement réduite",
+     ("mildly, moderately or severely reduced", "légèrement, modérément ou sévèrement réduite"), 70),
+    ("lv_systolic_dysfunction_grade", "moderately_reduced", "Moderately reduced LV systolic function",
+     "Fonction systolique VG modérément réduite", REDUCED, 50),
+    ("lv_systolic_dysfunction_grade", "severely_reduced", "Severely reduced LV systolic function",
+     "Fonction systolique VG sévèrement réduite", REDUCED, 50),
+    ("lv_diastolic_dysfunction_grade", "grade_ii", "Grade II LV diastolic dysfunction",
+     "Dysfonction diastolique VG de grade II", GRADE_II, 50),
+    ("lv_diastolic_dysfunction_grade", "grade_iii", "Grade III LV diastolic dysfunction",
+     "Dysfonction diastolique VG de grade III", GRADE_II, 50),
+    ("la_enlargement_grade", "mild", "Mild LA enlargement", "Dilatation OG légère", MILD, 70),
+    ("la_enlargement_grade", "moderate", "Moderate LA enlargement", "Dilatation OG modérée", MODERATE, 50),
+    ("la_enlargement_grade", "severe", "Severe LA enlargement", "Dilatation OG sévère", MODERATE, 50),
+    ("aortic_regurgitation_grade", "moderate", "Moderate aortic regurgitation", "Insuffisance aortique modérée", MODERATE, 50),
+    ("aortic_regurgitation_grade", "severe", "Severe aortic regurgitation", "Insuffisance aortique sévère", MODERATE, 50),
+    ("mitral_regurgitation_grade", "moderate", "Moderate mitral regurgitation", "Insuffisance mitrale modérée", MODERATE, 50),
+    ("mitral_regurgitation_grade", "severe", "Severe mitral regurgitation", "Insuffisance mitrale sévère", MODERATE, 50),
+    ("tricuspid_regurgitation_grade", "moderate", "Moderate tricuspid regurgitation", "Insuffisance tricuspide modérée",
+     MODERATE, 50),
+    ("tricuspid_regurgitation_grade", "severe", "Severe tricuspid regurgitation", "Insuffisance tricuspide sévère",
+     MODERATE, 50),
+    ("pulmonary_hypertension_grade", "moderate", "Moderate pulmonary hypertension suspected",
+     "Hypertension pulmonaire modérée suspectée", MODERATE, 50),
+    ("pulmonary_hypertension_grade", "severe", "Severe pulmonary hypertension suspected",
+     "Hypertension pulmonaire sévère suspectée", MODERATE, 50),
+]
+
+
+def _graded(key, grade, probabilities, cfg=None):
+    head = {"type": "ordinal", "grade": grade, "probabilities": probabilities}
+    report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {key: head}}}, None, None, cfg)
+    return [item["text"] for item in report["conclusion"]]
+
+
+def _ordinal_rules():
+    return [r for r in echo_report.load_config()["aiRules"]["EchoAlign"] if r["kind"] == "ordinal"]
+
+
+@pytest.mark.parametrize("key,grade,en,fr,named,percent", GRADED_LINES)
+def test_a_graded_line_names_the_grades_its_percentage_sums(key, grade, en, fr, named, percent):
+    names = list(next(r for r in _ordinal_rules() if r["key"] == key)["positive"])
+    if len(names) == 2:
+        names = ["mild" if key != "lv_diastolic_dysfunction_grade" else "grade_i", *names]
+    probabilities = {"normal": 0.3, **dict(zip(names, GRADE_PROBABILITIES))}
+    assert _graded(key, grade, probabilities) == [{
+        "en": f"{en} (AI estimate, P({named[0]}) {percent} %)",
+        "fr": f"{fr} (estimation IA, P({named[1]}) {percent} %)"}]
+
+
+def test_every_reported_grade_is_tested_and_in_its_own_percentage():
+    reported = {(r["key"], grade) for r in _ordinal_rules() for grade in r["positive"]}
+    assert reported == {(key, grade) for key, grade, *_ in GRADED_LINES}
+    for rule in _ordinal_rules():
+        assert set(rule["percentages"]) == set(rule["positive"])
+        assert all(grade in p["sumOf"] for grade, p in rule["percentages"].items())
+
+
+@pytest.mark.parametrize("probabilities", [{}, {"moderate": 0.1}, {"moderate": 0.1, "severe": None}])
+def test_a_sum_that_misses_a_grade_is_not_shown(probabilities):
+    assert _graded("la_enlargement_grade", "moderate", probabilities)[0]["en"] == "Moderate LA enlargement (AI estimate)"
+
+
+def _moderate_la(percentages):
+    """The moderate LA line with other ``percentages`` in the thresholds file (None: a file that has none)."""
+    cfg = copy.deepcopy(echo_report.load_config())
+    rule = next(r for r in cfg["aiRules"]["EchoAlign"] if r["key"] == "la_enlargement_grade")
+    if percentages is None:
+        del rule["percentages"]
+    else:
+        rule["percentages"] = percentages
+    return _graded("la_enlargement_grade", "moderate", {"normal": 0.3, "mild": 0.2, "moderate": 0.1, "severe": 0.4}, cfg)[0]
+
+
+@pytest.mark.parametrize("percentages", [
+    None, {}, {"moderate": None}, {"moderate": {}},
+    {"moderate": {"sumOf": [], "en": "moderate or severe", "fr": "modérée ou sévère"}},
+    {"moderate": {"en": "moderate or severe", "fr": "modérée ou sévère"}},
+    {"moderate": {"sumOf": ["moderate", "severe"]}},
+])
+def test_no_percentage_without_a_sum_and_its_name(percentages):
+    assert _moderate_la(percentages) == {"en": "Moderate LA enlargement (AI estimate)",
+                                         "fr": "Dilatation OG modérée (estimation IA)"}
+
+
+def test_a_label_missing_in_one_language_drops_the_percentage_in_that_language_only():
+    text = _moderate_la({"moderate": {"sumOf": ["moderate", "severe"], "en": "moderate or severe"}})
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(moderate or severe) 50 %)",
+                    "fr": "Dilatation OG modérée (estimation IA)"}
+
+
+def test_the_sum_and_its_name_are_an_edit_of_the_thresholds_file():
+    text = _moderate_la({"moderate": {"sumOf": ["mild", "moderate", "severe"], "en": "mild, moderate or severe",
+                                      "fr": "légère, modérée ou sévère"}})
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(mild, moderate or severe) 70 %)",
+                    "fr": "Dilatation OG modérée (estimation IA, P(légère, modérée ou sévère) 70 %)"}
+
+
+def test_the_version_is_the_same_in_the_manifest_and_the_facts():
+    version = json.load(open("data/model_info.json", encoding="utf-8"))["version"]
+    facts = json.load(open("data/model_facts.json", encoding="utf-8"))
+    for lang in ("en", "fr"):
+        assert facts[lang]["Summary"]["Version"] == version and version in facts[lang]["Changelogs"]

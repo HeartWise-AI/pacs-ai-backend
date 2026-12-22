@@ -86,33 +86,55 @@ type viewerModelDirectory struct {
 	jobs    []entity.InferenceIngestionJob
 }
 
-func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Context, tenantID string) viewerModelDirectory {
+// listViewerModelDirectory reads the tenant's registrations and ingestion jobs.
+// With an error the directory holds what could be read.
+func (service *InferenceQueryService) listViewerModelDirectory(ctx context.Context, tenantID string) (viewerModelDirectory, error) {
 	directory := viewerModelDirectory{}
 	if service.InferenceQueryRepositoryInterface == nil {
-		return directory
+		return directory, errors.New(apiError.DatabaseError)
 	}
-	models, err := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		log.Printf("[Viewer results] cannot list model registrations tenant_id=%s err=%v", tenantID, err)
+	models, modelsErr := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
+	if modelsErr != nil && modelsErr.Error() == apiError.MissingRecord {
+		modelsErr = nil
 	}
-	jobs, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobs(&tenantID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		log.Printf("[Viewer results] cannot list ingestion jobs tenant_id=%s err=%v", tenantID, err)
+	if modelsErr != nil {
+		log.Printf("[Viewer results] cannot list model registrations tenant_id=%s err=%v", tenantID, modelsErr)
+	}
+	jobs, jobsErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobs(&tenantID)
+	if jobsErr != nil && jobsErr.Error() == apiError.MissingRecord {
+		jobsErr = nil
+	}
+	if jobsErr != nil {
+		log.Printf("[Viewer results] cannot list ingestion jobs tenant_id=%s err=%v", tenantID, jobsErr)
 	}
 	for _, job := range jobs {
 		if job.TenantID == tenantID {
 			directory.jobs = append(directory.jobs, job)
 		}
 	}
-
-	entries := make([]viewerModelEntry, 0, len(models))
 	for _, model := range models {
-		if model.TenantID != tenantID || strings.TrimSpace(model.ContainerID) == "" {
-			continue
+		if model.TenantID == tenantID && strings.TrimSpace(model.ContainerID) != "" {
+			directory.entries = append(directory.entries, viewerModelEntry{model: model})
 		}
-		entries = append(entries, viewerModelEntry{model: model})
 	}
-	if service.DockerSDKInterface != nil && service.DockerInferenceAPIInterface != nil {
+	sort.SliceStable(directory.entries, func(left, right int) bool {
+		return directory.entries[left].model.ID < directory.entries[right].model.ID
+	})
+	return directory, errors.Join(modelsErr, jobsErr)
+}
+
+// loadViewerModelDirectory also asks the running containers for their model
+// info. What cannot be read is left out.
+func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Context, tenantID string) viewerModelDirectory {
+	return service.loadModelDirectory(ctx, tenantID, true)
+}
+
+// loadModelDirectory lists the tenant's registrations and ingestion jobs; with
+// probe it also asks the running containers for their model info.
+func (service *InferenceQueryService) loadModelDirectory(ctx context.Context, tenantID string, probe bool) viewerModelDirectory {
+	directory, _ := service.listViewerModelDirectory(ctx, tenantID)
+	entries := directory.entries
+	if probe && service.DockerSDKInterface != nil && service.DockerInferenceAPIInterface != nil {
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.SetLimit(inferenceModelInspectionConcurrency)
 		for index := range entries {
@@ -140,6 +162,12 @@ func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Conte
 		}
 		_ = group.Wait()
 	}
+	service.identifyFromLastModelInfo(ctx, entries)
+	return directory
+}
+
+// identifyFromLastModelInfo completes the entries without live model info.
+func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Context, entries []viewerModelEntry) {
 	// A stopped or busy container has no live model info: keep its last good
 	// identity (as /model/proxy/available does) so name matching and
 	// custom-role model access still know which model it is.
@@ -162,15 +190,20 @@ func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Conte
 			entries[index].info = info
 		}
 	}
-	sort.SliceStable(entries, func(left, right int) bool { return entries[left].model.ID < entries[right].model.ID })
-	directory.entries = entries
-	return directory
 }
 
 // match resolves a study-service model name (and version) to a registration:
 // running model-info name first, then ingestion jobs for that model, then the
-// registration display name. A version match wins within one tier.
+// registration display name. A version match wins within one tier. A name
+// that matches nothing is compared again with former names read as current.
 func (directory viewerModelDirectory) match(modelName, modelVersion string) *viewerModelEntry {
+	if entry := directory.matchName(modelName, modelVersion, strings.EqualFold); entry != nil {
+		return entry
+	}
+	return directory.matchName(modelName, modelVersion, sameModelName)
+}
+
+func (directory viewerModelDirectory) matchName(modelName, modelVersion string, same func(string, string) bool) *viewerModelEntry {
 	modelName = strings.TrimSpace(modelName)
 	modelVersion = strings.TrimSpace(modelVersion)
 	if modelName == "" {
@@ -179,7 +212,7 @@ func (directory viewerModelDirectory) match(modelName, modelVersion string) *vie
 
 	jobRefs := map[string]struct{}{}
 	for _, job := range directory.jobs {
-		if strings.EqualFold(strings.TrimSpace(job.ModelName), modelName) {
+		if same(strings.TrimSpace(job.ModelName), modelName) {
 			for _, ref := range []string{job.ModelID, job.ContainerID} {
 				if ref = strings.TrimSpace(ref); ref != "" {
 					jobRefs[ref] = struct{}{}
@@ -189,7 +222,7 @@ func (directory viewerModelDirectory) match(modelName, modelVersion string) *vie
 	}
 	tiers := []func(viewerModelEntry) bool{
 		func(entry viewerModelEntry) bool {
-			return entry.info != nil && strings.EqualFold(strings.TrimSpace(entry.info.ModelName), modelName)
+			return entry.info != nil && same(strings.TrimSpace(entry.info.ModelName), modelName)
 		},
 		func(entry viewerModelEntry) bool {
 			for _, ref := range []string{entry.model.ID, entry.model.ContainerID, entry.artifactModelID()} {
@@ -200,7 +233,7 @@ func (directory viewerModelDirectory) match(modelName, modelVersion string) *vie
 			return false
 		},
 		func(entry viewerModelEntry) bool {
-			return strings.EqualFold(strings.TrimSpace(entry.model.Name), modelName)
+			return same(strings.TrimSpace(entry.model.Name), modelName)
 		},
 	}
 	for _, tier := range tiers {
@@ -283,7 +316,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			item.ContainerID = nonEmptyStringPointer(entry.model.ContainerID)
 			item.ArtifactModelID = nonEmptyStringPointer(entry.artifactModelID())
 			item.ReportAvailable = entry.info != nil && entry.info.SupportsReportRendering() &&
-				strings.EqualFold(strings.TrimSpace(entry.info.ModelName), item.ModelName)
+				sameModelName(entry.info.ModelName, item.ModelName)
 		}
 
 		runID := trimmedPointerValue(result.ProcessingRunID)
@@ -308,7 +341,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 					executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 					runExecutions[runID] = executions
 				}
-				item.ExecutionID = matchLatestResultExecution(executions, result)
+				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
 			}
 		}
 		return item
@@ -381,14 +414,16 @@ func nonNegativeIntPointer(value *int) *int {
 
 // matchLatestResultExecution returns the local execution that produced the
 // study-service job; nil means callers must use the legacy job report route.
-func matchLatestResultExecution(executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
+func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
 	jobID := strings.TrimSpace(result.JobID)
 	executionID := trimmedPointerValue(result.ProcessingExecutionID)
 	for index := range executions {
 		execution := &executions[index]
 		if execution.Status != entity.InferenceIngestionProcessingJobStatusCompleted ||
 			trimmedPointerValue(execution.StudyServiceJobID) != jobID ||
-			strings.TrimSpace(execution.ModelName) != strings.TrimSpace(result.ModelName) {
+			(strings.TrimSpace(execution.ModelName) != strings.TrimSpace(result.ModelName) &&
+				!sameRenamedModel(execution.ModelName, execution.ModelVersion, result.ModelName, result.ModelVersion,
+					func() viewerModelDirectory { return directory })) {
 			continue
 		}
 		if executionID != "" && strings.TrimSpace(execution.ID) != executionID {
@@ -428,13 +463,14 @@ func passThroughDispatchSeries(raw json.RawMessage) json.RawMessage {
 // GetProcessingRunExecutionReport re-renders the stored result of one
 // tenant-owned completed execution through its model container.
 func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx context.Context, data types.GetProcessingRunExecutionReport) (types.ModelReport, error) {
-	result, err := service.GetProcessingRunExecutionResult(ctx, types.GetProcessingRunExecutionResult{
+	directory := service.newRequestModelDirectory(strings.TrimSpace(data.TenantID))
+	result, currentName, err := service.processingRunExecutionResult(ctx, directory, types.GetProcessingRunExecutionResult{
 		TenantID: data.TenantID, RunID: data.RunID, ExecutionID: data.ExecutionID, AllowModel: data.AllowModel,
 	})
 	if err != nil {
 		return types.ModelReport{}, err
 	}
-	return service.renderStoredResult(ctx, strings.TrimSpace(data.TenantID), result.ModelName, trimmedPointerValue(result.ModelVersion), result.Result)
+	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result)
 }
 
 // GetStudyJobReport re-renders a legacy completed study-service job that has
@@ -461,7 +497,8 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 		trimmedPointerValue(job.TenantID) != tenantID {
 		return types.ModelReport{}, errors.New(apiError.MissingRecord)
 	}
-	if err := service.authorizeResultModel(ctx, tenantID, job.ModelName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
+	directory := service.newRequestModelDirectory(tenantID)
+	if err := directory.authorize(ctx, job.ModelName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
 		return types.ModelReport{}, err
 	}
 	if !strings.EqualFold(strings.TrimSpace(job.Status), studyServiceStatusCompleted) {
@@ -470,7 +507,7 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	if !validExecutionResultJSON(job.ResultJSON) {
 		return types.ModelReport{}, errors.New(apiError.InferenceExecutionResultInvalid)
 	}
-	return service.renderStoredResult(ctx, tenantID, job.ModelName, trimmedPointerValue(job.ModelVersion), job.ResultJSON)
+	return service.renderStoredResultIn(ctx, directory, job.ModelName, trimmedPointerValue(job.ModelVersion), job.ResultJSON)
 }
 
 // GetStudyJobResult returns the stored result JSON of one completed
@@ -520,11 +557,19 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 }
 
 func (service *InferenceQueryService) renderStoredResult(ctx context.Context, tenantID, modelName, modelVersion string, result json.RawMessage) (types.ModelReport, error) {
+	return service.renderStoredResultIn(ctx, service.newRequestModelDirectory(tenantID), modelName, modelVersion, result)
+}
+
+// renderStoredResultIn is renderStoredResult with the directory of the request.
+func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, directory *requestModelDirectory, modelName, modelVersion string, result json.RawMessage) (types.ModelReport, error) {
 	if service.ModelReportRenderer == nil || service.DockerSDKInterface == nil || service.DockerInferenceAPIInterface == nil {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
-	entry := service.loadViewerModelDirectory(ctx, tenantID).match(modelName, modelVersion)
-	if entry == nil {
+	tenantID := directory.tenantID
+	entry := directory.live(ctx).match(modelName, modelVersion)
+	// A container known to serve another model name would refuse the report:
+	// do not start it.
+	if entry == nil || (entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" && !sameModelName(entry.info.ModelName, modelName)) {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
 	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))
@@ -542,7 +587,7 @@ func (service *InferenceQueryService) renderStoredResult(ctx context.Context, te
 		log.Printf("[Viewer results] report container not ready tenant_id=%s model_id=%s err=%v", tenantID, entry.model.ID, err)
 		return types.ModelReport{}, errors.New(apiError.InferenceModelUnavailable)
 	}
-	if !strings.EqualFold(strings.TrimSpace(info.ModelName), strings.TrimSpace(modelName)) || !info.SupportsReportRendering() {
+	if !sameModelName(info.ModelName, modelName) || !info.SupportsReportRendering() {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
 

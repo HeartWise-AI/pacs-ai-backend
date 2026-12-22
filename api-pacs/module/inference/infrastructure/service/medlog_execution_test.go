@@ -48,6 +48,10 @@ func (r *executionRecorder) StudyServiceRun(_ context.Context, _ string, job str
 	return r.ssRun, r.ssStart, nil
 }
 
+func (r *executionRecorder) RequestedBy(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+
 func (r *executionRecorder) RecordFeedback(_ context.Context, _ string, draft medlog.FeedbackDraft) (bool, error) {
 	r.drafts = append(r.drafts, draft)
 	return true, nil

@@ -610,6 +610,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		AutoRunExpireAfter:                      inferenceService.ConfiguredAutoRunExpireAfter(),
 		WorklistNotificationAudienceRepository:  processingRunRepository,
 		TenantStudies:                           orthancVisibleStudyRepository(),
+		ResultVisibility:                        orthancResultVisibility(),
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),
@@ -857,7 +858,8 @@ func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceC
 	service := InferenceCommandServiceDI()
 	if service.UpstreamResults == nil {
 		// Upstream model inputs read stored results through the query side.
-		service.UpstreamResults = k.inferenceQueryServiceContainer()
+		queries := k.inferenceQueryServiceContainer()
+		service.UpstreamResults, service.ModelAccess = queries, queries
 	}
 	return service
 }

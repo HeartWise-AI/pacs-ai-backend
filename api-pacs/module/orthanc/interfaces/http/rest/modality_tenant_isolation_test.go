@@ -560,7 +560,7 @@ type modalitySessionQuery struct {
 
 func (service *modalitySessionQuery) GetSessionToken(_ context.Context, token string) (iamEntity.TokenSession, error) {
 	if token != "session" {
-		return iamEntity.TokenSession{}, errors.New("invalid session")
+		return iamEntity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
 	return iamEntity.TokenSession{TenantID: sessionTenantID, UserID: sessionUserID, Role: service.role}, nil
 }

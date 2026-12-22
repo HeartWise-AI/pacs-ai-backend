@@ -68,11 +68,15 @@ func (service *InferenceQueryService) ResolveModelArtifactIDs(ctx context.Contex
 // allow accepts everything; a model that cannot be matched to a registration
 // with a known modelId is refused.
 func (service *InferenceQueryService) authorizeResultModel(ctx context.Context, tenantID, modelName, modelVersion string, allow func(string) bool) error {
+	return service.newRequestModelDirectory(tenantID).authorize(ctx, modelName, modelVersion, allow)
+}
+
+// authorize is authorizeResultModel with the directory of the request.
+func (request *requestModelDirectory) authorize(ctx context.Context, modelName, modelVersion string, allow func(string) bool) error {
 	if allow == nil || types.IsStudyServiceMeasurementResult(modelName) {
 		return nil
 	}
-	directory := service.loadViewerModelDirectory(ctx, tenantID)
-	entry := directory.match(modelName, modelVersion)
+	entry := request.live(ctx).match(modelName, modelVersion)
 	modelID := ""
 	if entry != nil {
 		modelID = strings.TrimSpace(entry.artifactModelID())
@@ -90,6 +94,30 @@ func (service *InferenceQueryService) authorizeResultModel(ctx context.Context, 
 		return errors.New(apiError.ForbiddenAccess)
 	}
 	return nil
+}
+
+// RecordedModelAccess returns the check of authorizeResultModel for models
+// named as executions record them, decided from the registrations and their
+// last known model info: no container is asked. Unlike there, what cannot be
+// decided is AccessUnavailable, not a guess.
+func (service *InferenceQueryService) RecordedModelAccess(ctx context.Context, tenantID string, allow func(modelID string) bool) (func(modelName, modelVersion string) error, error) {
+	directory, err := service.listViewerModelDirectory(ctx, tenantID)
+	if err != nil {
+		return nil, errors.New(apiError.AccessUnavailable)
+	}
+	service.identifyFromLastModelInfo(ctx, directory.entries)
+	return func(modelName, modelVersion string) error {
+		modelID := ""
+		if entry := directory.match(modelName, modelVersion); entry != nil {
+			if modelID = strings.TrimSpace(entry.artifactModelID()); modelID == "" {
+				return errors.New(apiError.AccessUnavailable)
+			}
+		}
+		if !allow(modelID) {
+			return errors.New(apiError.ForbiddenAccess)
+		}
+		return nil
+	}, nil
 }
 
 // probeModelArtifactID asks a running container for its model-info modelId,

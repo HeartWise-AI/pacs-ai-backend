@@ -96,7 +96,7 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 	}
 
-	if outcome := unappliedTransitionOutcome(execution, data); outcome != "" {
+	if outcome := unappliedTransitionOutcome(run, execution, data); outcome != "" {
 		return types.ApplyInferenceIngestionProcessingTransitionResult{
 			Outcome: outcome, Execution: execution, Run: run,
 		}, nil
@@ -121,6 +121,18 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 		`, data.ProcessingRunID); err != nil {
 			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 		}
+		if data.CancelledByUserID != "" && data.Status == entity.InferenceIngestionProcessingJobStatusCancelled {
+			if err = tx.GetContext(ctx, &run, `
+				UPDATE ingestion_processing_runs SET
+					cancelled_by_user_id = COALESCE(cancelled_by_user_id, $1),
+					cancelled_at = COALESCE(cancelled_at, $2)
+				WHERE id = $3 AND tenant_id = $4
+				RETURNING *
+			`, data.CancelledByUserID, execution.CompletedAt, run.ID, run.TenantID); err != nil {
+				return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
+			}
+			run.DropAttentionResolvedByCancellation(executions)
+		}
 		run.AttentionReasons = append(run.AttentionReasons, data.AttentionReasonsToAdd...)
 		if counts, err = writeProcessingRunAggregate(ctx, tx, &run, executions); err != nil {
 			return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
@@ -135,9 +147,10 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 	}, nil
 }
 
-// unappliedTransitionOutcome checks an event against the locked execution and
+// unappliedTransitionOutcome checks an event against the locked run and execution and
 // returns why it must not be written, or "".
 func unappliedTransitionOutcome(
+	run entity.InferenceIngestionProcessingRun,
 	execution entity.InferenceIngestionProcessingJob,
 	data types.ApplyInferenceIngestionProcessingTransition,
 ) string {
@@ -147,7 +160,7 @@ func unappliedTransitionOutcome(
 	case data.EventSequence != nil && execution.LastEventSequence != nil && *data.EventSequence <= *execution.LastEventSequence,
 		!execution.Status.CanTransitionTo(data.Status),
 		data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus,
-		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing):
+		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(entity.ProcessingRunExecutionStudyServiceJobMissing(run.AttentionReasons, execution)):
 		return types.ProcessingTransitionOutcomeIgnored
 	case execution.Status != data.Status:
 		return ""
@@ -809,20 +822,6 @@ func (repository *InferenceProcessingRunRepository) SelectLatestStudyWideProcess
 	return repository.selectStudyRun(ctx, tenantID, studyInstanceUID, viewerRunExclusion+" ORDER BY run_number DESC LIMIT 1")
 }
 
-// MarkProcessingRunCancelled records who cancelled an active run and when.
-// The first cancellation wins; a terminal or unknown run is a missing record.
-func (repository *InferenceProcessingRunRepository) MarkProcessingRunCancelled(_ context.Context, data types.MarkInferenceIngestionProcessingRunCancelled) (entity.InferenceIngestionProcessingRun, error) {
-	var run entity.InferenceIngestionProcessingRun
-	err := repository.PostgresSQLDBHandlerInterface.QueryRow(`
-		UPDATE ingestion_processing_runs SET
-			cancelled_by_user_id = COALESCE(cancelled_by_user_id, :cancelled_by_user_id),
-			cancelled_at = COALESCE(cancelled_at, :cancelled_at)
-		WHERE id = :id AND tenant_id = :tenant_id AND phase <> 'TERMINAL'
-		RETURNING *
-	`, data, &run)
-	return run, processingRunError(err)
-}
-
 // SelectLatestProcessingRun returns the newest tenant-scoped run for a study.
 func (repository *InferenceProcessingRunRepository) SelectLatestProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error) {
 	return repository.selectStudyRun(ctx, tenantID, studyInstanceUID, "ORDER BY run_number DESC LIMIT 1")
@@ -995,6 +994,46 @@ func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecution
 		"tenant_id": tenantID, "processing_run_id": processingRunID, "execution_id": executionID,
 	}, &execution)
 	return execution, processingRunError(err)
+}
+
+// SelectReportStudy returns the study of the stored report that a run, an
+// execution and a study-service job name together. The empty ones are left
+// out, but a run or an execution is required: the job alone has no index. The
+// record is missing unless all of them belong to the same execution.
+func (repository *InferenceProcessingRunRepository) SelectReportStudy(_ context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) (string, error) {
+	var study string
+	var query string
+	switch {
+	case executionID != "":
+		query = `
+			SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+			JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+			WHERE jobs.id = :execution_id AND jobs.tenant_id = :tenant_id`
+		if processingRunID != "" {
+			query += ` AND jobs.processing_run_id = :processing_run_id`
+		}
+		if studyServiceJobID != "" {
+			query += ` AND jobs.study_service_job_id = :study_service_job_id`
+		}
+	case processingRunID != "" && studyServiceJobID != "":
+		query = `
+			SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+			JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+			WHERE jobs.processing_run_id = :processing_run_id AND jobs.tenant_id = :tenant_id
+			  AND jobs.study_service_job_id = :study_service_job_id
+			LIMIT 1`
+	case processingRunID != "":
+		query = `
+			SELECT study_instance_uid FROM ingestion_processing_runs
+			WHERE id = :processing_run_id AND tenant_id = :tenant_id`
+	default:
+		return "", errors.New(apiError.InvalidPayload)
+	}
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(query, map[string]interface{}{
+		"tenant_id": tenantID, "processing_run_id": processingRunID,
+		"execution_id": executionID, "study_service_job_id": studyServiceJobID,
+	}, &study)
+	return study, processingRunError(err)
 }
 
 // UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.

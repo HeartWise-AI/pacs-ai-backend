@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
-	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository/types"
 )
@@ -115,40 +113,6 @@ func TestCancelTransitionCancelsAPendingExecutionAndAggregatesTheRun(t *testing.
 	require.Equal(t, 1, result.Counts.Cancelled)
 	require.NotNil(t, result.Run.CancelledAt)
 	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestMarkProcessingRunCancelledKeepsTheFirstCancellationOfAnActiveTenantRun(t *testing.T) {
-	now := time.Now().UTC()
-	var capturedQuery string
-	var capturedData types.MarkInferenceIngestionProcessingRunCancelled
-	handler := &processingRunTestHandler{queryRow: func(query string, model interface{}, target interface{}) error {
-		capturedQuery = query
-		capturedData = model.(types.MarkInferenceIngestionProcessingRunCancelled)
-		run := target.(*entity.InferenceIngestionProcessingRun)
-		run.ID, run.CancelledAt = "run-1", &now
-		return nil
-	}}
-	repository := &InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}
-
-	run, err := repository.MarkProcessingRunCancelled(context.Background(), types.MarkInferenceIngestionProcessingRunCancelled{
-		ID: "run-1", TenantID: "tenant-a", CancelledByUserID: "user-a", CancelledAt: now,
-	})
-
-	require.NoError(t, err)
-	require.Equal(t, "run-1", run.ID)
-	require.Equal(t, "user-a", capturedData.CancelledByUserID)
-	require.Contains(t, capturedQuery, "cancelled_by_user_id = COALESCE(cancelled_by_user_id, :cancelled_by_user_id)")
-	require.Contains(t, capturedQuery, "cancelled_at = COALESCE(cancelled_at, :cancelled_at)")
-	require.Contains(t, capturedQuery, "WHERE id = :id AND tenant_id = :tenant_id AND phase <> 'TERMINAL'")
-	// The aggregate columns belong to the execution transition.
-	require.NotContains(t, capturedQuery, "outcome")
-	require.NotContains(t, capturedQuery, "version")
-
-	handler.queryRow = func(string, interface{}, interface{}) error { return sql.ErrNoRows }
-	_, err = repository.MarkProcessingRunCancelled(context.Background(), types.MarkInferenceIngestionProcessingRunCancelled{
-		ID: "run-1", TenantID: "tenant-b", CancelledByUserID: "user-b", CancelledAt: now,
-	})
-	require.EqualError(t, err, apiError.MissingRecord)
 }
 
 func TestSelectLatestStudyWideProcessingRunSkipsViewerRuns(t *testing.T) {

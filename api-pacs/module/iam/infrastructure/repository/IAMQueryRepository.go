@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"strings"
 
 	"api-pacs/infrastructures/database/redis/types"
 	apiError "api-pacs/internal/errors"
@@ -22,7 +23,8 @@ func (repository *IAMQueryRepository) GetTokenSession(key string) (entity.TokenS
 
 	data, err := repository.RedisDBHandlerInterface.Get(key)
 	if err != nil {
-		if err.Error() == "empty" {
+		// WRONGTYPE: the token names a set or hash, so no session was issued for it.
+		if err.Error() == "empty" || strings.HasPrefix(err.Error(), "WRONGTYPE ") {
 			return entity.TokenSession{}, errors.New(apiError.MissingRecord)
 		}
 
