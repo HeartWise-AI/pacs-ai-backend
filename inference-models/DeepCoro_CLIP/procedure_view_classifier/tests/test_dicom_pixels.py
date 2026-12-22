@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
-from pydicom.encaps import encapsulate
+from pydicom.encaps import encapsulate, generate_frames
 from pydicom.uid import JPEG2000Lossless, JPEGBaseline8Bit, RLELossless, ExplicitVRLittleEndian, generate_uid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +65,7 @@ class _Captured(Exception):
 
 import logic
 from logic import CustomPredictionService
+from utils.dicom_pixels import check_pixel_data
 
 
 @pytest.mark.parametrize("photometric,raw,expected", CASES, ids=CASE_IDS)
@@ -336,14 +337,36 @@ def test_memory_exhaustion_inside_a_decoder_plugin_fails_the_request(monkeypatch
 
 
 @SYNTAXES
-def test_another_decoder_error_is_an_unreadable_video(monkeypatch, syntax, target):
+@pytest.mark.parametrize("error", [
+    AssertionError(),  # no text either, but not the host
+    OSError("broken data stream when reading image file"), OSError("image file is truncated"),
+], ids=["no-text", "pillow-broken", "pillow-truncated"])
+def test_another_decoder_error_is_an_unreadable_video(monkeypatch, syntax, target, error):
     dicom = make_compressed(syntax)
-    assert fail_from_frame(monkeypatch, target, 2, AssertionError()) == []  # no text either, but not the host
+    calls = fail_from_frame(monkeypatch, target, 2, error)
     assert CustomPredictionService()._prepare(dicom).code == "unreadable_pixels"
+    assert len(calls) == 3  # the first frame, the second, and pydicom's retry of the second
+
+
+@pytest.mark.parametrize("syntax, start_of_data", [
+    (JPEGBaseline8Bit, b"\xff\xda"), (JPEG2000Lossless, b"\xff\x93"),
+], ids=["jpeg", "jpeg2000"])
+def test_a_frame_damaged_after_a_valid_header_is_an_unreadable_video(monkeypatch, syntax, start_of_data):
+    """The geometry checks accept the frame, Pillow itself fails on it, and there is memory: the file is bad."""
+    dicom = make_compressed(syntax)
+    frames = list(generate_frames(dicom.PixelData, number_of_frames=3))
+    frames[1] = frames[1][:frames[1].index(start_of_data) + 2]
+    dicom.PixelData = encapsulate(frames)
+    check_pixel_data(dicom)
+    short, real = [], logic.decoder_memory_is_short
+    monkeypatch.setattr(logic, "decoder_memory_is_short", lambda runner: short.append(real(runner)) or short[-1])
+    assert CustomPredictionService()._prepare(dicom).code == "unreadable_pixels"
+    assert short and not any(short)  # asked only after an OSError of the plugin
 
 
 @pytest.mark.parametrize("syntax", [RLELossless, JPEGBaseline8Bit, JPEG2000Lossless], ids=["rle", "jpeg", "jpeg2000"])
 def test_a_corrupt_compressed_frame_is_an_unreadable_video(syntax):
+    """Refused by the geometry checks, before a decoder sees it."""
     dicom = make_compressed(syntax)
     dicom.PixelData = encapsulate([b"\x01\x02" * 40] * 3)
     assert CustomPredictionService()._prepare(dicom).code == "unreadable_pixels"
