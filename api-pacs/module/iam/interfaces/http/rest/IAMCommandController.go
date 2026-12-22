@@ -17,6 +17,7 @@ import (
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/iam/application"
+	"api-pacs/module/iam/domain/entity"
 	serviceTypes "api-pacs/module/iam/infrastructure/service/types"
 	types "api-pacs/module/iam/interfaces/http"
 )
@@ -183,9 +184,13 @@ func (controller *IAMCommandController) LoginTenantUser(w http.ResponseWriter, r
 // ("already signed out") while the store is down and the session still lives.
 func (controller *IAMCommandController) LogoutTenantUser(w http.ResponseWriter, r *http.Request) {
 	sessionToken := iamMiddleware.BearerToken(r)
-	session, err := controller.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
-	if err == nil {
-		err = controller.IAMCommandServiceInterface.LogoutTenantUser(r.Context(), sessionToken, session)
+	err := stdErrors.New(apiError.UnauthorizedAccess)
+	if sessionToken != "" {
+		var session entity.TokenSession
+		session, err = controller.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
+		if err == nil {
+			err = controller.IAMCommandServiceInterface.LogoutTenantUser(r.Context(), sessionToken, session)
+		}
 	}
 
 	response := viewmodels.HTTPResponseVM{
