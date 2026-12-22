@@ -358,7 +358,7 @@ func (router *router) InitRouter() *chi.Mux {
 			Success: true,
 			Message: "alive",
 			Data: map[string]interface{}{
-				"version": "v1.2.0",
+				"version": "v1.2.1",
 			},
 		}
 
