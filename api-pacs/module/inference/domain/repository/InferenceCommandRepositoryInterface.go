@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository/types"
@@ -10,16 +11,12 @@ import (
 type InferenceCommandRepositoryInterface interface {
 	// DeleteInferenceModel deletes an inference model
 	DeleteInferenceModel(ctx context.Context, ID string) error
-	// DeleteInferenceIngestionJob deletes an inference ingestion job
-	DeleteInferenceIngestionJob(ID string) error
-	// DeleteModelFeedback deletes model feedback
-	DeleteModelFeedback(ctx context.Context, ID string) error
-	// DeleteModelFeedbackAnswer deletes model feedback answer
-	DeleteModelFeedbackAnswer(ctx context.Context, ID string) error
+	// DeleteInferenceIngestionJob deletes an inference ingestion job of the tenant, unless a deployment paused it
+	DeleteInferenceIngestionJob(tenantID, ID string) error
+	// DeleteModelFeedbacks deletes votes with their answers, in one transaction, and tells whether any existed
+	DeleteModelFeedbacks(ctx context.Context, IDs []string) (deleted bool, err error)
 	// DeleteOnboardingModelQuestionnaireAnswer deletes onboarding model questionnaire answer
 	DeleteOnboardingModelQuestionnaireAnswer(ctx context.Context, ID string) error
-	// InsertModelFeedbackAnswer inserts a new  model feedback answer
-	InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error
 	// InsertInferenceModel inserts an inference model
 	InsertInferenceModel(ctx context.Context, data types.AddInferenceModel) error
 	// InsertInferenceIngestionJob inserts a new inference ingestion job
@@ -36,8 +33,10 @@ type InferenceCommandRepositoryInterface interface {
 	UpdateInferenceIngestionJob(data types.UpdateInferenceIngestionJob) error
 	// UpgradeInferenceIngestionJob atomically retargets a safe, stopped ingestion job.
 	UpgradeInferenceIngestionJob(data types.UpgradeInferenceIngestionJob) error
-	// UpdateInferenceIngestionJobStatus updates the status of an inference ingestion job
-	UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error
+	// UpdateInferenceIngestionJobStatus starts or stops an ingestion job; a job paused for a deployment is refused
+	UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error
+	// ReleasePausedInferenceIngestionJob ends the pause of a job no deployment will resume, if it did not change since seenAt
+	ReleasePausedInferenceIngestionJob(tenantID, ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error
 	// UpdateInferenceIngestionJobLastExecutedAt updates last executed at of infererence ingestion job
 	UpdateInferenceIngestionJobLastExecutedAt(ID string) error
 	// ReplaceInferenceModelRegistration atomically replaces an expected active deployment.
@@ -75,5 +74,5 @@ type InferenceCommandRepositoryInterface interface {
 	// IncrementCandidateMissingPolls increments missing polls of an ingestion candidate
 	IncrementCandidateMissingPolls(ID string) error
 	// UpsertModelFeedback upserts model feedback
-	UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error
+	UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (created bool, err error)
 }

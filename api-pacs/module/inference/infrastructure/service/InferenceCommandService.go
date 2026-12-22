@@ -3924,8 +3924,8 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 }
 
 // RemoveInferenceIngestionJob removes an inference ingestion job
-func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, ID string) error {
-	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(ID)
+func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, tenantID, ID string) error {
+	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(tenantID, ID)
 	if err != nil {
 		return err
 	}
@@ -3943,10 +3943,12 @@ func (service *InferenceCommandService) RemoveOnboardingModelQuestionnaireAnswer
 	return nil
 }
 
-// RemoveModelFeedback removes model feedback
+// RemoveModelFeedback withdraws the vote of a user on one report. Withdrawing
+// a vote that is not there succeeds: the second click of two asks for nothing
+// more. Older duplicates go too, or the next read would show one of them; a
+// vote on another registration of the model is not a duplicate.
 func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context, data types.RemoveModelFeedback) error {
-	// get model feedback
-	modelFeedback, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackByUserModelID(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
+	votes, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbacksOfReport(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
 		TenantID:    data.TenantID,
 		UserID:      data.UserID,
 		ModelID:     data.ModelID,
@@ -3955,32 +3957,27 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 	if err != nil {
 		return err
 	}
-
-	// delete model feedback
-	err = service.InferenceCommandRepositoryInterface.DeleteModelFeedback(ctx, modelFeedback.ID)
-	if err != nil {
-		return err
-	}
-	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
-		StudyServiceJobID: modelFeedback.StudyServiceJobID, ModelID: data.ModelID,
-		UserID: data.UserID, Rating: "none", Action: "withdrawn",
-	}, data.TenantID)
-
-	// get model feedback answers
-	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, modelFeedback.ID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return err
+	if len(votes) == 0 {
+		return nil
 	}
 
-	// delete model feedback answers
-	for _, modelFeedbackAnswer := range modelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, modelFeedbackAnswer.ID)
-		if err != nil {
-			return err
+	current := votes[0]
+	ids := []string{}
+	for _, vote := range votes {
+		if vote.InferenceModelID == current.InferenceModelID {
+			ids = append(ids, vote.ID)
 		}
 	}
+	withdrawn, err := service.InferenceCommandRepositoryInterface.DeleteModelFeedbacks(ctx, ids)
+	if err != nil || !withdrawn {
+		return err
+	}
 
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: current.ID, ExecutionID: current.ExecutionID, ProcessingRunID: current.RunID,
+		StudyServiceJobID: current.StudyServiceJobID, ModelID: data.ModelID,
+		UserID: data.UserID, Rating: "none", Action: "withdrawn",
+	}, data.TenantID)
 	return nil
 }
 
@@ -4081,13 +4078,34 @@ func (service *InferenceCommandService) StartInferenceModelContainer(ctx context
 }
 
 // StartInferenceIngestionJob starts an inference ingestion job
-func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusRunning)
+func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusRunning)
+}
+
+// setIngestionJobStatus starts or stops a job of the tenant; a job of another
+// tenant reads as missing. A job paused for a deployment
+// is refused while a deployment runs, which resumes it at the end. When none
+// runs, an interrupted deployment could not resume it and asked for a review:
+// the administrator's choice then ends the pause.
+func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Context, tenantID, jobID string, status entity.InferenceIngestionJobStatus) error {
+	paused := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
+	if paused == nil || paused.Error() != apiError.InferenceIngestionJobPausedForDeploy {
+		return paused
+	}
+	// Read the job before the deployments: see ReleasePausedInferenceIngestionJob.
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(jobID)
 	if err != nil {
 		return err
 	}
-
-	return nil
+	if job.Status != entity.InferenceIngestionJobStatusPausedForDeploy {
+		// The deployment ended in between and gave the job back.
+		return service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
+	}
+	if service.refuseLifecycleDuringDeployment(ctx) != nil {
+		return paused
+	}
+	log.Printf("[ingestion] event=abandoned_pause_released job_id=%s status=%s", jobID, status)
+	return service.InferenceCommandRepositoryInterface.ReleasePausedInferenceIngestionJob(tenantID, jobID, status, job.UpdatedAt)
 }
 
 // StopInferenceModelContainer stops an inference model container
@@ -4115,13 +4133,8 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job
-func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusStopped)
-	if err != nil {
-		return err
-	}
-
-	return nil
+func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusStopped)
 }
 
 // UpdateInferenceModel updates an inference model
@@ -4149,6 +4162,7 @@ func (service *InferenceCommandService) UpdateInferenceIngestionJob(ctx context.
 
 	err = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJob(repositoryTypes.UpdateInferenceIngestionJob{
 		ID:                     data.ID,
+		TenantID:               data.TenantID,
 		Modalities:             data.Modalities,
 		RecentWindowMinutes:    jobConfig.RecentWindowMinutes,
 		StabilityMinutes:       jobConfig.StabilityMinutes,
@@ -4184,14 +4198,18 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		ModelID:     data.ModelID,
 		ExecutionID: data.ExecutionID,
 		PreferredID: preferredID,
+
+		InferenceModelID: data.InferenceModelID,
 	})
 	missing := err != nil && err.Error() == apiError.MissingRecord
 	if err != nil && !missing {
 		return err
 	}
-	// The log says "set" for a vote record created now and "changed" for one
-	// that existed, whatever other votes the user has on the model.
-	newVote := false
+	// Every state, also one written by an older version, accepts the same
+	// votes as "no vote"; a withdrawal goes through RemoveModelFeedback.
+	if !entity.NoFeedbackType.CanMoveTo(data.FeedbackType) {
+		return errors.New(apiError.InvalidPayload)
+	}
 
 	if modelFeedbackID != nil {
 		if missing {
@@ -4207,12 +4225,24 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		existingID := existing.ID
 		modelFeedbackID = &existingID
 	} else {
-		modelFeedbackIDStr := generateID()
-		modelFeedbackID = &modelFeedbackIDStr
-		newVote = true
+		// Two first clicks at the same time both come here: the same id makes
+		// the second an update of the first.
+		documentID := entity.ModelFeedbackDocumentID(data.TenantID, data.UserID, data.InferenceModelID, data.ModelID, data.ExecutionID)
+		modelFeedbackID = &documentID
 	}
 
-	err = service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
+	answers := make([]repositoryTypes.AddModelFeedbackAnswer, len(data.ModelFeedbackAnswers))
+	for i, answer := range data.ModelFeedbackAnswers {
+		answers[i] = repositoryTypes.AddModelFeedbackAnswer{
+			ID:                     entity.ModelFeedbackAnswerDocumentID(*modelFeedbackID, answer.QuestionnaireID, i),
+			ModelFeedbackID:        *modelFeedbackID,
+			QuestionnaireID:        answer.QuestionnaireID,
+			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
+			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
+		}
+	}
+	created, err := service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
 		ID:                *modelFeedbackID,
 		TenantID:          data.TenantID,
 		InferenceModelID:  data.InferenceModelID,
@@ -4222,43 +4252,16 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		RunID:             data.RunID,
 		ExecutionID:       data.ExecutionID,
 		StudyServiceJobID: data.StudyServiceJobID,
+		Answers:           answers,
 	})
 	if err != nil {
 		return err
 	}
 
-	// delete exiting feedback answers
-	// get model feedback answers
-	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, *modelFeedbackID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return err
-	}
-
-	// delete model feedback answers
-	for _, modelFeedbackAnswer := range modelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, modelFeedbackAnswer.ID)
-		if err != nil {
-			return err
-		}
-	}
-
-	// add model feedback answers
-	for _, answer := range data.ModelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.InsertModelFeedbackAnswer(ctx, repositoryTypes.AddModelFeedbackAnswer{
-			ID:                     generateID(),
-			ModelFeedbackID:        *modelFeedbackID,
-			QuestionnaireID:        answer.QuestionnaireID,
-			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
-			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
-			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
+	// The log says "set" for a vote record created now and "changed" for one
+	// that existed, whatever other votes the user has on the model.
 	action := "changed"
-	if newVote {
+	if created {
 		action = "set"
 	}
 	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)

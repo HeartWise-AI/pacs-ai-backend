@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"cloud.google.com/go/firestore"
+	"firebase.google.com/go/v4/auth"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
@@ -100,33 +101,36 @@ func (repository *UserQueryRepository) SelectTenantUserByEmail(ctx context.Conte
 	// get firebase auth user by email
 	authUser, err := tenantAuth.GetUserByEmail(ctx, email)
 	if err != nil {
-		log.Println(err)
-		if status.Code(err) == codes.Unknown {
+		if auth.IsUserNotFound(err) {
 			return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 		}
+		log.Println(err)
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirebaseAuthError)
 	}
 
 	// get firestore user
 	var user entity.User
 
-	firestoreRes, err := firestoreClient.Collection(user.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
-	if err != nil {
-		log.Println(err)
-		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
-	}
-
-	if len(firestoreRes) == 0 {
+	// the profile is found by its id: it does not hold the email
+	firestoreRes, err := firestoreClient.Collection(user.GetModelName()).Doc(authUser.UID).Get(ctx)
+	if status.Code(err) == codes.NotFound {
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 	}
-
-	err = firestoreRes[0].DataTo(&user)
 	if err != nil {
 		log.Println(err)
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
 	}
+
+	err = firestoreRes.DataTo(&user)
+	if err != nil {
+		log.Println(err)
+		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
+	}
+	if user.TenantID != tenantID {
+		return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
+	}
 	accessState := entity.ResolveAccountAccessState(user.AccessState, authUser.Disabled)
-	backfillAccountAccessState(ctx, firestoreRes[0], user.AccessState, accessState)
+	backfillAccountAccessState(ctx, firestoreRes, user.AccessState, accessState)
 
 	return repositoryTypes.GetTenantUser{
 		ID:                authUser.UID,
@@ -314,35 +318,52 @@ func backfillAccountAccessState(ctx context.Context, doc *firestore.DocumentSnap
 	}
 }
 
-// SelectTenantUserEmailInviteByEmail get tenant user email invite by email
-func (repository *UserQueryRepository) SelectTenantUserEmailInviteByEmail(ctx context.Context, tenantID, email string) (entity.UserEmailInvite, error) {
+// SelectTenantUserEmailInvitesByEmail gets every invite of an email in a
+// tenant, in a stable order: invites created before their document id came from
+// the email may be duplicates. The email is looked up normalized, and as given
+// for an invite stored that way.
+func (repository *UserQueryRepository) SelectTenantUserEmailInvitesByEmail(ctx context.Context, tenantID, email string) ([]entity.UserEmailInvite, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
+		return nil, errors.New(apiError.FirestoreError)
 	}
 
-	// query tenant user email invite by email
-	var userEmailInvite entity.UserEmailInvite
+	emails := []string{entity.NormalizeInviteEmail(email)}
+	if email != emails[0] {
+		emails = append(emails, email)
+	}
+	var model entity.UserEmailInvite
+	invites := []entity.UserEmailInvite{}
+	for _, email := range emails {
+		docs, err := firestoreClient.Collection(model.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
+		if err != nil {
+			log.Println(err)
+			return nil, errors.New(apiError.FirestoreError)
+		}
+		for _, doc := range docs {
+			invite, err := emailInviteFrom(doc)
+			if err != nil {
+				return nil, err
+			}
+			invites = append(invites, invite)
+		}
+	}
 
-	firestoreRes, err := firestoreClient.Collection(userEmailInvite.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
-	if err != nil {
+	return invites, nil
+}
+
+// emailInviteFrom decodes an invite into a new value: Firestore leaves a field
+// that the document lacks as it was, here the status of another invite.
+func emailInviteFrom(doc *firestore.DocumentSnapshot) (entity.UserEmailInvite, error) {
+	var invite entity.UserEmailInvite
+	if err := doc.DataTo(&invite); err != nil {
 		log.Println(err)
 		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
 	}
-
-	if len(firestoreRes) == 0 {
-		return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
-	}
-
-	err = firestoreRes[0].DataTo(&userEmailInvite)
-	if err != nil {
-		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
-	}
-
-	return userEmailInvite, nil
+	invite.ID = doc.Ref.ID
+	return invite, nil
 }
 
 // SelectTenantUserEmailInviteByID get tenant user email invite by id
@@ -370,10 +391,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInviteByID(ctx conte
 		return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
 	}
 
-	err = firestoreRes.DataTo(&userEmailInvite)
+	userEmailInvite, err = emailInviteFrom(firestoreRes)
 	if err != nil {
-		log.Println(err)
-		return entity.UserEmailInvite{}, errors.New(apiError.FirestoreError)
+		return entity.UserEmailInvite{}, err
 	}
 	// Invites of another tenant read as missing.
 	if userEmailInvite.TenantID != tenantID {
@@ -401,9 +421,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInvites(ctx context.
 		m.Lock()
 		defer m.Unlock()
 
-		var userEmailInvite entity.UserEmailInvite
+		var model entity.UserEmailInvite
 
-		iter := firestoreClient.Collection(userEmailInvite.GetModelName()).Where("tenant_id", "==", tenantID).Documents(egCtx)
+		iter := firestoreClient.Collection(model.GetModelName()).Where("tenant_id", "==", tenantID).Documents(egCtx)
 		for {
 			doc, err := iter.Next()
 			if err == iterator.Done {
@@ -414,10 +434,9 @@ func (repository *UserQueryRepository) SelectTenantUserEmailInvites(ctx context.
 				return errors.New(apiError.FirestoreError)
 			}
 
-			err = doc.DataTo(&userEmailInvite)
+			userEmailInvite, err := emailInviteFrom(doc)
 			if err != nil {
-				log.Println(err)
-				return errors.New(apiError.FirestoreError)
+				return err
 			}
 
 			userEmailInvites = append(userEmailInvites, userEmailInvite)

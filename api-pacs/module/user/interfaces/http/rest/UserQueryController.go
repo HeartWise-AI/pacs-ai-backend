@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -298,6 +299,7 @@ func (controller *UserQueryController) GetTenantUserEmailInvites(w http.Response
 			TenantID:   invite.TenantID,
 			Code:       invite.Code,
 			Email:      invite.Email,
+			Status:     string(invite.StatusAt(time.Now())),
 			ExpiresAt:  uint64(invite.ExpiresAt),
 			VerifiedAt: verifiedAt,
 			CreatedAt:  uint64(invite.CreatedAt),

@@ -75,3 +75,14 @@ func (repository *AccountLinkRepository) SaveAccountLink(ctx context.Context, li
 	}
 	return tx.Commit()
 }
+
+// RevokeUserAccountLinks revokes every active link of a PACS-AI user. Served
+// by ix_iam_account_links_active_user.
+func (repository *AccountLinkRepository) RevokeUserAccountLinks(ctx context.Context, tenantID, pacsUserID string) error {
+	if repository == nil || repository.DB == nil {
+		return errAccountLinksNotConfigured
+	}
+	_, err := repository.DB.ExecContext(ctx, `UPDATE iam_account_links SET revoked_at = NOW()
+WHERE tenant_id = $1 AND pacs_user_id = $2 AND revoked_at IS NULL`, tenantID, pacsUserID)
+	return err
+}

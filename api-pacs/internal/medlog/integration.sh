@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs the MedLog integration test against throwaway Postgres 17 and
 # Elasticsearch 8.7.1 containers. SCHEMA is a schema-only dump of inference_db
-# (pg_dump --schema-only), to which the MedLog migrations and the execution
-# status guard (000025) are applied; it must not contain them yet.
+# (pg_dump --schema-only), to which the MedLog migrations and the
+# status guards (000025, 000029) are applied; it must not contain them yet.
 #   SCHEMA=/path/schema.sql api-pacs/internal/medlog/integration.sh
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -24,6 +24,7 @@ docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inferen
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000020_medlog_central_intake.up.sql"
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000021_medlog_annotations.up.sql"
 docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000025_execution_status_guard.up.sql"
+docker exec -i medlog-it-pg-$$ psql -q -v ON_ERROR_STOP=1 -U postgres -d inference_db < "$ROOT/api-pacs/infrastructures/database/postgresql/migrations/000029_small_state_fixes.up.sql"
 docker run --rm --network $NET -v "$ROOT/elasticsearch/setup-security.sh:/s.sh:ro" -e ELASTIC_PASSWORD=$ADMIN \
   -e KIBANA_SYSTEM_PASSWORD=kib$RANDOM -e ELASTICSEARCH_API_PACS_USERNAME=api_pacs -e ELASTICSEARCH_API_PACS_PASSWORD=$API \
   --entrypoint sh docker.elastic.co/elasticsearch/elasticsearch:8.7.1 /s.sh | tail -1

@@ -397,8 +397,8 @@ func (directory *passwordReauthProfiles) SelectUserPolicyAcceptances(context.Con
 	return nil, nil
 }
 
-func (directory *passwordReauthProfiles) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (userEntity.UserEmailInvite, error) {
-	return userEntity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
+func (directory *passwordReauthProfiles) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]userEntity.UserEmailInvite, error) {
+	return nil, nil
 }
 
 func (directory *passwordReauthProfiles) SelectTenantUserEmailInviteByID(context.Context, string, string) (userEntity.UserEmailInvite, error) {

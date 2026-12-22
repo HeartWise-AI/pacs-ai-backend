@@ -61,10 +61,11 @@ const activateIngestionJobs = `UPDATE ingestion_jobs AS job
 			status = CASE WHEN job.id = ANY(:running_ids)
 				THEN CAST(:running_status AS inference_ingestion_job_status)
 				ELSE CAST(:stopped_status AS inference_ingestion_job_status) END,
+			paused_from_status = NULL,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE job.tenant_id = :tenant_id
 			AND job.id = ANY(:job_ids)
-			AND job.status = :stopped_status
+			AND job.status <> :running_status
 			AND NOT EXISTS (
 				SELECT 1 FROM ingestion_candidates AS candidate
 				WHERE candidate.ingestion_job_id = job.id
@@ -114,7 +115,10 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	const selectLinked = `SELECT id, tenant_id, container_id, model_id, model_version, status
+	// A job still paused here was left by an interrupted deployment (one
+	// deployment runs per model): it keeps the status it had before that one.
+	const selectLinked = `SELECT id, tenant_id, container_id, model_id, model_version,
+			COALESCE(paused_from_status, status) AS status
 		FROM ingestion_jobs
 		WHERE tenant_id = :tenant_id
 			AND (model_id = :registration_id
@@ -161,12 +165,11 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 	}
 	jobIDs := propagationJobIDs(jobs)
 	result, err := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
-		SET status = :stopped_status, updated_at = CURRENT_TIMESTAMP
-		WHERE tenant_id = :tenant_id AND id = ANY(:job_ids)
-			AND status IN (:running_status, :stopped_status)`, map[string]interface{}{
+		SET status = :paused_status, paused_from_status = COALESCE(paused_from_status, status),
+			updated_at = CURRENT_TIMESTAMP
+		WHERE tenant_id = :tenant_id AND id = ANY(:job_ids)`, map[string]interface{}{
 		"tenant_id": request.TenantID, "job_ids": pq.Array(jobIDs),
-		"running_status": entity.InferenceIngestionJobStatusRunning,
-		"stopped_status": entity.InferenceIngestionJobStatusStopped,
+		"paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
 	})
 	if err != nil {
 		return nil, errors.New(apiError.DatabaseError)
@@ -256,21 +259,19 @@ func (propagator *IngestionJobPropagator) Restore(
 	if err = claimPause(ctx, tx, plan); err != nil {
 		return err
 	}
-	if !plan.PausedAt.IsZero() {
-		if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
-			return err
-		}
+	if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
+		return err
 	}
 	for _, job := range plan.Jobs {
 		result, updateErr := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
 			SET container_id = :container_id, model_id = :model_id, model_version = :model_version,
-				status = :original_status, updated_at = CURRENT_TIMESTAMP
+				status = :original_status, paused_from_status = NULL, updated_at = CURRENT_TIMESTAMP
 			WHERE id = :id AND tenant_id = :tenant_id
 				AND container_id = :container_id AND model_id = :model_id AND model_version = :model_version
-				AND status = :stopped_status`, map[string]interface{}{
+				AND status <> :running_status`, map[string]interface{}{
 			"id": job.ID, "tenant_id": job.TenantID, "container_id": job.ContainerID,
 			"model_id": job.ModelID, "model_version": job.ModelVersion,
-			"original_status": job.Status, "stopped_status": entity.InferenceIngestionJobStatusStopped,
+			"original_status": job.Status, "running_status": entity.InferenceIngestionJobStatusRunning,
 		})
 		if updateErr != nil {
 			return errors.New(apiError.DatabaseError)
@@ -360,12 +361,21 @@ func lockAndVerifyPropagationJobs(ctx context.Context, tx *sqlx.Tx, plan *Ingest
 		actual := current[expected.ID]
 		if actual.TenantID != expected.TenantID || actual.ContainerID != expected.ContainerID ||
 			actual.ModelID != expected.ModelID || actual.ModelVersion != expected.ModelVersion ||
-			actual.Status != entity.InferenceIngestionJobStatusStopped ||
-			(!plan.PausedAt.IsZero() && !actual.UpdatedAt.Equal(plan.PausedAt)) {
+			!stillPaused(plan, actual) {
 			return errors.New(apiError.InferenceIngestionJobUpgradeConflict)
 		}
 	}
 	return nil
+}
+
+// stillPaused reports whether a job is as this pause left it. The status says
+// so by itself. A pause made before PAUSED_FOR_DEPLOY existed (migration
+// 000029) left the job STOPPED: it must not have been written since.
+func stillPaused(plan *IngestionJobPropagationPlan, job ingestionJobPropagationSnapshot) bool {
+	if job.Status == entity.InferenceIngestionJobStatusStopped {
+		return !plan.PausedAt.IsZero() && job.UpdatedAt.Equal(plan.PausedAt)
+	}
+	return job.Status == entity.InferenceIngestionJobStatusPausedForDeploy
 }
 
 func propagationJobIDs(jobs []ingestionJobPropagationSnapshot) []string {

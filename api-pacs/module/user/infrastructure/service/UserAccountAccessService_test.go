@@ -57,6 +57,10 @@ func (repository *accountAccessQueryRepository) SelectTenantUserByID(_ context.C
 	return user, nil
 }
 
+func (repository *accountAccessQueryRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return nil, nil
+}
+
 type accountAccessIAM struct {
 	iamApplication.IAMCommandServiceInterface
 	suspended       int

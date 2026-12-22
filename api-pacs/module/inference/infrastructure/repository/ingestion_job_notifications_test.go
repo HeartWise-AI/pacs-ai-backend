@@ -60,7 +60,7 @@ func TestInsertInferenceIngestionJobPersistsCreatorAndSwitch(t *testing.T) {
 }
 
 func TestUpdateInferenceIngestionJobKeepsSwitchWhenAbsent(t *testing.T) {
-	handler := &ingestionJobCaptureHandler{}
+	handler := &ingestionJobCaptureHandler{result: ingestionJobResult(1)}
 	repository := &InferenceCommandRepository{PostgresSQLDBHandlerInterface: handler}
 
 	require.NoError(t, repository.UpdateInferenceIngestionJob(types.UpdateInferenceIngestionJob{ID: "job-1", Modalities: []string{"US"}}))
@@ -100,7 +100,7 @@ func TestSelectProcessingRunNotificationJobsJoinsRunToJobs(t *testing.T) {
 }
 
 func TestIngestionJobNotificationQueriesSurviveNamedQueryCompilation(t *testing.T) {
-	handler := &ingestionJobCaptureHandler{}
+	handler := &ingestionJobCaptureHandler{result: ingestionJobResult(1)}
 	repository := &InferenceCommandRepository{PostgresSQLDBHandlerInterface: handler}
 	require.NoError(t, repository.UpdateInferenceIngestionJob(types.UpdateInferenceIngestionJob{ID: "job-1"}))
 	compiled, _, err := sqlx.Named(handler.statement, handler.model)

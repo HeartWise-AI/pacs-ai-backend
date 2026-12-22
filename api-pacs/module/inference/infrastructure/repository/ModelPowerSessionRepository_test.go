@@ -184,7 +184,9 @@ func TestHasActiveModelRunAgainstPostgreSQL(t *testing.T) {
 	for _, status := range []string{"pending", "queued", "running", "completed", "failed", "skipped", "cancelled"} {
 		_, err = tx.Exec(`DELETE FROM ingestion_processing_jobs`)
 		require.NoError(t, err)
-		_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status) VALUES ('mp-1', 'mp-c', 't1', 'Job-Name', CAST($1 AS inference_ingestion_processing_job_status))`, status)
+		_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status, completed_at)
+			VALUES ('mp-1', 'mp-c', 't1', 'Job-Name', CAST($1 AS inference_ingestion_processing_job_status),
+				CASE WHEN $1 IN ('completed', 'failed', 'skipped', 'cancelled') THEN now() END)`, status)
 		require.NoError(t, err)
 		want := status == "pending" || status == "queued" || status == "running"
 		require.Equal(t, want, active("container-a"), "%s by the container of its job, any tenant", status)
@@ -194,12 +196,12 @@ func TestHasActiveModelRunAgainstPostgreSQL(t *testing.T) {
 		require.False(t, active("container-b"))
 		require.False(t, active("container-b", registered("t2", "registration", "")), "another tenant's model with that ID")
 	}
-	_, err = tx.Exec(`UPDATE ingestion_processing_jobs SET status = 'running', updated_at = now() - interval '25 hours'`)
+	_, err = tx.Exec(`UPDATE ingestion_processing_jobs SET status = 'running', completed_at = NULL, updated_at = now() - interval '25 hours'`)
 	require.NoError(t, err)
 	require.False(t, active("container-a"), "abandoned")
 	// Among many finished executions the query reads the unfinished ones only.
-	_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status)
-		SELECT 'mp-' || n, 'mp-c' || n, 't1', 'Job-Name', 'completed' FROM generate_series(2, 5000) AS n`)
+	_, err = tx.Exec(`INSERT INTO ingestion_processing_jobs (id, candidate_id, tenant_id, model_name, status, completed_at)
+		SELECT 'mp-' || n, 'mp-c' || n, 't1', 'Job-Name', 'completed', now() FROM generate_series(2, 5000) AS n`)
 	require.NoError(t, err)
 	_, err = tx.Exec(`INSERT INTO ingestion_candidates (id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at, last_changed_at, status)
 		SELECT 'mp-c' || n, 't1', 'mp-job', '9.9.' || n, now(), now(), now(), 'RETRIEVED' FROM generate_series(2, 5000) AS n`)

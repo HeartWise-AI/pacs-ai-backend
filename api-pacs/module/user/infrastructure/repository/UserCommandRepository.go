@@ -347,6 +347,7 @@ func (repository *UserCommandRepository) InsertTenantUserEmailInvite(ctx context
 		TenantID:  data.TenantID,
 		Code:      data.Code,
 		Email:     data.Email,
+		Status:    entity.InvitePending,
 		ExpiresAt: int(data.ExpiresAt.Unix()),
 		CreatedAt: int(time.Now().Unix()),
 		UpdatedAt: int(time.Now().Unix()),
@@ -356,6 +357,9 @@ func (repository *UserCommandRepository) InsertTenantUserEmailInvite(ctx context
 	docRef := firestoreClient.Doc(collectionPath)
 
 	_, err = docRef.Create(ctx, emailInvite)
+	if status.Code(err) == codes.AlreadyExists {
+		return errors.New(apiError.DuplicateRecord)
+	}
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
@@ -450,8 +454,10 @@ func (repository *UserCommandRepository) UpdateTenantUserConsent(ctx context.Con
 	return nil
 }
 
-// UpdateTenantUserEmailInvite update tenant user email invite
-func (repository *UserCommandRepository) UpdateTenantUserEmailInvite(ctx context.Context, data repositoryTypes.UpdateTenantUserEmailInvite) error {
+// ChangeTenantUserEmailInvite reads an invite of the tenant, applies change
+// and writes it back in one transaction: of two registrations with one code,
+// the second reads the invite already consumed.
+func (repository *UserCommandRepository) ChangeTenantUserEmailInvite(ctx context.Context, tenantID, ID string, change func(invite *entity.UserEmailInvite) error) error {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
@@ -459,47 +465,42 @@ func (repository *UserCommandRepository) UpdateTenantUserEmailInvite(ctx context
 		return errors.New(apiError.FirestoreError)
 	}
 
-	var emailInvite entity.UserEmailInvite
+	var model entity.UserEmailInvite
+	docRef := firestoreClient.Collection(model.GetModelName()).Doc(ID)
 
-	// update user email invite in firestore
-	updateEmailInvite := []firestore.Update{
-		{Path: "code", Value: data.Code},
-		{Path: "expires_at", Value: int(data.ExpiresAt.Unix())},
-		{Path: "updated_at", Value: int(time.Now().Unix())},
+	var refused error
+	err = firestoreClient.RunTransaction(ctx, func(_ context.Context, transaction *firestore.Transaction) error {
+		refused = nil
+		snapshot, err := transaction.Get(docRef)
+		if status.Code(err) == codes.NotFound {
+			refused = errors.New(apiError.MissingRecord)
+			return refused
+		}
+		if err != nil {
+			return err
+		}
+		var invite entity.UserEmailInvite
+		if err = snapshot.DataTo(&invite); err != nil {
+			return err
+		}
+		if invite.TenantID != tenantID {
+			refused = errors.New(apiError.MissingRecord)
+			return refused
+		}
+		if refused = change(&invite); refused != nil {
+			return refused
+		}
+		return transaction.Update(docRef, []firestore.Update{
+			{Path: "status", Value: invite.Status},
+			{Path: "code", Value: invite.Code},
+			{Path: "expires_at", Value: invite.ExpiresAt},
+			{Path: "verified_at", Value: invite.VerifiedAt},
+			{Path: "updated_at", Value: invite.UpdatedAt},
+		})
+	})
+	if refused != nil {
+		return refused
 	}
-
-	collectionPath := fmt.Sprintf("%s/%s", emailInvite.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Update(ctx, updateEmailInvite)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
-}
-
-// UpdateTenantUserEmailInviteVerifiedAt update tenant user email invite verified at
-func (repository *UserCommandRepository) UpdateTenantUserEmailInviteVerifiedAt(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	var emailInvite entity.UserEmailInvite
-
-	// update user email invite in firestore
-	updateEmailInvite := []firestore.Update{
-		{Path: "verified_at", Value: int(time.Now().Unix())},
-	}
-
-	collectionPath := fmt.Sprintf("%s/%s", emailInvite.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Update(ctx, updateEmailInvite)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)

@@ -103,7 +103,7 @@ type head struct {
 
 // Chain pseudonymises the next unchained events and links them into their
 // tenant's chain, in outbox order, in one transaction. An event that does
-// not validate is set aside (rejected_at, last_error) and the chain goes on.
+// not validate is set aside (see setAside) and the chain goes on.
 func (w *Worker) Chain(ctx context.Context) (int, error) {
 	tx, err := w.DB.BeginTxx(ctx, nil)
 	if err != nil {
@@ -151,7 +151,10 @@ func (w *Worker) Chain(ctx context.Context) (int, error) {
 			err = parentInChain(ctx, tx, row)
 		}
 		if err != nil {
-			if _, uerr := tx.ExecContext(ctx, `UPDATE medlog_outbox SET rejected_at = now(), last_error = $2 WHERE seq = $1`, row.Seq, truncate(err.Error())); uerr != nil {
+			if !errors.Is(err, ErrInvalid) {
+				return 0, err
+			}
+			if uerr := setAside(ctx, tx, row, err); uerr != nil {
 				return 0, uerr
 			}
 			log.Printf("[medlog] event %s set aside: %v", row.EventID, err)
@@ -161,10 +164,9 @@ func (w *Worker) Chain(ctx context.Context) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE medlog_outbox
-			   SET chain_seq = $2, prev_hash = $3, hash = $4, document = $5, received_time = $6, source = NULL
-			 WHERE seq = $1`, row.Seq, document.Chain.Seq, document.Chain.PrevHash, document.Chain.Hash, string(raw), received); err != nil {
+		if err := moveEvent(ctx, tx, row.Seq, StatusPending, StatusChained,
+			`chain_seq = $4, prev_hash = $5, hash = $6, document = $7, received_time = $8, source = NULL`,
+			document.Chain.Seq, document.Chain.PrevHash, document.Chain.Hash, string(raw), received); err != nil {
 			return 0, err
 		}
 		h.seq, h.hash = document.Chain.Seq, document.Chain.Hash
@@ -182,6 +184,14 @@ func (w *Worker) Chain(ctx context.Context) (int, error) {
 		}
 	}
 	return chained, tx.Commit()
+}
+
+// setAside takes an event that does not validate out of the queue. It gets no
+// place in the chain and keeps its facts without its identifiers.
+func setAside(ctx context.Context, db sqlx.ExecerContext, row OutboxRow, reason error) error {
+	return moveEvent(ctx, db, row.Seq, StatusPending, StatusSetAside,
+		`rejected_at = now(), last_error = $4, facts = $5::jsonb, source = NULL`,
+		truncate(reason.Error()), setAsideFacts(row.TenantID, row.Source))
 }
 
 // parentInChain makes sure a parent is in the same tenant and was not set aside.
@@ -233,12 +243,16 @@ func (w *Worker) Ship(ctx context.Context) (int, error) {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("event %s: %w", row.EventID, err)
 			}
-			if _, uerr := w.DB.ExecContext(ctx, `UPDATE medlog_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = $1`, row.Seq, truncate(err.Error())); uerr != nil {
+			if _, uerr := w.DB.ExecContext(ctx, `UPDATE medlog_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = $1 AND status = 'chained'`, row.Seq, truncate(err.Error())); uerr != nil {
 				return shipped, uerr
 			}
 			continue
 		}
-		if _, err := w.DB.ExecContext(ctx, `UPDATE medlog_outbox SET shipped_at = now(), attempts = attempts + 1, last_error = NULL WHERE seq = $1`, row.Seq); err != nil {
+		err = moveEvent(ctx, w.DB, row.Seq, StatusChained, StatusShipped, `shipped_at = now(), attempts = attempts + 1, last_error = NULL`)
+		if errors.Is(err, ErrMoved) {
+			continue // another worker shipped it
+		}
+		if err != nil {
 			return shipped, err
 		}
 		shipped++

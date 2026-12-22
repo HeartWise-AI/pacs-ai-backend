@@ -24,6 +24,7 @@ type registrationCommandRepository struct {
 	insertedUser         repositoryTypes.CreateTenantUser
 	insertCalls          int
 	verifiedInvite       string
+	invite               entity.UserEmailInvite
 	verificationContexts chan context.Context
 	verificationRelease  chan struct{}
 	policyAcceptances    []entity.UserPolicyAcceptance
@@ -47,9 +48,9 @@ func (repository *registrationCommandRepository) DeleteTenantUser(_ context.Cont
 	return nil
 }
 
-func (repository *registrationCommandRepository) UpdateTenantUserEmailInviteVerifiedAt(_ context.Context, id string) error {
+func (repository *registrationCommandRepository) ChangeTenantUserEmailInvite(_ context.Context, _, id string, change func(*entity.UserEmailInvite) error) error {
 	repository.verifiedInvite = id
-	return nil
+	return change(&repository.invite)
 }
 
 func (repository *registrationCommandRepository) GenerateTenantUserEmailVerificationLink(ctx context.Context, _, _ string) (string, error) {
@@ -73,8 +74,8 @@ func (repository *registrationQueryRepository) SelectTenantUserByEmail(context.C
 	return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 }
 
-func (repository *registrationQueryRepository) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (entity.UserEmailInvite, error) {
-	return repository.invite, nil
+func (repository *registrationQueryRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return []entity.UserEmailInvite{repository.invite}, nil
 }
 
 type registrationTenantQueryService struct {
@@ -127,6 +128,7 @@ func TestRegisterTenantUserPersistsServerOwnedUserRole(t *testing.T) {
 		Code:      code,
 		ExpiresAt: int(time.Now().Add(time.Hour).Unix()),
 	}}
+	commandRepository.invite = queryRepository.invite
 	turnstileAPI := &registrationTurnstileAPI{response: cloudflareAPITypes.ValidateTurnstileTokenResponse{Success: true}}
 	service := UserCommandService{
 		CloudflareAPIInterface:           turnstileAPI,

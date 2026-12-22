@@ -306,6 +306,9 @@ type GetModelFeedbackByUserModelID struct {
 	// ExecutionID scopes the vote to one report. Empty matches only the votes
 	// stored without an execution id (legacy and output-mode-modal votes).
 	ExecutionID string
+	// InferenceModelID, when set, leaves out the votes on other registrations
+	// of the model.
+	InferenceModelID string
 	// PreferredID, when set, selects that vote among the matching ones, so an
 	// update addressed to one of several duplicate votes reaches it.
 	PreferredID string
@@ -402,6 +405,7 @@ type RestoreInferenceModelRegistration struct {
 
 type UpdateInferenceIngestionJob struct {
 	ID                     string
+	TenantID               string
 	Modalities             []string
 	StabilityMinutes       uint
 	RecentWindowMinutes    uint
@@ -442,6 +446,8 @@ type UpsertModelFeedback struct {
 	RunID             string
 	ExecutionID       string
 	StudyServiceJobID string
+	// Answers replace the stored answers of the vote.
+	Answers []AddModelFeedbackAnswer
 }
 
 type UpsertIngestionCandidate struct {

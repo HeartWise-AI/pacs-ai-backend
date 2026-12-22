@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -479,15 +480,29 @@ ORDER BY processing_status_at ASC, updated_at ASC`, candidate.GetModelName())
 }
 
 // SelectModelFeedbackByUserModelID gets the vote of a user on one model
+// version for one report: the one named by data.PreferredID when it is among
+// them, else the current one.
+func (repository *InferenceQueryRepository) SelectModelFeedbackByUserModelID(ctx context.Context, data types.GetModelFeedbackByUserModelID) (entity.ModelFeedback, error) {
+	votes, err := repository.SelectModelFeedbacksOfReport(ctx, data)
+	if err != nil {
+		return entity.ModelFeedback{}, err
+	}
+	if len(votes) == 0 {
+		return entity.ModelFeedback{}, errors.New(apiError.MissingRecord)
+	}
+	return votes[0], nil
+}
+
+// SelectModelFeedbacksOfReport gets every stored vote of a user on one model
 // version for one report (data.ExecutionID). Votes are kept per report: the
 // query keeps its three equalities (no composite index needed) and the report
-// is picked in Go. An empty ExecutionID matches only votes stored without one.
-func (repository *InferenceQueryRepository) SelectModelFeedbackByUserModelID(ctx context.Context, data types.GetModelFeedbackByUserModelID) (entity.ModelFeedback, error) {
+// is picked in Go.
+func (repository *InferenceQueryRepository) SelectModelFeedbacksOfReport(ctx context.Context, data types.GetModelFeedbackByUserModelID) ([]entity.ModelFeedback, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return entity.ModelFeedback{}, errors.New(apiError.FirestoreError)
+		return nil, errors.New(apiError.FirestoreError)
 	}
 
 	// get firestore model feedback
@@ -496,7 +511,7 @@ func (repository *InferenceQueryRepository) SelectModelFeedbackByUserModelID(ctx
 	firestoreRes, err := firestoreClient.Collection(modelFeedback.GetModelName()).Where("tenant_id", "==", data.TenantID).Where("user_id", "==", data.UserID).Where("model_id", "==", data.ModelID).Documents(ctx).GetAll()
 	if err != nil {
 		log.Println(err)
-		return entity.ModelFeedback{}, errors.New(apiError.FirestoreError)
+		return nil, errors.New(apiError.FirestoreError)
 	}
 
 	candidates := make([]entity.ModelFeedback, 0, len(firestoreRes))
@@ -504,7 +519,7 @@ func (repository *InferenceQueryRepository) SelectModelFeedbackByUserModelID(ctx
 		var item entity.ModelFeedback
 		if err := doc.DataTo(&item); err != nil {
 			log.Println(err)
-			return entity.ModelFeedback{}, errors.New(apiError.FirestoreError)
+			return nil, errors.New(apiError.FirestoreError)
 		}
 		if item.ID == "" {
 			item.ID = doc.Ref.ID
@@ -512,38 +527,30 @@ func (repository *InferenceQueryRepository) SelectModelFeedbackByUserModelID(ctx
 		candidates = append(candidates, item)
 	}
 
-	selected, ok := selectModelFeedbackForExecution(candidates, data.ExecutionID, data.PreferredID)
-	if !ok {
-		return entity.ModelFeedback{}, errors.New(apiError.MissingRecord)
-	}
-
-	return selected, nil
+	return modelFeedbacksOfReport(candidates, data), nil
 }
 
-// selectModelFeedbackForExecution picks the vote of one report among the
-// votes of a user on a model version: the one whose execution id equals
-// executionID (empty matches only votes without one). A matching vote whose
-// id equals preferredID is returned as is; otherwise, should duplicates
-// exist, the most recently updated wins, then the smallest id.
-func selectModelFeedbackForExecution(feedbacks []entity.ModelFeedback, executionID, preferredID string) (entity.ModelFeedback, bool) {
-	executionID = strings.TrimSpace(executionID)
-	preferredID = strings.TrimSpace(preferredID)
-	var selected entity.ModelFeedback
-	found := false
+// modelFeedbacksOfReport picks the votes on one report among the votes of a
+// user on a model version: those whose execution id equals data.ExecutionID
+// (empty matches only votes without one). The vote named by data.PreferredID
+// comes first, then the most recently updated, then the smallest id.
+func modelFeedbacksOfReport(feedbacks []entity.ModelFeedback, data types.GetModelFeedbackByUserModelID) []entity.ModelFeedback {
+	executionID := strings.TrimSpace(data.ExecutionID)
+	preferredID := strings.TrimSpace(data.PreferredID)
+	votes := []entity.ModelFeedback{}
 	for _, feedback := range feedbacks {
-		if strings.TrimSpace(feedback.ExecutionID) != executionID {
-			continue
-		}
-		if preferredID != "" && feedback.ID == preferredID {
-			return feedback, true
-		}
-		if !found || feedback.UpdatedAt > selected.UpdatedAt ||
-			(feedback.UpdatedAt == selected.UpdatedAt && feedback.ID < selected.ID) {
-			selected = feedback
-			found = true
+		if strings.TrimSpace(feedback.ExecutionID) == executionID &&
+			(data.InferenceModelID == "" || feedback.InferenceModelID == data.InferenceModelID) {
+			votes = append(votes, feedback)
 		}
 	}
-	return selected, found
+	sort.SliceStable(votes, func(i, j int) bool {
+		if preferred := preferredID != "" && votes[i].ID == preferredID; preferred || votes[j].ID == preferredID {
+			return preferred
+		}
+		return votes[i].Supersedes(votes[j])
+	})
+	return votes
 }
 
 // SelectModelFeedbackAnswersByFeedbackID get model feedback answers by feedback ID
@@ -585,7 +592,8 @@ func (repository *InferenceQueryRepository) SelectModelFeedbackAnswersByFeedback
 	return modelFeedbackAnswers, nil
 }
 
-// SelectModelFeedbacksByTenantID selects every model feedback of a tenant.
+// SelectModelFeedbacksByTenantID selects every current model feedback of a
+// tenant: of duplicate votes on one report, only the latest.
 // It uses a single-field equality query so no composite index is required.
 func (repository *InferenceQueryRepository) SelectModelFeedbacksByTenantID(ctx context.Context, tenantID string) ([]entity.ModelFeedback, error) {
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
@@ -617,7 +625,7 @@ func (repository *InferenceQueryRepository) SelectModelFeedbacksByTenantID(ctx c
 		modelFeedbacks = append(modelFeedbacks, item)
 	}
 
-	return modelFeedbacks, nil
+	return entity.CurrentModelFeedbacks(modelFeedbacks), nil
 }
 
 // modelFeedbackAnswersInChunkSize is the Firestore limit for "in" filters.
