@@ -69,6 +69,18 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessi
 	})
 }
 
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
+	return withProcessingRunCircuit("open_skip_retry_run", func() (types.OpenSkipRetryRunResult, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, data)
+	})
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListIngestionTenants(ctx context.Context) ([]string, error) {
+	return withProcessingRunCircuit("list_ingestion_tenants", func() ([]string, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.ListIngestionTenants(ctx)
+	})
+}
+
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectActiveProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error) {
 	return withProcessingRunCircuit("select_active_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectActiveProcessingRun(ctx, tenantID, studyInstanceUID)

@@ -70,15 +70,17 @@ type ProcessingRunCounts struct {
 // tenant/study. Run fields are nullable because retrieval can exist before the
 // first processing run is created.
 type WorklistStudyStatus struct {
-	StudyInstanceUID  string                                                 `json:"studyInstanceUID"`
-	IngestionStatus   entity.InferenceIngestionCandidateStatus               `json:"ingestionStatus"`
-	RetrievalState    *string                                                `json:"retrievalState"`
-	RetrievalError    *string                                                `json:"retrievalError"`
-	RunID             *string                                                `json:"runId"`
-	RunNumber         *int                                                   `json:"runNumber"`
-	Trigger           *entity.InferenceIngestionProcessingRunTrigger         `json:"trigger"`
-	Phase             *entity.InferenceIngestionProcessingRunPhase           `json:"phase"`
-	Outcome           *entity.InferenceIngestionProcessingRunOutcome         `json:"outcome"`
+	StudyInstanceUID string                                         `json:"studyInstanceUID"`
+	IngestionStatus  entity.InferenceIngestionCandidateStatus       `json:"ingestionStatus"`
+	RetrievalState   *string                                        `json:"retrievalState"`
+	RetrievalError   *string                                        `json:"retrievalError"`
+	RunID            *string                                        `json:"runId"`
+	RunNumber        *int                                           `json:"runNumber"`
+	Trigger          *entity.InferenceIngestionProcessingRunTrigger `json:"trigger"`
+	Phase            *entity.InferenceIngestionProcessingRunPhase   `json:"phase"`
+	Outcome          *entity.InferenceIngestionProcessingRunOutcome `json:"outcome"`
+	// OutcomeRank sorts studies by status; null without a run.
+	OutcomeRank       *int                                                   `json:"outcomeRank"`
 	AttentionRequired bool                                                   `json:"attentionRequired"`
 	AttentionReasons  entity.InferenceIngestionProcessingRunAttentionReasons `json:"attentionReasons"`
 	ProcessingRunCounts
@@ -104,6 +106,7 @@ type ProcessingRunSummary struct {
 	Trigger           entity.InferenceIngestionProcessingRunTrigger          `json:"trigger"`
 	Phase             entity.InferenceIngestionProcessingRunPhase            `json:"phase"`
 	Outcome           *entity.InferenceIngestionProcessingRunOutcome         `json:"outcome"`
+	OutcomeRank       int                                                    `json:"outcomeRank"`
 	AttentionRequired bool                                                   `json:"attentionRequired"`
 	AttentionReasons  entity.InferenceIngestionProcessingRunAttentionReasons `json:"attentionReasons"`
 	ProcessingRunCounts

@@ -28,11 +28,13 @@ const (
 	// PredictionsExamStatusActive: at least one model is waiting, queued or
 	// running and not stalled.
 	PredictionsExamStatusActive PredictionsExamStatus = "active"
-	// PredictionsExamStatusAttention: at least one model failed, was skipped
-	// or stalled (never ran). Expired models (closed by the expiry of
-	// automatic runs) do not need attention.
+	// PredictionsExamStatusAttention: a model stalled (never ran), or the run
+	// of a model's latest execution ended PARTIAL_SUCCESS, FAILED or NO_RESULT
+	// because of it. Expired models (closed by the expiry of automatic runs)
+	// do not need attention, nor does a run a person cancelled.
 	PredictionsExamStatusAttention PredictionsExamStatus = "attention"
-	// PredictionsExamStatusCompleted: every model completed.
+	// PredictionsExamStatusCompleted: every model completed, or was skipped in a
+	// run where the others completed (SUCCESS_WITH_SKIPS).
 	PredictionsExamStatusCompleted PredictionsExamStatus = "completed"
 )
 
@@ -94,6 +96,7 @@ type PredictionExecutionRow struct {
 	RunNumber           int                                                    `db:"run_number"`
 	RunTrigger          entity.InferenceIngestionProcessingRunTrigger          `db:"run_trigger"`
 	RunPhase            entity.InferenceIngestionProcessingRunPhase            `db:"run_phase"`
+	RunOutcome          *entity.InferenceIngestionProcessingRunOutcome         `db:"run_outcome"`
 	RunAttentionReasons entity.InferenceIngestionProcessingRunAttentionReasons `db:"run_attention_reasons"`
 	RequestedByUserID   *string                                                `db:"requested_by_user_id"`
 	RunCreatedAt        time.Time                                              `db:"run_created_at"`

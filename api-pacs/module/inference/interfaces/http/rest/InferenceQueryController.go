@@ -670,6 +670,8 @@ func buildInferenceIngestionCandidateResponses(candidates []entity.InferenceInge
 			LastRetrievalCheckedAt:    nullableTimestampUnix(candidate.LastRetrievalCheckedAt),
 			ProcessingStatus:          dereferenceCandidateProcessingStatus(candidate.ProcessingStatus),
 			ProcessingStatusAt:        nullableTimestampUnix(candidate.ProcessingStatusAt),
+			Outcome:                   candidate.RunOutcome,
+			OutcomeRank:               entity.OptionalProcessingRunOutcomeRank(candidate.RunPhase, candidate.RunOutcome),
 			LastDispatchError:         dereferenceString(candidate.LastDispatchError),
 			LastDispatchAttemptedAt:   nullableTimestampUnix(candidate.LastDispatchAttemptedAt),
 			CreatedAt:                 uint64(candidate.CreatedAt.Unix()),

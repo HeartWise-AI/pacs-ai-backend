@@ -25,6 +25,10 @@ type expiryRunRepository struct {
 	reconciled   bool
 }
 
+func (repository *expiryRunRepository) ListIngestionTenants(context.Context) ([]string, error) {
+	return nil, nil
+}
+
 func (repository *expiryRunRepository) ListNeverRanAutomaticProcessingRuns(
 	_ context.Context, data repositoryTypes.ListNeverRanAutomaticProcessingRuns,
 ) ([]entity.InferenceIngestionProcessingRun, error) {

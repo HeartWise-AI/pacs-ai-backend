@@ -73,24 +73,25 @@ func TestPredictionsRepositoryAgainstPostgreSQL(t *testing.T) {
 		id, tenantID, study string
 		number              int
 		trigger, phase      string
+		outcome             interface{}
 		requestedBy         interface{}
 		at                  time.Time
 	}
 	for _, fixture := range []run{
-		{"aip-run-a1", "aip-tenant-a", "9.1", 1, "AUTO", "TERMINAL", nil, now.Add(-3 * time.Hour)},
-		{"aip-run-a2", "aip-tenant-a", "9.1", 2, "VIEWER_REQUEST", "TERMINAL", "aip-user-1", now.Add(-time.Hour)},
-		{"aip-run-c1", "aip-tenant-a", "9.2", 1, "AUTO", "PROCESSING", nil, now.Add(-10 * time.Minute)},
-		{"aip-run-d1", "aip-tenant-a", "9.3", 1, "VIEWER_REQUEST", "TERMINAL", "aip-user-2", now.Add(-48 * time.Hour)},
-		{"aip-run-b1", "aip-tenant-b", "9.1", 1, "AUTO", "TERMINAL", nil, now},
+		{"aip-run-a1", "aip-tenant-a", "9.1", 1, "AUTO", "TERMINAL", "PARTIAL_SUCCESS", nil, now.Add(-3 * time.Hour)},
+		{"aip-run-a2", "aip-tenant-a", "9.1", 2, "VIEWER_REQUEST", "TERMINAL", "SUCCESS", "aip-user-1", now.Add(-time.Hour)},
+		{"aip-run-c1", "aip-tenant-a", "9.2", 1, "AUTO", "PROCESSING", nil, nil, now.Add(-10 * time.Minute)},
+		{"aip-run-d1", "aip-tenant-a", "9.3", 1, "VIEWER_REQUEST", "TERMINAL", "NO_RESULT", "aip-user-2", now.Add(-48 * time.Hour)},
+		{"aip-run-b1", "aip-tenant-b", "9.1", 1, "AUTO", "TERMINAL", "SUCCESS", nil, now},
 	} {
 		_, err = tx.Exec(`
 			INSERT INTO ingestion_processing_runs (
-				id, tenant_id, study_instance_uid, run_number, run_trigger, phase,
+				id, tenant_id, study_instance_uid, run_number, run_trigger, phase, outcome,
 				requested_by_user_id, attention_required, attention_reasons, version,
 				created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, '[]', 1, $8, $8)
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, '[]', 1, $9, $9)
 		`, fixture.id, fixture.tenantID, fixture.study, fixture.number, fixture.trigger, fixture.phase,
-			fixture.requestedBy, fixture.at)
+			fixture.outcome, fixture.requestedBy, fixture.at)
 		require.NoError(t, err)
 	}
 
@@ -298,6 +299,9 @@ func TestPredictionsRepositoryAgainstPostgreSQL(t *testing.T) {
 			fixture.skipReasonCode, fixture.at)
 		require.NoError(t, err)
 	}
+	// The other model of its run gave a result: that does not make this one done.
+	_, err = tx.Exec(`UPDATE ingestion_processing_runs SET phase = 'TERMINAL', outcome = 'SUCCESS_WITH_SKIPS' WHERE id = 'aip-run-c8.6'`)
+	require.NoError(t, err)
 	uids, total = exams(types.ListPredictionExams{TenantID: "aip-tenant-c", StalledBefore: stalledBefore})
 	require.Equal(t, []string{"8.3", "8.1", "8.2", "8.4", "8.5", "8.6"}, uids)
 	require.Equal(t, 6, total)

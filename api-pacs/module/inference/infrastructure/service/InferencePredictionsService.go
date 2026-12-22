@@ -448,7 +448,7 @@ func buildPredictionExecution(
 	result := types.PredictionExecution{
 		RunID: row.RunID, ExecutionID: row.ExecutionID, RunNumber: row.RunNumber, Trigger: row.RunTrigger,
 		ModelName: row.ModelName, ModelVersion: row.ModelVersion, Modality: row.Modality,
-		State: predictionExecutionState(row, stalledBefore), Status: row.Status, ErrorMessage: row.ErrorMessage,
+		State: predictionExecutionState(row, stalledBefore), Status: row.Status, RunOutcome: row.RunOutcome, ErrorMessage: row.ErrorMessage,
 		SkipReason: execution.GetSkipReason(),
 		Cancellable: row.RunPhase != entity.InferenceIngestionProcessingRunPhaseTerminal &&
 			execution.IsCancellableBeforeCompute(studyServiceJobMissing),

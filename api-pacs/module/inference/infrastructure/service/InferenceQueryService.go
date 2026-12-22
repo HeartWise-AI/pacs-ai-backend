@@ -665,6 +665,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context
 			Trigger:           status.RunTrigger,
 			Phase:             status.Phase,
 			Outcome:           status.Outcome,
+			OutcomeRank:       entity.OptionalProcessingRunOutcomeRank(status.Phase, status.Outcome),
 			AttentionRequired: status.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{
@@ -861,7 +862,7 @@ func executionResultJobMatches(job types.StudyServiceJob, run entity.InferenceIn
 	if strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
 		trimmedPointerValue(job.TenantID) != tenantID ||
-		trimmedPointerValue(job.ProcessingRunID) != runID ||
+		(trimmedPointerValue(job.ProcessingRunID) != runID && !(run.IsSkipRetry() && trimmedPointerValue(job.ProcessingRunID) == "")) ||
 		trimmedPointerValue(job.CandidateID) != strings.TrimSpace(execution.CandidateID) ||
 		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) ||
 		!strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted)) {
@@ -945,6 +946,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			Trigger:           run.RunTrigger,
 			Phase:             run.Phase,
 			Outcome:           run.Outcome,
+			OutcomeRank:       entity.ProcessingRunOutcomeRank(run.Phase, run.Outcome),
 			AttentionRequired: run.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{

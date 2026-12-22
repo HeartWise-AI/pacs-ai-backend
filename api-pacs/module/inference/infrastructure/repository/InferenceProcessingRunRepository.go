@@ -685,9 +685,10 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 }
 
 // viewerRunExclusion keeps study-wide run lookups independent of single-model
-// viewer runs. The text cast avoids depending on the enum value at parse time.
+// runs: those of the viewer and the retries of skipped studies. The text cast
+// avoids depending on the enum value at parse time.
 // CAST, not "::": selectStudyRun is a named query, where sqlx turns "::" into ":".
-const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST'"
+const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST' AND id NOT LIKE 'skip-retry-%'"
 
 // staleUndispatchedExecution matches a pending execution that was never sent to
 // study-service and that the processing reconciler has already reported as

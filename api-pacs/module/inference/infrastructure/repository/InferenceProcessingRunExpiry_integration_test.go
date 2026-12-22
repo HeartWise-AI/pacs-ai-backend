@@ -132,9 +132,10 @@ func TestAutoRunExpiryAgainstPostgreSQL(t *testing.T) {
 		}
 		_, err = database.Exec(`
 			INSERT INTO ingestion_processing_runs (
-				id, tenant_id, study_instance_uid, run_number, run_trigger, phase,
+				id, tenant_id, study_instance_uid, run_number, run_trigger, phase, outcome,
 				attention_required, attention_reasons, version, created_at, updated_at
-			) VALUES ($1, $2, $3, 1, $4, $5, $6, $7, 1, $8, $8)
+			) VALUES ($1, $2, $3, 1, $4, $5::text::inference_ingestion_processing_run_phase, CASE WHEN $5::text = 'TERMINAL' THEN 'FAILED'::inference_ingestion_processing_run_outcome END,
+				$6, $7, 1, $8, $8)
 		`, fixture.id, tenant, fmt.Sprintf("7.%d", runIndex+1), fixture.trigger, fixture.phase,
 			attention != "[]", attention, fixture.at)
 		require.NoError(t, err)

@@ -1,9 +1,12 @@
 package entity
 
 import (
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -118,6 +121,26 @@ type InferenceIngestionProcessingRun struct {
 // IsUserCancelled reports whether a user cancelled the run's waiting executions.
 func (entity *InferenceIngestionProcessingRun) IsUserCancelled() bool {
 	return entity.CancelledAt != nil
+}
+
+// skipRetryRunIDPrefix marks the runs opened for a study-service job that runs a
+// skipped study again. Migration 000030 leaves them out of the
+// one-open-run-per-study index by this prefix.
+const skipRetryRunIDPrefix = "skip-retry-"
+
+// SkipRetryRunID is the ID of the run of a study-service job that retries a
+// skipped one: one job, one run, however often the job is reported. Run IDs are
+// unique across tenants, so the tenant is part of what it derives from: a job ID
+// reported for one tenant can never take the run of another.
+func SkipRetryRunID(tenantID, studyServiceJobID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(tenantID) + "\x1f" + strings.TrimSpace(studyServiceJobID)))
+	return skipRetryRunIDPrefix + hex.EncodeToString(sum[:16])
+}
+
+// IsSkipRetry reports whether study-service started the run by itself for a
+// skipped study. Its job does not know the run; they are bound by the job ID.
+func (entity *InferenceIngestionProcessingRun) IsSkipRetry() bool {
+	return strings.HasPrefix(entity.ID, skipRetryRunIDPrefix)
 }
 
 // GetModelName returns the PostgreSQL table name for processing runs.

@@ -3,7 +3,8 @@
 `GET /v1/inference/predictions/export.jsonl` exports model outputs for a cohort
 without PHI, for research analysis. It is the CSV export
 (`/v1/inference/predictions/export.csv`) with pseudonymous identifiers and the
-stored model results. The CSV export is unchanged.
+stored model results. Both carry the stored outcome of the run (`run_outcome`,
+and "Run outcome" as the last CSV column).
 
 ## Access and scope
 
@@ -56,6 +57,7 @@ One JSON object per model execution (`"record": "prediction"`):
 | `model_id` | model-info modelId resolved from the tenant's model directory (name + version, as the upstream inputs do); null when unknown |
 | `run_labels` | canonical label codes the platform set on the run from the model's facts (source `automatic`, e.g. `DIAGNOSTIC`); labels typed by users are free text and are never exported; null when the labels could not be read |
 | `status` | `completed`, `failed`, `skipped`, `cancelled`, `expired`, `stalled`, `running`, `queued`, `waiting` |
+| `run_outcome` | stored outcome of the run: `SUCCESS`, `SUCCESS_WITH_SKIPS`, `PARTIAL_SUCCESS`, `NO_RESULT`, `FAILED`, `CANCELLED`; null while the run is active |
 | `trigger` | `auto` or `manual`; `trigger_detail` is the stored trigger (`AUTO`, `LEGACY_IMPORT`, `VIEWER_REQUEST`, `MANUAL_REPROCESS`) |
 | `run_number` | |
 | `skip_reason_code` | code only; free-text messages are not exported |

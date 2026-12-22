@@ -286,7 +286,11 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				strings.EqualFold(strings.TrimSpace(entry.info.ModelName), item.ModelName)
 		}
 
-		if runID := trimmedPointerValue(result.ProcessingRunID); runID != "" {
+		runID := trimmedPointerValue(result.ProcessingRunID)
+		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
+			runID = entity.SkipRetryRunID(tenantID, item.StudyServiceJobID)
+		}
+		if runID != "" {
 			run, cached := runs[runID]
 			if !cached {
 				if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&

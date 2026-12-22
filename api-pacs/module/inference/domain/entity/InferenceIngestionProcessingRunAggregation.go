@@ -210,6 +210,48 @@ func aggregateProcessingRunOutcome(counts InferenceIngestionProcessingRunExecuti
 	return InferenceIngestionProcessingRunOutcomeFailed
 }
 
+// ProcessingRunOutcomeRank orders runs from the furthest from a complete result
+// to a full success. It is computed from the stored phase and outcome of a run
+// and sent next to them (outcomeRank), so no reader ranks outcomes itself.
+// Steps of 10 leave room for a new outcome. A study without a run has no rank;
+// the viewer uses 0 and 10 for the states before a run exists.
+func ProcessingRunOutcomeRank(phase InferenceIngestionProcessingRunPhase, outcome *InferenceIngestionProcessingRunOutcome) int {
+	const failed = 40
+	switch phase {
+	case InferenceIngestionProcessingRunPhaseQueued:
+		return 20
+	case InferenceIngestionProcessingRunPhaseProcessing:
+		return 30
+	}
+	if outcome == nil {
+		return failed
+	}
+	switch *outcome {
+	case InferenceIngestionProcessingRunOutcomeCancelled:
+		return 50
+	case InferenceIngestionProcessingRunOutcomeNoResult:
+		return 60
+	case InferenceIngestionProcessingRunOutcomePartialSuccess:
+		return 70
+	case InferenceIngestionProcessingRunOutcomeSuccessWithSkips:
+		return 80
+	case InferenceIngestionProcessingRunOutcomeSuccess:
+		return 90
+	default:
+		return failed
+	}
+}
+
+// OptionalProcessingRunOutcomeRank is the rank of a study's run, or nil when
+// the study has none (no phase).
+func OptionalProcessingRunOutcomeRank(phase *InferenceIngestionProcessingRunPhase, outcome *InferenceIngestionProcessingRunOutcome) *int {
+	if phase == nil {
+		return nil
+	}
+	rank := ProcessingRunOutcomeRank(*phase, outcome)
+	return &rank
+}
+
 func preservedProcessingRunAttentionReasons(reasons InferenceIngestionProcessingRunAttentionReasons) InferenceIngestionProcessingRunAttentionReasons {
 	preserved := make(InferenceIngestionProcessingRunAttentionReasons, 0, len(reasons))
 	for _, reason := range reasons {
