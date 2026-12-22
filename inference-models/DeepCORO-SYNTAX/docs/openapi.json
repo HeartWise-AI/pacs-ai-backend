@@ -136,8 +136,8 @@
                   },
                   "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 25.7 points (Intermediate (23-32)) | left 22.2, right 2.6",
                   "modelRecommendations": {
-                    "en": "<strong>Estimated modified SYNTAX 25.7 points (Intermediate (23-32)).</strong> Above the intermediate-to-high operating threshold. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
-                    "fr": "<strong>Score SYNTAX modifié estimé à 25.7 points (Intermediate (23-32)).</strong> Au-dessus du seuil intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+                    "en": "<strong>Estimated modified SYNTAX 25.7 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+                    "fr": "<strong>Score SYNTAX modifié estimé à 25.7 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
                     "presentable": null
                   }
                 }
@@ -239,7 +239,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "Angiogram",
-                    "version": "6.0.4",
+                    "version": "6.0.5",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -381,7 +381,7 @@
                         "Description": "DeepCORO-CLIP based estimator of a modified SYNTAX score from a complete multi-view coronary angiography study. Emits continuous global, left and right scores plus four-class severity.",
                         "Developed_by": "HeartWise.AI / Montreal Heart Institute",
                         "Development_period": "2025-2026",
-                        "Version": "6.0.4 (CardioSYNTAX v3, 16-segment reference standard)"
+                        "Version": "6.0.5 (CardioSYNTAX v3, 16-segment reference standard)"
                       },
                       "Mechanism": {
                         "Outcome": "Modified SYNTAX score (continuous) and four-class severity",
@@ -867,7 +867,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "6.0.4"
+            "example": "6.0.5"
           }
         }
       }

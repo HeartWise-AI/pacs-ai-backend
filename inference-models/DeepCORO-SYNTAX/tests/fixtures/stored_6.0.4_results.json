@@ -1,0 +1,177 @@
+[
+ {
+  "predictions": {
+   "syntax": {
+    "value": 0.2,
+    "unit": "points",
+    "band": "Zero",
+    "bandIndex": 0
+   },
+   "territory": {
+    "left": 0.1,
+    "right": 0.1,
+    "unit": "points"
+   },
+   "severityHead": {
+    "class": "1-22",
+    "probabilities": {
+     "0": 0.1,
+     "1-22": 0.4,
+     "23-32": 0.3,
+     ">=33": 0.2
+    }
+   },
+   "intermediateToHigh": {
+    "positive": false,
+    "threshold": 16.979706,
+    "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+   }
+  },
+  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 0.2 points (Zero) | left 0.1, right 0.1",
+  "modelRecommendations": {
+   "en": "<strong>Estimated modified SYNTAX 0.2 points (Zero).</strong> Below the intermediate-to-high operating threshold. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.",
+   "fr": "<strong>Score SYNTAX modifié estimé à 0.2 points (Zero).</strong> Sous le seuil intermédiaire-à-élevé. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.",
+   "presentable": null
+  }
+ },
+ {
+  "predictions": {
+   "syntax": {
+    "value": 10.0,
+    "unit": "points",
+    "band": "Low (1-22)",
+    "bandIndex": 1
+   },
+   "territory": {
+    "left": 7.0,
+    "right": 3.0,
+    "unit": "points"
+   },
+   "severityHead": {
+    "class": "1-22",
+    "probabilities": {
+     "0": 0.1,
+     "1-22": 0.4,
+     "23-32": 0.3,
+     ">=33": 0.2
+    }
+   },
+   "intermediateToHigh": {
+    "positive": false,
+    "threshold": 16.979706,
+    "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+   }
+  },
+  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 10.0 points (Low (1-22)) | left 7.0, right 3.0",
+  "modelRecommendations": {
+   "en": "<strong>Estimated modified SYNTAX 10.0 points (Low (1-22)).</strong> Below the intermediate-to-high operating threshold. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.",
+   "fr": "<strong>Score SYNTAX modifié estimé à 10.0 points (Low (1-22)).</strong> Sous le seuil intermédiaire-à-élevé. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.",
+   "presentable": null
+  }
+ },
+ {
+  "predictions": {
+   "syntax": {
+    "value": 20.0,
+    "unit": "points",
+    "band": "Low (1-22)",
+    "bandIndex": 1
+   },
+   "territory": {
+    "left": 14.0,
+    "right": 6.0,
+    "unit": "points"
+   },
+   "severityHead": {
+    "class": "1-22",
+    "probabilities": {
+     "0": 0.1,
+     "1-22": 0.4,
+     "23-32": 0.3,
+     ">=33": 0.2
+    }
+   },
+   "intermediateToHigh": {
+    "positive": true,
+    "threshold": 16.979706,
+    "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+   }
+  },
+  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 20.0 points (Low (1-22)) | left 14.0, right 6.0",
+  "modelRecommendations": {
+   "en": "<strong>Estimated modified SYNTAX 20.0 points (Low (1-22)).</strong> Above the intermediate-to-high operating threshold. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+   "fr": "<strong>Score SYNTAX modifié estimé à 20.0 points (Low (1-22)).</strong> Au-dessus du seuil intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+   "presentable": null
+  }
+ },
+ {
+  "predictions": {
+   "syntax": {
+    "value": 27.0,
+    "unit": "points",
+    "band": "Intermediate (23-32)",
+    "bandIndex": 2
+   },
+   "territory": {
+    "left": 18.9,
+    "right": 8.1,
+    "unit": "points"
+   },
+   "severityHead": {
+    "class": "1-22",
+    "probabilities": {
+     "0": 0.1,
+     "1-22": 0.4,
+     "23-32": 0.3,
+     ">=33": 0.2
+    }
+   },
+   "intermediateToHigh": {
+    "positive": true,
+    "threshold": 16.979706,
+    "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+   }
+  },
+  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 27.0 points (Intermediate (23-32)) | left 18.9, right 8.1",
+  "modelRecommendations": {
+   "en": "<strong>Estimated modified SYNTAX 27.0 points (Intermediate (23-32)).</strong> Above the intermediate-to-high operating threshold. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+   "fr": "<strong>Score SYNTAX modifié estimé à 27.0 points (Intermediate (23-32)).</strong> Au-dessus du seuil intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+   "presentable": null
+  }
+ },
+ {
+  "predictions": {
+   "syntax": {
+    "value": 40.0,
+    "unit": "points",
+    "band": "High (>=33)",
+    "bandIndex": 3
+   },
+   "territory": {
+    "left": 28.0,
+    "right": 12.0,
+    "unit": "points"
+   },
+   "severityHead": {
+    "class": "1-22",
+    "probabilities": {
+     "0": 0.1,
+     "1-22": 0.4,
+     "23-32": 0.3,
+     ">=33": 0.2
+    }
+   },
+   "intermediateToHigh": {
+    "positive": true,
+    "threshold": 16.979706,
+    "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+   }
+  },
+  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 40.0 points (High (>=33)) | left 28.0, right 12.0",
+  "modelRecommendations": {
+   "en": "<strong>Estimated modified SYNTAX 40.0 points (High (>=33)).</strong> Above the intermediate-to-high operating threshold. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+   "fr": "<strong>Score SYNTAX modifié estimé à 40.0 points (High (>=33)).</strong> Au-dessus du seuil intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+   "presentable": null
+  }
+ }
+]
