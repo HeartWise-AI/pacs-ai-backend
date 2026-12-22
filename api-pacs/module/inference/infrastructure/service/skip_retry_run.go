@@ -6,6 +6,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync"
 
 	"api-pacs/module/inference/domain/entity"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
@@ -22,20 +23,24 @@ import (
 func (service *InferenceCommandService) openSkipRetryRun(
 	ctx context.Context,
 	candidate entity.InferenceIngestionCandidate,
-	modelName string,
+	status entity.InferenceIngestionProcessingJobStatus,
 	data types.HandleStudyServiceProcessingCallback,
 ) (string, error) {
 	jobID := strings.TrimSpace(data.StudyServiceJobID)
 	if jobID == "" {
 		return "", nil
 	}
+	createdAt := data.JobCreatedAt
+	if createdAt == nil && status == entity.InferenceIngestionProcessingJobStatusQueued {
+		createdAt = data.OccurredAt
+	}
 	result, err := service.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, repositoryTypes.OpenSkipRetryRun{
 		TenantID:          candidate.TenantID,
 		StudyInstanceUID:  candidate.StudyInstanceUID,
 		CandidateID:       candidate.ID,
-		ModelName:         modelName,
 		StudyServiceJobID: jobID,
 		RetryOfJobID:      strings.TrimSpace(data.RetryOfJobID),
+		JobCreatedAt:      createdAt,
 		ExecutionID:       generateID(),
 	})
 	if err != nil {
@@ -56,25 +61,29 @@ func (service *InferenceCommandService) openSkipRetryRun(
 	return result.RunID, nil
 }
 
-// adoptSkipRetries applies the retries of skipped jobs among jobs, for those
-// whose callbacks were lost. A retry that cannot be applied does not stop the
-// others, nor the reconciliation of a run.
-func (service *InferenceCommandService) adoptSkipRetries(ctx context.Context, tenantID string, jobs []types.StudyServiceJob) {
+// adoptSkipRetries applies the retries of skipped jobs among the jobs
+// study-service lists for a candidate, for those whose callbacks were lost. A
+// retry that cannot be applied does not stop the others, nor the reconciliation
+// of a run; the first such error is returned.
+func (service *InferenceCommandService) adoptSkipRetries(ctx context.Context, tenantID, candidateID string, jobs []types.StudyServiceJob) error {
+	tenantID, candidateID = strings.TrimSpace(tenantID), strings.TrimSpace(candidateID)
+	var firstErr error
 	for _, job := range retriedJobsFirst(jobs) {
-		candidateID := trimmedPointerValue(job.CandidateID)
-		if trimmedPointerValue(job.RetryOfJobID) == "" || trimmedPointerValue(job.ProcessingRunID) != "" || candidateID == "" {
+		if trimmedPointerValue(job.RetryOfJobID) == "" || trimmedPointerValue(job.ProcessingRunID) != "" ||
+			trimmedPointerValue(job.CandidateID) != candidateID || callbackValueMismatch(trimmedPointerValue(job.TenantID), tenantID) {
 			continue
 		}
 		callback := reconciledStudyServiceCallback(candidateID, job)
-		if callback.TenantID == "" {
-			// The one the jobs were asked for.
-			callback.TenantID = tenantID
-		}
+		callback.TenantID = tenantID // the candidate must be of the tenant the jobs were asked for
 		if _, err := service.HandleStudyServiceProcessingCallback(ctx, callback); err != nil {
 			log.Printf("[Ingestion reconciliation worker] retried job not applied candidate_id=%s study_service_job_id=%s err=%v",
 				candidateID, strings.TrimSpace(job.JobID), err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
+	return firstErr
 }
 
 // retriedJobsFirst orders jobs by age, and each after the job it retries: the
@@ -111,19 +120,87 @@ func (service *InferenceCommandService) adoptSkipRetriesAfter(ctx context.Contex
 	if !strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusSkipped)) {
 		return
 	}
+	if err := service.adoptSkipRetriesOfCandidate(ctx, tenantID, candidateID); err != nil {
+		log.Printf("[Ingestion reconciliation worker] retried jobs not adopted candidate_id=%s err=%v", candidateID, err)
+	}
+}
+
+func (service *InferenceCommandService) adoptSkipRetriesOfCandidate(ctx context.Context, tenantID, candidateID string) error {
 	jobs, err := service.ProcessingDispatcherInterface.GetJobsByCandidate(ctx, tenantID, strings.TrimSpace(candidateID))
 	if err != nil {
-		log.Printf("[Ingestion reconciliation worker] jobs not listed candidate_id=%s err=%v", candidateID, err)
-		return
+		return err
 	}
-	service.adoptSkipRetries(ctx, tenantID, jobs)
+	return service.adoptSkipRetries(ctx, tenantID, candidateID, jobs)
+}
+
+const (
+	// skipRetryCandidatesPerCycle bounds the job listings one cycle asks for a tenant.
+	skipRetryCandidatesPerCycle = 25
+	// skipRetryDeadLetterAttempts is how many cycles a dead letter that cannot
+	// be applied is tried in: an hour with the default interval.
+	skipRetryDeadLetterAttempts = 12
+)
+
+// deadLetterMemory counts, per tenant, the failed attempts on each dead letter;
+// skipRetryDeadLetterAttempts means that it is done with. It holds only those
+// study-service still lists, at most one page (250) for each tenant. A restart
+// forgets it, which costs one more look at each.
+type deadLetterMemory struct {
+	mutex    sync.Mutex
+	attempts map[string]map[string]int
+}
+
+// open drops what is no longer listed and returns the others still to be
+// applied by candidate, the least tried first.
+func (memory *deadLetterMemory) open(tenantID string, listed []types.StudyServiceCallbackDeadLetter) (candidates []string, letters map[string][]string) {
+	memory.mutex.Lock()
+	defer memory.mutex.Unlock()
+	before, now := memory.attempts[tenantID], map[string]int{}
+	letters = map[string][]string{}
+	tried := map[string]int{}
+	for _, letter := range listed {
+		candidateID := strings.TrimSpace(letter.Payload.CandidateID)
+		if candidateID == "" || strings.TrimSpace(letter.Payload.RetryOfJobID) == "" || strings.TrimSpace(letter.Payload.ProcessingRunID) != "" {
+			continue
+		}
+		count := before[letter.DeadLetterID]
+		now[letter.DeadLetterID] = count
+		if count >= skipRetryDeadLetterAttempts {
+			continue
+		}
+		if _, found := letters[candidateID]; !found {
+			candidates = append(candidates, candidateID)
+			tried[candidateID] = count
+		}
+		letters[candidateID] = append(letters[candidateID], letter.DeadLetterID)
+		tried[candidateID] = min(tried[candidateID], count)
+	}
+	if memory.attempts == nil {
+		memory.attempts = map[string]map[string]int{}
+	}
+	memory.attempts[tenantID] = now
+	slices.SortStableFunc(candidates, func(a, b string) int { return tried[a] - tried[b] })
+	return candidates, letters
+}
+
+func (memory *deadLetterMemory) record(tenantID string, letterIDs []string, applied bool) {
+	memory.mutex.Lock()
+	defer memory.mutex.Unlock()
+	for _, id := range letterIDs {
+		if applied {
+			memory.attempts[tenantID][id] = skipRetryDeadLetterAttempts
+		} else {
+			memory.attempts[tenantID][id]++
+		}
+	}
 }
 
 // adoptUnreportedSkipRetries opens the run of each retry whose callbacks
 // study-service gave up on. Nothing else would: the skipped run is finished, so
 // the reconciler does not visit it, and the retry has no run to visit. Once per
-// cycle it reads the dead letters of each tenant, and asks for a job only when
-// its run is missing. A retry with a run is reconciled like any other.
+// cycle it reads the dead letters of each tenant, and lists the jobs of a
+// candidate only for dead letters it has not dealt with. The list also holds the
+// later retries of a chain, which were ignored while this one was unknown.
 func (service *InferenceCommandService) adoptUnreportedSkipRetries(ctx context.Context) {
 	tenants, err := service.InferenceProcessingRunRepositoryInterface.ListIngestionTenants(ctx)
 	if err != nil {
@@ -131,49 +208,21 @@ func (service *InferenceCommandService) adoptUnreportedSkipRetries(ctx context.C
 		return
 	}
 	for _, tenantID := range tenants {
-		if err := service.adoptUnreportedSkipRetriesOfTenant(ctx, tenantID); err != nil {
-			log.Printf("[Ingestion reconciliation worker] unreported retried jobs not read tenant_id=%s err=%v", tenantID, err)
-		}
-	}
-}
-
-func (service *InferenceCommandService) adoptUnreportedSkipRetriesOfTenant(ctx context.Context, tenantID string) error {
-	deadLetters, err := service.ProcessingDispatcherInterface.GetCallbackDeadLetters(ctx, tenantID)
-	if err != nil {
-		return err
-	}
-	runIDs := make([]string, 0)
-	jobIDByRun := map[string]string{}
-	for _, deadLetter := range deadLetters {
-		jobID := strings.TrimSpace(deadLetter.JobID)
-		runID := entity.SkipRetryRunID(jobID)
-		if _, listed := jobIDByRun[runID]; listed || jobID == "" || strings.TrimSpace(deadLetter.Payload.RetryOfJobID) == "" ||
-			strings.TrimSpace(deadLetter.Payload.ProcessingRunID) != "" {
-			continue
-		}
-		jobIDByRun[runID] = jobID
-		runIDs = append(runIDs, runID)
-	}
-	if len(runIDs) == 0 {
-		return nil
-	}
-	stored, err := service.InferenceProcessingRunRepositoryInterface.ListStoredProcessingRunIDs(ctx, tenantID, runIDs)
-	if err != nil {
-		return err
-	}
-	jobs := make([]types.StudyServiceJob, 0)
-	for _, runID := range runIDs {
-		if slices.Contains(stored, runID) {
-			continue
-		}
-		job, found, err := service.ProcessingDispatcherInterface.GetJobByID(ctx, tenantID, jobIDByRun[runID])
+		listed, err := service.ProcessingDispatcherInterface.GetCallbackDeadLetters(ctx, tenantID)
 		if err != nil {
-			return err
+			log.Printf("[Ingestion reconciliation worker] dead letters not read for retried jobs tenant_id=%s err=%v", tenantID, err)
+			continue
 		}
-		if found {
-			jobs = append(jobs, job)
+		candidates, letters := service.skipRetryDeadLetters.open(tenantID, listed)
+		for _, candidateID := range candidates[:min(len(candidates), skipRetryCandidatesPerCycle)] {
+			err := service.adoptSkipRetriesOfCandidate(ctx, tenantID, candidateID)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				log.Printf("[Ingestion reconciliation worker] retried jobs not adopted candidate_id=%s err=%v", candidateID, err)
+			}
+			service.skipRetryDeadLetters.record(tenantID, letters[candidateID], err == nil)
 		}
 	}
-	service.adoptSkipRetries(ctx, tenantID, jobs)
-	return nil
 }

@@ -287,6 +287,9 @@ type HandleStudyServiceProcessingCallback struct {
 	// RetryOfJobID is set when study-service started the job by itself for new
 	// series of a study it had skipped: the study-service job it retries.
 	RetryOfJobID string
+	// JobCreatedAt is known when the job was read from study-service; an event
+	// carries it only as the time of its first one (queued).
+	JobCreatedAt *time.Time
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {

@@ -217,9 +217,11 @@ type OpenSkipRetryRun struct {
 	TenantID          string
 	StudyInstanceUID  string
 	CandidateID       string
-	ModelName         string
 	StudyServiceJobID string
 	RetryOfJobID      string
+	// JobCreatedAt is when study-service started the retry. Without it, it is
+	// taken to be older than every run that follows the skipped one.
+	JobCreatedAt *time.Time
 	// ExecutionID is used when the run is created.
 	ExecutionID string
 }

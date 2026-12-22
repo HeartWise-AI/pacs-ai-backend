@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"sync"
@@ -51,12 +53,17 @@ func endExecution(t *testing.T, service *InferenceCommandService, runID, executi
 }
 
 func retryCallback(jobID, retryOf, status string, sequence int64) serviceTypes.HandleStudyServiceProcessingCallback {
-	return serviceTypes.HandleStudyServiceProcessingCallback{
+	callback := serviceTypes.HandleStudyServiceProcessingCallback{
 		CandidateID: "race-cand", PayloadCandidateID: "race-cand", TenantID: raceTenant, IngestionJobID: "race-job",
 		StudyInstanceUID: "6.1", ModelName: "EchoModel", ModelVersion: "2.0.0", Modality: "echocardiogram",
 		Status: status, StudyServiceJobID: jobID, RetryOfJobID: retryOf,
 		EventID: jobID + status, Sequence: &sequence,
 	}
+	if status == "queued" { // sent with the time the job was created
+		now := time.Now()
+		callback.OccurredAt = &now
+	}
+	return callback
 }
 
 type storedRun struct {
@@ -110,7 +117,7 @@ func TestRetryOfASkippedJobGetsItsOwnRunAgainstPostgreSQL(t *testing.T) {
 	require.Equal(t, "skipped", runs[0].Status, "the skipped execution stays final")
 	require.Equal(t, "NO_RESULT", *runs[0].Outcome)
 	retry := runs[1]
-	require.Equal(t, entity.SkipRetryRunID(retryJobID), retry.ID)
+	require.Equal(t, entity.SkipRetryRunID(raceTenant, retryJobID), retry.ID)
 	require.Equal(t, 2, retry.RunNumber)
 	require.Equal(t, "AUTO", retry.Trigger)
 	require.Nil(t, retry.RequestedBy, "no user, so no quota")
@@ -232,12 +239,12 @@ func TestRetryCallbackThatRetriesNoSkipAgainstPostgreSQL(t *testing.T) {
 		require.Equal(t, "ignored", result.Outcome)
 		require.Len(t, storedRuns(t, database), 1)
 	})
-	t.Run("an earlier retry that was never reported", func(t *testing.T) {
+	t.Run("a retried job that is unknown here", func(t *testing.T) {
 		database, service, _ := skipRetryFixture(t)
-		result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback(retryJobID, "lost-retry", "completed", 3))
+		result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback(retryJobID, "unreported-job", "completed", 3))
 		require.NoError(t, err)
-		require.Equal(t, "applied", result.Outcome)
-		require.Len(t, storedRuns(t, database), 2)
+		require.Equal(t, "ignored", result.Outcome, "though the model of the candidate was skipped")
+		require.Len(t, storedRuns(t, database), 1)
 	})
 	t.Run("the skip has not arrived yet, or the model ended otherwise", func(t *testing.T) {
 		database, service, _ := skipRetryFixture(t)
@@ -270,51 +277,186 @@ func TestRetryCallbackThatRetriesNoSkipAgainstPostgreSQL(t *testing.T) {
 	})
 }
 
-// Job IDs come from the caller: one that belongs elsewhere opens no run, and the
-// answer is the same as for an unknown one.
-func TestRetryCallbackThatNamesJobsOfAnotherTenantAgainstPostgreSQL(t *testing.T) {
-	database, service, _ := skipRetryFixture(t)
-	ctx := context.Background()
-	const other = "race-other-tenant"
-	clear := func() {
-		database.MustExec(`DELETE FROM ingestion_processing_runs WHERE tenant_id = $1`, other)
-		database.MustExec(`DELETE FROM ingestion_jobs WHERE tenant_id = $1`, other)
-	}
-	clear()
-	t.Cleanup(clear)
+const otherTenant = "race-other-tenant"
+
+// addCandidate adds a candidate whose EchoModel was skipped as jobID in a run of
+// its own.
+func addSkippedCandidate(t *testing.T, database *sqlx.DB, tenant, id, study string, runNumber int, jobID string) {
+	t.Helper()
 	database.MustExec(`
 		INSERT INTO ingestion_jobs (id, tenant_id, dicom_modality, container_id, model_id, model_name, model_version, modalities,
 			stability_minutes, recent_window_minutes, missing_polls_threshold, schedule_start_timestamp, schedule_end_timestamp, status)
-		SELECT 'race-other-job', $1, dicom_modality, container_id, model_id, model_name, model_version, modalities,
-			stability_minutes, recent_window_minutes, missing_polls_threshold, now(), now(), status FROM ingestion_jobs WHERE id = 'race-job'`, other)
+		SELECT $1, $2, dicom_modality, $1, $1, $1, model_version, modalities,
+			stability_minutes, recent_window_minutes, missing_polls_threshold, now(), now(), status FROM ingestion_jobs WHERE id = 'race-job'`, id, tenant)
 	database.MustExec(`
 		INSERT INTO ingestion_candidates (id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at, last_changed_at, status)
-		VALUES ('race-other-cand', $1, 'race-other-job', '6.9', now(), now(), now(), 'RETRIEVED')`, other)
+		VALUES ($1, $2, $1, $3, now(), now(), now(), 'RETRIEVED')`, id, tenant, study)
 	database.MustExec(`
-		INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
-		VALUES ('skip-retry-other-job-2', $1, '6.9', 1, 'AUTO', 'QUEUED')`, other)
+		INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase, outcome)
+		VALUES ($1, $2, $3, $4, 'AUTO', 'TERMINAL', 'NO_RESULT')`, id, tenant, study, runNumber)
 	database.MustExec(`
-		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, study_service_job_id)
-		VALUES ('race-other-x', 'skip-retry-other-job-2', 'race-other-cand', $1, 'EchoModel', 'queued', 'other-job-1')`, other)
+		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, study_service_job_id, completed_at)
+		VALUES ($1, $1, $1, $2, 'EchoModel', 'skipped', $3, now())`, id, tenant, jobID)
+}
 
-	for name, callback := range map[string]serviceTypes.HandleStudyServiceProcessingCallback{
-		"the run of the job exists for another tenant": retryCallback("other-job-2", "skipped-job", "completed", 3),
-		"the job is the job of another tenant":         retryCallback("other-job-1", "skipped-job", "completed", 3),
-		"the retried job is the job of another tenant": retryCallback(retryJobID, "other-job-1", "completed", 3),
-		"the retried job is the job itself":            retryCallback("skipped-job", "skipped-job", "completed", 3),
+func clearOtherTenant(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+	clear := func() {
+		database.MustExec(`DELETE FROM ingestion_processing_runs WHERE tenant_id = $1`, otherTenant)
+		database.MustExec(`DELETE FROM ingestion_jobs WHERE tenant_id = $1`, otherTenant)
+	}
+	clear()
+	t.Cleanup(clear)
+}
+
+func countRuns(t *testing.T, database *sqlx.DB, tenant string) (count int) {
+	t.Helper()
+	require.NoError(t, database.Get(&count, `SELECT COUNT(*) FROM ingestion_processing_runs WHERE tenant_id = $1`, tenant))
+	return count
+}
+
+func callbackOf(tenant, candidate, study, jobID, retryOf string) serviceTypes.HandleStudyServiceProcessingCallback {
+	callback := retryCallback(jobID, retryOf, "completed", 3)
+	callback.CandidateID, callback.PayloadCandidateID, callback.IngestionJobID = candidate, candidate, candidate
+	callback.TenantID, callback.StudyInstanceUID = tenant, study
+	return callback
+}
+
+// Job IDs come from the caller. One of another tenant or candidate is unknown
+// here, and one tenant can never take the run of another.
+func TestRetryCallbackIsScopedToItsCandidateAgainstPostgreSQL(t *testing.T) {
+	database, service, _ := skipRetryFixture(t)
+	ctx := context.Background()
+	clearOtherTenant(t, database)
+	addSkippedCandidate(t, database, otherTenant, "race-other-cand", "6.9", 1, "other-job-1")
+	addSkippedCandidate(t, database, raceTenant, "race-same-study", "6.1", 2, "same-study-job")
+
+	for _, test := range []struct{ name, jobID, retryOf string }{
+		{"the retried job is of another tenant", retryJobID, "other-job-1"},
+		{"the retried job is of another candidate of the study", retryJobID, "same-study-job"},
+		{"the retried job is the job itself", "skipped-job", "skipped-job"},
 	} {
-		result, err := service.HandleStudyServiceProcessingCallback(ctx, callback)
-		require.NoError(t, err, name)
-		require.Equal(t, "ignored", result.Outcome, name)
-		require.Len(t, storedRuns(t, database), 1, name)
+		result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback(test.jobID, test.retryOf, "completed", 3))
+		require.NoError(t, err, test.name)
+		require.Equal(t, "ignored", result.Outcome, test.name)
+		require.Equal(t, 2, countRuns(t, database, raceTenant), test.name)
 	}
 
-	// A listed job of another tenant is refused like a callback of one.
-	job := listedRetry(retryJobID, "skipped-job", "completed", 1)
-	tenant := other
-	job.TenantID = &tenant
-	service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{job})
-	require.Len(t, storedRuns(t, database), 1)
+	// A callback that names the job of another tenant does not keep that tenant
+	// from getting its run.
+	result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback("shared-job", "skipped-job", "running", 2))
+	require.NoError(t, err)
+	require.Equal(t, "ignored", result.Outcome, "a newer run exists, and this event does not say when the job was created")
+	result, err = service.HandleStudyServiceProcessingCallback(ctx, retryCallback("shared-job", "skipped-job", "queued", 1))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	result, err = service.HandleStudyServiceProcessingCallback(ctx, callbackOf(otherTenant, "race-other-cand", "6.9", "shared-job", "other-job-1"))
+	require.NoError(t, err)
+	require.Equal(t, "applied", result.Outcome)
+	require.Equal(t, 2, countRuns(t, database, otherTenant))
+
+	// The same job for another candidate of the study.
+	result, err = service.HandleStudyServiceProcessingCallback(ctx, callbackOf(raceTenant, "race-same-study", "6.1", "shared-job", "same-study-job"))
+	require.NoError(t, err)
+	require.Equal(t, "ignored", result.Outcome)
+}
+
+// The same job reported at once for two studies: the study lock covers neither.
+func TestRetryReportedForTwoStudiesAtOnceIsNoErrorAgainstPostgreSQL(t *testing.T) {
+	database, service, _ := skipRetryFixture(t)
+	service.WorklistNotificationPublisherInterface = nil
+	addSkippedCandidate(t, database, raceTenant, "race-two", "6.2", 1, "job-of-two")
+	// Holds the insertion of the first one, so that both have looked.
+	hold := database.MustBegin()
+	defer hold.Rollback()
+	hold.MustExec(`LOCK TABLE ingestion_processing_runs IN SHARE MODE`)
+	outcomes, errs := make([]string, 2), make([]error, 2)
+	var group sync.WaitGroup
+	for index, callback := range []serviceTypes.HandleStudyServiceProcessingCallback{
+		callbackOf(raceTenant, "race-two", "6.2", "shared-job", "job-of-two"), retryCallback("shared-job", "skipped-job", "completed", 3),
+	} {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			result, err := service.HandleStudyServiceProcessingCallback(context.Background(), callback)
+			outcomes[index], errs[index] = result.Outcome, err
+		}()
+	}
+	require.Eventually(t, func() bool {
+		var waiting int
+		require.NoError(t, database.Get(&waiting, `
+			SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+			  AND query LIKE '%INSERT INTO ingestion_processing_runs%'`))
+		return waiting == 2
+	}, 5*time.Second, 5*time.Millisecond)
+	require.NoError(t, hold.Commit())
+	group.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	require.ElementsMatch(t, []string{"applied", "ignored"}, outcomes)
+}
+
+// The reconciler asked for the jobs of one candidate of one tenant.
+func TestAdoptionKeepsToTheRequestedCandidateAgainstPostgreSQL(t *testing.T) {
+	database, service, _ := skipRetryFixture(t)
+	ctx := context.Background()
+	clearOtherTenant(t, database)
+	addSkippedCandidate(t, database, otherTenant, "race-other-cand", "6.9", 1, "other-job-1")
+	foreign := listedRetry("retry-9", "other-job-1", "completed", 1)
+	tenant, candidate := otherTenant, "race-other-cand"
+	foreign.TenantID, foreign.CandidateID, foreign.StudyInstanceUID = &tenant, &candidate, "6.9"
+	unnamed := foreign
+	unnamed.TenantID = nil
+	jobs := []serviceTypes.StudyServiceJob{foreign, unnamed}
+
+	require.NoError(t, service.adoptSkipRetries(ctx, raceTenant, "race-cand", jobs))
+	require.Error(t, service.adoptSkipRetries(ctx, raceTenant, "race-other-cand", jobs), "a candidate of another tenant")
+	require.Equal(t, 1, countRuns(t, database, otherTenant))
+	require.NoError(t, service.adoptSkipRetries(ctx, otherTenant, "race-other-cand", jobs))
+	require.Equal(t, 2, countRuns(t, database, otherTenant))
+}
+
+// A retry that becomes known late does not take the place of a newer run.
+func TestLateRetryDoesNotReplaceANewerRunAgainstPostgreSQL(t *testing.T) {
+	ctx := context.Background()
+	before, after := time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
+	for _, test := range []struct {
+		name, trigger, model, status, phase string
+		outcome                             any
+		createdAt                           *time.Time
+		opened                              bool
+	}{
+		{"older than a reprocess that gave a result", "MANUAL_REPROCESS", "EchoModel", "completed", "TERMINAL", "SUCCESS", &before, false},
+		{"older than a viewer run that computes", "VIEWER_REQUEST", "EchoModel", "running", "PROCESSING", nil, &before, false},
+		{"older than a run of another model", "VIEWER_REQUEST", "OtherModel", "completed", "TERMINAL", "SUCCESS", &before, false},
+		{"of unknown age", "MANUAL_REPROCESS", "OtherModel", "completed", "TERMINAL", "SUCCESS", nil, false},
+		{"newer, but the model has its result", "VIEWER_REQUEST", "EchoModel", "completed", "TERMINAL", "SUCCESS", &after, false},
+		{"newer than a run of another model", "VIEWER_REQUEST", "OtherModel", "completed", "TERMINAL", "SUCCESS", &after, true},
+		{"newer than a run that failed", "MANUAL_REPROCESS", "EchoModel", "failed", "TERMINAL", "FAILED", &after, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database, service, _ := skipRetryFixture(t)
+			database.MustExec(`
+				INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase, outcome)
+				VALUES ('race-newer', $1, '6.1', 2, $2, $3, $4)`, raceTenant, test.trigger, test.phase, test.outcome)
+			database.MustExec(`
+				INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, completed_at)
+				VALUES ('race-newer-x', 'race-newer', 'race-cand', $1, $2, $3, CASE WHEN $4 THEN now() END)`,
+				raceTenant, test.model, test.status, test.phase == "TERMINAL")
+			candidate := func() (status string) {
+				require.NoError(t, database.Get(&status, `SELECT processing_status FROM ingestion_candidates WHERE id = 'race-cand'`))
+				return status
+			}
+			status := candidate()
+			retry := listedRetry("late-retry", "skipped-job", "failed", 1)
+			retry.CreatedAt = test.createdAt
+			require.NoError(t, service.adoptSkipRetries(ctx, raceTenant, "race-cand", []serviceTypes.StudyServiceJob{retry}))
+			require.Equal(t, test.opened, countRuns(t, database, raceTenant) == 3)
+			if !test.opened {
+				require.Equal(t, status, candidate())
+			}
+		})
+	}
 }
 
 // study-service answered the dispatch of a later run with the retry itself.
@@ -345,92 +487,134 @@ func listedRetry(jobID, retryOf, status string, minute int) serviceTypes.StudySe
 	}
 }
 
-// Of a chain of retries the last one is the state of the study, in whatever
-// order they become known.
+// Of a chain of retries the last one is the state of the study.
 func TestChainOfRetriesEndsWithTheLastOneAgainstPostgreSQL(t *testing.T) {
 	ctx := context.Background()
-	second, third := listedRetry("retry-2", "skipped-job", "skipped", 2), listedRetry("retry-3", "retry-2", "completed", 3)
-	latestIs := func(t *testing.T, database *sqlx.DB, count int) {
+	second, third := listedRetry("retry-2", "skipped-job", "skipped", 2), listedRetry("a-retry-3", "retry-2", "completed", 2)
+	latestIs := func(t *testing.T, database *sqlx.DB) {
 		t.Helper()
 		runs := storedRuns(t, database)
-		require.Len(t, runs, count)
-		require.Equal(t, "skip-retry-retry-3", runs[count-1].ID)
-		require.Equal(t, "SUCCESS", *runs[count-1].Outcome)
+		require.Len(t, runs, 3)
+		require.Equal(t, "a-retry-3", *runs[2].JobID)
+		require.Equal(t, "SUCCESS", *runs[2].Outcome)
 		var status string
 		require.NoError(t, database.Get(&status, `SELECT processing_status FROM ingestion_candidates WHERE id = 'race-cand'`))
 		require.Equal(t, "completed", status)
 	}
-	t.Run("listed newest first", func(t *testing.T) {
-		database, service, _ := skipRetryFixture(t)
-		service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{third, second})
-		latestIs(t, database, 3)
-	})
 	t.Run("listed newest first, created at the same time", func(t *testing.T) {
 		database, service, _ := skipRetryFixture(t)
-		late := listedRetry("a-retry-3", "retry-2", "completed", 2)
-		service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{late, second})
-		runs := storedRuns(t, database)
-		require.Equal(t, "skip-retry-a-retry-3", runs[2].ID)
+		require.NoError(t, service.adoptSkipRetries(ctx, raceTenant, "race-cand", []serviceTypes.StudyServiceJob{third, second}))
+		latestIs(t, database)
 	})
-	t.Run("the middle one becomes known last", func(t *testing.T) {
+	t.Run("a second retry of the first one", func(t *testing.T) {
 		database, service, _ := skipRetryFixture(t)
-		service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{third})
-		service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{second})
-		latestIs(t, database, 2)
+		require.NoError(t, service.adoptSkipRetries(ctx, raceTenant, "race-cand", []serviceTypes.StudyServiceJob{third, second}))
+		again := listedRetry("retry-9", "skipped-job", "failed", 9)
+		require.NoError(t, service.adoptSkipRetries(ctx, raceTenant, "race-cand", []serviceTypes.StudyServiceJob{again}))
+		latestIs(t, database)
 	})
-	t.Run("the middle one was made while study-service did not report retries", func(t *testing.T) {
+	t.Run("the middle one is reported by a dead letter only", func(t *testing.T) {
 		database, service, _ := skipRetryFixture(t)
-		unreported := second
-		unreported.CandidateID = nil
-		service.adoptSkipRetries(ctx, raceTenant, []serviceTypes.StudyServiceJob{third, unreported})
-		latestIs(t, database, 2)
-	})
-	t.Run("an unreported middle one while the model runs", func(t *testing.T) {
-		database, service, _ := skipRetryFixture(t)
-		database.MustExec(`
-			INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
-			VALUES ('race-later', $1, '6.1', 2, 'AUTO', 'PROCESSING')`, raceTenant)
-		database.MustExec(`
-			INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, study_service_job_id)
-			VALUES ('race-later-x', 'race-later', 'race-cand', $1, 'EchoModel', 'running', 'later-job')`, raceTenant)
-		result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback("retry-3", "retry-2", "completed", 3))
-		require.NoError(t, err, "nothing to wait for: no error, or it would be sent again for nothing")
-		require.Equal(t, "ignored", result.Outcome)
+		result, err := service.HandleStudyServiceProcessingCallback(ctx, retryCallback("a-retry-3", "retry-2", "completed", 3))
+		require.NoError(t, err)
+		require.Equal(t, "ignored", result.Outcome, "what it retries is unknown")
+		service.ProcessingDispatcherInterface = &deadLetterDispatcher{
+			letters: map[string][]serviceTypes.StudyServiceCallbackDeadLetter{raceTenant: {retryDeadLetter("letter-1", "retry-2", "race-cand")}},
+			jobs:    map[string][]serviceTypes.StudyServiceJob{"race-cand": {third, second}},
+		}
+		service.adoptUnreportedSkipRetries(ctx)
+		latestIs(t, database)
 	})
 }
 
+type deadLetterDispatcher struct {
+	reconciliationWorkerDispatcher
+	letters map[string][]serviceTypes.StudyServiceCallbackDeadLetter
+	jobs    map[string][]serviceTypes.StudyServiceJob
+	failing map[string]bool
+	listed  []string
+}
+
+func (dispatcher *deadLetterDispatcher) GetCallbackDeadLetters(_ context.Context, tenantID string) ([]serviceTypes.StudyServiceCallbackDeadLetter, error) {
+	return dispatcher.letters[tenantID], nil
+}
+
+func (dispatcher *deadLetterDispatcher) GetJobsByCandidate(_ context.Context, _, candidateID string) ([]serviceTypes.StudyServiceJob, error) {
+	dispatcher.listed = append(dispatcher.listed, candidateID)
+	if dispatcher.failing[candidateID] {
+		return nil, errors.New("study-service answered 500")
+	}
+	return dispatcher.jobs[candidateID], nil
+}
+
+func retryDeadLetter(id, jobID, candidateID string) serviceTypes.StudyServiceCallbackDeadLetter {
+	return serviceTypes.StudyServiceCallbackDeadLetter{DeadLetterID: id, JobID: jobID, Payload: serviceTypes.StudyServiceCallbackDeadLetterPayload{
+		CandidateID: candidateID, ModelName: "EchoModel", RetryOfJobID: "skipped-job",
+	}}
+}
+
 // The skipped run ended long ago and every callback of its retry was lost: only
-// the dead letters of study-service still know of it.
+// the dead letters of study-service still know of it. One that opens no run is
+// looked at once, and one that cannot be read does not hold up the others.
 func TestReconcilerAdoptsARetryAfterItsSkippedRunHasEndedAgainstPostgreSQL(t *testing.T) {
 	database, service, _ := skipRetryFixture(t)
-	deadLetter := func(jobID, retryOf string) serviceTypes.StudyServiceCallbackDeadLetter {
-		return serviceTypes.StudyServiceCallbackDeadLetter{JobID: jobID, Payload: serviceTypes.StudyServiceCallbackDeadLetterPayload{
-			CandidateID: "race-cand", ModelName: "EchoModel", RetryOfJobID: retryOf,
-		}}
-	}
-	dispatcher := &reconciliationWorkerDispatcher{
-		jobsByID: map[string]serviceTypes.StudyServiceJob{
-			"retry-2": listedRetry("retry-2", "skipped-job", "skipped", 2),
-			"retry-3": listedRetry("retry-3", "retry-2", "completed", 3),
+	addSkippedCandidate(t, database, raceTenant, "race-ignored", "6.3", 1, "ignored-1")
+	tenant, ignored := raceTenant, "race-ignored"
+	unknown := listedRetry("ignored-3", "ignored-2", "completed", 3)
+	unknown.TenantID, unknown.CandidateID, unknown.StudyInstanceUID = &tenant, &ignored, "6.3"
+	other := retryDeadLetter("letter-0", "other-job", "race-not-a-retry")
+	other.Payload.RetryOfJobID = ""
+	dispatcher := &deadLetterDispatcher{
+		letters: map[string][]serviceTypes.StudyServiceCallbackDeadLetter{raceTenant: {
+			other, retryDeadLetter("letter-1", "broken", "race-broken"), retryDeadLetter("letter-2", "ignored-3", ignored),
+			retryDeadLetter("letter-3", "retry-2", "race-cand"), retryDeadLetter("letter-4", "retry-2", "race-cand"),
+		}},
+		jobs: map[string][]serviceTypes.StudyServiceJob{
+			"race-cand": {listedRetry("retry-2", "skipped-job", "completed", 2)}, ignored: {unknown},
 		},
-		deadLetters: []serviceTypes.StudyServiceCallbackDeadLetter{
-			deadLetter("retry-3", "retry-2"), deadLetter("retry-3", "retry-2"), deadLetter("retry-2", "skipped-job"), deadLetter("other-job", ""),
-		},
+		failing: map[string]bool{"race-broken": true},
 	}
 	service.ProcessingDispatcherInterface = dispatcher
-	require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+	cycle := func() []string {
+		dispatcher.listed = nil
+		require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+		return dispatcher.listed
+	}
+	require.ElementsMatch(t, []string{"race-broken", ignored, "race-cand"}, cycle())
 	runs := storedRuns(t, database)
 	require.Len(t, runs, 3)
-	require.Equal(t, "skip-retry-retry-3", runs[2].ID)
-	require.Equal(t, "SUCCESS", *runs[2].Outcome)
-	asked := len(dispatcher.jobIDCalls)
-	require.Contains(t, dispatcher.jobIDCalls, raceTenant+":retry-3")
-	require.NotContains(t, dispatcher.jobIDCalls, raceTenant+":other-job")
+	require.Equal(t, 3, countRuns(t, database, raceTenant))
+	var outcome string
+	require.NoError(t, database.Get(&outcome, `SELECT outcome FROM ingestion_processing_runs WHERE id = $1`, entity.SkipRetryRunID(raceTenant, "retry-2")))
+	require.Equal(t, "SUCCESS", outcome)
 
-	// The dead letters stay in study-service; a retry with a run costs nothing more.
-	require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
-	require.Len(t, dispatcher.jobIDCalls, asked)
-	require.Len(t, storedRuns(t, database), 3)
+	for range skipRetryDeadLetterAttempts - 1 {
+		require.Equal(t, []string{"race-broken"}, cycle(), "only what failed is tried again")
+	}
+	require.Empty(t, cycle(), "and not for ever")
+
+	// A new dead letter is looked at whatever happened to the older ones.
+	dispatcher.letters[raceTenant] = append(dispatcher.letters[raceTenant][:1], retryDeadLetter("letter-5", "ignored-3", ignored))
+	require.Equal(t, []string{ignored}, cycle())
+	require.Len(t, service.skipRetryDeadLetters.attempts[raceTenant], 1, "nothing is kept of what is no longer listed")
+}
+
+// Many dead letters that fail take turns with the others, a bounded number each cycle.
+func TestDeadLettersOfRetriesTakeTurns(t *testing.T) {
+	var letters []serviceTypes.StudyServiceCallbackDeadLetter
+	for index := range 60 {
+		letters = append(letters, retryDeadLetter(fmt.Sprintf("letter-%d", index), "job", fmt.Sprintf("candidate-%02d", index)))
+	}
+	memory := &deadLetterMemory{}
+	seen := map[string]bool{}
+	for range 3 {
+		candidates, byCandidate := memory.open("tenant-a", letters)
+		for _, candidate := range candidates[:skipRetryCandidatesPerCycle] {
+			seen[candidate] = true
+			memory.record("tenant-a", byCandidate[candidate], false)
+		}
+	}
+	require.Len(t, seen, 60)
 }
 
 type candidateJobsDispatcher struct {
@@ -495,7 +679,7 @@ func reconcilerAdoptsTheRetry(t *testing.T, storedJobID bool) {
 
 	retry.Status = "completed"
 	dispatcher.jobsByID[retryJobID] = retry
-	reconcile(entity.SkipRetryRunID(retryJobID))
+	reconcile(entity.SkipRetryRunID(raceTenant, retryJobID))
 	runs = storedRuns(t, database)
 	require.Len(t, runs, 3)
 	require.Equal(t, "completed", runs[2].Status)
@@ -505,7 +689,7 @@ func reconcilerAdoptsTheRetry(t *testing.T, storedJobID bool) {
 // The job of a retry does not name its run: the viewer finds the run by the job.
 func TestViewerResultOfASkipRetryNamesItsRun(t *testing.T) {
 	service, provider, runs := viewerResultsService()
-	runID, jobID, retryOf := entity.SkipRetryRunID("job-2"), "job-2", "job-1"
+	runID, jobID, retryOf := entity.SkipRetryRunID("tenant-a", "job-2"), "job-2", "job-1"
 	runs.runs[runID] = entity.InferenceIngestionProcessingRun{
 		ID: runID, TenantID: "tenant-a", StudyInstanceUID: "1.2.3", RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto,
 	}
@@ -537,7 +721,7 @@ func TestExecutionResultOfASkipRetryIsBoundByItsJob(t *testing.T) {
 
 	other := "another-run"
 	dispatcher.job.ProcessingRunID = &other
-	input.RunID = entity.SkipRetryRunID("python-job-1")
+	input.RunID = entity.SkipRetryRunID("tenant-a", "python-job-1")
 	results.run.ID, results.execution.ProcessingRunID = input.RunID, &input.RunID
 	_, err = service.GetProcessingRunExecutionResult(context.Background(), input)
 	require.Error(t, err, "the job names another run")

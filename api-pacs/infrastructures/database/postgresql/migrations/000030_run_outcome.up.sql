@@ -32,6 +32,9 @@ SET LOCAL lock_timeout = '5s';
 UPDATE ingestion_processing_runs
 SET outcome = NULL, version = version + 1
 WHERE phase <> 'TERMINAL' AND outcome IS NOT NULL;
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 WITH counts AS (
     SELECT processing_run_id AS run_id,
@@ -188,30 +191,71 @@ CREATE TRIGGER trigger_refresh_candidate_rollup_from_run
 COMMIT;
 
 -- 4. Candidates whose status is not that of their latest run, and only those.
+--    They are looked for without a lock. Then a tenth of them at a time is
+--    locked, in the order the trigger uses, and their runs are read again: a run
+--    that ended meanwhile counts. Only events of those candidates wait.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-SELECT COUNT(func_refresh_inference_ingestion_candidate_processing_rollup(stale.id)::text)
-FROM (
-    SELECT candidates.id
-    FROM ingestion_candidates candidates
+CREATE TEMP TABLE stale_candidates AS
+SELECT candidates.id, NTILE(10) OVER (ORDER BY candidates.id) AS tenth
+FROM ingestion_candidates candidates
+CROSS JOIN LATERAL (
+    SELECT runs.phase, runs.outcome
+    FROM ingestion_processing_runs runs
+    WHERE runs.tenant_id = candidates.tenant_id
+      AND runs.study_instance_uid = candidates.study_instance_uid
+      AND EXISTS (
+          SELECT 1 FROM ingestion_processing_jobs jobs
+          WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+    ORDER BY runs.run_number DESC
+    LIMIT 1
+) latest
+WHERE candidates.processing_status IS DISTINCT FROM func_candidate_status_from_run(latest.phase, latest.outcome);
+ANALYZE stale_candidates;
+CREATE FUNCTION pg_temp.refresh_stale_candidates(p_tenth integer) RETURNS void AS $$
+BEGIN
+    PERFORM candidates.id FROM ingestion_candidates candidates
+    JOIN stale_candidates stale USING (id)
+    WHERE stale.tenth = p_tenth
+    ORDER BY candidates.id
+    FOR NO KEY UPDATE OF candidates;
+    UPDATE ingestion_candidates candidates
+    SET processing_status = latest.status, processing_status_at = CURRENT_TIMESTAMP
+    FROM stale_candidates stale
+    JOIN ingestion_candidates own ON own.id = stale.id
     CROSS JOIN LATERAL (
-        SELECT runs.phase, runs.outcome
+        SELECT func_candidate_status_from_run(runs.phase, runs.outcome) AS status
         FROM ingestion_processing_runs runs
-        WHERE runs.tenant_id = candidates.tenant_id
-          AND runs.study_instance_uid = candidates.study_instance_uid
+        WHERE runs.tenant_id = own.tenant_id
+          AND runs.study_instance_uid = own.study_instance_uid
           AND EXISTS (
               SELECT 1 FROM ingestion_processing_jobs jobs
-              WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+              WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = own.id)
         ORDER BY runs.run_number DESC
         LIMIT 1
     ) latest
-    WHERE candidates.processing_status IS DISTINCT FROM func_candidate_status_from_run(latest.phase, latest.outcome)
-    ORDER BY candidates.id
-) stale;
+    WHERE candidates.id = stale.id AND stale.tenth = p_tenth
+      AND candidates.processing_status IS DISTINCT FROM latest.status;
+END;
+$$ LANGUAGE plpgsql SET lock_timeout = '5s';
+COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(1); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(2); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(3); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(4); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(5); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(6); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(7); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(8); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(9); COMMIT;
+BEGIN; SELECT pg_temp.refresh_stale_candidates(10); COMMIT;
+BEGIN;
+DROP FUNCTION pg_temp.refresh_stale_candidates(integer);
+DROP TABLE stale_candidates;
 COMMIT;
 
 -- 5. A skipped study that study-service runs again by itself gets a run of its
---    own (id skip-retry-<job>, entity.SkipRetryRunID), because the skipped
+--    own (id skip-retry-<hash>, entity.SkipRetryRunID), because the skipped
 --    execution is final. It holds one model, and its study may have another
 --    study-wide run open, or several retries, so like a viewer run it does not
 --    count as the study's one open run. The build holds back writes to the runs,
@@ -236,15 +280,4 @@ LOCK TABLE ingestion_processing_runs IN ACCESS EXCLUSIVE MODE;
 DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
 ALTER INDEX uq_ingestion_processing_runs_active_study_new
     RENAME TO uq_inference_ingestion_processing_runs_active_study;
-COMMIT;
-
--- 6. The execution of a study-service job, looked up for a retry whatever its
---    tenant and candidate. Same limits as the index above.
-BEGIN;
-SET LOCAL lock_timeout = '5s';
-LOCK TABLE ingestion_processing_jobs IN SHARE MODE;
-SET LOCAL statement_timeout = '2s';
-CREATE INDEX IF NOT EXISTS idx_ingestion_processing_jobs_study_service_job
-    ON ingestion_processing_jobs (study_service_job_id)
-    WHERE study_service_job_id IS NOT NULL;
 COMMIT;

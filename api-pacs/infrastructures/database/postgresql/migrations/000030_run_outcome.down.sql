@@ -11,7 +11,6 @@ COMMIT;
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 LOCK TABLE ingestion_processing_runs IN EXCLUSIVE MODE;
-SET LOCAL statement_timeout = '2s';
 CREATE TEMP TABLE conflicting_skip_retries AS
 SELECT retry.id FROM ingestion_processing_runs retry
 WHERE retry.id LIKE 'skip-retry-%' AND retry.phase <> 'TERMINAL'
@@ -39,11 +38,6 @@ LOCK TABLE ingestion_processing_runs IN ACCESS EXCLUSIVE MODE;
 DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
 ALTER INDEX uq_ingestion_processing_runs_active_study_old
     RENAME TO uq_inference_ingestion_processing_runs_active_study;
-COMMIT;
-
-BEGIN;
-SET LOCAL lock_timeout = '5s';
-DROP INDEX IF EXISTS idx_ingestion_processing_jobs_study_service_job;
 COMMIT;
 
 BEGIN;

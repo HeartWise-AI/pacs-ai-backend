@@ -1,7 +1,9 @@
 package entity
 
 import (
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -127,9 +129,12 @@ func (entity *InferenceIngestionProcessingRun) IsUserCancelled() bool {
 const skipRetryRunIDPrefix = "skip-retry-"
 
 // SkipRetryRunID is the ID of the run of a study-service job that retries a
-// skipped one: one job, one run, however often the job is reported.
-func SkipRetryRunID(studyServiceJobID string) string {
-	return skipRetryRunIDPrefix + strings.TrimSpace(studyServiceJobID)
+// skipped one: one job, one run, however often the job is reported. Run IDs are
+// unique across tenants, so the tenant is part of what it derives from: a job ID
+// reported for one tenant can never take the run of another.
+func SkipRetryRunID(tenantID, studyServiceJobID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(tenantID) + "\x1f" + strings.TrimSpace(studyServiceJobID)))
+	return skipRetryRunIDPrefix + hex.EncodeToString(sum[:16])
 }
 
 // IsSkipRetry reports whether study-service started the run by itself for a

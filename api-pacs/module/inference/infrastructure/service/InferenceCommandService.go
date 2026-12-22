@@ -80,6 +80,9 @@ type InferenceCommandService struct {
 	PredictDownloadLimits                   PredictDownloadLimits
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
+	// skipRetryDeadLetters is what the reconciler has done with the dead letters
+	// of retried jobs.
+	skipRetryDeadLetters deadLetterMemory
 	// MedLog records direct /predict executions and internal gateway calls in
 	// the AI usage log. Jobs are logged by the database trigger of migration
 	// 000019. Nil skips it.
@@ -607,7 +610,7 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 
 	processingRunID := strings.TrimSpace(data.ProcessingRunID)
 	if processingRunID == "" && strings.TrimSpace(data.RetryOfJobID) != "" {
-		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, modelName, data); err != nil {
+		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, status, data); err != nil {
 			return types.HandleStudyServiceProcessingCallbackResult{}, err
 		}
 		if processingRunID == "" {
@@ -1874,7 +1877,7 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 			repaired = true
 		}
 	}
-	service.adoptSkipRetries(ctx, candidate.TenantID, jobs)
+	_ = service.adoptSkipRetries(ctx, candidate.TenantID, candidate.ID, jobs)
 
 	return matched, repaired, nil
 }
@@ -2112,6 +2115,7 @@ func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJo
 		TenantID:          trimmedPointerValue(job.TenantID),
 		RequestID:         fmt.Sprintf("reconcile:%s:%s", candidateID, strings.TrimSpace(job.JobID)),
 		RetryOfJobID:      trimmedPointerValue(job.RetryOfJobID),
+		JobCreatedAt:      job.CreatedAt,
 		StudyInstanceUID:  strings.TrimSpace(job.StudyInstanceUID),
 		ModelName:         strings.TrimSpace(job.ModelName),
 		ModelVersion:      trimmedPointerValue(job.ModelVersion),

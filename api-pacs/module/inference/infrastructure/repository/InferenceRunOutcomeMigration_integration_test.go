@@ -18,7 +18,7 @@ const runOutcomeMigration = "../../../../infrastructures/database/postgresql/mig
 func migrationSQL(t *testing.T, direction, from, to string) string {
 	t.Helper()
 	script := migrationPart(t, direction, from, to)
-	return regexp.MustCompile(`(?m)^(BEGIN|COMMIT);$`).ReplaceAllString(script, "")
+	return regexp.MustCompile(`(?m)^BEGIN;|COMMIT;$`).ReplaceAllString(script, "")
 }
 
 func migrationPart(t *testing.T, direction, from, to string) string {

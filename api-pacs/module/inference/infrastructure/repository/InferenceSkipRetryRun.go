@@ -6,14 +6,10 @@ import (
 	"errors"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/lib/pq"
 
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository/types"
 )
-
-// maximumProcessingRunIDLength is the size of ingestion_processing_runs.id.
-const maximumProcessingRunIDLength = 50
 
 // OpenSkipRetryRun opens the run of a study-service job that runs a skipped
 // execution again. The skipped execution is final and is not touched. The run is
@@ -21,17 +17,15 @@ const maximumProcessingRunIDLength = 50
 // nobody asked for this one, so it uses nobody's quota. It keeps the origin of
 // an automatic run. Its one execution is bound to the job from the start.
 //
-// The run ID derives from the job ID, so a job reported twice, or by a callback
-// and the reconciler at once, opens one run. A job or a retried job that belongs
-// to another tenant or candidate opens none, and the answer does not tell which.
+// The run ID derives from the tenant and the job, so a job reported twice, or by
+// a callback and the reconciler at once, opens one run. Jobs are looked up among
+// the executions of the candidate only: one that belongs to another candidate or
+// tenant is unknown here, like one that never existed.
 func (repository *InferenceProcessingRunRepository) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
 	if data.StudyServiceJobID == data.RetryOfJobID {
 		return types.OpenSkipRetryRunResult{Reason: "it names itself as the retried job"}, nil
 	}
-	runID := entity.SkipRetryRunID(data.StudyServiceJobID)
-	if len(runID) > maximumProcessingRunIDLength {
-		return types.OpenSkipRetryRunResult{Reason: "its job ID is too long"}, nil
-	}
+	runID := entity.SkipRetryRunID(data.TenantID, data.StudyServiceJobID)
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
 		return types.OpenSkipRetryRunResult{}, processingRunError(err)
@@ -65,12 +59,22 @@ func (repository *InferenceProcessingRunRepository) OpenSkipRetryRun(ctx context
 	`, data.TenantID, data.StudyInstanceUID); err != nil {
 		return types.OpenSkipRetryRunResult{}, processingRunError(err)
 	}
-	if _, err = tx.ExecContext(ctx, `
+	inserted, err := tx.ExecContext(ctx, `
 		INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
 		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (id) DO NOTHING
 	`, runID, data.TenantID, data.StudyInstanceUID, runNumber,
-		entity.InferenceIngestionProcessingRunTriggerAuto, entity.InferenceIngestionProcessingRunPhaseQueued); err != nil {
+		entity.InferenceIngestionProcessingRunTriggerAuto, entity.InferenceIngestionProcessingRunPhaseQueued)
+	if err != nil {
 		return types.OpenSkipRetryRunResult{}, processingRunError(err)
+	}
+	if rows, rowsErr := inserted.RowsAffected(); rowsErr != nil {
+		return types.OpenSkipRetryRunResult{}, processingRunError(rowsErr)
+	} else if rows == 0 {
+		// The study lock does not cover another study of the tenant, for which
+		// the same job was reported at the same time.
+		result, err = findSkipRetryRun(ctx, tx, runID, data)
+		return result, processingRunError(err)
 	}
 	// Before the execution: the AI usage log trigger reads the origin when the
 	// execution is inserted.
@@ -98,85 +102,66 @@ func (repository *InferenceProcessingRunRepository) OpenSkipRetryRun(ctx context
 	return types.OpenSkipRetryRunResult{RunID: runID, Created: true}, nil
 }
 
-// findSkipRetryRun returns the run that already holds the job: its own, or one
-// whose dispatch study-service answered with this job. Its result is empty when
-// there is none.
+// findSkipRetryRun returns the run that already holds the job for the candidate:
+// its own, or one whose dispatch study-service answered with this job. Its
+// result is empty when there is none.
 func findSkipRetryRun(ctx context.Context, tx *sqlx.Tx, runID string, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
-	var holder struct {
-		RunID *string `db:"run_id"`
-		Own   bool    `db:"own"`
-	}
-	// Not limited to the tenant: run IDs are unique across tenants, and a job
-	// of another tenant or candidate must not get a run here.
+	var holder string
 	err := tx.GetContext(ctx, &holder, `
-		SELECT id AS run_id, tenant_id = $2 AND study_instance_uid = $3 AS own
-		FROM ingestion_processing_runs WHERE id = $1
-	`, runID, data.TenantID, data.StudyInstanceUID)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.GetContext(ctx, &holder, `
-			SELECT jobs.processing_run_id AS run_id,
-				jobs.tenant_id = $2 AND jobs.candidate_id = $3 AND jobs.processing_run_id IS NOT NULL AS own
-			FROM ingestion_processing_jobs jobs
-			LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
-			WHERE jobs.study_service_job_id = $1
-			ORDER BY own DESC, runs.run_number DESC NULLS LAST
-			LIMIT 1
-		`, data.StudyServiceJobID, data.TenantID, data.CandidateID)
+		SELECT runs.id FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
+		WHERE jobs.candidate_id = $1 AND jobs.tenant_id = $2 AND jobs.study_service_job_id = $3
+		ORDER BY runs.id = $4 DESC, runs.run_number DESC
+		LIMIT 1
+	`, data.CandidateID, data.TenantID, data.StudyServiceJobID, runID)
+	if err == nil {
+		return types.OpenSkipRetryRunResult{RunID: holder}, nil
 	}
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return types.OpenSkipRetryRunResult{}, nil
-	case err != nil:
+	if !errors.Is(err, sql.ErrNoRows) {
 		return types.OpenSkipRetryRunResult{}, err
-	case !holder.Own:
-		return types.OpenSkipRetryRunResult{Reason: "the job is already known elsewhere"}, nil
 	}
-	return types.OpenSkipRetryRunResult{RunID: *holder.RunID}, nil
+	var elsewhere bool
+	if err = tx.GetContext(ctx, &elsewhere, `
+		SELECT EXISTS (SELECT 1 FROM ingestion_processing_runs WHERE id = $1 AND tenant_id = $2)
+	`, runID, data.TenantID); err != nil {
+		return types.OpenSkipRetryRunResult{}, err
+	}
+	if elsewhere {
+		return types.OpenSkipRetryRunResult{Reason: "the job has a run for another candidate"}, nil
+	}
+	return types.OpenSkipRetryRunResult{}, nil
 }
 
 type retriedExecution struct {
 	ModelName  string                                         `db:"model_name"`
 	Status     entity.InferenceIngestionProcessingJobStatus   `db:"status"`
-	Own        bool                                           `db:"own"`
 	RunID      *string                                        `db:"run_id"`
 	RunNumber  int                                            `db:"run_number"`
 	RunTrigger *entity.InferenceIngestionProcessingRunTrigger `db:"run_trigger"`
 }
 
 // selectRetriedExecution returns the skipped execution the job runs again, or
-// the reason why there is none. When the retried job was never reported here
-// (study-service made it while it did not report retries, or its callbacks were
-// lost), it is the last execution study-service had for the model.
+// the reason why there is none.
 func selectRetriedExecution(ctx context.Context, tx *sqlx.Tx, data types.OpenSkipRetryRun) (retriedExecution, types.OpenSkipRetryRunResult, error) {
-	const columns = `
-		SELECT jobs.model_name, jobs.status, jobs.tenant_id = $2 AND jobs.candidate_id = $3 AS own,
+	var retried retriedExecution
+	err := tx.GetContext(ctx, &retried, `
+		SELECT jobs.model_name, jobs.status,
 			runs.id AS run_id, COALESCE(runs.run_number, 0) AS run_number, runs.run_trigger
 		FROM ingestion_processing_jobs jobs
 		LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
-		WHERE `
-	var retried retriedExecution
-	reported := true
-	err := tx.GetContext(ctx, &retried, columns+`jobs.study_service_job_id = $1
-		ORDER BY own DESC, runs.run_number DESC NULLS LAST, jobs.id
+		WHERE jobs.candidate_id = $1 AND jobs.tenant_id = $2 AND jobs.study_service_job_id = $3
+		ORDER BY runs.run_number DESC NULLS LAST, jobs.id
 		LIMIT 1
-	`, data.RetryOfJobID, data.TenantID, data.CandidateID)
-	if errors.Is(err, sql.ErrNoRows) {
-		reported = false
-		err = tx.GetContext(ctx, &retried, columns+`jobs.candidate_id = $3 AND jobs.tenant_id = $2 AND jobs.model_name = $1
-			AND jobs.study_service_job_id IS NOT NULL
-			ORDER BY runs.run_number DESC NULLS LAST, jobs.updated_at DESC, jobs.id
-			LIMIT 1
-		`, data.ModelName, data.TenantID, data.CandidateID)
-	}
+	`, data.CandidateID, data.TenantID, data.RetryOfJobID)
 	ignored := func(reason string) (retriedExecution, types.OpenSkipRetryRunResult, error) {
 		return retriedExecution{}, types.OpenSkipRetryRunResult{Reason: reason}, nil
 	}
 	switch {
-	case errors.Is(err, sql.ErrNoRows), err == nil && !retried.Own:
+	case errors.Is(err, sql.ErrNoRows):
 		return ignored("the retried job is unknown")
 	case err != nil:
 		return retriedExecution{}, types.OpenSkipRetryRunResult{}, err
-	case reported && !retried.Status.IsTerminal():
+	case !retried.Status.IsTerminal():
 		return retriedExecution{}, types.OpenSkipRetryRunResult{
 			NotYet: true, Reason: "the retried execution is still " + string(retried.Status),
 		}, nil
@@ -184,21 +169,26 @@ func selectRetriedExecution(ctx context.Context, tx *sqlx.Tx, data types.OpenSki
 		return ignored("the retried execution is " + string(retried.Status))
 	}
 
-	// Of a chain of retries only the last one counts. One that is reported after
-	// its successor would otherwise become the study's latest run.
+	// The new run gets the highest run number of the study, and so becomes its
+	// state on every screen. A retry that becomes known late must not take that
+	// place from a run started after it, nor from a later run that gave the model
+	// a result, computes it, or retries it.
 	var superseded bool
 	err = tx.GetContext(ctx, &superseded, `
 		SELECT EXISTS (
-			SELECT 1 FROM ingestion_processing_jobs jobs
-			JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
-			WHERE jobs.candidate_id = $1 AND jobs.model_name = $2
-			  AND runs.id LIKE 'skip-retry-%' AND runs.run_number > $3)
-	`, data.CandidateID, retried.ModelName, retried.RunNumber)
+			SELECT 1 FROM ingestion_processing_runs runs
+			WHERE runs.tenant_id = $1 AND runs.study_instance_uid = $2 AND runs.run_number > $3
+			  AND ((runs.id NOT LIKE 'skip-retry-%' AND ($4::timestamptz IS NULL OR runs.created_at >= $4::timestamptz))
+			    OR EXISTS (
+			      SELECT 1 FROM ingestion_processing_jobs jobs
+			      WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = $5 AND jobs.model_name = $6
+			        AND (runs.id LIKE 'skip-retry-%' OR jobs.status NOT IN ('skipped', 'failed', 'cancelled')))))
+	`, data.TenantID, data.StudyInstanceUID, retried.RunNumber, data.JobCreatedAt, data.CandidateID, retried.ModelName)
 	if err != nil {
 		return retriedExecution{}, types.OpenSkipRetryRunResult{}, err
 	}
 	if superseded {
-		return ignored("a later retry has a run already")
+		return ignored("a newer run exists")
 	}
 	return retried, types.OpenSkipRetryRunResult{}, nil
 }
@@ -210,16 +200,4 @@ func (repository *InferenceProcessingRunRepository) ListIngestionTenants(context
 	err := repository.PostgresSQLDBHandlerInterface.Query(
 		`SELECT DISTINCT tenant_id FROM ingestion_jobs ORDER BY tenant_id`, map[string]interface{}{}, &tenants)
 	return tenants, processingRunError(err)
-}
-
-// ListStoredProcessingRunIDs returns those of runIDs that exist for the tenant.
-func (repository *InferenceProcessingRunRepository) ListStoredProcessingRunIDs(_ context.Context, tenantID string, runIDs []string) ([]string, error) {
-	stored := make([]string, 0)
-	if len(runIDs) == 0 {
-		return stored, nil
-	}
-	err := repository.PostgresSQLDBHandlerInterface.Query(`
-		SELECT id FROM ingestion_processing_runs WHERE tenant_id = :tenant_id AND id = ANY(:run_ids)
-	`, map[string]interface{}{"tenant_id": tenantID, "run_ids": pq.Array(runIDs)}, &stored)
-	return stored, processingRunError(err)
 }

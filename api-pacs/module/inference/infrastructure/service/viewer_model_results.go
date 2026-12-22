@@ -288,7 +288,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 
 		runID := trimmedPointerValue(result.ProcessingRunID)
 		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
-			runID = entity.SkipRetryRunID(item.StudyServiceJobID)
+			runID = entity.SkipRetryRunID(tenantID, item.StudyServiceJobID)
 		}
 		if runID != "" {
 			run, cached := runs[runID]
