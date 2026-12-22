@@ -40,9 +40,7 @@ ALTER TABLE tenant_study_uploads
     ADD COLUMN lease_until timestamptz NULL,
     -- a request ended without telling what it stored: only the retention job
     -- settles the upload, not before then
-    ADD COLUMN uncertain_until timestamptz NULL,
-    -- refused instances are being deleted from Orthanc (a retrieve waits)
-    ADD COLUMN deleting_until timestamptz NULL;
+    ADD COLUMN uncertain_until timestamptz NULL;
 
 -- Expired rows not purged yet stay live: the next retention pass purges them.
 -- Why an old row was closed was only written to the audit log: 'legacy'.
@@ -80,17 +78,13 @@ CREATE INDEX tenant_study_uploads_study_idx
 -- shown, counted or deleted on its behalf. Forgotten once it is closed. An
 -- upload with a count and none recorded is older than this table: the new
 -- build records what it holds the first time it changes or purges it.
--- refused: stored by a request that outlived its upload, to be deleted. An
--- instance is one upload's at a time.
+-- An instance is one upload's at a time.
 CREATE TABLE tenant_study_upload_instances (
     instance_id varchar(64) PRIMARY KEY,
-    upload_id uuid NOT NULL REFERENCES tenant_study_uploads (id) ON DELETE CASCADE,
-    refused boolean NOT NULL DEFAULT false
+    upload_id uuid NOT NULL REFERENCES tenant_study_uploads (id) ON DELETE CASCADE
 );
 CREATE INDEX tenant_study_upload_instances_upload_idx
     ON tenant_study_upload_instances (upload_id);
-CREATE INDEX tenant_study_upload_instances_refused_idx
-    ON tenant_study_upload_instances (upload_id) WHERE refused;
 
 -- Retention's sweeps and the count of uploads in each state.
 CREATE INDEX tenant_study_uploads_status_idx

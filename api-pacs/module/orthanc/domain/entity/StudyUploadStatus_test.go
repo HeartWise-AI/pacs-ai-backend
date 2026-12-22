@@ -53,7 +53,7 @@ func TestEveryUploadChangeFollowsTheTable(t *testing.T) {
 	one := []string{"i"}
 	for _, change := range []UploadTransition{
 		AcceptUploadRequest("u", now), ChangeUpload("u", one, now), EndUploadRequest(empty, nil, nil, true, now), EndUploadRequest(empty, one, one, false, now),
-		FindInstances(empty, one, one, now), RecordInstances(empty, one, nil, now), RecordInstances(StudyUpload{ID: "u", Status: UploadLive}, one, one, now),
+		RecordInstances(empty, one, nil, now), RecordInstances(StudyUpload{ID: "u", Status: UploadLive}, one, one, now),
 		SettleUpload(empty, now), SettleUpload(stored, now),
 		SettleIdleUpload(empty, nil, nil, now), SettleIdleUpload(empty, one, nil, now), SettleIdleUpload(stored, nil, one, now), SettleIdleUpload(stored, one, nil, now),
 		PurgeUpload("u", now), ResumePurge("u", now),
@@ -77,7 +77,6 @@ func TestEveryUploadChangeFollowsTheTable(t *testing.T) {
 		"receiving by ending a request": {ID: "u", From: []UploadStatus{UploadLive}, To: UploadReceiving, At: now, Requests: -1},
 		"two requests at once":          {ID: "u", From: []UploadStatus{UploadClaimed}, To: UploadReceiving, At: now, Requests: 2},
 		"claimed with instances":        {ID: "u", From: []UploadStatus{UploadReceiving}, To: UploadClaimed, At: now, Stored: one},
-		"claimed with found instances":  {ID: "u", From: []UploadStatus{UploadReceiving}, To: UploadClaimed, At: now, Found: one},
 		"stored into a purge":           {ID: "u", From: []UploadStatus{UploadLive}, To: UploadPurging, At: now, Stored: one},
 	} {
 		require.ErrorIs(t, change.Validate(), ErrUploadTransitionInvalid, name)

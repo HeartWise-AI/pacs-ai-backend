@@ -125,15 +125,6 @@ func (archive *claimArchive) ServeHTTP(writer http.ResponseWriter, request *http
 }
 
 func (archive *claimArchive) serveREST(writer http.ResponseWriter, request *http.Request) {
-	if request.URL.Path == "/instances" {
-		payload, _ := io.ReadAll(request.Body)
-		tags := parseExplicitLE(payload)
-		archive.store(cachedInstance{patientName: tags["00100010"], patientID: tags["00100020"], studyUID: tags["0020000D"],
-			seriesUID: tags["0020000E"], sopUID: tags["00080018"], pixels: "STOW-PIXELS-" + tags["00100010"], origin: "RestApi"})
-		_ = json.NewEncoder(writer).Encode(map[string]string{"ID": tags["00080018"], "Status": "Success",
-			"ParentStudy": orthancStudyID(tags["00100020"], tags["0020000D"])})
-		return
-	}
 	archive.mu.Lock()
 	defer archive.mu.Unlock()
 	switch {

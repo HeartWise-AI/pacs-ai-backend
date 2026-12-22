@@ -1,8 +1,6 @@
 package service
 
 import (
-	dicomUtils "api-pacs/internal/dicom"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,19 +70,18 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 	}
 }
 
-// retentionOrthanc serves POST /instances, /tools/find, /tools/count-resources, /tools/bulk-delete and
+// retentionOrthanc serves /tools/find, /tools/bulk-delete and
 // /tools/bulk-modify like Orthanc 1.12.5.
 type retentionOrthanc struct {
 	mu        sync.Mutex
 	instances []heldInstance
 	deleted   []string
 	modified  []map[string]interface{}
-	limit     int // LimitFindInstances
 }
 
 type heldInstance struct {
 	id, study, sop string
-	fromPACS       bool // a C-STORE; otherwise POST /instances
+	fromPACS       bool // a C-STORE; otherwise STOW-RS
 	modifiedFrom   string
 }
 
@@ -123,48 +119,19 @@ func (orthanc *retentionOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	orthanc.mu.Lock()
 	defer orthanc.mu.Unlock()
 	content, _ := io.ReadAll(r.Body)
-	if study, ok := strings.CutPrefix(r.URL.Path, "/studies/"); ok {
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"MainDicomTags": map[string]string{"StudyInstanceUID": study}})
-		return
-	}
-	if r.URL.Path == "/instances" {
-		uids, err := dicomUtils.ReadPart10UIDs(bytes.NewReader(content))
-		if err != nil {
-			http.Error(w, "bad file format", http.StatusBadRequest)
-			return
-		}
-		status := "AlreadyStored"
-		if !slices.ContainsFunc(orthanc.instances, func(held heldInstance) bool { return held.id == uids.SOPInstanceUID }) {
-			status = "Success"
-			orthanc.instances = append(orthanc.instances, heldInstance{id: uids.SOPInstanceUID, study: uids.StudyInstanceUID, sop: uids.SOPInstanceUID})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"ID": uids.SOPInstanceUID, "ParentStudy": uids.StudyInstanceUID, "Status": status})
-		return
-	}
 	var body struct {
 		Query     map[string]string
 		Resources []string
 	}
 	_ = json.Unmarshal(content, &body)
 	switch r.URL.Path {
-	case "/tools/count-resources":
-		count := 0
-		for _, instance := range orthanc.instances {
-			if instance.study == body.Query["StudyInstanceUID"] {
-				count++
-			}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]int{"Count": count})
 	case "/tools/find":
 		found := []map[string]interface{}{}
 		for _, instance := range orthanc.instances {
 			if instance.study != body.Query["StudyInstanceUID"] || (body.Query["SOPInstanceUID"] != "" && instance.sop != body.Query["SOPInstanceUID"]) {
 				continue
 			}
-			if orthanc.limit > 0 && len(found) == orthanc.limit {
-				break
-			}
-			metadata := map[string]string{"Origin": "RestApi"}
+			metadata := map[string]string{"Origin": "Plugins"}
 			if instance.fromPACS {
 				metadata["Origin"] = "DicomProtocol"
 			}

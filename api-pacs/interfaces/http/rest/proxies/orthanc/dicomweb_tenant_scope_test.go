@@ -52,38 +52,6 @@ func (instance cachedInstance) id() string {
 }
 
 // serveTools answers Orthanc's /tools/find and /tools/bulk-delete.
-// serveREST answers the calls api-pacs makes outside DICOMweb for uploads.
-func (store *sharedOrthanc) serveREST(writer http.ResponseWriter, request *http.Request) bool {
-	switch {
-	case strings.HasPrefix(request.URL.Path, "/tools/"):
-		store.serveTools(writer, request)
-	case request.Method == http.MethodPost && request.URL.Path == "/instances":
-		payload, _ := io.ReadAll(request.Body)
-		tags := parseExplicitLE(payload)
-		if tags["0020000D"] == "" || tags["0020000E"] == "" || tags["00080018"] == "" {
-			http.Error(writer, "bad file format", http.StatusBadRequest)
-			return true
-		}
-		instance := cachedInstance{
-			patientName: tags["00100010"], patientID: tags["00100020"], studyUID: tags["0020000D"], seriesUID: tags["0020000E"],
-			sopUID: tags["00080018"], pixels: "SYNTHETIC-PIXELS-" + tags["00100010"], origin: "RestApi",
-		}
-		status := "AlreadyStored"
-		store.mu.Lock()
-		if !slices.ContainsFunc(store.instances, func(other cachedInstance) bool { return other.id() == instance.id() }) {
-			store.instances, status = append(store.instances, instance), "Success" // the first copy is kept
-		}
-		store.mu.Unlock()
-		_ = json.NewEncoder(writer).Encode(map[string]string{"ID": instance.id(), "ParentStudy": instance.studyUID, "Status": status})
-	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/studies/"):
-		study := strings.TrimPrefix(request.URL.Path, "/studies/")
-		_ = json.NewEncoder(writer).Encode(map[string]interface{}{"MainDicomTags": map[string]string{"StudyInstanceUID": study}})
-	default:
-		return false
-	}
-	return true
-}
-
 func (store *sharedOrthanc) serveTools(writer http.ResponseWriter, request *http.Request) {
 	var body struct {
 		Query     map[string]string
@@ -94,10 +62,6 @@ func (store *sharedOrthanc) serveTools(writer http.ResponseWriter, request *http
 		store.mu.Lock()
 		store.instances = slices.DeleteFunc(store.instances, func(instance cachedInstance) bool { return slices.Contains(body.Resources, instance.id()) })
 		store.mu.Unlock()
-		return
-	}
-	if request.URL.Path == "/tools/count-resources" {
-		_ = json.NewEncoder(writer).Encode(map[string]int{"Count": len(store.match(nil, body.Query["StudyInstanceUID"], "", ""))})
 		return
 	}
 	found := []map[string]interface{}{}
@@ -224,7 +188,8 @@ func (store *sharedOrthanc) containsSOP(sopUID string) bool {
 }
 
 func (store *sharedOrthanc) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if store.serveREST(writer, request) {
+	if strings.HasPrefix(request.URL.Path, "/tools/") {
+		store.serveTools(writer, request)
 		return
 	}
 	path := strings.TrimPrefix(request.URL.Path, "/dicom-web")
