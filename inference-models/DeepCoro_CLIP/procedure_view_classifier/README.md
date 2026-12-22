@@ -53,8 +53,9 @@ For diagnostic selection, require `status = diagnostic`, a left or right coronar
 
 ## Preprocessing
 
-8-bit grayscale (`utils/dicom_pixels.py`), the MJPG AVI encoding of the training videos, 16 frames spread over
-the run, full frame resized to 224 x 224, bfloat16 on GPU, one video per forward. The MJPG step matters:
+8-bit grayscale (above 8 bits: min-max of the whole video, as in training, not the percentile window other
+models use), the MJPG AVI encoding of the training videos, 16 frames spread over the run, full frame resized to
+224 x 224, bfloat16 on GPU, one video per forward. The MJPG step matters:
 without it, 1.6 to 3.2% of the calls per label changed against the training videos. Its output
 depends on the OpenCV release, so re-check the parity before changing `opencv-python-headless`.
 

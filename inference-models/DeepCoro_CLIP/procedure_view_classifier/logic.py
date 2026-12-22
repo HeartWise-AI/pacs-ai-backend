@@ -11,9 +11,9 @@ from io import BytesIO
 from typing import List
 from datetime import time
 
-from models.procedure_view import ProcedureViewModel, frames_to_clip, to_grayscale, training_video_frames
+from models.procedure_view import ProcedureViewModel, frames_to_clip, to_grayscale, to_training_uint8, training_video_frames
 
-from utils.dicom_pixels import dicom_display_pixels
+from utils.dicom_pixels import decode_pixel_array
 from utils.http_utils import Config, PredictRequest
 from utils.genericLogic import BasePredictionService
 from utils.phase_rule import procedure_phase
@@ -227,7 +227,7 @@ class CustomPredictionService(BasePredictionService):
 
     def _process_dicom(self, dicom: pydicom.Dataset) -> torch.Tensor | None:
         """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
-        pixels = dicom_display_pixels(dicom)
+        pixels = to_training_uint8(decode_pixel_array(dicom), getattr(dicom, "PhotometricInterpretation", None))
         if pixels.ndim == 3 and int(getattr(dicom, "SamplesPerPixel", 1) or 1) > 1:
             return None  # one RGB image
         if pixels.ndim < 3:

@@ -56,11 +56,27 @@ def to_grayscale(pixels: np.ndarray) -> np.ndarray:
     return np.stack([cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in pixels])
 
 
+def to_training_uint8(pixels: np.ndarray, photometric_interpretation: str | None = None) -> np.ndarray:
+    """Decoded DICOM pixels -> 8-bit gray levels, as the training videos were made and as infer_v2.py reads a DICOM.
+
+    Above 8 bits: min-max of the whole video, truncated. On 27 archived 10/12-bit MHI runs this gave exactly the
+    stored frames; the 0.5-99.5 percentile window of utils/dicom_pixels.py was 16 gray levels off on average.
+    MONOCHROME1 is inverted as in infer_v2.py; no MHI example was found, so that branch is unverified on real data.
+    """
+    if pixels.dtype != np.uint8:
+        values = pixels.astype(np.float32)
+        low, high = values.min(), values.max()
+        pixels = ((values - low) / max(high - low, 1) * 255).astype(np.uint8)
+    if str(photometric_interpretation or "").strip().upper() == "MONOCHROME1":
+        pixels = 255 - pixels
+    return pixels
+
+
 def training_video_frames(frames: np.ndarray) -> np.ndarray:
     """Grayscale DICOM frames through the MJPG AVI encoding of the training videos (F,H,W uint8).
 
     The model was trained and evaluated on AVI files, not on DICOM pixels. On 442 MHI runs this round trip gave
-    exactly the stored frames for all 391 8-bit runs archived as AVI (the others are MP4 or 10/12-bit); feeding
+    exactly the stored frames for all 391 8-bit runs archived as AVI (most others are MP4); feeding
     DICOM pixels directly changed 1.6 to 3.2% of the calls per label. Encode the whole video, not only the 16
     sampled frames: the encoder's rate control depends on the earlier frames (8 of 120 runs differed).
     The output depends on the OpenCV release: re-check the parity before changing it.

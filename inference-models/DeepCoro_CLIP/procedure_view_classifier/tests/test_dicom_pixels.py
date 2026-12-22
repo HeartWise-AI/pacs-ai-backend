@@ -1,8 +1,8 @@
 """High-bit and MONOCHROME1 DICOM input, using synthetic pixel data (no PHI).
 
 8-bit MONOCHROME2 input must stay byte-identical to the previous behaviour; 12-bit input
-must be windowed to uint8 (0.5-99.5 percentile) and MONOCHROME1 input inverted, as in
-``utils/dicom_pixels.py``.
+must be scaled by the min-max of the whole video and truncated, like the training videos, and
+MONOCHROME1 input inverted (``models.procedure_view.to_training_uint8``).
 """
 
 import sys
@@ -40,17 +40,16 @@ def make_dicom(pixels: np.ndarray, photometric: str) -> Dataset:
     return ds
 
 
-def windowed(raw: np.ndarray) -> np.ndarray:
+def min_max(raw: np.ndarray) -> np.ndarray:
     values = raw.astype(np.float32)
-    low, high = np.percentile(values, 0.5), np.percentile(values, 99.5)
-    return (np.clip((values - low) / max(high - low, 1e-6), 0, 1) * 255).astype(np.uint8)
+    return ((values - values.min()) / (values.max() - values.min()) * 255).astype(np.uint8)
 
 
 CASES = [
     ("MONOCHROME2", EIGHT_BIT, EIGHT_BIT),
     ("MONOCHROME1", EIGHT_BIT, 255 - EIGHT_BIT),
-    ("MONOCHROME2", TWELVE_BIT, windowed(TWELVE_BIT)),
-    ("MONOCHROME1", TWELVE_BIT, 255 - windowed(TWELVE_BIT)),
+    ("MONOCHROME2", TWELVE_BIT, min_max(TWELVE_BIT)),
+    ("MONOCHROME1", TWELVE_BIT, 255 - min_max(TWELVE_BIT)),
 ]
 CASE_IDS = ["8bit-mono2-unchanged", "8bit-mono1", "12bit-mono2", "12bit-mono1"]
 
@@ -63,7 +62,7 @@ from logic import CustomPredictionService
 
 
 @pytest.mark.parametrize("photometric,raw,expected", CASES, ids=CASE_IDS)
-def test_video_encoding_receives_display_uint8_frames(monkeypatch, photometric, raw, expected):
+def test_video_encoding_receives_training_uint8_frames(monkeypatch, photometric, raw, expected):
     captured = []
 
     def capture(video):
@@ -80,3 +79,8 @@ def test_video_encoding_receives_display_uint8_frames(monkeypatch, photometric, 
 def test_dicom_becomes_one_model_clip():
     clip = CustomPredictionService()._process_dicom(make_dicom(EIGHT_BIT, "MONOCHROME2"))
     assert clip.shape == (16, 224, 224)
+
+
+def test_constant_high_bit_video_does_not_divide_by_zero():
+    clip = CustomPredictionService()._process_dicom(make_dicom(np.full((3, 16, 16), 700, np.uint16), "MONOCHROME2"))
+    assert clip.max() < 0.05

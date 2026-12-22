@@ -15,7 +15,7 @@
       "Target_population": "Patients with an invasive coronary angiogram or intervention",
       "Input_data_source": "All multi-frame XA runs of the study, in one request",
       "Input_data_type": "dicom",
-      "Preprocessing": "8-bit grayscale, the MJPG AVI encoding of the training videos, 16 frames spread over the whole run, full frame resized to 224 x 224",
+      "Preprocessing": "8-bit grayscale (above 8 bits: min-max of the whole video), the MJPG AVI encoding of the training videos, 16 frames spread over the whole run, full frame resized to 224 x 224",
       "Training_data_location_and_time-period": "Montreal Heart Institute, 2017-2025; 86,868 training and 18,291 validation runs",
       "Model_type": "Deep learning: EchoJEPA ViT-L video encoder (DeepCORO-JEPA v19, last 6 blocks fine-tuned) with an attentive probe and seven heads",
       "Supported_DICOM_modalities": "XA"

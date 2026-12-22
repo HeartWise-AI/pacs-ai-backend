@@ -138,6 +138,6 @@
       "deviceThresholdContrast": 0.1878,
       "deviceThresholdNoContrast": 0.9967
     },
-    "inputPreprocessing": "mjpg-avi-gray-uniform16-full-frame-bilinear224-v1"
+    "inputPreprocessing": "minmax8-mjpg-avi-gray-uniform16-full-frame-bilinear224-v1"
   }
 }
