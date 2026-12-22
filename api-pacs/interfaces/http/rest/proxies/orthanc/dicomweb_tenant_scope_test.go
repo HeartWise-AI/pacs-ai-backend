@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -24,6 +25,7 @@ import (
 
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
+	apiError "api-pacs/internal/errors"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
 	userApplication "api-pacs/module/user/application"
@@ -109,7 +111,7 @@ type tenantSessionQuery struct {
 }
 
 func (query *tenantSessionQuery) GetSessionToken(context.Context, string) (iamEntity.TokenSession, error) {
-	return iamEntity.TokenSession{}, fmt.Errorf("unknown session")
+	return iamEntity.TokenSession{}, errors.New(apiError.MissingRecord)
 }
 
 type tenantASessionQuery struct {
@@ -121,7 +123,7 @@ type tenantASessionQuery struct {
 
 func (query *tenantASessionQuery) GetSessionToken(_ context.Context, token string) (iamEntity.TokenSession, error) {
 	if token != query.token {
-		return iamEntity.TokenSession{}, fmt.Errorf("unknown session")
+		return iamEntity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
 	return iamEntity.TokenSession{
 		TenantID: query.tenantID,

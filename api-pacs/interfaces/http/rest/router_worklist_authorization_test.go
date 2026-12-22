@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
+	apiError "api-pacs/internal/errors"
 	accessEntity "api-pacs/module/access/domain/entity"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
@@ -25,7 +26,7 @@ type worklistAuthQueryService struct {
 
 func (service *worklistAuthQueryService) GetSessionToken(_ context.Context, token string) (iamEntity.TokenSession, error) {
 	if token != "session" {
-		return iamEntity.TokenSession{}, errors.New("invalid session")
+		return iamEntity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
 	return iamEntity.TokenSession{TenantID: "tenant-a", UserID: "user-a", Role: service.role}, nil
 }

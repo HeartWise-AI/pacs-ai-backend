@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
+	apiError "api-pacs/internal/errors"
 	accessEntity "api-pacs/module/access/domain/entity"
 	iamApplication "api-pacs/module/iam/application"
 	iamEntity "api-pacs/module/iam/domain/entity"
@@ -57,7 +59,7 @@ type workspaceSessions struct {
 func (query *workspaceSessions) GetSessionToken(_ context.Context, token string) (iamEntity.TokenSession, error) {
 	user, ok := query.users[token]
 	if !ok {
-		return iamEntity.TokenSession{}, fmt.Errorf("unknown session")
+		return iamEntity.TokenSession{}, errors.New(apiError.MissingRecord)
 	}
 	return iamEntity.TokenSession{TenantID: user.tenantID, UserID: user.userID, Role: user.role}, nil
 }

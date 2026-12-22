@@ -90,6 +90,24 @@ func TestRequestInFlightCannotUndoALogout(t *testing.T) {
 	require.False(t, reached)
 }
 
+// TestLostRedisConnectionIsNotAnEndedSession uses the real repositories: the
+// viewer signs out on a 401, and the session is still valid here.
+func TestLostRedisConnectionIsNotAnEndedSession(t *testing.T) {
+	redis, guard, _, _ := newRaceGuard(t)
+	live := redis.Client
+	lost := goredis.NewClient(live.Options())
+	require.NoError(t, lost.Close())
+
+	redis.Client = lost
+	code, _, reached := roundTrip(t, guard.TokenSessionAuthGuard, redis.sessionID)
+	redis.Client = live
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.False(t, reached)
+
+	code, _, _ = roundTrip(t, guard.TokenSessionAuthGuard, redis.sessionID)
+	require.Equal(t, http.StatusOK, code)
+}
+
 // The guard runs on every request and every DICOMweb frame.
 func TestGuardCostsTwoRedisRoundTrips(t *testing.T) {
 	redis, guard, _, _ := newRaceGuard(t)
