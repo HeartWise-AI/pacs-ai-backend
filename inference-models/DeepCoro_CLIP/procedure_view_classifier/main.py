@@ -3,13 +3,13 @@ import asyncio
 import json
 import os
 import signal
-from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.diagnostic_contract import verified_preprocessing_contract
+from utils.idle_watchdog import IdleWatchdog
 from utils.model_lifecycle import (
     ModelLifecycle,
     install_model_lifecycle_routes,
@@ -70,7 +70,7 @@ app.mount("/docs", StaticFiles(directory=os.path.join(root_path, "docs"), html=T
 model_lifecycle = ModelLifecycle(PredictionService, config, inference_lock)
 install_model_lifecycle_routes(app, model_lifecycle)
 
-last_request_time = datetime.now(tz=timezone.utc)
+idle_watchdog = IdleWatchdog()
 
 
 @app.on_event("startup")
@@ -79,27 +79,20 @@ async def startup_event():
 
 
 async def check_inactivity():
-    global last_request_time
     while True:
-        await asyncio.sleep(1)  # Async sleep
-        current_time = datetime.now(tz=timezone.utc)
-        time_difference = (current_time - last_request_time).total_seconds()
-
-        if time_difference > 600:  # 10 minutes threshold
-            if PredictionService.is_initialized:  # Only reset server if models are loaded
-                print("No requests received for 10 minutes. Restarting server...")
-                PredictionService.stop_model()
-                os.kill(os.getpid(), signal.SIGTERM)
-            else:
-                last_request_time = datetime.now(tz=timezone.utc)
+        await asyncio.sleep(1)
+        if idle_watchdog.expired() and PredictionService.is_initialized:  # nothing to free before a model is loaded
+            print("No requests received for 10 minutes. Restarting server...")
+            PredictionService.stop_model()
+            os.kill(os.getpid(), signal.SIGTERM)
 
 
 @app.middleware("http")
-async def update_last_request_time(request: Request, call_next):
-    global last_request_time
-    if records_model_activity(request.url.path):
-        last_request_time = datetime.now(tz=timezone.utc)
-    return await call_next(request)
+async def track_model_requests(request: Request, call_next):
+    if not records_model_activity(request.url.path):
+        return await call_next(request)
+    with idle_watchdog.request():
+        return await call_next(request)
 
 
 @app.post("/inference/predict")
