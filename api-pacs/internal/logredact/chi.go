@@ -36,25 +36,37 @@ func (f *AccessLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry {
 		u.Path, u.RawPath = Path(r.URL.Path), ""
 		redacted.URL = &u
 	}
-	return &accessLogEntry{LogEntry: f.DefaultLogFormatter.NewLogEntry(&redacted), ctx: r.Context()}
+	line := &accessLogLine{LoggerInterface: f.Logger}
+	formatter := middleware.DefaultLogFormatter{Logger: line, NoColor: f.NoColor}
+	return &accessLogEntry{LogEntry: formatter.NewLogEntry(&redacted), ctx: r.Context(), line: line}
 }
 
-// statusClientClosedRequest is nginx's status for a client that left before
-// the answer.
-const statusClientClosedRequest = 499
+// clientGone marks a server error whose client had left by the time the handler
+// ended. Most of these only fail because the departure cancelled their calls,
+// but not all, so the line keeps the real status.
+const clientGone = " client_gone=true"
 
 type accessLogEntry struct {
 	middleware.LogEntry
-	ctx context.Context
+	ctx  context.Context
+	line *accessLogLine
 }
 
-// Write logs a server error as 499 when the client left before the answer: its
-// own departure cancelled the calls the handler was waiting for.
 func (entry *accessLogEntry) Write(status, bytes int, header http.Header, elapsed time.Duration, extra any) {
 	if status >= http.StatusInternalServerError && errors.Is(entry.ctx.Err(), context.Canceled) {
-		status = statusClientClosedRequest
+		entry.line.suffix = clientGone
 	}
 	entry.LogEntry.Write(status, bytes, header, elapsed, extra)
+}
+
+// accessLogLine appends suffix to the one line chi prints for a request.
+type accessLogLine struct {
+	middleware.LoggerInterface
+	suffix string
+}
+
+func (line *accessLogLine) Print(v ...any) {
+	line.LoggerInterface.Print(append(v, line.suffix)...)
 }
 
 // AccessLogger replaces middleware.Logger.

@@ -195,34 +195,38 @@ func TestAccessLoggerRedactsButHandlerSeesOriginal(t *testing.T) {
 	}
 }
 
-// A client that leaves mid-request cancels its own database and Docker calls.
-// The handler then answers 500 or 503 to nobody: that is not a server error.
-func TestAccessLoggerShowsAnAbortedRequestAs499(t *testing.T) {
+// A client that leaves mid-request cancels its own database and Docker calls,
+// and the handler answers 500 or 503 to nobody. The log marks these but keeps the
+// real status: a request can also fail for another reason after its client left.
+func TestAccessLoggerMarksAServerErrorWhoseClientLeft(t *testing.T) {
+	answer := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	}
 	for _, c := range []struct {
-		name   string
-		status int
-		ctx    func() (context.Context, context.CancelFunc)
-		want   string
+		name    string
+		handler http.HandlerFunc
+		ctx     func() (context.Context, context.CancelFunc)
+		status  string
+		marked  bool
 	}{
-		{"client gone, 500", http.StatusInternalServerError, canceledContext, " 499 "},
-		{"client gone, 503", http.StatusServiceUnavailable, canceledContext, " 499 "},
-		{"client gone, already answered", http.StatusOK, canceledContext, " 200 "},
-		{"client gone, refused", http.StatusUnauthorized, canceledContext, " 401 "},
-		{"client waiting, 500", http.StatusInternalServerError, liveContext, " 500 "},
-		{"client waiting, 503", http.StatusServiceUnavailable, liveContext, " 503 "},
-		{"deadline passed, 503", http.StatusServiceUnavailable, expiredContext, " 503 "},
+		{"client gone, 500", answer(500), canceledContext, " 500 ", true},
+		{"client gone, 503", answer(503), canceledContext, " 503 ", true},
+		{"client gone, already answered", answer(200), canceledContext, " 200 ", false},
+		{"client gone, refused", answer(401), canceledContext, " 401 ", false},
+		{"client gone, panic", func(http.ResponseWriter, *http.Request) { panic("boom") }, canceledContext, " 500 ", true},
+		{"client waiting, 500", answer(500), liveContext, " 500 ", false},
+		{"client waiting, 503", answer(503), liveContext, " 503 ", false},
+		{"deadline passed, 503", answer(503), expiredContext, " 503 ", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			formatter := &AccessLogFormatter{middleware.DefaultLogFormatter{Logger: log.New(NewWriter(&buf), "", 0), NoColor: true}}
-			handler := middleware.RequestLogger(formatter)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(c.status)
-			}))
 			ctx, cancel := c.ctx()
 			defer cancel()
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/x", nil).WithContext(ctx))
-			if !strings.Contains(buf.String(), c.want) {
-				t.Fatalf("want%sin %q", c.want, buf.String())
+			middleware.RequestLogger(formatter)(middleware.Recoverer(c.handler)).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/x", nil).WithContext(ctx))
+			if line := buf.String(); !strings.Contains(line, c.status) || strings.HasSuffix(line, " client_gone=true\n") != c.marked {
+				t.Fatalf("want%swith client_gone %v in %q", c.status, c.marked, line)
 			}
 		})
 	}
