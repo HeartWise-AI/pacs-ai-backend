@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"regexp"
 	"slices"
 	"time"
 
@@ -44,7 +43,16 @@ func (requests *UploadRequests) instances() *uploadInstances {
 // Continues reports whether the upload, claimed or live, may take more
 // instances: its study holds nothing but its own. It brings the record of
 // them up to date: some may be gone, or older than the record.
+//
+// It asks Orthanc for the count only while that is the upload's. One of a PACS
+// in place of one that is gone is found when the study is read (UploadIntegrity).
 func (requests *UploadRequests) Continues(ctx context.Context, upload entity.StudyUpload) (bool, error) {
+	if upload.AcceptedRequests > 0 || upload.InstanceCount == 0 {
+		held, err := requests.instances().count(ctx, instanceQuery(upload.StudyInstanceUID))
+		if err != nil || held == upload.InstanceCount {
+			return err == nil, err
+		}
+	}
 	own, others, gone, err := requests.instances().split(ctx, upload, false)
 	if err != nil {
 		return false, err
@@ -56,44 +64,63 @@ func (requests *UploadRequests) Continues(ctx context.Context, upload entity.Stu
 		}
 		return false, err
 	}
-	if len(own)+len(gone) > 0 {
-		change := entity.RecordInstances(upload, instanceIDs(own), gone, requests.now())
+	recorded, err := requests.Uploads.SelectUploadInstances(ctx, upload.ID)
+	if err != nil {
+		return false, err
+	}
+	unrecorded := slices.DeleteFunc(instanceIDs(own), func(id string) bool { return slices.Contains(recorded, id) })
+	if len(unrecorded)+len(gone) > 0 {
+		change := entity.RecordInstances(upload, unrecorded, gone, requests.now())
 		change.SettledAfter = &upload.AcceptedRequests
 		_, err = requests.Uploads.TransitionUpload(ctx, change)
 	}
 	return err == nil, err
 }
 
-// uidPattern finds the UIDs in a STOW-RS answer, JSON or XML.
-var uidPattern = regexp.MustCompile(`[0-9]+(\.[0-9]+)+`)
+// Begin returns the instances (Orthanc IDs) of the study that are not known to
+// be the upload's, for End, once a request is accepted and before Orthanc is
+// sent it; nil when nobody else ever uploaded the study.
+func (requests *UploadRequests) Begin(ctx context.Context, accepted entity.StudyUpload) (map[string]bool, error) {
+	only, err := requests.instances().onlyUploader(ctx, accepted)
+	if err != nil || only {
+		return nil, err
+	}
+	_, others, _, err := requests.instances().split(ctx, accepted, false)
+	if err != nil {
+		return nil, err
+	}
+	before := map[string]bool{}
+	for _, instance := range others {
+		before[instance.ID] = true
+	}
+	return before, nil
+}
 
 // End records what a STOW-RS request stored, and returns the upload after it.
-// accepted is the row returned when the request was accepted, answer Orthanc's.
-// The last open request settles the upload.
+// accepted is the row returned when the request was accepted, before what Begin
+// returned, status and answer are Orthanc's. The last open request settles the
+// upload.
 //
-// With answered false (no answer: Orthanc may have stored some instances, or
-// still be storing) the upload stays in receiving until the retention job
-// settles it, whatever later requests do.
-func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, answer []byte, answered bool) (entity.StudyUpload, error) {
+// When the answer does not tell what was stored (Orthanc may have stored some
+// instances, or still be storing) the upload stays in receiving until the
+// retention job settles it, whatever later requests do.
+func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, before map[string]bool, status int, answer []byte) (entity.StudyUpload, error) {
+	uids, told := storedUIDs(status, answer)
 	var stored []string
 	var err error
-	if answered {
-		var uids []string
-		for _, uid := range uidPattern.FindAll(answer, -1) {
-			uids = append(uids, string(uid))
-		}
-		slices.Sort(uids)
-		stored, err = requests.instances().named(ctx, accepted, slices.Compact(uids))
-	} else {
+	switch {
+	case !told:
 		var own []orthancInstance
 		own, _, _, err = requests.instances().split(ctx, accepted, true)
 		stored = instanceIDs(own)
+	case len(uids) > 0:
+		stored, err = requests.instances().named(ctx, accepted, before, uids)
 	}
 	if err != nil {
 		log.Printf("[study-uploads] cannot tell what a request of upload %s stored, left to the retention job: %v", accepted.ID, err)
-		answered = false
+		told = false
 	}
-	return requests.end(ctx, accepted, stored, nil, answered)
+	return requests.end(ctx, accepted, stored, nil, told)
 }
 
 func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUpload, stored, dropped []string, certain bool) (entity.StudyUpload, error) {

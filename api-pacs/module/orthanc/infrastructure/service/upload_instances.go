@@ -17,9 +17,12 @@ import (
 
 // orthancInstance is an instance as POST /tools/find lists it.
 type orthancInstance struct {
-	ID           string `json:"ID"`
-	ParentSeries string `json:"ParentSeries"`
-	Metadata     struct {
+	ID            string `json:"ID"`
+	ParentSeries  string `json:"ParentSeries"`
+	MainDicomTags struct {
+		SOPInstanceUID string `json:"SOPInstanceUID"`
+	} `json:"MainDicomTags"`
+	Metadata struct {
 		// Origin is how it was stored: "Plugins" for STOW-RS, "RestApi" for a
 		// modification or POST /instances (a report written back), "DicomProtocol" for a C-STORE
 		// (a PACS). Orthanc keeps the first copy, and its origin, when an
@@ -82,30 +85,40 @@ func (instances *uploadInstances) send(ctx context.Context, method, path, conten
 	return json.NewDecoder(response.Body).Decode(answer)
 }
 
-// list returns every instance of the study, or those with one of the SOP
-// Instance UIDs. Orthanc cuts the list short,
-// whatever limit is asked for, when its option LimitFindInstances is set (not
-// LimitFindResults): that is an error, as one left out may be a PACS's. The
-// count has no limit, and is read first since instances may be arriving.
-func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID string, sopInstanceUIDs ...string) ([]orthancInstance, error) {
+func instanceQuery(studyInstanceUID string, sopInstanceUIDs ...string) map[string]interface{} {
 	filter := map[string]string{"StudyInstanceUID": studyInstanceUID}
 	if len(sopInstanceUIDs) > 0 {
 		filter["SOPInstanceUID"] = strings.Join(sopInstanceUIDs, `\`)
 	}
-	query := map[string]interface{}{"Level": "Instance", "Query": filter}
+	return map[string]interface{}{"Level": "Instance", "Query": filter}
+}
+
+func (instances *uploadInstances) count(ctx context.Context, query map[string]interface{}) (int, error) {
 	var held struct {
 		Count int `json:"Count"`
 	}
-	if err := instances.post(ctx, "/tools/count-resources", query, &held); err != nil {
+	err := instances.post(ctx, "/tools/count-resources", query, &held)
+	return held.Count, err
+}
+
+// list returns every instance of the study, or those with one of the SOP
+// Instance UIDs. Orthanc cuts the list short, whatever limit is asked for, when
+// its option LimitFindInstances is set (not LimitFindResults): that is an error,
+// as one left out may be a PACS's. The count has no limit, and is read first
+// since instances may be arriving.
+func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID string, sopInstanceUIDs ...string) ([]orthancInstance, error) {
+	query := instanceQuery(studyInstanceUID, sopInstanceUIDs...)
+	held, err := instances.count(ctx, query)
+	if err != nil {
 		return nil, err
 	}
-	query["ResponseContent"] = []string{"Metadata", "Parent"}
+	query["ResponseContent"] = []string{"MainDicomTags", "Metadata", "Parent"}
 	var found []orthancInstance
 	if err := instances.post(ctx, "/tools/find", query, &found); err != nil {
 		return nil, err
 	}
-	if len(found) < held.Count {
-		return nil, fmt.Errorf("Orthanc lists %d of %d instances of a study", len(found), held.Count) //nolint:staticcheck // a name
+	if len(found) < held {
+		return nil, fmt.Errorf("Orthanc lists %d of %d instances of a study", len(found), held) //nolint:staticcheck // a name
 	}
 	return found, nil
 }
@@ -114,23 +127,29 @@ func (instances *uploadInstances) delete(ctx context.Context, ids []string) erro
 	return instances.post(ctx, "/tools/bulk-delete", map[string]interface{}{"Resources": ids}, nil)
 }
 
-// named returns the instances the answer to a request of an open upload names
-// that STOW-RS stored. Orthanc names one that was there before like a new one,
-// but only the upload's own requests can have put it there: a study has one open
-// upload at a time, which begins with nothing else in Orthanc, and no request
-// outlives its upload (UploadReceivingLease).
-func (instances *uploadInstances) named(ctx context.Context, upload entity.StudyUpload, uids []string) ([]string, error) {
-	if len(uids) == 0 {
-		return nil, nil
-	}
+// named returns the instances with the SOP Instance UIDs, stored by STOW-RS,
+// that a request of the open upload can have stored. Orthanc's answer names one
+// that was there before like a new one.
+//
+// before is nil when nobody else ever uploaded the study: they are the
+// uploader's then. Otherwise those in before are left out, and those that share
+// their SOP Instance UID (two patients), as one may be somebody else's.
+func (instances *uploadInstances) named(ctx context.Context, upload entity.StudyUpload, before map[string]bool, uids []string) ([]string, error) {
 	listed, err := instances.list(ctx, upload.StudyInstanceUID, uids...)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	stored := map[string][]string{}
 	for _, instance := range listed {
-		if instance.Metadata.Origin == "Plugins" {
-			ids = append(ids, instance.ID)
+		if instance.Metadata.Origin == "Plugins" && !before[instance.ID] {
+			sop := instance.MainDicomTags.SOPInstanceUID
+			stored[sop] = append(stored[sop], instance.ID)
+		}
+	}
+	var ids []string
+	for _, same := range stored {
+		if before == nil || len(same) == 1 {
+			ids = append(ids, same...)
 		}
 	}
 	return ids, nil

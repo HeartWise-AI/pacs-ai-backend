@@ -1,13 +1,18 @@
 package orthanc
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
@@ -224,4 +229,76 @@ func TestAPanickingRequestIsEnded(t *testing.T) {
 	upload := workspace.lifetimes(t, instance.studyUID)[0]
 	require.Equal(t, entity.UploadReceiving, upload.Status, "Orthanc may still be storing")
 	require.Zero(t, upload.OpenRequests)
+}
+
+// A user's late image lands in the study another user is uploading, and that
+// user sends its SOP Instance UID: in a file Orthanc refuses, for another
+// patient, or in the very same file. The image does not become theirs, to read
+// or to delete.
+func TestALateImageIsNotTakenByItsUID(t *testing.T) {
+	number := 920
+	for _, sent := range []string{"refused", "another patient", "the same file"} {
+		for _, landing := range []string{"before the request is accepted", "before Orthanc has it"} {
+			if sent == "the same file" && landing == "before Orthanc has it" {
+				continue // the two store the same instance at once: see UploadRequestLimit
+			}
+			t.Run(sent+", landing "+landing, func(t *testing.T) {
+				number++
+				workspace := newLifecycleWorkspace(t)
+				late := tenantInstance(fmt.Sprint(number), "PATIENT-LATE")
+				late.origin = "Plugins"
+				deleted := uploadTestNow.Add(-time.Hour)
+				workspace.uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: late.studyUID, UploadedByUserID: uploaderA.userID,
+					Status: entity.UploadClosed, ClosedReason: entity.UploadClosedAbandoned, DeletedAt: &deleted, UploadedAt: deleted.Add(-time.Hour), ExpiresAt: uploadTestNow.Add(time.Hour)})
+				if landing == "before Orthanc has it" {
+					workspace.store.beforeStore = func() { workspace.push(late) }
+				} else {
+					workspace.uploads.BeforeTransition = func(entity.UploadTransition) {
+						workspace.uploads.BeforeTransition = nil
+						workspace.push(late)
+					}
+				}
+				fake := late
+				switch sent {
+				case "refused":
+					workspace.store.refuseWith = `{"00081198":{"vr":"SQ","Value":[{"00081155":{"vr":"UI","Value":["` + late.sopUID + `"]},"00081197":{"vr":"US","Value":[272]}}]},"00081199":{"vr":"SQ"}}`
+				case "another patient":
+					fake.patientID, fake.patientName = "FAKE", "FAKE"
+				}
+				workspace.upload(t, colleagueA, fake, true)
+				workspace.store.refuseWith = ""
+				workspace.requireNobodyOpens(t, late)
+				for _, at := range []time.Duration{2 * time.Hour, 2*entity.UploadRetention() + time.Hour} {
+					workspace.retain(t, uploadTestNow.Add(at))
+					workspace.requireNobodyOpens(t, late)
+				}
+				require.True(t, slices.ContainsFunc(workspace.store.match(nil, late.studyUID, "", ""), func(held cachedInstance) bool { return held.id() == late.id() }),
+					"it is not the colleague's to delete")
+			})
+		}
+	}
+}
+
+// Continuing a live upload costs the same whatever it holds: no list of its
+// study, and no record of what is recorded.
+func TestContinuingAnUploadListsNothing(t *testing.T) {
+	workspace := newLifecycleWorkspace(t)
+	instance := tenantInstance("930", "PATIENT-SLICES")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/tools/find" {
+			assert.Contains(t, string(body), "SOPInstanceUID\":", "the whole study is listed")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		workspace.store.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+	t.Setenv("ORTHANC_BASE_URL", upstream.URL)
+	workspace.uploads.BeforeTransition = func(change entity.UploadTransition) {
+		assert.LessOrEqual(t, len(change.Stored), 1, "recorded instances are recorded again")
+	}
+	for index, one := range series(instance, 0, 4) {
+		require.Equal(t, http.StatusOK, workspace.upload(t, uploaderA, one, true).Code)
+		require.Equal(t, index+1, workspace.lifetimes(t, instance.studyUID)[0].InstanceCount)
+	}
 }

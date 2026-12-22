@@ -46,7 +46,7 @@ func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
 	if before > 0 {
 		first, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", start))
 		require.NoError(t, err)
-		_, err = stage.requests.End(ctx, first, answerNaming(stage.orthanc.ids()...), true)
+		_, err = stage.requests.End(ctx, first, nil, http.StatusOK, answerNaming(stage.orthanc.ids()...))
 		require.NoError(t, err)
 		require.Equal(t, entity.UploadLive, stage.uploads.Get("u1").Status)
 	}
@@ -64,6 +64,13 @@ func answerNaming(ids ...string) []byte {
 		answer += `{"00081155":{"vr":"UI","Value":["` + sopOf(id) + `"]}},`
 	}
 	return []byte(strings.TrimSuffix(answer, ",") + "]}}")
+}
+
+func statusOf(answered bool) int {
+	if answered {
+		return http.StatusOK
+	}
+	return http.StatusBadGateway
 }
 
 func (stage *lateStage) retain(t *testing.T) {
@@ -99,7 +106,7 @@ func TestALateRequestAddsOnlyWhatItStored(t *testing.T) {
 			stage.orthanc.store(lateStudy, "pushed", 50, true)
 			stage.orthanc.store(lateStudy, "late", tc.stored, false)
 
-			_, err = stage.requests.End(ctx, stage.stale, answerNaming([]string{"late-1", "late-2"}[:tc.stored]...), tc.certain)
+			_, err = stage.requests.End(ctx, stage.stale, nil, statusOf(tc.certain), answerNaming([]string{"late-1", "late-2"}[:tc.stored]...))
 			require.NoError(t, err)
 			row := stage.uploads.Get("u1")
 			require.Equal(t, tc.status, row.Status)
@@ -144,7 +151,7 @@ func TestARequestAfterItsUploadEndedChangesNothing(t *testing.T) {
 				require.NoError(t, stage.owners.InsertTenantStudy(ctx, "tenant-b", lateStudy))
 			}
 
-			_, err := stage.requests.End(ctx, stage.stale, answerNaming("late-1", "late-2", "late-3", "late-4", "late-5"), tc.answered)
+			_, err := stage.requests.End(ctx, stage.stale, nil, statusOf(tc.answered), answerNaming("late-1", "late-2", "late-3", "late-4", "late-5"))
 			if tc.owned {
 				require.NoError(t, err)
 			} else {
@@ -164,7 +171,7 @@ func TestARequestAfterItsUploadEndedChangesNothing(t *testing.T) {
 // receiving, live, or left without an answer: they never become the other's.
 func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 	for _, tenant := range []string{"tenant-a", "tenant-b"} {
-		for _, state := range []string{"receiving", "live", "unanswered"} {
+		for _, state := range []string{"receiving", "live", "unanswered", "refused", "another patient"} {
 			t.Run(tenant+" "+state, func(t *testing.T) {
 				stage := newLateStage(t, 0, 240*time.Hour)
 				ctx := context.Background()
@@ -176,9 +183,11 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 				require.True(t, created)
 				accepted, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(other.ID, stage.now))
 				require.NoError(t, err)
+				before, err := stage.requests.Begin(ctx, accepted)
+				require.NoError(t, err)
 				stage.orthanc.store(lateStudy, "other", 1, false)
 				if state == "live" {
-					_, err = stage.requests.End(ctx, accepted, answerNaming("other-1"), true)
+					_, err = stage.requests.End(ctx, accepted, nil, http.StatusOK, answerNaming("other-1"))
 					require.NoError(t, err)
 				}
 				stage.orthanc.store(lateStudy, "late", 3, false)
@@ -190,19 +199,30 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 				require.False(t, readable(), "the late images are in the study")
 				switch state {
 				case "receiving":
-					settled, err := stage.requests.End(ctx, accepted, answerNaming("other-1"), true)
+					settled, err := stage.requests.End(ctx, accepted, before, http.StatusOK, answerNaming("other-1"))
 					require.NoError(t, err)
 					require.Equal(t, 1, settled.InstanceCount)
 				case "unanswered":
-					_, err := stage.requests.End(ctx, accepted, nil, false)
+					_, err := stage.requests.End(ctx, accepted, before, http.StatusBadGateway, nil)
 					require.NoError(t, err)
 					stage.now = stage.now.Add(entity.UploadReceivingLease)
 					stage.retain(t)
 					require.Zero(t, stage.uploads.Get(other.ID).InstanceCount, "whose images they are is not known")
+				case "refused": // the list of the refused ones names a late one
+					refusal := strings.Replace(string(answerNaming("late-1")), "00081199", "00081198", 1)
+					ended, err := stage.requests.End(ctx, accepted, before, http.StatusConflict, []byte(refusal))
+					require.NoError(t, err)
+					require.Zero(t, ended.InstanceCount)
+				case "another patient": // stored under the SOP Instance UID of a late one
+					stage.orthanc.instances = append(stage.orthanc.instances, heldInstance{id: "fake", study: lateStudy, sop: sopOf("late-1")})
+					ended, err := stage.requests.End(ctx, accepted, before, http.StatusOK, answerNaming("late-1"))
+					require.NoError(t, err)
+					require.Zero(t, ended.InstanceCount)
+					stage.orthanc.remove([]string{"fake"})
 				}
 				require.False(t, readable())
 
-				_, err = stage.requests.End(ctx, stage.stale, answerNaming("late-1", "late-2", "late-3"), true)
+				_, err = stage.requests.End(ctx, stage.stale, nil, http.StatusOK, answerNaming("late-1", "late-2", "late-3"))
 				require.ErrorIs(t, err, ErrUploadRefused)
 				require.Len(t, stage.orthanc.ids(), 4)
 				require.False(t, readable())
@@ -227,7 +247,7 @@ func TestAStaleRequestEndsItselfOnly(t *testing.T) {
 	current, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", stage.now))
 	require.NoError(t, err)
 	stage.orthanc.store(lateStudy, "late", 1, false)
-	_, err = stage.requests.End(ctx, stage.stale, answerNaming("late-1"), true)
+	_, err = stage.requests.End(ctx, stage.stale, nil, http.StatusOK, answerNaming("late-1"))
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadReceiving, stage.uploads.Get("u1").Status)
 	require.Equal(t, 1, stage.uploads.Get("u1").OpenRequests, "the later request is still open")
@@ -238,10 +258,10 @@ func TestAStaleRequestEndsItselfOnly(t *testing.T) {
 	require.NoError(t, err)
 	stage.now = stage.now.Add(entity.UploadReceivingLease / 2)
 	stage.orthanc.store(lateStudy, "more", 2, false)
-	_, err = stage.requests.End(ctx, current, answerNaming("more-1"), true)
+	_, err = stage.requests.End(ctx, current, nil, http.StatusOK, answerNaming("more-1"))
 	require.NoError(t, err)
 	require.Equal(t, 1, stage.uploads.Get("u1").OpenRequests)
-	ended, err := stage.requests.End(ctx, second, answerNaming("more-2"), true)
+	ended, err := stage.requests.End(ctx, second, nil, http.StatusOK, answerNaming("more-2"))
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadLive, ended.Status)
 	require.Equal(t, 3, ended.InstanceCount)
@@ -257,14 +277,14 @@ func TestALaterRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
 			start := stage.now.Add(-entity.UploadReceivingLease - time.Minute)
 			stage.now = start
 			stage.orthanc.store(lateStudy, "unanswered", 3, false)
-			_, err := stage.requests.End(ctx, stage.stale, nil, false)
+			_, err := stage.requests.End(ctx, stage.stale, nil, http.StatusBadGateway, nil)
 			require.NoError(t, err)
 			stage.now = start.Add(55 * time.Minute)
 			next, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", stage.now))
 			require.NoError(t, err)
 			stage.now = start.Add(entity.UploadReceivingLease + 5*time.Minute)
 			stage.orthanc.store(lateStudy, "next", tc.stored, false)
-			_, err = stage.requests.End(ctx, next, answerNaming([]string{"next-1"}[:tc.stored]...), true)
+			_, err = stage.requests.End(ctx, next, nil, http.StatusOK, answerNaming([]string{"next-1"}[:tc.stored]...))
 			require.NoError(t, err)
 			require.Equal(t, entity.UploadReceiving, stage.uploads.Get("u1").Status)
 
@@ -313,7 +333,7 @@ func TestAnInstanceAPACSStoredFirstIsNotTheUploads(t *testing.T) {
 	stage := newLateStage(t, 0, 240*time.Hour)
 	stage.now = stage.now.Add(-entity.UploadReceivingLease)
 	stage.orthanc.store(lateStudy, "pushed", 2, true)
-	ended, err := stage.requests.End(context.Background(), stage.stale, answerNaming("pushed-1"), true)
+	ended, err := stage.requests.End(context.Background(), stage.stale, nil, http.StatusOK, answerNaming("pushed-1"))
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadClaimed, ended.Status)
 }
@@ -326,7 +346,7 @@ func TestARequestWhoseInstancesCannotBeListed(t *testing.T) {
 	ctx := context.Background()
 	stage.orthanc.store(lateStudy, "new", 3, false)
 	stage.orthanc.limit = 1
-	ended, err := stage.requests.End(ctx, stage.stale, answerNaming("new-1", "new-2", "new-3"), true)
+	ended, err := stage.requests.End(ctx, stage.stale, nil, http.StatusOK, answerNaming("new-1", "new-2", "new-3"))
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadReceiving, ended.Status)
 	require.NotNil(t, ended.UncertainUntil)
@@ -342,7 +362,7 @@ func TestTheInstancesOfAnXMLAnswer(t *testing.T) {
 	stage.now = stage.now.Add(-entity.UploadReceivingLease)
 	stage.orthanc.store(lateStudy, "new", 2, false)
 	answer := `<NativeDicomModel><DicomAttribute tag="00081199" vr="SQ"><Item number="1"><DicomAttribute tag="00081155" vr="UI"><Value number="1">` + sopOf("new-1") + `</Value></DicomAttribute></Item></DicomAttribute></NativeDicomModel>`
-	ended, err := stage.requests.End(context.Background(), stage.stale, []byte(answer), true)
+	ended, err := stage.requests.End(context.Background(), stage.stale, nil, http.StatusOK, []byte(answer))
 	require.NoError(t, err)
 	require.Equal(t, 1, ended.InstanceCount, "the one it names")
 }

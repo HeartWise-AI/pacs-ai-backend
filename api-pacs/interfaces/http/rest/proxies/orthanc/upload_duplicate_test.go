@@ -52,7 +52,7 @@ func TestAnUploaderSendsAnInstanceAgain(t *testing.T) {
 
 // The client gets Orthanc's answer as it is, and Orthanc the client's request.
 func TestOrthancsAnswerIsPassedOn(t *testing.T) {
-	const answer = `<NativeDicomModel>as Orthanc wrote it</NativeDicomModel>`
+	const answer = `<NativeDicomModel><!-- as Orthanc wrote it --><DicomAttribute tag="00081199" vr="SQ"/></NativeDicomModel>`
 	workspace := newLifecycleWorkspace(t)
 	instance := tenantInstance("904", "PATIENT-XML")
 	contentType, body := part10STOWBody(instance)

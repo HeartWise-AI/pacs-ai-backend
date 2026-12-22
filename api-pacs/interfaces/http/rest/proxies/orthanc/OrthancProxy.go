@@ -489,6 +489,14 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 	if !ok {
 		return
 	}
+	before, err := proxy.uploadRequests(targetURL).Begin(r.Context(), upload)
+	if err != nil {
+		log.Printf("[dicom-web] cannot tell what the study of upload %s holds: %v", upload.ID, err)
+		// Nothing was sent to Orthanc.
+		proxy.recordUpload(r.Context(), targetURL, upload, nil, &heldAnswer{status: http.StatusConflict})
+		writeServerError(w)
+		return
+	}
 	// The upload cannot end, nor anybody else begin one of the study, before
 	// this request did: it is cut off well within UploadReceivingLease, reading
 	// from a slow client included.
@@ -502,7 +510,7 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 	// upload ended meanwhile is refused whatever Orthanc answered.
 	answer := &heldAnswer{header: http.Header{}}
 	failure := answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
-	refused := proxy.recordUpload(r.Context(), targetURL, upload, answer)
+	refused := proxy.recordUpload(r.Context(), targetURL, upload, before, answer)
 	if failure != nil {
 		panic(failure) // the request is ended all the same
 	}
@@ -598,13 +606,16 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 	}
 	now := proxy.now()
 	var abandoned []entity.StudyUpload
-	continuing := false
 	for _, upload := range open {
 		switch {
 		case upload.IsBy(tenantID, userID) && upload.Status == entity.UploadReceiving && upload.Accepts(now):
 			return upload, nil, nil // the caller continues their upload
 		case upload.IsBy(tenantID, userID) && upload.Accepts(now):
-			continuing = true
+			continues, err := proxy.uploadRequests(targetURL).Continues(ctx, upload)
+			if err == nil && !continues {
+				return entity.StudyUpload{}, writeStudyExists, nil
+			}
+			return upload, nil, err
 		case upload.IsBy(tenantID, userID):
 			return entity.StudyUpload{}, writeUploadEnded, nil // expired or purging
 		case upload.Abandoned(now):
@@ -619,7 +630,7 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 		log.Println("[dicom-web] cannot check whether an uploaded study exists:", err)
 		return entity.StudyUpload{}, nil, err
 	}
-	if exists || continuing {
+	if exists {
 		// Read after the search: an upload whose requests stored what was
 		// found is receiving, or has recorded it, by now.
 		if open, err = proxy.Uploads.SelectOpenUploads(ctx, []string{study}); err != nil {
@@ -633,9 +644,6 @@ func (proxy *OrthancProxy) findOrClaimUpload(ctx context.Context, targetURL *url
 				return open[0], nil, err
 			}
 			return entity.StudyUpload{}, writeStudyExists, nil
-		}
-		if !exists {
-			return entity.StudyUpload{}, nil, entity.ErrUploadTransitionLost // it ended just now
 		}
 		return entity.StudyUpload{}, writeStudyExists, nil
 	}
@@ -703,13 +711,11 @@ func (proxy *OrthancProxy) uploadRequests(targetURL *url.URL) *orthancService.Up
 // names and audits what it added. It reports whether the request must be refused
 // because its upload ended before it did. A request that stored nothing leaves
 // the upload claimed; the retention job closes it.
-func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, answer *heldAnswer) bool {
+func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, before map[string]bool, answer *heldAnswer) bool {
 	status := answer.status
-	// A 5xx, Orthanc's or a gateway's for it, does not tell what was stored.
-	answered := status < http.StatusInternalServerError
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), 2*time.Minute)
 	defer cancel()
-	ended, err := proxy.uploadRequests(targetURL).End(ctx, upload, answer.body.Bytes(), answered)
+	ended, err := proxy.uploadRequests(targetURL).End(ctx, upload, before, status, answer.body.Bytes())
 	if errors.Is(err, orthancService.ErrUploadRefused) {
 		log.Printf("[dicom-web] refused a request of upload %s: %v", upload.ID, err)
 		proxy.audit(ctx, orthancService.UploadEventRefused, upload, 0, 0, "status "+strconv.Itoa(status))

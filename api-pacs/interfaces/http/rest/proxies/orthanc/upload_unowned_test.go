@@ -25,7 +25,8 @@ type restOrthanc struct {
 	afterStore  func() // once it is stored; no answer follows
 	qidoDown    bool   // /tools/find too
 	deleteDown  bool
-	refuse      bool // STOW-RS stores nothing and answers 400
+	refuseWith  string // the answer of a 409, nothing is stored
+	refuse      bool   // STOW-RS stores nothing and answers 400
 }
 
 func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +39,11 @@ func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hook := store.beforeStore; r.Method == http.MethodPost && hook != nil {
 			store.beforeStore = nil
 			hook()
+		}
+		if r.Method == http.MethodPost && store.refuseWith != "" {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(store.refuseWith))
+			return
 		}
 		if r.Method == http.MethodPost && store.refuse {
 			w.WriteHeader(http.StatusBadRequest)
