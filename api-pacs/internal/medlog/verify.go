@@ -59,7 +59,8 @@ type VerifyReport struct {
 // hash and link and validates every document. It then checks that the last
 // stored event is the one the database chained at that seq, that no event
 // chained more than a minute ago is missing after it, and that none waits
-// longer than that to be chained. Newer events are not an error.
+// longer than that to be chained. Newer events are not an error; a time in the
+// future is.
 func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSource) (VerifyReport, error) {
 	report := VerifyReport{TenantID: tenantID}
 	verifier := NewVerifier(0, GenesisHash)
@@ -90,8 +91,8 @@ func Verify(ctx context.Context, db *sqlx.DB, tenantID string, source DocumentSo
 			SELECT COUNT(*) FILTER (WHERE hash IS NOT NULL AND shipped_at IS NULL),
 			       COUNT(*) FILTER (WHERE status = 'set_aside'),
 			       COUNT(*) FILTER (WHERE status = 'acknowledged'),
-			       COUNT(*) FILTER (WHERE chain_seq > $2 AND COALESCE(shipped_at, received_time) < now() - interval '1 minute'),
-			       COUNT(*) FILTER (WHERE status = 'pending' AND created_at < now() - interval '1 minute'),
+			       COUNT(*) FILTER (WHERE chain_seq > $2 AND COALESCE(shipped_at, received_time) NOT BETWEEN now() - interval '1 minute' AND now() + interval '1 minute'),
+			       COUNT(*) FILTER (WHERE status = 'pending' AND created_at NOT BETWEEN now() - interval '1 minute' AND now() + interval '1 minute'),
 			       COALESCE(MAX(hash) FILTER (WHERE chain_seq = $2), '')
 			  FROM medlog_outbox WHERE tenant_id = $1`, tenantID, report.LastSeq).Scan(&report.Unshipped, &report.SetAside, &report.Acknowledged, &report.Missing, &report.Pending, &databaseHash); err != nil {
 			return report, err

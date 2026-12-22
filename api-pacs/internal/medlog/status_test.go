@@ -201,6 +201,16 @@ func TestVerifySeesEventsThatNeverReachElasticsearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false, 1, 1)
+	// A time in the future hides neither, should a row have one (from before
+	// the guard, or written without it).
+	tx := db.MustBegin()
+	tx.MustExec(`SET LOCAL session_replication_role = replica`)
+	tx.MustExec(`UPDATE medlog_outbox SET created_at = 'infinity' WHERE tenant_id = $1 AND status = 'pending'`, tenant)
+	tx.MustExec(`UPDATE medlog_outbox SET shipped_at = 'infinity', status = 'shipped' WHERE tenant_id = $1 AND chain_seq = 2`, tenant)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	check(false, 1, 1)
 }
 
 func TestSetAsideFactsKeepNoFreeText(t *testing.T) {
@@ -433,6 +443,7 @@ func TestOutboxDatabaseRefusesIllegalMoves(t *testing.T) {
 		"set_aside":    `rejected_at = now()`,
 		"acknowledged": `rejected_at = now(), acknowledged_at = now(), acknowledged_reason = 'why'`,
 		"pending":      `rejected_at = now()`,
+		"pending ":     `created_at = 'infinity'`,
 	} {
 		names, values := "", ""
 		for _, column := range strings.Split(columns, ", ") {
@@ -443,7 +454,7 @@ func TestOutboxDatabaseRefusesIllegalMoves(t *testing.T) {
 			}
 		}
 		if _, err := db.Exec(`INSERT INTO medlog_outbox (tenant_id, event_type, run_id, status` + names + `)
-			VALUES ('medlog-moves-it', 'inference-start', 'r', '` + status + `'` + values + `)`); err == nil {
+			VALUES ('medlog-moves-it', 'inference-start', 'r', '` + strings.TrimSpace(status) + `'` + values + `)`); err == nil {
 			t.Errorf("an event was inserted as %s with %s", status, columns)
 		}
 	}
@@ -453,7 +464,11 @@ func TestOutboxDatabaseRefusesIllegalMoves(t *testing.T) {
 		status OutboxStatus
 		set    string
 	}{
-		{StatusPending, `tenant_id = 'other'`},
+		{StatusPending, `tenant_id = 'other'`}, {StatusPending, `created_at = 'infinity'`}, {StatusPending, `source = '{"a": 1}'`},
+		{StatusPending, `request_digest = repeat('b', 64)`}, {StatusPending, `producer = 'other'`},
+		{StatusPending, `dedupe_key = 'other'`}, {StatusPending, `seq = seq + 1000000`},
+		{StatusChained, `status = 'shipped', shipped_at = 'infinity'`},
+		{StatusShipped, `shipped_at = 'infinity'`}, {StatusShipped, `last_error = 'x'`},
 		{StatusChained, `document = '{"a": 1}'`}, {StatusChained, `hash = repeat('b', 64)`},
 		{StatusShipped, `document = '{"a": 1}'`}, {StatusShipped, `prev_hash = repeat('b', 64)`},
 		{StatusShipped, `chain_seq = -8`}, {StatusShipped, `received_time = now() - interval '1 day'`},
