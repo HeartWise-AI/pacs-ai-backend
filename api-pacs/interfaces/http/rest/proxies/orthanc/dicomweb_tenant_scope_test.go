@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +41,50 @@ type cachedInstance struct {
 	seriesUID   string
 	sopUID      string
 	pixels      string
+	// origin is Orthanc's metadata: "Plugins" when stored through STOW-RS, a
+	// C-STORE when empty; modifiedFrom the ID of the instance it replaces.
+	origin, modifiedFrom string
+}
+
+// id is Orthanc's identifier: the patient ID is part of it.
+func (instance cachedInstance) id() string {
+	return instance.patientID + "|" + instance.studyUID + "|" + instance.seriesUID + "|" + instance.sopUID
+}
+
+// serveTools answers Orthanc's /tools/find, /tools/count-resources and /tools/bulk-delete.
+func (store *sharedOrthanc) serveTools(writer http.ResponseWriter, request *http.Request) {
+	var body struct {
+		Query     map[string]string
+		Resources []string
+	}
+	_ = json.NewDecoder(request.Body).Decode(&body)
+	if request.URL.Path == "/tools/bulk-delete" {
+		store.mu.Lock()
+		store.instances = slices.DeleteFunc(store.instances, func(instance cachedInstance) bool { return slices.Contains(body.Resources, instance.id()) })
+		store.mu.Unlock()
+		return
+	}
+	matched := store.match(nil, body.Query["StudyInstanceUID"], "", "")
+	if sops := body.Query["SOPInstanceUID"]; sops != "" {
+		matched = slices.DeleteFunc(matched, func(instance cachedInstance) bool { return !slices.Contains(strings.Split(sops, `\`), instance.sopUID) })
+	}
+	if request.URL.Path == "/tools/count-resources" {
+		_ = json.NewEncoder(writer).Encode(map[string]int{"Count": len(matched)})
+		return
+	}
+	found := []map[string]interface{}{}
+	for _, instance := range matched {
+		metadata := map[string]string{"Origin": instance.origin}
+		if instance.origin == "" {
+			metadata["Origin"] = "DicomProtocol"
+		}
+		if instance.modifiedFrom != "" {
+			metadata["ModifiedFrom"] = instance.modifiedFrom
+		}
+		found = append(found, map[string]interface{}{"ID": instance.id(), "ParentSeries": instance.seriesUID,
+			"MainDicomTags": map[string]string{"SOPInstanceUID": instance.sopUID}, "Metadata": metadata})
+	}
+	_ = json.NewEncoder(writer).Encode(found)
 }
 
 func tenantInstance(suffix, patient string) cachedInstance {
@@ -150,6 +196,10 @@ func (store *sharedOrthanc) containsSOP(sopUID string) bool {
 }
 
 func (store *sharedOrthanc) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if strings.HasPrefix(request.URL.Path, "/tools/") {
+		store.serveTools(writer, request)
+		return
+	}
 	path := strings.TrimPrefix(request.URL.Path, "/dicom-web")
 	path = strings.Trim(path, "/")
 	parts := []string{}
@@ -435,9 +485,12 @@ func (store *sharedOrthanc) serveSTOW(writer http.ResponseWriter, request *http.
 			seriesUID:   seriesUID,
 			sopUID:      sopUID,
 			pixels:      "SYNTHETIC-PIXELS-" + tags["00100010"],
+			origin:      "Plugins",
 		}
 		store.mu.Lock()
-		store.instances = append(store.instances, instance)
+		if !slices.ContainsFunc(store.instances, func(other cachedInstance) bool { return other.id() == instance.id() }) {
+			store.instances = append(store.instances, instance) // the first copy is kept
+		}
 		store.mu.Unlock()
 		stored = append(stored, instance)
 	}

@@ -133,7 +133,7 @@ func (service *InferencePredictionsService) ExportPredictions(
 	start func(truncated bool) io.Writer,
 ) (types.PredictionsExportSummary, error) {
 	data.Limit, data.Offset = predictionsExportBatch, 0
-	query, err := buildPredictionsQuery(data, predictionsExportBatch, service.stalledBefore())
+	query, err := service.predictionsQuery(ctx, data, predictionsExportBatch)
 	if err != nil {
 		return types.PredictionsExportSummary{}, err
 	}

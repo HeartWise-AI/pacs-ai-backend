@@ -414,7 +414,7 @@ func TestUploadOnlyStoresNewStudiesAndNeverGrantsOwnership(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, owned)
 	}
-	live, err := workspace.uploads.SelectLiveUploads(context.Background(), []string{uploaded.studyUID})
+	live, err := workspace.uploads.SelectOpenUploads(context.Background(), []string{uploaded.studyUID})
 	require.NoError(t, err)
 	require.Len(t, live, 1)
 	require.True(t, live[0].IsBy("tenant-a", "uploader"))

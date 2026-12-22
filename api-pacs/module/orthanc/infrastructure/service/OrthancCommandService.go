@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -43,9 +44,10 @@ type OrthancCommandService struct {
 	MedLog StoreBackAcceptanceRecorder
 }
 
-// LiveUploadSource returns the live uploads of the studies, any tenant.
+// LiveUploadSource returns the open uploads of the studies, any tenant.
 type LiveUploadSource interface {
-	SelectLiveUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	SelectOpenUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
+	SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error)
 }
 
 const (
@@ -111,7 +113,7 @@ func (service *OrthancCommandService) ClearLocalStudiesCache(ctx context.Context
 			studyInstanceUIDs = append(studyInstanceUIDs, uid)
 		}
 	}
-	liveUploads, err := service.LiveUploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	liveUploads, err := service.LiveUploads.SelectOpenUploads(ctx, studyInstanceUIDs)
 	if err != nil {
 		log.Println(err)
 		return err
@@ -228,6 +230,27 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 	}
 	data.ModalityID = dicomModality.ModalityID
 
+	// A study someone uploaded may be on its way out of Orthanc: nothing is
+	// moved before the tenant owns it, which keeps it, and any deletion under
+	// way is over.
+	uploaded, err := service.wasUploaded(ctx, data.StudyInstanceUID)
+	if err != nil {
+		return nil, errors.New(apiError.DatabaseError)
+	}
+	if uploaded {
+		// Only a modality that has the study makes it the tenant's.
+		if _, err := service.OrthancAPIInterface.FindModalitySeriesByStudy(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID); err != nil {
+			log.Println(err)
+			return nil, err
+		}
+		if err := service.recordTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); err != nil {
+			return nil, err
+		}
+		if err := service.waitForPurge(ctx, data.StudyInstanceUID); err != nil {
+			return nil, err
+		}
+	}
+
 	res, err := service.OrthancAPIInterface.RetrieveModalityStudyBySeries(ctx, data.ModalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.UserID != nil)
 	if err != nil && err.Error() != apiError.DuplicateRecord {
 		log.Println(err)
@@ -236,10 +259,8 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 
 	// The modality has the study and the tenant moves from it, so the tenant
 	// may read it from the shared Orthanc.
-	if service.OrthancTenantStudyRepositoryInterface != nil {
-		if recordErr := service.OrthancTenantStudyRepositoryInterface.InsertTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); recordErr != nil {
-			return nil, errors.New(apiError.DatabaseError)
-		}
+	if recordErr := service.recordTenantStudy(ctx, data.TenantID, data.StudyInstanceUID); recordErr != nil {
+		return nil, recordErr
 	}
 	if err != nil {
 		return nil, err // halt and proceed: the local copy is complete
@@ -277,6 +298,58 @@ func (service *OrthancCommandService) RetrieveModalityStudyBySeries(ctx context.
 	}
 
 	return res, nil
+}
+
+func (service *OrthancCommandService) recordTenantStudy(ctx context.Context, tenantID, studyInstanceUID string) error {
+	if service.OrthancTenantStudyRepositoryInterface == nil {
+		return nil
+	}
+	if err := service.OrthancTenantStudyRepositoryInterface.InsertTenantStudy(ctx, tenantID, studyInstanceUID); err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	return nil
+}
+
+func (service *OrthancCommandService) wasUploaded(ctx context.Context, studyInstanceUID string) (bool, error) {
+	if service.LiveUploads == nil {
+		return false, nil
+	}
+	uploads, err := service.LiveUploads.SelectPrivateUploads(ctx, []string{studyInstanceUID})
+	return len(uploads) > 0, err
+}
+
+// purgePoll is how often a retrieve looks whether a purge ended. It waits
+// purgeWait for one, then asks to be tried again.
+const purgePoll = 200 * time.Millisecond
+
+var purgeWait = 20 * time.Second
+
+// waitForPurge returns once no upload of the study is being purged. Call it
+// after recording the tenant as owner: a purge that starts, or is resumed, later
+// sees the owner and keeps the study. One past its lease was
+// interrupted and deletes nothing any more. It fails when a purge outlasts
+// purgeWait: the study may still be being deleted.
+func (service *OrthancCommandService) waitForPurge(ctx context.Context, studyInstanceUID string) error {
+	for deadline := time.Now().Add(purgeWait); ; {
+		uploads, err := service.LiveUploads.SelectPrivateUploads(ctx, []string{studyInstanceUID})
+		if err != nil {
+			log.Println("[study-uploads] cannot check for a purge of a retrieved study:", err)
+			return errors.New(apiError.DatabaseError)
+		}
+		now := time.Now()
+		if !slices.ContainsFunc(uploads, func(upload entity.StudyUpload) bool { return upload.Deleting(now) }) {
+			return nil
+		}
+		if now.After(deadline) {
+			log.Println("[study-uploads] uploaded images of a retrieved study are still being deleted, retrieve again later")
+			return errors.New(apiError.OrthancError)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(purgePoll):
+		}
+	}
 }
 
 // TriggerDICOMEchoSCU trigger dicom echo scu

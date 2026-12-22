@@ -14,9 +14,12 @@ import (
 // UploadAwareTenantStudies answers which studies a signed-in user may read,
 // adding the studies uploaded through the gateway to the tenant rules:
 //
-//   - a live upload of a study that no tenant owns is visible to its
-//     uploader, and to users of the same tenant holding uploads.view_all;
-//     nobody else reads it, the install's default tenant included;
+//   - an upload of a study that no tenant owns is visible to its uploader,
+//     and to users of the same tenant holding uploads.view_all, while it is
+//     readable (entity.StudyUpload.Readable); nobody else reads it, the
+//     install's default tenant included;
+//   - a study no tenant owns whose upload is purging or closed is nobody's,
+//     whatever Orthanc still holds of it;
 //   - once a tenant owns the study (a retrieve, ingestion records of another
 //     tenant), the upload grants nothing and tenant rules apply;
 //   - when Intact is set, an upload whose study holds instances the upload
@@ -63,7 +66,7 @@ func (studies *UploadAwareTenantStudies) SelectTenantStudies(ctx context.Context
 	if err != nil || studies.Uploads == nil || len(studyInstanceUIDs) == 0 {
 		return base, err
 	}
-	uploads, err := studies.Uploads.SelectLiveUploads(ctx, studyInstanceUIDs)
+	uploads, err := studies.Uploads.SelectPrivateUploads(ctx, studyInstanceUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +92,7 @@ func (studies *UploadAwareTenantStudies) SelectTenantStudies(ctx context.Context
 	userID, viewAll := UploadViewer(ctx)
 	visibleUpload := func(uid string) bool {
 		for _, upload := range uploaded[uid] {
-			if !UploadVisibleTo(upload, tenantID, userID, viewAll) {
+			if !upload.Readable() || !UploadVisibleTo(upload, tenantID, userID, viewAll) {
 				continue
 			}
 			if studies.Intact == nil {
@@ -136,15 +139,15 @@ func (studies *UploadAwareTenantStudies) SelectOwnedStudies(ctx context.Context,
 }
 
 // SeesEveryStudy reports whether the signed-in user may read every study of
-// the shared Orthanc: the tenant sees every study and no live upload is
-// hidden from the user.
+// the shared Orthanc: the tenant sees every study and no upload
+// keeps a study from the user.
 func (studies *UploadAwareTenantStudies) SeesEveryStudy(ctx context.Context, tenantID string) (bool, error) {
 	every, err := studies.Owners.SeesEveryStudy(ctx, tenantID)
 	if err != nil || !every || studies.Uploads == nil {
 		return every, err
 	}
 	userID, viewAll := UploadViewer(ctx)
-	hidden, err := studies.Uploads.HasLiveUploadsHiddenFrom(ctx, tenantID, userID, viewAll)
+	hidden, err := studies.Uploads.HasUploadsHiddenFrom(ctx, tenantID, userID, viewAll)
 	if err != nil {
 		return false, err
 	}

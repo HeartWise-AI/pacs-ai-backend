@@ -74,6 +74,9 @@ func (controller *InferenceQueryController) StreamWorklistEvents(w http.Response
 			if !open {
 				return
 			}
+			if !controller.worklistEventVisible(r.Context(), tenantID, notification) {
+				continue
+			}
 			if err := writeWorklistServerSentEvent(w, notification, viewer); err != nil {
 				inferenceService.ObserveWorklistNotification("sse_write_failed")
 				return
@@ -87,6 +90,21 @@ func (controller *InferenceQueryController) StreamWorklistEvents(w http.Response
 			flusher.Flush()
 		}
 	}
+}
+
+// worklistEventVisible reports whether this connection's user may read the
+// results of the event's study: a private upload's events go to its uploader
+// and to uploads.view_all. When it cannot tell, the event is left out.
+func (controller *InferenceQueryController) worklistEventVisible(ctx context.Context, tenantID string, notification serviceTypes.WorklistNotification) bool {
+	if controller.ResultVisibility == nil || notification.StudyInstanceUID == "" {
+		return true
+	}
+	visible, err := controller.ResultVisibility.ResultsVisible(ctx, tenantID, notification.StudyInstanceUID)
+	if err != nil {
+		log.Printf("[Worklist SSE] event=visibility_unknown error=%v", err)
+		return false
+	}
+	return visible
 }
 
 func (controller *InferenceQueryController) worklistEventHeartbeatInterval() time.Duration {

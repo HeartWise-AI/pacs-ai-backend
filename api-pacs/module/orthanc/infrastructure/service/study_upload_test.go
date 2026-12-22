@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,97 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
-	"api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
-
-// uploadRows is an in-memory tenant_study_uploads.
-type uploadRows struct {
-	mu   sync.Mutex
-	rows []*entity.StudyUpload
-}
-
-func (store *uploadRows) add(upload entity.StudyUpload) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	row := upload
-	store.rows = append(store.rows, &row)
-}
-
-func (store *uploadRows) get(id string) entity.StudyUpload {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id {
-			return *row
-		}
-	}
-	return entity.StudyUpload{}
-}
-
-func (store *uploadRows) SelectLiveUploads(_ context.Context, studies []string) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		for _, study := range studies {
-			if row.StudyInstanceUID == study && row.DeletedAt == nil {
-				out = append(out, *row)
-			}
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) ClaimUpload(context.Context, entity.StudyUpload) (entity.StudyUpload, bool, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) UpdateInstanceCount(context.Context, string, int) error { panic("not used") }
-
-func (store *uploadRows) ListUploads(context.Context, string, string) ([]entity.StudyUpload, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) HasLiveUploadsHiddenFrom(context.Context, string, string, bool) (bool, error) {
-	panic("not used")
-}
-
-func (store *uploadRows) SelectExpiredUploads(_ context.Context, now time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && !row.ExpiresAt.After(now) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) SelectAbandonedUploads(_ context.Context, startedBefore time.Time, limit int) ([]entity.StudyUpload, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	out := []entity.StudyUpload{}
-	for _, row := range store.rows {
-		if row.DeletedAt == nil && row.InstanceCount == 0 && !row.UploadedAt.After(startedBefore) && len(out) < limit {
-			out = append(out, *row)
-		}
-	}
-	return out, nil
-}
-
-func (store *uploadRows) MarkUploadDeleted(_ context.Context, id string, at time.Time) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id && row.DeletedAt == nil {
-			row.DeletedAt = &at
-		}
-	}
-	return nil
-}
-
-var _ repository.OrthancStudyUploadRepositoryInterface = (*uploadRows)(nil)
 
 func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *testing.T) {
 	cases := []struct {
@@ -134,9 +48,9 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 			if tc.evidence != nil {
 				store.evidence[study] = tc.evidence
 			}
-			uploads := &uploadRows{}
+			uploads := &uploadtest.Memory{}
 			if tc.uploaded {
-				uploads.add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader", InstanceCount: 1})
+				uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader", InstanceCount: 1})
 			}
 			sync := &TenantStudySync{Store: store, Uploads: uploads, OrthancBaseURL: server.URL, DefaultTenantID: tc.defaultTenant}
 
@@ -158,44 +72,113 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 	}
 }
 
-// retentionOrthanc serves /tools/lookup, /studies/{id}/statistics and
-// DELETE /studies/{id} like Orthanc's REST API.
+// retentionOrthanc serves /tools/find, /tools/count-resources, /tools/bulk-delete and
+// /tools/bulk-modify like Orthanc 1.12.5.
 type retentionOrthanc struct {
 	mu        sync.Mutex
-	studies   map[string]string // Orthanc ID -> Study Instance UID
-	instances map[string]int    // Orthanc ID -> instances
+	instances []heldInstance
 	deleted   []string
+	modified  []map[string]interface{}
+	limit     int // LimitFindInstances
+}
+
+type heldInstance struct {
+	id, study, sop string
+	fromPACS       bool // a C-STORE; otherwise STOW-RS
+	modifiedFrom   string
+}
+
+// holding returns an Orthanc with instances prefix-1 to prefix-count of the study.
+func holding(study, prefix string, count int, fromPACS bool) *retentionOrthanc {
+	orthanc := &retentionOrthanc{}
+	orthanc.store(study, prefix, count, fromPACS)
+	return orthanc
+}
+
+func (orthanc *retentionOrthanc) store(study, prefix string, count int, fromPACS bool) {
+	orthanc.mu.Lock()
+	defer orthanc.mu.Unlock()
+	for index := range count {
+		id := fmt.Sprintf("%s-%d", prefix, index+1)
+		orthanc.instances = append(orthanc.instances, heldInstance{id: id, study: study, sop: sopOf(id), fromPACS: fromPACS})
+	}
+}
+
+func (instance heldInstance) answers(query map[string]string) bool {
+	sops := query["SOPInstanceUID"]
+	return instance.study == query["StudyInstanceUID"] && (sops == "" || slices.Contains(strings.Split(sops, `\`), instance.sop))
+}
+
+// sopOf is the SOP Instance UID of the instance with the ID.
+func sopOf(id string) string {
+	return fmt.Sprintf("2.25.%d", crc32.ChecksumIEEE([]byte(id)))
+}
+
+func (orthanc *retentionOrthanc) ids() []string {
+	orthanc.mu.Lock()
+	defer orthanc.mu.Unlock()
+	ids := []string{}
+	for _, instance := range orthanc.instances {
+		ids = append(ids, instance.id)
+	}
+	return ids
+}
+
+func (orthanc *retentionOrthanc) remove(ids []string) {
+	orthanc.instances = slices.DeleteFunc(orthanc.instances, func(instance heldInstance) bool { return slices.Contains(ids, instance.id) })
 }
 
 func (orthanc *retentionOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	orthanc.mu.Lock()
 	defer orthanc.mu.Unlock()
-	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/tools/lookup":
-		body, _ := io.ReadAll(r.Body)
-		found := []map[string]string{}
-		for id, uid := range orthanc.studies {
-			if uid == strings.TrimSpace(string(body)) {
-				found = append(found, map[string]string{"ID": id, "Type": "Study", "Path": "/studies/" + id})
+	content, _ := io.ReadAll(r.Body)
+	var body struct {
+		Query     map[string]string
+		Resources []string
+	}
+	_ = json.Unmarshal(content, &body)
+	switch r.URL.Path {
+	case "/tools/count-resources":
+		count := 0
+		for _, instance := range orthanc.instances {
+			if instance.answers(body.Query) {
+				count++
 			}
 		}
+		_ = json.NewEncoder(w).Encode(map[string]int{"Count": count})
+	case "/tools/find":
+		found := []map[string]interface{}{}
+		for _, instance := range orthanc.instances {
+			if !instance.answers(body.Query) {
+				continue
+			}
+			if orthanc.limit > 0 && len(found) == orthanc.limit {
+				break
+			}
+			metadata := map[string]string{"Origin": "Plugins"}
+			if instance.fromPACS {
+				metadata["Origin"] = "DicomProtocol"
+			}
+			if instance.modifiedFrom != "" {
+				metadata["Origin"], metadata["ModifiedFrom"] = "RestApi", instance.modifiedFrom
+			}
+			found = append(found, map[string]interface{}{"ID": instance.id, "ParentSeries": "series", "Metadata": metadata,
+				"MainDicomTags": map[string]string{"SOPInstanceUID": instance.sop}})
+		}
 		_ = json.NewEncoder(w).Encode(found)
-	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/statistics"):
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/studies/"), "/statistics")
-		if _, ok := orthanc.studies[id]; !ok {
-			http.NotFound(w, r)
-			return
+	case "/tools/bulk-delete":
+		orthanc.remove(body.Resources)
+		orthanc.deleted = append(orthanc.deleted, body.Resources...)
+	case "/tools/bulk-modify":
+		var request map[string]interface{}
+		_ = json.Unmarshal(content, &request)
+		orthanc.modified = append(orthanc.modified, request)
+		for _, instance := range slices.Clone(orthanc.instances) {
+			if slices.Contains(body.Resources, instance.id) {
+				orthanc.instances = append(orthanc.instances, heldInstance{id: instance.id + "'", study: instance.study, sop: instance.id + "'", modifiedFrom: instance.id})
+			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"CountInstances": orthanc.instances[id]})
-	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/studies/"):
-		id := strings.TrimPrefix(r.URL.Path, "/studies/")
-		if _, ok := orthanc.studies[id]; !ok {
-			http.NotFound(w, r)
-			return
-		}
-		delete(orthanc.studies, id)
-		orthanc.deleted = append(orthanc.deleted, id)
-		_, _ = w.Write([]byte("{}"))
+		orthanc.remove(body.Resources)
 	default:
 		http.NotFound(w, r)
 	}
@@ -224,32 +207,32 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 	cases := []struct {
 		name        string
 		upload      entity.StudyUpload
-		orthancID   string
-		instances   int
+		stowed      int
+		pushed      int // by a PACS
 		ownedBy     string
 		wantDeleted bool
 		wantClosed  bool
 		wantEvent   string
 	}{
 		{
-			name:      "expired upload is deleted",
-			upload:    entity.StudyUpload{ID: "expired", StudyInstanceUID: expiredUID, ExpiresAt: now.Add(-time.Minute), InstanceCount: 3},
-			orthancID: "o-expired", instances: 3, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredDeleted,
+			name:   "expired upload is deleted",
+			upload: entity.StudyUpload{ID: "expired", StudyInstanceUID: expiredUID, ExpiresAt: now.Add(-time.Minute), InstanceCount: 3},
+			stowed: 3, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredDeleted,
 		},
 		{
-			name:      "upload not expired yet is left alone",
-			upload:    entity.StudyUpload{ID: "fresh", StudyInstanceUID: freshUID, ExpiresAt: now.Add(time.Hour), InstanceCount: 2},
-			orthancID: "o-fresh", instances: 2,
+			name:   "upload not expired yet is left alone",
+			upload: entity.StudyUpload{ID: "fresh", StudyInstanceUID: freshUID, ExpiresAt: now.Add(time.Hour), InstanceCount: 2},
+			stowed: 2,
 		},
 		{
-			name:      "study a tenant retrieved is kept",
-			upload:    entity.StudyUpload{ID: "retrieved", StudyInstanceUID: retrievedUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
-			orthancID: "o-retrieved", instances: 4, ownedBy: "tenant-b", wantClosed: true, wantEvent: UploadEventExpiredKept,
+			name:   "study a tenant retrieved is kept",
+			upload: entity.StudyUpload{ID: "retrieved", StudyInstanceUID: retrievedUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
+			stowed: 1, pushed: 3, ownedBy: "tenant-b", wantClosed: true, wantEvent: UploadEventExpiredKept,
 		},
 		{
-			name:      "study holding instances the upload did not store is kept",
-			upload:    entity.StudyUpload{ID: "grown", StudyInstanceUID: grownUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
-			orthancID: "o-grown", instances: 5, wantClosed: true, wantEvent: UploadEventExpiredKept,
+			name:   "study holding instances the upload did not store is kept, without the upload's",
+			upload: entity.StudyUpload{ID: "grown", StudyInstanceUID: grownUID, ExpiresAt: now.Add(-time.Hour), InstanceCount: 1},
+			stowed: 1, pushed: 4, wantDeleted: true, wantClosed: true, wantEvent: UploadEventExpiredKept,
 		},
 		{
 			name:       "study already gone is closed",
@@ -259,11 +242,8 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			orthanc := &retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}}
-			if tc.orthancID != "" {
-				orthanc.studies[tc.orthancID] = tc.upload.StudyInstanceUID
-				orthanc.instances[tc.orthancID] = tc.instances
-			}
+			orthanc := holding(tc.upload.StudyInstanceUID, "stowed", tc.stowed, false)
+			orthanc.store(tc.upload.StudyInstanceUID, "pushed", tc.pushed, true)
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
 
@@ -271,10 +251,10 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			if tc.ownedBy != "" {
 				require.NoError(t, owners.InsertTenantStudy(context.Background(), tc.ownedBy, tc.upload.StudyInstanceUID))
 			}
-			uploads := &uploadRows{}
+			uploads := &uploadtest.Memory{}
 			upload := tc.upload
 			upload.TenantID, upload.UploadedByUserID = "tenant-a", "uploader"
-			uploads.add(upload)
+			uploads.Add(upload)
 			audit := &auditSink{}
 			job := &UploadRetention{Uploads: uploads, Owners: owners, OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }, BatchSize: 1}
 
@@ -282,11 +262,12 @@ func TestRetentionDeletesExpiredUploadsOnlyAndNeverATenantsStudy(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, report.Failed)
 			if tc.wantDeleted {
-				require.Equal(t, []string{tc.orthancID}, orthanc.deleted)
+				require.Len(t, orthanc.deleted, tc.stowed)
+				require.Len(t, orthanc.ids(), tc.pushed, "only the upload's instances are deleted")
 			} else {
 				require.Empty(t, orthanc.deleted, "the study stays in Orthanc")
 			}
-			require.Equal(t, tc.wantClosed, uploads.get(upload.ID).DeletedAt != nil)
+			require.Equal(t, tc.wantClosed, uploads.Get(upload.ID).DeletedAt != nil)
 			if tc.wantEvent == "" {
 				require.Empty(t, audit.events)
 				return
@@ -314,34 +295,38 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 		name      string
 		started   time.Duration
 		count     int
-		instances int // in Orthanc
+		receiving bool
+		stowed    int // in Orthanc
+		pushed    int // by a PACS
 		wantOpen  bool
 		wantCount int
 		wantEvent string
 	}{
 		{name: "empty for two hours, not in Orthanc: closed", started: 2 * time.Hour, wantEvent: UploadEventAbandoned},
 		{name: "empty for half an hour: left alone", started: 30 * time.Minute, wantOpen: true},
-		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, instances: 4, wantOpen: true, wantCount: 4},
-		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, instances: 2, wantOpen: true, wantCount: 2},
+		{name: "count lost, instances in Orthanc: repaired", started: 2 * time.Hour, receiving: true, stowed: 4, wantOpen: true, wantCount: 4},
+		{name: "empty for two hours, images from a PACS in Orthanc: closed", started: 2 * time.Hour, pushed: 4, wantEvent: UploadEventAbandoned},
+		{name: "upload that stored instances: left alone", started: 2 * time.Hour, count: 2, stowed: 2, wantOpen: true, wantCount: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			orthanc := &retentionOrthanc{studies: map[string]string{}, instances: map[string]int{}}
-			if tc.instances > 0 {
-				orthanc.studies["o-study"] = study
-				orthanc.instances["o-study"] = tc.instances
-			}
+			orthanc := holding(study, "stowed", tc.stowed, false)
+			orthanc.store(study, "pushed", tc.pushed, true)
 			server := httptest.NewServer(orthanc)
 			defer server.Close()
-			uploads := &countingRows{uploadRows: &uploadRows{}}
-			uploads.add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
-				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count})
+			uploads := &uploadtest.Memory{}
+			upload := entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "uploader",
+				UploadedAt: now.Add(-tc.started), ExpiresAt: now.Add(29 * 24 * time.Hour), InstanceCount: tc.count}
+			if tc.receiving {
+				upload.Status = entity.UploadReceiving
+			}
+			uploads.Add(upload)
 			audit := &auditSink{}
 			job := &UploadRetention{Uploads: uploads, Owners: newSyncStore(), OrthancBaseURL: server.URL, Audit: audit, Now: func() time.Time { return now }}
 
 			_, err := job.RunOnce(context.Background())
 			require.NoError(t, err)
-			row := uploads.get("u1")
+			row := uploads.Get("u1")
 			require.Equal(t, tc.wantOpen, row.DeletedAt == nil)
 			require.Equal(t, tc.wantCount, row.InstanceCount)
 			require.Empty(t, orthanc.deleted, "nothing is deleted from Orthanc")
@@ -353,20 +338,4 @@ func TestRetentionClosesEmptyUploadsAfterAnHour(t *testing.T) {
 			}
 		})
 	}
-}
-
-// countingRows stores instance counts, which uploadRows does not.
-type countingRows struct {
-	*uploadRows
-}
-
-func (store *countingRows) UpdateInstanceCount(_ context.Context, id string, count int) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	for _, row := range store.rows {
-		if row.ID == id && row.DeletedAt == nil {
-			row.InstanceCount = count
-		}
-	}
-	return nil
 }

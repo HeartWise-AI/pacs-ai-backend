@@ -38,6 +38,9 @@ const (
 	PredictionsExamStatusCompleted PredictionsExamStatus = "completed"
 )
 
+// ResultsViewer is the signed-in user a list of results is for.
+type ResultsViewer struct{ UserID string }
+
 // ListPredictionExams is one tenant-scoped page request of the AI Predictions
 // exam list. Every value is bound as a query parameter.
 type ListPredictionExams struct {
@@ -66,8 +69,11 @@ type ListPredictionExams struct {
 	// cohorts); an empty list then matches nothing.
 	RestrictToStudies bool
 	StudyInstanceUIDs []string
-	Limit             int
-	Offset            int
+	// PrivateFrom leaves out the exams whose results the user may not read
+	// (another user's private upload). Nil leaves out none (uploads.view_all).
+	PrivateFrom *ResultsViewer
+	Limit       int
+	Offset      int
 }
 
 // PredictionExamRow is one exam of a page with the metadata the gateway

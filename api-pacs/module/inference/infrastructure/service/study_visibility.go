@@ -6,6 +6,8 @@ import (
 	"log"
 
 	apiError "api-pacs/internal/errors"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
+	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 )
 
 // StudyResultVisibility answers whether the signed-in user of ctx may read
@@ -39,4 +41,17 @@ func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, t
 		return errors.New(apiError.MissingRecord)
 	}
 	return nil
+}
+
+// privateFrom returns the user whose view of a list leaves out other users'
+// private uploads, nil when they read every upload of the tenant.
+func privateFrom(ctx context.Context, visibility StudyResultVisibility) *repositoryTypes.ResultsViewer {
+	if visibility == nil {
+		return nil
+	}
+	userID, viewAll := orthancRepository.UploadViewer(ctx)
+	if viewAll {
+		return nil
+	}
+	return &repositoryTypes.ResultsViewer{UserID: userID}
 }

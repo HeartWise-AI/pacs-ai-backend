@@ -2,13 +2,16 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 
 	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
+	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 )
 
@@ -81,17 +84,32 @@ func (repository *OrthancTenantStudyRepository) InsertTenantStudy(ctx context.Co
 		return err
 	}
 
-	// The tenant owns the study now: a user's upload of it is no longer
-	// private. The study stays in Orthanc. A failure leaves a row that grants
-	// nothing (owned studies follow tenant rules) and that retention closes
-	// without deleting the study.
-	if _, dropErr := repository.PostgresSQLDBHandlerInterface.Execute(dropTenantUploadSQL, map[string]interface{}{
-		"tenant_id":          tenantID,
-		"study_instance_uid": studyInstanceUID,
-	}); dropErr != nil {
-		log.Printf("[orthanc-tenant-studies] cannot drop the upload record of a retrieved study: %v", dropErr)
+	// The tenant owns the study now: its user's upload of it is no longer
+	// private and is closed as promoted. The study stays in Orthanc. A failure
+	// leaves an upload that grants nothing (owned studies follow tenant rules)
+	// and that retention closes without deleting the study.
+	if promoteErr := repository.promoteUpload(ctx, tenantID, studyInstanceUID); promoteErr != nil {
+		log.Printf("[orthanc-tenant-studies] cannot close the upload of a retrieved study: %v", promoteErr)
 	}
 
+	return nil
+}
+
+func (repository *OrthancTenantStudyRepository) promoteUpload(ctx context.Context, tenantID, studyInstanceUID string) error {
+	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: repository.PostgresSQLDBHandlerInterface}
+	open, err := uploads.SelectOpenUploads(ctx, []string{studyInstanceUID})
+	if err != nil {
+		return err
+	}
+	for _, upload := range open {
+		if upload.TenantID != tenantID {
+			continue
+		}
+		_, err := uploads.TransitionUpload(ctx, entity.PromoteUpload(upload.ID, time.Now()))
+		if err != nil && !errors.Is(err, entity.ErrUploadTransitionLost) { // lost: closed meanwhile
+			return err
+		}
+	}
 	return nil
 }
 

@@ -64,6 +64,7 @@ import (
 	"api-pacs/module/orchestrator/domain/entity"
 	orchestratorService "api-pacs/module/orchestrator/infrastructure/service"
 	orchestratorREST "api-pacs/module/orchestrator/interfaces/http/rest"
+	orthancDomain "api-pacs/module/orthanc/domain/repository"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 	orthancREST "api-pacs/module/orthanc/interfaces/http/rest"
@@ -241,6 +242,7 @@ func orthancVisibleStudyRepository() *orthancRepository.UploadAwareTenantStudies
 
 // orthancUploadIntegrity is shared so its short cache serves every reader.
 var orthancUploadIntegrity = &orthancService.UploadIntegrity{
+	Uploads:        func() orthancDomain.OrthancStudyUploadRepositoryInterface { return orthancStudyUploadRepository() },
 	OrthancBaseURL: func() string { return os.Getenv("ORTHANC_BASE_URL") },
 }
 

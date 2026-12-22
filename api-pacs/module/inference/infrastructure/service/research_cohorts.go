@@ -366,7 +366,7 @@ func (service *ResearchCohortService) resolveCohortStudies(ctx context.Context, 
 		}
 		listed = studies
 	}
-	query, err := buildPredictionsQuery(cohortListPredictions(actor, filters), predictionsExportBatch, service.Predictions.stalledBefore())
+	query, err := service.Predictions.predictionsQuery(ctx, cohortListPredictions(actor, filters), predictionsExportBatch)
 	if err != nil {
 		return nil, false, err
 	}

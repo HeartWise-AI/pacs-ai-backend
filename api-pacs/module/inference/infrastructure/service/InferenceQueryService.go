@@ -626,7 +626,7 @@ func parseInferenceIngestionCandidateStatus(status string) (entity.InferenceInge
 // authenticated tenant. The repository remains responsible for enforcing the
 // tenant predicate; this layer normalizes input and maps persistence types into
 // the public frontend contract.
-func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context, data types.GetWorklistStudyStatuses) (types.WorklistStudyStatusPage, error) {
+func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Context, data types.GetWorklistStudyStatuses) (types.WorklistStudyStatusPage, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	limit, err := normalizeWorklistPagination(tenantID, data.Limit, data.Offset)
 	if err != nil {
@@ -641,6 +641,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context
 	repositoryPage, err := service.InferenceQueryRepositoryInterface.ListWorklistStudyStatuses(repositoryTypes.ListWorklistStudyStatuses{
 		TenantID:          tenantID,
 		StudyInstanceUIDs: studyInstanceUIDs,
+		PrivateFrom:       privateFrom(ctx, service.ResultVisibility),
 		Limit:             limit,
 		Offset:            data.Offset,
 	})
