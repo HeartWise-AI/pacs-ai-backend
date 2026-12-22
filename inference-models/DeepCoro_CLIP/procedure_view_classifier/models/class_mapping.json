@@ -1,0 +1,43 @@
+{
+  "contrast_agent": {
+    "yes": 1,
+    "no": 0
+  },
+  "main_structure": {
+    "Left Coronary": 0,
+    "Right Coronary": 1,
+    "Other": 2,
+    "Graft": 3,
+    "Catheter": 4,
+    "Femoral": 5,
+    "LV": 6,
+    "TAVR": 7,
+    "Aorta": 8,
+    "Radial": 9,
+    "TEE probe": 10,
+    "Pigtail": 11
+  },
+  "dominance": {
+    "right_dominant": 0,
+    "left_dominant": 1
+  },
+  "phase": {
+    "diagnostic": 0,
+    "device": 1,
+    "not_coronary": 2
+  },
+  "projection": {
+    "AP": 0,
+    "AP Caudal": 1,
+    "AP Cranial": 2,
+    "LAO Caudal": 3,
+    "LAO Cranial": 4,
+    "LAO Lateral": 5,
+    "LAO Straight": 6,
+    "Other": 7,
+    "RAO Caudal": 8,
+    "RAO Cranial": 9,
+    "RAO Lateral": 10,
+    "RAO Straight": 11
+  }
+}

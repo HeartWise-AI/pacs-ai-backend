@@ -1,24 +1,22 @@
 import os
-import uuid
 import json
 import torch
 import base64
 import pydicom
 from concurrent.futures import ThreadPoolExecutor
-import cv2 as cv
 import numpy as np
 import re
 
 from io import BytesIO
 from typing import List
 from datetime import time
-from torchvision.transforms import v2
 
-from models.vaso_vision import VasoVision
+from models.procedure_view import ProcedureViewModel, frames_to_clip, to_grayscale, training_video_frames
 
 from utils.dicom_pixels import dicom_display_pixels
 from utils.http_utils import Config, PredictRequest
 from utils.genericLogic import BasePredictionService
+from utils.phase_rule import procedure_phase
 
 
 UNDETERMINED_STATUS = "undetermined"
@@ -26,6 +24,56 @@ AMBIGUOUS_TIMING_REASON = "ambiguous_acquisition_order"
 # additionalMetadata key a consumer sets to UNDETERMINED_STATUS to receive labels instead of an error
 # when the acquisition order cannot be established. Without it, tied PCI timing still fails the request.
 AMBIGUOUS_TIMING_REQUEST_KEY = "ambiguousTimingStatus"
+CORONARY_STRUCTURES = frozenset({"Left Coronary", "Right Coronary"})
+# main_structure returned for a run the phase rule calls not_coronary although the model's top structure is a
+# coronary (about 0.8% of such runs): a consumer that selects on main_structure and ignores phase would otherwise
+# send it to DeepCORO-JEPA. main_structure_model keeps the model's label. Set to None to return that label instead.
+NOT_CORONARY_MAIN_STRUCTURE = "Other"
+MODEL_KEY = "procedure_view"
+
+
+def video_labels(outputs: dict[str, np.ndarray], row: int, class_mapping: dict, phase_rule) -> dict:
+    """Labels and probabilities of one video from the head outputs (response fields, without its identity)."""
+
+    def label(head: str, index: int) -> str:
+        try:
+            return class_mapping[head][index]
+        except KeyError as exc:
+            raise ValueError("Classifier output does not match its label mapping") from exc
+
+    if class_mapping.get("dominance", {}).get(1) != "left_dominant":
+        raise ValueError("Dominance head does not match its label mapping")
+    phases = outputs["phase3"][row]
+    structure = int(np.argmax(outputs["main_structure"][row]))
+    contrast = outputs["contrast_t"][row]
+    phase = str(procedure_phase(phases[1], phases[2], contrast, structure, phase_rule)[0])
+    model_structure = label("main_structure", structure)
+    main_structure = model_structure
+    if phase == "not_coronary" and model_structure in CORONARY_STRUCTURES and NOT_CORONARY_MAIN_STRUCTURE:
+        main_structure = NOT_CORONARY_MAIN_STRUCTURE
+    # The label is read from the returned (rounded) value, so the two can never disagree at 0.5.
+    left = round(float(outputs["dominance_t"][row]), 6)
+    angles = outputs["angles"][row]
+    result = {
+        "contrast_agent": label("contrast_agent", int(contrast >= 0.5)),
+        "main_structure": main_structure,
+        # A device in this run, not an old stent: only the phase decides (see stent_probability).
+        "stent_presence": "present" if phase == "device" else "absent",
+        "dominance": label("dominance", int(left >= 0.5)),
+        "dominance_left_probability": left,
+        "phase": phase,
+        "phase_probabilities": {label("phase", i): round(float(p), 6) for i, p in enumerate(phases)},
+        "main_structure_model": model_structure,
+        "projection": label("projection", int(np.argmax(outputs["projection"][row]))),
+        "projection_angles": {
+            "primary": round(float(np.rad2deg(np.arctan2(angles[0], angles[1]))), 2),
+            "secondary": round(float(np.rad2deg(np.arctan2(angles[2], angles[3]))), 2),
+        },
+        "stent_probability": round(float(outputs["stent_soft"][row]), 6),
+    }
+    if abs(result["projection_angles"]["secondary"]) > 90:
+        del result["projection_angles"]  # not a C-arm position; never seen on the 933,047 archive runs
+    return result
 
 
 def chronology_times(entries: list[tuple[time, time | None, time | None]]) -> list[tuple[time, str]]:
@@ -75,10 +123,7 @@ class CustomPredictionService(BasePredictionService):
                 'models', CustomPredictionService.config.model_path
             )
 
-            CustomPredictionService.models['vaso_vision'] = VasoVision(
-                CustomPredictionService.model_path,
-                CustomPredictionService.config.head_structure.model_dump()
-            )
+            CustomPredictionService.models[MODEL_KEY] = ProcedureViewModel(CustomPredictionService.model_path)
             CustomPredictionService.is_initialized = True
             print('Model loaded')
         except Exception as e:
@@ -180,78 +225,14 @@ class CustomPredictionService(BasePredictionService):
         undetermined = metadata.get(AMBIGUOUS_TIMING_REQUEST_KEY) == UNDETERMINED_STATUS
         return {"predictions": self._assign_procedure_status(predictions, undetermined_on_ambiguity=undetermined)}
 
-    def _videoShenanigans(self, video)->np.ndarray:
-        # Use uuid.uuid4() to create a unique file name
-        unique_filename = f"tmp_{uuid.uuid4()}.avi"
-        compressedVideo = []
-        fourcc = cv.VideoWriter_fourcc("M", "J", "P", "G")
-        out = cv.VideoWriter(unique_filename, fourcc, 15, video.shape[1:3])
-        try:
-            for i in video:
-                out.write(i)
-            out.release()
-        except:
-            print("Error in writing video file")
-            # Ensure file is deleted even if an error occurs
-            if os.path.exists(unique_filename):
-                os.remove(unique_filename)
-            # Re-raise the exception to handle it as needed by the caller
-            raise
-
-        capture = cv.VideoCapture(unique_filename)
-        frame_count = int(capture.get(cv.CAP_PROP_FRAME_COUNT))
-        try:
-            for count in range(frame_count):
-                ret, frame = capture.read()
-                if not ret:
-                    raise ValueError(f"Failed to load frame #{count} of video.")
-                frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
-                compressedVideo.append(frame)
-        finally:
-            capture.release()
-
-            # Delete the temporary file after processing
-            if os.path.exists(unique_filename):
-                os.remove(unique_filename)
-
-        return np.asarray(compressedVideo).transpose(0, 3, 1, 2)
-
-    def _process_dicom(self, dicom: pydicom.Dataset) -> np.ndarray:
-        pixel_array: np.ndarray = dicom_display_pixels(dicom)
-        if pixel_array.ndim == 1 or pixel_array.ndim == 2:
+    def _process_dicom(self, dicom: pydicom.Dataset) -> torch.Tensor | None:
+        """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
+        pixels = dicom_display_pixels(dicom)
+        if pixels.ndim == 3 and int(getattr(dicom, "SamplesPerPixel", 1) or 1) > 1:
+            return None  # one RGB image
+        if pixels.ndim < 3:
             return None
-        
-        if pixel_array.ndim == 3:
-            # Expand single channel to 3 channels by repeating
-            pixel_array = np.expand_dims(pixel_array, axis=1)  # Shape: F,1,W,H
-            pixel_array = np.repeat(pixel_array, 3, axis=1)    # Shape: F,3,W,H
-            
-        assert pixel_array.ndim == 4, "Pixel array must have 4 dimensions"
-        
-        pixel_array = self._videoShenanigans(pixel_array.transpose(0, 2, 3, 1)).astype(np.uint8)
-        pixel_array = pixel_array.astype(np.float32)
-        
-        mean = CustomPredictionService.config.mean
-        std = CustomPredictionService.config.std
-        
-        resize = CustomPredictionService.config.resize
-        
-        # Convert numpy array to torch tensor and ensure float type
-        video = torch.from_numpy(pixel_array)
-        video = v2.Resize((resize, resize), antialias=None)(video)
-        video = v2.Normalize(mean, std)(video)
-        video = video.permute(1, 0, 2, 3)
-        video = video.numpy()
-        
-        c, f, h, w = video.shape
-        length = CustomPredictionService.config.frames
-        if f < length * 2:
-            video = np.concatenate((video, np.zeros((c, length * 2 - f, h, w), video.dtype)), axis=1)
-            c, f, h, w = video.shape
-        start = np.array([0])
-        video = tuple(video[:, s + 2 * np.arange(length), :, :] for s in start)[0]
-        
-        return torch.from_numpy(video)
+        return frames_to_clip(training_video_frames(to_grayscale(pixels)))
 
     def _extract_series_time(self, dicom: pydicom.Dataset) -> time | None:
         return self._extract_dicom_time(dicom, 'SeriesTime')
@@ -282,7 +263,6 @@ class CustomPredictionService(BasePredictionService):
     def _run_inference(self, dicoms: List[pydicom.Dataset], dicom_names: List[str]) -> list[dict]:
         """Classify every video, `forward_batch_size` videos per GPU forward; keep every prediction for chronology.
 
-        Pixel conversion, temporal sampling, normalization, trained heads and the binary threshold are unchanged.
         Videos are prepared on `preprocess_workers` CPU threads, a window of whole batches at a time,
         and forwarded in request order, so at most one window of prepared videos is held in memory. No input is
         silently dropped.
@@ -306,7 +286,6 @@ class CustomPredictionService(BasePredictionService):
         config = CustomPredictionService.config
         size = max(1, int(getattr(config, "forward_batch_size", 1)))
         workers = max(1, int(getattr(config, "preprocess_workers", 1)))
-        device = "cuda" if torch.cuda.is_available() else "cpu"
         results = []
         with torch.no_grad(), ThreadPoolExecutor(max_workers=workers) as pool:
             # Prepare a window of videos in parallel, then forward it `size` videos at a time.
@@ -321,36 +300,19 @@ class CustomPredictionService(BasePredictionService):
                         raise ValueError("Classifier requires multi-frame video inputs")
                 videos, prepared = prepared[:size], prepared[size:]
                 chunk = videos
-                batch = torch.stack(videos).to(device)
-                output = CustomPredictionService.models['vaso_vision'](batch)
+                batch = torch.stack(videos)
+                outputs = CustomPredictionService.models[MODEL_KEY](batch)
                 rows = len(chunk)
                 if rows != len(identities[start:start + size]):
                     raise ValueError("Classifier batch does not match its identities")
-                probabilities = {}
-                for head_name, head_output in output.items():
-                    binary = getattr(config.head_structure, head_name) == 1
-                    values = (torch.sigmoid(head_output) if binary else torch.softmax(head_output, dim=1)).to('cpu').detach().numpy()
+                for values in outputs.values():
                     if values.shape[0] != rows:
                         raise ValueError("Classifier returned a different number of predictions than videos")
                     if not np.isfinite(values).all():
                         raise ValueError("Classifier returned non-finite probabilities")
-                    probabilities[head_name] = (binary, values)
                 for row, ((series_time, series_uid, sop_uid), (effective, source)) in enumerate(
                         zip(identities[start:start + rows], chronology[start:start + rows])):
-                    result = {}
-                    for head_name, (binary, values) in probabilities.items():
-                        index = (1 if values[row][0] >= 0.5 else 0) if binary else int(np.argmax(values[row]))
-                        try:
-                            result[head_name] = CustomPredictionService.class_mapping[head_name][index]
-                        except KeyError as exc:
-                            raise ValueError("Classifier output does not match its label mapping") from exc
-                        if head_name == "dominance" and binary:
-                            # Sigmoid of the binary head is P(class 1); the call above stays at >= 0.5.
-                            if CustomPredictionService.class_mapping[head_name].get(1) != "left_dominant":
-                                raise ValueError("Dominance head does not match its label mapping")
-                            result["dominance_left_probability"] = round(float(values[row][0]), 6)
-                    if not {"main_structure", "contrast_agent", "stent_presence"}.issubset(result):
-                        raise ValueError("Classifier output is incomplete")
+                    result = video_labels(outputs, row, CustomPredictionService.class_mapping, config.phase_rule)
                     result.update({
                         "series_time": series_time.isoformat(),
                         "dicom_name": series_uid,
@@ -361,5 +323,5 @@ class CustomPredictionService(BasePredictionService):
                         # Only for videos whose SeriesTime is shared: other predictions stay as before.
                         result.update({"chronology_time": effective.isoformat(), "chronology_source": source})
                     results.append(result)
-                del batch, output, videos
+                del batch, outputs, videos
         return results

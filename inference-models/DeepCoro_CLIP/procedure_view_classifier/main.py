@@ -43,6 +43,12 @@ with open(os.path.join(root_path, "data", "model_info.json")) as handle:
     declared_contract = json.load(handle)["preprocessingContract"]
 if declared_contract.get("forwardBatchSize") != config.forward_batch_size:
     raise RuntimeError("preprocessingContract.forwardBatchSize does not match the configured forward_batch_size")
+if declared_contract.get("phaseRule") != {
+    "notCoronaryThreshold": config.phase_rule.not_coronary_threshold,
+    "deviceThresholdContrast": config.phase_rule.device_threshold_contrast,
+    "deviceThresholdNoContrast": config.phase_rule.device_threshold_no_contrast,
+}:
+    raise RuntimeError("preprocessingContract.phaseRule does not match the configured phase_rule")
 served_model_info["preprocessingContract"] = verified_preprocessing_contract(
     root_path, declared_contract, config.model_path, config.class_mapping,
     os.getenv("PACS_AI_SOURCE_REVISION"),

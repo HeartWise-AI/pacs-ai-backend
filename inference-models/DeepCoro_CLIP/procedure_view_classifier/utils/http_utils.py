@@ -3,26 +3,20 @@ from typing import Any
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
-class HeadStructure(BaseModel):
-    contrast_agent: int
-    main_structure: int
-    stent_presence: int
-    dominance: int
+class PhaseRule(BaseModel):
+    """Thresholds of utils/phase_rule.py, chosen on the validation split (unknown_rule_thresholds.json)."""
+
+    not_coronary_threshold: float
+    device_threshold_contrast: float
+    device_threshold_no_contrast: float
+
 
 class Config(BaseModel):
-    frames: int
-    resize: int
-    head_structure: HeadStructure
-    mean: list[float]
-    std: list[float]
     class_mapping: str
     model_path: str
-    # Videos per GPU forward and CPU threads preparing them (not in the weights repository's config.json, so
-    # these defaults are what the image runs). Measured on a 37-video study (MHI, 2026-11-15): 1 video per
-    # forward with 8 threads takes 11 s against 35 s with 1 thread, with bit-identical predictions and 0.8 GiB
-    # of GPU memory; 8 videos per forward takes the same 11 s but 7.6 GiB and moves the dominance probability
-    # by up to 0.0015. So batching stays at 1. forward_batch_size is part of the preprocessing contract and of
-    # the declared GPU memory: change the three together.
+    phase_rule: PhaseRule
+    # Videos per GPU forward and CPU threads preparing them. forward_batch_size is part of the preprocessing
+    # contract and of the declared GPU memory: change the three together.
     forward_batch_size: int = Field(default=1, ge=1, le=16)
     preprocess_workers: int = Field(default=8, ge=1, le=16)
 
@@ -71,7 +65,7 @@ class PredictRequest(BaseModel):
     outputMode: str
 
 class JsonPredictionResponse(BaseModel):
-    predictions: list[dict[str, str | float]]  # labels, and dominance_left_probability since 1.0.3
+    predictions: list[dict[str, str | float | dict[str, float]]]  # labels as text; probabilities and angles as numbers
 
 class OHIFPredictionResponse(BaseModel):
     class Segmentation(BaseModel):

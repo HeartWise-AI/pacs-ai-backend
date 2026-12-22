@@ -63,19 +63,20 @@ from logic import CustomPredictionService
 
 
 @pytest.mark.parametrize("photometric,raw,expected", CASES, ids=CASE_IDS)
-def test_video_compression_receives_display_uint8_frames(monkeypatch, photometric, raw, expected):
-    service = CustomPredictionService.__new__(CustomPredictionService)
+def test_video_encoding_receives_display_uint8_frames(monkeypatch, photometric, raw, expected):
     captured = []
 
     def capture(video):
         captured.append(np.array(video))
         raise _Captured
 
-    monkeypatch.setattr(service, "_videoShenanigans", capture, raising=False)
+    monkeypatch.setattr(logic, "training_video_frames", capture)
     with pytest.raises(_Captured):
-        service._process_dicom(make_dicom(raw, photometric))
-    video = captured[0]
-    assert video.dtype == np.uint8
-    assert video.shape == raw.shape + (3,)
-    for channel in range(3):
-        assert np.array_equal(video[..., channel], expected)
+        CustomPredictionService()._process_dicom(make_dicom(raw, photometric))
+    assert captured[0].dtype == np.uint8
+    assert np.array_equal(captured[0], expected)
+
+
+def test_dicom_becomes_one_model_clip():
+    clip = CustomPredictionService()._process_dicom(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+    assert clip.shape == (16, 224, 224)
