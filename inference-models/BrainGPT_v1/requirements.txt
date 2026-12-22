@@ -1,5 +1,5 @@
 # --- Cœur du Modèle  ---
-transformers==5.10.1
+transformers==5.25.0
 accelerate==1.15.0
 sentencepiece
 open_clip_torch
