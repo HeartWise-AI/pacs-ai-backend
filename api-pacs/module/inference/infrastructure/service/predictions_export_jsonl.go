@@ -259,12 +259,15 @@ func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
 }
 
 // exportJobMatches checks that a study-service job is the one the execution
-// names, for this tenant, study and model, and completed.
+// names, for this tenant, study and model, and completed. A job stored under
+// the model's current name matches an execution with its former name and the
+// same version.
 func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
 	return strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
-		strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) &&
+		(strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) ||
+			sameRenamedModel(row.ModelName, row.ModelVersion, job.ModelName, job.ModelVersion, nil)) &&
 		strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted))
 }
 
