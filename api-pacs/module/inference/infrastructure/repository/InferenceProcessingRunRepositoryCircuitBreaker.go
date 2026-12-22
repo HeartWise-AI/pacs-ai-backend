@@ -195,9 +195,9 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectProcessi
 	})
 }
 
-func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectReportStudies(ctx context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) ([]string, error) {
-	return withProcessingRunCircuit("select_report_studies", func() ([]string, error) {
-		return repository.InferenceProcessingRunRepositoryInterface.SelectReportStudies(ctx, tenantID, processingRunID, executionID, studyServiceJobID)
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectReportStudy(ctx context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) (string, error) {
+	return withProcessingRunCircuit("select_report_study", func() (string, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, tenantID, processingRunID, executionID, studyServiceJobID)
 	})
 }
 

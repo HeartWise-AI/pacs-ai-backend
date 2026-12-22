@@ -981,7 +981,7 @@
       "put": {
         "tags": ["inference"],
         "summary": "Update Model Feedback",
-        "description": "Update model feedback.",
+        "description": "Update model feedback. A vote may name the report it rates by runId, executionId and studyServiceJobId; the execution of a direct prediction is its medlogRunId. All of those given must name the same report, and one the user may read; otherwise the answer is 404, the same for an unknown report as for one of a study the user may not read, and nothing is stored. A direct prediction is rated by the user who asked for it. A vote that names no report is on the model as a whole. A vote that names only a studyServiceJobId is checked with study-service and answers 503 while it cannot be reached.",
         "security": [
           {
             "bearerAuth": []

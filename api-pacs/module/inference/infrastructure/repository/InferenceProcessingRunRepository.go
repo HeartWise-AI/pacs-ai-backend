@@ -997,31 +997,44 @@ func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecution
 	return execution, processingRunError(err)
 }
 
-// SelectReportStudies returns the studies of the stored run and execution a
-// vote names. The run and the execution are found by primary key; a
-// study-service job, looked up only when no execution is named, by the tenant
-// index (as the AI usage log does for the same vote).
-func (repository *InferenceProcessingRunRepository) SelectReportStudies(_ context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) ([]string, error) {
-	if executionID != "" {
-		studyServiceJobID = ""
+// SelectReportStudy returns the study of the stored report that a run, an
+// execution and a study-service job name together. The empty ones are left
+// out, but a run or an execution is required: the job alone has no index. The
+// record is missing unless all of them belong to the same execution.
+func (repository *InferenceProcessingRunRepository) SelectReportStudy(_ context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) (string, error) {
+	var study string
+	var query string
+	switch {
+	case executionID != "":
+		query = `
+			SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+			JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+			WHERE jobs.id = :execution_id AND jobs.tenant_id = :tenant_id`
+		if processingRunID != "" {
+			query += ` AND jobs.processing_run_id = :processing_run_id`
+		}
+		if studyServiceJobID != "" {
+			query += ` AND jobs.study_service_job_id = :study_service_job_id`
+		}
+	case processingRunID != "" && studyServiceJobID != "":
+		query = `
+			SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+			JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+			WHERE jobs.processing_run_id = :processing_run_id AND jobs.tenant_id = :tenant_id
+			  AND jobs.study_service_job_id = :study_service_job_id
+			LIMIT 1`
+	case processingRunID != "":
+		query = `
+			SELECT study_instance_uid FROM ingestion_processing_runs
+			WHERE id = :processing_run_id AND tenant_id = :tenant_id`
+	default:
+		return "", errors.New(apiError.InvalidPayload)
 	}
-	studies := make([]string, 0, 1)
-	err := repository.PostgresSQLDBHandlerInterface.Query(`
-		SELECT study_instance_uid FROM ingestion_processing_runs
-		WHERE id = :processing_run_id AND tenant_id = :tenant_id
-		UNION
-		SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
-		JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
-		WHERE jobs.id = :execution_id AND jobs.tenant_id = :tenant_id
-		UNION
-		SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
-		JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
-		WHERE :study_service_job_id <> '' AND jobs.study_service_job_id = :study_service_job_id AND jobs.tenant_id = :tenant_id
-	`, map[string]interface{}{
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(query, map[string]interface{}{
 		"tenant_id": tenantID, "processing_run_id": processingRunID,
 		"execution_id": executionID, "study_service_job_id": studyServiceJobID,
-	}, &studies)
-	return studies, processingRunError(err)
+	}, &study)
+	return study, processingRunError(err)
 }
 
 // UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.

@@ -3,17 +3,20 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/infrastructures/database/postgresql"
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	"api-pacs/module/access/accessctx"
 	accessEntity "api-pacs/module/access/domain/entity"
+	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
-	domainRepository "api-pacs/module/inference/domain/repository"
 	"api-pacs/module/inference/infrastructure/repository"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 	orthancEntity "api-pacs/module/orthanc/domain/entity"
@@ -24,7 +27,7 @@ import (
 type privateUploads struct{ study string }
 
 func (uploads privateUploads) SelectTenantUploadsAnyState(_ context.Context, tenantID string, studies []string) ([]orthancEntity.StudyUpload, error) {
-	if tenantID == "tenant-a" && len(studies) == 1 && studies[0] == uploads.study {
+	if len(studies) == 1 && studies[0] == uploads.study {
 		return []orthancEntity.StudyUpload{{TenantID: tenantID, StudyInstanceUID: uploads.study, UploadedByUserID: "user-a"}}, nil
 	}
 	return nil, nil
@@ -124,83 +127,134 @@ func TestManualReprocessOfAnotherUsersPrivateUploadIsNotFound(t *testing.T) {
 	require.EqualError(t, reprocess(signedInAs("user-c", accessEntity.PermProcessingManage, accessEntity.PermUploadsViewAll), "user-c"), apiError.DuplicateRecord)
 }
 
-// voteReferences resolves the run a vote names to its study.
-type voteReferences struct {
-	domainRepository.InferenceProcessingRunRepositoryInterface
-	studies []string
-	err     error
-	asked   []string
+// reportJobs is the study-service that knows two jobs of the race tenant.
+type reportJobs struct {
+	application.ProcessingDispatcherInterface
+	studies map[string]string
+	down    bool
 }
 
-func (references *voteReferences) SelectReportStudies(_ context.Context, tenantID, runID, executionID, studyServiceJobID string) ([]string, error) {
-	references.asked = []string{tenantID, runID, executionID, studyServiceJobID}
-	return references.studies, references.err
-}
-
-func TestVoteOnAReportTheUserCannotReadIsNotFound(t *testing.T) {
-	for _, test := range []struct {
-		name       string
-		ctx        context.Context
-		references *voteReferences
-		wantErr    string
-	}{
-		{"uploader", signedInAs("user-a"), &voteReferences{studies: []string{"1.2.3"}}, ""},
-		{"another user", signedInAs("user-b"), &voteReferences{studies: []string{"1.2.3"}}, apiError.MissingRecord},
-		{"one of two studies hidden", signedInAs("user-b"), &voteReferences{studies: []string{"9.9.9", "1.2.3"}}, apiError.MissingRecord},
-		{"uploads.view_all", signedInAs("user-c", accessEntity.PermUploadsViewAll), &voteReferences{studies: []string{"1.2.3"}}, ""},
-		// A direct prediction has no stored execution: accepted as before.
-		{"unknown reference", signedInAs("user-b"), &voteReferences{}, ""},
-		{"lookup failed", signedInAs("user-a"), &voteReferences{err: errors.New(apiError.DatabaseError)}, apiError.DatabaseError},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			store := newFeedbackStore()
-			command, _ := feedbackStoreServices(store)
-			command.ResultVisibility = privateUploadOf("1.2.3")
-			command.InferenceProcessingRunRepositoryInterface = test.references
-
-			err := command.UpdateModelFeedback(test.ctx, reportVote("execution-1", entity.ApproveFeedbackType))
-
-			require.Equal(t, []string{"tenant-a", "run-execution-1", "execution-1", ""}, test.references.asked)
-			if test.wantErr != "" {
-				require.EqualError(t, err, test.wantErr)
-				require.Empty(t, store.feedbacks)
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, store.feedbacks, 1)
-		})
+func (jobs *reportJobs) GetJobByID(_ context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJob, bool, error) {
+	study, found := jobs.studies[jobID]
+	if jobs.down || tenantID != raceTenant {
+		return serviceTypes.StudyServiceJob{}, false, errors.New("dial tcp: connect: connection refused")
 	}
-
-	// A vote on the model as a whole names no report and asks nothing.
-	command, _ := feedbackStoreServices(newFeedbackStore())
-	command.ResultVisibility = privateUploadOf("1.2.3")
-	vote := reportVote("", entity.ApproveFeedbackType)
-	vote.RunID = ""
-	require.NoError(t, command.UpdateModelFeedback(signedInAs("user-b"), vote))
+	return serviceTypes.StudyServiceJob{JobID: jobID, StudyInstanceUID: study, TenantID: &tenantID}, found, nil
 }
 
-func TestSelectReportStudiesAgainstPostgreSQL(t *testing.T) {
+// A vote names its report by run, execution and study-service job. Every one
+// of them has to be a report the user can read, and the same one: a private
+// report, an unknown one and a mix of two are the same answer.
+func TestVoteNamesOneReportTheUserCanReadAgainstPostgreSQL(t *testing.T) {
 	database := raceDatabase(t)
+	clearLog := func() {
+		_, _ = database.Exec(`DELETE FROM medlog_outbox WHERE tenant_id = $1`, raceTenant)
+		_, _ = database.Exec(`DELETE FROM medlog_chain WHERE tenant_id = $1`, raceTenant)
+	}
+	clearLog()
+	t.Cleanup(clearLog)
+	// 6.1 (race-*) is user-a's private upload, 6.2 (open-*) a study of the tenant.
 	database.MustExec(`UPDATE ingestion_processing_jobs SET study_service_job_id = 'race-ss-job' WHERE id = 'race-execution'`)
-	runs := &repository.InferenceProcessingRunRepositoryCircuitBreaker{
-		InferenceProcessingRunRepositoryInterface: &repository.InferenceProcessingRunRepository{
-			PostgresSQLDBHandlerInterface: &postgresql.PostgreSQLDBHandler{Conn: database},
-		},
+	database.MustExec(`
+		INSERT INTO ingestion_candidates (
+			id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at, last_changed_at, status
+		) VALUES ('open-cand', $1, 'race-job', '6.2', now(), now(), now(), 'RETRIEVED')`, raceTenant)
+	database.MustExec(`
+		INSERT INTO ingestion_processing_runs (id, tenant_id, study_instance_uid, run_number, run_trigger, phase)
+		VALUES ('open-run', $1, '6.2', 1, 'AUTO', 'QUEUED')`, raceTenant)
+	database.MustExec(`
+		INSERT INTO ingestion_processing_jobs (id, processing_run_id, candidate_id, tenant_id, model_name, status, study_service_job_id)
+		VALUES ('open-execution', 'open-run', 'open-cand', $1, 'EchoModel', 'completed', 'open-ss-job')`, raceTenant)
+
+	recorder := &medlog.Recorder{DB: database}
+	predict := func(userID string) string {
+		runID, err := recorder.RecordExecution(context.Background(), raceTenant, medlog.Source{
+			Source: medlog.SourceDirectPredict, ModelName: "EchoModel", StudyInstanceUID: "6.1", UserID: userID, Status: "completed",
+		}, time.Now(), time.Now())
+		require.NoError(t, err)
+		return runID
 	}
-	for _, test := range []struct {
-		name, tenant, run, execution, job string
-		want                              []string
-	}{
-		{"run", raceTenant, "race-run", "", "", []string{"6.1"}},
-		{"execution", raceTenant, "", "race-execution", "", []string{"6.1"}},
-		{"job", raceTenant, "", "", "race-ss-job", []string{"6.1"}},
-		{"everything, once", raceTenant, "race-run", "race-execution", "race-ss-job", []string{"6.1"}},
-		{"nothing stored", raceTenant, "", "predict-1", "", []string{}},
-		{"job not looked up next to an execution", raceTenant, "", "predict-1", "race-ss-job", []string{}},
-		{"another tenant", "other-tenant", "race-run", "race-execution", "race-ss-job", []string{}},
-	} {
-		studies, err := runs.SelectReportStudies(context.Background(), test.tenant, test.run, test.execution, test.job)
-		require.NoError(t, err, test.name)
-		require.Equal(t, test.want, studies, test.name)
+	predictionA, predictionB := predict("user-a"), predict("user-b")
+	jobs := &reportJobs{studies: map[string]string{"race-ss-job": "6.1", "open-ss-job": "6.2", "direct-private": "6.1", "direct-open": "6.2"}}
+
+	vote := func(userID, run, execution, job string) error {
+		store := newFeedbackStore()
+		command, _ := feedbackStoreServices(store)
+		command.ResultVisibility = privateUploadOf("6.1")
+		command.MedLog = recorder
+		command.ProcessingDispatcherInterface = jobs
+		command.InferenceProcessingRunRepositoryInterface = &repository.InferenceProcessingRunRepositoryCircuitBreaker{
+			InferenceProcessingRunRepositoryInterface: &repository.InferenceProcessingRunRepository{
+				PostgresSQLDBHandlerInterface: &postgresql.PostgreSQLDBHandler{Conn: database},
+			},
+		}
+		data := reportVote(execution, entity.ApproveFeedbackType)
+		data.TenantID, data.UserID, data.RunID, data.StudyServiceJobID = raceTenant, userID, run, job
+		err := command.UpdateModelFeedback(signedInAs(userID), data)
+		if err != nil {
+			require.Empty(t, store.feedbacks)
+		}
+		return err
 	}
+	for _, chained := range []bool{false, true} {
+		if chained {
+			_, err := (&medlog.Worker{DB: database}).Chain(context.Background())
+			require.NoError(t, err)
+		}
+		for _, test := range []struct {
+			name, user, run, execution, job string
+			accepted                        bool
+		}{
+			{"nothing: the model as a whole", "user-b", "", "", "", true},
+			{"readable report", "user-b", "open-run", "open-execution", "open-ss-job", true},
+			{"readable run", "user-b", "open-run", "", "", true},
+			{"readable execution", "user-b", "", "open-execution", "", true},
+			{"readable job of a run", "user-b", "open-run", "", "open-ss-job", true},
+			{"readable job", "user-b", "", "", "open-ss-job", true},
+			{"readable job study-service started itself", "user-b", "", "", "direct-open", true},
+			{"readable job as its log run", "user-b", "", "ss:direct-open", "direct-open", true},
+			{"own direct prediction", "user-b", "", predictionB, "", true},
+			{"uploader", "user-a", "race-run", "race-execution", "race-ss-job", true},
+			{"uploader, job", "user-a", "", "", "race-ss-job", true},
+
+			{"private report", "user-b", "race-run", "race-execution", "race-ss-job", false},
+			{"private run", "user-b", "race-run", "", "", false},
+			{"private execution", "user-b", "", "race-execution", "", false},
+			{"private job", "user-b", "", "", "race-ss-job", false},
+			{"private job as its log run", "user-b", "", "ss:direct-private", "", false},
+			{"unknown run", "user-b", "unknown", "", "", false},
+			{"unknown execution", "user-b", "", "unknown", "", false},
+			{"unknown job", "user-b", "", "", "unknown", false},
+			{"unknown log run", "user-b", "", "ss:unknown", "", false},
+			{"unknown prediction", "user-b", "", "predict-unknown", "", false},
+			{"another user's prediction", "user-b", "", predictionA, "", false},
+
+			{"private job behind an unknown execution", "user-b", "", "unknown", "race-ss-job", false},
+			{"private job behind a readable execution", "user-b", "open-run", "open-execution", "race-ss-job", false},
+			{"private job behind a readable run", "user-b", "open-run", "", "race-ss-job", false},
+			{"private job behind an own prediction", "user-b", "", predictionB, "race-ss-job", false},
+			{"private job behind another log run", "user-b", "", "ss:direct-open", "race-ss-job", false},
+			{"private execution behind a readable run", "user-b", "open-run", "race-execution", "", false},
+			{"private run behind a readable execution", "user-b", "race-run", "open-execution", "", false},
+			{"unknown job behind a readable execution", "user-b", "open-run", "open-execution", "unknown", false},
+		} {
+			t.Run(fmt.Sprintf("chained=%t/%s", chained, test.name), func(t *testing.T) {
+				err := vote(test.user, test.run, test.execution, test.job)
+				if test.accepted {
+					require.NoError(t, err)
+					return
+				}
+				require.EqualError(t, err, apiError.MissingRecord)
+			})
+		}
+	}
+
+	// study-service cannot say whose job it is: nothing is accepted, and the
+	// answer does not tell a known job from an unknown one.
+	jobs.down = true
+	for _, job := range []string{"race-ss-job", "open-ss-job", "unknown"} {
+		require.EqualError(t, vote("user-b", "", "", job), apiError.InferenceResultServiceUnavailable)
+	}
+	require.NoError(t, vote("user-b", "open-run", "open-execution", "open-ss-job"), "a stored report needs no study-service")
+	require.EqualError(t, vote("user-b", "race-run", "race-execution", "race-ss-job"), apiError.MissingRecord)
 }

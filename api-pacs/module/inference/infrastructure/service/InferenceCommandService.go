@@ -109,6 +109,7 @@ type MedLogRecorder interface {
 	StartExecution(ctx context.Context, tenantID, runPrefix, parentEventID string, source medlog.Source, started time.Time) (medlog.Execution, error)
 	FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, finished time.Time) error
 	StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error)
+	RequestedBy(ctx context.Context, tenantID, runID, userID string) (bool, error)
 }
 
 // medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
@@ -53,24 +55,70 @@ func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, t
 	return requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID)
 }
 
-// requireReportReadable refuses a vote that names a stored run or execution of
-// a study the user may not read. A reference that names nothing stored (a
-// direct prediction, a vote on the model) is accepted.
+// requireReportReadable refuses a vote unless the report it names exists and
+// is one the user can read. All the identifiers given must name that same
+// report. An unknown report and one of a study the user may not read are the
+// same answer. A vote that names no report is on the model as a whole.
 func (service *InferenceCommandService) requireReportReadable(ctx context.Context, data types.UpdateModelFeedback) error {
-	if service.ResultVisibility == nil || data.RunID == "" && data.ExecutionID == "" && data.StudyServiceJobID == "" {
+	runID, executionID, jobID := data.RunID, data.ExecutionID, data.StudyServiceJobID
+	if service.ResultVisibility == nil || runID == "" && executionID == "" && jobID == "" {
 		return nil
 	}
-	studies, err := service.InferenceProcessingRunRepositoryInterface.SelectReportStudies(
-		ctx, data.TenantID, data.RunID, data.ExecutionID, data.StudyServiceJobID)
+	missing := errors.New(apiError.MissingRecord)
+
+	if strings.HasPrefix(executionID, medlog.RunPrefixDirectPredict) {
+		// A direct prediction is stored nowhere but in the AI usage log, and
+		// only the user who asked for it was given its result.
+		if runID != "" || jobID != "" || service.MedLog == nil {
+			return missing
+		}
+		own, err := service.MedLog.RequestedBy(ctx, data.TenantID, executionID, data.UserID)
+		if err != nil {
+			log.Printf("[Model feedback] AI usage log lookup failed tenant_id=%s err=%v", data.TenantID, err)
+			return errors.New(apiError.DatabaseError)
+		}
+		if !own {
+			return missing
+		}
+		return nil
+	}
+	if logged, ok := strings.CutPrefix(executionID, medlog.RunPrefixStudyService); ok {
+		// The log's name for a job api-pacs did not dispatch.
+		if logged == "" || jobID != "" && jobID != logged {
+			return missing
+		}
+		executionID, jobID = "", logged
+	}
+
+	var study string
+	var err error
+	if runID == "" && executionID == "" {
+		study, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID)
+	} else {
+		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
+	}
 	if err != nil {
 		return err
 	}
-	for _, studyInstanceUID := range studies {
-		if err := requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, studyInstanceUID); err != nil {
-			return err
-		}
+	return requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study)
+}
+
+// studyOfStudyServiceJob asks study-service, as reading the job's report does:
+// it knows the jobs api-pacs did not dispatch, and api-pacs has no index on
+// the job ID.
+func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string) (string, error) {
+	if service.ProcessingDispatcherInterface == nil {
+		return "", errors.New(apiError.InferenceResultServiceUnavailable)
 	}
-	return nil
+	job, found, err := service.ProcessingDispatcherInterface.GetJobByID(ctx, tenantID, jobID)
+	if err != nil {
+		log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", tenantID, err)
+		return "", errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	if !found || strings.TrimSpace(job.JobID) != jobID || trimmedPointerValue(job.TenantID) != tenantID {
+		return "", errors.New(apiError.MissingRecord)
+	}
+	return job.StudyInstanceUID, nil
 }
 
 // privateFrom returns the user whose view of a list leaves out other users'
