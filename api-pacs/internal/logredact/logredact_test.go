@@ -2,6 +2,7 @@ package logredact
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -192,6 +193,53 @@ func TestAccessLoggerRedactsButHandlerSeesOriginal(t *testing.T) {
 	for _, bad := range regexp.MustCompile(`00100020=[^&\[]`).FindAllString(out, -1) {
 		t.Fatalf("grep check would match %q", bad)
 	}
+}
+
+// A client that leaves mid-request cancels its own database and Docker calls.
+// The handler then answers 500 or 503 to nobody: that is not a server error.
+func TestAccessLoggerShowsAnAbortedRequestAs499(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		ctx    func() (context.Context, context.CancelFunc)
+		want   string
+	}{
+		{"client gone, 500", http.StatusInternalServerError, canceledContext, " 499 "},
+		{"client gone, 503", http.StatusServiceUnavailable, canceledContext, " 499 "},
+		{"client gone, already answered", http.StatusOK, canceledContext, " 200 "},
+		{"client gone, refused", http.StatusUnauthorized, canceledContext, " 401 "},
+		{"client waiting, 500", http.StatusInternalServerError, liveContext, " 500 "},
+		{"client waiting, 503", http.StatusServiceUnavailable, liveContext, " 503 "},
+		{"deadline passed, 503", http.StatusServiceUnavailable, expiredContext, " 503 "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			formatter := &AccessLogFormatter{middleware.DefaultLogFormatter{Logger: log.New(NewWriter(&buf), "", 0), NoColor: true}}
+			handler := middleware.RequestLogger(formatter)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+			}))
+			ctx, cancel := c.ctx()
+			defer cancel()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/x", nil).WithContext(ctx))
+			if !strings.Contains(buf.String(), c.want) {
+				t.Fatalf("want%sin %q", c.want, buf.String())
+			}
+		})
+	}
+}
+
+func canceledContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx, cancel
+}
+
+func liveContext() (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.Background())
+}
+
+func expiredContext() (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.Background(), time.Unix(0, 0))
 }
 
 // Review follow-ups on #590.
