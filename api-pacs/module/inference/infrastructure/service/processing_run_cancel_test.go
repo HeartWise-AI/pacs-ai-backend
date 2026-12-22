@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apiError "api-pacs/internal/errors"
+	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
@@ -786,4 +787,59 @@ func TestCancelTakesEveryBusyModelWhenItsAttemptEnds(t *testing.T) {
 	stuckEnds()
 	(<-held)()
 	require.False(t, free, "the next attempt of the second model got in")
+}
+
+// A role limited to some models cancels those, the others go on.
+func TestCancelProcessingRunCancelsOnlyTheModelsTheRoleAllows(t *testing.T) {
+	registration := func(name string) entity.InferenceModel {
+		return entity.InferenceModel{ID: "reg-" + name, TenantID: "tenant-a", Name: name, ContainerID: "c-" + name, DockerImage: "img",
+			Deployment: &entity.InferenceModelDeployment{ContainerID: "c-" + name, ImageReference: "img", ArtifactModelID: "id-" + name}}
+	}
+	fixture := func() (*InferenceCommandService, *cancelRunRepository) {
+		service, repository, _ := cancelFixture(
+			entity.InferenceIngestionProcessingRunTriggerAuto,
+			cancelExecution("a", entity.InferenceIngestionProcessingJobStatusPending, ""),
+			cancelExecution("b", entity.InferenceIngestionProcessingJobStatusPending, ""),
+		)
+		service.ModelAccess = &InferenceQueryService{InferenceQueryRepositoryInterface: &resultModelsRepository{inferenceModelsQueryRepository{
+			models: []entity.InferenceModel{registration("model-a"), registration("model-b")},
+		}}}
+		return service, repository
+	}
+	cancelAs := func(service *InferenceCommandService, role accessEntity.CustomRole) (serviceTypes.ProcessingRunDetail, error) {
+		access := accessEntity.ForRole("USER", &role)
+		return service.CancelProcessingRun(context.Background(), serviceTypes.CancelProcessingRun{
+			TenantID: "tenant-a", RunID: "run-1", UserID: "user-a", AllowModelName: access.AllowsModelName, AllowModel: access.AllowsModel,
+		})
+	}
+
+	service, repository := fixture()
+	for range 2 {
+		detail, err := cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-model-a"}})
+		require.NoError(t, err, "repeating the request changes nothing")
+		require.Equal(t, 1, detail.Cancelled)
+	}
+	require.Equal(t, map[string]entity.InferenceIngestionProcessingJobStatus{
+		"a": entity.InferenceIngestionProcessingJobStatusCancelled,
+		"b": entity.InferenceIngestionProcessingJobStatusPending,
+	}, executionStatuses(repository.executions))
+	require.Len(t, repository.transitions, 1)
+
+	service, repository = fixture()
+	_, err := cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-other"}})
+	require.EqualError(t, err, apiError.ForbiddenAccess)
+	require.Empty(t, repository.transitions)
+	require.Nil(t, repository.run.CancelledAt)
+
+	// Without the registrations nobody can tell: a limited role cancels nothing.
+	service.ModelAccess = nil
+	_, err = cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-model-a"}})
+	require.EqualError(t, err, apiError.ForbiddenAccess)
+
+	// A research-only model is hidden from a role with every other model.
+	t.Setenv("PACS_RESEARCH_MODEL_IDS", "model-b")
+	service, repository = fixture()
+	_, err = cancelAs(service, accessEntity.CustomRole{AllModels: true})
+	require.NoError(t, err)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, repository.executions[1].Status)
 }

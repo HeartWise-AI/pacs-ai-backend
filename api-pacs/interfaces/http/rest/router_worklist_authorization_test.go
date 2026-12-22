@@ -216,6 +216,17 @@ func TestWorklistRoutesAllowReadsAndProtectReprocessing(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, recorder.Code)
 	})
 
+	t.Run("run cancellation needs models.use", func(t *testing.T) {
+		authService.role = "VIEWER"
+		defer func() { authService.role = iamEntity.UserRole }()
+		request := authenticatedWorklistRequest(http.MethodPost, "/processing/runs/run-1/cancel")
+		recorder := httptest.NewRecorder()
+
+		router.ServeHTTP(recorder, request)
+
+		require.Equal(t, http.StatusForbidden, recorder.Code)
+	})
+
 	t.Run("run cancellation requires authentication", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/processing/runs/run-1/cancel", nil)
 		recorder := httptest.NewRecorder()

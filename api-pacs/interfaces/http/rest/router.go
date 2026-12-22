@@ -181,7 +181,7 @@ func mountInferenceWorklistRoutes(
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
-		r.Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
+		r.With(useModels).Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
 		r.Get("/worklist/run-labels", handlers.getRunLabelCatalog)
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.getRunLabels)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.addRunLabel)

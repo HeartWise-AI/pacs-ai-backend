@@ -71,25 +71,26 @@ func (service *InferenceQueryService) authorizeResultModel(ctx context.Context, 
 	if allow == nil || types.IsStudyServiceMeasurementResult(modelName) {
 		return nil
 	}
-	directory := service.loadViewerModelDirectory(ctx, tenantID)
-	entry := directory.match(modelName, modelVersion)
-	modelID := ""
-	if entry != nil {
-		modelID = strings.TrimSpace(entry.artifactModelID())
-	}
-	// allow("") is true only for access to every model except research-only
-	// ones: a result whose model is unknown is then not a research result.
-	// Allowlist access rejects "" and keeps failing closed.
-	if modelID == "" {
-		if allow("") {
-			return nil
-		}
-		return errors.New(apiError.ForbiddenAccess)
-	}
-	if !allow(modelID) {
+	if !service.RecordedModelFilter(ctx, tenantID, allow)(modelName, modelVersion) {
 		return errors.New(apiError.ForbiddenAccess)
 	}
 	return nil
+}
+
+// RecordedModelFilter reads the tenant's registrations once and returns the
+// rule of authorizeResultModel for models named as an execution records them.
+func (service *InferenceQueryService) RecordedModelFilter(ctx context.Context, tenantID string, allow func(modelID string) bool) func(modelName, modelVersion string) bool {
+	directory := service.loadViewerModelDirectory(ctx, tenantID)
+	return func(modelName, modelVersion string) bool {
+		modelID := ""
+		if entry := directory.match(modelName, modelVersion); entry != nil {
+			modelID = strings.TrimSpace(entry.artifactModelID())
+		}
+		// allow("") is true only for access to every model except research-only
+		// ones: a result whose model is unknown is then not a research result.
+		// Allowlist access rejects "" and keeps failing closed.
+		return allow(modelID)
+	}
 }
 
 // probeModelArtifactID asks a running container for its model-info modelId,

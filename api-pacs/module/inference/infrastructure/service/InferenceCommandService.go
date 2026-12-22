@@ -94,6 +94,9 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelAccess maps recorded model names to the modelIds custom roles list.
+	// Without it a user restricted to some models cancels none.
+	ModelAccess RecordedModelAccess
 	// ModelPower counts the predictions on a container, so auto-sleep does not
 	// stop it meanwhile, and is told when an administrator starts, restarts,
 	// stops or removes a container, which ends its wake session. Nil skips it.
@@ -110,6 +113,12 @@ type MedLogRecorder interface {
 	FinishExecution(ctx context.Context, execution medlog.Execution, source medlog.Source, finished time.Time) error
 	StudyServiceRun(ctx context.Context, tenantID, jobID string) (runID, startEventID string, err error)
 	RequestedBy(ctx context.Context, tenantID, runID, userID string) (bool, error)
+}
+
+// RecordedModelAccess applies custom-role model access to the models an
+// execution names (InferenceQueryService).
+type RecordedModelAccess interface {
+	RecordedModelFilter(ctx context.Context, tenantID string, allow func(modelID string) bool) func(modelName, modelVersion string) bool
 }
 
 // medLogWriteTimeout bounds one synchronous MedLog write on a prediction path.

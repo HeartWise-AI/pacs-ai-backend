@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,8 +36,10 @@ var errAutomaticProcessingSuppressedByCancellation = errors.New(
 // execution transition. Executions already handed to study-service are left to
 // finish and record their result; when that is all that remains, the answer is
 // ProcessingRunNotCancellable. The run is missing for a user who may not read
-// its study, as it is for the run detail. Cancelling a terminal or
-// already-cancelled run returns its current state.
+// its study, as it is for the run detail. The models the user's role does not
+// allow go on; when only those are left to cancel the answer is
+// ForbiddenAccess. Cancelling a terminal or already-cancelled run returns its
+// current state.
 func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context, data types.CancelProcessingRun) (types.ProcessingRunDetail, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	runID := strings.TrimSpace(data.RunID)
@@ -55,6 +58,8 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 	// From here on the cancellation completes even if the caller goes away.
 	ctx = context.WithoutCancel(ctx)
 
+	allowed := service.cancellableModelFilter(ctx, tenantID, data)
+
 	defer takeProcessingRunCancellationTurn(tenantID, runID)()
 	run, executions, err := service.loadProcessingRunWithExecutions(ctx, tenantID, runID)
 	if err != nil {
@@ -63,16 +68,21 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 
 	// Keep the dispatches from sending what is about to be cancelled, then
 	// read what the attempts in flight did.
-	waiting := entity.CancellableProcessingRunExecutions(run, executions)
+	waiting := allowed(entity.CancellableProcessingRunExecutions(run, executions))
 	if len(waiting) > 0 {
 		defer holdStudyServiceDispatches(tenantID, runID, waiting)()
 		if run, executions, err = service.loadProcessingRunWithExecutions(ctx, tenantID, runID); err != nil {
 			return types.ProcessingRunDetail{}, err
 		}
 	}
-	targets := entity.CancellableProcessingRunExecutions(run, executions)
+	cancellable := entity.CancellableProcessingRunExecutions(run, executions)
+	targets := allowed(cancellable)
 	if len(targets) == 0 {
-		return processingRunCancelResult(run, executions)
+		detail, err := processingRunCancelResult(run, executions)
+		if err != nil && len(cancellable) > 0 {
+			err = errors.New(apiError.ForbiddenAccess)
+		}
+		return detail, err
 	}
 
 	now := time.Now().UTC()
@@ -115,6 +125,24 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 		runID, tenantID, userID, run.RunTrigger, cancelled, len(targets)-cancelled, run.Phase,
 	)
 	return detail, err
+}
+
+// cancellableModelFilter returns the function that keeps the executions of the
+// models the user may use.
+func (service *InferenceCommandService) cancellableModelFilter(ctx context.Context, tenantID string, data types.CancelProcessingRun) func([]entity.InferenceIngestionProcessingJob) []entity.InferenceIngestionProcessingJob {
+	allows := func(string, string) bool { return true }
+	if data.AllowModel != nil {
+		allows = func(string, string) bool { return false }
+		if service.ModelAccess != nil {
+			allows = service.ModelAccess.RecordedModelFilter(ctx, tenantID, data.AllowModel)
+		}
+	}
+	return func(executions []entity.InferenceIngestionProcessingJob) []entity.InferenceIngestionProcessingJob {
+		return slices.DeleteFunc(slices.Clone(executions), func(execution entity.InferenceIngestionProcessingJob) bool {
+			return data.AllowModelName != nil && !data.AllowModelName(execution.ModelName) ||
+				!allows(execution.ModelName, trimmedPointerValue(execution.ModelVersion))
+		})
+	}
 }
 
 // processingRunCancelResult is the answer to a cancellation: the run as it is
