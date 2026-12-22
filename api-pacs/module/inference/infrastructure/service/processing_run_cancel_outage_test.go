@@ -280,3 +280,46 @@ func TestConcurrentCancellationsOfARunTakeTurnsAgainstPostgreSQL(t *testing.T) {
 	}
 	require.Equal(t, first.detail.Version, second.detail.Version, "the second changes nothing")
 }
+
+// The reconciler finds a lost job again between the read of a cancellation
+// and its lock: the job runs, so the queued execution is left alone.
+func TestCancelLeavesAQueuedModelWhoseLostJobWasFoundAgainstPostgreSQL(t *testing.T) {
+	database := raceDatabase(t)
+	database.MustExec(`UPDATE ingestion_processing_jobs SET status = 'queued', study_service_job_id = 'job-1' WHERE id = 'race-execution'`)
+	lost := func() {
+		database.MustExec(`
+			UPDATE ingestion_processing_runs SET attention_required = true,
+				attention_reasons = '[{"code":"STUDY_SERVICE_JOB_MISSING","studyServiceJobIds":["job-1"]}]' WHERE id = 'race-run'`)
+	}
+	runs := &foundAgainRepository{
+		InferenceProcessingRunRepository: &repository.InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &postgresql.PostgreSQLDBHandler{Conn: database}},
+		found: func() {
+			database.MustExec(`UPDATE ingestion_processing_runs SET attention_required = false, attention_reasons = '[]' WHERE id = 'race-run'`)
+		},
+	}
+	service := &InferenceCommandService{InferenceProcessingRunRepositoryInterface: runs}
+
+	lost()
+	_, err := cancelRaceRun(service)
+	require.EqualError(t, err, apiError.ProcessingRunNotCancellable)
+	run, executions, err := service.loadProcessingRunWithExecutions(context.Background(), raceTenant, "race-run")
+	require.NoError(t, err)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, executions[0].Status)
+	require.Nil(t, run.CancelledAt)
+
+	lost()
+	runs.found = func() {}
+	detail, err := cancelRaceRun(service)
+	require.NoError(t, err, "a job that is still lost is cancelled")
+	require.Equal(t, 1, detail.Cancelled)
+}
+
+type foundAgainRepository struct {
+	*repository.InferenceProcessingRunRepository
+	found func()
+}
+
+func (runs *foundAgainRepository) ApplyProcessingRunExecutionTransition(ctx context.Context, data repositoryTypes.ApplyInferenceIngestionProcessingTransition) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
+	runs.found()
+	return runs.InferenceProcessingRunRepository.ApplyProcessingRunExecutionTransition(ctx, data)
+}

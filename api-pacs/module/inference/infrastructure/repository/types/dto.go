@@ -189,11 +189,9 @@ type ApplyInferenceIngestionProcessingTransition struct {
 	// OnlyIfCancellableBeforeCompute makes the transition a no-op ("ignored")
 	// unless the locked execution has still not started computing. A user
 	// cancellation sets it so a job that was dispatched meanwhile keeps running.
+	// A queued execution whose job the locked run records as missing in
+	// study-service has not started either.
 	OnlyIfCancellableBeforeCompute bool
-	// StudyServiceJobMissing is the caller's reading of the run's
-	// STUDY_SERVICE_JOB_MISSING flag when it planned the cancellation: a queued
-	// execution study-service no longer knows may then be cancelled too.
-	StudyServiceJobMissing bool
 	// CancelledByUserID is the user who cancels the execution. When, and only
 	// when, the execution is cancelled, the run records its first such user and
 	// time, and drops the attention reasons that concerned no other execution.

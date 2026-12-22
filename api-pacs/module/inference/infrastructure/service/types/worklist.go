@@ -168,7 +168,7 @@ type CancelProcessingRun struct {
 	RunID    string
 	UserID   string
 	// AllowModelName and AllowModel, when set, must accept the recorded name
-	// and the model-info modelId of a model for the user to cancel it.
+	// and the model-info modelId of every model the request would cancel.
 	AllowModelName func(modelName string) bool
 	AllowModel     func(modelID string) bool
 }

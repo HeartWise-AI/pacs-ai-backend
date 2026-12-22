@@ -96,7 +96,7 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 		return types.ApplyInferenceIngestionProcessingTransitionResult{}, processingRunError(err)
 	}
 
-	if outcome := unappliedTransitionOutcome(execution, data); outcome != "" {
+	if outcome := unappliedTransitionOutcome(run, execution, data); outcome != "" {
 		return types.ApplyInferenceIngestionProcessingTransitionResult{
 			Outcome: outcome, Execution: execution, Run: run,
 		}, nil
@@ -147,9 +147,10 @@ func (repository *InferenceProcessingRunRepository) ApplyProcessingRunExecutionT
 	}, nil
 }
 
-// unappliedTransitionOutcome checks an event against the locked execution and
+// unappliedTransitionOutcome checks an event against the locked run and execution and
 // returns why it must not be written, or "".
 func unappliedTransitionOutcome(
+	run entity.InferenceIngestionProcessingRun,
 	execution entity.InferenceIngestionProcessingJob,
 	data types.ApplyInferenceIngestionProcessingTransition,
 ) string {
@@ -159,7 +160,7 @@ func unappliedTransitionOutcome(
 	case data.EventSequence != nil && execution.LastEventSequence != nil && *data.EventSequence <= *execution.LastEventSequence,
 		!execution.Status.CanTransitionTo(data.Status),
 		data.ExpectedStatus != nil && execution.Status != *data.ExpectedStatus,
-		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing):
+		data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(entity.ProcessingRunExecutionStudyServiceJobMissing(run.AttentionReasons, execution)):
 		return types.ProcessingTransitionOutcomeIgnored
 	case execution.Status != data.Status:
 		return ""

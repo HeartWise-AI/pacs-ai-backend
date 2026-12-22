@@ -86,32 +86,48 @@ type viewerModelDirectory struct {
 	jobs    []entity.InferenceIngestionJob
 }
 
-func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Context, tenantID string) viewerModelDirectory {
+// listViewerModelDirectory reads the tenant's registrations and ingestion jobs.
+// With an error the directory holds what could be read.
+func (service *InferenceQueryService) listViewerModelDirectory(ctx context.Context, tenantID string) (viewerModelDirectory, error) {
 	directory := viewerModelDirectory{}
 	if service.InferenceQueryRepositoryInterface == nil {
-		return directory
+		return directory, errors.New(apiError.DatabaseError)
 	}
-	models, err := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		log.Printf("[Viewer results] cannot list model registrations tenant_id=%s err=%v", tenantID, err)
+	models, modelsErr := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
+	if modelsErr != nil && modelsErr.Error() == apiError.MissingRecord {
+		modelsErr = nil
 	}
-	jobs, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobs(&tenantID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		log.Printf("[Viewer results] cannot list ingestion jobs tenant_id=%s err=%v", tenantID, err)
+	if modelsErr != nil {
+		log.Printf("[Viewer results] cannot list model registrations tenant_id=%s err=%v", tenantID, modelsErr)
+	}
+	jobs, jobsErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobs(&tenantID)
+	if jobsErr != nil && jobsErr.Error() == apiError.MissingRecord {
+		jobsErr = nil
+	}
+	if jobsErr != nil {
+		log.Printf("[Viewer results] cannot list ingestion jobs tenant_id=%s err=%v", tenantID, jobsErr)
 	}
 	for _, job := range jobs {
 		if job.TenantID == tenantID {
 			directory.jobs = append(directory.jobs, job)
 		}
 	}
-
-	entries := make([]viewerModelEntry, 0, len(models))
 	for _, model := range models {
-		if model.TenantID != tenantID || strings.TrimSpace(model.ContainerID) == "" {
-			continue
+		if model.TenantID == tenantID && strings.TrimSpace(model.ContainerID) != "" {
+			directory.entries = append(directory.entries, viewerModelEntry{model: model})
 		}
-		entries = append(entries, viewerModelEntry{model: model})
 	}
+	sort.SliceStable(directory.entries, func(left, right int) bool {
+		return directory.entries[left].model.ID < directory.entries[right].model.ID
+	})
+	return directory, errors.Join(modelsErr, jobsErr)
+}
+
+// loadViewerModelDirectory also asks the running containers for their model
+// info. What cannot be read is left out.
+func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Context, tenantID string) viewerModelDirectory {
+	directory, _ := service.listViewerModelDirectory(ctx, tenantID)
+	entries := directory.entries
 	if service.DockerSDKInterface != nil && service.DockerInferenceAPIInterface != nil {
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.SetLimit(inferenceModelInspectionConcurrency)
@@ -140,6 +156,12 @@ func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Conte
 		}
 		_ = group.Wait()
 	}
+	service.identifyFromLastModelInfo(ctx, entries)
+	return directory
+}
+
+// identifyFromLastModelInfo completes the entries without live model info.
+func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Context, entries []viewerModelEntry) {
 	// A stopped or busy container has no live model info: keep its last good
 	// identity (as /model/proxy/available does) so name matching and
 	// custom-role model access still know which model it is.
@@ -162,9 +184,6 @@ func (service *InferenceQueryService) loadViewerModelDirectory(ctx context.Conte
 			entries[index].info = info
 		}
 	}
-	sort.SliceStable(entries, func(left, right int) bool { return entries[left].model.ID < entries[right].model.ID })
-	directory.entries = entries
-	return directory
 }
 
 // match resolves a study-service model name (and version) to a registration:

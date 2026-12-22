@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
 	accessEntity "api-pacs/module/access/domain/entity"
 	"api-pacs/module/inference/domain/entity"
@@ -103,7 +105,7 @@ func (repository *cancelRunRepository) ApplyProcessingRunExecutionTransition(
 		if !execution.Status.CanTransitionTo(data.Status) {
 			return ignored, nil
 		}
-		if data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(data.StudyServiceJobMissing) {
+		if data.OnlyIfCancellableBeforeCompute && !execution.IsCancellableBeforeCompute(entity.ProcessingRunExecutionStudyServiceJobMissing(repository.run.AttentionReasons, *execution)) {
 			return ignored, nil
 		}
 		execution.Status = data.Status
@@ -657,7 +659,6 @@ func TestCancelProcessingRunCancelsOnlyTheQueuedModelWhoseJobIsMissing(t *testin
 		"valid": entity.InferenceIngestionProcessingJobStatusQueued,
 	}, executionStatuses(repository.executions))
 	require.Len(t, repository.transitions, 1)
-	require.True(t, repository.transitions[0].StudyServiceJobMissing)
 	require.Equal(t, 1, detail.Active)
 }
 
@@ -789,57 +790,160 @@ func TestCancelTakesEveryBusyModelWhenItsAttemptEnds(t *testing.T) {
 	require.False(t, free, "the next attempt of the second model got in")
 }
 
-// A role limited to some models cancels those, the others go on.
-func TestCancelProcessingRunCancelsOnlyTheModelsTheRoleAllows(t *testing.T) {
+// accessLookups counts what deciding on a role costs.
+type accessLookups struct {
+	resultModelsRepository
+	dockerTypes.DockerSDKInterface
+	calls, probes int
+	jobsErr       error
+}
+
+func (lookups *accessLookups) SelectInferenceModels(ctx context.Context, tenantID string) ([]entity.InferenceModel, error) {
+	lookups.calls++
+	return lookups.resultModelsRepository.SelectInferenceModels(ctx, tenantID)
+}
+
+func (lookups *accessLookups) SelectInferenceIngestionJobs(*string) ([]entity.InferenceIngestionJob, error) {
+	return nil, lookups.jobsErr
+}
+
+func (lookups *accessLookups) GetContainerInfo(context.Context, string) (dockerTypes.GetContainerInfoResult, error) {
+	lookups.probes++
+	return dockerTypes.GetContainerInfoResult{}, errors.New("not running")
+}
+
+func restrictedCancelFixture(executions ...entity.InferenceIngestionProcessingJob) (*InferenceCommandService, *cancelRunRepository, *accessLookups) {
 	registration := func(name string) entity.InferenceModel {
 		return entity.InferenceModel{ID: "reg-" + name, TenantID: "tenant-a", Name: name, ContainerID: "c-" + name, DockerImage: "img",
 			Deployment: &entity.InferenceModelDeployment{ContainerID: "c-" + name, ImageReference: "img", ArtifactModelID: "id-" + name}}
 	}
-	fixture := func() (*InferenceCommandService, *cancelRunRepository) {
-		service, repository, _ := cancelFixture(
-			entity.InferenceIngestionProcessingRunTriggerAuto,
-			cancelExecution("a", entity.InferenceIngestionProcessingJobStatusPending, ""),
-			cancelExecution("b", entity.InferenceIngestionProcessingJobStatusPending, ""),
-		)
-		service.ModelAccess = &InferenceQueryService{InferenceQueryRepositoryInterface: &resultModelsRepository{inferenceModelsQueryRepository{
-			models: []entity.InferenceModel{registration("model-a"), registration("model-b")},
-		}}}
-		return service, repository
+	service, repository, _ := cancelFixture(entity.InferenceIngestionProcessingRunTriggerAuto, executions...)
+	lookups := &accessLookups{resultModelsRepository: resultModelsRepository{inferenceModelsQueryRepository{models: []entity.InferenceModel{
+		registration("model-a"), registration("model-b"),
+		{ID: "reg-c", TenantID: "tenant-a", Name: "model-c", ContainerID: "c-c"}, // modelId not known
+	}}}}
+	service.ModelAccess = &InferenceQueryService{
+		InferenceQueryRepositoryInterface: lookups, DockerSDKInterface: lookups, DockerInferenceAPIInterface: silentModels{},
 	}
-	cancelAs := func(service *InferenceCommandService, role accessEntity.CustomRole) (serviceTypes.ProcessingRunDetail, error) {
-		access := accessEntity.ForRole("USER", &role)
-		return service.CancelProcessingRun(context.Background(), serviceTypes.CancelProcessingRun{
-			TenantID: "tenant-a", RunID: "run-1", UserID: "user-a", AllowModelName: access.AllowsModelName, AllowModel: access.AllowsModel,
+	return service, repository, lookups
+}
+
+type silentModels struct {
+	dockerInferenceTypes.DockerInferenceAPIInterface
+}
+
+func cancelAs(service *InferenceCommandService, role accessEntity.CustomRole) (serviceTypes.ProcessingRunDetail, error) {
+	access := accessEntity.ForRole("USER", &role)
+	return service.CancelProcessingRun(context.Background(), serviceTypes.CancelProcessingRun{
+		TenantID: "tenant-a", RunID: "run-1", UserID: "user-a", AllowModelName: access.AllowsModelName, AllowModel: access.AllowsModel,
+	})
+}
+
+// A run is cancelled as a whole: a role that lacks one of the models it would
+// cancel is refused and nothing changes.
+func TestCancelProcessingRunNeedsEveryModelItWouldCancel(t *testing.T) {
+	const (
+		pending   = entity.InferenceIngestionProcessingJobStatusPending
+		running   = entity.InferenceIngestionProcessingJobStatusRunning
+		cancelled = entity.InferenceIngestionProcessingJobStatusCancelled
+	)
+	only := func(ids ...string) accessEntity.CustomRole { return accessEntity.CustomRole{ModelIDs: ids} }
+	for _, test := range []struct {
+		name       string
+		research   string
+		role       accessEntity.CustomRole
+		a, b       entity.InferenceIngestionProcessingJobStatus
+		wantA      entity.InferenceIngestionProcessingJobStatus
+		wantErr    string
+		modelNameB string
+	}{
+		{name: "both models", role: only("id-model-a", "id-model-b"), a: pending, b: pending, wantA: cancelled},
+		{name: "one of two", role: only("id-model-a"), a: pending, b: pending, wantA: pending, wantErr: apiError.ForbiddenAccess},
+		{name: "neither", role: only("id-other"), a: pending, b: pending, wantA: pending, wantErr: apiError.ForbiddenAccess},
+		{name: "the other model already computes", role: only("id-model-a"), a: pending, b: running, wantA: cancelled},
+		{name: "research-only model by its modelId", research: "id-model-b", role: accessEntity.CustomRole{AllModels: true}, a: pending, b: pending, wantA: pending, wantErr: apiError.ForbiddenAccess},
+		{name: "research-only model by its name", research: "model-b", role: accessEntity.CustomRole{AllModels: true}, a: pending, b: pending, wantA: pending, wantErr: apiError.ForbiddenAccess},
+		{name: "modelId not known", research: "id-hidden", role: accessEntity.CustomRole{AllModels: true}, a: pending, b: pending, modelNameB: "model-c", wantA: pending, wantErr: apiError.AccessUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.research != "" {
+				t.Setenv("PACS_RESEARCH_MODEL_IDS", test.research)
+			}
+			jobID := ""
+			if test.b == running {
+				jobID = "job-b"
+			}
+			executionB := cancelExecution("b", test.b, jobID)
+			if test.modelNameB != "" {
+				executionB.ModelName = test.modelNameB
+			}
+			service, repository, lookups := restrictedCancelFixture(cancelExecution("a", test.a, ""), executionB)
+
+			detail, err := cancelAs(service, test.role)
+
+			require.Equal(t, test.wantA, repository.executions[0].Status)
+			require.Zero(t, lookups.probes, "no container is asked")
+			require.LessOrEqual(t, lookups.calls, 1)
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+				require.Equal(t, serviceTypes.ProcessingRunDetail{}, detail)
+				require.Equal(t, test.b, repository.executions[1].Status)
+				require.Nil(t, repository.run.CancelledAt)
+				require.Empty(t, repository.transitions)
+				return
+			}
+			require.NoError(t, err)
+			require.False(t, detail.Cancellable, "nothing is left to cancel")
+		})
+	}
+}
+
+func TestCancelProcessingRunCannotDecideWithoutTheRegistrations(t *testing.T) {
+	role := accessEntity.CustomRole{ModelIDs: []string{"id-model-a"}}
+	for name, breakLookup := range map[string]func(*InferenceCommandService, *accessLookups){
+		"registrations": func(_ *InferenceCommandService, lookups *accessLookups) {
+			lookups.err = errors.New("firestore unavailable")
+		},
+		"ingestion jobs": func(_ *InferenceCommandService, lookups *accessLookups) {
+			lookups.jobsErr = errors.New(apiError.DatabaseError)
+		},
+		"not wired": func(service *InferenceCommandService, _ *accessLookups) { service.ModelAccess = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, repository, lookups := restrictedCancelFixture(cancelExecution("a", entity.InferenceIngestionProcessingJobStatusPending, ""))
+			breakLookup(service, lookups)
+			_, err := cancelAs(service, role)
+			require.EqualError(t, err, apiError.AccessUnavailable)
+			require.Empty(t, repository.transitions)
 		})
 	}
 
-	service, repository := fixture()
-	for range 2 {
-		detail, err := cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-model-a"}})
-		require.NoError(t, err, "repeating the request changes nothing")
-		require.Equal(t, 1, detail.Cancelled)
-	}
-	require.Equal(t, map[string]entity.InferenceIngestionProcessingJobStatus{
-		"a": entity.InferenceIngestionProcessingJobStatusCancelled,
-		"b": entity.InferenceIngestionProcessingJobStatusPending,
-	}, executionStatuses(repository.executions))
-	require.Len(t, repository.transitions, 1)
-
-	service, repository = fixture()
-	_, err := cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-other"}})
-	require.EqualError(t, err, apiError.ForbiddenAccess)
-	require.Empty(t, repository.transitions)
-	require.Nil(t, repository.run.CancelledAt)
-
-	// Without the registrations nobody can tell: a limited role cancels nothing.
-	service.ModelAccess = nil
-	_, err = cancelAs(service, accessEntity.CustomRole{ModelIDs: []string{"id-model-a"}})
-	require.EqualError(t, err, apiError.ForbiddenAccess)
-
-	// A research-only model is hidden from a role with every other model.
-	t.Setenv("PACS_RESEARCH_MODEL_IDS", "model-b")
-	service, repository = fixture()
-	_, err = cancelAs(service, accessEntity.CustomRole{AllModels: true})
+	// With nothing to cancel there is nothing to decide.
+	service, _, lookups := restrictedCancelFixture(cancelExecution("a", entity.InferenceIngestionProcessingJobStatusCompleted, "job-a"))
+	_, err := cancelAs(service, role)
 	require.NoError(t, err)
-	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, repository.executions[1].Status)
+	require.Zero(t, lookups.calls+lookups.probes)
+}
+
+// An earlier cancellation does not make a success of a later one whose own
+// target was taken by study-service meanwhile.
+func TestCancelProcessingRunDoesNotClaimAnEarlierCancellation(t *testing.T) {
+	service, repository, _ := cancelFixture(
+		entity.InferenceIngestionProcessingRunTriggerAuto,
+		cancelExecution("earlier", entity.InferenceIngestionProcessingJobStatusCancelled, ""),
+		cancelExecution("racing", entity.InferenceIngestionProcessingJobStatusPending, ""),
+	)
+	cancelledAt := time.Now().UTC()
+	repository.run.CancelledAt = &cancelledAt
+	repository.beforeTransition = func(repository *cancelRunRepository) {
+		jobID := "job-racing"
+		repository.executions[1].Status, repository.executions[1].StudyServiceJobID = entity.InferenceIngestionProcessingJobStatusQueued, &jobID
+	}
+	_, err := cancelRun(service)
+	require.EqualError(t, err, apiError.ProcessingRunNotCancellable)
+
+	// Asked again there is nothing left to cancel: the current state.
+	detail, err := cancelRun(service)
+	require.NoError(t, err)
+	require.Equal(t, 1, detail.Cancelled)
 }

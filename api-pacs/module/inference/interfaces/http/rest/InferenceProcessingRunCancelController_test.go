@@ -130,6 +130,8 @@ func TestCancelProcessingRunMapsErrors(t *testing.T) {
 		{apiError.ProcessingRunNotCancellable, http.StatusConflict, apiError.ProcessingRunNotCancellable},
 		{apiError.InvalidPayload, http.StatusBadRequest, apiError.InvalidPayload},
 		{apiError.HystrixTimeout, http.StatusServiceUnavailable, apiError.HystrixTimeout},
+		{apiError.ForbiddenAccess, http.StatusForbidden, apiError.ForbiddenAccess},
+		{apiError.AccessUnavailable, http.StatusServiceUnavailable, apiError.AccessUnavailable},
 		{apiError.DatabaseError, http.StatusInternalServerError, apiError.DatabaseError},
 	} {
 		t.Run(test.serviceError, func(t *testing.T) {
