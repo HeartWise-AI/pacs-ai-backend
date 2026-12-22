@@ -61,7 +61,9 @@ def training_video_frames(frames: np.ndarray) -> np.ndarray:
 
     The model was trained and evaluated on AVI files, not on DICOM pixels. On 442 MHI runs this round trip gave
     exactly the stored frames for all 391 8-bit runs archived as AVI (the others are MP4 or 10/12-bit); feeding
-    DICOM pixels directly changed 1.6 to 3.2% of the calls per label. The codec output depends on the OpenCV release: re-check the parity before changing it.
+    DICOM pixels directly changed 1.6 to 3.2% of the calls per label. Encode the whole video, not only the 16
+    sampled frames: the encoder's rate control depends on the earlier frames (8 of 120 runs differed).
+    The output depends on the OpenCV release: re-check the parity before changing it.
     """
     height, width = frames.shape[1:]
     with tempfile.TemporaryDirectory(prefix="procedure-view-") as directory:
