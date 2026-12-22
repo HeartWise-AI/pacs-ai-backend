@@ -267,10 +267,12 @@ class CustomPredictionService(BasePredictionService):
         glob = round(float(preds.get("syntax", 0.0)), 1)
         left = round(float(preds.get("syntax_left", 0.0)), 1)
         right = round(float(preds.get("syntax_right", 0.0)), 1)
-        _, band = self._band(float(preds.get("syntax", 0.0)))
+        band_idx, band = self._band(float(preds.get("syntax", 0.0)))
         flagged = float(preds.get("syntax", 0.0)) >= threshold
-        badge_color = "#c0392b" if flagged else "#27ae60"
-        badge_label = "Intermediate-to-high (>=23)" if flagged else "Below >=23 threshold"
+        # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
+        # above it and still be in the low category: it gets its own line and never names a category.
+        badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
+        screening = "At or above" if flagged else "Below"
         en = recs.get("en", "")
 
         html = f"""<!DOCTYPE html>
@@ -295,7 +297,7 @@ class CustomPredictionService(BasePredictionService):
  <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>
  <div class=\"metric\">
    <div><div class=\"val\">{glob}</div><div class=\"lbl\">Modified SYNTAX, points</div></div>
-   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{badge_label}</span><div style=\"margin-top:8px;color:#6c757d;\">{band}</div></div>
+   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening} the screening threshold for a score of 23 or more</div></div>
  </div>
  <div class=\"terr\">
    <div><div class=\"v\">{left}</div><div class=\"lbl\">Left territory</div></div>

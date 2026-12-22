@@ -140,6 +140,15 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 6.0.4: the badge of the HTML report is the category of the score (`Zero`, `Low (1-22)`, `Intermediate (23-32)`,
+  `High (>=33)`). It used to read "Intermediate-to-high (>=23)" for every score at or above the 16.98-point screening
+  threshold, so a score of 17 to 22.9 was labelled both that and "Low (1-22)". The screening threshold is now a
+  separate line, and the badge is orange for a low score at or above it. The JSON output is unchanged, so
+  `render-report` also draws results stored by 6.0.2 and 6.0.3 with the new badge. No change to weights, thresholds or
+  scores. This is also the first version number to include changes merged after 6.0.3 was published: caller labels in
+  `additionalMetadata` no longer select series (#700), the model lifecycle routes require
+  `PACS_AI_MODEL_CONTROL_TOKEN` (#675), bounded pixel decoding (#714), and deflated DICOM is refused and AVIs go to a
+  private temporary directory (#747, #748).
 - 6.0.3: release-only patch bump so the existing 6.0.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 6.0.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot
   PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python
