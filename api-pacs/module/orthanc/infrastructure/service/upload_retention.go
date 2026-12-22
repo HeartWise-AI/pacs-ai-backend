@@ -26,9 +26,8 @@ import (
 // retrieves it.
 //
 // The job is also the timed exit of the other states: an upload left in
-// receiving past its lease is settled, one that stored nothing for an hour is
-// closed so it does not hold the study UID, and instances stored after their
-// upload ended are deleted if the request could not.
+// receiving past its lease is settled, and one that stored nothing for an hour
+// is closed so it does not hold the study UID.
 type UploadRetention struct {
 	Uploads        repository.OrthancStudyUploadRepositoryInterface
 	Owners         StudyOwners
@@ -68,12 +67,11 @@ func (job *UploadRetention) now() time.Time {
 }
 
 func (job *UploadRetention) instances() *uploadInstances {
-	return &uploadInstances{uploads: job.Uploads, owners: job.Owners, orthancBaseURL: job.OrthancBaseURL, client: job.Client}
+	return &uploadInstances{uploads: job.Uploads, orthancBaseURL: job.OrthancBaseURL, client: job.Client}
 }
 
-// RunOnce deletes refused instances, finishes interrupted purges, settles the
-// uploads left in receiving, purges those expired now, then closes the
-// abandoned ones.
+// RunOnce finishes interrupted purges, settles the uploads left in receiving,
+// purges those expired now, then closes the abandoned ones.
 func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport, error) {
 	var report UploadRetentionReport
 	for _, step := range []struct {
@@ -81,13 +79,6 @@ func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport,
 		next   func(limit int, skip []string) ([]entity.StudyUpload, error)
 		handle func(upload entity.StudyUpload) error
 	}{
-		{
-			name: "delete the refused instances of",
-			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
-				return job.Uploads.SelectRefusingUploads(ctx, limit, skip)
-			},
-			handle: func(upload entity.StudyUpload) error { return job.instances().deleteRefused(ctx, upload, job.now()) },
-		},
 		{
 			name: "finish the purge of",
 			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {

@@ -428,8 +428,7 @@ func resultStudyInstanceUID(result json.RawMessage) string {
 // it. The upload is recorded (tenant_study_uploads) and moved to receiving
 // before Orthanc is sent any instance, which keeps the new study private to
 // its uploader from its first one on; it never makes the study the tenant's.
-// The instances are stored one by one (UploadRequests.Store): Orthanc's STOW-RS
-// does not tell a new instance from one somebody else had stored.
+// Orthanc stores the request and its answer is passed on as it is.
 func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, targetURL *url.URL, tenantID string, path dicomWebPath) {
 	study := path.studyInstanceUID
 	if study == "" {
@@ -486,52 +485,36 @@ func (proxy *OrthancProxy) serveSTOW(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 
-	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/related" || params["boundary"] == "" {
-		response := viewmodels.HTTPResponseVM{
-			Status:    http.StatusUnsupportedMediaType,
-			Success:   false,
-			Message:   "Expected DICOM instances as multipart/related.",
-			ErrorCode: apiError.InvalidPayload,
-		}
-		response.JSON(w)
-		return
-	}
-	retrieveURL := stowRetrieveURL(r, study)
-
 	upload, ok := proxy.claimUpload(w, r, targetURL, tenantID, userID, study)
 	if !ok {
 		return
 	}
-	// The answer waits for the upload to be recorded: a request whose upload
-	// ended meanwhile is refused whatever it stored. A client that hangs up
-	// does not interrupt the instance being stored.
-	limited, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), entity.UploadRequestLimit)
+	// The upload cannot end, nor anybody else begin one of the study, before
+	// this request did: it is cut off well within UploadReceivingLease, reading
+	// from a slow client included.
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadRequestLimit)); err != nil {
+		log.Printf("[dicom-web] cannot limit how long a request of upload %s is read: %v", upload.ID, err)
+	}
+	limited, cancel := context.WithTimeout(r.Context(), uploadRequestLimit)
 	defer cancel()
-	requests := proxy.uploadRequests(targetURL)
-	requests.Client = &http.Client{} // UploadRequestLimit bounds it
-	var result orthancService.UploadResult
-	var storeErr error
-	failure := func() (failure interface{}) {
-		defer func() { failure = recover() }()
-		storeErr = requests.Store(limited, upload, multipart.NewReader(r.Body, params["boundary"]), &result)
-		return nil
-	}()
-	status := stowStatus(result, storeErr)
-	refused := proxy.recordUpload(r.Context(), targetURL, upload, status, result)
+	r.Header.Del("Accept-Encoding") // recordUpload reads the answer
+	// The answer is held back until the upload is recorded: a request whose
+	// upload ended meanwhile is refused whatever Orthanc answered.
+	answer := &heldAnswer{header: http.Header{}}
+	failure := answer.hold(func() { forward(answer, r.WithContext(limited), targetURL, target) })
+	refused := proxy.recordUpload(r.Context(), targetURL, upload, answer)
 	if failure != nil {
 		panic(failure) // the request is ended all the same
 	}
-	switch {
-	case refused:
+	if refused {
 		writeUploadEnded(w)
-	case storeErr != nil:
-		log.Printf("[dicom-web] a request of upload %s broke off: %v", upload.ID, storeErr)
-		writeStoreError(w, status)
-	default:
-		writeSTOWAnswer(w, r, status, retrieveURL, result.Instances)
+		return
 	}
+	answer.send(w)
 }
+
+// uploadRequestLimit is entity.UploadRequestLimit, shorter in tests.
+var uploadRequestLimit = entity.UploadRequestLimit
 
 // tenantOwnsStudy reports whether the caller's tenant owns the study in
 // orthanc_tenant_studies (a retrieve, ingestion records, the ownership sync).
@@ -716,14 +699,17 @@ func (proxy *OrthancProxy) uploadRequests(targetURL *url.URL) *orthancService.Up
 		OrthancBaseURL: strings.TrimSuffix(strings.TrimSuffix(targetURL.String(), "/"), "/dicom-web")}
 }
 
-// recordUpload ends the request: it records the instances the request stored
-// and audits what it added. It reports whether the request must be refused
+// recordUpload ends the request: it records the instances Orthanc's answer
+// names and audits what it added. It reports whether the request must be refused
 // because its upload ended before it did. A request that stored nothing leaves
 // the upload claimed; the retention job closes it.
-func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, status int, result orthancService.UploadResult) bool {
+func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *url.URL, upload entity.StudyUpload, answer *heldAnswer) bool {
+	status := answer.status
+	// A 5xx, Orthanc's or a gateway's for it, does not tell what was stored.
+	answered := status < http.StatusInternalServerError
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), 2*time.Minute)
 	defer cancel()
-	ended, err := proxy.uploadRequests(targetURL).End(ctx, upload, result.Stored, result.Certain)
+	ended, err := proxy.uploadRequests(targetURL).End(ctx, upload, answer.body.Bytes(), answered)
 	if errors.Is(err, orthancService.ErrUploadRefused) {
 		log.Printf("[dicom-web] refused a request of upload %s: %v", upload.ID, err)
 		proxy.audit(ctx, orthancService.UploadEventRefused, upload, 0, 0, "status "+strconv.Itoa(status))
@@ -737,6 +723,57 @@ func (proxy *OrthancProxy) recordUpload(requestCtx context.Context, targetURL *u
 		proxy.audit(ctx, orthancService.UploadEventStored, upload, ended.InstanceCount, ended.InstanceCount-upload.InstanceCount, "status "+strconv.Itoa(status))
 	}
 	return false
+}
+
+// heldAnswer keeps Orthanc's answer to a STOW-RS request (a list of stored
+// instances) until it may be sent.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (answer *heldAnswer) Header() http.Header { return answer.header }
+
+func (answer *heldAnswer) WriteHeader(status int) {
+	if answer.status == 0 && status >= http.StatusOK { // 1xx is not the answer
+		answer.status = status
+	}
+}
+
+func (answer *heldAnswer) Write(body []byte) (int, error) {
+	answer.WriteHeader(http.StatusOK)
+	return answer.body.Write(body)
+}
+
+// hold runs forward. The reverse proxy panics with ErrAbortHandler when
+// Orthanc's answer breaks off, answered as 502; any other panic is returned
+// for the caller to raise once the request is ended. No answer is a 502 too.
+func (answer *heldAnswer) hold(forward func()) (failure interface{}) {
+	defer func() {
+		failure = recover()
+		if failure != nil || answer.status == 0 {
+			answer.header, answer.status = http.Header{}, http.StatusBadGateway
+			answer.body.Reset()
+		}
+		if failure == http.ErrAbortHandler {
+			failure = nil
+		}
+	}()
+	forward()
+	return nil
+}
+
+func (answer *heldAnswer) send(w http.ResponseWriter) {
+	for name, values := range answer.header {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
+	}
+	if answer.status != 0 {
+		w.WriteHeader(answer.status)
+	}
+	_, _ = w.Write(answer.body.Bytes())
 }
 
 // writeUploadEnded refuses instances for an upload that expired, is being

@@ -19,8 +19,8 @@ type Memory struct {
 	mu      sync.Mutex
 	rows    []*entity.StudyUpload
 	counter int
-	// instances holds, by upload, the instances recorded and whether refused.
-	instances map[string]map[string]bool
+	// instances holds the upload each recorded instance is of.
+	instances map[string]string
 	// Owned names the studies some tenant owns (HasUploadsHiddenFrom).
 	Owned func(studyInstanceUID string) bool
 	// BeforeTransition runs before each transition, unlocked (races).
@@ -57,7 +57,7 @@ func (store *Memory) Get(id string) entity.StudyUpload {
 	return entity.StudyUpload{}
 }
 
-// mustBeLegal fails like the CHECK constraints of migration 000026.
+// mustBeLegal fails like the CHECK constraints of migration 000031.
 func mustBeLegal(row entity.StudyUpload) {
 	closed, receiving := row.Status == entity.UploadClosed, row.Status == entity.UploadReceiving
 	leased := receiving || row.Status == entity.UploadPurging
@@ -151,12 +151,13 @@ func (store *Memory) TransitionUpload(_ context.Context, change entity.UploadTra
 		held := row.LeaseUntil != nil && row.LeaseUntil.After(change.At)
 		uncertain := row.UncertainUntil != nil
 		expired := !row.ExpiresAt.After(change.At)
+		count := len(store.after(row.ID, change))
 		stored := row.InstanceCount > 0
 		if !slices.Contains(change.From, row.Status) ||
 			(change.Requests > 0 && expired) ||
 			(change.To == entity.UploadPurging && row.Status != entity.UploadPurging && !expired) ||
 			((change.Reason == entity.UploadClosedAbandoned || change.To == entity.UploadClaimed) && stored) ||
-			(change.To == entity.UploadLive && !stored && len(change.Stored)+len(change.Found) == 0) ||
+			(change.To == entity.UploadLive && !stored && count == 0) ||
 			(change.Epoch != nil && !change.Epoch.Equal(row.StatusChangedAt)) ||
 			(change.SettledAfter != nil && (row.OpenRequests != 0 || row.AcceptedRequests != *change.SettledAfter || uncertain)) ||
 			(change.Idle && held) {
@@ -172,12 +173,10 @@ func (store *Memory) TransitionUpload(_ context.Context, change entity.UploadTra
 			at := change.At
 			row.DeletedAt = &at
 		}
-		if count := store.record(row.ID, change.Stored, change.Found, change.Dropped); count > 0 {
+		if count > 0 {
 			row.InstanceCount = count
 		}
-		if change.To == entity.UploadClosed {
-			store.forget(row.ID, false, nil)
-		}
+		store.record(row.ID, change)
 		if change.To == entity.UploadReceiving {
 			row.OpenRequests = max(row.OpenRequests+change.Requests, 0)
 			if change.Uncertain {
@@ -193,133 +192,52 @@ func (store *Memory) TransitionUpload(_ context.Context, change entity.UploadTra
 	return entity.StudyUpload{}, entity.ErrUploadTransitionLost
 }
 
-// record adds and drops instances of the upload and returns how many it has.
-func (store *Memory) record(uploadID string, stored, found, dropped []string) int {
+// after returns the instances the upload has once the change is applied.
+func (store *Memory) after(uploadID string, change entity.UploadTransition) []string {
+	var own []string
+	for id, holder := range store.instances {
+		if holder == uploadID && !slices.Contains(change.Dropped, id) {
+			own = append(own, id)
+		}
+	}
+	for _, id := range change.Stored {
+		if store.instances[id] == "" && !slices.Contains(change.Dropped, id) && !slices.Contains(own, id) {
+			own = append(own, id)
+		}
+	}
+	return own
+}
+
+func (store *Memory) record(uploadID string, change entity.UploadTransition) {
+	own := store.after(uploadID, change)
+	for id, holder := range store.instances {
+		if holder == uploadID {
+			delete(store.instances, id)
+		}
+	}
+	if change.To == entity.UploadClosed {
+		return
+	}
 	if store.instances == nil {
-		store.instances = map[string]map[string]bool{}
+		store.instances = map[string]string{}
 	}
-	own := store.instances[uploadID]
-	if own == nil {
-		own = map[string]bool{}
-		store.instances[uploadID] = own
-	}
-	for _, id := range dropped {
-		if refused := own[id]; !refused {
-			delete(own, id)
-		}
-	}
-	for _, id := range stored {
-		if holder, refused := store.holder(id); holder == "" || refused {
-			delete(store.instances[holder], id)
-			own[id] = false
-		}
-	}
-	for _, id := range found {
-		if holder, _ := store.holder(id); holder == "" {
-			own[id] = false
-		}
-	}
-	count := 0
-	for _, refused := range own {
-		if !refused {
-			count++
-		}
-	}
-	return count
-}
-
-// holder returns the upload that has the instance, and whether it refused it.
-func (store *Memory) holder(id string) (string, bool) {
-	for uploadID, held := range store.instances {
-		if refused, ok := held[id]; ok {
-			return uploadID, refused
-		}
-	}
-	return "", false
-}
-
-// forget removes the upload's recorded or refused instances, all without ids.
-func (store *Memory) forget(uploadID string, refused bool, ids []string) {
-	for id, isRefused := range store.instances[uploadID] {
-		if isRefused == refused && (ids == nil || slices.Contains(ids, id)) {
-			delete(store.instances[uploadID], id)
-		}
+	for _, id := range own {
+		store.instances[id] = uploadID
 	}
 }
 
 // SelectUploadInstances implements the repository.
-func (store *Memory) SelectUploadInstances(_ context.Context, uploadID string, refused bool) ([]string, error) {
+func (store *Memory) SelectUploadInstances(_ context.Context, uploadID string) ([]string, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	ids := []string{}
-	for id, isRefused := range store.instances[uploadID] {
-		if isRefused == refused {
+	for id, holder := range store.instances {
+		if holder == uploadID {
 			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
 	return ids, nil
-}
-
-// RefuseInstances implements the repository.
-func (store *Memory) RefuseInstances(_ context.Context, uploadID string, ids []string) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.record(uploadID, nil, nil, nil)
-	for _, id := range ids {
-		if holder, refused := store.holder(id); holder == "" || refused || holder == uploadID {
-			delete(store.instances[holder], id)
-			store.instances[uploadID][id] = true
-		}
-	}
-	return nil
-}
-
-// LeaseRefusedDeletion implements the repository.
-func (store *Memory) LeaseRefusedDeletion(_ context.Context, uploadID string, at, until time.Time) (bool, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	var leased *entity.StudyUpload
-	for _, row := range store.rows {
-		if row.ID == uploadID {
-			leased = row
-		}
-	}
-	if leased == nil || (leased.DeletingUntil != nil && leased.DeletingUntil.After(at)) {
-		return false, nil
-	}
-	for _, row := range store.rows {
-		if row.StudyInstanceUID == leased.StudyInstanceUID && row.Status == entity.UploadReceiving {
-			return false, nil
-		}
-	}
-	leased.DeletingUntil = &until
-	return true, nil
-}
-
-// ForgetRefusedInstances implements the repository.
-func (store *Memory) ForgetRefusedInstances(_ context.Context, uploadID string, ids []string) error {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.forget(uploadID, true, append([]string{}, ids...))
-	for _, row := range store.rows {
-		if row.ID == uploadID {
-			row.DeletingUntil = nil
-		}
-	}
-	return nil
-}
-
-// SelectRefusingUploads implements the repository.
-func (store *Memory) SelectRefusingUploads(_ context.Context, limit int, skip []string) ([]entity.StudyUpload, error) {
-	return first(store.filter(func(row entity.StudyUpload) bool {
-		for _, refused := range store.instances[row.ID] {
-			if refused {
-				return !slices.Contains(skip, row.ID)
-			}
-		}
-		return false
-	}), limit)
 }
 
 // ListUploads implements the repository.

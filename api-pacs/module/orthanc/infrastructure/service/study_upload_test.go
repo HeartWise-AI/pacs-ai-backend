@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -70,13 +72,14 @@ func TestSyncNeverGivesAnUploadedStudyToTheDefaultTenantOrTheUploadingTenant(t *
 	}
 }
 
-// retentionOrthanc serves /tools/find, /tools/bulk-delete and
+// retentionOrthanc serves /tools/find, /tools/count-resources, /tools/bulk-delete and
 // /tools/bulk-modify like Orthanc 1.12.5.
 type retentionOrthanc struct {
 	mu        sync.Mutex
 	instances []heldInstance
 	deleted   []string
 	modified  []map[string]interface{}
+	limit     int // LimitFindInstances
 }
 
 type heldInstance struct {
@@ -97,8 +100,18 @@ func (orthanc *retentionOrthanc) store(study, prefix string, count int, fromPACS
 	defer orthanc.mu.Unlock()
 	for index := range count {
 		id := fmt.Sprintf("%s-%d", prefix, index+1)
-		orthanc.instances = append(orthanc.instances, heldInstance{id: id, study: study, sop: id, fromPACS: fromPACS})
+		orthanc.instances = append(orthanc.instances, heldInstance{id: id, study: study, sop: sopOf(id), fromPACS: fromPACS})
 	}
+}
+
+func (instance heldInstance) answers(query map[string]string) bool {
+	sops := query["SOPInstanceUID"]
+	return instance.study == query["StudyInstanceUID"] && (sops == "" || slices.Contains(strings.Split(sops, `\`), instance.sop))
+}
+
+// sopOf is the SOP Instance UID of the instance with the ID.
+func sopOf(id string) string {
+	return fmt.Sprintf("2.25.%d", crc32.ChecksumIEEE([]byte(id)))
 }
 
 func (orthanc *retentionOrthanc) ids() []string {
@@ -125,11 +138,22 @@ func (orthanc *retentionOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	_ = json.Unmarshal(content, &body)
 	switch r.URL.Path {
+	case "/tools/count-resources":
+		count := 0
+		for _, instance := range orthanc.instances {
+			if instance.answers(body.Query) {
+				count++
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]int{"Count": count})
 	case "/tools/find":
 		found := []map[string]interface{}{}
 		for _, instance := range orthanc.instances {
-			if instance.study != body.Query["StudyInstanceUID"] || (body.Query["SOPInstanceUID"] != "" && instance.sop != body.Query["SOPInstanceUID"]) {
+			if !instance.answers(body.Query) {
 				continue
+			}
+			if orthanc.limit > 0 && len(found) == orthanc.limit {
+				break
 			}
 			metadata := map[string]string{"Origin": "Plugins"}
 			if instance.fromPACS {

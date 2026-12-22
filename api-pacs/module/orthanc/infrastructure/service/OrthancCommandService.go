@@ -324,9 +324,9 @@ const purgePoll = 200 * time.Millisecond
 
 var purgeWait = 20 * time.Second
 
-// waitForPurge returns once nothing of the study is being deleted: no upload
-// of it is purged, nor instances one refused. Call it after recording the tenant as owner: a purge that starts, or is resumed,
-// later sees the owner and keeps the study. One past its lease was
+// waitForPurge returns once no upload of the study is being purged. Call it
+// after recording the tenant as owner: a purge that starts, or is resumed, later
+// sees the owner and keeps the study. One past its lease was
 // interrupted and deletes nothing any more. It fails when a purge outlasts
 // purgeWait: the study may still be being deleted.
 func (service *OrthancCommandService) waitForPurge(ctx context.Context, studyInstanceUID string) error {

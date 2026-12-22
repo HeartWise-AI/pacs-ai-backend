@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,9 +144,9 @@ func TestAnAnsweredRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
 	require.Empty(t, workspace.store.match(nil, instance.studyUID, "", ""), "purged at its expiry")
 }
 
-// Instances land after their upload ended, however it ended. Nobody reads
-// them, and they are deleted.
-func TestLateInstancesAreReadByNobodyAndPurged(t *testing.T) {
+// Instances land after their upload ended, however it ended, which the limit of
+// a request prevents. Nobody reads them.
+func TestLateInstancesAreReadByNobody(t *testing.T) {
 	ctx := context.Background()
 	lapse := uploadTestNow.Add(entity.UploadReceivingLease)
 	for index, ended := range []string{"abandoned", "deleted", "purging"} {
@@ -170,11 +171,10 @@ func TestLateInstancesAreReadByNobodyAndPurged(t *testing.T) {
 				}
 			}
 			require.Equal(t, http.StatusConflict, workspace.upload(t, uploaderA, instance, true).Code)
-			require.False(t, workspace.store.containsSOP(instance.sopUID), "it landed and is deleted at once")
 			workspace.requireNobodyReads(t, instance)
 			workspace.requireNotTheTenants(t, instance)
 			workspace.retain(t, lapse.Add(entity.UploadSweepInterval))
-			require.False(t, workspace.store.containsSOP(instance.sopUID))
+			workspace.requireNobodyReads(t, instance)
 			workspace.requireNotTheTenants(t, instance)
 		})
 	}
@@ -182,7 +182,7 @@ func TestLateInstancesAreReadByNobodyAndPurged(t *testing.T) {
 
 // A request lands while the purge of its upload has already looked Orthanc
 // over and is about to close the upload.
-func TestInstancesLandingAtTheEndOfAPurgeAreStillPurged(t *testing.T) {
+func TestInstancesLandingAtTheEndOfAPurgeAreReadByNobody(t *testing.T) {
 	workspace := newLifecycleWorkspace(t)
 	instance := tenantInstance("870", "PATIENT-RACE")
 	workspace.uploads.Add(entity.StudyUpload{ID: "u1", TenantID: "tenant-a", StudyInstanceUID: instance.studyUID, UploadedByUserID: uploaderA.userID,
@@ -200,7 +200,6 @@ func TestInstancesLandingAtTheEndOfAPurgeAreStillPurged(t *testing.T) {
 		}
 	}
 	workspace.retain(t, lapse)
-	require.False(t, workspace.store.containsSOP(instance.sopUID), "deleted by the request itself")
 	workspace.requireNobodyReads(t, instance)
 	workspace.requireNotTheTenants(t, instance)
 }
@@ -208,7 +207,7 @@ func TestInstancesLandingAtTheEndOfAPurgeAreStillPurged(t *testing.T) {
 type panickingTransport struct{ http.RoundTripper }
 
 func (transport panickingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/dicom-web") {
 		panic("bug")
 	}
 	return transport.RoundTripper.RoundTrip(r)

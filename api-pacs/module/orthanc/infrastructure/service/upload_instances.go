@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,14 +17,11 @@ import (
 
 // orthancInstance is an instance as POST /tools/find lists it.
 type orthancInstance struct {
-	ID            string `json:"ID"`
-	ParentSeries  string `json:"ParentSeries"`
-	MainDicomTags struct {
-		SOPInstanceUID string `json:"SOPInstanceUID"`
-	} `json:"MainDicomTags"`
-	Metadata struct {
-		// Origin is how it was stored: "RestApi" for POST /instances or a
-		// modification, "Plugins" for STOW-RS, "DicomProtocol" for a C-STORE
+	ID           string `json:"ID"`
+	ParentSeries string `json:"ParentSeries"`
+	Metadata     struct {
+		// Origin is how it was stored: "Plugins" for STOW-RS, "RestApi" for a
+		// modification or POST /instances (a report written back), "DicomProtocol" for a C-STORE
 		// (a PACS). Orthanc keeps the first copy, and its origin, when an
 		// instance is sent again.
 		Origin       string `json:"Origin"`
@@ -39,13 +35,12 @@ type orthancInstance struct {
 // different patients sent under the same UIDs.
 type uploadInstances struct {
 	uploads        repository.OrthancStudyUploadRepositoryInterface
-	owners         StudyOwners
 	orthancBaseURL string
 	client         *http.Client
 }
 
-// uploaded: stored by a user's request (POST /instances, or STOW-RS before
-// migration 000026) or modified by api-pacs, not received from a PACS.
+// uploaded: stored by a user's STOW-RS request or modified by api-pacs, not
+// received from a PACS.
 func (instance orthancInstance) uploaded() bool {
 	return instance.Metadata.Origin == "RestApi" || instance.Metadata.Origin == "Plugins"
 }
@@ -80,22 +75,31 @@ func (instances *uploadInstances) send(ctx context.Context, method, path, conten
 		_, _ = io.Copy(io.Discard, response.Body)
 		return orthancStatusError{path: path, status: response.StatusCode}
 	}
-	return answerOf(response, answer)
+	if answer == nil {
+		_, err := io.Copy(io.Discard, response.Body)
+		return err
+	}
+	return json.NewDecoder(response.Body).Decode(answer)
 }
 
-// list returns every instance of the study. Orthanc cuts the list short,
+// list returns every instance of the study, or those with one of the SOP
+// Instance UIDs. Orthanc cuts the list short,
 // whatever limit is asked for, when its option LimitFindInstances is set (not
 // LimitFindResults): that is an error, as one left out may be a PACS's. The
 // count has no limit, and is read first since instances may be arriving.
-func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID string) ([]orthancInstance, error) {
-	query := map[string]interface{}{"Level": "Instance", "Query": map[string]string{"StudyInstanceUID": studyInstanceUID}}
+func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID string, sopInstanceUIDs ...string) ([]orthancInstance, error) {
+	filter := map[string]string{"StudyInstanceUID": studyInstanceUID}
+	if len(sopInstanceUIDs) > 0 {
+		filter["SOPInstanceUID"] = strings.Join(sopInstanceUIDs, `\`)
+	}
+	query := map[string]interface{}{"Level": "Instance", "Query": filter}
 	var held struct {
 		Count int `json:"Count"`
 	}
 	if err := instances.post(ctx, "/tools/count-resources", query, &held); err != nil {
 		return nil, err
 	}
-	query["ResponseContent"] = []string{"MainDicomTags", "Metadata", "Parent"}
+	query["ResponseContent"] = []string{"Metadata", "Parent"}
 	var found []orthancInstance
 	if err := instances.post(ctx, "/tools/find", query, &found); err != nil {
 		return nil, err
@@ -110,14 +114,35 @@ func (instances *uploadInstances) delete(ctx context.Context, ids []string) erro
 	return instances.post(ctx, "/tools/bulk-delete", map[string]interface{}{"Resources": ids}, nil)
 }
 
+// named returns the instances the answer to a request of an open upload names
+// that STOW-RS stored. Orthanc names one that was there before like a new one,
+// but only the upload's own requests can have put it there: a study has one open
+// upload at a time, which begins with nothing else in Orthanc, and no request
+// outlives its upload (UploadReceivingLease).
+func (instances *uploadInstances) named(ctx context.Context, upload entity.StudyUpload, uids []string) ([]string, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	listed, err := instances.list(ctx, upload.StudyInstanceUID, uids...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, instance := range listed {
+		if instance.Metadata.Origin == "Plugins" {
+			ids = append(ids, instance.ID)
+		}
+	}
+	return ids, nil
+}
+
 // split lists the study and returns the upload's instances, the others, and
 // the recorded ones Orthanc no longer holds.
 //
-// adopt adds those a request stored without recording them (a crash, no
-// answer from Orthanc): uploaded instances that can only be this uploader's,
-// as nobody else ever uploaded the study.
+// adopt adds those of STOW-RS no answer named (a crash, a lost connection),
+// when nobody else ever uploaded the study.
 func (instances *uploadInstances) split(ctx context.Context, upload entity.StudyUpload, adopt bool) (own, others []orthancInstance, gone []string, err error) {
-	ids, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, false)
+	ids, err := instances.uploads.SelectUploadInstances(ctx, upload.ID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -129,9 +154,8 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 	for _, id := range ids {
 		recorded[id] = true
 	}
-	// An upload older than the record of instances (migration 000026), and not
+	// An upload older than the record of instances (migration 000031), and not
 	// changed since, has a count only.
-	refused := map[string]bool{}
 	unrecorded := len(ids) == 0 && upload.InstanceCount > 0 && upload.AcceptedRequests == 0
 	uploaded := 0
 	for _, instance := range listed {
@@ -143,19 +167,13 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 		if adopt, err = instances.onlyUploader(ctx, upload); err != nil {
 			return nil, nil, nil, err
 		}
-		if adopt { // those of the user's earlier uploads are to be deleted
-			if refused, err = instances.refused(ctx, upload.StudyInstanceUID); err != nil {
-				return nil, nil, nil, err
-			}
-		}
 	}
 	for _, instance := range listed {
 		mine := instance.uploaded() && (recorded[instance.ID] || recorded[instance.Metadata.ModifiedFrom])
-		switch {
-		case unrecorded:
+		if unrecorded {
 			mine = instance.uploaded() && uploaded <= upload.InstanceCount
-		case adopt:
-			mine = mine || (instance.uploaded() && instance.Metadata.ModifiedFrom == "" && !refused[instance.ID])
+		} else if adopt && instance.Metadata.Origin == "Plugins" {
+			mine = true
 		}
 		delete(recorded, instance.ID)
 		if mine {
@@ -170,25 +188,6 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 	return own, others, gone, nil
 }
 
-// refused returns the instances refused by any upload of the study.
-func (instances *uploadInstances) refused(ctx context.Context, studyInstanceUID string) (map[string]bool, error) {
-	private, err := instances.uploads.SelectPrivateUploads(ctx, []string{studyInstanceUID})
-	if err != nil {
-		return nil, err
-	}
-	refused := map[string]bool{}
-	for _, upload := range private {
-		ids, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, true)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			refused[id] = true
-		}
-	}
-	return refused, nil
-}
-
 // onlyUploader reports whether nobody but the upload's user ever uploaded the study.
 func (instances *uploadInstances) onlyUploader(ctx context.Context, upload entity.StudyUpload) (bool, error) {
 	private, err := instances.uploads.SelectPrivateUploads(ctx, []string{upload.StudyInstanceUID})
@@ -198,48 +197,4 @@ func (instances *uploadInstances) onlyUploader(ctx context.Context, upload entit
 	return !slices.ContainsFunc(private, func(other entity.StudyUpload) bool {
 		return !other.IsBy(upload.TenantID, upload.UploadedByUserID)
 	}), nil
-}
-
-// deleteRefused deletes the instances stored through the upload after it
-// ended, and nothing else, unless a tenant owns the study. It leaves them to a
-// later pass while an upload of the study receives instances, which may
-// include them.
-//
-// It holds a lease meanwhile, taken before the owners are read. A retrieve
-// records its owner first and looks for a lease next
-// (OrthancCommandService.waitForPurge), as for a purge.
-func (instances *uploadInstances) deleteRefused(ctx context.Context, upload entity.StudyUpload, at time.Time) error {
-	leased, err := instances.uploads.LeaseRefusedDeletion(ctx, upload.ID, at, at.Add(entity.UploadPurgeLease))
-	if err != nil || !leased {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, entity.UploadPurgeLimit)
-	defer cancel()
-	refused, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, true)
-	if err != nil {
-		return err
-	}
-	owned, err := instances.owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
-	if err != nil {
-		return err
-	}
-	if len(owned) == 0 && upload.ClosedReason != entity.UploadClosedPromoted {
-		listed, err := instances.list(ctx, upload.StudyInstanceUID)
-		if err != nil {
-			return err
-		}
-		var doomed []string
-		for _, instance := range listed {
-			if slices.Contains(refused, instance.ID) && instance.uploaded() {
-				doomed = append(doomed, instance.ID)
-			}
-		}
-		if len(doomed) > 0 {
-			if err := instances.delete(ctx, doomed); err != nil {
-				return err
-			}
-			log.Printf("[study-uploads] deleted %d instances stored after upload %s ended", len(doomed), upload.ID)
-		}
-	}
-	return instances.uploads.ForgetRefusedInstances(ctx, upload.ID, refused)
 }

@@ -53,7 +53,7 @@ func uploadScratchDatabase(t *testing.T, migrations ...string) *postgresql.Postg
 	return db
 }
 
-var uploadMigrations = []string{"000017_add_orthanc_tenant_studies.up.sql", "000018_add_tenant_study_uploads.up.sql", "000026_study_upload_status.up.sql"}
+var uploadMigrations = []string{"000017_add_orthanc_tenant_studies.up.sql", "000018_add_tenant_study_uploads.up.sql", "000031_study_upload_status.up.sql"}
 
 const insertUploadRowSQL = `INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_at, expires_at,
     instance_count, deleted_at, status, closed_reason, status_changed_at, open_requests, accepted_requests, lease_until, uncertain_until)
@@ -141,9 +141,9 @@ func TestUploadTransitionsSQL(t *testing.T) {
 				require.True(t, times[0].Equal(*times[1]), name)
 			}
 		}
-		wantIDs, err := memory.SelectUploadInstances(ctx, id, false)
+		wantIDs, err := memory.SelectUploadInstances(ctx, id)
 		require.NoError(t, err)
-		gotIDs, err := uploads.SelectUploadInstances(ctx, id, false)
+		gotIDs, err := uploads.SelectUploadInstances(ctx, id)
 		require.NoError(t, err)
 		require.ElementsMatch(t, wantIDs, gotIDs, name)
 		return wantErr
@@ -215,7 +215,6 @@ func TestUploadTransitionsSQL(t *testing.T) {
 						"end, other epoch":  entity.EndUploadRequest(earlier, []string{"1"}, nil, true, now),
 						"record, receiving": entity.RecordInstances(entity.StudyUpload{ID: "x", Status: entity.UploadReceiving}, []string{"1", "2"}, []string{"3"}, now),
 						"record, live":      entity.RecordInstances(entity.StudyUpload{ID: "x", Status: entity.UploadLive}, []string{"1", "2"}, []string{"3"}, now),
-						"find":              entity.FindInstances(entity.StudyUpload{ID: "x", Status: entity.UploadReceiving}, []string{"1", "2"}, []string{"3"}, now),
 						"settle":            entity.SettleUpload(before, now),
 						"settle, outdated":  entity.SettleUpload(outdated, now),
 						"settle idle":       entity.SettleIdleUpload(before, []string{"1"}, nil, now),
@@ -229,7 +228,7 @@ func TestUploadTransitionsSQL(t *testing.T) {
 						// "x" may be read as settled empty or not: the row decides
 						_ = try(fmt.Sprintf("%s from %s, expires %s, lease %s, open %d", name, from, expires, leaseLeft, open), before, change)
 						if open >= 3 && change.To == entity.UploadLive {
-							change.To, change.Stored, change.Found, change.From = entity.UploadClaimed, nil, nil, []entity.UploadStatus{entity.UploadReceiving}
+							change.To, change.Stored, change.From = entity.UploadClaimed, nil, []entity.UploadStatus{entity.UploadReceiving}
 							require.ErrorIs(t, try(name+", as if empty", before, change), entity.ErrUploadTransitionLost)
 						}
 					}
@@ -314,7 +313,7 @@ func TestStudyUploadStatusMigration(t *testing.T) {
 	}
 	want := map[string]string{"claimed": "claimed", "live": "live", "expired": "live", "negative": "claimed",
 		"abandoned": "closed:abandoned", "purged": "closed:legacy", "purged-empty": "closed:legacy"}
-	up, down := migrationSQL(t, "000026_study_upload_status.up.sql"), migrationSQL(t, "000026_study_upload_status.down.sql")
+	up, down := migrationSQL(t, "000031_study_upload_status.up.sql"), migrationSQL(t, "000031_study_upload_status.down.sql")
 	_, err := db.Conn.Exec(up)
 	require.NoError(t, err)
 	require.Equal(t, want, states())
@@ -405,17 +404,17 @@ func TestUploadSweepsAndLookupsUseAnIndex(t *testing.T) {
 	_, err := db.Conn.Exec(`INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, expires_at, instance_count, status, closed_reason, deleted_at)
 		SELECT 'tenant-a', '1.2.29.' || n, 'u1', now(), 1, 'closed', 'deleted', now() FROM generate_series(1, 20000) n`)
 	require.NoError(t, err)
-	_, err = db.Conn.Exec(`INSERT INTO tenant_study_upload_instances (upload_id, instance_id, refused) SELECT id, CAST(id AS text) || n, n > 4 AND study_instance_uid = '1.2.29.7' FROM tenant_study_uploads, generate_series(1, 5) n`)
+	_, err = db.Conn.Exec(`INSERT INTO tenant_study_upload_instances (upload_id, instance_id) SELECT id, CAST(id AS text) || n FROM tenant_study_uploads, generate_series(1, 5) n`)
 	require.NoError(t, err)
 	_, err = db.Conn.Exec("ANALYZE tenant_study_uploads, tenant_study_upload_instances")
 	require.NoError(t, err)
 	for name, query := range map[string]string{
-		"expired": selectExpiredUploadsSQL, "abandoned": selectAbandonedUploadsSQL, "idle": selectIdleUploadsSQL, "refusing": selectRefusingUploadsSQL, "instances": selectUploadInstancesSQL, "purging": selectPurgingUploadsSQL,
+		"expired": selectExpiredUploadsSQL, "abandoned": selectAbandonedUploadsSQL, "idle": selectIdleUploadsSQL, "instances": selectUploadInstancesSQL, "purging": selectPurgingUploadsSQL,
 		"open": selectOpenUploadsSQL, "private": selectPrivateUploadsSQL,
 	} {
 		var plan []string
 		require.NoError(t, db.Query("EXPLAIN "+query, map[string]interface{}{
-			"now": now, "started_before": now, "limit": 100, "skip": "{}", "study_instance_uids": "{1.2.29.7}", "upload_id": "00000000-0000-0000-0000-000000000000", "refused": false,
+			"now": now, "started_before": now, "limit": 100, "skip": "{}", "study_instance_uids": "{1.2.29.7}", "upload_id": "00000000-0000-0000-0000-000000000000",
 		}, &plan), name)
 		require.NotContains(t, strings.Join(plan, "\n"), "Seq Scan", name)
 	}
@@ -430,7 +429,7 @@ func TestUploadSweepsAndLookupsUseAnIndex(t *testing.T) {
 	}, counts)
 }
 
-// The build before 000026 is stopped before the migration runs. Were it not,
+// The build before 000031 is stopped before the migration runs. Were it not,
 // none of its writes would open a private upload to the default tenant, or
 // count images of an empty one. The statements are that build's.
 func TestTheBuildBeforeTheStatusColumnOnTheNewSchema(t *testing.T) {
@@ -446,7 +445,7 @@ func TestTheBuildBeforeTheStatusColumnOnTheNewSchema(t *testing.T) {
 			VALUES ('tenant-a', $1, 'u1', now() - interval '2 hours', now() + interval '1 day', $2)`, study, count)
 		require.NoError(t, err)
 	}
-	_, err := db.Conn.Exec(migrationSQL(t, "000026_study_upload_status.up.sql"))
+	_, err := db.Conn.Exec(migrationSQL(t, "000031_study_upload_status.up.sql"))
 	require.NoError(t, err)
 
 	_, err = db.Conn.Exec(oldCount, "first", 4)
@@ -474,7 +473,7 @@ func TestTheBuildBeforeTheStatusColumnOnTheNewSchema(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	_, err = db.Conn.Exec(migrationSQL(t, "000026_study_upload_status.down.sql"))
+	_, err = db.Conn.Exec(migrationSQL(t, "000031_study_upload_status.down.sql"))
 	require.NoError(t, err)
 	var counts []int
 	require.NoError(t, db.Conn.Select(&counts, `SELECT instance_count FROM tenant_study_uploads WHERE deleted_at IS NULL ORDER BY study_instance_uid`))

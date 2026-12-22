@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
+	domainRepository "api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
 
 // TestStudyUploadSQL runs the upload repository's SQL against a scratch
@@ -161,8 +163,7 @@ func TestStudyUploadSQL(t *testing.T) {
 }
 
 // The instances an upload stored are recorded with the change that says so,
-// counted once whatever is sent again, and forgotten once it is closed; those
-// refused wait for their deletion.
+// counted once whatever is sent again, and forgotten once it is closed.
 func TestUploadInstancesSQL(t *testing.T) {
 	db := uploadScratchDatabase(t, uploadMigrations...)
 	ctx := context.Background()
@@ -204,28 +205,51 @@ func TestUploadInstancesSQL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, files, settled.InstanceCount)
 
-	require.NoError(t, uploads.RefuseInstances(ctx, upload.ID, []string{"late", "new"}))
-	refusing, err := uploads.SelectRefusingUploads(ctx, 10, nil)
-	require.NoError(t, err)
-	require.Len(t, refusing, 1)
-	own, err := uploads.SelectUploadInstances(ctx, upload.ID, false)
-	require.NoError(t, err)
-	require.Len(t, own, files-1)
 	_, err = uploads.TransitionUpload(ctx, entity.PurgeUpload(upload.ID, idle))
 	require.NoError(t, err)
+	own, err := uploads.SelectUploadInstances(ctx, upload.ID)
+	require.NoError(t, err)
+	require.Len(t, own, files)
 	_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(upload.ID, entity.UploadClosedDeleted, idle))
 	require.NoError(t, err)
-	own, err = uploads.SelectUploadInstances(ctx, upload.ID, false)
+	own, err = uploads.SelectUploadInstances(ctx, upload.ID)
 	require.NoError(t, err)
 	require.Empty(t, own)
-	refused, err := uploads.SelectUploadInstances(ctx, upload.ID, true)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"late", "new"}, refused)
-	refusing, err = uploads.SelectRefusingUploads(ctx, 10, []string{upload.ID})
-	require.NoError(t, err)
-	require.Empty(t, refusing)
-	require.NoError(t, uploads.ForgetRefusedInstances(ctx, upload.ID, refused))
-	refusing, err = uploads.SelectRefusingUploads(ctx, 10, nil)
-	require.NoError(t, err)
-	require.Empty(t, refusing)
+}
+
+// An instance is one upload's at a time, and an upload is live only with one of
+// its own: PostgreSQL and the in-memory store of the other tests agree.
+func TestAnInstanceIsOneUploadsSQL(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for name, uploads := range map[string]domainRepository.OrthancStudyUploadRepositoryInterface{
+		"postgresql": &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}, "memory": &uploadtest.Memory{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			receiving := func(study string) entity.StudyUpload {
+				upload, _, err := uploads.ClaimUpload(ctx, entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "u1", UploadedAt: at, ExpiresAt: at.Add(24 * time.Hour)})
+				require.NoError(t, err)
+				upload, err = uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, at))
+				require.NoError(t, err)
+				return upload
+			}
+			first, second := receiving("1.2.32.1"), receiving("1.2.32.2")
+			first, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(first, []string{"1", "1"}, nil, true, at))
+			require.NoError(t, err)
+			require.Equal(t, 1, first.InstanceCount)
+
+			later := at.Add(entity.UploadReceivingLease)
+			_, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"1"}, nil, later))
+			require.ErrorIs(t, err, entity.ErrUploadTransitionLost, "it is the first one's")
+			_, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"2"}, []string{"2"}, later))
+			require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
+			settled, err := uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"1", "2"}, nil, later))
+			require.NoError(t, err)
+			require.Equal(t, 1, settled.InstanceCount)
+			ids, err := uploads.SelectUploadInstances(ctx, second.ID)
+			require.NoError(t, err)
+			require.Equal(t, []string{"2"}, ids)
+		})
+	}
 }

@@ -55,9 +55,9 @@ func TestAnUploadThatEndedTakesNoMoreInstances(t *testing.T) {
 }
 
 // The upload is closed under a request in flight. The lease prevents it; if it
-// happens all the same, the client is refused and what landed stays private
-// and is purged.
-func TestInstancesLandingAfterTheUploadClosedAreRefusedAndPurged(t *testing.T) {
+// happens all the same, the client is refused and what landed stays private:
+// whose it is is not known any more, so it is not deleted either.
+func TestInstancesLandingAfterTheUploadClosedStayPrivate(t *testing.T) {
 	workspace := newLifecycleWorkspace(t)
 	instance := tenantInstance("820", "PATIENT-LATE")
 	workspace.store.beforeStore = func() {
@@ -72,7 +72,8 @@ func TestInstancesLandingAfterTheUploadClosedAreRefusedAndPurged(t *testing.T) {
 	got := workspace.upload(t, uploaderA, instance, true)
 	require.Equal(t, http.StatusConflict, got.Code, got.Body.String())
 	require.False(t, decodeAnswer(t, got).Success)
-	require.False(t, workspace.store.containsSOP(instance.sopUID), "it landed and is deleted at once")
+	require.True(t, workspace.store.containsSOP(instance.sopUID))
+	workspace.requireNobodyReads(t, instance)
 	workspace.requireNotTheTenants(t, instance)
 	last := workspace.audit.events[len(workspace.audit.events)-1]
 	require.Equal(t, orthancService.UploadEventRefused, last.Event)

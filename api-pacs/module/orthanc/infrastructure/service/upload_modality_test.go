@@ -70,7 +70,7 @@ func TestChangeModalityOfAnUploadedStudy(t *testing.T) {
 			row := uploads.Get("u-1")
 			require.Equal(t, entity.UploadLive, row.Status)
 			require.Equal(t, 2, row.InstanceCount)
-			own, err := uploads.SelectUploadInstances(context.Background(), "u-1", false)
+			own, err := uploads.SelectUploadInstances(context.Background(), "u-1")
 			require.NoError(t, err)
 			require.Equal(t, []string{"o-1'", "o-2'"}, own, "the copies replace the originals")
 			require.Equal(t, []interface{}{"StudyInstanceUID"}, body["Keep"], "the study keeps its UID")
@@ -161,7 +161,7 @@ func TestChangeModalityEndsItsRequest(t *testing.T) {
 		return true
 	})
 	require.ErrorIs(t, changer.ChangeModality(context.Background(), "tenant-a", "uploader", false, study, "US"), ErrUploadNotFound)
-	require.Empty(t, orthanc.ids(), "what the change stored after the upload ended is deleted")
+	require.Len(t, orthanc.ids(), 2, "what the change stored is not deleted on a guess, the ended upload keeps it private")
 }
 
 type panicOnModify struct{}

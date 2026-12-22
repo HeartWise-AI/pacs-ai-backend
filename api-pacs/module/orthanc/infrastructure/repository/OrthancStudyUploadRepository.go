@@ -16,14 +16,14 @@ import (
 )
 
 // OrthancStudyUploadRepository keeps the studies users uploaded through the
-// gateway in tenant_study_uploads (migrations 000018 and 000026).
+// gateway in tenant_study_uploads (migrations 000018 and 000031).
 type OrthancStudyUploadRepository struct {
 	PostgresSQLDBHandlerInterface postgresqlTypes.PostgresSQLDBHandlerInterface
 }
 
 const studyUploadColumns = `id, tenant_id, study_instance_uid, uploaded_by_user_id, uploaded_by_name,
     uploaded_at, expires_at, instance_count, deleted_at, status, COALESCE(closed_reason, '') AS closed_reason,
-    status_changed_at, open_requests, accepted_requests, lease_until, uncertain_until, deleting_until`
+    status_changed_at, open_requests, accepted_requests, lease_until, uncertain_until`
 
 const selectOpenUploadsSQL = `
 SELECT ` + studyUploadColumns + `
@@ -57,11 +57,11 @@ RETURNING ` + studyUploadColumns
 // transitionUploadSQL is the only statement that changes an upload. It writes
 // nothing (no row returned) when the upload left the expected states, expired
 // before a request was accepted, or is still held by a lease. It records the
-// instances in the same statement, and forgets them once the upload is
-// closed. One just stored was not in Orthanc before, so a refusal of it by an
-// earlier upload is over; one found there stays the upload's that has it. The count never returns to zero, so claimed and abandoned are out of
-// reach of an upload that ever stored something. A concurrent request's
-// instances may miss in it until the last one settles the upload.
+// instances in the same statement, but those another upload has, and forgets
+// them once the upload is closed. The count never returns to zero, so claimed
+// and abandoned are out of reach of an upload that ever stored something. A
+// concurrent request's instances may miss in it until the last one settles the
+// upload.
 const transitionUploadSQL = `
 WITH changed AS (
 UPDATE tenant_study_uploads SET
@@ -69,77 +69,43 @@ UPDATE tenant_study_uploads SET
     closed_reason = NULLIF(CAST(:closed_reason AS text), ''),
     deleted_at = CASE WHEN CAST(:to_status AS text) = 'closed' THEN CAST(:at AS timestamptz) END,
     status_changed_at = CASE WHEN status = :to_status THEN status_changed_at ELSE CAST(:at AS timestamptz) END,
-    instance_count = COALESCE(NULLIF((SELECT count(*) FROM (
-            SELECT instance_id FROM tenant_study_upload_instances WHERE upload_id = CAST(:id AS uuid) AND NOT refused
-            UNION SELECT unnest(CAST(:stored AS text[]))
-            UNION SELECT found.id FROM unnest(CAST(:found AS text[])) found (id) WHERE NOT EXISTS (
-                SELECT 1 FROM tenant_study_upload_instances held WHERE held.instance_id = found.id)
-        ) own WHERE NOT (own.instance_id = ANY(CAST(:dropped AS text[])))), 0), instance_count),
+    instance_count = COALESCE(NULLIF(own.instances, 0), instance_count),
     open_requests = CASE WHEN CAST(:to_status AS text) = 'receiving' THEN GREATEST(open_requests + CAST(:requests AS integer), 0) ELSE 0 END,
     accepted_requests = accepted_requests + GREATEST(CAST(:requests AS integer), 0),
     lease_until = CASE WHEN status = :to_status
         THEN GREATEST(lease_until, CAST(:lease_until AS timestamptz)) ELSE CAST(:lease_until AS timestamptz) END,
     uncertain_until = CASE WHEN CAST(:to_status AS text) = 'receiving'
         THEN GREATEST(uncertain_until, CASE WHEN CAST(:uncertain AS boolean) THEN CAST(:lease_until AS timestamptz) END) END
+FROM (
+    SELECT count(*) AS instances FROM (
+        SELECT instance_id FROM tenant_study_upload_instances WHERE upload_id = CAST(:id AS uuid)
+        UNION SELECT stored.id FROM unnest(CAST(:stored AS text[])) stored (id) WHERE NOT EXISTS (
+            SELECT 1 FROM tenant_study_upload_instances held WHERE held.instance_id = stored.id)
+    ) recorded WHERE NOT (recorded.instance_id = ANY(CAST(:dropped AS text[])))
+) own
 WHERE id = CAST(:id AS uuid) AND status = ANY(CAST(:from_statuses AS text[]))
   AND (CAST(:requests AS integer) <= 0 OR expires_at > :at)
   AND (CAST(:to_status AS text) <> 'purging' OR status = 'purging' OR expires_at <= :at)
   AND ((CAST(:closed_reason AS text) <> 'abandoned' AND CAST(:to_status AS text) <> 'claimed') OR instance_count = 0)
-  AND (CAST(:to_status AS text) <> 'live' OR instance_count > 0 OR cardinality(CAST(:stored AS text[])) + cardinality(CAST(:found AS text[])) > 0)
+  AND (CAST(:to_status AS text) <> 'live' OR instance_count > 0 OR own.instances > 0)
   AND (CAST(:epoch AS timestamptz) IS NULL OR status_changed_at = :epoch)
   AND (CAST(:settled_after AS integer) IS NULL OR (open_requests = 0 AND accepted_requests = :settled_after AND uncertain_until IS NULL))
   AND (NOT CAST(:idle AS boolean) OR lease_until IS NULL OR lease_until <= :at)
 RETURNING ` + studyUploadColumns + `
 ), forgotten AS (
     DELETE FROM tenant_study_upload_instances own USING changed
-    WHERE own.upload_id = changed.id AND NOT own.refused
+    WHERE own.upload_id = changed.id
       AND (changed.status = 'closed' OR own.instance_id = ANY(CAST(:dropped AS text[])))
 ), recorded AS (
     INSERT INTO tenant_study_upload_instances (upload_id, instance_id)
     SELECT DISTINCT changed.id, unnest(CAST(:stored AS text[])) FROM changed
-    ON CONFLICT (instance_id) DO UPDATE SET upload_id = EXCLUDED.upload_id, refused = false
-        WHERE tenant_study_upload_instances.refused
-), adopted AS (
-    INSERT INTO tenant_study_upload_instances (upload_id, instance_id)
-    SELECT DISTINCT changed.id, unnest(CAST(:found AS text[])) FROM changed
     ON CONFLICT DO NOTHING
 )
 SELECT * FROM changed`
 
 const selectUploadInstancesSQL = `
 SELECT instance_id FROM tenant_study_upload_instances
-WHERE upload_id = CAST(:upload_id AS uuid) AND refused = :refused`
-
-const refuseInstancesSQL = `
-INSERT INTO tenant_study_upload_instances (upload_id, instance_id, refused)
-SELECT DISTINCT CAST(:upload_id AS uuid), unnest(CAST(:instance_ids AS text[])), true
-ON CONFLICT (instance_id) DO UPDATE SET upload_id = EXCLUDED.upload_id, refused = true
-WHERE tenant_study_upload_instances.refused OR tenant_study_upload_instances.upload_id = EXCLUDED.upload_id`
-
-// Not while an upload of the study receives instances: one of them may be a
-// refused one sent again, not recorded yet.
-const leaseRefusedDeletionSQL = `
-UPDATE tenant_study_uploads upload SET deleting_until = CAST(:until AS timestamptz)
-WHERE upload.id = CAST(:upload_id AS uuid) AND (upload.deleting_until IS NULL OR upload.deleting_until <= :at)
-  AND NOT EXISTS (
-    SELECT 1 FROM tenant_study_uploads other
-    WHERE other.study_instance_uid = upload.study_instance_uid AND other.status = 'receiving'
-  )
-RETURNING ` + studyUploadColumns
-
-const forgetRefusedInstancesSQL = `
-WITH forgotten AS (
-    DELETE FROM tenant_study_upload_instances
-    WHERE upload_id = CAST(:upload_id AS uuid) AND refused AND instance_id = ANY(CAST(:instance_ids AS text[]))
-)
-UPDATE tenant_study_uploads SET deleting_until = NULL WHERE id = CAST(:upload_id AS uuid)`
-
-const selectRefusingUploadsSQL = `
-SELECT ` + studyUploadColumns + `
-FROM tenant_study_uploads
-WHERE id IN (SELECT upload_id FROM tenant_study_upload_instances WHERE refused) AND NOT (id = ANY(CAST(:skip AS uuid[])))
-ORDER BY uploaded_at, id
-LIMIT :limit`
+WHERE upload_id = CAST(:upload_id AS uuid)`
 
 const listUploadsSQL = `
 SELECT ` + studyUploadColumns + `
@@ -322,7 +288,6 @@ func (repository *OrthancStudyUploadRepository) TransitionUpload(ctx context.Con
 		"closed_reason": string(change.Reason),
 		"at":            change.At,
 		"stored":        pq.Array(append([]string{}, change.Stored...)),
-		"found":         pq.Array(append([]string{}, change.Found...)),
 		"dropped":       pq.Array(append([]string{}, change.Dropped...)),
 		"epoch":         change.Epoch,
 		"requests":      change.Requests,
@@ -341,40 +306,14 @@ func (repository *OrthancStudyUploadRepository) TransitionUpload(ctx context.Con
 	return changed, nil
 }
 
-// SelectUploadInstances returns the instances the upload stored, or refused.
-func (repository *OrthancStudyUploadRepository) SelectUploadInstances(ctx context.Context, uploadID string, refused bool) ([]string, error) {
+// SelectUploadInstances returns the instances the upload stored.
+func (repository *OrthancStudyUploadRepository) SelectUploadInstances(ctx context.Context, uploadID string) ([]string, error) {
 	ids := []string{}
-	if err := repository.PostgresSQLDBHandlerInterface.Query(selectUploadInstancesSQL, map[string]interface{}{"upload_id": uploadID, "refused": refused}, &ids); err != nil {
+	if err := repository.PostgresSQLDBHandlerInterface.Query(selectUploadInstancesSQL, map[string]interface{}{"upload_id": uploadID}, &ids); err != nil {
 		log.Println(err)
 		return nil, err
 	}
 	return ids, nil
-}
-
-// RefuseInstances records instances stored after the upload ended, but those
-// another upload has.
-func (repository *OrthancStudyUploadRepository) RefuseInstances(ctx context.Context, uploadID string, instanceIDs []string) error {
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(refuseInstancesSQL, map[string]interface{}{"upload_id": uploadID, "instance_ids": pq.Array(instanceIDs)})
-	return err
-}
-
-// LeaseRefusedDeletion reserves the deletion of the upload's refused instances
-// until then. It returns false while another one is under way, or an upload of
-// the study is receiving instances.
-func (repository *OrthancStudyUploadRepository) LeaseRefusedDeletion(ctx context.Context, uploadID string, at, until time.Time) (bool, error) {
-	leased, err := repository.selectUploads(leaseRefusedDeletionSQL, map[string]interface{}{"upload_id": uploadID, "at": at, "until": until})
-	return len(leased) > 0, err
-}
-
-// ForgetRefusedInstances forgets refused instances and ends their deletion.
-func (repository *OrthancStudyUploadRepository) ForgetRefusedInstances(ctx context.Context, uploadID string, instanceIDs []string) error {
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(forgetRefusedInstancesSQL, map[string]interface{}{"upload_id": uploadID, "instance_ids": pq.Array(instanceIDs)})
-	return err
-}
-
-// SelectRefusingUploads returns the uploads with refused instances.
-func (repository *OrthancStudyUploadRepository) SelectRefusingUploads(ctx context.Context, limit int, skip []string) ([]entity.StudyUpload, error) {
-	return repository.selectUploads(selectRefusingUploadsSQL, map[string]interface{}{"limit": limit, "skip": pq.Array(append([]string{}, skip...))})
 }
 
 // ListUploads returns the tenant's readable uploads, the user's only unless

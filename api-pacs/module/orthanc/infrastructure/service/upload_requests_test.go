@@ -4,16 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
 	"api-pacs/module/orthanc/domain/repository"
 	"api-pacs/module/orthanc/domain/repository/uploadtest"
-	"api-pacs/module/orthanc/infrastructure/service/types"
 )
 
 const lateStudy = "1.2.30.4"
@@ -28,8 +27,6 @@ type lateStage struct {
 	job      *UploadRetention
 	stale    entity.StudyUpload
 	now      time.Time
-	failing  bool
-	onDelete func() // before an answered /tools/bulk-delete deletes
 }
 
 func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
@@ -37,13 +34,6 @@ func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
 	start := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	stage := &lateStage{uploads: &uploadtest.Memory{}, owners: newSyncStore(), orthanc: holding(lateStudy, "before", before, false), now: start}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if stage.failing && r.URL.Path == "/tools/bulk-delete" {
-			http.Error(w, "busy", http.StatusInternalServerError)
-			return
-		}
-		if stage.onDelete != nil && r.URL.Path == "/tools/bulk-delete" {
-			stage.onDelete()
-		}
 		stage.orthanc.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -56,7 +46,7 @@ func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
 	if before > 0 {
 		first, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", start))
 		require.NoError(t, err)
-		_, err = stage.requests.End(ctx, first, stage.orthanc.ids(), true)
+		_, err = stage.requests.End(ctx, first, answerNaming(stage.orthanc.ids()...), true)
 		require.NoError(t, err)
 		require.Equal(t, entity.UploadLive, stage.uploads.Get("u1").Status)
 	}
@@ -65,6 +55,15 @@ func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
 	require.NoError(t, err)
 	stage.now = start.Add(entity.UploadReceivingLease + time.Minute)
 	return stage
+}
+
+// answerNaming is Orthanc's answer to a STOW-RS request that lists the instances.
+func answerNaming(ids ...string) []byte {
+	answer := `{"00081199":{"vr":"SQ","Value":[`
+	for _, id := range ids {
+		answer += `{"00081155":{"vr":"UI","Value":["` + sopOf(id) + `"]}},`
+	}
+	return []byte(strings.TrimSuffix(answer, ",") + "]}}")
 }
 
 func (stage *lateStage) retain(t *testing.T) {
@@ -100,8 +99,7 @@ func TestALateRequestAddsOnlyWhatItStored(t *testing.T) {
 			stage.orthanc.store(lateStudy, "pushed", 50, true)
 			stage.orthanc.store(lateStudy, "late", tc.stored, false)
 
-			sops := []string{"late-1", "late-2"}[:tc.stored]
-			_, err = stage.requests.End(ctx, stage.stale, sops, tc.certain)
+			_, err = stage.requests.End(ctx, stage.stale, answerNaming([]string{"late-1", "late-2"}[:tc.stored]...), tc.certain)
 			require.NoError(t, err)
 			row := stage.uploads.Get("u1")
 			require.Equal(t, tc.status, row.Status)
@@ -119,82 +117,45 @@ func TestALateRequestAddsOnlyWhatItStored(t *testing.T) {
 	}
 }
 
-// The upload ended, and a PACS sent the study, before a late request does.
-func TestARequestAfterItsUploadEndedDeletesOnlyWhatItStored(t *testing.T) {
+// The upload ended, and a PACS sent the study, before a late request does: it
+// is refused, and nothing is deleted on a guess, shown or made up.
+func TestARequestAfterItsUploadEndedChangesNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		before  int
-		stored  int
-		certain bool
-		owned   bool
+		name     string
+		before   int
+		answered bool
+		owned    bool
 	}{
-		{name: "abandoned, refused by Orthanc", certain: true},
-		{name: "abandoned, stored five", stored: 5, certain: true},
+		{name: "abandoned", answered: true},
 		{name: "abandoned, no answer"},
-		{name: "deleted, refused by Orthanc", before: 1, certain: true},
-		{name: "deleted, stored five", before: 1, stored: 5, certain: true},
-		{name: "deleted, the tenant retrieved the study", before: 1, stored: 5, certain: true, owned: true},
+		{name: "deleted", before: 1, answered: true},
+		{name: "deleted, the tenant retrieved the study", before: 1, answered: true, owned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage := newLateStage(t, tc.before, 30*time.Minute)
 			ctx := context.Background()
 			stage.now = stage.now.Add(entity.AbandonedUploadAge)
 			stage.retain(t)
-			require.Equal(t, entity.UploadClosed, stage.uploads.Get("u1").Status)
+			ended := stage.uploads.Get("u1")
+			require.Equal(t, entity.UploadClosed, ended.Status)
 			stage.orthanc.store(lateStudy, "pushed", 50, true)
-			stage.orthanc.store(lateStudy, "late", tc.stored, false)
+			stage.orthanc.store(lateStudy, "late", 5, false)
 			if tc.owned {
 				require.NoError(t, stage.owners.InsertTenantStudy(ctx, "tenant-b", lateStudy))
 			}
 
-			_, err := stage.requests.End(ctx, stage.stale, []string{"late-1", "late-2", "late-3", "late-4", "late-5"}[:tc.stored], tc.certain)
-			want := 50
+			_, err := stage.requests.End(ctx, stage.stale, answerNaming("late-1", "late-2", "late-3", "late-4", "late-5"), tc.answered)
 			if tc.owned {
 				require.NoError(t, err)
-				want = 55
 			} else {
 				require.ErrorIs(t, err, ErrUploadRefused)
 			}
-			for range 2 {
-				require.Len(t, stage.orthanc.ids(), want)
-				stage.now = stage.now.Add(2 * entity.UploadSweepInterval)
-				stage.retain(t)
-			}
+			stage.now = stage.now.Add(2 * entity.UploadSweepInterval)
+			stage.retain(t)
+			require.Len(t, stage.orthanc.ids(), 55)
 			private, err := stage.uploads.SelectPrivateUploads(ctx, []string{lateStudy})
 			require.NoError(t, err)
-			require.Len(t, private, 1, "no upload is made up for the study")
-		})
-	}
-}
-
-// Orthanc could not delete the instances of a late request: the retention job
-// does, however many they are, and spares a purge under way or the study a
-// tenant came to own.
-func TestRefusedInstancesAreDeletedByTheRetentionJob(t *testing.T) {
-	for name, owned := range map[string]bool{"unowned": false, "retrieved meanwhile": true} {
-		t.Run(name, func(t *testing.T) {
-			stage := newLateStage(t, 1, 30*time.Minute)
-			ctx := context.Background()
-			_, err := stage.uploads.TransitionUpload(ctx, entity.SettleIdleUpload(stage.stale, nil, nil, stage.now))
-			require.NoError(t, err)
-			_, err = stage.uploads.TransitionUpload(ctx, entity.PurgeUpload("u1", stage.now))
-			require.NoError(t, err)
-			stage.orthanc.store(lateStudy, "late", 5, false)
-			stage.failing = true
-			_, err = stage.requests.End(ctx, stage.stale, []string{"late-1", "late-2", "late-3", "late-4", "late-5"}, true)
-			require.ErrorIs(t, err, ErrUploadRefused)
-			require.Len(t, stage.orthanc.ids(), 6)
-			if owned {
-				require.NoError(t, stage.owners.InsertTenantStudy(ctx, "tenant-b", lateStudy))
-			}
-			stage.failing = false
-			stage.now = stage.now.Add(entity.UploadSweepInterval)
-			stage.retain(t)
-			require.Equal(t, map[bool]int{false: 0, true: 6}[owned], len(stage.orthanc.ids()))
-			refusing, err := stage.uploads.SelectRefusingUploads(ctx, 10, nil)
-			require.NoError(t, err)
-			require.Empty(t, refusing)
-			require.Equal(t, entity.UploadClosed, stage.uploads.Get("u1").Status)
+			require.Equal(t, []entity.StudyUpload{ended}, private, "the ended upload keeps them private")
 		})
 	}
 }
@@ -217,7 +178,7 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 				require.NoError(t, err)
 				stage.orthanc.store(lateStudy, "other", 1, false)
 				if state == "live" {
-					_, err = stage.requests.End(ctx, accepted, []string{"other-1"}, true)
+					_, err = stage.requests.End(ctx, accepted, answerNaming("other-1"), true)
 					require.NoError(t, err)
 				}
 				stage.orthanc.store(lateStudy, "late", 3, false)
@@ -229,7 +190,7 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 				require.False(t, readable(), "the late images are in the study")
 				switch state {
 				case "receiving":
-					settled, err := stage.requests.End(ctx, accepted, []string{"other-1"}, true)
+					settled, err := stage.requests.End(ctx, accepted, answerNaming("other-1"), true)
 					require.NoError(t, err)
 					require.Equal(t, 1, settled.InstanceCount)
 				case "unanswered":
@@ -241,10 +202,15 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 				}
 				require.False(t, readable())
 
-				_, err = stage.requests.End(ctx, stage.stale, []string{"late-1", "late-2", "late-3"}, true)
+				_, err = stage.requests.End(ctx, stage.stale, answerNaming("late-1", "late-2", "late-3"), true)
 				require.ErrorIs(t, err, ErrUploadRefused)
-				require.Equal(t, []string{"other-1"}, stage.orthanc.ids())
-				require.Equal(t, state != "unanswered", readable())
+				require.Len(t, stage.orthanc.ids(), 4)
+				require.False(t, readable())
+				stage.now = stage.now.Add(480 * time.Hour)
+				stage.retain(t)
+				for _, late := range []string{"late-1", "late-2", "late-3"} {
+					require.Contains(t, stage.orthanc.ids(), late, "whose they are is not known")
+				}
 			})
 		}
 	}
@@ -261,7 +227,7 @@ func TestAStaleRequestEndsItselfOnly(t *testing.T) {
 	current, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", stage.now))
 	require.NoError(t, err)
 	stage.orthanc.store(lateStudy, "late", 1, false)
-	_, err = stage.requests.End(ctx, stage.stale, []string{"late-1"}, true)
+	_, err = stage.requests.End(ctx, stage.stale, answerNaming("late-1"), true)
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadReceiving, stage.uploads.Get("u1").Status)
 	require.Equal(t, 1, stage.uploads.Get("u1").OpenRequests, "the later request is still open")
@@ -272,10 +238,10 @@ func TestAStaleRequestEndsItselfOnly(t *testing.T) {
 	require.NoError(t, err)
 	stage.now = stage.now.Add(entity.UploadReceivingLease / 2)
 	stage.orthanc.store(lateStudy, "more", 2, false)
-	_, err = stage.requests.End(ctx, current, []string{"more-1"}, true)
+	_, err = stage.requests.End(ctx, current, answerNaming("more-1"), true)
 	require.NoError(t, err)
 	require.Equal(t, 1, stage.uploads.Get("u1").OpenRequests)
-	ended, err := stage.requests.End(ctx, second, []string{"more-2"}, true)
+	ended, err := stage.requests.End(ctx, second, answerNaming("more-2"), true)
 	require.NoError(t, err)
 	require.Equal(t, entity.UploadLive, ended.Status)
 	require.Equal(t, 3, ended.InstanceCount)
@@ -298,7 +264,7 @@ func TestALaterRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
 			require.NoError(t, err)
 			stage.now = start.Add(entity.UploadReceivingLease + 5*time.Minute)
 			stage.orthanc.store(lateStudy, "next", tc.stored, false)
-			_, err = stage.requests.End(ctx, next, []string{"next-1"}[:tc.stored], true)
+			_, err = stage.requests.End(ctx, next, answerNaming([]string{"next-1"}[:tc.stored]...), true)
 			require.NoError(t, err)
 			require.Equal(t, entity.UploadReceiving, stage.uploads.Get("u1").Status)
 
@@ -341,37 +307,42 @@ func TestATruncatedListIsAnError(t *testing.T) {
 	require.Equal(t, []string{"pushed-1", "pushed-2"}, stage.orthanc.ids())
 }
 
-// A tenant retrieves the study while the instances an ended upload refused are
-// being deleted: nothing is moved, nor found complete, before that is over.
-func TestARetrieveWaitsForTheDeletionOfRefusedInstances(t *testing.T) {
+// An image a PACS had sent before is answered as stored by Orthanc, which
+// keeps the first copy: it does not become the upload's.
+func TestAnInstanceAPACSStoredFirstIsNotTheUploads(t *testing.T) {
 	stage := newLateStage(t, 0, 240*time.Hour)
-	ctx := context.Background()
-	_, err := stage.uploads.TransitionUpload(ctx, entity.AbandonUpload("u1", stage.now))
+	stage.now = stage.now.Add(-entity.UploadReceivingLease)
+	stage.orthanc.store(lateStudy, "pushed", 2, true)
+	ended, err := stage.requests.End(context.Background(), stage.stale, answerNaming("pushed-1"), true)
 	require.NoError(t, err)
-	stage.now = time.Now()
-	stage.orthanc.store(lateStudy, "late", 5, false)
-	require.NoError(t, stage.uploads.RefuseInstances(ctx, "u1", []string{"late-1", "late-2", "late-3", "late-4", "late-5"}))
+	require.Equal(t, entity.UploadClaimed, ended.Status)
+}
 
-	local := &localCopy{complete: func() bool {
-		assert.Empty(t, stage.orthanc.ids(), "the copy looked at is about to be deleted")
-		return false
-	}}
-	service := &OrthancCommandService{OrthancCommandRepositoryInterface: movableModality{}, OrthancTenantStudyRepositoryInterface: stage.owners, OrthancAPIInterface: local, LiveUploads: stage.uploads}
-	retrieved := make(chan error, 1)
-	stage.onDelete = func() {
-		go func() {
-			_, err := service.RetrieveModalityStudyBySeries(ctx, types.RetrieveModalityStudyBySeries{TenantID: "tenant-a", ModalityID: "pacs", StudyInstanceUID: lateStudy})
-			retrieved <- err
-		}()
-		time.Sleep(3 * purgePoll)
-	}
+// An answered request that Orthanc cannot be asked about afterwards is left to
+// the retention job, like an unanswered one.
+func TestARequestWhoseInstancesCannotBeListed(t *testing.T) {
+	stage := newLateStage(t, 0, 240*time.Hour)
+	stage.now = stage.now.Add(-entity.UploadReceivingLease)
+	ctx := context.Background()
+	stage.orthanc.store(lateStudy, "new", 3, false)
+	stage.orthanc.limit = 1
+	ended, err := stage.requests.End(ctx, stage.stale, answerNaming("new-1", "new-2", "new-3"), true)
+	require.NoError(t, err)
+	require.Equal(t, entity.UploadReceiving, ended.Status)
+	require.NotNil(t, ended.UncertainUntil)
+	stage.orthanc.limit = 0
+	stage.now = stage.now.Add(2 * entity.UploadReceivingLease)
 	stage.retain(t)
-	require.NoError(t, <-retrieved)
-	require.Equal(t, []string{"find", "move"}, local.calls)
+	require.Equal(t, 3, stage.uploads.Get("u1").InstanceCount)
+}
 
-	// and once a tenant owns the study, nothing is deleted
-	stage.orthanc.store(lateStudy, "more", 1, false)
-	require.NoError(t, stage.uploads.RefuseInstances(ctx, "u1", []string{"more-1"}))
-	stage.retain(t)
-	require.Equal(t, []string{"more-1"}, stage.orthanc.ids())
+// The answer is read whatever its format.
+func TestTheInstancesOfAnXMLAnswer(t *testing.T) {
+	stage := newLateStage(t, 0, 240*time.Hour)
+	stage.now = stage.now.Add(-entity.UploadReceivingLease)
+	stage.orthanc.store(lateStudy, "new", 2, false)
+	answer := `<NativeDicomModel><DicomAttribute tag="00081199" vr="SQ"><Item number="1"><DicomAttribute tag="00081155" vr="UI"><Value number="1">` + sopOf("new-1") + `</Value></DicomAttribute></Item></DicomAttribute></NativeDicomModel>`
+	ended, err := stage.requests.End(context.Background(), stage.stale, []byte(answer), true)
+	require.NoError(t, err)
+	require.Equal(t, 1, ended.InstanceCount, "the one it names")
 }

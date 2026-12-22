@@ -22,7 +22,8 @@ import (
 type restOrthanc struct {
 	*pagedOrthanc
 	beforeStore func()
-	qidoDown    bool // /tools/find too
+	afterStore  func() // once it is stored; no answer follows
+	qidoDown    bool   // /tools/find too
 	deleteDown  bool
 	refuse      bool // STOW-RS stores nothing and answers 400
 }
@@ -41,6 +42,13 @@ func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && store.refuse {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"00081199":{"vr":"SQ"}}`))
+			return
+		}
+		if hook := store.afterStore; r.Method == http.MethodPost && hook != nil {
+			store.afterStore = nil
+			store.pagedOrthanc.ServeHTTP(httptest.NewRecorder(), r)
+			hook()
+			http.Error(w, "gone", http.StatusInternalServerError)
 			return
 		}
 		store.pagedOrthanc.ServeHTTP(w, r)

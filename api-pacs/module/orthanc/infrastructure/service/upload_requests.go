@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
+	"slices"
 	"time"
 
 	"api-pacs/module/orthanc/domain/entity"
@@ -12,7 +14,7 @@ import (
 )
 
 // ErrUploadRefused: the upload ended while the request was storing instances.
-// What it stored is private and deleted; the client must be told that nothing
+// What it may have stored stays private; the client must be told that nothing
 // was accepted.
 var ErrUploadRefused = errors.New("the upload ended before the request did")
 
@@ -36,7 +38,7 @@ func (requests *UploadRequests) now() time.Time {
 }
 
 func (requests *UploadRequests) instances() *uploadInstances {
-	return &uploadInstances{uploads: requests.Uploads, owners: requests.Owners, orthancBaseURL: requests.OrthancBaseURL, client: requests.Client}
+	return &uploadInstances{uploads: requests.Uploads, orthancBaseURL: requests.OrthancBaseURL, client: requests.Client}
 }
 
 // Continues reports whether the upload, claimed or live, may take more
@@ -55,22 +57,43 @@ func (requests *UploadRequests) Continues(ctx context.Context, upload entity.Stu
 		return false, err
 	}
 	if len(own)+len(gone) > 0 {
-		change := entity.FindInstances(upload, instanceIDs(own), gone, requests.now())
+		change := entity.RecordInstances(upload, instanceIDs(own), gone, requests.now())
 		change.SettledAfter = &upload.AcceptedRequests
 		_, err = requests.Uploads.TransitionUpload(ctx, change)
 	}
 	return err == nil, err
 }
 
-// End records the instances a request stored (Orthanc IDs), and those only,
-// and returns the upload after it. accepted is the row returned when the
-// request was accepted. The last open request settles the upload.
+// uidPattern finds the UIDs in a STOW-RS answer, JSON or XML.
+var uidPattern = regexp.MustCompile(`[0-9]+(\.[0-9]+)+`)
+
+// End records what a STOW-RS request stored, and returns the upload after it.
+// accepted is the row returned when the request was accepted, answer Orthanc's.
+// The last open request settles the upload.
 //
-// With certain false (no answer: Orthanc may have stored more, or still be
-// storing) the upload stays in receiving until the retention job settles it,
-// whatever later requests do.
-func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, stored []string, certain bool) (entity.StudyUpload, error) {
-	return requests.end(ctx, accepted, stored, nil, certain)
+// With answered false (no answer: Orthanc may have stored some instances, or
+// still be storing) the upload stays in receiving until the retention job
+// settles it, whatever later requests do.
+func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, answer []byte, answered bool) (entity.StudyUpload, error) {
+	var stored []string
+	var err error
+	if answered {
+		var uids []string
+		for _, uid := range uidPattern.FindAll(answer, -1) {
+			uids = append(uids, string(uid))
+		}
+		slices.Sort(uids)
+		stored, err = requests.instances().named(ctx, accepted, slices.Compact(uids))
+	} else {
+		var own []orthancInstance
+		own, _, _, err = requests.instances().split(ctx, accepted, true)
+		stored = instanceIDs(own)
+	}
+	if err != nil {
+		log.Printf("[study-uploads] cannot tell what a request of upload %s stored, left to the retention job: %v", accepted.ID, err)
+		answered = false
+	}
+	return requests.end(ctx, accepted, stored, nil, answered)
 }
 
 func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUpload, stored, dropped []string, certain bool) (entity.StudyUpload, error) {
@@ -98,7 +121,7 @@ func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUp
 		now := requests.now()
 		switch {
 		case !current.Readable() || (current.Status == entity.UploadClaimed && !current.Accepts(now)):
-			return current, requests.refuse(ctx, current, stored, certain)
+			return current, requests.refuse(ctx, current)
 		case certain && len(stored)+len(dropped) == 0:
 			return current, nil
 		case current.Status == entity.UploadReceiving:
@@ -140,29 +163,16 @@ func (requests *UploadRequests) read(ctx context.Context, upload entity.StudyUpl
 	return upload, nil
 }
 
-// refuse handles a request that outlived its upload, and deletes exactly what
-// it stored; the retention job does when that fails or has to wait. When a tenant came to own
-// the study, the instances are the tenant's, like any store into its studies.
-func (requests *UploadRequests) refuse(ctx context.Context, upload entity.StudyUpload, stored []string, certain bool) error {
+// refuse handles a request that outlived its upload. UploadRequestLimit keeps
+// it from happening. What the request stored can no longer be told from what
+// others stored since: nothing is deleted on a guess, and the ended upload
+// keeps it private. When a tenant came to own the study, the instances are the
+// tenant's, like any store into its studies.
+func (requests *UploadRequests) refuse(ctx context.Context, upload entity.StudyUpload) error {
 	owned, err := requests.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
-	if err != nil {
-		log.Printf("[study-uploads] cannot read the owners of the study of upload %s: %v", upload.ID, err)
-	} else if len(owned) > 0 {
+	if err == nil && len(owned) > 0 {
 		return nil
 	}
-	if !certain {
-		// What Orthanc may have stored is unknown: nothing is deleted on a
-		// guess. The ended upload keeps it private.
-		log.Printf("[study-uploads] a request ended without an answer after upload %s did", upload.ID)
-	}
-	if len(stored) == 0 {
-		return ErrUploadRefused
-	}
-	if err := requests.Uploads.RefuseInstances(ctx, upload.ID, stored); err != nil {
-		return errors.Join(ErrUploadRefused, err)
-	}
-	if err := requests.instances().deleteRefused(ctx, upload, requests.now()); err != nil {
-		log.Printf("[study-uploads] cannot delete the instances refused by upload %s, left to the retention job: %v", upload.ID, err)
-	}
-	return ErrUploadRefused
+	log.Printf("[study-uploads] a request outlived upload %s: images it stored, if any, stay in Orthanc, private and without an expiry", upload.ID)
+	return errors.Join(ErrUploadRefused, err)
 }

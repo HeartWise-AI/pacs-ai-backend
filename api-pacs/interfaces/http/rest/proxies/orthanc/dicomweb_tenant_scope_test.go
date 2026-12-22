@@ -51,7 +51,7 @@ func (instance cachedInstance) id() string {
 	return instance.patientID + "|" + instance.studyUID + "|" + instance.seriesUID + "|" + instance.sopUID
 }
 
-// serveTools answers Orthanc's /tools/find and /tools/bulk-delete.
+// serveTools answers Orthanc's /tools/find, /tools/count-resources and /tools/bulk-delete.
 func (store *sharedOrthanc) serveTools(writer http.ResponseWriter, request *http.Request) {
 	var body struct {
 		Query     map[string]string
@@ -64,8 +64,16 @@ func (store *sharedOrthanc) serveTools(writer http.ResponseWriter, request *http
 		store.mu.Unlock()
 		return
 	}
+	matched := store.match(nil, body.Query["StudyInstanceUID"], "", "")
+	if sops := body.Query["SOPInstanceUID"]; sops != "" {
+		matched = slices.DeleteFunc(matched, func(instance cachedInstance) bool { return !slices.Contains(strings.Split(sops, `\`), instance.sopUID) })
+	}
+	if request.URL.Path == "/tools/count-resources" {
+		_ = json.NewEncoder(writer).Encode(map[string]int{"Count": len(matched)})
+		return
+	}
 	found := []map[string]interface{}{}
-	for _, instance := range store.match(nil, body.Query["StudyInstanceUID"], "", body.Query["SOPInstanceUID"]) {
+	for _, instance := range matched {
 		metadata := map[string]string{"Origin": instance.origin}
 		if instance.origin == "" {
 			metadata["Origin"] = "DicomProtocol"
