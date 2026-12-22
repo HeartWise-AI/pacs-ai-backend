@@ -806,55 +806,64 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 // GetProcessingRunExecutionResult returns an opaque result only after local
 // tenant/run/execution ownership and upstream job correlation are validated.
 func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx context.Context, data types.GetProcessingRunExecutionResult) (types.ProcessingRunExecutionResult, error) {
+	result, _, err := service.processingRunExecutionResult(ctx, service.newRequestModelDirectory(strings.TrimSpace(data.TenantID)), data)
+	return result, err
+}
+
+// processingRunExecutionResult also returns the name study-service has for the
+// model now, which selects the report renderer; it differs from the result's
+// ModelName after a rename.
+func (service *InferenceQueryService) processingRunExecutionResult(ctx context.Context, directory *requestModelDirectory, data types.GetProcessingRunExecutionResult) (types.ProcessingRunExecutionResult, string, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	runID := strings.TrimSpace(data.RunID)
 	executionID := strings.TrimSpace(data.ExecutionID)
 	if tenantID == "" || runID == "" || executionID == "" {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InvalidPayload)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InvalidPayload)
 	}
 
 	run, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID)
 	if err != nil {
-		return types.ProcessingRunExecutionResult{}, err
+		return types.ProcessingRunExecutionResult{}, "", err
 	}
 	if err := service.requireStudyVisible(ctx, tenantID, run.StudyInstanceUID); err != nil {
-		return types.ProcessingRunExecutionResult{}, err
+		return types.ProcessingRunExecutionResult{}, "", err
 	}
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, runID, executionID)
 	if err != nil {
-		return types.ProcessingRunExecutionResult{}, err
+		return types.ProcessingRunExecutionResult{}, "", err
 	}
-	if err := service.authorizeResultModel(ctx, tenantID, execution.ModelName, trimmedPointerValue(execution.ModelVersion), data.AllowModel); err != nil {
-		return types.ProcessingRunExecutionResult{}, err
+	if err := directory.authorize(ctx, execution.ModelName, trimmedPointerValue(execution.ModelVersion), data.AllowModel); err != nil {
+		return types.ProcessingRunExecutionResult{}, "", err
 	}
 	if execution.Status != entity.InferenceIngestionProcessingJobStatusCompleted {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultNotAvailable)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceExecutionResultNotAvailable)
 	}
 	if execution.CompletedAt == nil || execution.StudyServiceJobID == nil || strings.TrimSpace(*execution.StudyServiceJobID) == "" {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceExecutionResultInvalid)
 	}
 	if service.ProcessingResultProviderInterface == nil {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 
 	jobID := strings.TrimSpace(*execution.StudyServiceJobID)
 	job, found, err := service.ProcessingResultProviderInterface.GetJobResultByID(ctx, tenantID, jobID)
 	if err != nil {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	if !found || !executionResultJobMatches(job.StudyServiceJob, run, execution, tenantID, runID, executionID, jobID) || !validExecutionResultJSON(job.ResultJSON) {
-		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceExecutionResultInvalid)
 	}
 	// A model renamed in study-service (EchoAlign) keeps its old name on the
 	// executions recorded here: accept the job only when both names are the
 	// same model, and only for a caller allowed to see it under both.
 	currentName := strings.TrimSpace(job.ModelName)
 	if currentName != strings.TrimSpace(execution.ModelName) {
-		if !service.loadViewerModelDirectory(ctx, tenantID).sameRenamedModel(execution.ModelName, execution.ModelVersion, currentName, job.ModelVersion) {
-			return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
+		if !sameRenamedModel(execution.ModelName, execution.ModelVersion, currentName, job.ModelVersion,
+			func() viewerModelDirectory { return directory.recorded(ctx) }) {
+			return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.InferenceExecutionResultInvalid)
 		}
-		if err := service.authorizeResultModel(ctx, tenantID, currentName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
-			return types.ProcessingRunExecutionResult{}, err
+		if err := directory.authorize(ctx, currentName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
+			return types.ProcessingRunExecutionResult{}, "", err
 		}
 	}
 
@@ -863,13 +872,12 @@ func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx contex
 		ExecutionID:      executionID,
 		StudyInstanceUID: run.StudyInstanceUID,
 		ModelName:        execution.ModelName,
-		CurrentModelName: currentName,
 		ModelVersion:     execution.ModelVersion,
 		Status:           execution.Status,
 		CompletedAt:      *execution.CompletedAt,
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
-	}, nil
+	}, currentName, nil
 }
 
 // executionResultJobMatches checks everything but the model name, which the

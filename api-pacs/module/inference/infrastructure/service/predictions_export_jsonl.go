@@ -267,7 +267,7 @@ func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *re
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
 		(strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) ||
-			viewerModelDirectory{}.sameRenamedModel(row.ModelName, row.ModelVersion, job.ModelName, job.ModelVersion)) &&
+			sameRenamedModel(row.ModelName, row.ModelVersion, job.ModelName, job.ModelVersion, nil)) &&
 		strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted))
 }
 

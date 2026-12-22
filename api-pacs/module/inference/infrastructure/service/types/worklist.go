@@ -186,9 +186,6 @@ type ProcessingRunExecutionResult struct {
 	Result           json.RawMessage                              `json:"result"`
 	// SelectedViews is null when the run did not record its view selection.
 	SelectedViews json.RawMessage `json:"selectedViews"`
-	// CurrentModelName is the name study-service has for the model now; it
-	// differs from ModelName after a rename and selects the report renderer.
-	CurrentModelName string `json:"-"`
 }
 
 // StudyProcessingRunHistoryPage returns complete runs newest first.

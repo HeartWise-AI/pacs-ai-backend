@@ -68,11 +68,15 @@ func (service *InferenceQueryService) ResolveModelArtifactIDs(ctx context.Contex
 // allow accepts everything; a model that cannot be matched to a registration
 // with a known modelId is refused.
 func (service *InferenceQueryService) authorizeResultModel(ctx context.Context, tenantID, modelName, modelVersion string, allow func(string) bool) error {
+	return service.newRequestModelDirectory(tenantID).authorize(ctx, modelName, modelVersion, allow)
+}
+
+// authorize is authorizeResultModel with the directory of the request.
+func (request *requestModelDirectory) authorize(ctx context.Context, modelName, modelVersion string, allow func(string) bool) error {
 	if allow == nil || types.IsStudyServiceMeasurementResult(modelName) {
 		return nil
 	}
-	directory := service.loadViewerModelDirectory(ctx, tenantID)
-	entry := directory.match(modelName, modelVersion)
+	entry := request.live(ctx).match(modelName, modelVersion)
 	modelID := ""
 	if entry != nil {
 		modelID = strings.TrimSpace(entry.artifactModelID())
