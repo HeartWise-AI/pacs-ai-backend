@@ -186,6 +186,67 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     assert _html(rendered) == NO_VIDEO_HTML
 
 
+# -- the badge is the category of the score ------------------------------------------------------------------------
+
+BANDS = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")
+AT_THRESHOLD = "At or above the screening threshold for a score of 23 or more"
+BELOW_THRESHOLD = "Below the screening threshold for a score of 23 or more"
+
+
+@pytest.mark.parametrize("score, band, screening, color", [
+    (0.0, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.49, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.5, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
+    (cases.THRESHOLD - 1e-6, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
+    (cases.THRESHOLD, "Low (1-22)", AT_THRESHOLD, "#e67e22"),  # was badged "Intermediate-to-high (>=23)"
+    (20.0, "Low (1-22)", AT_THRESHOLD, "#e67e22"),
+    (22.9, "Low (1-22)", AT_THRESHOLD, "#e67e22"),
+    (23.0, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
+    (32.9, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
+    (33.0, "High (>=33)", AT_THRESHOLD, "#c0392b"),
+    (61.2, "High (>=33)", AT_THRESHOLD, "#c0392b"),
+])
+def test_badge_is_the_category_of_the_score(service, score, band, screening, color):
+    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    stored = _live_json(service, preds)
+    assert stored["predictions"]["syntax"]["band"] == band
+    for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
+        assert f'<span class="badge">{band}</span>' in html
+        assert f"font-size:13px;background:{color};" in html
+        assert f">{screening}</div>" in html
+        assert "Intermediate-to-high" not in html
+        assert [other for other in BANDS if other in html] == [band]
+
+
+def test_a_result_stored_by_an_earlier_6_0_version_still_renders(service):
+    """render-report refuses text this version would not have written, so the JSON output of 6.0.x must not change."""
+    stored = {
+        "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 20.0 points (Low (1-22)) | left 15.0, right 5.0",
+        "predictions": {
+            "syntax": {"value": 20.0, "unit": "points", "band": "Low (1-22)", "bandIndex": 1},
+            "territory": {"left": 15.0, "right": 5.0, "unit": "points"},
+            "severityHead": {"class": "23-32", "probabilities": {"0": 0.0, "1-22": 0.25, "23-32": 0.568, ">=33": 0.182}},
+            "intermediateToHigh": {
+                "positive": True, "threshold": 16.979706,
+                "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory.",
+            },
+        },
+        "modelRecommendations": {
+            "en": "<strong>Estimated modified SYNTAX 20.0 points (Low (1-22)).</strong> Above the intermediate-to-high "
+                  "operating threshold. Confirm the score against the images before it informs any decision, and refer "
+                  "to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its "
+                  "positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+            "fr": "<strong>Score SYNTAX modifié estimé à 20.0 points (Low (1-22)).</strong> Au-dessus du seuil "
+                  "intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe "
+                  "cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa "
+                  "valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou "
+                  "pluritronculaire.",
+            "presentable": None,
+        },
+    }
+    assert '<span class="badge">Low (1-22)</span>' in CustomPredictionService.report_html(stored)
+
+
 # -- unusable and hostile input ------------------------------------------------------------------------------------
 
 MAIN_PATH = ".".join(cases.MAIN)
