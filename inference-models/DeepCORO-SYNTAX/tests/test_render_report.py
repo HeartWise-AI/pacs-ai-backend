@@ -220,16 +220,11 @@ def test_badge_is_the_category_of_the_score(service, score, band, screening, col
 
 # The paragraph under the badge, for a score in each category and on both sides of the screening threshold.
 SUMMARIES = [
-    (0.2, "In the zero category, below the screening threshold for a score of 23 or more. ",
-     "Dans la catégorie zéro, sous le seuil de dépistage d'un score de 23 ou plus. "),
-    (10.0, "In the low category, below the screening threshold for a score of 23 or more. ",
-     "Dans la catégorie faible, sous le seuil de dépistage d'un score de 23 ou plus. "),
-    (20.0, "In the low category, but at or above the screening threshold for a score of 23 or more: an intermediate or "
-           "high score is not ruled out. ",
-     "Dans la catégorie faible, mais au seuil de dépistage d'un score de 23 ou plus ou au-dessus : un score "
-     "intermédiaire ou élevé n'est pas exclu. "),
-    (27.0, "In the intermediate category. ", "Dans la catégorie intermédiaire. "),
-    (40.0, "In the high category. ", "Dans la catégorie élevée. "),
+    (0.2, "In the zero category. The model's value", "Dans la catégorie zéro. L'utilité du modèle"),
+    (10.0, "In the low category. The model's value", "Dans la catégorie faible. L'utilité du modèle"),
+    (20.0, "In the low category. Confirm the score", "Dans la catégorie faible. Confirmer le score"),
+    (27.0, "In the intermediate category. Confirm the score", "Dans la catégorie intermédiaire. Confirmer le score"),
+    (40.0, "In the high category. Confirm the score", "Dans la catégorie élevée. Confirmer le score"),
 ]
 STORED_OLD_WORDING = json.loads((ROOT / "tests" / "fixtures" / "stored_6.0.4_results.json").read_text(encoding="utf-8"))
 
@@ -239,12 +234,12 @@ def _paragraph(html: str) -> str:
 
 
 @pytest.mark.parametrize("score, en, fr", SUMMARIES)
-def test_summary_says_the_category_and_the_screening_result(service, score, en, fr):
+def test_summary_says_only_the_category(service, score, en, fr):
     preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
     recommendations = service._recommendations(preds)
     assert recommendations["en"].split("</strong> ")[1].startswith(en)
     assert recommendations["fr"].split("</strong> ")[1].startswith(fr)
-    assert "intermediate-to-high" not in recommendations["en"] and "intermédiaire-à-élevé" not in recommendations["fr"]
+    assert "threshold" not in recommendations["en"] and "seuil" not in recommendations["fr"]
     rule_out = score < cases.THRESHOLD
     assert ("rule-out" in recommendations["en"], "Heart Team" in recommendations["en"]) == (rule_out, not rule_out)
     assert ("exclusion" in recommendations["fr"], "équipe cardiaque" in recommendations["fr"]) == (rule_out, not rule_out)

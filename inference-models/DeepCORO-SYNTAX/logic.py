@@ -222,57 +222,40 @@ class CustomPredictionService(BasePredictionService):
     CATEGORY_FR = ("zéro", "faible", "intermédiaire", "élevée")
 
     def _recommendations(self, preds: dict[str, object]) -> dict[str, object]:
-        """The paragraph under the badge: the category of the score, then what the screening threshold adds to it.
-
-        The threshold is below 23 points, so a score in the low category can be above it: 23 or more is then not
-        ruled out, but it is not the estimate either."""
+        """The paragraph under the badge: the category of the score, then how to use the estimate."""
         glob = float(preds.get("syntax", 0.0))
         threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
         band_idx, band = self._band(glob)
-        category_en, category_fr = self.CATEGORY_EN[band_idx], self.CATEGORY_FR[band_idx]
-        head_en = f"<strong>Estimated modified SYNTAX {glob:.1f} points ({band}).</strong> "
-        head_fr = f"<strong>Score SYNTAX modifié estimé à {glob:.1f} points ({band}).</strong> "
+        head_en = (f"<strong>Estimated modified SYNTAX {glob:.1f} points ({band}).</strong> "
+                   f"In the {self.CATEGORY_EN[band_idx]} category. ")
+        head_fr = (f"<strong>Score SYNTAX modifié estimé à {glob:.1f} points ({band}).</strong> "
+                   f"Dans la catégorie {self.CATEGORY_FR[band_idx]}. ")
 
-        if glob < threshold:
+        if glob >= threshold:
             return {
                 "en": (
-                    f"{head_en}In the {category_en} category, below the screening threshold for a score of 23 or "
-                    "more. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the "
-                    "two held-out cohorts. Confirm against the images; the score is biased downward, so a "
-                    "borderline result deserves a closer look."
+                    f"{head_en}Confirm the score against the images before it informs any decision, and refer to "
+                    "the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its "
+                    "positive predictive value is modest, and it is biased downward in occlusive and multivessel "
+                    "disease."
                 ),
                 "fr": (
-                    f"{head_fr}Dans la catégorie {category_fr}, sous le seuil de dépistage d'un score de 23 ou "
-                    "plus. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 "
-                    "dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un "
-                    "résultat limite mérite un examen attentif."
+                    f"{head_fr}Confirmer le score sur les images avant toute décision et référer à l'équipe "
+                    "cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au "
+                    "triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de "
+                    "maladie occlusive ou pluritronculaire."
                 ),
             }
-        if band_idx < 2:
-            summary_en = (
-                f"In the {category_en} category, but at or above the screening threshold for a score of 23 or more: "
-                "an intermediate or high score is not ruled out."
-            )
-            summary_fr = (
-                f"Dans la catégorie {category_fr}, mais au seuil de dépistage d'un score de 23 ou plus ou au-dessus : "
-                "un score intermédiaire ou élevé n'est pas exclu."
-            )
-            confirmed_en, confirmed_fr = "a score of 23 or more is confirmed", "un score de 23 ou plus est confirmé"
-        else:
-            summary_en, summary_fr = f"In the {category_en} category.", f"Dans la catégorie {category_fr}."
-            confirmed_en, confirmed_fr = "confirmed", "confirmé"
         return {
             "en": (
-                f"{head_en}{summary_en} Confirm the score against the images before it informs any decision, and "
-                f"refer to the Heart Team for PCI-versus-CABG discussion if {confirmed_en}. This estimate is a "
-                "triage aid: its positive predictive value is modest, and it is biased downward in occlusive and "
-                "multivessel disease."
+                f"{head_en}The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the "
+                "two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline "
+                "result deserves a closer look."
             ),
             "fr": (
-                f"{head_fr}{summary_fr} Confirmer le score sur les images avant toute décision et référer à "
-                f"l'équipe cardiaque pour la discussion ICP-versus-PAC si {confirmed_fr}. Cette estimation est une "
-                "aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de "
-                "maladie occlusive ou pluritronculaire."
+                f"{head_fr}L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 "
+                "dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat "
+                "limite mérite un examen attentif."
             ),
         }
 

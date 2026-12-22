@@ -140,9 +140,9 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 
 ## Changelog
 
-- 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) says the category of the
-  score. It used to say "Above the intermediate-to-high operating threshold" for a low score of 17 to 22.9; it now
-  says that the score is in the low category but at or above the screening threshold, so 23 or more is not ruled out.
+- 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) states the category of the
+  score ("In the low category.") and no longer mentions the operating threshold. It used to say "Above the
+  intermediate-to-high operating threshold" for a low score of 17 to 22.9.
   `render-report` still accepts results stored by 6.0.0 to 6.0.4, with their exact text, and draws them with the
   current paragraph. Versions before 6.0.5 refuse results stored by 6.0.5. No change to weights, thresholds, scores or
   `predictions`.
