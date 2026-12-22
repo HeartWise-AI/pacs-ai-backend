@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"cloud.google.com/go/firestore"
+	"firebase.google.com/go/v4/auth"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
@@ -100,33 +101,36 @@ func (repository *UserQueryRepository) SelectTenantUserByEmail(ctx context.Conte
 	// get firebase auth user by email
 	authUser, err := tenantAuth.GetUserByEmail(ctx, email)
 	if err != nil {
-		log.Println(err)
-		if status.Code(err) == codes.Unknown {
+		if auth.IsUserNotFound(err) {
 			return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 		}
+		log.Println(err)
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirebaseAuthError)
 	}
 
 	// get firestore user
 	var user entity.User
 
-	firestoreRes, err := firestoreClient.Collection(user.GetModelName()).Where("tenant_id", "==", tenantID).Where("email", "==", email).Documents(ctx).GetAll()
-	if err != nil {
-		log.Println(err)
-		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
-	}
-
-	if len(firestoreRes) == 0 {
+	// the profile is found by its id: it does not hold the email
+	firestoreRes, err := firestoreClient.Collection(user.GetModelName()).Doc(authUser.UID).Get(ctx)
+	if status.Code(err) == codes.NotFound {
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 	}
-
-	err = firestoreRes[0].DataTo(&user)
 	if err != nil {
 		log.Println(err)
 		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
 	}
+
+	err = firestoreRes.DataTo(&user)
+	if err != nil {
+		log.Println(err)
+		return repositoryTypes.GetTenantUser{}, errors.New(apiError.FirestoreError)
+	}
+	if user.TenantID != tenantID {
+		return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
+	}
 	accessState := entity.ResolveAccountAccessState(user.AccessState, authUser.Disabled)
-	backfillAccountAccessState(ctx, firestoreRes[0], user.AccessState, accessState)
+	backfillAccountAccessState(ctx, firestoreRes, user.AccessState, accessState)
 
 	return repositoryTypes.GetTenantUser{
 		ID:                authUser.UID,

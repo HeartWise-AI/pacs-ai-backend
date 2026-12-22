@@ -123,8 +123,14 @@ func (entity *UserEmailInvite) GiveBack(code string, now time.Time) error {
 	return nil
 }
 
-// Reissue replaces the code; the previous one stops working.
+// Reissue replaces the code; the previous one stops working. A used invite
+// belongs to an account, maybe one that is being created right now: it is
+// issued again only once the deletion of the account has revoked it. Invites
+// used before the status field do not say so: the caller looks for the account.
 func (entity *UserEmailInvite) Reissue(code string, now time.Time) error {
+	if entity.Status == InviteConsumed {
+		return ErrInviteNotUsable
+	}
 	if err := entity.moveTo(InvitePending, now); err != nil {
 		return err
 	}

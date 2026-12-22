@@ -729,6 +729,9 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 	err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, userInviteByID.ID, func(invite *userEntity.UserEmailInvite) error {
 		return invite.Reissue(code, time.Now())
 	})
+	if errors.Is(err, userEntity.ErrInviteNotUsable) {
+		return errors.New(apiError.DuplicateRecord) // used: the person has, or is getting, an account
+	}
 	if err != nil {
 		return err
 	}
@@ -758,14 +761,14 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context, data types.SendTenantUserEmailInvite) error {
 	data.Email = userEntity.NormalizeInviteEmail(data.Email)
 
-	// check if an open email invite already exists; a used, revoked or
-	// expired one is issued again
+	// check if an open email invite, or one that an account was registered
+	// with, already exists; a revoked or expired one is issued again
 	existing, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, data.TenantID, data.Email)
 	if err != nil {
 		return err
 	}
 	for _, invite := range existing {
-		if invite.StatusAt(time.Now()) == userEntity.InvitePending {
+		if invite.Status == userEntity.InviteConsumed || invite.StatusAt(time.Now()) == userEntity.InvitePending {
 			return errors.New(apiError.DuplicateRecord)
 		}
 	}
@@ -789,6 +792,9 @@ func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context
 			}
 			return invite.Reissue(code, time.Now())
 		})
+		if errors.Is(err, userEntity.ErrInviteNotUsable) {
+			err = errors.New(apiError.DuplicateRecord) // used meanwhile
+		}
 	} else {
 		err = service.UserCommandRepositoryInterface.InsertTenantUserEmailInvite(ctx, repositoryTypes.CreateTenantUserEmailInvite{
 			ID:        userEntity.UserEmailInviteDocumentID(data.TenantID, data.Email),

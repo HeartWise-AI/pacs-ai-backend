@@ -45,7 +45,14 @@ func TestInviteMovesEveryPair(t *testing.T) {
 				continue // expired is reached by time only
 			}
 			invite := inviteIn(from, now)
-			err := change[to](&invite)
+			move := change[to]
+			if from == InviteConsumed && to == InvitePending {
+				if invite.Reissue("new", now) == nil {
+					t.Error("the invite of an account was issued again")
+				}
+				move = func(i *UserEmailInvite) error { return i.GiveBack("code", now) }
+			}
+			err := move(&invite)
 			if (err == nil) != want {
 				t.Errorf("%s -> %s wrote %v, want allowed=%v", from, to, err, want)
 			}

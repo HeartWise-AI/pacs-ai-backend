@@ -35,7 +35,9 @@ type inviteStore struct {
 	users     map[string]repositoryTypes.GetTenantUser
 	invites   map[string]entity.UserEmailInvite
 	insertErr error
-	policyErr error
+	// lookedForUser runs once, after a lookup by email.
+	lookedForUser func()
+	policyErr     error
 	// bothLooked holds registrations until each has read the invite.
 	bothLooked *sync.WaitGroup
 }
@@ -50,6 +52,10 @@ func (store *inviteStore) SelectTenantUserByID(_ context.Context, tenantID, id s
 }
 
 func (store *inviteStore) SelectTenantUserByEmail(_ context.Context, tenantID, email string) (repositoryTypes.GetTenantUser, error) {
+	if after := store.lookedForUser; after != nil {
+		store.lookedForUser = nil
+		defer after()
+	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	for _, user := range store.users {
@@ -424,4 +430,37 @@ type removedInvite struct{ *inviteStore }
 
 func (*removedInvite) ChangeTenantUserEmailInvite(context.Context, string, string, func(*entity.UserEmailInvite) error) error {
 	return errors.New(apiError.MissingRecord)
+}
+
+// The harm: a registration between the check for an account and the new code
+// had its used invite opened again.
+func TestResendDuringARegistrationDoesNotReopenTheInvite(t *testing.T) {
+	service, store, _ := newInviteService()
+	invite := inviteSomeone(t, service, store)
+	store.lookedForUser = func() { require.NoError(t, register(service, invite.Code)) }
+	require.EqualError(t, resend(service, "tenant-a", invite.ID), apiError.DuplicateRecord)
+	require.Equal(t, entity.InviteConsumed, store.onlyInvite(t).Status)
+}
+
+// An invite used by a registration whose account is not stored yet.
+func TestInviteOfARegistrationInProgressIsNotSentAgain(t *testing.T) {
+	service, store, _ := newInviteService()
+	invite := inviteSomeone(t, service, store)
+	revoked := entity.UserEmailInvite{ID: "0", TenantID: "tenant-a", Email: invite.Email, Status: entity.InviteRevoked}
+	store.invites["0"] = revoked
+	require.NoError(t, store.ChangeTenantUserEmailInvite(context.Background(), "tenant-a", invite.ID, func(invite *entity.UserEmailInvite) error {
+		return invite.Consume(invite.Code, time.Now())
+	}))
+	require.EqualError(t, service.SendTenantUserEmailInvite(context.Background(), serviceTypes.SendTenantUserEmailInvite{TenantID: "tenant-a", Email: "new@example.com"}),
+		apiError.DuplicateRecord)
+	require.Equal(t, revoked, store.invites["0"])
+}
+
+// Invites used before the status field were not revoked with their account.
+func TestALegacyUsedInviteWithoutAnAccountIsSentAgain(t *testing.T) {
+	service, store, _ := newInviteService()
+	verifiedAt := int(time.Now().Unix())
+	store.invites["legacy"] = entity.UserEmailInvite{ID: "legacy", TenantID: "tenant-a", Email: "new@example.com", Code: "old", VerifiedAt: &verifiedAt, ExpiresAt: verifiedAt}
+	require.NoError(t, service.SendTenantUserEmailInvite(context.Background(), serviceTypes.SendTenantUserEmailInvite{TenantID: "tenant-a", Email: "new@example.com"}))
+	require.NoError(t, register(service, store.onlyInvite(t).Code))
 }

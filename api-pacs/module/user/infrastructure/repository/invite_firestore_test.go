@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,6 +65,9 @@ func TestInviteIsConsumedOnceInFirestore(t *testing.T) {
 	require.NotNil(t, invite.VerifiedAt)
 
 	require.NoError(t, command.ChangeTenantUserEmailInvite(ctx, "t", "invite-1", func(invite *entity.UserEmailInvite) error {
+		if err := invite.Revoke(time.Now()); err != nil { // its account was deleted
+			return err
+		}
 		return invite.Reissue("second", time.Now())
 	}))
 	invite, err = query.SelectTenantUserEmailInviteByID(ctx, "t", "invite-1")
@@ -119,4 +125,52 @@ func TestInviteListAndLookupInFirestore(t *testing.T) {
 	t.Cleanup(func() { _ = command.DeleteTenantUserEmailInvite(ctx, id) })
 	require.NoError(t, command.InsertTenantUserEmailInvite(ctx, invite))
 	require.EqualError(t, command.InsertTenantUserEmailInvite(ctx, invite), apiError.DuplicateRecord)
+}
+
+// The harm: profiles were looked up by an email they do not hold, so no
+// account was ever found, and an outage of Firebase Auth read as "no account".
+func TestTenantUserIsFoundByEmailInFirestore(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set")
+	}
+	answer, httpStatus := "", http.StatusOK
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/tenants/t/accounts:lookup") {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpStatus)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("FIREBASE_AUTH_EMULATOR_HOST", strings.TrimPrefix(server.URL, "http://"))
+	ctx := context.Background()
+	app, err := firebase.NewApp(ctx, &firebase.Config{ProjectID: "demo-users"})
+	require.NoError(t, err)
+	client, err := app.Firestore(ctx)
+	require.NoError(t, err)
+	query := &UserQueryRepository{FirebaseAdminSDK: &firebaseadmin.FirebaseAdminSDK{App: app}}
+	creator := &firebaseTenantUserCreator{firestoreClient: client}
+	for id, tenantID := range map[string]string{"member": "t", "stranger": "other"} {
+		require.NoError(t, creator.CreateProfile(ctx, id, repositoryTypes.CreateTenantUser{TenantID: tenantID, Role: "USER", Email: "a@example.com"}))
+		t.Cleanup(func() { _, _ = client.Collection("users").Doc(id).Delete(ctx) })
+	}
+	account := func(id string) string {
+		return `{"users": [{"localId": "` + id + `", "email": "a@example.com", "tenantId": "t"}]}`
+	}
+
+	answer = account("member")
+	user, err := query.SelectTenantUserByEmail(ctx, "t", "a@example.com")
+	require.NoError(t, err)
+	require.Equal(t, "member", user.ID)
+	require.Equal(t, "USER", user.Role)
+
+	for _, missing := range []string{`{}`, account("without-profile"), account("stranger")} {
+		answer = missing
+		_, err = query.SelectTenantUserByEmail(ctx, "t", "a@example.com")
+		require.EqualError(t, err, apiError.MissingRecord, missing)
+	}
+	answer, httpStatus = `{"error": {"message": "INTERNAL"}}`, http.StatusForbidden
+	_, err = query.SelectTenantUserByEmail(ctx, "t", "a@example.com")
+	require.EqualError(t, err, apiError.FirebaseAuthError)
 }
