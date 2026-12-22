@@ -5,13 +5,19 @@ must be scaled by the min-max of the whole video and truncated, like the trainin
 MONOCHROME1 input inverted (``models.procedure_view.to_training_uint8``).
 """
 
+import errno
+import os
+import pkgutil
+import subprocess
 import sys
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
-from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pydicom.encaps import encapsulate
+from pydicom.uid import JPEG2000Lossless, JPEGBaseline8Bit, RLELossless, ExplicitVRLittleEndian, generate_uid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -269,3 +275,136 @@ def test_only_a_memory_text_makes_a_runtime_error_a_host_failure(monkeypatch, me
             CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
     else:
         assert CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2")).code == "unreadable_pixels"
+
+
+def make_compressed(syntax, pixels: np.ndarray = EIGHT_BIT) -> Dataset:
+    from PIL import Image
+
+    ds = make_dicom(pixels, "MONOCHROME2")
+    if syntax == RLELossless:
+        ds.compress(RLELossless)
+        return ds
+    frames = []
+    for frame in pixels:
+        buffer = BytesIO()
+        Image.fromarray(frame).save(buffer, format="JPEG" if syntax == JPEGBaseline8Bit else "JPEG2000", **(
+            {} if syntax == JPEGBaseline8Bit else {"no_jp2": True}))
+        frames.append(buffer.getvalue())
+    ds.file_meta.TransferSyntaxUID = syntax
+    ds.PixelData = encapsulate(frames)
+    ds["PixelData"].VR = "OB"
+    return ds
+
+
+# What the plugin of each transfer syntax calls to decode one frame. Failing there runs pydicom's own plugin and the
+# wrapper around it, which keeps only the text of an exception.
+SYNTAXES = pytest.mark.parametrize("syntax, target", [
+    (RLELossless, "pydicom.pixels.decoders.rle._rle_decode_frame"),
+    (JPEGBaseline8Bit, "PIL.Image.Image.tobytes"),
+    (JPEG2000Lossless, "PIL.Image.Image.tobytes"),
+], ids=["rle", "jpeg", "jpeg2000"])
+
+
+def fail_from_frame(monkeypatch, target: str, first: int, error: Exception) -> list:
+    """Raise ``error`` from the ``first`` decoded frame on; earlier frames are really decoded."""
+    module, name = target.rsplit(".", 1)
+    owner = pkgutil.resolve_name(module)
+    real, calls = getattr(owner, name), []
+
+    def decode(*args, **kwargs):
+        calls.append(1)
+        if len(calls) >= first:
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, decode)
+    return calls
+
+
+@SYNTAXES
+@pytest.mark.parametrize("first", [1, 2], ids=["first-frame", "later-frame"])
+@pytest.mark.parametrize("error", [
+    MemoryError(), OSError(errno.ENOMEM, "x"), OSError("out of memory when reading image file"),
+], ids=["bare-memory-error", "enomem", "pillow-codec-memory"])
+def test_memory_exhaustion_inside_a_decoder_plugin_fails_the_request(monkeypatch, syntax, target, first, error):
+    dicom = make_compressed(syntax)
+    calls = fail_from_frame(monkeypatch, target, first, error)
+    with pytest.raises(type(error)) as raised:
+        CustomPredictionService()._prepare(dicom)
+    assert raised.value is error
+    assert len(calls) == first  # not retried
+
+
+@SYNTAXES
+def test_another_decoder_error_is_an_unreadable_video(monkeypatch, syntax, target):
+    dicom = make_compressed(syntax)
+    assert fail_from_frame(monkeypatch, target, 2, AssertionError()) == []  # no text either, but not the host
+    assert CustomPredictionService()._prepare(dicom).code == "unreadable_pixels"
+
+
+@pytest.mark.parametrize("syntax", [RLELossless, JPEGBaseline8Bit, JPEG2000Lossless], ids=["rle", "jpeg", "jpeg2000"])
+def test_a_corrupt_compressed_frame_is_an_unreadable_video(syntax):
+    dicom = make_compressed(syntax)
+    dicom.PixelData = encapsulate([b"\x01\x02" * 40] * 3)
+    assert CustomPredictionService()._prepare(dicom).code == "unreadable_pixels"
+
+
+@pytest.mark.parametrize("syntax", [RLELossless, JPEGBaseline8Bit, JPEG2000Lossless], ids=["rle", "jpeg", "jpeg2000"])
+def test_guarded_decoders_return_the_pixels_of_the_plugin(syntax):
+    from pydicom.pixels import get_decoder
+
+    dicom = make_compressed(syntax)
+    decoder = get_decoder(syntax)
+    guarded = dict(decoder._available)
+    assert guarded and all(plugin.guarded for plugin in guarded.values())
+    pixels = logic.decode_video(dicom)
+    try:
+        decoder._available.update({name: plugin.__wrapped__ for name, plugin in guarded.items()})
+        plain = logic.decode_pixel_array(dicom)
+    finally:
+        decoder._available.update(guarded)
+    assert pixels.dtype == plain.dtype and np.array_equal(pixels, plain)
+    if syntax != JPEGBaseline8Bit:
+        assert np.array_equal(pixels, EIGHT_BIT)
+
+
+# Lowers the address space limit of its own process step by step while it decodes, so allocations really fail, in
+# Python, NumPy and the C codecs. Prints the outcomes seen.
+EXHAUST = """
+import re, resource, sys
+sys.path[:0] = sys.argv[1:3]
+import numpy as np
+import test_dicom_pixels as t
+from logic import CustomPredictionService, RunError
+
+SIDE = 1000
+video = np.broadcast_to((np.arange(SIDE) // 32).astype(np.uint8), (4, SIDE, SIDE)).copy()
+dicom = t.make_compressed(sys.argv[3], video)
+service = CustomPredictionService()
+service._process_dicom(dicom)  # imports and thread pools
+_, hard = resource.getrlimit(resource.RLIMIT_AS)
+outcomes = set()
+for quarter_mib in range(0, 120, 2):
+    used = int(re.search(r"VmSize:\\s+(\\d+)", open("/proc/self/status").read())[1]) * 1024
+    resource.setrlimit(resource.RLIMIT_AS, (used + quarter_mib * 2**18, hard))
+    try:
+        t.logic.decode_video(dicom)
+        outcome = "decoded"
+    except Exception as exc:
+        outcome = "host" if t.logic.host_failure(exc) else "unreadable"
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
+    outcomes.add(outcome)
+print(*sorted(outcomes))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs RLIMIT_AS")
+@pytest.mark.parametrize("syntax", [RLELossless, JPEGBaseline8Bit, JPEG2000Lossless], ids=["rle", "jpeg", "jpeg2000"])
+def test_real_memory_exhaustion_is_never_an_unreadable_video(syntax):
+    # Fresh allocations every time, instead of memory that malloc kept from the previous decode.
+    env = {**os.environ, "MALLOC_MMAP_THRESHOLD_": "16384", "MALLOC_TRIM_THRESHOLD_": "0", "MALLOC_ARENA_MAX": "1"}
+    done = subprocess.run([sys.executable, "-W", "ignore", "-c", EXHAUST, str(ROOT), str(ROOT / "tests"), syntax],
+                          env=env, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == ["decoded", "host"]

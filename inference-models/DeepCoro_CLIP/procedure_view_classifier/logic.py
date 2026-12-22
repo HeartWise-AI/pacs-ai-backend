@@ -3,6 +3,7 @@ import json
 import cv2
 import torch
 import base64
+import functools
 import pydicom
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -11,6 +12,8 @@ import re
 from io import BytesIO
 from typing import List
 from datetime import time
+
+from pydicom.pixels.decoders.base import _PIXEL_DATA_DECODERS
 
 from models.procedure_view import (
     ProcedureViewModel,
@@ -82,11 +85,72 @@ def host_failure(exc: BaseException | None) -> bool:
             return True
         if isinstance(exc, cv2.error) and getattr(exc, "code", None) == cv2.Error.StsNoMem:
             return True
-        # torch, and pydicom when it lists why its decoders failed, report it in the text of a RuntimeError.
-        if isinstance(exc, RuntimeError) and OUT_OF_MEMORY.search(str(exc)):
+        # torch reports it in the text of a RuntimeError, Pillow's codecs in that of an OSError.
+        if isinstance(exc, (RuntimeError, OSError)) and OUT_OF_MEMORY.search(str(exc)):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
+
+
+class DecoderHostFailure(BaseException):
+    """Carries a host failure out of pydicom. Not an Exception, because pydicom catches those (guard_decoders)."""
+
+    def __init__(self, error: Exception):
+        super().__init__(error)
+        self.error = error
+
+
+# More than OpenJPEG needs at its peak: 32-bit coefficients, wavelet buffers and the output of one frame.
+DECODER_BYTES_PER_PIXEL = 32
+
+
+def decoder_memory_is_short(runner) -> bool:
+    """Whether the memory to decode one frame cannot be allocated now."""
+    try:
+        np.empty(runner.frame_length(unit="pixels") * DECODER_BYTES_PER_PIXEL, np.uint8)
+    except MemoryError:
+        return True
+    return False
+
+
+def guard_decoders() -> None:
+    """Let a host failure inside a pydicom decoder plugin reach the caller.
+
+    pydicom catches every Exception of a plugin, with or without ``decoding_plugin``, and raises a RuntimeError that
+    keeps only its text: nothing is left of a bare MemoryError. Pillow reports a failed allocation inside OpenJPEG
+    or libjpeg as "broken data stream", like a corrupt file, so after a Pillow error the free memory decides.
+    What a plugin decodes is not changed.
+    """
+    def guard(plugin):
+        @functools.wraps(plugin)
+        def decode(src, runner):
+            try:
+                return plugin(src, runner)
+            except Exception as exc:
+                if host_failure(exc):
+                    raise DecoderHostFailure(exc) from exc
+                if isinstance(exc, OSError) and decoder_memory_is_short(runner):
+                    raise DecoderHostFailure(MemoryError("Not enough memory to decode a frame")) from exc
+                raise
+
+        decode.guarded = True
+        return decode
+
+    for decoder, _versions in _PIXEL_DATA_DECODERS.values():
+        for name, plugin in decoder._available.items():
+            if not hasattr(plugin, "guarded"):
+                decoder._available[name] = guard(plugin)
+
+
+guard_decoders()
+
+
+def decode_video(dicom: pydicom.Dataset) -> np.ndarray:
+    """decode_pixel_array, raising a host failure inside a decoder plugin as the plugin raised it."""
+    try:
+        return decode_pixel_array(dicom)
+    except DecoderHostFailure as exc:
+        raise exc.error from None
 
 
 def error_row(code: str, series_time: time | None = None, series_uid: str | None = None, sop_uid: str | None = None) -> dict:
@@ -343,7 +407,7 @@ class CustomPredictionService(BasePredictionService):
         """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
         if int(getattr(dicom, "NumberOfFrames", 1) or 1) < 2:
             return None  # before decoding: a still is not a video, readable or not
-        pixels = to_training_uint8(to_grayscale(decode_pixel_array(dicom)), getattr(dicom, "PhotometricInterpretation", None))
+        pixels = to_training_uint8(to_grayscale(decode_video(dicom)), getattr(dicom, "PhotometricInterpretation", None))
         return frames_to_clip(training_video_frames(pixels))
 
     def _extract_series_time(self, dicom: pydicom.Dataset) -> time | None:
