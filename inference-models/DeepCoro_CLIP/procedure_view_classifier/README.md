@@ -75,9 +75,7 @@ videos before changing `opencv-python-headless`.
 (`--token-file`, official `Dockerfile`) or from a file (`--local-file`, `Dockerfile.local`).
 `data/weights_provenance.json` records where the checkpoint and the vendored code come from.
 
-The weights are not on Hugging Face yet. Until they are, `data/model_info.json` has no `provenance` block and
-`scripts/release-model.py` refuses an official build. After the upload, add the block with the Hugging Face
-commit.
+The weights are in the private gated repository `heartwise/deepcoro_jepa_procedure_view` at commit `2c3150adaa5574812554b27800c141d5299e3a67`.
 
 Local build (development only, never published), from this directory:
 

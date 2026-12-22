@@ -140,5 +140,13 @@
       "deviceThresholdNoContrast": 0.9967
     },
     "inputPreprocessing": "minmax8-mjpg-avi-gray-uniform16-full-frame-bilinear224-v1"
+  },
+  "provenance": {
+    "sourceRepository": "HeartWise-AI/pacs-ai-backend",
+    "sourceRevision": null,
+    "modelRepository": "heartwise/deepcoro_jepa_procedure_view",
+    "modelRevision": "2c3150adaa5574812554b27800c141d5299e3a67",
+    "weightsPath": "best.pt",
+    "weightsSha256": "5ecd602def41f56b4a169602f2af9584a1587816035b52db3adc77431ade6408"
   }
 }

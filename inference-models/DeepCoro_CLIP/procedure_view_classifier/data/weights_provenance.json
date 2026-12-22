@@ -6,7 +6,7 @@
     "source": "/mnt/data1/models/DeepCORO_ProcedureView_JEPA/v2/best.pt",
     "contents": "encoder and probe; loaded strictly, unconverted, without base weights",
     "intendedRepository": "heartwise/deepcoro_jepa_procedure_view",
-    "publication": "Not uploaded. data/model_info.json gets its provenance block, with the Hugging Face commit, when the upload is approved; until then an official release build is refused."
+    "publication": "Private gated repository heartwise/deepcoro_jepa_procedure_view, commit 2c3150adaa5574812554b27800c141d5299e3a67."
   },
   "reference": {
     "/mnt/data1/models/DeepCORO_ProcedureView_JEPA/v2/infer_v2.py": "193556ef3894f652161c8fc0830593c4237502c5d3d64fce28b4886d908aca18",
