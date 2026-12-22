@@ -2,51 +2,81 @@
   "en": {
     "Summary": {
       "Name": "DeepCoro_CLIP_ProcedureViewClassifier",
-      "Description": "DeepCoro_CLIP_ProcedureViewClassifier is a preprocessing model that predicts the view and the procedure status of angiograms",
+      "Description": "Preprocessing model for coronary angiography. For each run it gives the procedure phase (diagnostic, device, not coronary, unknown), the main structure, the projection and its angles, contrast and coronary dominance. PCI and post-PCI status come from the order of the runs of the complete study.",
       "Developed_by": "Heartwise",
-      "Version": "1.0.6"
+      "Version": "2.0.0",
+      "Model_version": "DeepCORO-JEPA ProcedureView v2"
     },
     "Mechanism": {
-      "Outcome": "Prediction of the view and the procedure status of angiograms",
-      "Output": "View and procedure status of an angiogram",
-      "Target_population": "Patients receiving angiogram examinations",
-      "Time_of_prediction": "~ 1 minute",
-      "Input_data_source": "angiograms",
+      "Outcome": "Procedure phase, main structure, projection, contrast and dominance of each run; PCI / post-PCI status by run order",
+      "Output": "One row per video. stent_presence is 'present' only when the phase is 'device'. stent_probability is a separate score that also fires on old stents.",
+      "Phase_rule": "not_coronary if P(not coronary) >= 0.5 or the top structure is not the left or right coronary. With contrast: device if P(device) >= 0.1878, else diagnostic. Without contrast: device if P(device) >= 0.9967, else unknown. Thresholds were chosen on the validation split.",
+      "Not_coronary_label": "When the model's top structure is a coronary but P(not coronary) >= 0.5 (0.5%, 44 of 8,503 runs with a coronary top structure in the MHI test split), main_structure is returned as 'Other' and main_structure_model keeps the model's label, so the run is not read as a diagnostic coronary run. Decided by Robert Avram on 2026-12-21.",
+      "Target_population": "Patients with an invasive coronary angiogram or intervention",
+      "Input_data_source": "All multi-frame XA runs of the study, in one request",
       "Input_data_type": "dicom",
-      "Training_data_location_and_time-period": "Heartwise, 2024-2025",
-      "Model_type": "Deep Learning",
+      "Preprocessing": "8-bit grayscale (above 8 bits: min-max of the whole video), the MJPG AVI encoding of the training videos, 16 frames spread over the whole run, full frame resized to 224 x 224",
+      "Training_data_location_and_time-period": "Montreal Heart Institute, 2017-2025; 86,868 training and 18,291 validation runs",
+      "Model_type": "Deep learning: EchoJEPA ViT-L video encoder (DeepCORO-JEPA v19, last 6 blocks fine-tuned) with an attentive probe and seven heads",
       "Supported_DICOM_modalities": "XA"
     },
     "Validation_and_performance": [
       {
-        "Internal_validation": {
-          "AUC": 0.93
+        "Test_split": {
+          "Runs": 17750,
+          "Labels": "mostly from another model",
+          "AUROC_phase": {
+            "diagnostic": 0.975,
+            "device": 0.979,
+            "not_coronary": 0.983
+          },
+          "AUROC_left_coronary": 0.993,
+          "AUROC_right_coronary": 0.992,
+          "AUROC_contrast": 0.995,
+          "AUROC_left_dominance": 0.92,
+          "Projection_accuracy": 0.867,
+          "Mean_absolute_angle_error_degrees": {
+            "primary": 3.8,
+            "secondary": 3.1
+          }
         }
       },
       {
-        "Training_cohort": {
-          "Number_of_angiograms": 1400,
-          "Number_of_patients": 1400
+        "Runs_read_by_humans": {
+          "Runs": 567,
+          "AUROC_phase": {
+            "diagnostic": 0.964,
+            "device": 0.972,
+            "not_coronary": 0.989
+          },
+          "AUROC_left_coronary": 0.994,
+          "AUROC_right_coronary": 0.984,
+          "AUROC_contrast": 0.984
         }
       }
     ],
     "Uses_and_directions": {
-      "Benefits": "Prediction of the view and the procedure status of angiograms",
-      "Target_population_and_use_case": "Patients receiving angiogram examinations",
-      "General_use": "Prediction of the view and the procedure status of angiograms",
-      "Before_using_this_model": "Ensure the input data is in the correct format and that the model is trained on the appropriate data."
+      "Benefits": "Selects the diagnostic left and right coronary runs for the models that read them",
+      "Target_population_and_use_case": "Adults with invasive coronary angiography",
+      "General_use": "Preprocessing step before DeepCORO models; not a diagnosis",
+      "Before_using_this_model": "Send every multi-frame run of the study in one request: PCI and post-PCI status depend on run order."
     },
     "Warnings_and_limitations": {
-      "Risks": "Not specified",
-      "Inappropriate_settings": "Not specified",
-      "Generalizability": "Not specified",
-      "Clinical_rationale": "Not specified"
+      "Training_labels": "Most training labels came from another model, not from human readers. Agreement with those labels is not accuracy.",
+      "Unreviewed_stented_runs": "About 1,960 PCI runs that the previous production model called stented are kept as diagnostic by this model. No human has checked them.",
+      "Old_stents": "stent_probability learned the previous model's calls and fires on old stents. Do not use it to detect PCI.",
+      "Incomplete_studies": "A run that cannot be read or classified fails the request, unless the request asks for error entries. The run is then returned with status error and no class, and the response is marked incomplete. The missing run may be the one that started PCI, so an incomplete response must not be used to select diagnostic runs.",
+      "Unknown_runs": "Runs without contrast are called device only when the model is almost certain; most device runs without contrast are returned as unknown.",
+      "Dominance": "Dominance labels also came from another model; use the majority over a study's diagnostic runs.",
+      "Projection": "Projection labels came from DICOM angles. Human readers' projection labels agreed less well (accuracy 0.47 on 525 runs).",
+      "Generalizability": "Trained and tested at one centre."
     },
     "Other_information": {
-      "Github": "https://github.com/heartwise/DeepCoro_CLIP",
-      "Scientific_publication": "https://arxiv.org/pdf/2410.09704",
+      "Github": "https://github.com/HeartWise-AI/pacs-ai-backend/tree/master/inference-models/DeepCoro_CLIP/procedure_view_classifier",
       "Contact_info": "info@heartwise.ai"
     }
   },
-  "automaticRunLabels": ["DIAGNOSTIC"]
+  "automaticRunLabels": [
+    "DIAGNOSTIC"
+  ]
 }

@@ -8,9 +8,7 @@ ARG PACS_AI_MODEL_REVISION
 ARG PACS_AI_WEIGHTS_PATH
 ARG PACS_AI_WEIGHTS_SHA256
 
-# git fetches the pinned pytorchvideo hub commit (see download_model.py)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
     nginx \
     supervisor \
     && rm -rf /var/lib/apt/lists/*
@@ -23,8 +21,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN uv pip install -r requirements.txt --system
 
-# Pinned VasoVision weights, config and class mapping, the pinned pytorchvideo hub
-# repository and the X3D-M checkpoint, each verified by commit or SHA-256.
+# ProcedureView v2 checkpoint at the pinned Hugging Face commit, verified by SHA-256.
 COPY download_model.py .
 RUN --mount=type=secret,id=hf_token,required=true \
     python download_model.py \

@@ -1,28 +1,22 @@
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 from fastapi.responses import JSONResponse
 
-class HeadStructure(BaseModel):
-    contrast_agent: int
-    main_structure: int
-    stent_presence: int
-    dominance: int
+class PhaseRule(BaseModel):
+    """Thresholds of utils/phase_rule.py, chosen on the validation split (unknown_rule_thresholds.json)."""
+
+    not_coronary_threshold: float
+    device_threshold_contrast: float
+    device_threshold_no_contrast: float
+
 
 class Config(BaseModel):
-    frames: int
-    resize: int
-    head_structure: HeadStructure
-    mean: list[float]
-    std: list[float]
     class_mapping: str
     model_path: str
-    # Videos per GPU forward and CPU threads preparing them (not in the weights repository's config.json, so
-    # these defaults are what the image runs). Measured on a 37-video study (MHI, 2026-11-15): 1 video per
-    # forward with 8 threads takes 11 s against 35 s with 1 thread, with bit-identical predictions and 0.8 GiB
-    # of GPU memory; 8 videos per forward takes the same 11 s but 7.6 GiB and moves the dominance probability
-    # by up to 0.0015. So batching stays at 1. forward_batch_size is part of the preprocessing contract and of
-    # the declared GPU memory: change the three together.
+    phase_rule: PhaseRule
+    # Videos per GPU forward and CPU threads preparing them. forward_batch_size is part of the preprocessing
+    # contract and of the declared GPU memory: change the three together.
     forward_batch_size: int = Field(default=1, ge=1, le=16)
     preprocess_workers: int = Field(default=8, ge=1, le=16)
 
@@ -71,7 +65,18 @@ class PredictRequest(BaseModel):
     outputMode: str
 
 class JsonPredictionResponse(BaseModel):
-    predictions: list[dict[str, str | float]]  # labels, and dominance_left_probability since 1.0.3
+    # Labels as text, probabilities and angles as numbers; null only in the entry of a run in error.
+    predictions: list[dict[str, str | int | float | dict[str, float] | None]]
+    # Only in a response where some runs have no result, so a complete study keeps the 1.x shape.
+    incomplete: bool | None = None
+    error_count: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_when_complete(self, handler):
+        data = handler(self)
+        if self.incomplete is None:
+            del data["incomplete"], data["error_count"]
+        return data
 
 class OHIFPredictionResponse(BaseModel):
     class Segmentation(BaseModel):

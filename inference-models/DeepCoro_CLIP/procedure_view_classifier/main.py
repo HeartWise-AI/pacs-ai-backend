@@ -2,15 +2,15 @@
 import asyncio
 import json
 import os
-import signal
-from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.diagnostic_contract import verified_preprocessing_contract
+from utils.idle_watchdog import IdleWatchdog, restart_when_idle
 from utils.model_lifecycle import (
+    MODEL_ACTIVITY_PATHS,
     ModelLifecycle,
     install_model_lifecycle_routes,
     records_model_activity,
@@ -43,6 +43,12 @@ with open(os.path.join(root_path, "data", "model_info.json")) as handle:
     declared_contract = json.load(handle)["preprocessingContract"]
 if declared_contract.get("forwardBatchSize") != config.forward_batch_size:
     raise RuntimeError("preprocessingContract.forwardBatchSize does not match the configured forward_batch_size")
+if declared_contract.get("phaseRule") != {
+    "notCoronaryThreshold": config.phase_rule.not_coronary_threshold,
+    "deviceThresholdContrast": config.phase_rule.device_threshold_contrast,
+    "deviceThresholdNoContrast": config.phase_rule.device_threshold_no_contrast,
+}:
+    raise RuntimeError("preprocessingContract.phaseRule does not match the configured phase_rule")
 served_model_info["preprocessingContract"] = verified_preprocessing_contract(
     root_path, declared_contract, config.model_path, config.class_mapping,
     os.getenv("PACS_AI_SOURCE_REVISION"),
@@ -64,40 +70,54 @@ app.mount("/docs", StaticFiles(directory=os.path.join(root_path, "docs"), html=T
 model_lifecycle = ModelLifecycle(PredictionService, config, inference_lock)
 install_model_lifecycle_routes(app, model_lifecycle)
 
-last_request_time = datetime.now(tz=timezone.utc)
+idle_watchdog = IdleWatchdog(model_info.resources.idleTimeoutSeconds)
 
 
 @app.on_event("startup")
 async def startup_event():
-    asyncio.create_task(check_inactivity())
+    app.state.inactivity_task = asyncio.create_task(check_inactivity())  # the event loop keeps only a weak reference
 
 
 async def check_inactivity():
-    global last_request_time
-    while True:
-        await asyncio.sleep(1)  # Async sleep
-        current_time = datetime.now(tz=timezone.utc)
-        time_difference = (current_time - last_request_time).total_seconds()
+    await restart_when_idle(idle_watchdog, model_lifecycle)
 
-        if time_difference > 600:  # 10 minutes threshold
-            if PredictionService.is_initialized:  # Only reset server if models are loaded
-                print("No requests received for 10 minutes. Restarting server...")
-                PredictionService.stop_model()
-                os.kill(os.getpid(), signal.SIGTERM)
-            else:
-                last_request_time = datetime.now(tz=timezone.utc)
+
+RESTARTING_PATHS = MODEL_ACTIVITY_PATHS | {"/inference/model/runtime"}  # an unload is still answered
+
+
+def refused_while_restarting(request: Request):
+    if not (idle_watchdog.restarting and request.url.path in RESTARTING_PATHS):
+        return None
+    return HTTPResponse(
+        status=503,
+        success=False,
+        message="The inference process is restarting",
+        error_code="MODEL_RESTARTING",
+    ).to_response()
 
 
 @app.middleware("http")
-async def update_last_request_time(request: Request, call_next):
-    global last_request_time
+async def track_model_requests(request: Request, call_next):
+    refused = refused_while_restarting(request)
+    if refused is not None:
+        return refused
     if records_model_activity(request.url.path):
-        last_request_time = datetime.now(tz=timezone.utc)
-    return await call_next(request)
+        with idle_watchdog.request():
+            return await call_next(request)
+    response = await call_next(request)
+    # A runtime request that entered just before the unload would otherwise report UNLOADED.
+    return refused_while_restarting(request) or response
 
 
 @app.post("/inference/predict")
 async def predict(request: PredictRequest):
+    if not any((request.seriesInstanceImages or {}).values()):
+        return HTTPResponse(
+            status=400,
+            success=False,
+            message="Classifier requires at least one video",
+            error_code="INVALID_REQUEST",
+        ).to_response()
     async with model_lifecycle.inference():
         try:
             PredictionService.load_model(config)

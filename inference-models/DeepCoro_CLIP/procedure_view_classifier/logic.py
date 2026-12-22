@@ -1,24 +1,33 @@
 import os
-import uuid
 import json
+import cv2
 import torch
 import base64
+import functools
 import pydicom
 from concurrent.futures import ThreadPoolExecutor
-import cv2 as cv
 import numpy as np
 import re
 
 from io import BytesIO
 from typing import List
 from datetime import time
-from torchvision.transforms import v2
 
-from models.vaso_vision import VasoVision
+from pydicom.pixels.decoders.base import _PIXEL_DATA_DECODERS
 
-from utils.dicom_pixels import dicom_display_pixels
+from models.procedure_view import (
+    ProcedureViewModel,
+    VideoEncodingError,
+    frames_to_clip,
+    to_grayscale,
+    to_training_uint8,
+    training_video_frames,
+)
+
+from utils.dicom_pixels import decode_pixel_array
 from utils.http_utils import Config, PredictRequest
 from utils.genericLogic import BasePredictionService
+from utils.phase_rule import procedure_phase
 
 
 UNDETERMINED_STATUS = "undetermined"
@@ -26,6 +35,176 @@ AMBIGUOUS_TIMING_REASON = "ambiguous_acquisition_order"
 # additionalMetadata key a consumer sets to UNDETERMINED_STATUS to receive labels instead of an error
 # when the acquisition order cannot be established. Without it, tied PCI timing still fails the request.
 AMBIGUOUS_TIMING_REQUEST_KEY = "ambiguousTimingStatus"
+CORONARY_STRUCTURES = frozenset({"Left Coronary", "Right Coronary"})
+# main_structure returned for a run the phase rule calls not_coronary although the model's top structure is a
+# coronary: a consumer that selects on main_structure and ignores phase would otherwise
+# send it to DeepCORO-JEPA. main_structure_model keeps the model's label. Set to None to return that label instead.
+NOT_CORONARY_MAIN_STRUCTURE = "Other"
+MODEL_KEY = "procedure_view"
+
+# A run that cannot be read or classified fails the request, unless the request carries
+# additionalMetadata.runErrors = "entries". The run then gets an entry with this status, a code from RUN_ERRORS and
+# null class fields. On request only: a consumer that does not know the entries must never act on a partial answer.
+RUN_ERRORS_REQUEST_KEY = "runErrors"
+RUN_ERRORS_REQUEST_VALUE = "entries"
+ERROR_STATUS = "error"
+RUN_ERRORS = {
+    "invalid_dicom": "Classifier requires valid, uniquely identified DICOM inputs",
+    "missing_series_time": "Complete SeriesTime is required for procedure classification",
+    "not_multi_frame": "Classifier requires multi-frame video inputs",
+    "unreadable_pixels": "The pixel data of this video cannot be read",
+    "invalid_output": "Classifier returned non-finite probabilities",
+}
+CLASS_FIELDS = (
+    "main_structure", "contrast_agent", "stent_presence", "dominance", "dominance_left_probability", "phase",
+    "phase_probabilities", "main_structure_model", "projection", "projection_angles", "stent_probability",
+)
+
+
+class RunError(ValueError):
+    """One run cannot be classified; the other runs of the request still can."""
+
+    def __init__(self, code: str):
+        super().__init__(RUN_ERRORS[code])
+        self.code = code
+
+
+OUT_OF_MEMORY = re.compile(
+    r"DefaultCPUAllocator|out of memory|not enough memory|insufficient memory|MemoryError|Unable to allocate"
+    r"|can(?:'t|not) allocate memory", re.IGNORECASE)
+
+
+def host_failure(exc: BaseException | None) -> bool:
+    """Whether memory, disk or the video encoder failed, also when another exception hides it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (MemoryError, VideoEncodingError)):
+            return True
+        if isinstance(exc, OSError) and exc.errno is not None:  # Pillow's decoding errors are OSErrors without errno
+            return True
+        if isinstance(exc, cv2.error) and getattr(exc, "code", None) == cv2.Error.StsNoMem:
+            return True
+        # torch reports it in the text of a RuntimeError, Pillow's codecs in that of an OSError.
+        if isinstance(exc, (RuntimeError, OSError)) and OUT_OF_MEMORY.search(str(exc)):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+class DecoderHostFailure(BaseException):
+    """Carries a host failure out of pydicom. Not an Exception, because pydicom catches those (guard_decoders)."""
+
+    def __init__(self, error: Exception):
+        super().__init__(error)
+        self.error = error
+
+
+# More than OpenJPEG needs at its peak: 32-bit coefficients, wavelet buffers and the output of one frame.
+DECODER_BYTES_PER_PIXEL = 32
+
+
+def decoder_memory_is_short(runner) -> bool:
+    """Whether the memory to decode one frame cannot be allocated now."""
+    try:
+        np.empty(runner.frame_length(unit="pixels") * DECODER_BYTES_PER_PIXEL, np.uint8)
+    except MemoryError:
+        return True
+    return False
+
+
+def guard_decoders() -> None:
+    """Let a host failure inside a pydicom decoder plugin reach the caller.
+
+    pydicom catches every Exception of a plugin, with or without ``decoding_plugin``, and raises a RuntimeError that
+    keeps only its text: nothing is left of a bare MemoryError. Pillow reports a failed allocation inside OpenJPEG
+    or libjpeg as "broken data stream", like a corrupt file, so after a Pillow error the free memory decides.
+    What a plugin decodes is not changed.
+    """
+    def guard(plugin):
+        @functools.wraps(plugin)
+        def decode(src, runner):
+            try:
+                return plugin(src, runner)
+            except Exception as exc:
+                if host_failure(exc):
+                    raise DecoderHostFailure(exc) from exc
+                if isinstance(exc, OSError) and decoder_memory_is_short(runner):
+                    raise DecoderHostFailure(MemoryError("Not enough memory to decode a frame")) from exc
+                raise
+
+        decode.guarded = True
+        return decode
+
+    for decoder, _versions in _PIXEL_DATA_DECODERS.values():
+        for name, plugin in decoder._available.items():
+            if not hasattr(plugin, "guarded"):
+                decoder._available[name] = guard(plugin)
+
+
+guard_decoders()
+
+
+def decode_video(dicom: pydicom.Dataset) -> np.ndarray:
+    """decode_pixel_array, raising a host failure inside a decoder plugin as the plugin raised it."""
+    try:
+        return decode_pixel_array(dicom)
+    except DecoderHostFailure as exc:
+        raise exc.error from None
+
+
+def error_row(code: str, series_time: time | None = None, series_uid: str | None = None, sop_uid: str | None = None) -> dict:
+    """Entry of a run without a result. No class field has a default: a consumer cannot read it as a diagnostic run."""
+    return {
+        **dict.fromkeys(CLASS_FIELDS),
+        "series_time": series_time.isoformat() if series_time else None,
+        "dicom_name": series_uid, "series_instance_uid": series_uid, "sop_instance_uid": sop_uid,
+        "status": ERROR_STATUS, "error": code, "error_message": RUN_ERRORS[code],
+    }
+
+
+def video_labels(outputs: dict[str, np.ndarray], row: int, class_mapping: dict, phase_rule) -> dict:
+    """Labels and probabilities of one video from the head outputs (response fields, without its identity)."""
+
+    def label(head: str, index: int) -> str:
+        try:
+            return class_mapping[head][index]
+        except KeyError as exc:
+            raise ValueError("Classifier output does not match its label mapping") from exc
+
+    if class_mapping.get("dominance", {}).get(1) != "left_dominant":
+        raise ValueError("Dominance head does not match its label mapping")
+    phases = outputs["phase3"][row]
+    structure = int(np.argmax(outputs["main_structure"][row]))
+    contrast = outputs["contrast_t"][row]
+    phase = str(procedure_phase(phases[1], phases[2], contrast, structure, phase_rule)[0])
+    model_structure = label("main_structure", structure)
+    main_structure = model_structure
+    if phase == "not_coronary" and model_structure in CORONARY_STRUCTURES and NOT_CORONARY_MAIN_STRUCTURE:
+        main_structure = NOT_CORONARY_MAIN_STRUCTURE
+    # The label is read from the returned (rounded) value, so the two can never disagree at 0.5.
+    left = round(float(outputs["dominance_t"][row]), 6)
+    angles = outputs["angles"][row]
+    result = {
+        "contrast_agent": label("contrast_agent", int(contrast >= 0.5)),
+        "main_structure": main_structure,
+        # A device in this run, not an old stent: only the phase decides (see stent_probability).
+        "stent_presence": "present" if phase == "device" else "absent",
+        "dominance": label("dominance", int(left >= 0.5)),
+        "dominance_left_probability": left,
+        "phase": phase,
+        "phase_probabilities": {label("phase", i): round(float(p), 6) for i, p in enumerate(phases)},
+        "main_structure_model": model_structure,
+        "projection": label("projection", int(np.argmax(outputs["projection"][row]))),
+        "projection_angles": {
+            "primary": round(float(np.rad2deg(np.arctan2(angles[0], angles[1]))), 2),
+            "secondary": round(float(np.rad2deg(np.arctan2(angles[2], angles[3]))), 2),
+        },
+        "stent_probability": round(float(outputs["stent_soft"][row]), 6),
+    }
+    if abs(result["projection_angles"]["secondary"]) > 90:
+        del result["projection_angles"]  # not a C-arm position
+    return result
 
 
 def chronology_times(entries: list[tuple[time, time | None, time | None]]) -> list[tuple[time, str]]:
@@ -75,15 +254,18 @@ class CustomPredictionService(BasePredictionService):
                 'models', CustomPredictionService.config.model_path
             )
 
-            CustomPredictionService.models['vaso_vision'] = VasoVision(
-                CustomPredictionService.model_path,
-                CustomPredictionService.config.head_structure.model_dump()
-            )
+            CustomPredictionService.models[MODEL_KEY] = ProcedureViewModel(CustomPredictionService.model_path)
             CustomPredictionService.is_initialized = True
             print('Model loaded')
         except Exception as e:
             print(f"Error loading model: {e}")
             raise e  
+
+    def stop_model(self):
+        CustomPredictionService.models.clear()
+        CustomPredictionService.is_initialized = False
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def _is_valid_base64(self, dicom_base64):
         try:
@@ -158,100 +340,75 @@ class CustomPredictionService(BasePredictionService):
         return ordered
 
     async def _handle_json_output(self, request: PredictRequest) -> dict:
-        dicoms, identities = [], set()
-        for series in request.seriesInstanceImages.values():
-            for encoded in series.values():
-                try:
-                    raw = base64.b64decode(encoded, validate=True)
-                    if not self._is_valid_dicom(raw):
-                        raise ValueError("Invalid DICOM")
-                    dicom = pydicom.dcmread(BytesIO(raw))
-                    identity = (str(dicom.SeriesInstanceUID), str(dicom.SOPInstanceUID))
-                    if not all(identity) or identity[1] in identities:
-                        raise ValueError("Missing or duplicate SOP identity")
-                    identities.add(identity[1])
-                    dicoms.append(dicom)
-                except Exception as exc:
-                    raise ValueError("Classifier requires valid, uniquely identified DICOM inputs") from exc
-        if not dicoms:
-            raise ValueError("Classifier requires at least one video")
-        predictions = self._run_inference(dicoms, [str(d.SeriesInstanceUID) for d in dicoms])
+        """One entry per input, in acquisition order. A bad run fails the request; when the request asks for error
+        entries, they come after the good runs, in request order, and the request fails only if every run is bad."""
         metadata = getattr(request, "additionalMetadata", None) or {}
+        error_entries = metadata.get(RUN_ERRORS_REQUEST_KEY) == RUN_ERRORS_REQUEST_VALUE
+        encoded_runs = [encoded for series in (request.seriesInstanceImages or {}).values() for encoded in series.values()]
+        if not encoded_runs:
+            raise ValueError("Classifier requires at least one video")
+        rows, dicoms, positions, identities = [None] * len(encoded_runs), [], [], set()
+        for position, encoded in enumerate(encoded_runs):
+            try:
+                dicom = self._read_run(encoded)
+            except RunError as exc:
+                rows[position] = self._bad_run(exc.code, (), error_entries)
+                continue
+            if str(dicom.SOPInstanceUID) in identities:  # a malformed request, not a bad run
+                raise ValueError(RUN_ERRORS["invalid_dicom"])
+            identities.add(str(dicom.SOPInstanceUID))
+            dicoms.append(dicom)
+            positions.append(position)
+        results = self._run_inference(dicoms, [str(d.SeriesInstanceUID) for d in dicoms], error_entries)
+        for position, row in zip(positions, results):
+            rows[position] = row
+        errors = [{**row, "input_index": i} for i, row in enumerate(rows) if row.get("status") == ERROR_STATUS]
+        if len(errors) == len(rows):
+            raise ValueError(errors[0]["error_message"])
         undetermined = metadata.get(AMBIGUOUS_TIMING_REQUEST_KEY) == UNDETERMINED_STATUS
-        return {"predictions": self._assign_procedure_status(predictions, undetermined_on_ambiguity=undetermined)}
+        predictions = self._assign_procedure_status(
+            [row for row in rows if row.get("status") != ERROR_STATUS], undetermined_on_ambiguity=undetermined)
+        if not errors:
+            return {"predictions": predictions}
+        # A missing run may be the one that started PCI: "diagnostic" is only provisional in an incomplete response.
+        return {"predictions": predictions + errors, "incomplete": True, "error_count": len(errors)}
 
-    def _videoShenanigans(self, video)->np.ndarray:
-        # Use uuid.uuid4() to create a unique file name
-        unique_filename = f"tmp_{uuid.uuid4()}.avi"
-        compressedVideo = []
-        fourcc = cv.VideoWriter_fourcc("M", "J", "P", "G")
-        out = cv.VideoWriter(unique_filename, fourcc, 15, video.shape[1:3])
+    @staticmethod
+    def _bad_run(code: str, identity: tuple, error_entries: bool) -> dict:
+        if not error_entries:
+            raise RunError(code)
+        return error_row(code, *identity)
+
+    def _read_run(self, encoded: str) -> pydicom.Dataset:
         try:
-            for i in video:
-                out.write(i)
-            out.release()
-        except:
-            print("Error in writing video file")
-            # Ensure file is deleted even if an error occurs
-            if os.path.exists(unique_filename):
-                os.remove(unique_filename)
-            # Re-raise the exception to handle it as needed by the caller
-            raise
+            raw = base64.b64decode(encoded, validate=True)
+            if not self._is_valid_dicom(raw):
+                raise ValueError("Invalid DICOM")
+            dicom = pydicom.dcmread(BytesIO(raw))
+            if not str(dicom.SeriesInstanceUID) or not str(dicom.SOPInstanceUID):
+                raise ValueError("Missing identity")
+            return dicom
+        except Exception as exc:
+            if host_failure(exc):
+                raise
+            raise RunError("invalid_dicom") from exc
 
-        capture = cv.VideoCapture(unique_filename)
-        frame_count = int(capture.get(cv.CAP_PROP_FRAME_COUNT))
+    def _prepare(self, dicom: pydicom.Dataset) -> torch.Tensor | RunError:
+        """The clip of one run, or why it has none. Host failures (memory, disk, encoder) fail the request."""
         try:
-            for count in range(frame_count):
-                ret, frame = capture.read()
-                if not ret:
-                    raise ValueError(f"Failed to load frame #{count} of video.")
-                frame = cv.cvtColor(frame, cv.COLOR_BGR2RGB)
-                compressedVideo.append(frame)
-        finally:
-            capture.release()
+            clip = self._process_dicom(dicom)
+        except Exception as exc:
+            if host_failure(exc):
+                raise
+            return RunError("unreadable_pixels")
+        return RunError("not_multi_frame") if clip is None else clip
 
-            # Delete the temporary file after processing
-            if os.path.exists(unique_filename):
-                os.remove(unique_filename)
-
-        return np.asarray(compressedVideo).transpose(0, 3, 1, 2)
-
-    def _process_dicom(self, dicom: pydicom.Dataset) -> np.ndarray:
-        pixel_array: np.ndarray = dicom_display_pixels(dicom)
-        if pixel_array.ndim == 1 or pixel_array.ndim == 2:
-            return None
-        
-        if pixel_array.ndim == 3:
-            # Expand single channel to 3 channels by repeating
-            pixel_array = np.expand_dims(pixel_array, axis=1)  # Shape: F,1,W,H
-            pixel_array = np.repeat(pixel_array, 3, axis=1)    # Shape: F,3,W,H
-            
-        assert pixel_array.ndim == 4, "Pixel array must have 4 dimensions"
-        
-        pixel_array = self._videoShenanigans(pixel_array.transpose(0, 2, 3, 1)).astype(np.uint8)
-        pixel_array = pixel_array.astype(np.float32)
-        
-        mean = CustomPredictionService.config.mean
-        std = CustomPredictionService.config.std
-        
-        resize = CustomPredictionService.config.resize
-        
-        # Convert numpy array to torch tensor and ensure float type
-        video = torch.from_numpy(pixel_array)
-        video = v2.Resize((resize, resize), antialias=None)(video)
-        video = v2.Normalize(mean, std)(video)
-        video = video.permute(1, 0, 2, 3)
-        video = video.numpy()
-        
-        c, f, h, w = video.shape
-        length = CustomPredictionService.config.frames
-        if f < length * 2:
-            video = np.concatenate((video, np.zeros((c, length * 2 - f, h, w), video.dtype)), axis=1)
-            c, f, h, w = video.shape
-        start = np.array([0])
-        video = tuple(video[:, s + 2 * np.arange(length), :, :] for s in start)[0]
-        
-        return torch.from_numpy(video)
+    def _process_dicom(self, dicom: pydicom.Dataset) -> torch.Tensor | None:
+        """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
+        if int(getattr(dicom, "NumberOfFrames", 1) or 1) < 2:
+            return None  # before decoding: a still is not a video, readable or not
+        pixels = to_training_uint8(to_grayscale(decode_video(dicom)), getattr(dicom, "PhotometricInterpretation", None))
+        return frames_to_clip(training_video_frames(pixels))
 
     def _extract_series_time(self, dicom: pydicom.Dataset) -> time | None:
         return self._extract_dicom_time(dicom, 'SeriesTime')
@@ -279,87 +436,67 @@ class CustomPredictionService(BasePredictionService):
         except (ValueError, IndexError):
             return None
 
-    def _run_inference(self, dicoms: List[pydicom.Dataset], dicom_names: List[str]) -> list[dict]:
-        """Classify every video, `forward_batch_size` videos per GPU forward; keep every prediction for chronology.
+    def _run_inference(self, dicoms: List[pydicom.Dataset], dicom_names: List[str], error_entries: bool = False) -> list[dict]:
+        """One row per video, in request order: its labels, or an error row (if requested) when it has none.
 
-        Pixel conversion, temporal sampling, normalization, trained heads and the binary threshold are unchanged.
-        Videos are prepared on `preprocess_workers` CPU threads, a window of whole batches at a time,
-        and forwarded in request order, so at most one window of prepared videos is held in memory. No input is
-        silently dropped.
+        `forward_batch_size` videos per GPU forward. Videos are prepared on `preprocess_workers` CPU threads, a
+        window of whole batches at a time, so at most one window of prepared videos is held in memory. A model or
+        GPU failure is not the fault of one run and fails the request.
         """
         if len(dicoms) != len(dicom_names):
             raise ValueError("Classifier identity count mismatch")
+        results: list[dict | None] = [None] * len(dicoms)
         identities = []
         for dicom, dicom_name in zip(dicoms, dicom_names):
-            series_time = self._extract_series_time(dicom)
-            if series_time is None:
-                raise ValueError("Complete SeriesTime is required for procedure classification")
             series_uid = str(getattr(dicom, "SeriesInstanceUID", ""))
             sop_uid = str(getattr(dicom, "SOPInstanceUID", ""))
             if not series_uid or not sop_uid or series_uid != dicom_name:
                 raise ValueError("Classifier input identity mismatch")
-            identities.append((series_time, series_uid, sop_uid))
-        chronology = chronology_times([(series_time,
-                                        self._extract_dicom_time(dicom, 'AcquisitionTime'),
-                                        self._extract_dicom_time(dicom, 'ContentTime'))
-                                       for dicom, (series_time, _, _) in zip(dicoms, identities)])
+            identities.append((self._extract_series_time(dicom), series_uid, sop_uid))
+        timed = [i for i, (series_time, _, _) in enumerate(identities) if series_time is not None]
+        for i in sorted(set(range(len(dicoms))) - set(timed)):
+            results[i] = self._bad_run("missing_series_time", identities[i], error_entries)
         config = CustomPredictionService.config
         size = max(1, int(getattr(config, "forward_batch_size", 1)))
         workers = max(1, int(getattr(config, "preprocess_workers", 1)))
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        results = []
+        window = size * -(-workers // size)
         with torch.no_grad(), ThreadPoolExecutor(max_workers=workers) as pool:
-            # Prepare a window of videos in parallel, then forward it `size` videos at a time.
-            # The window is a whole number of batches, so a batch is short only at the end of the request.
-            window = size * -(-workers // size)
-            prepared = []
-            for start in range(0, len(dicoms), size):
-                if not prepared:
-                    todo = dicoms[start:start + window]
-                    prepared = list(pool.map(self._process_dicom, todo)) if workers > 1 else [self._process_dicom(d) for d in todo]
-                    if any(video is None for video in prepared):
-                        raise ValueError("Classifier requires multi-frame video inputs")
-                videos, prepared = prepared[:size], prepared[size:]
-                chunk = videos
-                batch = torch.stack(videos).to(device)
-                output = CustomPredictionService.models['vaso_vision'](batch)
-                rows = len(chunk)
-                if rows != len(identities[start:start + size]):
-                    raise ValueError("Classifier batch does not match its identities")
-                probabilities = {}
-                for head_name, head_output in output.items():
-                    binary = getattr(config.head_structure, head_name) == 1
-                    values = (torch.sigmoid(head_output) if binary else torch.softmax(head_output, dim=1)).to('cpu').detach().numpy()
-                    if values.shape[0] != rows:
+            for start in range(0, len(timed), window):
+                ready = []
+                for i, clip in zip(timed[start:start + window], pool.map(self._prepare, [dicoms[i] for i in timed[start:start + window]])):
+                    if isinstance(clip, RunError):
+                        results[i] = self._bad_run(clip.code, identities[i], error_entries)
+                    else:
+                        ready.append((i, clip))
+                for first in range(0, len(ready), size):
+                    chunk = ready[first:first + size]
+                    outputs = CustomPredictionService.models[MODEL_KEY](torch.stack([clip for _, clip in chunk]))
+                    if any(values.shape[0] != len(chunk) for values in outputs.values()):
                         raise ValueError("Classifier returned a different number of predictions than videos")
-                    if not np.isfinite(values).all():
-                        raise ValueError("Classifier returned non-finite probabilities")
-                    probabilities[head_name] = (binary, values)
-                for row, ((series_time, series_uid, sop_uid), (effective, source)) in enumerate(
-                        zip(identities[start:start + rows], chronology[start:start + rows])):
-                    result = {}
-                    for head_name, (binary, values) in probabilities.items():
-                        index = (1 if values[row][0] >= 0.5 else 0) if binary else int(np.argmax(values[row]))
-                        try:
-                            result[head_name] = CustomPredictionService.class_mapping[head_name][index]
-                        except KeyError as exc:
-                            raise ValueError("Classifier output does not match its label mapping") from exc
-                        if head_name == "dominance" and binary:
-                            # Sigmoid of the binary head is P(class 1); the call above stays at >= 0.5.
-                            if CustomPredictionService.class_mapping[head_name].get(1) != "left_dominant":
-                                raise ValueError("Dominance head does not match its label mapping")
-                            result["dominance_left_probability"] = round(float(values[row][0]), 6)
-                    if not {"main_structure", "contrast_agent", "stent_presence"}.issubset(result):
-                        raise ValueError("Classifier output is incomplete")
-                    result.update({
-                        "series_time": series_time.isoformat(),
-                        "dicom_name": series_uid,
-                        "series_instance_uid": series_uid,
-                        "sop_instance_uid": sop_uid,
-                    })
-                    if source != "SeriesTime":
-                        # Only for videos whose SeriesTime is shared: other predictions stay as before.
-                        result.update({"chronology_time": effective.isoformat(), "chronology_source": source})
-                    results.append(result)
-                del batch, output, videos
+                    for row, (i, _) in enumerate(chunk):
+                        if all(np.isfinite(values[row]).all() for values in outputs.values()):
+                            results[i] = self._result(outputs, row, identities[i], config.phase_rule)
+                        else:
+                            results[i] = self._bad_run("invalid_output", identities[i], error_entries)
+        # Only now: a run in error must not decide which tag orders the runs that share its SeriesTime.
+        good = [i for i in timed if results[i].get("status") != ERROR_STATUS]
+        effective_times = chronology_times([
+            (identities[i][0], self._extract_dicom_time(dicoms[i], 'AcquisitionTime'),
+             self._extract_dicom_time(dicoms[i], 'ContentTime')) for i in good])
+        for i, (effective, source) in zip(good, effective_times):
+            if source != "SeriesTime":
+                # Only for videos whose SeriesTime is shared: other predictions stay as before.
+                results[i].update({"chronology_time": effective.isoformat(), "chronology_source": source})
         return results
+
+    @staticmethod
+    def _result(outputs: dict[str, np.ndarray], row: int, identity: tuple, phase_rule) -> dict:
+        series_time, series_uid, sop_uid = identity
+        result = video_labels(outputs, row, CustomPredictionService.class_mapping, phase_rule)
+        result.update({
+            "series_time": series_time.isoformat(),
+            "dicom_name": series_uid,
+            "series_instance_uid": series_uid,
+            "sop_instance_uid": sop_uid,
+        })
+        return result
