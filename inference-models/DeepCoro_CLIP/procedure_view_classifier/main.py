@@ -89,10 +89,10 @@ async def check_inactivity():
 
 @app.middleware("http")
 async def track_model_requests(request: Request, call_next):
-    if not records_model_activity(request.url.path):
-        return await call_next(request)
-    with idle_watchdog.request():
-        return await call_next(request)
+    if records_model_activity(request.url.path):
+        with idle_watchdog.request():
+            return await call_next(request)
+    return await call_next(request)
 
 
 @app.post("/inference/predict")
