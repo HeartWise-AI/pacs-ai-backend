@@ -188,8 +188,19 @@ func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Cont
 
 // match resolves a study-service model name (and version) to a registration:
 // running model-info name first, then ingestion jobs for that model, then the
-// registration display name. A version match wins within one tier.
+// registration display name. A version match wins within one tier. A former
+// name that matches nothing is resolved under the current name.
 func (directory viewerModelDirectory) match(modelName, modelVersion string) *viewerModelEntry {
+	if entry := directory.matchName(modelName, modelVersion); entry != nil {
+		return entry
+	}
+	if current := currentModelName(modelName); current != strings.TrimSpace(modelName) {
+		return directory.matchName(current, modelVersion)
+	}
+	return nil
+}
+
+func (directory viewerModelDirectory) matchName(modelName, modelVersion string) *viewerModelEntry {
 	modelName = strings.TrimSpace(modelName)
 	modelVersion = strings.TrimSpace(modelVersion)
 	if modelName == "" {
@@ -327,7 +338,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 					executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 					runExecutions[runID] = executions
 				}
-				item.ExecutionID = matchLatestResultExecution(executions, result)
+				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
 			}
 		}
 		return item
@@ -400,14 +411,15 @@ func nonNegativeIntPointer(value *int) *int {
 
 // matchLatestResultExecution returns the local execution that produced the
 // study-service job; nil means callers must use the legacy job report route.
-func matchLatestResultExecution(executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
+func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
 	jobID := strings.TrimSpace(result.JobID)
 	executionID := trimmedPointerValue(result.ProcessingExecutionID)
 	for index := range executions {
 		execution := &executions[index]
 		if execution.Status != entity.InferenceIngestionProcessingJobStatusCompleted ||
 			trimmedPointerValue(execution.StudyServiceJobID) != jobID ||
-			strings.TrimSpace(execution.ModelName) != strings.TrimSpace(result.ModelName) {
+			(strings.TrimSpace(execution.ModelName) != strings.TrimSpace(result.ModelName) &&
+				!directory.sameRenamedModel(execution.ModelName, execution.ModelVersion, result.ModelName, result.ModelVersion)) {
 			continue
 		}
 		if executionID != "" && strings.TrimSpace(execution.ID) != executionID {
@@ -453,7 +465,7 @@ func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx contex
 	if err != nil {
 		return types.ModelReport{}, err
 	}
-	return service.renderStoredResult(ctx, strings.TrimSpace(data.TenantID), result.ModelName, trimmedPointerValue(result.ModelVersion), result.Result)
+	return service.renderStoredResult(ctx, strings.TrimSpace(data.TenantID), result.CurrentModelName, trimmedPointerValue(result.ModelVersion), result.Result)
 }
 
 // GetStudyJobReport re-renders a legacy completed study-service job that has

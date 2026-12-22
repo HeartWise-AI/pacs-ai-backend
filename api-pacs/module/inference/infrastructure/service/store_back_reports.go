@@ -45,7 +45,7 @@ func (reports *StoreBackReports) RegisteredStoreBackReport(ctx context.Context, 
 		return fail(apiError.MissingRecord)
 	}
 	modelVersion := trimmedPointerValue(result.ModelVersion)
-	report, err := reports.Results.renderStoredResult(ctx, strings.TrimSpace(tenantID), result.ModelName, modelVersion, result.Result)
+	report, err := reports.Results.renderStoredResult(ctx, strings.TrimSpace(tenantID), result.CurrentModelName, modelVersion, result.Result)
 	if err != nil {
 		return fail(apiError.MissingRecord)
 	}

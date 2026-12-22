@@ -457,3 +457,25 @@ func TestExportPseudonymisesResultUIDsWithTheServiceKey(t *testing.T) {
 	require.Contains(t, body.String(), ExportPseudonym(testExportKey, "tenant-a", exportKindDICOMUID, seriesUID))
 	require.NotContains(t, body.String(), ExportPseudonym([]byte("another-synthetic-key-0123456789abcdef"), "tenant-a", exportKindDICOMUID, seriesUID))
 }
+
+// The export of a renamed model's old results used to say "unavailable".
+func TestExportPredictionsJSONLIncludesTheResultOfARenamedModel(t *testing.T) {
+	repository, studyService := jsonlFixture()
+	repository.executions = repository.executions[:1]
+	repository.executions[0].ModelName = "EchoAlign (research use only)"
+	job := completedJob("ss-1", "EchoAlign", `{"predictions":{"lvef":55}}`)
+	export := func() string {
+		studyService.results["ss-1"] = job
+		var body bytes.Buffer
+		_, err := jsonlService(repository, studyService, &exportLogFake{}).ExportPredictionsJSONL(context.Background(),
+			basePredictionsRequest(types.PredictionsViewAll, "OWNER"),
+			types.PredictionsJSONLOptions{IncludeResults: true}, func(bool) io.Writer { return &body })
+		require.NoError(t, err)
+		return body.String()
+	}
+
+	job.ModelVersion = strPointer("2.2.6")
+	require.Contains(t, export(), `"lvef":55`)
+	job.ModelVersion = strPointer("9.9.9")
+	require.NotContains(t, export(), `"lvef":55`, "a renamed model must still be the same version")
+}

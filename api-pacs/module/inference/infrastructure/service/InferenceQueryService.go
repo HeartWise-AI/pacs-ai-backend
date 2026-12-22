@@ -845,12 +845,25 @@ func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx contex
 	if !found || !executionResultJobMatches(job.StudyServiceJob, run, execution, tenantID, runID, executionID, jobID) || !validExecutionResultJSON(job.ResultJSON) {
 		return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
 	}
+	// A model renamed in study-service (EchoAlign) keeps its old name on the
+	// executions recorded here: accept the job only when both names are the
+	// same model, and only for a caller allowed to see it under both.
+	currentName := strings.TrimSpace(job.ModelName)
+	if currentName != strings.TrimSpace(execution.ModelName) {
+		if !service.loadViewerModelDirectory(ctx, tenantID).sameRenamedModel(execution.ModelName, execution.ModelVersion, currentName, job.ModelVersion) {
+			return types.ProcessingRunExecutionResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
+		}
+		if err := service.authorizeResultModel(ctx, tenantID, currentName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
+			return types.ProcessingRunExecutionResult{}, err
+		}
+	}
 
 	return types.ProcessingRunExecutionResult{
 		RunID:            runID,
 		ExecutionID:      executionID,
 		StudyInstanceUID: run.StudyInstanceUID,
 		ModelName:        execution.ModelName,
+		CurrentModelName: currentName,
 		ModelVersion:     execution.ModelVersion,
 		Status:           execution.Status,
 		CompletedAt:      *execution.CompletedAt,
@@ -859,13 +872,14 @@ func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx contex
 	}, nil
 }
 
+// executionResultJobMatches checks everything but the model name, which the
+// caller compares (a renamed model needs the registrations).
 func executionResultJobMatches(job types.StudyServiceJob, run entity.InferenceIngestionProcessingRun, execution entity.InferenceIngestionProcessingJob, tenantID, runID, executionID, jobID string) bool {
 	if strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
 		trimmedPointerValue(job.TenantID) != tenantID ||
 		(trimmedPointerValue(job.ProcessingRunID) != runID && !(run.IsSkipRetry() && trimmedPointerValue(job.ProcessingRunID) == "")) ||
 		trimmedPointerValue(job.CandidateID) != strings.TrimSpace(execution.CandidateID) ||
-		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) ||
 		!strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted)) {
 		return false
 	}
