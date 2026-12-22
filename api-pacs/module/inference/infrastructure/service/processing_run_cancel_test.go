@@ -947,3 +947,51 @@ func TestCancelProcessingRunDoesNotClaimAnEarlierCancellation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, detail.Cancelled)
 }
+
+// betweenReadsRepository changes the run between the first read of a
+// cancellation and the read it makes once it holds the dispatches.
+type betweenReadsRepository struct {
+	*cancelRunRepository
+	reads  int
+	change func(*cancelRunRepository)
+}
+
+func (repository *betweenReadsRepository) SelectProcessingRun(ctx context.Context, tenantID, runID string) (entity.InferenceIngestionProcessingRun, error) {
+	if repository.reads++; repository.reads == 2 {
+		repository.change(repository.cancelRunRepository)
+	}
+	return repository.cancelRunRepository.SelectProcessingRun(ctx, tenantID, runID)
+}
+
+// The model asked for was sent meanwhile, and the job of another one was found
+// lost: that one is cancelled, so the answer is a success.
+func TestCancelProcessingRunAnswersForAModelThatJoinedOnTheSecondRead(t *testing.T) {
+	service, repository, publisher := cancelFixture(
+		entity.InferenceIngestionProcessingRunTriggerAuto,
+		cancelExecution("asked", entity.InferenceIngestionProcessingJobStatusPending, ""),
+		cancelExecution("lost", entity.InferenceIngestionProcessingJobStatusQueued, "job-lost"),
+	)
+	service.InferenceProcessingRunRepositoryInterface = &betweenReadsRepository{
+		cancelRunRepository: repository,
+		change: func(repository *cancelRunRepository) {
+			jobID := "job-asked"
+			repository.executions[0].Status, repository.executions[0].StudyServiceJobID = entity.InferenceIngestionProcessingJobStatusQueued, &jobID
+			repository.run.AttentionRequired = true
+			repository.run.AttentionReasons = entity.InferenceIngestionProcessingRunAttentionReasons{
+				{Code: entity.InferenceIngestionProcessingRunAttentionStudyServiceJobMissing, StudyServiceJobIDs: []string{"job-lost"}},
+			}
+		},
+	}
+
+	detail, err := cancelRun(service)
+
+	require.Equal(t, map[string]entity.InferenceIngestionProcessingJobStatus{
+		"asked": entity.InferenceIngestionProcessingJobStatusQueued,
+		"lost":  entity.InferenceIngestionProcessingJobStatusCancelled,
+	}, executionStatuses(repository.executions))
+	require.Len(t, publisher.notifications, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, detail.Cancelled)
+	require.Equal(t, 1, detail.Active)
+	require.NotNil(t, detail.CancelledAt)
+}

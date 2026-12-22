@@ -120,7 +120,8 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 	if err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
-	detail, err := processingRunCancelResult(run, executions, requested)
+	// The models of the first read and those that joined on the second.
+	detail, err := processingRunCancelResult(run, executions, slices.Concat(requested, targets))
 	log.Printf(
 		"[Processing run cancel] run_id=%s tenant_id=%s user_id=%s trigger=%s cancelled_executions=%d not_cancelled=%d phase=%s",
 		runID, tenantID, userID, run.RunTrigger, cancelled, len(targets)-cancelled, run.Phase,
