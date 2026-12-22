@@ -11,7 +11,7 @@
       "Outcome": "Procedure phase, main structure, projection, contrast and dominance of each run; PCI / post-PCI status by run order",
       "Output": "One row per video. stent_presence is 'present' only when the phase is 'device'. stent_probability is a separate score that also fires on old stents.",
       "Phase_rule": "not_coronary if P(not coronary) >= 0.5 or the top structure is not the left or right coronary. With contrast: device if P(device) >= 0.1878, else diagnostic. Without contrast: device if P(device) >= 0.9967, else unknown. Thresholds were chosen on the validation split.",
-      "Not_coronary_label": "When the model's top structure is a coronary but P(not coronary) >= 0.5 (about 0.8% of the runs with a coronary top structure in the MHI archive), main_structure is returned as 'Other' and main_structure_model keeps the model's label, so the run is not read as a diagnostic coronary run. Decided by Robert Avram on 2026-12-21.",
+      "Not_coronary_label": "When the model's top structure is a coronary but P(not coronary) >= 0.5 (0.5%, 44 of 8,503 runs with a coronary top structure in the MHI test split), main_structure is returned as 'Other' and main_structure_model keeps the model's label, so the run is not read as a diagnostic coronary run. Decided by Robert Avram on 2026-12-21.",
       "Target_population": "Patients with an invasive coronary angiogram or intervention",
       "Input_data_source": "All multi-frame XA runs of the study, in one request",
       "Input_data_type": "dicom",

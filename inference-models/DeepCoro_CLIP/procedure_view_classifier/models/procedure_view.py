@@ -59,9 +59,8 @@ def to_grayscale(pixels: np.ndarray) -> np.ndarray:
 def to_training_uint8(pixels: np.ndarray, photometric_interpretation: str | None = None) -> np.ndarray:
     """Decoded DICOM pixels -> 8-bit gray levels, as the training videos were made and as infer_v2.py reads a DICOM.
 
-    Above 8 bits: min-max of the whole video, truncated. On 27 archived 10/12-bit MHI runs this gave exactly the
-    stored frames; the 0.5-99.5 percentile window of utils/dicom_pixels.py was 16 gray levels off on average.
-    MONOCHROME1 is inverted as in infer_v2.py; no MHI example was found, so that branch is unverified on real data.
+    Above 8 bits: min-max of the whole video, truncated, which is what infer_v2.py does; not the percentile
+    window of utils/dicom_pixels.py. MONOCHROME1 is inverted, also as in infer_v2.py.
     """
     if pixels.dtype != np.uint8:
         values = pixels.astype(np.float32)
@@ -75,11 +74,9 @@ def to_training_uint8(pixels: np.ndarray, photometric_interpretation: str | None
 def training_video_frames(frames: np.ndarray) -> np.ndarray:
     """Grayscale DICOM frames through the MJPG AVI encoding of the training videos (F,H,W uint8).
 
-    The model was trained and evaluated on AVI files, not on DICOM pixels. On 442 MHI runs this round trip gave
-    exactly the stored frames for all 391 8-bit runs archived as AVI (most others are MP4); feeding
-    DICOM pixels directly changed 1.6 to 3.2% of the calls per label. Encode the whole video, not only the 16
-    sampled frames: the encoder's rate control depends on the earlier frames (8 of 120 runs differed).
-    The output depends on the OpenCV release: re-check the parity before changing it.
+    The model was trained and evaluated on AVI files, not on DICOM pixels. Encode the whole video, not only the
+    16 sampled frames: the encoder's rate control depends on the earlier frames. The output also depends on the
+    OpenCV release: re-check the parity with archived videos before changing it.
     """
     height, width = frames.shape[1:]
     with tempfile.TemporaryDirectory(prefix="procedure-view-") as directory:

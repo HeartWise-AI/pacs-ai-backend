@@ -26,7 +26,7 @@ AMBIGUOUS_TIMING_REASON = "ambiguous_acquisition_order"
 AMBIGUOUS_TIMING_REQUEST_KEY = "ambiguousTimingStatus"
 CORONARY_STRUCTURES = frozenset({"Left Coronary", "Right Coronary"})
 # main_structure returned for a run the phase rule calls not_coronary although the model's top structure is a
-# coronary (about 0.8% of such runs): a consumer that selects on main_structure and ignores phase would otherwise
+# coronary: a consumer that selects on main_structure and ignores phase would otherwise
 # send it to DeepCORO-JEPA. main_structure_model keeps the model's label. Set to None to return that label instead.
 NOT_CORONARY_MAIN_STRUCTURE = "Other"
 MODEL_KEY = "procedure_view"
@@ -72,7 +72,7 @@ def video_labels(outputs: dict[str, np.ndarray], row: int, class_mapping: dict, 
         "stent_probability": round(float(outputs["stent_soft"][row]), 6),
     }
     if abs(result["projection_angles"]["secondary"]) > 90:
-        del result["projection_angles"]  # not a C-arm position; never seen on the 933,047 archive runs
+        del result["projection_angles"]  # not a C-arm position
     return result
 
 
