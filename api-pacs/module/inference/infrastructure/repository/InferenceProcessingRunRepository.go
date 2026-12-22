@@ -997,6 +997,33 @@ func (repository *InferenceProcessingRunRepository) SelectProcessingRunExecution
 	return execution, processingRunError(err)
 }
 
+// SelectReportStudies returns the studies of the stored run and execution a
+// vote names. The run and the execution are found by primary key; a
+// study-service job, looked up only when no execution is named, by the tenant
+// index (as the AI usage log does for the same vote).
+func (repository *InferenceProcessingRunRepository) SelectReportStudies(_ context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) ([]string, error) {
+	if executionID != "" {
+		studyServiceJobID = ""
+	}
+	studies := make([]string, 0, 1)
+	err := repository.PostgresSQLDBHandlerInterface.Query(`
+		SELECT study_instance_uid FROM ingestion_processing_runs
+		WHERE id = :processing_run_id AND tenant_id = :tenant_id
+		UNION
+		SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+		JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+		WHERE jobs.id = :execution_id AND jobs.tenant_id = :tenant_id
+		UNION
+		SELECT candidates.study_instance_uid FROM ingestion_processing_jobs jobs
+		JOIN ingestion_candidates candidates ON candidates.id = jobs.candidate_id
+		WHERE :study_service_job_id <> '' AND jobs.study_service_job_id = :study_service_job_id AND jobs.tenant_id = :tenant_id
+	`, map[string]interface{}{
+		"tenant_id": tenantID, "processing_run_id": processingRunID,
+		"execution_id": executionID, "study_service_job_id": studyServiceJobID,
+	}, &studies)
+	return studies, processingRunError(err)
+}
+
 // UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.
 func (repository *InferenceProcessingRunRepository) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {
 	var run entity.InferenceIngestionProcessingRun

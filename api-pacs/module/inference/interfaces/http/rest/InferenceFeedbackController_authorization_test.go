@@ -320,3 +320,21 @@ func TestUpdateModelFeedbackAcceptsTheDefaultRejectReason(t *testing.T) {
 	require.Equal(t, "default-reject-reason", answer.QuestionnaireID)
 	require.Equal(t, []string{"missed-finding"}, answer.QuestionnaireAnswerIDs)
 }
+
+type missingReportFeedbackService struct {
+	application.InferenceCommandServiceInterface
+}
+
+func (*missingReportFeedbackService) UpdateModelFeedback(context.Context, serviceTypes.UpdateModelFeedback) error {
+	return errors.New(apiError.MissingRecord)
+}
+
+func TestUpdateModelFeedbackOnAReportTheUserCannotReadIsNotFound(t *testing.T) {
+	controller := &InferenceCommandController{InferenceCommandServiceInterface: &missingReportFeedbackService{}}
+	body := bytes.NewBufferString(`{"inferenceModelId":"m","modelId":"m-1","feedbackType":"APPROVE","executionId":"execution-1"}`)
+	recorder := httptest.NewRecorder()
+
+	controller.UpdateModelFeedback(recorder, feedbackRequestWithIdentity(httptest.NewRequest(http.MethodPut, "/feedback/update", body), "USER"))
+
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+}

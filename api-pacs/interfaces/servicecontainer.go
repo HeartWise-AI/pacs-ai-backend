@@ -610,6 +610,7 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 		AutoRunExpireAfter:                      inferenceService.ConfiguredAutoRunExpireAfter(),
 		WorklistNotificationAudienceRepository:  processingRunRepository,
 		TenantStudies:                           orthancVisibleStudyRepository(),
+		ResultVisibility:                        orthancResultVisibility(),
 		WebAppViewerGrants:                      &inferenceService.RedisWebAppViewerGrants{RedisDBHandlerInterface: redisIAMDBHandler},
 		RequireProcessingRunID:                  configuredProcessingRunIDRequirement(),
 		AllowedImageNamespace:                   modelRegistrationImageNamespaces(),

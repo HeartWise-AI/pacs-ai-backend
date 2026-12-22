@@ -62,6 +62,9 @@ type InferenceProcessingRunRepositoryInterface interface {
 	SelectProcessingRunExecution(ctx context.Context, tenantID, processingRunID, candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error)
 	// SelectProcessingRunExecutionByID returns one exact tenant/run/execution match.
 	SelectProcessingRunExecutionByID(ctx context.Context, tenantID, processingRunID, executionID string) (entity.InferenceIngestionProcessingJob, error)
+	// SelectReportStudies returns the studies of the tenant's stored run and execution a vote names, none
+	// when it names neither. The study-service job is looked up only without an execution ID.
+	SelectReportStudies(ctx context.Context, tenantID, processingRunID, executionID, studyServiceJobID string) ([]string, error)
 	// UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.
 	UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error)
 }

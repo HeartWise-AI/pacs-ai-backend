@@ -64,7 +64,11 @@ type InferenceCommandService struct {
 	WebAppViewerGrants                     WebAppViewerGrantStore
 	// TenantStudies lists the studies each tenant may read from the shared
 	// Orthanc. Nil leaves no local study reachable by a tenant's request.
-	TenantStudies                           orthancRepository.OrthancTenantStudyRepositoryInterface
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
+	// ResultVisibility answers whether the signed-in user may read a study's
+	// results: what the user cannot read, the user cannot cancel, reprocess or
+	// vote on. Nil disables the check.
+	ResultVisibility                        StudyResultVisibility
 	StudyServiceDispatchSemaphore           chan struct{}
 	ProcessingReconciliationMetricsRecorder ProcessingReconciliationMetricsRecorder
 	// AutoRunExpireAfter expires, in each reconciliation cycle, the waiting
@@ -274,7 +278,15 @@ func (service *InferenceCommandService) CreateAutomaticStudyProcessingRun(ctx co
 }
 
 // CreateManualStudyProcessingRun freezes a new manual plan when no run is active.
+// The user must be able to read the study's results.
 func (service *InferenceCommandService) CreateManualStudyProcessingRun(ctx context.Context, data types.CreateStudyProcessingRun) (types.CreateStudyProcessingRunResult, error) {
+	tenantID, studyInstanceUID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyInstanceUID)
+	if tenantID == "" || studyInstanceUID == "" {
+		return types.CreateStudyProcessingRunResult{}, errors.New(apiError.InvalidPayload)
+	}
+	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID); err != nil {
+		return types.CreateStudyProcessingRunResult{}, err
+	}
 	return service.createStudyProcessingRun(ctx, data, entity.InferenceIngestionProcessingRunTriggerManualReprocess)
 }
 
@@ -4208,6 +4220,9 @@ func (service *InferenceCommandService) UpdateInferenceIngestionJob(ctx context.
 
 // UpdateModelFeedback updates model feedback
 func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context, data types.UpdateModelFeedback) error {
+	if err := service.requireReportReadable(ctx, data); err != nil {
+		return err
+	}
 	modelFeedbackID := data.ID
 	preferredID := ""
 	if modelFeedbackID != nil {

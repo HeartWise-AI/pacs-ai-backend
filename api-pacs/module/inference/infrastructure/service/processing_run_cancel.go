@@ -28,8 +28,9 @@ var errAutomaticProcessingSuppressedByCancellation = errors.New(
 // CancelProcessingRun cancels every execution of the run that has not started
 // computing and lets the run reach its terminal phase through the ordinary
 // execution transition. Executions already handed to study-service are left to
-// finish and record their result. Cancelling a terminal or already-cancelled
-// run returns its current state.
+// finish and record their result. The run is missing for a user who may not
+// read its study, as it is for the run detail. Cancelling a terminal or
+// already-cancelled run returns its current state.
 func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context, data types.CancelProcessingRun) (types.ProcessingRunDetail, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	runID := strings.TrimSpace(data.RunID)
@@ -40,6 +41,9 @@ func (service *InferenceCommandService) CancelProcessingRun(ctx context.Context,
 
 	run, executions, err := service.loadProcessingRunWithExecutions(ctx, tenantID, runID)
 	if err != nil {
+		return types.ProcessingRunDetail{}, err
+	}
+	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, run.StudyInstanceUID); err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
 	targets := entity.CancellableProcessingRunExecutions(run, executions)
