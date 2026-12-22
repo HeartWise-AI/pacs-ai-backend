@@ -237,6 +237,7 @@ func TestLogoutDuringAStoreOutageIsNotAnsweredAsSignedOut(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, harness.redis.Client.Close())
 	require.Equal(t, http.StatusServiceUnavailable, harness.logout(token))
+	require.Equal(t, http.StatusUnauthorized, harness.logout(""), "no token, no session to end")
 
 	_, err = harness.redis.Connect("localhost:6379", os.Getenv("REDIS_PASSWORD"), 1)
 	require.NoError(t, err)

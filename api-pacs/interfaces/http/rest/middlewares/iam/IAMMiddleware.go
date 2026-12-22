@@ -222,6 +222,10 @@ func BearerToken(r *http.Request) string {
 func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessionToken := BearerToken(r)
+		if sessionToken == "" {
+			writeUnauthorized(w)
+			return
+		}
 
 		tokenSession, err := middleware.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
 		if err == nil {

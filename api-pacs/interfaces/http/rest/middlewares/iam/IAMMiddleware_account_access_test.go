@@ -17,10 +17,12 @@ import (
 
 type accessGuardQueryService struct {
 	iamApplication.IAMQueryServiceInterface
-	err error
+	err   error
+	calls int
 }
 
 func (service *accessGuardQueryService) GetSessionToken(context.Context, string) (iamEntity.TokenSession, error) {
+	service.calls++
 	return iamEntity.TokenSession{TenantID: "tenant-a", UserID: "user-a", Role: iamEntity.UserRole}, service.err
 }
 
@@ -108,5 +110,23 @@ func TestGuardSeparatesARefusedSessionFromAnUnreadableOne(t *testing.T) {
 			require.Equal(t, c.wantCode, recorder.Code)
 			require.Contains(t, recorder.Body.String(), `"errorCode":"`+c.wantError+`"`)
 		})
+	}
+}
+
+// Without a token there is no session to check, whether or not the store answers.
+func TestGuardRefusesAMissingTokenWithoutTheSessionStore(t *testing.T) {
+	for _, header := range []string{"", "Bearer", "Bearer  "} {
+		query := &accessGuardQueryService{err: errors.New(apiError.DatabaseError)}
+		command := &accessGuardCommandService{}
+		middleware := &IAMMiddleware{IAMCommandServiceInterface: command, IAMQueryServiceInterface: query}
+		handler := middleware.TokenSessionAuthGuard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached") }))
+		request := httptest.NewRequest(http.MethodGet, "/protected", nil)
+		request.Header.Set("Authorization", header)
+		recorder := httptest.NewRecorder()
+
+		handler.ServeHTTP(recorder, request)
+
+		require.Equal(t, http.StatusUnauthorized, recorder.Code, "header %q", header)
+		require.Zero(t, query.calls+command.refreshCalls, "header %q", header)
 	}
 }

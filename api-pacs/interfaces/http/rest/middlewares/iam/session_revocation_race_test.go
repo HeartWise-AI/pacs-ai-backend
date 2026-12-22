@@ -108,6 +108,19 @@ func TestLostRedisConnectionIsNotAnEndedSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 }
 
+// TestTokenNamingAnotherKindOfKeyIsRefused: quota sets and hashes share this
+// Redis database. Naming one as a token is a forged session, not an outage.
+func TestTokenNamingAnotherKindOfKeyIsRefused(t *testing.T) {
+	redis, guard, _, _ := newRaceGuard(t)
+	key := "test-quota:" + ksuid.New().String()
+	require.NoError(t, redis.Client.ZAdd(key, goredis.Z{Score: 1, Member: "reservation"}).Err())
+	defer redis.Client.Del(key)
+
+	code, _, reached := roundTrip(t, guard.TokenSessionAuthGuard, key)
+	require.Equal(t, http.StatusUnauthorized, code)
+	require.False(t, reached)
+}
+
 // The guard runs on every request and every DICOMweb frame.
 func TestGuardCostsTwoRedisRoundTrips(t *testing.T) {
 	redis, guard, _, _ := newRaceGuard(t)
