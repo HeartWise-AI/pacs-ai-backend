@@ -152,6 +152,19 @@ func TestWorklistRepositoriesAgainstPostgreSQL(t *testing.T) {
 	require.Equal(t, 1, active.ActiveModels)
 	require.True(t, active.AttentionRequired)
 
+	_, err = tx.Exec(`INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, expires_at, instance_count, status)
+		VALUES ('rtw-int-tenant-a', 'rtw-int-study-active', 'uploader', $1, 1, 'live')`, now.Add(time.Hour))
+	require.NoError(t, err)
+	for user, visible := range map[string]int{"uploader": 2, "colleague": 1, "": 1} {
+		for _, asked := range [][]string{nil, {"rtw-int-study-retrieval", "rtw-int-study-active"}} {
+			page, err := queryRepository.ListWorklistStudyStatuses(types.ListWorklistStudyStatuses{
+				TenantID: "rtw-int-tenant-a", StudyInstanceUIDs: asked, PrivateFrom: &types.ResultsViewer{UserID: user}, Limit: 10,
+			})
+			require.NoError(t, err)
+			require.Len(t, page.Studies, visible, "a private upload's status, asked by %q", user)
+		}
+	}
+
 	runRepository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}
 	history, err := runRepository.ListProcessingRunHistoryPage(context.Background(), types.ListInferenceIngestionProcessingRuns{
 		TenantID: "rtw-int-tenant-a", StudyInstanceUID: "rtw-int-study-active", Limit: 1,

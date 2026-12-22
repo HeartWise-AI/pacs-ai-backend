@@ -10,14 +10,17 @@ import (
 // InferenceProcessingRunRepositoryInterface owns transactional processing-run persistence.
 type InferenceProcessingRunRepositoryInterface interface {
 	// ApplyProcessingRunExecutionTransition atomically applies one execution event and recalculates its run.
+	// It is the only way to change the status of a stored execution.
 	ApplyProcessingRunExecutionTransition(ctx context.Context, data types.ApplyInferenceIngestionProcessingTransition) (types.ApplyInferenceIngestionProcessingTransitionResult, error)
-	// FailPendingProcessingRunExecution atomically fails an execution only while it remains pending.
-	FailPendingProcessingRunExecution(ctx context.Context, data types.FailPendingInferenceIngestionProcessingJob) (bool, error)
 	// CreateProcessingRun atomically allocates the next study-local run number and inserts the run.
 	CreateProcessingRun(ctx context.Context, data types.CreateInferenceIngestionProcessingRun) (entity.InferenceIngestionProcessingRun, error)
 	// CreateProcessingRunPlan atomically freezes a run and its expected executions.
 	// Automatic requests reuse the active plan; manual requests conflict while a run is active.
 	CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error)
+	// OpenSkipRetryRun opens, or finds, the run of a study-service job that runs a skipped execution again.
+	OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error)
+	// ListIngestionTenants returns the tenants that have an ingestion job.
+	ListIngestionTenants(ctx context.Context) ([]string, error)
 	// SelectActiveProcessingRun returns the tenant-scoped non-terminal run for a study.
 	SelectActiveProcessingRun(ctx context.Context, tenantID, studyInstanceUID string) (entity.InferenceIngestionProcessingRun, error)
 	// SelectProcessingRun returns one tenant-scoped processing run by ID.

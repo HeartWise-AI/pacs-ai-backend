@@ -43,6 +43,8 @@ const (
 	LoginChallengeRequired string = "LOGIN_CHALLENGE_REQUIRED"
 	// LoginRateLimited is returned when adaptive login protection reaches a hard limit.
 	LoginRateLimited string = "LOGIN_RATE_LIMITED"
+	// SessionRevoked is returned when a session cannot be issued because its user was revoked during the sign-in.
+	SessionRevoked string = "SESSION_REVOKED"
 	// LoginProtectionUnavailable is returned when adaptive login protection cannot make a safe decision.
 	LoginProtectionUnavailable string = "LOGIN_PROTECTION_UNAVAILABLE"
 	// RequestBodyTooLarge is returned when an HTTP request exceeds its configured body limit.
@@ -141,6 +143,8 @@ const (
 	InferenceUpgradeUnavailable string = "INFERENCE_UPGRADE_UNAVAILABLE"
 	// InferenceIngestionJobUpgradeConflict rejects stale or unsafe ingestion-job retargeting.
 	InferenceIngestionJobUpgradeConflict string = "INFERENCE_INGESTION_JOB_UPGRADE_CONFLICT"
+	// InferenceIngestionJobPausedForDeploy refuses to start or stop a job that a model deployment paused.
+	InferenceIngestionJobPausedForDeploy string = "INFERENCE_INGESTION_JOB_PAUSED_FOR_DEPLOY"
 	// InferenceCandidateDeploymentDisabled prevents development artifacts from running in protected environments.
 	InferenceCandidateDeploymentDisabled string = "INFERENCE_CANDIDATE_DEPLOYMENT_DISABLED"
 	// InferenceDeploymentFailed is the safe public code for an asynchronous deployment failure.

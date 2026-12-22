@@ -16,8 +16,8 @@ type UserQueryRepositoryInterface interface {
 	SelectTenantUsers(ctx context.Context, tenantID string) ([]repositoryTypes.GetTenantUser, error)
 	// SelectUserPolicyAcceptances returns exact requested policy versions accepted by a tenant user.
 	SelectUserPolicyAcceptances(ctx context.Context, tenantID, userID string, policies []entity.PolicyReference) ([]entity.UserPolicyAcceptance, error)
-	// SelectTenantUserEmailInviteByEmail selects a tenant user email invite by email
-	SelectTenantUserEmailInviteByEmail(ctx context.Context, tenantID, email string) (entity.UserEmailInvite, error)
+	// SelectTenantUserEmailInvitesByEmail selects every invite of an email in a tenant; none is not an error
+	SelectTenantUserEmailInvitesByEmail(ctx context.Context, tenantID, email string) ([]entity.UserEmailInvite, error)
 	// SelectTenantUserEmailInviteByID selects a tenant user email invite by id
 	SelectTenantUserEmailInviteByID(ctx context.Context, tenantID, ID string) (entity.UserEmailInvite, error)
 	// SelectTenantUserEmailInvites selects tenant user email invites

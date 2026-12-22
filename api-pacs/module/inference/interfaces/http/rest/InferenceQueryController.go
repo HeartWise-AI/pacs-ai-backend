@@ -29,6 +29,9 @@ type InferenceQueryController struct {
 	WorklistEventHeartbeatInterval time.Duration
 	// StudyMedia serves the media study-service saved per clip; nil answers 404.
 	StudyMedia StudyMediaProvider
+	// ResultVisibility hides the media of a study whose results the user may
+	// not read (another user's private upload). Nil disables the check.
+	ResultVisibility service.StudyResultVisibility
 }
 
 // GetInferenceModelVersions lists every catalog version for one registered model.
@@ -361,12 +364,15 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 		return
 	}
 
-	// includeSleeping=true (the viewer's AI menu) adds registered models whose
-	// container is stopped, so the user can wake them. Other callers keep the
-	// running-only list.
-	if r.URL.Query().Get("includeSleeping") == "true" {
+	// includeSleeping=true (the viewer's AI menu) adds registered models that
+	// are not running, with their power state, so the user can wake them. Other
+	// callers keep the running-only list.
+	includeSleeping := r.URL.Query().Get("includeSleeping") == "true"
+	if includeSleeping {
+		listed := make(map[string]struct{}, len(inferenceAvailableModels))
 		for index := range inferenceAvailableModels {
 			inferenceAvailableModels[index].State = service.ModelStateRunning
+			listed[inferenceAvailableModels[index].ContainerID] = struct{}{}
 		}
 		if lister, ok := controller.InferenceQueryServiceInterface.(interface {
 			GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]serviceTypes.GetInferenceAvailableModelResult, error)
@@ -375,7 +381,11 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			if sleepingErr != nil {
 				log.Printf("list sleeping models: %v", sleepingErr)
 			}
-			inferenceAvailableModels = append(inferenceAvailableModels, sleeping...)
+			for _, model := range sleeping {
+				if _, ok := listed[model.ContainerID]; !ok {
+					inferenceAvailableModels = append(inferenceAvailableModels, model)
+				}
+			}
 		}
 	}
 
@@ -388,6 +398,9 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 
 	inferenceAvailableModelsResponse := []types.GetInferenceAvailableModelResponse{}
 	for _, inferenceAvailableModel := range inferenceAvailableModels {
+		if !includeSleeping {
+			inferenceAvailableModel.Power = ""
+		}
 		inferenceAvailableModelsResponse = append(inferenceAvailableModelsResponse, types.GetInferenceAvailableModelResponse{
 			ContainerID:                   inferenceAvailableModel.ContainerID,
 			ContainerName:                 inferenceAvailableModel.ContainerName,
@@ -409,6 +422,7 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			OnboardingModelQuestionnaires: inferenceAvailableModel.OnboardingModelQuestionnaires,
 			OutputMode:                    inferenceAvailableModel.OutputMode,
 			State:                         inferenceAvailableModel.State,
+			Power:                         inferenceAvailableModel.Power,
 		})
 	}
 
@@ -475,7 +489,8 @@ func (controller *InferenceQueryController) GetInferenceIngestionJobs(w http.Res
 			StudyTimeEnd:           dereferenceString(job.StudyTimeEnd),
 			ScheduleStartTimestamp: scheduleTimestampUnix(job.ScheduleStartTimestamp),
 			ScheduleEndTimestamp:   scheduleTimestampUnix(job.ScheduleEndTimestamp),
-			Status:                 string(job.Status),
+			Status:                 string(job.Status.Public()),
+			PausedForDeploy:        job.Status == entity.InferenceIngestionJobStatusPausedForDeploy,
 			LastExecutedAt:         lastExecutedAt,
 			CreatedAt:              uint64(job.CreatedAt.Unix()),
 			UpdatedAt:              uint64(job.UpdatedAt.Unix()),
@@ -655,6 +670,8 @@ func buildInferenceIngestionCandidateResponses(candidates []entity.InferenceInge
 			LastRetrievalCheckedAt:    nullableTimestampUnix(candidate.LastRetrievalCheckedAt),
 			ProcessingStatus:          dereferenceCandidateProcessingStatus(candidate.ProcessingStatus),
 			ProcessingStatusAt:        nullableTimestampUnix(candidate.ProcessingStatusAt),
+			Outcome:                   candidate.RunOutcome,
+			OutcomeRank:               entity.OptionalProcessingRunOutcomeRank(candidate.RunPhase, candidate.RunOutcome),
 			LastDispatchError:         dereferenceString(candidate.LastDispatchError),
 			LastDispatchAttemptedAt:   nullableTimestampUnix(candidate.LastDispatchAttemptedAt),
 			CreatedAt:                 uint64(candidate.CreatedAt.Unix()),

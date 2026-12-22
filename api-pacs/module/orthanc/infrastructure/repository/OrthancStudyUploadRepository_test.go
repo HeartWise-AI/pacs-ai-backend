@@ -2,43 +2,23 @@ package repository
 
 import (
 	"context"
-	"os"
-	"strings"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"api-pacs/infrastructures/database/postgresql"
-	postgresqlTypes "api-pacs/infrastructures/database/postgresql/types"
 	"api-pacs/module/orthanc/domain/entity"
+	domainRepository "api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
 
 // TestStudyUploadSQL runs the upload repository's SQL against a scratch
-// PostgreSQL: ORTHANC_TENANT_STUDY_TEST_PG=user:password@host:port/database.
-// Migrations 000017 and 000018 are applied to that database; use a throwaway one.
+// PostgreSQL (uploadScratchDatabase); use a throwaway one.
 func TestStudyUploadSQL(t *testing.T) {
-	dsn := os.Getenv("ORTHANC_TENANT_STUDY_TEST_PG")
-	if dsn == "" {
-		t.Skip("ORTHANC_TENANT_STUDY_TEST_PG not set")
-	}
-	credentials, location, _ := strings.Cut(dsn, "@")
-	user, password, _ := strings.Cut(credentials, ":")
-	hostPort, database, _ := strings.Cut(location, "/")
-	host, port, _ := strings.Cut(hostPort, ":")
-
-	db := &postgresql.PostgreSQLDBHandler{}
-	require.NoError(t, db.Connect(postgresqlTypes.ConnectionParams{DBHost: host, DBPort: port, DBDatabase: database, DBUsername: user, DBPassword: password}))
-	statements := []string{"DROP TABLE IF EXISTS tenant_study_uploads", "DROP TABLE IF EXISTS orthanc_tenant_studies"}
-	for _, migration := range []string{"000017_add_orthanc_tenant_studies.up.sql", "000018_add_tenant_study_uploads.up.sql"} {
-		content, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/" + migration)
-		require.NoError(t, err)
-		statements = append(statements, string(content))
-	}
-	for _, statement := range statements {
-		_, err := db.Conn.Exec(statement)
-		require.NoError(t, err, statement)
-	}
+	db := uploadScratchDatabase(t, uploadMigrations...)
 
 	ctx := context.Background()
 	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
@@ -52,6 +32,27 @@ func TestStudyUploadSQL(t *testing.T) {
 		})
 		require.NoError(t, err)
 		return upload, created
+	}
+
+	store := func(id string, count int, at time.Time) {
+		t.Helper()
+		accepted, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(id, at))
+		require.NoError(t, err)
+		var stored []string
+		for index := range count {
+			stored = append(stored, fmt.Sprintf("%s-%d", id[:8], index))
+		}
+		ended, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, stored, nil, true, at))
+		require.NoError(t, err)
+		_, err = uploads.TransitionUpload(ctx, entity.SettleUpload(ended, at))
+		require.NoError(t, err)
+	}
+	purge := func(id string, at time.Time) {
+		t.Helper()
+		_, err := uploads.TransitionUpload(ctx, entity.PurgeUpload(id, at))
+		require.NoError(t, err)
+		_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(id, entity.UploadClosedDeleted, at))
+		require.NoError(t, err)
 	}
 
 	// first upload creates the record
@@ -71,22 +72,22 @@ func TestStudyUploadSQL(t *testing.T) {
 	require.False(t, created, "one live upload per study across tenants")
 	require.Equal(t, first.ID, foreign.ID)
 
-	require.NoError(t, uploads.UpdateInstanceCount(ctx, first.ID, 3))
+	store(first.ID, 3, start.Add(5*time.Hour))
 	second, _ := claim("tenant-a", "u2", "1.2.9.2", start.Add(2*time.Hour))
-	require.NoError(t, uploads.UpdateInstanceCount(ctx, second.ID, 1))
+	store(second.ID, 1, start.Add(5*time.Hour))
 	empty, _ := claim("tenant-a", "u2", "1.2.9.3", start.Add(3*time.Hour))
 	other, _ := claim("tenant-b", "u9", "1.2.9.4", start.Add(4*time.Hour))
-	require.NoError(t, uploads.UpdateInstanceCount(ctx, other.ID, 2))
+	store(other.ID, 2, start.Add(5*time.Hour))
 
-	abandoned, err := uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour), 10)
+	abandoned, err := uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, abandoned, 1, "only the upload that stored nothing")
 	require.Equal(t, empty.ID, abandoned[0].ID)
-	abandoned, err = uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour-time.Second), 10)
+	abandoned, err = uploads.SelectAbandonedUploads(ctx, start.Add(3*time.Hour-time.Second), 10, nil)
 	require.NoError(t, err)
 	require.Empty(t, abandoned)
 
-	live, err := uploads.SelectLiveUploads(ctx, []string{"1.2.9.1", "1.2.9.4", "1.2.9.404"})
+	live, err := uploads.SelectOpenUploads(ctx, []string{"1.2.9.1", "1.2.9.4", "1.2.9.404"})
 	require.NoError(t, err)
 	require.Len(t, live, 2)
 
@@ -101,42 +102,154 @@ func TestStudyUploadSQL(t *testing.T) {
 	require.NotEqual(t, empty.ID, all[0].ID)
 
 	// hidden uploads: another tenant's are always hidden
-	hidden, err := uploads.HasLiveUploadsHiddenFrom(ctx, "tenant-a", "u1", true)
+	hidden, err := uploads.HasUploadsHiddenFrom(ctx, "tenant-a", "u1", true)
 	require.NoError(t, err)
 	require.True(t, hidden)
-	require.NoError(t, uploads.MarkUploadDeleted(ctx, other.ID, start))
-	hidden, err = uploads.HasLiveUploadsHiddenFrom(ctx, "tenant-a", "u1", true)
+	require.NoError(t, owners.InsertTenantStudy(ctx, "tenant-b", "1.2.9.4"))
+	hidden, err = uploads.HasUploadsHiddenFrom(ctx, "tenant-a", "u1", true)
 	require.NoError(t, err)
 	require.False(t, hidden, "view_all sees every upload of the tenant")
-	hidden, err = uploads.HasLiveUploadsHiddenFrom(ctx, "tenant-a", "u1", false)
+	hidden, err = uploads.HasUploadsHiddenFrom(ctx, "tenant-a", "u1", false)
 	require.NoError(t, err)
 	require.True(t, hidden, "u2's uploads are hidden from u1")
 
 	// expiry
-	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(30*24*time.Hour+90*time.Minute), 10)
+	expired, err := uploads.SelectExpiredUploads(ctx, start.Add(30*24*time.Hour+90*time.Minute), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, expired, 1)
 	require.Equal(t, first.ID, expired[0].ID)
-	require.NoError(t, uploads.MarkUploadDeleted(ctx, first.ID, start.Add(31*24*time.Hour)))
-	live, err = uploads.SelectLiveUploads(ctx, []string{"1.2.9.1"})
+	purge(first.ID, start.Add(31*24*time.Hour))
+	live, err = uploads.SelectOpenUploads(ctx, []string{"1.2.9.1"})
 	require.NoError(t, err)
 	require.Empty(t, live)
 
-	// a closed upload of the same tenant and study is reused by a new upload
-	revived, created := claim("tenant-a", "u2", "1.2.9.1", start.Add(40*24*time.Hour))
+	// a closed upload is not taken over by another user of the tenant: its results stay its uploader's
+	refused, created := claim("tenant-a", "u2", "1.2.9.1", start.Add(40*24*time.Hour))
+	require.False(t, created)
+	require.Equal(t, first.ID, refused.ID)
+	require.Equal(t, first.UploadedByUserID, refused.UploadedByUserID)
+	require.NotNil(t, refused.DeletedAt)
+	// the same uploader uploads it again, as a new upload
+	revived, created := claim("tenant-a", first.UploadedByUserID, "1.2.9.1", start.Add(40*24*time.Hour))
 	require.True(t, created)
-	require.Equal(t, first.ID, revived.ID)
-	require.Equal(t, "u2", revived.UploadedByUserID)
+	require.NotEqual(t, first.ID, revived.ID)
+	require.Equal(t, first.UploadedByUserID, revived.UploadedByUserID)
 	require.Zero(t, revived.InstanceCount)
 	require.Nil(t, revived.DeletedAt)
+	lifetimes, err := uploads.SelectTenantUploadsAnyState(ctx, "tenant-a", []string{"1.2.9.1"})
+	require.NoError(t, err)
+	require.Len(t, lifetimes, 2, "the first upload keeps its row")
 
-	// a retrieve by the tenant drops its upload record, not another tenant's
+	// a retrieve by the tenant closes its upload as promoted, not another tenant's
 	require.NoError(t, owners.InsertTenantStudy(ctx, "tenant-b", "1.2.9.2"))
-	live, err = uploads.SelectLiveUploads(ctx, []string{"1.2.9.2"})
+	live, err = uploads.SelectOpenUploads(ctx, []string{"1.2.9.2"})
 	require.NoError(t, err)
 	require.Len(t, live, 1)
 	require.NoError(t, owners.InsertTenantStudy(ctx, "tenant-a", "1.2.9.2"))
-	live, err = uploads.SelectLiveUploads(ctx, []string{"1.2.9.2"})
+	live, err = uploads.SelectOpenUploads(ctx, []string{"1.2.9.2"})
 	require.NoError(t, err)
 	require.Empty(t, live)
+	promoted, err := uploads.SelectTenantUploadsAnyState(ctx, "tenant-a", []string{"1.2.9.2"})
+	require.NoError(t, err)
+	require.Len(t, promoted, 1)
+	require.Equal(t, entity.UploadClosedPromoted, promoted[0].ClosedReason)
+
+	// an upload abandoned by a colleague stored nothing and holds nothing
+	_, err = uploads.TransitionUpload(ctx, entity.AbandonUpload(empty.ID, start.Add(9*time.Hour)))
+	require.NoError(t, err)
+	taken, created := claim("tenant-a", "u1", "1.2.9.3", start.Add(10*time.Hour))
+	require.True(t, created)
+	require.Equal(t, "u1", taken.UploadedByUserID)
+}
+
+// The instances an upload stored are recorded with the change that says so,
+// counted once whatever is sent again, and forgotten once it is closed.
+func TestUploadInstancesSQL(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	ctx := context.Background()
+	uploads := &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	upload, _, err := uploads.ClaimUpload(ctx, entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: "1.2.31.1", UploadedByUserID: "u1", UploadedAt: start, ExpiresAt: start.Add(time.Hour)})
+	require.NoError(t, err)
+	accepted, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, start))
+	require.NoError(t, err)
+
+	// requests that end at once: the settled count has them all
+	const files = 12
+	for range files - 1 {
+		_, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, start))
+		require.NoError(t, err)
+	}
+	var group sync.WaitGroup
+	for index := range files {
+		group.Go(func() {
+			_, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, []string{"sent-again", fmt.Sprint(index)}, nil, true, start))
+			assert.NoError(t, err)
+		})
+	}
+	group.Wait()
+	ended, err := uploads.SelectOpenUploads(ctx, []string{"1.2.31.1"})
+	require.NoError(t, err)
+	settled, err := uploads.TransitionUpload(ctx, entity.SettleUpload(ended[0], start))
+	require.NoError(t, err)
+	require.Equal(t, files+1, settled.InstanceCount)
+
+	// an ended request does not end one of a later epoch
+	later := start.Add(time.Minute)
+	_, err = uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, later))
+	require.NoError(t, err)
+	_, err = uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, nil, nil, true, later))
+	require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
+	idle := start.Add(2 * entity.UploadReceivingLease)
+	settled, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(settled, []string{"new"}, []string{"0", "1"}, idle))
+	require.NoError(t, err)
+	require.Equal(t, files, settled.InstanceCount)
+
+	_, err = uploads.TransitionUpload(ctx, entity.PurgeUpload(upload.ID, idle))
+	require.NoError(t, err)
+	own, err := uploads.SelectUploadInstances(ctx, upload.ID)
+	require.NoError(t, err)
+	require.Len(t, own, files)
+	_, err = uploads.TransitionUpload(ctx, entity.FinishPurge(upload.ID, entity.UploadClosedDeleted, idle))
+	require.NoError(t, err)
+	own, err = uploads.SelectUploadInstances(ctx, upload.ID)
+	require.NoError(t, err)
+	require.Empty(t, own)
+}
+
+// An instance is one upload's at a time, and an upload is live only with one of
+// its own: PostgreSQL and the in-memory store of the other tests agree.
+func TestAnInstanceIsOneUploadsSQL(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for name, uploads := range map[string]domainRepository.OrthancStudyUploadRepositoryInterface{
+		"postgresql": &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}, "memory": &uploadtest.Memory{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			receiving := func(study string) entity.StudyUpload {
+				upload, _, err := uploads.ClaimUpload(ctx, entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: study, UploadedByUserID: "u1", UploadedAt: at, ExpiresAt: at.Add(24 * time.Hour)})
+				require.NoError(t, err)
+				upload, err = uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(upload.ID, at))
+				require.NoError(t, err)
+				return upload
+			}
+			first, second := receiving("1.2.32.1"), receiving("1.2.32.2")
+			first, err := uploads.TransitionUpload(ctx, entity.EndUploadRequest(first, []string{"1", "1"}, nil, true, at))
+			require.NoError(t, err)
+			require.Equal(t, 1, first.InstanceCount)
+
+			later := at.Add(entity.UploadReceivingLease)
+			_, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"1"}, nil, later))
+			require.ErrorIs(t, err, entity.ErrUploadTransitionLost, "it is the first one's")
+			_, err = uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"2"}, []string{"2"}, later))
+			require.ErrorIs(t, err, entity.ErrUploadTransitionLost)
+			settled, err := uploads.TransitionUpload(ctx, entity.SettleIdleUpload(second, []string{"1", "2"}, nil, later))
+			require.NoError(t, err)
+			require.Equal(t, 1, settled.InstanceCount)
+			ids, err := uploads.SelectUploadInstances(ctx, second.ID)
+			require.NoError(t, err)
+			require.Equal(t, []string{"2"}, ids)
+		})
+	}
 }

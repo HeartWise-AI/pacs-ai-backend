@@ -12,6 +12,9 @@ type ProcessingReconciliationCycleMetrics struct {
 	Redispatched int
 	// Expired counts automatic runs closed because they never ran.
 	Expired int
+	// ClosedStuck counts executions this cycle ended because nothing would
+	// ever have moved them on (see processing_run_stuck.go).
+	ClosedStuck int
 }
 
 type ProcessingReconciliationMetricsRecorder interface {
@@ -25,12 +28,13 @@ type LoggingProcessingReconciliationMetricsRecorder struct{}
 func (*LoggingProcessingReconciliationMetricsRecorder) RecordProcessingReconciliationCycle(
 	metrics ProcessingReconciliationCycleMetrics,
 ) {
-	log.Printf("[Ingestion reconciliation metrics] checked=%d repaired=%d failed=%d unresolved=%d redispatched=%d expired=%d",
+	log.Printf("[Ingestion reconciliation metrics] checked=%d repaired=%d failed=%d unresolved=%d redispatched=%d expired=%d closed_stuck=%d",
 		metrics.Checked,
 		metrics.Repaired,
 		metrics.Failed,
 		metrics.Unresolved,
 		metrics.Redispatched,
 		metrics.Expired,
+		metrics.ClosedStuck,
 	)
 }

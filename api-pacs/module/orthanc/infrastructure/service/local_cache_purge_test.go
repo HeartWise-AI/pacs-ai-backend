@@ -36,7 +36,7 @@ type fakeLiveUploads struct {
 	err   error
 }
 
-func (uploads *fakeLiveUploads) SelectLiveUploads(_ context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+func (uploads *fakeLiveUploads) SelectOpenUploads(_ context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
 	uploads.asked = studyInstanceUIDs
 	if uploads.err != nil {
 		return nil, uploads.err
@@ -48,6 +48,10 @@ func (uploads *fakeLiveUploads) SelectLiveUploads(_ context.Context, studyInstan
 		}
 	}
 	return result, nil
+}
+
+func (uploads *fakeLiveUploads) SelectPrivateUploads(ctx context.Context, studyInstanceUIDs []string) ([]entity.StudyUpload, error) {
+	return uploads.SelectOpenUploads(ctx, studyInstanceUIDs)
 }
 
 func localStudy(id, uid string, age time.Duration) orthancAPITypes.GetLocalResourceResponse {

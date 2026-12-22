@@ -207,7 +207,7 @@ func loggedRun(ctx context.Context, tx *sqlx.Tx, tenantID, runID string) (execut
 		       COALESCE(source->>'model_version', document#>>'{model,version}', ''),
 		       COALESCE(source->>'model_kind', document#>>'{model,kind}', ''),
 		       COALESCE(source->>'modality', document->>'modality', ''),
-		       COALESCE(source->>'study_instance_uid', '')
+		       CASE WHEN source->>'pseudonymised' = 'true' THEN '' ELSE COALESCE(source->>'study_instance_uid', '') END
 		  FROM medlog_outbox
 		 WHERE tenant_id = $1 AND run_id = $2 AND rejected_at IS NULL
 		   AND event_type IN ('inference-start', 'human-output')

@@ -54,7 +54,9 @@ func TestPredictionExamsQueryKeepsStalledModelsOutOfActiveAndInAttention(t *test
 					AND NULLIF(BTRIM(j.study_service_job_id), '') IS NULL
 					AND r.created_at < :stalled_before) AS stalled`)
 	require.Contains(t, query, `BOOL_OR(latest.status IN ('pending', 'queued', 'running') AND NOT latest.stalled) AS any_active`)
-	require.Contains(t, query, `BOOL_OR((latest.status IN ('failed', 'skipped') AND NOT latest.expired) OR latest.stalled) AS any_attention`)
+	require.Contains(t, query, `BOOL_OR(latest.stalled OR (`)
+	require.Contains(t, query, `latest.status = 'skipped' AND NOT latest.expired AND latest.run_outcome IN ('NO_RESULT', 'FAILED')`)
+	require.Contains(t, query, `latest.status = 'skipped' AND NOT latest.expired AND COALESCE(latest.run_outcome, '') IN ('SUCCESS_WITH_SKIPS', 'PARTIAL_SUCCESS')`)
 	require.Contains(t, query, "AND exams.any_active")
 }
 

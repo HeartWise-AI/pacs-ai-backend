@@ -203,15 +203,21 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 		Status:  http.StatusCreated,
 		Success: true,
 		Message: "Successfully created manual study processing run.",
-		Data: &types.CreateStudyProcessingRunResponse{
-			RunID:          result.Run.ID,
-			RunNumber:      result.Run.RunNumber,
-			Trigger:        result.Run.RunTrigger,
-			Phase:          result.Run.Phase,
-			ExpectedModels: len(result.Executions),
-		},
+		Data:    newStudyProcessingRunResponse(result),
 	}
 	response.JSON(w)
+}
+
+func newStudyProcessingRunResponse(result serviceTypes.CreateStudyProcessingRunResult) *types.CreateStudyProcessingRunResponse {
+	return &types.CreateStudyProcessingRunResponse{
+		RunID:          result.Run.ID,
+		RunNumber:      result.Run.RunNumber,
+		Trigger:        result.Run.RunTrigger,
+		Phase:          result.Run.Phase,
+		Outcome:        result.Run.Outcome,
+		OutcomeRank:    entity.ProcessingRunOutcomeRank(result.Run.Phase, result.Run.Outcome),
+		ExpectedModels: len(result.Executions),
+	}
 }
 
 // ReprocessStudies creates independent manual processing runs for a bounded
@@ -276,13 +282,7 @@ func (controller *InferenceCommandController) ReprocessStudies(w http.ResponseWr
 		results = append(results, types.BulkReprocessStudyResultResponse{
 			StudyInstanceUID: studyInstanceUID,
 			Accepted:         true,
-			Run: &types.CreateStudyProcessingRunResponse{
-				RunID:          result.Run.ID,
-				RunNumber:      result.Run.RunNumber,
-				Trigger:        result.Run.RunTrigger,
-				Phase:          result.Run.Phase,
-				ExpectedModels: len(result.Executions),
-			},
+			Run:              newStudyProcessingRunResponse(result),
 		})
 	}
 
@@ -549,6 +549,10 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 	if request.ProcessingExecutionID != nil {
 		processingExecutionID = strings.TrimSpace(*request.ProcessingExecutionID)
 	}
+	retryOfJobID := ""
+	if request.RetryOfJobID != nil {
+		retryOfJobID = strings.TrimSpace(*request.RetryOfJobID)
+	}
 
 	result, err := controller.InferenceCommandServiceInterface.HandleStudyServiceProcessingCallback(context.TODO(), serviceTypes.HandleStudyServiceProcessingCallback{
 		CandidateID:           candidateID,
@@ -562,6 +566,7 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 		RetrievalAttemptID:    strings.TrimSpace(request.RetrievalAttemptID),
 		ProcessingRunID:       processingRunID,
 		ProcessingExecutionID: processingExecutionID,
+		RetryOfJobID:          retryOfJobID,
 		StudyInstanceUID:      request.StudyInstanceUID,
 		ModelName:             request.ModelName,
 		ModelVersion:          request.ModelVersion,
@@ -829,6 +834,7 @@ func (controller *InferenceCommandController) ImportInferenceIngestionJobsCSVFil
 
 // RemoveInferenceIngestionJob deletes an inference ingestion job
 func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -842,12 +848,18 @@ func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.RemoveInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.RemoveInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. Delete it when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case errors.DatabaseError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Error occurred while saving inference ingestion job."
@@ -878,6 +890,7 @@ func (controller *InferenceCommandController) RemoveInferenceIngestionJob(w http
 
 // StartInferenceIngestionJob starts an inference ingestion job
 func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -891,12 +904,18 @@ func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.StartInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.StartInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. It resumes by itself when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -927,6 +946,7 @@ func (controller *InferenceCommandController) StartInferenceIngestionJob(w http.
 
 // StopInferenceInferenceJob stops an inference ingestion job
 func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -940,12 +960,18 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 		return
 	}
 
-	err := controller.InferenceCommandServiceInterface.StopInferenceIngestionJob(context.TODO(), ID)
+	err := controller.InferenceCommandServiceInterface.StopInferenceIngestionJob(context.TODO(), tenantID, ID)
 	if err != nil {
 		var httpCode int
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.InferenceIngestionJobPausedForDeploy:
+			httpCode = http.StatusConflict
+			errorMsg = "This job is paused while its model is being deployed. It resumes by itself when the deployment ends."
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case apiError.DockerError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Docker service encountered an error."
@@ -976,6 +1002,7 @@ func (controller *InferenceCommandController) StopInferenceInferenceJob(w http.R
 
 // UpdateInferenceIngestionJob update an inference ingestion job
 func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.Context().Value(iamTypes.TenantIDCtx).(string)
 	ID := chi.URLParam(r, "ID")
 	if len(ID) == 0 {
 		response := viewmodels.HTTPResponseVM{
@@ -1045,6 +1072,7 @@ func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http
 
 	err = controller.InferenceCommandServiceInterface.UpdateInferenceIngestionJob(context.TODO(), serviceTypes.UpdateInferenceIngestionJob{
 		ID:                     ID,
+		TenantID:               tenantID,
 		Modalities:             request.Modalities,
 		StabilityMinutes:       stabilityMinutes,
 		RecentWindowMinutes:    request.RecentWindowMinutes,
@@ -1060,6 +1088,9 @@ func (controller *InferenceCommandController) UpdateInferenceIngestionJob(w http
 		var errorMsg string
 
 		switch err.Error() {
+		case apiError.MissingRecord:
+			httpCode = http.StatusNotFound
+			errorMsg = "Ingestion job not found."
 		case errors.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Invalid payload request."

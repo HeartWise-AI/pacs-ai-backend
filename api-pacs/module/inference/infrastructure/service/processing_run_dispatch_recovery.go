@@ -198,21 +198,22 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	if pendingSince.IsZero() || now.Before(pendingSince.Add(threshold)) {
 		return orphanedExecutionRecoveryResult{Reason: "execution has not been pending long enough"}
 	}
-	if config.RedispatchMaxAge > 0 && now.After(pendingSince.Add(config.RedispatchMaxAge)) {
+	retrievedAt := candidateRetrievedAt(candidate)
+	if retrievedAt.IsZero() || now.Before(retrievedAt.Add(threshold)) {
+		return orphanedExecutionRecoveryResult{Reason: "candidate was retrieved a moment ago"}
+	}
+	// The execution could not be sent before its study was here, however old
+	// the run is.
+	dispatchableSince := pendingSince
+	if retrievedAt.After(dispatchableSince) {
+		dispatchableSince = retrievedAt
+	}
+	if config.RedispatchMaxAge > 0 && now.After(dispatchableSince.Add(config.RedispatchMaxAge)) {
 		return orphanedExecutionRecoveryResult{
 			ShouldClose: true,
 			SkipReason:  entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan,
 			Reason:      "execution exceeded the automatic dispatch recovery window",
 		}
-	}
-	// retrieved_at is set when the candidate becomes RETRIEVED; updated_at
-	// also moves when the study is merely seen again by the poller.
-	retrievedAt := candidate.UpdatedAt
-	if candidate.RetrievedAt != nil {
-		retrievedAt = *candidate.RetrievedAt
-	}
-	if retrievedAt.IsZero() || now.Before(retrievedAt.Add(threshold)) {
-		return orphanedExecutionRecoveryResult{Reason: "candidate was retrieved a moment ago"}
 	}
 	if err := service.requireManagedIngestionReady(); err != nil {
 		return orphanedExecutionRecoveryResult{Reason: "model manager is not ready"}
@@ -242,6 +243,15 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 		}
 	}()
 	return orphanedExecutionRecoveryResult{Started: true}
+}
+
+// candidateRetrievedAt returns when the candidate became RETRIEVED;
+// updated_at also moves when the study is merely seen again by the poller.
+func candidateRetrievedAt(candidate entity.InferenceIngestionCandidate) time.Time {
+	if candidate.RetrievedAt != nil {
+		return *candidate.RetrievedAt
+	}
+	return candidate.UpdatedAt
 }
 
 // isPermanentRedispatchError reports whether a recovered dispatch failed for a

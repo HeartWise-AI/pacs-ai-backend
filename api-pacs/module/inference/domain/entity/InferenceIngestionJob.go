@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"slices"
 	"time"
 
 	"github.com/lib/pq"
@@ -11,7 +12,34 @@ type InferenceIngestionJobStatus string
 const (
 	InferenceIngestionJobStatusRunning InferenceIngestionJobStatus = "RUNNING"
 	InferenceIngestionJobStatusStopped InferenceIngestionJobStatus = "STOPPED"
+	// InferenceIngestionJobStatusPausedForDeploy: a deployment of the job's
+	// model stopped it and gives it back the status it had
+	// (paused_from_status) when the deployment ends.
+	InferenceIngestionJobStatusPausedForDeploy InferenceIngestionJobStatus = "PAUSED_FOR_DEPLOY"
 )
+
+// ingestionJobMoves lists every allowed status change. Only a deployment
+// pauses and resumes a job; an administrator may end a pause only when no
+// deployment is left to resume it.
+var ingestionJobMoves = map[InferenceIngestionJobStatus][]InferenceIngestionJobStatus{
+	InferenceIngestionJobStatusRunning:         {InferenceIngestionJobStatusStopped, InferenceIngestionJobStatusPausedForDeploy},
+	InferenceIngestionJobStatusStopped:         {InferenceIngestionJobStatusRunning, InferenceIngestionJobStatusPausedForDeploy},
+	InferenceIngestionJobStatusPausedForDeploy: {InferenceIngestionJobStatusRunning, InferenceIngestionJobStatusStopped},
+}
+
+// CanMoveTo reports whether a job may go from status to next.
+func (status InferenceIngestionJobStatus) CanMoveTo(next InferenceIngestionJobStatus) bool {
+	return slices.Contains(ingestionJobMoves[status], next)
+}
+
+// Public returns the status clients know: a paused job reads as stopped, as
+// it did before the pause had a status of its own.
+func (status InferenceIngestionJobStatus) Public() InferenceIngestionJobStatus {
+	if status == InferenceIngestionJobStatusPausedForDeploy {
+		return InferenceIngestionJobStatusStopped
+	}
+	return status
+}
 
 // InferenceModel holds the inference ingestion entity fields
 type InferenceIngestionJob struct {

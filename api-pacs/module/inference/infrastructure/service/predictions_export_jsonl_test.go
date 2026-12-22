@@ -128,6 +128,8 @@ func jsonlFixture() (*predictionsRepositoryFake, *exportStudyServiceFake) {
 	for index := range repository.executions {
 		repository.executions[index].RunCreatedAt = now.Add(-30 * time.Minute)
 	}
+	outcome := entity.InferenceIngestionProcessingRunOutcomeSuccessWithSkips
+	repository.executions[1].RunOutcome = &outcome
 	studyService := &exportStudyServiceFake{
 		callTenants: map[string]bool{},
 		results: map[string]types.StudyServiceJobResult{
@@ -272,6 +274,9 @@ func TestExportPredictionsJSONLWritesPseudonymisedLinesAndASummary(t *testing.T)
 	require.Equal(t, "skipped", skipped["status"])
 	require.Equal(t, "REQUIRED_SERIES_MISSING", skipped["skip_reason_code"])
 	require.Equal(t, "not_completed", skipped["result_status"])
+	require.Equal(t, "SUCCESS_WITH_SKIPS", skipped["run_outcome"])
+	require.Contains(t, first, "run_outcome")
+	require.Nil(t, first["run_outcome"], "null when the run has none")
 	require.Nil(t, skipped["model_id"], "an unresolved model has a null model_id")
 	require.Contains(t, skipped, "model_id")
 	require.Nil(t, skipped["result"])

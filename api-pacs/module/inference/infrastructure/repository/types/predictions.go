@@ -28,13 +28,18 @@ const (
 	// PredictionsExamStatusActive: at least one model is waiting, queued or
 	// running and not stalled.
 	PredictionsExamStatusActive PredictionsExamStatus = "active"
-	// PredictionsExamStatusAttention: at least one model failed, was skipped
-	// or stalled (never ran). Expired models (closed by the expiry of
-	// automatic runs) do not need attention.
+	// PredictionsExamStatusAttention: a model stalled (never ran), or the run
+	// of a model's latest execution ended PARTIAL_SUCCESS, FAILED or NO_RESULT
+	// because of it. Expired models (closed by the expiry of automatic runs)
+	// do not need attention, nor does a run a person cancelled.
 	PredictionsExamStatusAttention PredictionsExamStatus = "attention"
-	// PredictionsExamStatusCompleted: every model completed.
+	// PredictionsExamStatusCompleted: every model completed, or was skipped in a
+	// run where the others completed (SUCCESS_WITH_SKIPS).
 	PredictionsExamStatusCompleted PredictionsExamStatus = "completed"
 )
+
+// ResultsViewer is the signed-in user a list of results is for.
+type ResultsViewer struct{ UserID string }
 
 // ListPredictionExams is one tenant-scoped page request of the AI Predictions
 // exam list. Every value is bound as a query parameter.
@@ -64,8 +69,11 @@ type ListPredictionExams struct {
 	// cohorts); an empty list then matches nothing.
 	RestrictToStudies bool
 	StudyInstanceUIDs []string
-	Limit             int
-	Offset            int
+	// PrivateFrom leaves out the exams whose results the user may not read
+	// (another user's private upload). Nil leaves out none (uploads.view_all).
+	PrivateFrom *ResultsViewer
+	Limit       int
+	Offset      int
 }
 
 // PredictionExamRow is one exam of a page with the metadata the gateway
@@ -94,6 +102,7 @@ type PredictionExecutionRow struct {
 	RunNumber           int                                                    `db:"run_number"`
 	RunTrigger          entity.InferenceIngestionProcessingRunTrigger          `db:"run_trigger"`
 	RunPhase            entity.InferenceIngestionProcessingRunPhase            `db:"run_phase"`
+	RunOutcome          *entity.InferenceIngestionProcessingRunOutcome         `db:"run_outcome"`
 	RunAttentionReasons entity.InferenceIngestionProcessingRunAttentionReasons `db:"run_attention_reasons"`
 	RequestedByUserID   *string                                                `db:"requested_by_user_id"`
 	RunCreatedAt        time.Time                                              `db:"run_created_at"`

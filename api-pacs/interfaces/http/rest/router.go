@@ -358,7 +358,7 @@ func (router *router) InitRouter() *chi.Mux {
 			Success: true,
 			Message: "alive",
 			Data: map[string]interface{}{
-				"version": "v1.1.0",
+				"version": "v1.2.0",
 			},
 		}
 
@@ -410,6 +410,7 @@ func (router *router) InitRouter() *chi.Mux {
 			// iam module
 			r.Route("/iam", func(r chi.Router) {
 				r.Post("/login", iamCommandController.LoginTenantUser)
+				r.Post("/logout", iamCommandController.LogoutTenantUser)
 				r.Post("/forgot-password", iamCommandController.ForgotTenantUserPassword)
 				r.Post("/verify-email", iamCommandController.VerifyTenantUserEmail)
 				mountIAMHandoffRoutes(r, iamMiddleware.TokenSessionAuthGuard, iamHandoffHandlers{
@@ -463,6 +464,7 @@ func (router *router) InitRouter() *chi.Mux {
 							r.Get("/{ID}/versions", inferenceQueryController.GetInferenceModelVersions)
 							r.Post("/{ID}/versions/{versionID}/deploy", inferenceCommandController.DeployInferenceModelVersion)
 							r.Post("/{ID}/gpu-placement", inferenceCommandController.MoveInferenceModelGPU)
+							r.Post("/{ID}/auto-sleep", inferenceCommandController.AutoSleepInferenceModel)
 							r.Get("/{ID}/deployments/{deploymentID}", inferenceCommandController.GetInferenceModelDeploymentOperation)
 							r.Get("/{ID}/deployments/{deploymentID}/events", inferenceCommandController.StreamInferenceModelDeploymentEvents)
 							r.Delete("/{ID}/remove", inferenceCommandController.RemoveInferenceModel)
@@ -728,7 +730,7 @@ func (router *router) InitRouter() *chi.Mux {
 
 			// protected routes
 			r.Group(func(r chi.Router) {
-				r.Use(iamMiddleware.TokenSessionOrthancProxyAuthGuard)
+				r.Use(iamMiddleware.TokenSessionAuthGuard)
 				r.Use(iamMiddleware.PolicyAcceptanceGuard)
 
 				dicomWebProxy := requestbody.LimitWithScope(requestbody.PositiveInt64FromEnvironment(

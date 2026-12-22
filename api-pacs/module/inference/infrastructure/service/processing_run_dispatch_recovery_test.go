@@ -53,20 +53,10 @@ func (repository *recoveryRunRepository) ListProcessingRunExecutions(_ context.C
 	defer repository.mu.Unlock()
 	return append([]entity.InferenceIngestionProcessingJob(nil), repository.executions[runID]...), nil
 }
-func (repository *recoveryRunRepository) FailPendingProcessingRunExecution(_ context.Context, data repositoryTypes.FailPendingInferenceIngestionProcessingJob) (bool, error) {
+func (repository *recoveryRunRepository) ApplyProcessingRunExecutionTransition(ctx context.Context, data repositoryTypes.ApplyInferenceIngestionProcessingTransition) (repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult, error) {
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
-	executions := repository.executions[data.ProcessingRunID]
-	for index := range executions {
-		if executions[index].ID == data.ID && executions[index].CandidateID == data.CandidateID &&
-			executions[index].ModelName == data.ModelName && executions[index].Status == entity.InferenceIngestionProcessingJobStatusPending {
-			executions[index].Status = entity.InferenceIngestionProcessingJobStatusFailed
-			executions[index].ErrorMessage = data.ErrorMessage
-			executions[index].UpdatedAt = time.Now()
-			return true, nil
-		}
-	}
-	return false, nil
+	return repository.reconciliationWorkerRunRepository.ApplyProcessingRunExecutionTransition(ctx, data)
 }
 func (repository *recoveryRunRepository) run() entity.InferenceIngestionProcessingRun {
 	repository.mu.Lock()
@@ -77,29 +67,6 @@ func (repository *recoveryRunRepository) execution(runID string) entity.Inferenc
 	repository.mu.Lock()
 	defer repository.mu.Unlock()
 	return repository.executions[runID][0]
-}
-
-// recoveryCommandRepository persists the dispatch outcome into the run fake,
-// as the real repository does in the database.
-type recoveryCommandRepository struct {
-	*guardedDispatchCommandRepository
-	runs *recoveryRunRepository
-}
-
-func (repository *recoveryCommandRepository) UpdateInferenceIngestionProcessingJob(data repositoryTypes.UpdateInferenceIngestionProcessingJob) error {
-	repository.runs.mu.Lock()
-	defer repository.runs.mu.Unlock()
-	for runID, executions := range repository.runs.executions {
-		for index := range executions {
-			if executions[index].ID == data.ID {
-				executions[index].Status = data.Status
-				executions[index].StudyServiceJobID = data.StudyServiceJobID
-				executions[index].UpdatedAt = time.Now()
-			}
-		}
-		repository.runs.executions[runID] = executions
-	}
-	return nil
 }
 
 type recoveryQueryRepository struct {
@@ -182,7 +149,7 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 		response: serviceTypes.DispatchStudyResponse{JobID: "study-job-1"}, dispatchCall: fixture.dispatched, dispatchRelease: fixture.release,
 	}}
 	fixture.service = &InferenceCommandService{
-		InferenceCommandRepositoryInterface:       &recoveryCommandRepository{guardedDispatchCommandRepository: &guardedDispatchCommandRepository{}, runs: runs},
+		InferenceCommandRepositoryInterface:       &guardedDispatchCommandRepository{},
 		InferenceProcessingRunRepositoryInterface: runs,
 		InferenceQueryRepositoryInterface:         queries,
 		ProcessingDispatcherInterface:             fixture.dispatcher,
@@ -263,11 +230,9 @@ func TestExecutionStudyServiceAlreadyKnowsIsNeverDispatchedAgain(t *testing.T) {
 			require.False(t, liveStudyServiceDispatches.isLive(fixture.key))
 			require.Empty(t, fixture.dispatched)
 			require.Zero(t, fixture.dispatcher.dispatchCalls)
-			if status == "queued" {
-				execution := fixture.runs.execution(fixture.runID)
-				require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, execution.Status, "the existing job is adopted")
-				require.Equal(t, "study-job-1", *execution.StudyServiceJobID)
-			}
+			execution := fixture.runs.execution(fixture.runID)
+			require.Equal(t, status, string(execution.Status), "the existing job is adopted")
+			require.Equal(t, "study-job-1", *execution.StudyServiceJobID)
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +243,27 @@ func (redis *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, errors.New("not used")
 }
 
+// ExtendIfCurrent follows the script in RedisDBHandler.
+func (redis *memoryRedis) ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	if _, ok := redis.values[key]; !ok {
+		return redisTypes.KeyMissing, nil
+	}
+	epoch, ok := redis.values[counterKey]
+	if !ok {
+		epoch = "0"
+	}
+	if _, blocked := redis.values[blockingKey]; blocked || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.KeyOutdated, nil
+	}
+	return redisTypes.KeyWritten, nil
+}
+
+func (redis *memoryRedis) IncrementInto(string, string) (int64, error) {
+	return 0, errors.New("not used")
+}
+
 func (redis *memoryRedis) Flush() {}
 
 func (redis *memoryRedis) Get(key string) (string, error) {
@@ -262,10 +284,6 @@ func (redis *memoryRedis) IncrementWithExpiry(string, time.Duration) (int64, tim
 	return 0, 0, errors.New("not used")
 }
 
-func (redis *memoryRedis) Scan(string) ([]string, error) {
-	return nil, errors.New("not used")
-}
-
 func (redis *memoryRedis) Set(string, interface{}, time.Duration) error {
 	return errors.New("not used")
 }
@@ -274,23 +292,22 @@ func (redis *memoryRedis) SetIfAbsent(string, interface{}, time.Duration) (bool,
 	return false, errors.New("not used")
 }
 
-// SetIfKeyAbsent matches infrastructures/database/redis SetIfKeyAbsent: when
-// blockingKey is absent, key is overwritten.
-func (redis *memoryRedis) SetIfKeyAbsent(blockingKey, key string, val interface{}, _ time.Duration) (bool, error) {
+// SetIfCurrent follows the script in RedisDBHandler.
+func (redis *memoryRedis) SetIfCurrent(key, counterKey, blockingKey string, val interface{}, expected int64, exp time.Duration) (redisTypes.KeyResult, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()
 	if _, blocked := redis.values[blockingKey]; blocked {
-		return false, nil
+		return redisTypes.KeyBlocked, nil
 	}
-	switch typed := val.(type) {
-	case string:
-		redis.values[key] = typed
-	case []byte:
-		redis.values[key] = string(typed)
-	default:
-		redis.values[key] = fmt.Sprint(typed)
+	epoch, ok := redis.values[counterKey]
+	if !ok {
+		epoch = "0"
 	}
-	return true, nil
+	if _, taken := redis.values[key]; taken || epoch != strconv.FormatInt(expected, 10) {
+		return redisTypes.KeyOutdated, nil
+	}
+	redis.values[key] = fmt.Sprintf("%s", val)
+	return redisTypes.KeyWritten, nil
 }
 
 var _ redisTypes.RedisDBHandlerInterface = (*memoryRedis)(nil)

@@ -195,7 +195,7 @@ func (users *credentialUserRepository) InsertTenantUserEmailInvite(context.Conte
 	return nil
 }
 
-func (users *credentialUserRepository) UpdateTenantUserEmailInvite(context.Context, repositoryTypes.UpdateTenantUserEmailInvite) error {
+func (users *credentialUserRepository) ChangeTenantUserEmailInvite(context.Context, string, string, func(*entity.UserEmailInvite) error) error {
 	users.updateInviteCalls++
 	return nil
 }
@@ -204,8 +204,8 @@ func (users *credentialUserRepository) SelectTenantUserByEmail(context.Context, 
 	return repositoryTypes.GetTenantUser{}, errors.New(apiError.MissingRecord)
 }
 
-func (users *credentialUserRepository) SelectTenantUserEmailInviteByEmail(context.Context, string, string) (entity.UserEmailInvite, error) {
-	return entity.UserEmailInvite{}, errors.New(apiError.MissingRecord)
+func (users *credentialUserRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return nil, nil
 }
 
 func (users *credentialUserRepository) SelectTenantUserEmailInviteByID(context.Context, string, string) (entity.UserEmailInvite, error) {

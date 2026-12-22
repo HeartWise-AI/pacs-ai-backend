@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,14 @@ type UserCommandService struct {
 	iamApplication.IAMCommandServiceInterface
 	mailgunTypes.MailgunSDKInterface
 	PolicyCatalog *PolicyCatalog
+	// AccountLinks revokes the sign-in links of a deleted account (CA-268).
+	AccountLinks AccountLinkRevoker
+}
+
+// AccountLinkRevoker revokes the active links of a PACS-AI user to accounts
+// of other apps.
+type AccountLinkRevoker interface {
+	RevokeUserAccountLinks(ctx context.Context, tenantID, pacsUserID string) error
 }
 
 const (
@@ -128,7 +137,7 @@ func (service *UserCommandService) ChangeTenantUserAccess(ctx context.Context, d
 			return err
 		}
 		rollbackMarker := markerCreated && previousState != userEntity.AccountAccessSuspended
-		if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
+		if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
 			service.clearSuspensionMarkerAfterFailure(transitionContext, data.TenantID, target.ID, rollbackMarker)
 			service.logAccountAccessAudit(transitionContext, data, target, "REJECTED", err.Error())
 			return err
@@ -371,7 +380,14 @@ func (service *UserCommandService) DeleteTenantUser(ctx context.Context, data ty
 		return err
 	}
 	rollbackMarker := markerCreated && previousState != userEntity.AccountAccessSuspended
-	if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, user.ID); err != nil {
+	if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, user.ID); err != nil {
+		service.clearSuspensionMarkerAfterFailure(transitionContext, data.TenantID, user.ID, rollbackMarker)
+		return err
+	}
+
+	// Before the account itself: a failure here can be retried, and nothing of
+	// a deleted account may keep the person from being invited again.
+	if err := service.revokeInviteAndLinks(transitionContext, data.TenantID, user.ID, user.Email); err != nil {
 		service.clearSuspensionMarkerAfterFailure(transitionContext, data.TenantID, user.ID, rollbackMarker)
 		return err
 	}
@@ -418,6 +434,30 @@ func (service *UserCommandService) DeleteTenantUser(ctx context.Context, data ty
 		}()
 	}
 
+	return nil
+}
+
+// revokeInviteAndLinks revokes the sign-in links of an account to other apps
+// and every invite of its email.
+func (service *UserCommandService) revokeInviteAndLinks(ctx context.Context, tenantID, userID, email string) error {
+	if service.AccountLinks != nil {
+		if err := service.AccountLinks.RevokeUserAccountLinks(ctx, tenantID, userID); err != nil {
+			log.Printf("[security] event=account_links_revoke_failed tenant_id=%s user_id=%s error=%v", tenantID, userID, err)
+			return errors.New(apiError.DatabaseError)
+		}
+	}
+	invites, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, tenantID, email)
+	if err != nil {
+		return err
+	}
+	for _, invite := range invites {
+		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, tenantID, invite.ID, func(invite *userEntity.UserEmailInvite) error {
+			return invite.Revoke(time.Now())
+		})
+		if err != nil && err.Error() != apiError.MissingRecord {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -497,30 +537,32 @@ func (service *UserCommandService) RegisterTenantUser(ctx context.Context, data 
 	}
 
 	var isEmailVerified bool
+	var inviteID string
 
 	// check if code is provided - from invite validate code and expiration
 	if data.Code != nil {
-		// get tenant email invite by email
-		emailInvite, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, data.TenantID, data.Email)
+		// get the tenant email invite that holds the code
+		emailInvites, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, data.TenantID, data.Email)
 		if err != nil {
 			return errors.New(apiError.UnauthorizedAccess)
 		}
-
-		// check expiration
-		if time.Now().Unix() > int64(emailInvite.ExpiresAt) {
+		issued := slices.IndexFunc(emailInvites, func(invite userEntity.UserEmailInvite) bool { return invite.Code == *data.Code })
+		if issued < 0 {
 			return errors.New(apiError.UnauthorizedAccess)
 		}
+		emailInvite := emailInvites[issued]
 
-		// validate code
-		if emailInvite.Code != *data.Code {
+		// use the code, once: refused when wrong, expired, revoked or already used
+		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, emailInvite.ID, func(invite *userEntity.UserEmailInvite) error {
+			return invite.Consume(*data.Code, time.Now())
+		})
+		if errors.Is(err, userEntity.ErrInviteNotUsable) || (err != nil && err.Error() == apiError.MissingRecord) {
 			return errors.New(apiError.UnauthorizedAccess)
 		}
-
-		// update tenant user invite verified at
-		err = service.UserCommandRepositoryInterface.UpdateTenantUserEmailInviteVerifiedAt(ctx, emailInvite.ID)
 		if err != nil {
 			return err
 		}
+		inviteID = emailInvite.ID
 
 		// set email verified to true
 		isEmailVerified = true
@@ -538,6 +580,7 @@ func (service *UserCommandService) RegisterTenantUser(ctx context.Context, data 
 		IsEmailVerified: isEmailVerified,
 	})
 	if err != nil {
+		service.giveBackInvite(ctx, data, inviteID)
 		return err
 	}
 	if err := service.AcceptPolicies(ctx, types.AcceptPolicies{
@@ -550,6 +593,7 @@ func (service *UserCommandService) RegisterTenantUser(ctx context.Context, data 
 			log.Printf("[security] severity=critical event=registration_policy_rollback_failed tenant_id=%s user_id=%s error=%v", data.TenantID, userID, cleanupErr)
 		} else {
 			log.Printf("[security] event=registration_policy_rollback_completed tenant_id=%s user_id=%s", data.TenantID, userID)
+			service.giveBackInvite(ctx, data, inviteID)
 		}
 		return err
 	}
@@ -568,6 +612,22 @@ func (service *UserCommandService) RegisterTenantUser(ctx context.Context, data 
 	}
 
 	return nil
+}
+
+// giveBackInvite lets the person use the same link again after a failed
+// registration. Should it fail too, an administrator resends the invite.
+func (service *UserCommandService) giveBackInvite(ctx context.Context, data types.RegisterTenantUser, inviteID string) {
+	if inviteID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), registrationPolicyRollbackTimeout)
+	defer cancel()
+	err := service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, inviteID, func(invite *userEntity.UserEmailInvite) error {
+		return invite.GiveBack(*data.Code, time.Now())
+	})
+	if err != nil {
+		log.Printf("[security] event=registration_invite_give_back_failed tenant_id=%s invite_id=%s error=%v", data.TenantID, inviteID, err)
+	}
 }
 
 func isTurnstileProviderFailure(errorCodes []string) bool {
@@ -654,15 +714,24 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 		return err
 	}
 
+	// a person who has an account needs no code
+	_, err = service.UserQueryRepositoryInterface.SelectTenantUserByEmail(ctx, data.TenantID, userEntity.NormalizeInviteEmail(userInviteByID.Email))
+	if err == nil {
+		return errors.New(apiError.DuplicateRecord)
+	} else if err.Error() != apiError.MissingRecord {
+		return err
+	}
+
 	// generate code
 	code := generateID()
 
-	// update tenant user invite code and expiration
-	err = service.UserCommandRepositoryInterface.UpdateTenantUserEmailInvite(ctx, repositoryTypes.UpdateTenantUserEmailInvite{
-		ID:        userInviteByID.ID,
-		Code:      code,
-		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), // 7 days expiration
+	// replace the code and start a new expiration
+	err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, userInviteByID.ID, func(invite *userEntity.UserEmailInvite) error {
+		return invite.Reissue(code, time.Now())
 	})
+	if errors.Is(err, userEntity.ErrInviteNotUsable) {
+		return errors.New(apiError.DuplicateRecord) // used: the person has, or is getting, an account
+	}
 	if err != nil {
 		return err
 	}
@@ -690,12 +759,18 @@ func (service *UserCommandService) ResendTenantUserEmailInvite(ctx context.Conte
 
 // SendTenantUserEmailInvite sends a tenant user email invite to the email
 func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context, data types.SendTenantUserEmailInvite) error {
-	// check if email invite already exists
-	_, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, data.TenantID, data.Email)
-	if err == nil {
-		return errors.New(apiError.DuplicateRecord)
-	} else if err.Error() != apiError.MissingRecord {
+	data.Email = userEntity.NormalizeInviteEmail(data.Email)
+
+	// check if an open email invite, or one that an account was registered
+	// with, already exists; a revoked or expired one is issued again
+	existing, err := service.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, data.TenantID, data.Email)
+	if err != nil {
 		return err
+	}
+	for _, invite := range existing {
+		if invite.Status == userEntity.InviteConsumed || invite.StatusAt(time.Now()) == userEntity.InvitePending {
+			return errors.New(apiError.DuplicateRecord)
+		}
 	}
 
 	// check if email already exists in users
@@ -709,14 +784,26 @@ func (service *UserCommandService) SendTenantUserEmailInvite(ctx context.Context
 	// generate code
 	code := generateID()
 
-	// insert tenant user invite
-	err = service.UserCommandRepositoryInterface.InsertTenantUserEmailInvite(ctx, repositoryTypes.CreateTenantUserEmailInvite{
-		ID:        generateID(),
-		TenantID:  data.TenantID,
-		Code:      code,
-		Email:     data.Email,
-		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), // 7 days expiration
-	})
+	// insert tenant user invite, or issue the closed one again
+	if len(existing) > 0 {
+		err = service.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, data.TenantID, existing[0].ID, func(invite *userEntity.UserEmailInvite) error {
+			if invite.StatusAt(time.Now()) == userEntity.InvitePending {
+				return errors.New(apiError.DuplicateRecord) // another administrator was first
+			}
+			return invite.Reissue(code, time.Now())
+		})
+		if errors.Is(err, userEntity.ErrInviteNotUsable) {
+			err = errors.New(apiError.DuplicateRecord) // used meanwhile
+		}
+	} else {
+		err = service.UserCommandRepositoryInterface.InsertTenantUserEmailInvite(ctx, repositoryTypes.CreateTenantUserEmailInvite{
+			ID:        userEntity.UserEmailInviteDocumentID(data.TenantID, data.Email),
+			TenantID:  data.TenantID,
+			Code:      code,
+			Email:     data.Email,
+			ExpiresAt: time.Now().Add(userEntity.InviteLifetime),
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -807,7 +894,7 @@ func (service *UserCommandService) UpdateTenantUser(ctx context.Context, data ty
 	// Sessions are revoked after the write so that a sign-in that read the
 	// previous role cannot leave a session behind.
 	if target.Role != data.Role {
-		if err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
+		if _, err := service.IAMCommandServiceInterface.RevokeUserSessions(transitionContext, data.TenantID, target.ID); err != nil {
 			return err
 		}
 	}
@@ -874,8 +961,15 @@ func (service *UserCommandService) UpdateTenantUserPassword(ctx context.Context,
 		return "", err
 	}
 
-	if err := service.IAMCommandServiceInterface.RevokeUserSessions(ctx, data.TenantID, data.ID); err != nil {
+	epoch, err := service.IAMCommandServiceInterface.RevokeUserSessions(ctx, data.TenantID, data.ID)
+	if err != nil {
 		log.Printf("[security] event=password_change_session_revocation_failed tenant_id=%s user_id=%s error=%v", data.TenantID, data.ID, err)
+		return "", err
+	}
+	// Read again: the role may have changed while the identity provider was
+	// called. A change after this read raises the epoch and refuses the session.
+	user, err = service.UserQueryRepositoryInterface.SelectTenantUserByID(ctx, data.TenantID, data.ID)
+	if err != nil {
 		return "", err
 	}
 
@@ -886,6 +980,7 @@ func (service *UserCommandService) UpdateTenantUserPassword(ctx context.Context,
 		UserID:              data.ID,
 		Role:                user.Role,
 		ExpireTimeInSeconds: iamEntity.ExpireTimeInSeconds,
+		Epoch:               epoch,
 	})
 	if err != nil {
 		return "", err

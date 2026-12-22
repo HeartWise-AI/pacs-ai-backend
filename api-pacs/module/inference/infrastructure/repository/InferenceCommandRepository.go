@@ -51,20 +51,15 @@ func (repository *InferenceCommandRepository) DeleteInferenceModel(ctx context.C
 	return nil
 }
 
-// DeleteInferenceIngestionJob deletes an inference ingestion job
-func (repository *InferenceCommandRepository) DeleteInferenceIngestionJob(ID string) error {
-	job := &entity.InferenceIngestionJob{
-		ID: ID,
-	}
-
-	stmt := fmt.Sprintf("DELETE FROM %s WHERE id = :id", job.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, job)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.DatabaseError)
-	}
-
-	return nil
+// DeleteInferenceIngestionJob deletes an inference ingestion job of the tenant.
+// A job paused for a model deployment stays: the deployment has to find it to
+// resume it.
+func (repository *InferenceCommandRepository) DeleteInferenceIngestionJob(tenantID, ID string) error {
+	job := &entity.InferenceIngestionJob{}
+	stmt := fmt.Sprintf("DELETE FROM %s WHERE id = :id AND tenant_id = :tenant_id AND status <> :paused_status", job.GetModelName())
+	return repository.executeOnUnpausedIngestionJob(stmt, map[string]interface{}{
+		"id": ID, "tenant_id": tenantID, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
+	})
 }
 
 // DeleteInferenceIngestionJobByContainerID deletes an inference ingestion job by container ID
@@ -84,52 +79,65 @@ func (repository *InferenceCommandRepository) DeleteInferenceIngestionJobByConta
 	return nil
 }
 
-// DeleteModelFeedback deletes model feedback
-func (repository *InferenceCommandRepository) DeleteModelFeedback(ctx context.Context, ID string) error {
+// DeleteModelFeedbacks deletes votes with their answers, in one transaction,
+// and tells whether any existed: of two withdrawals at the same time, one does.
+func (repository *InferenceCommandRepository) DeleteModelFeedbacks(ctx context.Context, IDs []string) (bool, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	// delete model feedback
-	var model entity.ModelFeedback
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
+	var vote entity.ModelFeedback
+	deleted := false
+	err = firestoreClient.RunTransaction(ctx, func(_ context.Context, transaction *firestore.Transaction) error {
+		deleted = false
+		stale := []*firestore.DocumentRef{}
+		for _, ID := range IDs {
+			docRef := firestoreClient.Collection(vote.GetModelName()).Doc(ID)
+			_, exists, err := modelFeedbackInTransaction(transaction, docRef)
+			if err != nil {
+				return err
+			}
+			deleted = deleted || exists
+			answers, err := modelFeedbackAnswersInTransaction(firestoreClient, transaction, ID)
+			if err != nil {
+				return err
+			}
+			stale = append(append(stale, answers...), docRef)
+		}
+		for _, docRef := range stale {
+			if err := transaction.Delete(docRef); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	return nil
+	return deleted, nil
 }
 
-// DeleteModelFeedbackAnswer deletes model feedback answer
-func (repository *InferenceCommandRepository) DeleteModelFeedbackAnswer(ctx context.Context, ID string) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+func modelFeedbackInTransaction(transaction *firestore.Transaction, docRef *firestore.DocumentRef) (*firestore.DocumentSnapshot, bool, error) {
+	snapshot, err := transaction.Get(docRef)
+	if status.Code(err) == codes.NotFound {
+		return nil, false, nil
 	}
+	return snapshot, err == nil, err
+}
 
-	// delete model feedback answer
-	var model entity.ModelFeedbackAnswer
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+func modelFeedbackAnswersInTransaction(client *firestore.Client, transaction *firestore.Transaction, feedbackID string) ([]*firestore.DocumentRef, error) {
+	var answer entity.ModelFeedbackAnswer
+	docs, err := transaction.Documents(client.Collection(answer.GetModelName()).Where("model_feedback_id", "==", feedbackID)).GetAll()
+	refs := make([]*firestore.DocumentRef, 0, len(docs))
+	for _, doc := range docs {
+		refs = append(refs, doc.Ref)
 	}
-
-	return nil
+	return refs, err
 }
 
 // DeleteOnboardingModelQuestionnaireAnswer deletes an onboarding model questionnaire answer
@@ -148,39 +156,6 @@ func (repository *InferenceCommandRepository) DeleteOnboardingModelQuestionnaire
 	docRef := firestoreClient.Doc(collectionPath)
 
 	_, err = docRef.Delete(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	return nil
-}
-
-// InsertModelFeedbackAnswer inserts a new  model feedback answer
-func (repository *InferenceCommandRepository) InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error {
-	// firestore client
-	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
-	if err != nil {
-		log.Println(err)
-		return errors.New(apiError.FirestoreError)
-	}
-
-	// add model feedback answer
-	model := entity.ModelFeedbackAnswer{
-		ID:                     data.ID,
-		ModelFeedbackID:        data.ModelFeedbackID,
-		QuestionnaireID:        data.QuestionnaireID,
-		QuestionnaireQuestion:  data.QuestionnaireQuestion,
-		QuestionnaireAnswerIDs: data.QuestionnaireAnswerIDs,
-		QuestionnaireAnswers:   data.QuestionnaireAnswers,
-		CreatedAt:              int(time.Now().Unix()),
-		UpdatedAt:              int(time.Now().Unix()),
-	}
-
-	collectionPath := fmt.Sprintf("%s/%s", model.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
-
-	_, err = docRef.Create(ctx, model)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.FirestoreError)
@@ -268,6 +243,10 @@ func (repository *InferenceCommandRepository) InsertInferenceIngestionJob(data t
 
 // InsertInferenceIngestionProcessingJob inserts a new inference ingestion processing job
 func (repository *InferenceCommandRepository) InsertInferenceIngestionProcessingJob(data types.AddInferenceIngestionProcessingJob) error {
+	if data.Status.IsTerminal() && data.CompletedAt == nil {
+		now := time.Now().UTC()
+		data.CompletedAt = &now
+	}
 	processingJob := entity.InferenceIngestionProcessingJob{
 		ID:                data.ID,
 		CandidateID:       data.CandidateID,
@@ -297,41 +276,6 @@ func (repository *InferenceCommandRepository) InsertInferenceIngestionProcessing
 			}
 		}
 
-		return errors.New(apiError.DatabaseError)
-	}
-
-	return nil
-}
-
-// UpdateInferenceIngestionProcessingJob updates an inference ingestion processing job
-func (repository *InferenceCommandRepository) UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error {
-	var processingJob entity.InferenceIngestionProcessingJob
-
-	stmt := fmt.Sprintf(`UPDATE %s
-SET status = :status,
-	model_version = COALESCE(:model_version, model_version),
-	modality = COALESCE(:modality, modality),
-	study_service_job_id = COALESCE(:study_service_job_id, study_service_job_id),
-	error_message = :error_message,
-	last_event_id = COALESCE(:last_event_id, last_event_id),
-	last_event_sequence = COALESCE(:last_event_sequence, last_event_sequence),
-	started_at = COALESCE(:started_at, started_at),
-	completed_at = COALESCE(:completed_at, completed_at)
-WHERE id = :id`, processingJob.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, map[string]interface{}{
-		"id":                   data.ID,
-		"status":               data.Status,
-		"model_version":        nullableStringValue(data.ModelVersion),
-		"modality":             nullableStringValue(data.Modality),
-		"study_service_job_id": nullableStringValue(data.StudyServiceJobID),
-		"error_message":        nullableStringValue(data.ErrorMessage),
-		"last_event_id":        nullableStringValue(data.LastEventID),
-		"last_event_sequence":  nullableInt64Value(data.LastEventSequence),
-		"started_at":           nullableTimeValue(data.StartedAt),
-		"completed_at":         nullableTimeValue(data.CompletedAt),
-	})
-	if err != nil {
-		log.Println(err)
 		return errors.New(apiError.DatabaseError)
 	}
 
@@ -808,11 +752,19 @@ func (repository *InferenceCommandRepository) UpdateInferenceIngestionJob(data t
 		"recent_window_minutes = :recent_window_minutes, "+
 		"missing_polls_threshold = :missing_polls_threshold, study_time_start = :study_time_start, study_time_end = :study_time_end, "+
 		"schedule_start_timestamp = :schedule_start_timestamp, schedule_end_timestamp = :schedule_end_timestamp, "+
-		"notifications_enabled = COALESCE(CAST(:notifications_enabled AS boolean), notifications_enabled) WHERE id = :id", job.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, updateInferenceIngestionJobParams(data))
+		"notifications_enabled = COALESCE(CAST(:notifications_enabled AS boolean), notifications_enabled) WHERE id = :id AND tenant_id = :tenant_id", job.GetModelName())
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, updateInferenceIngestionJobParams(data))
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		log.Println(err)
+		return errors.New(apiError.DatabaseError)
+	}
+	if updated == 0 {
+		return errors.New(apiError.MissingRecord)
 	}
 
 	return nil
@@ -825,6 +777,7 @@ func updateInferenceIngestionJobParams(data types.UpdateInferenceIngestionJob) m
 	}
 	return map[string]interface{}{
 		"id":                       data.ID,
+		"tenant_id":                data.TenantID,
 		"modalities":               pq.StringArray(data.Modalities),
 		"stability_minutes":        data.StabilityMinutes,
 		"recent_window_minutes":    data.RecentWindowMinutes,
@@ -894,20 +847,76 @@ func (repository *InferenceCommandRepository) UpgradeInferenceIngestionJob(data 
 	return nil
 }
 
-// UpdateInferenceIngestionJobStatus updates the status of an inference ingestion job
-func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error {
-	job := &entity.InferenceIngestionJob{
-		ID:     ID,
-		Status: status,
+// UpdateInferenceIngestionJobStatus starts or stops an inference ingestion
+// job. The UPDATE skips a job paused for a model deployment: only the
+// deployment gives it back its status.
+func (repository *InferenceCommandRepository) UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error {
+	if status == entity.InferenceIngestionJobStatusPausedForDeploy {
+		return errors.New(apiError.InvalidPayload)
 	}
+	job := &entity.InferenceIngestionJob{}
+	params := map[string]interface{}{
+		"id": ID, "tenant_id": tenantID, "status": status, "paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
+	}
+	stmt := fmt.Sprintf("UPDATE %s SET status = :status WHERE id = :id AND tenant_id = :tenant_id AND status <> :paused_status", job.GetModelName())
+	return repository.executeOnUnpausedIngestionJob(stmt, params)
+}
 
-	stmt := fmt.Sprintf("UPDATE %s SET status = :status WHERE id = :id", job.GetModelName())
-	_, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, job)
+// executeOnUnpausedIngestionJob runs a statement that skips a job paused for a
+// model deployment. params needs the id and tenant_id of the job.
+func (repository *InferenceCommandRepository) executeOnUnpausedIngestionJob(stmt string, params map[string]interface{}) error {
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, params)
 	if err != nil {
 		log.Println(err)
 		return errors.New(apiError.DatabaseError)
 	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		log.Println(err)
+		return errors.New(apiError.DatabaseError)
+	}
+	if updated > 0 {
+		return nil
+	}
 
+	// nothing changed: the job is paused, or does not exist
+	var paused struct {
+		Paused bool `db:"paused"`
+	}
+	job := &entity.InferenceIngestionJob{}
+	stmt = fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE id = :id AND tenant_id = :tenant_id) AS paused", job.GetModelName())
+	if err = repository.PostgresSQLDBHandlerInterface.QueryRow(stmt, params, &paused); err != nil {
+		log.Println(err)
+		return errors.New(apiError.DatabaseError)
+	}
+	if paused.Paused {
+		return errors.New(apiError.InferenceIngestionJobPausedForDeploy)
+	}
+	return errors.New(apiError.MissingRecord)
+}
+
+// ReleasePausedInferenceIngestionJob ends a pause on behalf of an
+// administrator. The caller checked that no deployment is running after it
+// read the job at seenAt; a deployment that paused the job again since then
+// changed updated_at, so it is refused.
+func (repository *InferenceCommandRepository) ReleasePausedInferenceIngestionJob(tenantID, ID string, status entity.InferenceIngestionJobStatus, seenAt time.Time) error {
+	if !entity.InferenceIngestionJobStatusPausedForDeploy.CanMoveTo(status) {
+		return errors.New(apiError.InvalidPayload)
+	}
+	job := &entity.InferenceIngestionJob{}
+	stmt := fmt.Sprintf(`UPDATE %s SET status = :status, paused_from_status = NULL
+		WHERE id = :id AND tenant_id = :tenant_id AND status = :paused_status AND updated_at = :seen_at`, job.GetModelName())
+	result, err := repository.PostgresSQLDBHandlerInterface.Execute(stmt, map[string]interface{}{
+		"id": ID, "tenant_id": tenantID, "status": status, "seen_at": seenAt,
+		"paused_status": entity.InferenceIngestionJobStatusPausedForDeploy,
+	})
+	if err != nil {
+		log.Println(err)
+		return errors.New(apiError.DatabaseError)
+	}
+	if updated, err := result.RowsAffected(); err != nil || updated != 1 {
+		return errors.New(apiError.InferenceIngestionJobPausedForDeploy)
+	}
 	return nil
 }
 
@@ -1160,77 +1169,90 @@ func (repository *InferenceCommandRepository) IncrementCandidateMissingPolls(ID 
 	return nil
 }
 
-// UpsertModelFeedback upserts model feedback
-func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error {
-	var modelFeedback entity.ModelFeedback
-
+// UpsertModelFeedback stores a vote and replaces its answers in one
+// transaction, and tells whether it created the vote: of two writers of one id
+// one creates and one updates, and the answers are those of the last vote.
+func (repository *InferenceCommandRepository) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (bool, error) {
 	// firestore client
 	firestoreClient, err := repository.FirebaseAdminSDK.App.Firestore(ctx)
 	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	collectionPath := fmt.Sprintf("%s/%s", modelFeedback.GetModelName(), data.ID)
-	docRef := firestoreClient.Doc(collectionPath)
+	var vote entity.ModelFeedback
+	var answerModel entity.ModelFeedbackAnswer
+	docRef := firestoreClient.Collection(vote.GetModelName()).Doc(data.ID)
 
-	// try to insert model feedback
-	_, err = docRef.Create(ctx, entity.ModelFeedback{
-		ID:                data.ID,
-		TenantID:          data.TenantID,
-		UserID:            data.UserID,
-		InferenceModelID:  data.InferenceModelID,
-		ModelID:           data.ModelID,
-		FeedbackType:      data.FeedbackType,
-		CreatedAt:         int(time.Now().Unix()),
-		UpdatedAt:         int(time.Now().Unix()),
-		RunID:             data.RunID,
-		ExecutionID:       data.ExecutionID,
-		StudyServiceJobID: data.StudyServiceJobID,
-	})
-	if err != nil {
-		if status.Code(err) == codes.AlreadyExists {
-			// update model feedback
-			updateModelFeedback := []firestore.Update{
-				{
-					Path:  "feedback_type",
-					Value: data.FeedbackType,
-				},
-				{
-					Path:  "updated_at",
-					Value: int(time.Now().Unix()),
-				},
+	created := false
+	err = firestoreClient.RunTransaction(ctx, func(_ context.Context, transaction *firestore.Transaction) error {
+		_, exists, err := modelFeedbackInTransaction(transaction, docRef)
+		if err != nil {
+			return err
+		}
+		stored, err := modelFeedbackAnswersInTransaction(firestoreClient, transaction, data.ID)
+		if err != nil {
+			return err
+		}
+		created = !exists
+		now := int(time.Now().Unix())
+		if exists {
+			err = transaction.Update(docRef, []firestore.Update{
+				{Path: "feedback_type", Value: data.FeedbackType},
+				{Path: "updated_at", Value: now},
 				// Always overwrite the report reference so a stale one never
 				// survives a vote change (empty when the vote came from a
 				// surface without a report).
-				{
-					Path:  "run_id",
-					Value: data.RunID,
-				},
-				{
-					Path:  "execution_id",
-					Value: data.ExecutionID,
-				},
-				{
-					Path:  "study_service_job_id",
-					Value: data.StudyServiceJobID,
-				},
-			}
-
-			_, err = docRef.Update(ctx, updateModelFeedback)
-			if err != nil {
-				log.Println(err)
-				return errors.New(apiError.FirestoreError)
-			}
-
-			return nil
+				{Path: "run_id", Value: data.RunID},
+				{Path: "execution_id", Value: data.ExecutionID},
+				{Path: "study_service_job_id", Value: data.StudyServiceJobID},
+			})
+		} else {
+			err = transaction.Create(docRef, entity.ModelFeedback{
+				ID:                data.ID,
+				TenantID:          data.TenantID,
+				UserID:            data.UserID,
+				InferenceModelID:  data.InferenceModelID,
+				ModelID:           data.ModelID,
+				FeedbackType:      data.FeedbackType,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+				RunID:             data.RunID,
+				ExecutionID:       data.ExecutionID,
+				StudyServiceJobID: data.StudyServiceJobID,
+			})
 		}
-
+		if err != nil {
+			return err
+		}
+		for _, answerRef := range stored {
+			if err = transaction.Delete(answerRef); err != nil {
+				return err
+			}
+		}
+		for _, answer := range data.Answers {
+			err = transaction.Set(firestoreClient.Collection(answerModel.GetModelName()).Doc(answer.ID), entity.ModelFeedbackAnswer{
+				ID:                     answer.ID,
+				ModelFeedbackID:        data.ID,
+				QuestionnaireID:        answer.QuestionnaireID,
+				QuestionnaireQuestion:  answer.QuestionnaireQuestion,
+				QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+				QuestionnaireAnswers:   answer.QuestionnaireAnswers,
+				CreatedAt:              now,
+				UpdatedAt:              now,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		log.Println(err)
-		return errors.New(apiError.FirestoreError)
+		return false, errors.New(apiError.FirestoreError)
 	}
 
-	return nil
+	return created, nil
 }
 
 func nullableStringValue(value *string) interface{} {
@@ -1242,14 +1264,6 @@ func nullableStringValue(value *string) interface{} {
 }
 
 func nullableIntValue(value *int) interface{} {
-	if value == nil {
-		return nil
-	}
-
-	return *value
-}
-
-func nullableInt64Value(value *int64) interface{} {
 	if value == nil {
 		return nil
 	}

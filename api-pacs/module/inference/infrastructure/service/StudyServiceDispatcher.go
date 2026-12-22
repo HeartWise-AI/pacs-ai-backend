@@ -225,7 +225,7 @@ func getStudyServiceJobByID[T any](
 	}
 
 	var job T
-	if err := json.NewDecoder(resp.Body).Decode(&job); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, studyServiceJobMaxBytes)).Decode(&job); err != nil {
 		return empty, false, err
 	}
 	return job, true, nil
@@ -288,6 +288,10 @@ func (service *StudyServiceDispatcher) GetLatestStudyResults(
 
 // studyServiceLatestResultsMaxBytes bounds the metadata-only latest-results body.
 const studyServiceLatestResultsMaxBytes = 8 << 20
+
+// studyServiceJobMaxBytes caps one job read from study-service (a result with
+// explainability images included).
+const studyServiceJobMaxBytes = 32 << 20
 
 // GetJobsByProcessingRun fetches all tenant-scoped jobs correlated to one Go
 // run. A 404 is treated as endpoint/data absence so mixed-version deployments

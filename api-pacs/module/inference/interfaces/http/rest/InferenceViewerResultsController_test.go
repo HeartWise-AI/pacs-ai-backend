@@ -97,7 +97,7 @@ func TestRunStudyModelCreatesViewerRun(t *testing.T) {
 		TenantID: "tenant-a", UserID: "user-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1",
 		SeriesInstanceUIDs: []string{"1.2.3.4"}, Modality: "XA",
 	}, service.input)
-	require.JSONEq(t, `{"runId":"run-5","runNumber":5,"trigger":"VIEWER_REQUEST","phase":"QUEUED","executionId":"execution-5","modelId":"registration-1","modelName":"DeepCORO-JEPA","modelVersion":"1.3.0"}`,
+	require.JSONEq(t, `{"runId":"run-5","runNumber":5,"trigger":"VIEWER_REQUEST","phase":"QUEUED","outcome":null,"outcomeRank":20,"executionId":"execution-5","modelId":"registration-1","modelName":"DeepCORO-JEPA","modelVersion":"1.3.0"}`,
 		string(decodeViewerData(t, recorder)))
 }
 

@@ -177,11 +177,11 @@ func (iam *memberAccessIAM) SetUserSuspended(_ context.Context, _, userID string
 	return true, nil
 }
 
-func (iam *memberAccessIAM) RevokeUserSessions(_ context.Context, _, userID string) error {
+func (iam *memberAccessIAM) RevokeUserSessions(_ context.Context, _, userID string) (int64, error) {
 	iam.mu.Lock()
 	defer iam.mu.Unlock()
 	iam.revoked = append(iam.revoked, userID)
-	return nil
+	return 0, nil
 }
 
 func (iam *memberAccessIAM) ClearUserSuspension(_ context.Context, _, userID string) error {
@@ -216,10 +216,6 @@ func (session *memberSession) GetSessionToken(_ context.Context, token string) (
 		return iamEntity.TokenSession{}, errors.New(apiError.UnauthorizedAccess)
 	}
 	return iamEntity.TokenSession{TenantID: "tenant-a", UserID: session.userID, Role: session.role}, nil
-}
-
-func (*memberSession) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
 }
 
 func memberCommandRouter(directory *memberDirectory, iam *memberAccessIAM, session *memberSession) http.Handler {

@@ -46,13 +46,13 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceModel
 }
 
 // DeleteInferenceIngestionJob is the decorator for the inference command repository to delete inference ingestion job
-func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceIngestionJob(ID string) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceIngestionJob(tenantID, ID string) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("delete_inference_ingestion_job", config.Settings())
 	errors := hystrix.Go("delete_inference_ingestion_job", func() error {
-		err := repository.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(ID)
+		err := repository.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(tenantID, ID)
 		if err != nil {
 			errChan <- err
 			return nil
@@ -99,57 +99,30 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteInferenceInges
 	}
 }
 
-// DeleteModelFeedback is the decorator for the inference command repository to delete model feedback
-func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteModelFeedback(ctx context.Context, ID string) error {
+// DeleteModelFeedbacks is the decorator for the inference command repository to delete model feedback
+func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteModelFeedbacks(ctx context.Context, IDs []string) (bool, error) {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
-	hystrix.ConfigureCommand("delete_model_feedback", config.Settings())
-	errors := hystrix.Go("delete_model_feedback", func() error {
-		err := repository.InferenceCommandRepositoryInterface.DeleteModelFeedback(ctx, ID)
+	hystrix.ConfigureCommand("delete_model_feedbacks", config.Settings())
+	errors := hystrix.Go("delete_model_feedbacks", func() error {
+		deleted, err := repository.InferenceCommandRepositoryInterface.DeleteModelFeedbacks(ctx, IDs)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
 
-		output <- true
+		output <- deleted
 		return nil
 	}, nil)
 
 	select {
-	case <-output:
-		return nil
+	case deleted := <-output:
+		return deleted, nil
 	case err := <-errChan:
-		return err
+		return false, err
 	case err := <-errors:
-		return err
-	}
-}
-
-// DeleteModelFeedbackAnswer is the decorator for the inference command repository to delete model feedback answer
-func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteModelFeedbackAnswer(ctx context.Context, ID string) error {
-	output := make(chan bool, 1)
-	errChan := make(chan error, 1)
-
-	hystrix.ConfigureCommand("delete_model_feedback_answer", config.Settings())
-	errors := hystrix.Go("delete_model_feedback_answer", func() error {
-		err := repository.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, ID)
-		if err != nil {
-			errChan <- err
-			return nil
-		}
-
-		output <- true
-		return nil
-	}, nil)
-
-	select {
-	case <-output:
-		return nil
-	case err := <-errChan:
-		return err
-	case err := <-errors:
-		return err
+		return false, err
 	}
 }
 
@@ -161,33 +134,6 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) DeleteOnboardingMode
 	hystrix.ConfigureCommand("delete_onboarding_model_questionnaire_answer", config.Settings())
 	errors := hystrix.Go("delete_onboarding_model_questionnaire_answer", func() error {
 		err := repository.InferenceCommandRepositoryInterface.DeleteOnboardingModelQuestionnaireAnswer(ctx, ID)
-		if err != nil {
-			errChan <- err
-			return nil
-		}
-
-		output <- true
-		return nil
-	}, nil)
-
-	select {
-	case <-output:
-		return nil
-	case err := <-errChan:
-		return err
-	case err := <-errors:
-		return err
-	}
-}
-
-// InsertModelFeedbackAnswer is the decorator for the inference command repository to insert model feedback answer
-func (repository *InferenceCommandRepositoryCircuitBreaker) InsertModelFeedbackAnswer(ctx context.Context, data types.AddModelFeedbackAnswer) error {
-	output := make(chan bool, 1)
-	errChan := make(chan error, 1)
-
-	hystrix.ConfigureCommand("insert_model_feedback_answer", config.Settings())
-	errors := hystrix.Go("insert_model_feedback_answer", func() error {
-		err := repository.InferenceCommandRepositoryInterface.InsertModelFeedbackAnswer(ctx, data)
 		if err != nil {
 			errChan <- err
 			return nil
@@ -269,33 +215,6 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) InsertInferenceInges
 	hystrix.ConfigureCommand("insert_inference_ingestion_processing_job", config.Settings())
 	errors := hystrix.Go("insert_inference_ingestion_processing_job", func() error {
 		err := repository.InferenceCommandRepositoryInterface.InsertInferenceIngestionProcessingJob(data)
-		if err != nil {
-			errChan <- err
-			return nil
-		}
-
-		output <- true
-		return nil
-	}, nil)
-
-	select {
-	case <-output:
-		return nil
-	case err := <-errChan:
-		return err
-	case err := <-errors:
-		return err
-	}
-}
-
-// UpdateInferenceIngestionProcessingJob is the decorator for the inference command repository to update inference ingestion processing job
-func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceIngestionProcessingJob(data types.UpdateInferenceIngestionProcessingJob) error {
-	output := make(chan bool, 1)
-	errChan := make(chan error, 1)
-
-	hystrix.ConfigureCommand("update_inference_ingestion_processing_job", config.Settings())
-	errors := hystrix.Go("update_inference_ingestion_processing_job", func() error {
-		err := repository.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(data)
 		if err != nil {
 			errChan <- err
 			return nil
@@ -501,13 +420,13 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) UpgradeInferenceInge
 }
 
 // UpdateInferenceIngestionJobStatus is the decorator for the inference command repository to update the status of an inference ingestion job
-func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceIngestionJobStatus(ID string, status entity.InferenceIngestionJobStatus) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) UpdateInferenceIngestionJobStatus(tenantID, ID string, status entity.InferenceIngestionJobStatus) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("update_inference_ingestion_job_status", config.Settings())
 	errors := hystrix.Go("update_inference_ingestion_job_status", func() error {
-		err := repository.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(ID, status)
+		err := repository.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, ID, status)
 		if err != nil {
 			errChan <- err
 			return nil
@@ -912,28 +831,28 @@ func (repository *InferenceCommandRepositoryCircuitBreaker) IncrementCandidateMi
 }
 
 // UpsertModelFeedback is the decorator for the inference command repository to upsert model feedback
-func (repository *InferenceCommandRepositoryCircuitBreaker) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) error {
+func (repository *InferenceCommandRepositoryCircuitBreaker) UpsertModelFeedback(ctx context.Context, data types.UpsertModelFeedback) (bool, error) {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
 	hystrix.ConfigureCommand("upsert_model_feedback", config.Settings())
 	errors := hystrix.Go("upsert_model_feedback", func() error {
-		err := repository.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, data)
+		created, err := repository.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, data)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
 
-		output <- true
+		output <- created
 		return nil
 	}, nil)
 
 	select {
-	case <-output:
-		return nil
+	case created := <-output:
+		return created, nil
 	case err := <-errChan:
-		return err
+		return false, err
 	case err := <-errors:
-		return err
+		return false, err
 	}
 }

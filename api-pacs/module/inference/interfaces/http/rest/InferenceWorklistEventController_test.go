@@ -239,6 +239,23 @@ func streamOneWorklistEvent(
 	return payload
 }
 
+func TestStreamWorklistEventsCarriesTheOutcomeAndItsRank(t *testing.T) {
+	outcome := entity.InferenceIngestionProcessingRunOutcomeNoResult
+	event := serviceTypes.WorklistNotification{
+		Type: serviceTypes.WorklistNotificationTypeStudyStatusUpdated, TenantID: "tenant-a", StudyInstanceUID: "study-1",
+		RunID: "run-1", Version: 2, Phase: entity.InferenceIngestionProcessingRunPhaseTerminal, Outcome: &outcome, OutcomeRank: 60,
+	}
+	payload := streamOneWorklistEvent(t, InferenceQueryController{}, "user-a", "USER", event)
+	require.Equal(t, "NO_RESULT", payload["outcome"])
+	require.EqualValues(t, 60, payload["outcomeRank"])
+
+	event.Phase, event.Outcome, event.OutcomeRank = entity.InferenceIngestionProcessingRunPhaseProcessing, nil, 30
+	payload = streamOneWorklistEvent(t, InferenceQueryController{}, "user-a", "USER", event)
+	require.Contains(t, payload, "outcome")
+	require.Nil(t, payload["outcome"], "null while the run is active")
+	require.EqualValues(t, 30, payload["outcomeRank"])
+}
+
 func TestStreamWorklistEventsComputesNotifyPerConnection(t *testing.T) {
 	automatic := serviceTypes.WorklistNotification{
 		Type: serviceTypes.WorklistNotificationTypeStudyStatusUpdated, TenantID: "tenant-a",
@@ -303,4 +320,34 @@ func TestAutomaticRunNotificationsMuted(t *testing.T) {
 	require.False(t, automaticRunNotificationsMuted(`{"tutorialProgressStep":2}`))
 	require.False(t, automaticRunNotificationsMuted(``))
 	require.False(t, automaticRunNotificationsMuted(`not json`))
+}
+
+type hiddenStudies map[string]error
+
+func (hidden hiddenStudies) ResultsVisible(_ context.Context, _, studyInstanceUID string) (bool, error) {
+	err, found := hidden[studyInstanceUID]
+	return !found, err
+}
+
+func TestStreamWorklistEventsLeavesOutPrivateUploads(t *testing.T) {
+	subscriber := newWorklistEventSubscriber()
+	controller := InferenceQueryController{
+		WorklistNotificationSubscriberInterface: subscriber, WorklistEventHeartbeatInterval: time.Hour,
+		ResultVisibility: hiddenStudies{"private": nil, "unknown": errors.New("db down")},
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), iamTypes.TenantIDCtx, "tenant-a"))
+	recorder, done := newSynchronizedResponseRecorder(), make(chan struct{})
+	go func() {
+		controller.StreamWorklistEvents(recorder, httptest.NewRequest(http.MethodGet, "/v1/inference/worklist/events", nil).WithContext(ctx))
+		close(done)
+	}()
+	<-subscriber.subscribed
+	for _, study := range []string{"private", "unknown", "shared"} {
+		subscriber.notifications <- serviceTypes.WorklistNotification{Type: serviceTypes.WorklistNotificationTypeStudyStatusUpdated, TenantID: "tenant-a", StudyInstanceUID: study}
+	}
+	require.Eventually(t, func() bool { return strings.Contains(recorder.BodyString(), `"shared"`) }, time.Second, time.Millisecond)
+	cancel()
+	<-done
+	require.NotContains(t, recorder.BodyString(), "private")
+	require.NotContains(t, recorder.BodyString(), "unknown")
 }

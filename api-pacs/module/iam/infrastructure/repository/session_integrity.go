@@ -43,6 +43,12 @@ func signTokenSession(sessionID string, session entity.TokenSession) string {
 	var generation [8]byte
 	binary.BigEndian.PutUint64(generation[:], uint64(session.Generation))
 	_, _ = mac.Write(generation[:])
+	// Left out at 0 so sessions signed before epochs existed still verify.
+	if session.Epoch != 0 {
+		var epoch [8]byte
+		binary.BigEndian.PutUint64(epoch[:], uint64(session.Epoch))
+		_, _ = mac.Write(epoch[:])
+	}
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

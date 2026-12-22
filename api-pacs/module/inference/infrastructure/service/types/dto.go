@@ -175,6 +175,10 @@ type StudyServiceJob struct {
 	CreatedAt             *time.Time `json:"created_at"`
 	StartedAt             *time.Time `json:"started_at"`
 	CompletedAt           *time.Time `json:"completed_at"`
+
+	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
+	// and from a study-service that does not send it.
+	RetryOfJobID *string `json:"retry_of_job_id"`
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so
@@ -219,6 +223,9 @@ type StudyServiceLatestResult struct {
 	Best bool `json:"best,omitempty"`
 	// Labels of the run (PACS-447); absent from an older study-service.
 	Labels []string `json:"labels,omitempty"`
+
+	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
+	RetryOfJobID *string `json:"retryOfJobId"`
 }
 
 // StudyServiceLatestResults is the study-service latest-results envelope.
@@ -237,6 +244,7 @@ type StudyServiceCallbackDeadLetterPayload struct {
 	CandidateID     string `json:"candidate_id"`
 	ProcessingRunID string `json:"processing_run_id"`
 	ModelName       string `json:"model_name"`
+	RetryOfJobID    string `json:"retry_of_job_id"`
 }
 
 type StudyServiceCallbackDeadLetter struct {
@@ -275,6 +283,13 @@ type HandleStudyServiceProcessingCallback struct {
 	StudyServiceJobID     string
 	StartedAt             *time.Time
 	CompletedAt           *time.Time
+
+	// RetryOfJobID is set when study-service started the job by itself for new
+	// series of a study it had skipped: the study-service job it retries.
+	RetryOfJobID string
+	// JobCreatedAt is known when the job was read from study-service; an event
+	// carries it only as the time of its first one (queued).
+	JobCreatedAt *time.Time
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {
@@ -295,6 +310,7 @@ type WorklistNotification struct {
 	Trigger           entity.InferenceIngestionProcessingRunTrigger          `json:"trigger"`
 	Phase             entity.InferenceIngestionProcessingRunPhase            `json:"phase"`
 	Outcome           *entity.InferenceIngestionProcessingRunOutcome         `json:"outcome"`
+	OutcomeRank       int                                                    `json:"outcomeRank"`
 	AttentionRequired bool                                                   `json:"attentionRequired"`
 	AttentionReasons  entity.InferenceIngestionProcessingRunAttentionReasons `json:"attentionReasons"`
 	ExpectedModels    int                                                    `json:"expectedModels"`
@@ -378,9 +394,11 @@ type GetInferenceAvailableModelResult struct {
 	OnboardingModelQuestionnaires []interface{}
 	UpstreamInputs                *dockerInferenceTypes.UpstreamInputs
 	OutputMode                    entity.OutputMode
-	// State is set only when sleeping models are listed: running, sleeping
-	// (registered, container stopped) or waking (container starting).
+	// State is set only when sleeping models are listed: running, sleeping or
+	// waking, as Docker sees the container (deployed viewers).
 	State string
+	// Power is the model's power state, one of the five entity.ModelPowers.
+	Power entity.ModelPower
 }
 
 type GetInferenceIngestionCandidates struct {
@@ -443,6 +461,7 @@ type UpdateInferenceModel struct {
 
 type UpdateInferenceIngestionJob struct {
 	ID                     string
+	TenantID               string
 	Modalities             []string
 	StabilityMinutes       uint
 	RecentWindowMinutes    uint

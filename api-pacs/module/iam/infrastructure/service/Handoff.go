@@ -80,6 +80,7 @@ type HandoffUsers interface {
 
 // HandoffSessions creates PACS-AI sessions exactly as password login does.
 type HandoffSessions interface {
+	GetUserSessionEpoch(ctx context.Context, tenantID, userID string) (int64, error)
 	SetTokenSession(ctx context.Context, data types.SetTokenSession) error
 }
 
@@ -311,6 +312,12 @@ func (service *HandoffService) ExchangeHandoff(ctx context.Context, code, client
 		log.Printf("[security] event=handoff_exchange_rejected reason=link_changed tenant_id=%s", record.TenantID)
 		return ExchangeHandoffResult{}, ErrHandoffNotAllowed
 	}
+	// Read before the profile, as password login does: a revoke from here on
+	// also refuses the session created below.
+	epoch, err := service.Sessions.GetUserSessionEpoch(ctx, record.TenantID, record.PacsUserID)
+	if err != nil {
+		return ExchangeHandoffResult{}, ErrHandoffUnavailable
+	}
 	user, err := service.Users.GetTenantUserByID(ctx, record.TenantID, record.PacsUserID)
 	if err != nil || !handoffUserAllowed(user) {
 		log.Printf("[security] event=handoff_exchange_rejected reason=user_not_allowed tenant_id=%s user_id=%s", record.TenantID, record.PacsUserID)
@@ -323,6 +330,7 @@ func (service *HandoffService) ExchangeHandoff(ctx context.Context, code, client
 		UserID:              user.ID,
 		Role:                user.Role,
 		ExpireTimeInSeconds: entity.ExpireTimeInSeconds,
+		Epoch:               epoch,
 	}); err != nil {
 		if err.Error() == apiError.AccountSuspended {
 			return ExchangeHandoffResult{}, ErrHandoffNotAllowed

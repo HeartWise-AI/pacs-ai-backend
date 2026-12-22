@@ -12,6 +12,7 @@ import (
 	"github.com/go-playground/validator/v10"
 
 	"api-pacs/interfaces/http/rest/clientip"
+	iamMiddleware "api-pacs/interfaces/http/rest/middlewares/iam"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	"api-pacs/internal/errors"
 	apiError "api-pacs/internal/errors"
@@ -23,6 +24,7 @@ import (
 // IAMCommandController request controller for iam command
 type IAMCommandController struct {
 	application.IAMCommandServiceInterface
+	application.IAMQueryServiceInterface
 	TrustedProxyCIDRs []*net.IPNet
 }
 
@@ -170,6 +172,43 @@ func (controller *IAMCommandController) LoginTenantUser(w http.ResponseWriter, r
 		Data: &types.LoginTenantUserResponse{
 			SessionToken: sessionToken,
 		},
+	}
+
+	response.JSON(w)
+}
+
+// LogoutTenantUser ends the session that authenticates this request. It checks
+// the session itself instead of sitting behind TokenSessionAuthGuard, which
+// would slide the expiry of a session that is about to end, and would answer 401
+// ("already signed out") while the store is down and the session still lives.
+func (controller *IAMCommandController) LogoutTenantUser(w http.ResponseWriter, r *http.Request) {
+	sessionToken := iamMiddleware.BearerToken(r)
+	session, err := controller.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
+	if err == nil {
+		err = controller.IAMCommandServiceInterface.LogoutTenantUser(r.Context(), sessionToken, session)
+	}
+
+	response := viewmodels.HTTPResponseVM{
+		Status:  http.StatusOK,
+		Success: true,
+		Message: "Successfully signed out.",
+	}
+	switch {
+	case err == nil:
+	case err.Error() == apiError.MissingRecord || err.Error() == apiError.UnauthorizedAccess:
+		response = viewmodels.HTTPResponseVM{
+			Status:    http.StatusUnauthorized,
+			Success:   false,
+			Message:   "Unauthorized access.",
+			ErrorCode: apiError.UnauthorizedAccess,
+		}
+	default:
+		response = viewmodels.HTTPResponseVM{
+			Status:    http.StatusServiceUnavailable,
+			Success:   false,
+			Message:   "Sign-out is temporarily unavailable. Please try again later.",
+			ErrorCode: apiError.DatabaseError,
+		}
 	}
 
 	response.JSON(w)

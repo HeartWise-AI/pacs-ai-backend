@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -113,7 +114,7 @@ type DockerSDK struct {
 
 // NewClient creates a new docker client instance
 func NewClient(config types.Config) (*DockerSDK, error) {
-	client, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	client, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation(), client.WithHTTPResponseHook(recordStartStatus))
 	if err != nil {
 		return nil, err
 	}
@@ -615,6 +616,29 @@ func (d *DockerSDK) StartContainer(ctx context.Context, containerID string) erro
 	// https://docs.docker.com/reference/api/engine/sdk/examples/#list-and-manage-containers
 
 	return nil
+}
+
+// startStatusKey carries the *int that receives the HTTP status of a start.
+type startStatusKey struct{}
+
+func recordStartStatus(response *http.Response) {
+	if response == nil || response.Request == nil {
+		return
+	}
+	if status, ok := response.Request.Context().Value(startStatusKey{}).(*int); ok {
+		*status = response.StatusCode
+	}
+}
+
+// StartStoppedContainer starts a container and reports whether this call
+// started it. Docker answers 204 when it did and 304 when the container already
+// ran, which the client library returns as the same success.
+func (d *DockerSDK) StartStoppedContainer(ctx context.Context, containerID string) (started bool, err error) {
+	status := 0
+	if err := d.StartContainer(context.WithValue(ctx, startStatusKey{}, &status), containerID); err != nil {
+		return false, err
+	}
+	return status == http.StatusNoContent, nil
 }
 
 // StopContainer stops a container

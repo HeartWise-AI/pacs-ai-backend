@@ -107,7 +107,7 @@ func TestIngestionPauseRequiresDurableSnapshot(t *testing.T) {
 func TestIngestionJobPropagatorNoLinkedJobsIsNoop(t *testing.T) {
 	database, mock := newPropagationTestDatabase(t)
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version, status").
+	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}))
 	mock.ExpectCommit()
 	propagator, err := NewIngestionJobPropagator(database, IngestionJobPropagatorConfig{})
@@ -134,18 +134,18 @@ func TestIngestionJobPropagatorDrainsRetargetsAndResumesPriorRunningJobs(t *test
 		AddRow("job-running", "tenant-1", "old-container", "registration-1", "1.0.0", entity.InferenceIngestionJobStatusRunning).
 		AddRow("job-stopped", "tenant-1", "old-container", "artifact-model", "1.0.0", entity.InferenceIngestionJobStatusStopped)
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version, status").WillReturnRows(linkedRows)
+	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").WillReturnRows(linkedRows)
 	mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs("op", savedIngestionPause{}).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE ingestion_jobs(.|\\n)*SET status").WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 	mock.ExpectQuery("SELECT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(false))
 
-	stoppedRows := sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}).
-		AddRow("job-running", "tenant-1", "old-container", "registration-1", "1.0.0", entity.InferenceIngestionJobStatusStopped).
-		AddRow("job-stopped", "tenant-1", "old-container", "artifact-model", "1.0.0", entity.InferenceIngestionJobStatusStopped)
+	pausedRows := sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}).
+		AddRow("job-running", "tenant-1", "old-container", "registration-1", "1.0.0", entity.InferenceIngestionJobStatusPausedForDeploy).
+		AddRow("job-stopped", "tenant-1", "old-container", "artifact-model", "1.0.0", entity.InferenceIngestionJobStatusPausedForDeploy)
 	mock.ExpectBegin()
 	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses").WithArgs("op").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version, status").WillReturnRows(stoppedRows)
+	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").WillReturnRows(pausedRows)
 	mock.ExpectExec("UPDATE ingestion_jobs AS job").WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 
@@ -179,9 +179,9 @@ func TestIngestionJobPropagatorActivationConflictRollsBack(t *testing.T) {
 	}
 	mock.ExpectBegin()
 	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses").WithArgs("op").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version, status").
+	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}).
-			AddRow("job-1", "tenant-1", "old-container", "registration-1", "1.0.0", entity.InferenceIngestionJobStatusStopped))
+			AddRow("job-1", "tenant-1", "old-container", "registration-1", "1.0.0", entity.InferenceIngestionJobStatusPausedForDeploy))
 	mock.ExpectExec("UPDATE ingestion_jobs AS job").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectRollback()
 	propagator, err := NewIngestionJobPropagator(database, IngestionJobPropagatorConfig{})

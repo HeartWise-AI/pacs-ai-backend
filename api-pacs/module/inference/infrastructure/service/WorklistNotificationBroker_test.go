@@ -31,6 +31,7 @@ func TestWorklistNotificationJSONKeepsTenantInternal(t *testing.T) {
 		"trigger":"",
 		"phase":"",
 		"outcome":null,
+		"outcomeRank":0,
 		"attentionRequired":false,
 		"attentionReasons":[],
 		"expectedModels":0,

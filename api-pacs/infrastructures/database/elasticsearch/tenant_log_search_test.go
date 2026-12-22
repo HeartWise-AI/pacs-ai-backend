@@ -27,7 +27,6 @@ import (
 	esrest "api-pacs/module/elasticsearch/interfaces/http/rest"
 	iamapplication "api-pacs/module/iam/application"
 	iamentity "api-pacs/module/iam/domain/entity"
-	iamservice "api-pacs/module/iam/infrastructure/service/types"
 )
 
 const (
@@ -281,15 +280,11 @@ func (query *sessionQuery) GetSessionToken(_ context.Context, key string) (iamen
 	return iamentity.TokenSession{TenantID: query.tenantID, UserID: "user-caller", Role: iamentity.UserRole}, nil
 }
 
-func (query *sessionQuery) IsUserSuspended(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
 type sessionCommand struct {
 	iamapplication.IAMCommandServiceInterface
 }
 
-func (sessionCommand) SetTokenSession(context.Context, iamservice.SetTokenSession) error {
+func (sessionCommand) RefreshTokenSession(context.Context, string, iamentity.TokenSession) error {
 	return nil
 }
 

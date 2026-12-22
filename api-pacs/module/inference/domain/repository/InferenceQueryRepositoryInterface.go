@@ -43,6 +43,8 @@ type InferenceQueryRepositoryInterface interface {
 	ListStaleProcessingCandidates(staleBefore time.Time) ([]entity.InferenceIngestionCandidate, error)
 	// SelectModelFeedbackByUserModelID get model feedback by user and model ID
 	SelectModelFeedbackByUserModelID(ctx context.Context, data types.GetModelFeedbackByUserModelID) (entity.ModelFeedback, error)
+	// SelectModelFeedbacksOfReport gets every stored vote of a user on one report, the current one first
+	SelectModelFeedbacksOfReport(ctx context.Context, data types.GetModelFeedbackByUserModelID) ([]entity.ModelFeedback, error)
 	// SelectModelFeedbackAnswersByFeedbackID get model feedback answers by feedback ID
 	SelectModelFeedbackAnswersByFeedbackID(ctx context.Context, feedbackID string) ([]entity.ModelFeedbackAnswer, error)
 	// SelectModelFeedbacksByTenantID gets every model feedback of a tenant; an empty result is an empty slice

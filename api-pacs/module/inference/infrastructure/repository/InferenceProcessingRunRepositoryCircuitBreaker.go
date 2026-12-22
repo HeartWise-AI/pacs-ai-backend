@@ -57,15 +57,6 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ApplyProcessin
 	)
 }
 
-func (repository *InferenceProcessingRunRepositoryCircuitBreaker) FailPendingProcessingRunExecution(
-	ctx context.Context,
-	data types.FailPendingInferenceIngestionProcessingJob,
-) (bool, error) {
-	return withProcessingRunCircuit("fail_pending_processing_run_execution", func() (bool, error) {
-		return repository.InferenceProcessingRunRepositoryInterface.FailPendingProcessingRunExecution(ctx, data)
-	})
-}
-
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessingRun(ctx context.Context, data types.CreateInferenceIngestionProcessingRun) (entity.InferenceIngestionProcessingRun, error) {
 	return withProcessingRunCircuit("create_processing_run", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.CreateProcessingRun(ctx, data)
@@ -75,6 +66,18 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessi
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error) {
 	return withProcessingRunCircuit("create_processing_run_plan", func() (types.CreateInferenceIngestionProcessingRunPlanResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.CreateProcessingRunPlan(ctx, data)
+	})
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
+	return withProcessingRunCircuit("open_skip_retry_run", func() (types.OpenSkipRetryRunResult, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, data)
+	})
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ListIngestionTenants(ctx context.Context) ([]string, error) {
+	return withProcessingRunCircuit("list_ingestion_tenants", func() ([]string, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.ListIngestionTenants(ctx)
 	})
 }
 

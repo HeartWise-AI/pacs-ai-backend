@@ -31,6 +31,7 @@ func TestWorklistStudyStatusContractRepresentsRetrievalBeforeRun(t *testing.T) {
 		"trigger":null,
 		"phase":null,
 		"outcome":null,
+		"outcomeRank":null,
 		"attentionRequired":false,
 		"attentionReasons":[],
 		"expectedModels":0,

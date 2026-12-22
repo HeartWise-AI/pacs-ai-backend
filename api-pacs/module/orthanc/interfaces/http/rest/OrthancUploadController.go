@@ -183,7 +183,7 @@ func (controller *OrthancUploadController) ChangeUploadModality(w http.ResponseW
 	case errors.Is(err, orthancService.ErrUploadNotChangeable):
 		response = viewmodels.HTTPResponseVM{
 			Status: http.StatusConflict, Success: false,
-			Message: "This study holds more than the upload and cannot be changed.", ErrorCode: apiError.OrthancError,
+			Message: "This study cannot be changed: its images are still arriving, or it holds more than the upload.", ErrorCode: apiError.OrthancError,
 		}
 	default:
 		response = viewmodels.HTTPResponseVM{

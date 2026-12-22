@@ -341,7 +341,7 @@ func (service *InferencePredictionsService) exportPredictionsJSONL(
 		return types.PredictionsExportSummary{}, errors.New(apiError.ExportPseudonymKeyMissing)
 	}
 	data.Limit, data.Offset = predictionsExportBatch, 0
-	query, err := buildPredictionsQuery(data, predictionsExportBatch, service.stalledBefore())
+	query, err := service.predictionsQuery(ctx, data, predictionsExportBatch)
 	if err != nil {
 		return types.PredictionsExportSummary{}, err
 	}
@@ -531,6 +531,7 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 		ModelID:            optionalString(strings.TrimSpace(modelID(execution.ModelName, trimmedPointerValue(execution.ModelVersion)))),
 		RunLabels:          job.labels,
 		Status:             string(execution.State),
+		RunOutcome:         execution.RunOutcome,
 		Trigger:            exportTrigger(execution.Trigger),
 		TriggerDetail:      string(execution.Trigger),
 		RunNumber:          execution.RunNumber,

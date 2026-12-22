@@ -122,20 +122,20 @@ func (repository *UserQueryRepositoryCircuitBreaker) SelectUserPolicyAcceptances
 	}
 }
 
-// SelectTenantUserEmailInviteByEmail is a decorator for the get tenant user email invite by email
-func (repository *UserQueryRepositoryCircuitBreaker) SelectTenantUserEmailInviteByEmail(ctx context.Context, tenantID, email string) (entity.UserEmailInvite, error) {
-	output := make(chan entity.UserEmailInvite, 1)
+// SelectTenantUserEmailInvitesByEmail is a decorator for the select of every invite of an email
+func (repository *UserQueryRepositoryCircuitBreaker) SelectTenantUserEmailInvitesByEmail(ctx context.Context, tenantID, email string) ([]entity.UserEmailInvite, error) {
+	output := make(chan []entity.UserEmailInvite, 1)
 	errChan := make(chan error, 1)
 
-	hystrix.ConfigureCommand("select_tenant_user_email_invite_by_email", config.Settings())
-	errors := hystrix.Go("select_tenant_user_email_invite_by_email", func() error {
-		userEmailInvite, err := repository.UserQueryRepositoryInterface.SelectTenantUserEmailInviteByEmail(ctx, tenantID, email)
+	hystrix.ConfigureCommand("select_tenant_user_email_invites_by_email", config.Settings())
+	errors := hystrix.Go("select_tenant_user_email_invites_by_email", func() error {
+		userEmailInvites, err := repository.UserQueryRepositoryInterface.SelectTenantUserEmailInvitesByEmail(ctx, tenantID, email)
 		if err != nil {
 			errChan <- err
 			return nil
 		}
 
-		output <- userEmailInvite
+		output <- userEmailInvites
 		return nil
 	}, nil)
 
@@ -143,9 +143,9 @@ func (repository *UserQueryRepositoryCircuitBreaker) SelectTenantUserEmailInvite
 	case out := <-output:
 		return out, nil
 	case err := <-errChan:
-		return entity.UserEmailInvite{}, err
+		return nil, err
 	case err := <-errors:
-		return entity.UserEmailInvite{}, err
+		return nil, err
 	}
 }
 

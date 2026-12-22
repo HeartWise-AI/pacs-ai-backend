@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"api-pacs/module/inference/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -67,9 +69,18 @@ func TestRedisWorklistNotificationBrokerFansOutBetweenGoInstancesByTenant(t *tes
 	notification := serviceTypes.WorklistNotification{
 		Type:     serviceTypes.WorklistNotificationTypeStudyStatusUpdated,
 		TenantID: "tenant-a", StudyInstanceUID: "study-1", RunID: "run-1", Version: 4,
+		Phase: entity.InferenceIngestionProcessingRunPhaseProcessing, OutcomeRank: 30,
 	}
 
+	raw, err := transport.Subscribe(t.Context())
+	require.NoError(t, err)
 	require.NoError(t, instanceA.PublishWorklistNotification(context.Background(), notification))
+	var envelope struct {
+		Notification map[string]any `json:"notification"`
+	}
+	require.NoError(t, json.Unmarshal(<-raw, &envelope))
+	require.EqualValues(t, 30, envelope.Notification["outcomeRank"], "the rank is part of the event in Redis")
+	require.Contains(t, envelope.Notification, "outcome")
 	select {
 	case received := <-tenantAEvents:
 		require.Equal(t, notification, received)

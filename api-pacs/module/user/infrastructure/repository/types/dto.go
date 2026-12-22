@@ -56,17 +56,6 @@ type UpdateTenantUser struct {
 	UpdatedAt uint
 }
 
-type UpdateTenantUserEmailInvite struct {
-	ID        string
-	Code      string
-	ExpiresAt time.Time
-}
-
-type UpdateTenantUserEmailInviteVerifiedAt struct {
-	ID         string
-	VerifiedAt time.Time
-}
-
 type UpdateTenantUserConsent struct {
 	ID              string
 	IsConsentSigned bool

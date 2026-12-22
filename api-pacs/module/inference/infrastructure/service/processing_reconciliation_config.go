@@ -15,12 +15,16 @@ const (
 	defaultReconciliationRunningStaleMinutes  uint = 65
 	defaultReconciliationFailureThreshold     uint = 3
 	defaultReconciliationRedispatchMaxMinutes uint = 360
+	defaultReconciliationJobMissingMinutes    uint = 60
+	defaultReconciliationStuckCloseMinutes    uint = 1440
 	reconciliationPendingStaleMinutesEnv           = "INFERENCE_INGESTION_RECONCILIATION_PENDING_MINUTES"
 	reconciliationQueuedStaleMinutesEnv            = "INFERENCE_INGESTION_RECONCILIATION_QUEUED_MINUTES"
 	reconciliationRunningStaleMinutesEnv           = "INFERENCE_INGESTION_RECONCILIATION_RUNNING_MINUTES"
 	reconciliationModelRunningStaleMinutesEnv      = "INFERENCE_INGESTION_RECONCILIATION_MODEL_RUNNING_MINUTES"
 	reconciliationFailureThresholdEnv              = "INFERENCE_INGESTION_RECONCILIATION_FAILURE_THRESHOLD"
 	reconciliationRedispatchMaxMinutesEnv          = "INFERENCE_INGESTION_RECONCILIATION_REDISPATCH_MAX_AGE_MINUTES"
+	reconciliationJobMissingMinutesEnv             = "INFERENCE_INGESTION_RECONCILIATION_JOB_MISSING_CLOSE_MINUTES"
+	reconciliationStuckCloseMinutesEnv             = "INFERENCE_INGESTION_RECONCILIATION_STUCK_CLOSE_MINUTES"
 )
 
 type processingReconciliationConfig struct {
@@ -33,6 +37,12 @@ type processingReconciliationConfig struct {
 	// still be dispatched again; an older automatic execution is closed as
 	// skipped because dispatch recovery can no longer start it safely.
 	RedispatchMaxAge time.Duration
+	// JobMissingCloseAfter is how long an execution must have been unchanged
+	// before it is failed because study-service no longer has its job.
+	JobMissingCloseAfter time.Duration
+	// StuckCloseAfter is how long an execution that no study-service job can
+	// move on (never sent, or tied to a job that does not match) may wait.
+	StuckCloseAfter time.Duration
 }
 
 func configuredProcessingReconciliation() processingReconciliationConfig {
@@ -66,6 +76,12 @@ func configuredProcessingReconciliation() processingReconciliationConfig {
 		),
 		RedispatchMaxAge: time.Duration(configuredPositiveUint(
 			reconciliationRedispatchMaxMinutesEnv, defaultReconciliationRedispatchMaxMinutes,
+		)) * time.Minute,
+		JobMissingCloseAfter: time.Duration(configuredPositiveUint(
+			reconciliationJobMissingMinutesEnv, defaultReconciliationJobMissingMinutes,
+		)) * time.Minute,
+		StuckCloseAfter: time.Duration(configuredPositiveUint(
+			reconciliationStuckCloseMinutesEnv, defaultReconciliationStuckCloseMinutes,
 		)) * time.Minute,
 	}
 }

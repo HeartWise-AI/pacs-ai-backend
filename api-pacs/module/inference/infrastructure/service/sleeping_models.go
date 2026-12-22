@@ -10,18 +10,37 @@ import (
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
-// Model states reported by the available-models list when sleeping models are
-// included. A running model is "running"; a registered model whose container
-// is stopped is "sleeping" and can be woken from the viewer; a container that
-// is being started is "waking".
+// Legacy "state" of the available-models list. Deployed viewers know only
+// these three values and treat any other as running, so the field keeps its
+// meaning (what Docker says) and "power" carries the five ModelPower states.
 const (
-	ModelStateRunning  = "running"
-	ModelStateSleeping = "sleeping"
-	ModelStateWaking   = "waking"
+	ModelStateRunning  = string(entity.ModelPowerRunning)
+	ModelStateSleeping = string(entity.ModelPowerSleeping)
+	ModelStateWaking   = string(entity.ModelPowerWaking)
 )
+
+// legacyModelState is the "state" of a listed container. A container that is
+// neither running nor starting was not listed before; it reads "sleeping",
+// which a deployed viewer never runs a model on.
+func legacyModelState(lifecycle dockerTypes.Lifecycle) string {
+	switch power := modelPowerFrom(lifecycle, ""); power {
+	case entity.ModelPowerRunning, entity.ModelPowerWaking:
+		return string(power)
+	default:
+		return ModelStateSleeping
+	}
+}
+
+func (service *InferenceQueryService) powerOf(containerID string, lifecycle dockerTypes.Lifecycle) entity.ModelPower {
+	if service.ModelPower == nil {
+		return modelPowerFrom(lifecycle, "")
+	}
+	return service.ModelPower.PowerOf(containerID, lifecycle)
+}
 
 // containerFileReader reads a file from a (possibly stopped) container.
 type containerFileReader interface {
@@ -37,9 +56,10 @@ var (
 )
 
 // GetInferenceSleepingModels returns the tenant's registered models whose
-// container exists but is stopped (or starting), described by their last good
-// model-info or, when none is stored, by the metadata files inside the
-// container image. Running models are not included.
+// container exists but whose power state is not "running", described by their
+// last good model-info or, when none is stored, by the metadata files inside
+// the container image. A model whose container runs but that is waking, going
+// to sleep or unavailable can also be in GetInferenceAvailableModels.
 func (service *InferenceQueryService) GetInferenceSleepingModels(ctx context.Context, tenantID string) ([]types.GetInferenceAvailableModelResult, error) {
 	inferenceModels, err := service.InferenceQueryRepositoryInterface.SelectInferenceModels(ctx, tenantID)
 	if err != nil {
@@ -60,17 +80,19 @@ func (service *InferenceQueryService) GetInferenceSleepingModels(ctx context.Con
 		if err != nil || info.ID != model.ContainerID {
 			continue
 		}
-		state := ""
-		switch info.Lifecycle {
-		case dockerTypes.LifecycleStopped:
-			state = ModelStateSleeping
-		case dockerTypes.LifecycleStarting:
-			state = ModelStateWaking
-		default:
+		power := service.powerOf(info.ID, info.Lifecycle)
+		if power == entity.ModelPowerRunning {
 			continue
 		}
 		result, ok := service.lastModelInfo(ctx, model.ContainerID)
 		if !ok {
+			// The files of a stopped container can be read at any time; those of
+			// a paused, dead or stopping one are tried once, not on every list.
+			if power != entity.ModelPowerSleeping && power != entity.ModelPowerWaking {
+				if _, tried := service.imageInfoTried.LoadOrStore(model.ContainerID, true); tried {
+					continue
+				}
+			}
 			result, ok = service.modelInfoFromImage(ctx, model.ContainerID)
 			if !ok {
 				continue
@@ -85,7 +107,8 @@ func (service *InferenceQueryService) GetInferenceSleepingModels(ctx context.Con
 		result.ContainerName = strings.TrimPrefix(info.Name, "/")
 		result.RegistrationID = model.ID
 		result.OutputMode = model.OutputMode
-		result.State = state
+		result.State = legacyModelState(info.Lifecycle)
+		result.Power = power
 		sleeping = append(sleeping, result)
 	}
 	return sleeping, nil

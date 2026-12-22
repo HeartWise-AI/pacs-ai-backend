@@ -232,41 +232,14 @@ func (repository *UserCommandRepositoryCircuitBreaker) UpdateTenantUserConsent(c
 	}
 }
 
-// UpdateTenantUserEmailInvite decorator pattern to update tenant user email invite
-func (repository *UserCommandRepositoryCircuitBreaker) UpdateTenantUserEmailInvite(ctx context.Context, data repositoryTypes.UpdateTenantUserEmailInvite) error {
+// ChangeTenantUserEmailInvite decorator pattern to change a tenant user email invite
+func (repository *UserCommandRepositoryCircuitBreaker) ChangeTenantUserEmailInvite(ctx context.Context, tenantID, ID string, change func(invite *entity.UserEmailInvite) error) error {
 	output := make(chan bool, 1)
 	errChan := make(chan error, 1)
 
-	hystrix.ConfigureCommand("update_tenant_user_email_invite", config.Settings())
-	errors := hystrix.Go("update_tenant_user_email_invite", func() error {
-		err := repository.UserCommandRepositoryInterface.UpdateTenantUserEmailInvite(ctx, data)
-		if err != nil {
-			errChan <- err
-			return nil
-		}
-
-		output <- true
-		return nil
-	}, nil)
-
-	select {
-	case <-output:
-		return nil
-	case err := <-errChan:
-		return err
-	case err := <-errors:
-		return err
-	}
-}
-
-// UpdateTenantUserEmailInviteVerifiedAt decorator pattern to update tenant user email invite verified at
-func (repository *UserCommandRepositoryCircuitBreaker) UpdateTenantUserEmailInviteVerifiedAt(ctx context.Context, ID string) error {
-	output := make(chan bool, 1)
-	errChan := make(chan error, 1)
-
-	hystrix.ConfigureCommand("update_tenant_user_email_invite_verified_at", config.Settings())
-	errors := hystrix.Go("update_tenant_user_email_invite_verified_at", func() error {
-		err := repository.UserCommandRepositoryInterface.UpdateTenantUserEmailInviteVerifiedAt(ctx, ID)
+	hystrix.ConfigureCommand("change_tenant_user_email_invite", config.Settings())
+	errors := hystrix.Go("change_tenant_user_email_invite", func() error {
+		err := repository.UserCommandRepositoryInterface.ChangeTenantUserEmailInvite(ctx, tenantID, ID, change)
 		if err != nil {
 			errChan <- err
 			return nil

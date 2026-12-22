@@ -477,6 +477,33 @@ func (repository *InferenceQueryRepositoryCircuitBreaker) SelectModelFeedbacksBy
 	}
 }
 
+// SelectModelFeedbacksOfReport get every stored vote of a user on one report
+func (repository *InferenceQueryRepositoryCircuitBreaker) SelectModelFeedbacksOfReport(ctx context.Context, data types.GetModelFeedbackByUserModelID) ([]entity.ModelFeedback, error) {
+	output := make(chan []entity.ModelFeedback, 1)
+	errChan := make(chan error, 1)
+
+	hystrix.ConfigureCommand("select_model_feedbacks_of_report", config.Settings())
+	errors := hystrix.Go("select_model_feedbacks_of_report", func() error {
+		modelFeedbacks, err := repository.InferenceQueryRepositoryInterface.SelectModelFeedbacksOfReport(ctx, data)
+		if err != nil {
+			errChan <- err
+			return nil
+		}
+
+		output <- modelFeedbacks
+		return nil
+	}, nil)
+
+	select {
+	case modelFeedbacks := <-output:
+		return modelFeedbacks, nil
+	case err := <-errChan:
+		return nil, err
+	case err := <-errors:
+		return nil, err
+	}
+}
+
 // SelectModelFeedbackAnswersByFeedbackIDs get model feedback answers by feedback IDs
 func (repository *InferenceQueryRepositoryCircuitBreaker) SelectModelFeedbackAnswersByFeedbackIDs(ctx context.Context, feedbackIDs []string) ([]entity.ModelFeedbackAnswer, error) {
 	output := make(chan []entity.ModelFeedbackAnswer, 1)

@@ -145,18 +145,16 @@ func (repository *InferenceProcessingRunRepository) ExpireNeverRanProcessingRun(
 		return result, nil
 	}
 
-	code := entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan
+	skipReason := entity.InferenceIngestionProcessingJobSkipReason{
+		Code: entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan, Message: &data.Message,
+	}
 	for _, index := range targets {
-		if err = tx.GetContext(ctx, &executions[index], `
-			UPDATE ingestion_processing_jobs SET
-				status = $1,
-				skip_reason_code = $2,
-				skip_reason_message = $3,
-				completed_at = COALESCE(completed_at, $4)
-			WHERE id = $5 AND processing_run_id = $6
-			RETURNING *
-		`, entity.InferenceIngestionProcessingJobStatusSkipped, code, data.Message, data.ExpiredAt,
-			executions[index].ID, data.ID); err != nil {
+		if err = writeExecutionTransition(ctx, tx, &executions[index], types.ApplyInferenceIngestionProcessingTransition{
+			Status:       entity.InferenceIngestionProcessingJobStatusSkipped,
+			ErrorMessage: executions[index].ErrorMessage,
+			SkipReason:   &skipReason,
+			CompletedAt:  &data.ExpiredAt,
+		}); err != nil {
 			return types.ExpireNeverRanProcessingRunResult{}, processingRunError(err)
 		}
 	}
@@ -179,19 +177,7 @@ func (repository *InferenceProcessingRunRepository) ExpireNeverRanProcessingRun(
 		}
 	}
 
-	aggregate := entity.AggregateInferenceIngestionProcessingRun(
-		entity.InferenceIngestionProcessingRunAggregationInput{Run: run, Executions: executions},
-	)
-	if err = tx.GetContext(ctx, &run, `
-		UPDATE ingestion_processing_runs SET
-			phase = $1, outcome = $2,
-			attention_required = $3, attention_reasons = $4,
-			started_at = $5, completed_at = $6, version = version + 1
-		WHERE id = $7 AND tenant_id = $8
-		RETURNING *
-	`, aggregate.Phase, aggregate.Outcome, aggregate.AttentionRequired,
-		aggregate.AttentionReasons, aggregate.StartedAt, aggregate.CompletedAt,
-		data.ID, data.TenantID); err != nil {
+	if _, err = writeProcessingRunAggregate(ctx, tx, &run, executions); err != nil {
 		return types.ExpireNeverRanProcessingRunResult{}, processingRunError(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -235,13 +221,11 @@ func expirableExecutions(
 	targets := make([]int, 0, len(executions))
 	for index := range executions {
 		execution := &executions[index]
-		switch execution.Status {
-		case entity.InferenceIngestionProcessingJobStatusRunning:
+		if execution.Status == entity.InferenceIngestionProcessingJobStatusRunning {
 			return nil, "an execution is running"
-		case entity.InferenceIngestionProcessingJobStatusPending, entity.InferenceIngestionProcessingJobStatusQueued:
-			if execution.UpdatedAt.Before(createdBefore) {
-				targets = append(targets, index)
-			}
+		}
+		if !execution.Status.IsTerminal() && execution.UpdatedAt.Before(createdBefore) {
+			targets = append(targets, index)
 		}
 	}
 	if len(targets) == 0 {

@@ -6,7 +6,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/infrastructure/repository/types"
 )
+
+func selectModelFeedbackForExecution(feedbacks []entity.ModelFeedback, executionID, preferredID string) (entity.ModelFeedback, bool) {
+	votes := modelFeedbacksOfReport(feedbacks, types.GetModelFeedbackByUserModelID{ExecutionID: executionID, PreferredID: preferredID})
+	if len(votes) == 0 {
+		return entity.ModelFeedback{}, false
+	}
+	return votes[0], true
+}
 
 func TestSelectModelFeedbackForExecutionKeepsOneVotePerReport(t *testing.T) {
 	feedbacks := []entity.ModelFeedback{

@@ -57,6 +57,10 @@ func (repository *accountAccessQueryRepository) SelectTenantUserByID(_ context.C
 	return user, nil
 }
 
+func (repository *accountAccessQueryRepository) SelectTenantUserEmailInvitesByEmail(context.Context, string, string) ([]entity.UserEmailInvite, error) {
+	return nil, nil
+}
+
 type accountAccessIAM struct {
 	iamApplication.IAMCommandServiceInterface
 	suspended       int
@@ -110,10 +114,10 @@ func (iam *accountAccessIAM) SetUserSuspended(ctx context.Context, _, _ string) 
 	return iam.markerCreated, iam.setErr
 }
 
-func (iam *accountAccessIAM) RevokeUserSessions(context.Context, string, string) error {
+func (iam *accountAccessIAM) RevokeUserSessions(context.Context, string, string) (int64, error) {
 	iam.revoked++
 	*iam.sequence = append(*iam.sequence, "revoke")
-	return iam.revokeErr
+	return 0, iam.revokeErr
 }
 
 func (iam *accountAccessIAM) ClearUserSuspension(context.Context, string, string) error {

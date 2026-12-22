@@ -170,7 +170,8 @@ type UpdateInferenceIngestionProcessingRunAggregate struct {
 }
 
 type ApplyInferenceIngestionProcessingTransition struct {
-	TenantID          string
+	TenantID string
+	// ProcessingRunID is empty only for an execution that belongs to no run.
 	ProcessingRunID   string
 	ExecutionID       string
 	CandidateID       string
@@ -193,10 +194,49 @@ type ApplyInferenceIngestionProcessingTransition struct {
 	// STUDY_SERVICE_JOB_MISSING flag when it planned the cancellation: a queued
 	// execution study-service no longer knows may then be cancelled too.
 	StudyServiceJobMissing bool
+	// ExpectedStatus makes the transition a no-op ("ignored") unless the locked
+	// execution still has the status the caller decided on: a failed dispatch
+	// only fails an execution that is still pending.
+	ExpectedStatus *entity.InferenceIngestionProcessingJobStatus
+	// AttentionReasonsToAdd are recorded on the run with the transition.
+	AttentionReasonsToAdd entity.InferenceIngestionProcessingRunAttentionReasons
 }
+
+// Outcomes of ApplyInferenceIngestionProcessingTransition.
+const (
+	ProcessingTransitionOutcomeApplied  = "applied"
+	ProcessingTransitionOutcomeIgnored  = "ignored"
+	ProcessingTransitionOutcomeReplayed = "replayed"
+)
 
 // MarkInferenceIngestionProcessingRunCancelled records the first user
 // cancellation of an active run.
+// OpenSkipRetryRun names a study-service job (StudyServiceJobID) that runs the
+// skipped job RetryOfJobID again for the same candidate.
+type OpenSkipRetryRun struct {
+	TenantID          string
+	StudyInstanceUID  string
+	CandidateID       string
+	StudyServiceJobID string
+	RetryOfJobID      string
+	// JobCreatedAt is when study-service started the retry. Without it, it is
+	// taken to be older than every run that follows the skipped one.
+	JobCreatedAt *time.Time
+	// ExecutionID is used when the run is created.
+	ExecutionID string
+}
+
+// OpenSkipRetryRunResult has no run ID when the job retries nothing that is
+// stored as skipped; Reason then says why.
+type OpenSkipRetryRunResult struct {
+	RunID   string
+	Created bool
+	Reason  string
+	// NotYet: the retried execution is still open here, because its own skip has
+	// not arrived. The job must be reported again.
+	NotYet bool
+}
+
 type MarkInferenceIngestionProcessingRunCancelled struct {
 	ID                string    `db:"id"`
 	TenantID          string    `db:"tenant_id"`
@@ -264,30 +304,6 @@ type LegacyProcessingRunVerificationSnapshot struct {
 	Orphans    []LegacyProcessingRunBackfillRow
 }
 
-type UpdateInferenceIngestionProcessingJob struct {
-	ID                string
-	Status            entity.InferenceIngestionProcessingJobStatus
-	ModelVersion      *string
-	Modality          *string
-	StudyServiceJobID *string
-	ErrorMessage      *string
-	LastEventID       *string
-	LastEventSequence *int64
-	StartedAt         *time.Time
-	CompletedAt       *time.Time
-}
-
-type FailPendingInferenceIngestionProcessingJob struct {
-	ID              string
-	ProcessingRunID string
-	CandidateID     string
-	TenantID        string
-	ModelName       string
-	ModelVersion    *string
-	Modality        *string
-	ErrorMessage    *string
-}
-
 type CreateInferenceIngestionJob struct {
 	ID                     string
 	TenantID               string
@@ -316,6 +332,9 @@ type GetModelFeedbackByUserModelID struct {
 	// ExecutionID scopes the vote to one report. Empty matches only the votes
 	// stored without an execution id (legacy and output-mode-modal votes).
 	ExecutionID string
+	// InferenceModelID, when set, leaves out the votes on other registrations
+	// of the model.
+	InferenceModelID string
 	// PreferredID, when set, selects that vote among the matching ones, so an
 	// update addressed to one of several duplicate votes reaches it.
 	PreferredID string
@@ -335,8 +354,10 @@ type ListInferenceIngestionCandidates struct {
 type ListWorklistStudyStatuses struct {
 	TenantID          string
 	StudyInstanceUIDs []string
-	Limit             int
-	Offset            int
+	// PrivateFrom: see ListPredictionExams.
+	PrivateFrom *ResultsViewer
+	Limit       int
+	Offset      int
 }
 
 // WorklistStudyStatus is the repository projection for one logical study and
@@ -412,6 +433,7 @@ type RestoreInferenceModelRegistration struct {
 
 type UpdateInferenceIngestionJob struct {
 	ID                     string
+	TenantID               string
 	Modalities             []string
 	StabilityMinutes       uint
 	RecentWindowMinutes    uint
@@ -452,6 +474,8 @@ type UpsertModelFeedback struct {
 	RunID             string
 	ExecutionID       string
 	StudyServiceJobID string
+	// Answers replace the stored answers of the vote.
+	Answers []AddModelFeedbackAnswer
 }
 
 type UpsertIngestionCandidate struct {

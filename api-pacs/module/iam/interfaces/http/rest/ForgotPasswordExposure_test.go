@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
 
+	redisTypes "api-pacs/infrastructures/database/redis/types"
 	"api-pacs/infrastructures/providers/sdk/firebaseadmin"
 	mailgunsdk "api-pacs/infrastructures/providers/sdk/mailgun"
 	mailgunTypes "api-pacs/infrastructures/providers/sdk/mailgun/types"
@@ -71,6 +72,12 @@ func (store *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, nil
 }
 
+func (store *memoryRedis) ExtendIfCurrent(string, string, string, int64, time.Duration) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyMissing, nil
+}
+
+func (store *memoryRedis) IncrementInto(string, string) (int64, error) { return 0, nil }
+
 func (store *memoryRedis) Flush() {}
 
 func (store *memoryRedis) Get(key string) (string, error) {
@@ -91,8 +98,6 @@ func (store *memoryRedis) IncrementWithExpiry(string, time.Duration) (int64, tim
 	return 0, 0, nil
 }
 
-func (store *memoryRedis) Scan(string) ([]string, error) { return nil, nil }
-
 func (store *memoryRedis) Set(key string, val interface{}, _ time.Duration) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -107,8 +112,8 @@ func (store *memoryRedis) SetIfAbsent(string, interface{}, time.Duration) (bool,
 	return false, nil
 }
 
-func (store *memoryRedis) SetIfKeyAbsent(string, string, interface{}, time.Duration) (bool, error) {
-	return false, nil
+func (store *memoryRedis) SetIfCurrent(string, string, string, interface{}, int64, time.Duration) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyBlocked, nil
 }
 
 type identityCall struct {

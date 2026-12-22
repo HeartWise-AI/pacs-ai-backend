@@ -60,6 +60,7 @@ var (
 		"StudyServiceProcessingCallbackRequest.StudyServiceJobID":                                               "Study-service job ID is required.",
 		"StudyServiceProcessingCallbackRequest.EventID":                                                         "Event ID must be a UUID.",
 		"StudyServiceProcessingCallbackRequest.Sequence":                                                        "Sequence must be greater than zero.",
+		"StudyServiceProcessingCallbackRequest.RetryOfJobID":                                                    "Retried job ID must be at most 50 characters.",
 	}
 )
 
@@ -149,11 +150,14 @@ type CreateInferenceIngestionJobRequest struct {
 }
 
 type CreateStudyProcessingRunResponse struct {
-	RunID          string                                        `json:"runId"`
-	RunNumber      int                                           `json:"runNumber"`
-	Trigger        entity.InferenceIngestionProcessingRunTrigger `json:"trigger"`
-	Phase          entity.InferenceIngestionProcessingRunPhase   `json:"phase"`
-	ExpectedModels int                                           `json:"expectedModels"`
+	RunID     string                                        `json:"runId"`
+	RunNumber int                                           `json:"runNumber"`
+	Trigger   entity.InferenceIngestionProcessingRunTrigger `json:"trigger"`
+	Phase     entity.InferenceIngestionProcessingRunPhase   `json:"phase"`
+	// Outcome is null while the run is active, as on every run payload.
+	Outcome        *entity.InferenceIngestionProcessingRunOutcome `json:"outcome"`
+	OutcomeRank    int                                            `json:"outcomeRank"`
+	ExpectedModels int                                            `json:"expectedModels"`
 }
 
 type BulkReprocessStudiesRequest struct {
@@ -250,6 +254,10 @@ type StudyServiceProcessingCallbackRequest struct {
 	StudyServiceJobID     string                                            `json:"study_service_job_id" validate:"required"`
 	StartedAt             *string                                           `json:"started_at"`
 	CompletedAt           *string                                           `json:"completed_at"`
+
+	// RetryOfJobID is the skipped study-service job this one runs again; only
+	// jobs study-service started by itself carry it.
+	RetryOfJobID *string `json:"retry_of_job_id" validate:"omitempty,max=50"`
 }
 
 type GetContainerInfoResponse struct {
@@ -302,7 +310,11 @@ type GetInferenceAvailableModelResponse struct {
 	OnboardingModelQuestionnaires []interface{}                         `json:"onboardingModelQuestionnaires"`
 	OutputMode                    entity.OutputMode                     `json:"outputMode"`
 	// State: "running", "sleeping" or "waking"; only with includeSleeping=true.
+	// Kept for deployed viewers; Power is the full state.
 	State string `json:"state,omitempty"`
+	// Power: "sleeping", "waking", "running", "idle_stopping" or "unavailable";
+	// only with includeSleeping=true.
+	Power entity.ModelPower `json:"power,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {
@@ -328,6 +340,9 @@ type GetInferenceIngestionJobResponse struct {
 	// CreatedByUserID is null for jobs created before the creator was recorded.
 	CreatedByUserID      *string `json:"createdByUserId"`
 	NotificationsEnabled bool    `json:"notificationsEnabled"`
+	// PausedForDeploy: a model deployment paused the job (status STOPPED here)
+	// and resumes it; start and stop answer 409 meanwhile.
+	PausedForDeploy bool `json:"pausedForDeploy,omitempty"`
 }
 
 type GetInferenceIngestionCandidateResponse struct {
@@ -356,10 +371,14 @@ type GetInferenceIngestionCandidateResponse struct {
 	LastRetrievalCheckedAt    uint64   `json:"lastRetrievalCheckedAt"`
 	ProcessingStatus          string   `json:"processingStatus"`
 	ProcessingStatusAt        uint64   `json:"processingStatusAt"`
-	LastDispatchError         string   `json:"lastDispatchError"`
-	LastDispatchAttemptedAt   uint64   `json:"lastDispatchAttemptedAt"`
-	CreatedAt                 uint64   `json:"createdAt"`
-	UpdatedAt                 uint64   `json:"updatedAt"`
+	// Outcome and OutcomeRank are those of the run ProcessingStatus stands
+	// for; both are null without one.
+	Outcome                 *entity.InferenceIngestionProcessingRunOutcome `json:"outcome"`
+	OutcomeRank             *int                                           `json:"outcomeRank"`
+	LastDispatchError       string                                         `json:"lastDispatchError"`
+	LastDispatchAttemptedAt uint64                                         `json:"lastDispatchAttemptedAt"`
+	CreatedAt               uint64                                         `json:"createdAt"`
+	UpdatedAt               uint64                                         `json:"updatedAt"`
 }
 
 type GetModelFeedbackResponse struct {

@@ -80,6 +80,9 @@ type InferenceCommandService struct {
 	PredictDownloadLimits                   PredictDownloadLimits
 	inferenceContainerReadinessTimeout      time.Duration
 	inferenceContainerReadinessPollInterval time.Duration
+	// skipRetryDeadLetters is what the reconciler has done with the dead letters
+	// of retried jobs.
+	skipRetryDeadLetters deadLetterMemory
 	// MedLog records direct /predict executions and internal gateway calls in
 	// the AI usage log. Jobs are logged by the database trigger of migration
 	// 000019. Nil skips it.
@@ -87,6 +90,14 @@ type InferenceCommandService struct {
 	// UpstreamResults resolves additionalMetadata.upstreamRuns of a model that
 	// declares upstreamInputs (docs/upstream-model-inputs.md). Nil skips it.
 	UpstreamResults UpstreamResultResolver
+	// ModelPower counts the predictions on a container, so auto-sleep does not
+	// stop it meanwhile, and is told when an administrator starts, restarts,
+	// stops or removes a container, which ends its wake session. Nil skips it.
+	ModelPower interface {
+		Begin(containerID string) (end func(), ok bool)
+		Hold(ctx context.Context, containerID string) (end func(), ok bool)
+		TakeOver(ctx context.Context, containerID string) (done func(), err error)
+	}
 }
 
 // MedLogRecorder logs model executions in the AI usage log.
@@ -598,6 +609,14 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 	lastEventID := nonEmptyStringPointer(eventID)
 
 	processingRunID := strings.TrimSpace(data.ProcessingRunID)
+	if processingRunID == "" && strings.TrimSpace(data.RetryOfJobID) != "" {
+		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, status, data); err != nil {
+			return types.HandleStudyServiceProcessingCallbackResult{}, err
+		}
+		if processingRunID == "" {
+			return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+		}
+	}
 	if service.RequireProcessingRunID && processingRunID == "" {
 		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
 	}
@@ -719,69 +738,39 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
 	}
 
-	if processingRunID != "" {
-		transition, transitionErr := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
-			ctx,
-			repositoryTypes.ApplyInferenceIngestionProcessingTransition{
-				TenantID:          candidate.TenantID,
-				ProcessingRunID:   processingRunID,
-				ExecutionID:       existing.ID,
-				CandidateID:       candidate.ID,
-				ModelName:         modelName,
-				Status:            status,
-				ModelVersion:      modelVersion,
-				Modality:          modality,
-				StudyServiceJobID: studyServiceJobID,
-				ErrorMessage:      errorMessage,
-				SkipReason:        data.SkipReason,
-				EventID:           lastEventID,
-				EventSequence:     data.Sequence,
-				StartedAt:         data.StartedAt,
-				CompletedAt:       data.CompletedAt,
-			},
-		)
-		if transitionErr != nil {
-			return types.HandleStudyServiceProcessingCallbackResult{}, transitionErr
-		}
-		if transition.Changed {
-			service.publishCommittedWorklistNotification(ctx, transition)
-		}
-		return types.HandleStudyServiceProcessingCallbackResult{Outcome: transition.Outcome}, nil
+	// A callback without a run ID (legacy) goes through the same transition, on
+	// whatever run the execution it found belongs to.
+	executionRunID := processingRunID
+	if executionRunID == "" {
+		executionRunID = trimmedPointerValue(existing.ProcessingRunID)
 	}
-
-	if existing.Status == status && !orderedEvent {
-		log.Printf("[Ingestion callback] ignoring replayed callback candidate_id=%s model_name=%s request_id=%s status=%s",
-			candidate.ID,
-			modelName,
-			strings.TrimSpace(data.RequestID),
-			status,
-		)
-		if err := service.recalculateProcessingRunForExecution(ctx, candidate, existing); err != nil {
-			return types.HandleStudyServiceProcessingCallbackResult{}, err
-		}
-		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "replayed"}, nil
-	}
-
-	err = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-		ID:                existing.ID,
-		Status:            status,
-		ModelVersion:      modelVersion,
-		Modality:          modality,
-		StudyServiceJobID: studyServiceJobID,
-		ErrorMessage:      errorMessage,
-		LastEventID:       lastEventID,
-		LastEventSequence: data.Sequence,
-		StartedAt:         data.StartedAt,
-		CompletedAt:       data.CompletedAt,
-	})
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:          candidate.TenantID,
+			ProcessingRunID:   executionRunID,
+			ExecutionID:       existing.ID,
+			CandidateID:       candidate.ID,
+			ModelName:         modelName,
+			Status:            status,
+			ModelVersion:      modelVersion,
+			Modality:          modality,
+			StudyServiceJobID: studyServiceJobID,
+			ErrorMessage:      errorMessage,
+			SkipReason:        data.SkipReason,
+			EventID:           lastEventID,
+			EventSequence:     data.Sequence,
+			StartedAt:         data.StartedAt,
+			CompletedAt:       data.CompletedAt,
+		},
+	)
 	if err != nil {
 		return types.HandleStudyServiceProcessingCallbackResult{}, err
 	}
-	if err := service.recalculateProcessingRunForExecution(ctx, candidate, existing); err != nil {
-		return types.HandleStudyServiceProcessingCallbackResult{}, err
+	if transition.Changed && executionRunID != "" {
+		service.publishCommittedWorklistNotification(ctx, transition)
 	}
-
-	return types.HandleStudyServiceProcessingCallbackResult{Outcome: "applied"}, nil
+	return types.HandleStudyServiceProcessingCallbackResult{Outcome: transition.Outcome}, nil
 }
 
 func (service *InferenceCommandService) publishCommittedWorklistNotification(
@@ -820,6 +809,7 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 		Trigger:           transition.Run.RunTrigger,
 		Phase:             transition.Run.Phase,
 		Outcome:           transition.Run.Outcome,
+		OutcomeRank:       entity.ProcessingRunOutcomeRank(transition.Run.Phase, transition.Run.Outcome),
 		AttentionRequired: transition.Run.AttentionRequired,
 		AttentionReasons:  attentionReasons,
 		ExpectedModels:    transition.Counts.Expected,
@@ -888,18 +878,6 @@ func processingCallbackMatchesExecution(
 	return !callbackPointerMismatch(modelVersion, execution.ModelVersion) &&
 		!callbackModalityMismatch(modality, execution.Modality) &&
 		!callbackPointerMismatch(studyServiceJobID, execution.StudyServiceJobID)
-}
-
-func (service *InferenceCommandService) recalculateProcessingRunForExecution(ctx context.Context, candidate entity.InferenceIngestionCandidate, execution entity.InferenceIngestionProcessingJob) error {
-	if execution.ProcessingRunID == nil || strings.TrimSpace(*execution.ProcessingRunID) == "" {
-		return nil
-	}
-
-	_, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID:        candidate.TenantID,
-		ProcessingRunID: *execution.ProcessingRunID,
-	})
-	return err
 }
 
 // normalizeRegistrationImage accepts an image from any of the comma-separated
@@ -1586,7 +1564,7 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionReconciliationW
 		default:
 		}
 
-		attempted, repaired, reconcileErr := service.reconcileProcessingRun(ctx, run, now, config, &metrics.Redispatched)
+		attempted, repaired, reconcileErr := service.reconcileProcessingRun(ctx, run, now, config, &metrics)
 		if !attempted {
 			continue
 		}
@@ -1630,7 +1608,8 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionReconciliationW
 		}
 	}
 
-	return nil
+	service.adoptUnreportedSkipRetries(ctx)
+	return ctx.Err()
 }
 
 func (service *InferenceCommandService) reconcileProcessingRun(
@@ -1638,7 +1617,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	run entity.InferenceIngestionProcessingRun,
 	now time.Time,
 	config processingReconciliationConfig,
-	redispatched *int,
+	metrics *ProcessingReconciliationCycleMetrics,
 ) (bool, bool, error) {
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, run.TenantID, run.ID)
 	if err != nil {
@@ -1662,6 +1641,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	}
 
 	repaired := false
+	findings := processingReconciliationAttentionFindings{}
 	for _, target := range targets {
 		jobID := strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID))
 		if jobID == "" {
@@ -1677,15 +1657,17 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			unresolvedTargets[reconciliationExecutionKey(target.CandidateID, target.ModelName)] = target
 			continue
 		}
-		if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-			return true, repaired, service.markProcessingRunStateConflict(ctx, run, correlationErr)
+		applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+		var conflictErr *processingReconciliationStateConflictError
+		if errors.As(applyErr, &conflictErr) {
+			applied, applyErr = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, &findings, metrics)
 		}
-		callbackResult, callbackErr := service.handleReconciledStudyServiceJob(ctx, run, target, job)
-		if callbackErr != nil {
-			return true, repaired, callbackErr
+		if applyErr != nil {
+			return true, repaired, applyErr
 		}
-		if callbackResult.Outcome == "applied" {
+		if applied {
 			repaired = true
+			service.adoptSkipRetriesAfter(ctx, run.TenantID, target.CandidateID, job)
 		}
 	}
 
@@ -1700,15 +1682,17 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			if !expected {
 				continue
 			}
-			if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-				return true, repaired, service.markProcessingRunStateConflict(ctx, run, correlationErr)
+			applied, applyErr := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+			var conflictErr *processingReconciliationStateConflictError
+			if errors.As(applyErr, &conflictErr) {
+				applied, applyErr = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, &findings, metrics)
 			}
-			callbackResult, callbackErr := service.handleReconciledStudyServiceJob(ctx, run, target, job)
-			if callbackErr != nil {
-				return true, repaired, callbackErr
+			if applyErr != nil {
+				return true, repaired, applyErr
 			}
-			if callbackResult.Outcome == "applied" {
+			if applied {
 				repaired = true
+				service.adoptSkipRetriesAfter(ctx, run.TenantID, target.CandidateID, job)
 			}
 			delete(unresolvedTargets, key)
 		}
@@ -1718,7 +1702,6 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 		appendFallbackTarget(target)
 	}
 
-	findings := processingReconciliationAttentionFindings{}
 	for candidateID, candidateTargets := range fallbackTargetsByCandidate {
 		candidate, candidateErr := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionCandidateByID(candidateID)
 		if candidateErr != nil {
@@ -1728,12 +1711,10 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 			return true, repaired, fmt.Errorf("reconciliation candidate tenant mismatch for run %s", run.ID)
 		}
 
-		matched, candidateRepaired, reconcileErr := service.reconcileProcessingRunCandidate(ctx, run, candidate, candidateTargets)
+		matched, candidateRepaired, reconcileErr := service.reconcileProcessingRunCandidate(
+			ctx, run, candidate, candidateTargets, now, config, &findings, metrics,
+		)
 		if reconcileErr != nil {
-			var conflictErr *processingReconciliationStateConflictError
-			if errors.As(reconcileErr, &conflictErr) {
-				return true, repaired, service.markProcessingRunStateConflict(ctx, run, conflictErr.Unwrap())
-			}
 			return true, repaired, reconcileErr
 		}
 		repaired = repaired || candidateRepaired
@@ -1747,9 +1728,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				// leaving the study waiting for an operator.
 				recovery := service.redispatchOrphanedExecution(run, candidate, target, now, config)
 				if recovery.Started {
-					if redispatched != nil {
-						*redispatched++
-					}
+					metrics.Redispatched++
 					continue
 				}
 				if recovery.ShouldClose {
@@ -1757,8 +1736,23 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 					if closeErr != nil {
 						return true, repaired, closeErr
 					}
+					if closed {
+						metrics.ClosedStuck++
+						processingExecutionStuckCloses.Add(fmt.Sprintf("reason=%s,from=%s", strings.ToLower(string(recovery.SkipReason)), target.Status), 1)
+					}
 					repaired = repaired || closed
 					continue
+				}
+				if neverSentCloseDue(run, candidate, target, now, config) {
+					closed, closeErr := service.closeStuckExecution(ctx, run, target, now, stuckExecutionNeverSent, metrics)
+					if closeErr != nil {
+						return true, repaired, closeErr
+					}
+					if closed {
+						findings.DispatchFailed = true
+						repaired = true
+						continue
+					}
 				}
 				if target.Status == entity.InferenceIngestionProcessingJobStatusPending {
 					log.Printf("[Ingestion reconciliation worker] pending execution not re-dispatched processing_run_id=%s execution_id=%s candidate_id=%s reason=%q",
@@ -1766,6 +1760,16 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				}
 				findings.ExpectedJobMissing = true
 			} else {
+				if missingJobCloseDue(run, target, now, config) {
+					closed, closeErr := service.closeStuckExecution(ctx, run, target, now, stuckExecutionJobMissing, metrics)
+					if closeErr != nil {
+						return true, repaired, closeErr
+					}
+					if closed {
+						repaired = true
+						continue
+					}
+				}
 				findings.StudyServiceJobMissing = true
 				findings.MissingStudyServiceJobIDs = append(
 					findings.MissingStudyServiceJobIDs, strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)),
@@ -1780,7 +1784,13 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 	}
 	findings.CallbackDeadLettered = processingRunHasCallbackDeadLetter(run, targets, deadLetters)
 
-	return true, repaired, service.syncProcessingRunReconciliationAttention(ctx, run, now, findings)
+	if err = service.syncProcessingRunReconciliationAttention(ctx, run, now, findings); err != nil && findings.Unresolved != nil {
+		return true, repaired, fmt.Errorf("%w; cannot record it: %v", findings.Unresolved, err)
+	}
+	if err == nil {
+		err = findings.Unresolved
+	}
+	return true, repaired, err
 }
 
 func reconciliationExecutionKey(candidateID, modelName string) string {
@@ -1816,6 +1826,10 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 	run entity.InferenceIngestionProcessingRun,
 	candidate entity.InferenceIngestionCandidate,
 	targets []entity.InferenceIngestionProcessingJob,
+	now time.Time,
+	config processingReconciliationConfig,
+	findings *processingReconciliationAttentionFindings,
+	metrics *ProcessingReconciliationCycleMetrics,
 ) (map[string]struct{}, bool, error) {
 	jobs, err := service.ProcessingDispatcherInterface.GetJobsByCandidate(ctx, candidate.TenantID, candidate.ID)
 	if err != nil {
@@ -1849,24 +1863,31 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 		if !expected {
 			continue
 		}
-		if correlationErr := validateReconciledStudyServiceJob(run, target, job); correlationErr != nil {
-			return matched, repaired, &processingReconciliationStateConflictError{cause: correlationErr}
-		}
 		matched[key] = struct{}{}
 
-		result, err := service.handleReconciledStudyServiceJob(ctx, run, target, job)
+		applied, err := service.applyReconciledStudyServiceJob(ctx, run, target, job)
+		var conflictErr *processingReconciliationStateConflictError
+		if errors.As(err, &conflictErr) {
+			applied, err = service.resolveReconciliationConflict(ctx, run, conflictErr, now, config, findings, metrics)
+		}
 		if err != nil {
 			return matched, repaired, err
 		}
-		if result.Outcome == "applied" {
+		if applied {
 			repaired = true
 		}
 	}
+	_ = service.adoptSkipRetries(ctx, candidate.TenantID, candidate.ID, jobs)
 
 	return matched, repaired, nil
 }
 
 type processingReconciliationAttentionFindings struct {
+	// StateConflict is a study-service job that could not be applied to its
+	// execution; Unresolved is the first one whose execution is still open.
+	StateConflict          error
+	Unresolved             error
+	DispatchFailed         bool
 	ExpectedJobMissing     bool
 	StudyServiceJobMissing bool
 	// MissingStudyServiceJobIDs are the jobs study-service no longer knows;
@@ -1882,6 +1903,11 @@ func (service *InferenceCommandService) closeUnrecoverableOrphanedExecution(
 	now time.Time,
 	recovery orphanedExecutionRecoveryResult,
 ) (bool, error) {
+	release, claimed := claimUndispatchedExecution(run, execution)
+	if !claimed {
+		return false, nil
+	}
+	defer release()
 	message := strings.TrimSpace(recovery.Reason)
 	skipReason := entity.InferenceIngestionProcessingJobSkipReason{
 		Code:    recovery.SkipReason,
@@ -1914,8 +1940,35 @@ func (service *InferenceCommandService) closeUnrecoverableOrphanedExecution(
 	return true, nil
 }
 
+// processingReconciliationStateConflictError is a study-service job that
+// cannot be applied to its execution.
 type processingReconciliationStateConflictError struct {
-	cause error
+	cause     error
+	execution entity.InferenceIngestionProcessingJob
+	// rejected: the job names the right run, but its content was refused as a
+	// callback payload.
+	rejected bool
+}
+
+// applyReconciledStudyServiceJob applies the state study-service reports for
+// an execution's job and reports whether it changed the execution.
+func (service *InferenceCommandService) applyReconciledStudyServiceJob(
+	ctx context.Context,
+	run entity.InferenceIngestionProcessingRun,
+	execution entity.InferenceIngestionProcessingJob,
+	job types.StudyServiceJob,
+) (bool, error) {
+	if err := validateReconciledStudyServiceJob(run, execution, job); err != nil {
+		return false, &processingReconciliationStateConflictError{cause: err, execution: execution}
+	}
+	result, err := service.handleReconciledStudyServiceJob(ctx, run, execution, job)
+	if err != nil {
+		if err.Error() == apiError.InvalidPayload {
+			return false, &processingReconciliationStateConflictError{cause: err, execution: execution, rejected: true}
+		}
+		return false, err
+	}
+	return result.Outcome == repositoryTypes.ProcessingTransitionOutcomeApplied, nil
 }
 
 func (err *processingReconciliationStateConflictError) Error() string {
@@ -1987,7 +2040,9 @@ func validateReconciledStudyServiceJob(
 	if candidateID := strings.TrimSpace(trimmedPointerValue(job.CandidateID)); candidateID != "" && candidateID != strings.TrimSpace(execution.CandidateID) {
 		return fmt.Errorf("reconciliation job %s candidate mismatch", strings.TrimSpace(job.JobID))
 	}
-	if strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) {
+	// A model renamed in study-service keeps the job the execution is bound to.
+	if strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) &&
+		(!execution.HasStudyServiceJob() || strings.TrimSpace(job.JobID) != strings.TrimSpace(*execution.StudyServiceJobID)) {
 		return fmt.Errorf("reconciliation job %s model mismatch", strings.TrimSpace(job.JobID))
 	}
 	if tenantID := strings.TrimSpace(trimmedPointerValue(job.TenantID)); tenantID != "" && tenantID != strings.TrimSpace(run.TenantID) {
@@ -2004,13 +2059,16 @@ func isReusedAutomaticStudyServiceJob(
 	if run.RunTrigger != entity.InferenceIngestionProcessingRunTriggerAuto ||
 		strings.TrimSpace(trimmedPointerValue(execution.StudyServiceJobID)) == "" ||
 		strings.TrimSpace(trimmedPointerValue(execution.StudyServiceJobID)) != strings.TrimSpace(job.JobID) ||
-		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
-		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) {
+		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) {
 		return false
 	}
 	jobTenantID := strings.TrimSpace(trimmedPointerValue(job.TenantID))
 	return jobTenantID == "" || jobTenantID == strings.TrimSpace(run.TenantID)
 }
+
+// studyServiceJobStatusRetryWait is a study-service job state that its
+// callbacks report as running but its job listing may show as it is.
+const studyServiceJobStatusRetryWait = "retry_wait"
 
 func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 	ctx context.Context,
@@ -2024,21 +2082,10 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		processingRunID = run.ID
 		processingExecutionID = execution.ID
 	}
-	result, err := service.HandleStudyServiceProcessingCallback(ctx, types.HandleStudyServiceProcessingCallback{
-		CandidateID:           strings.TrimSpace(execution.CandidateID),
-		RequestID:             fmt.Sprintf("reconcile:%s:%s", strings.TrimSpace(execution.CandidateID), strings.TrimSpace(job.JobID)),
-		ProcessingRunID:       processingRunID,
-		ProcessingExecutionID: processingExecutionID,
-		StudyInstanceUID:      strings.TrimSpace(job.StudyInstanceUID),
-		ModelName:             strings.TrimSpace(job.ModelName),
-		ModelVersion:          trimmedPointerValue(job.ModelVersion),
-		Modality:              strings.TrimSpace(job.Modality),
-		Status:                strings.TrimSpace(job.Status),
-		ErrorMessage:          job.ErrorMessage,
-		StudyServiceJobID:     strings.TrimSpace(job.JobID),
-		StartedAt:             job.StartedAt,
-		CompletedAt:           job.CompletedAt,
-	})
+	callback := reconciledStudyServiceCallback(strings.TrimSpace(execution.CandidateID), job)
+	callback.ProcessingRunID = processingRunID
+	callback.ProcessingExecutionID = processingExecutionID
+	result, err := service.HandleStudyServiceProcessingCallback(ctx, callback)
 	if err != nil {
 		return types.HandleStudyServiceProcessingCallbackResult{}, err
 	}
@@ -2053,6 +2100,32 @@ func (service *InferenceCommandService) handleReconciledStudyServiceJob(
 		job.Status,
 	)
 	return result, nil
+}
+
+// reconciledStudyServiceCallback is the callback study-service would send for
+// the listed state of a job, without the run of the job.
+func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJob) types.HandleStudyServiceProcessingCallback {
+	status := strings.TrimSpace(job.Status)
+	if status == studyServiceJobStatusRetryWait {
+		// Between two attempts: to the gateway the model is still running.
+		status = string(entity.InferenceIngestionProcessingJobStatusRunning)
+	}
+	return types.HandleStudyServiceProcessingCallback{
+		CandidateID:       candidateID,
+		TenantID:          trimmedPointerValue(job.TenantID),
+		RequestID:         fmt.Sprintf("reconcile:%s:%s", candidateID, strings.TrimSpace(job.JobID)),
+		RetryOfJobID:      trimmedPointerValue(job.RetryOfJobID),
+		JobCreatedAt:      job.CreatedAt,
+		StudyInstanceUID:  strings.TrimSpace(job.StudyInstanceUID),
+		ModelName:         strings.TrimSpace(job.ModelName),
+		ModelVersion:      trimmedPointerValue(job.ModelVersion),
+		Modality:          strings.TrimSpace(job.Modality),
+		Status:            status,
+		ErrorMessage:      job.ErrorMessage,
+		StudyServiceJobID: strings.TrimSpace(job.JobID),
+		StartedAt:         job.StartedAt,
+		CompletedAt:       job.CompletedAt,
+	}
 }
 
 var reconciliationManagedAttentionReasonCodes = []string{
@@ -2089,11 +2162,20 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 		configuredProcessingReconciliation(),
 	)
 	reasons := entity.InferenceIngestionProcessingRunAttentionReasons{}
+	if findings.StateConflict != nil {
+		reasons = append(reasons, entity.InferenceIngestionProcessingRunAttentionReason{
+			Code:    entity.InferenceIngestionProcessingRunAttentionStateConflict,
+			Message: stringPointer(findings.StateConflict.Error()),
+		})
+	}
 	for _, target := range evaluation.StaleExecutions {
 		reasons = appendReconciliationReason(reasons, target.ReasonCode)
 	}
 	if len(currentExecutions) == 0 && currentRun.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal {
 		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionEmptyModelPlan)
+	}
+	if findings.DispatchFailed {
+		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionDispatchFailed)
 	}
 	if findings.ExpectedJobMissing {
 		reasons = appendReconciliationReason(reasons, entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
@@ -2117,25 +2199,6 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 		AttentionReasonCodesToRemove: reconciliationManagedAttentionReasonCodes,
 	})
 	return err
-}
-
-func (service *InferenceCommandService) markProcessingRunStateConflict(
-	ctx context.Context,
-	run entity.InferenceIngestionProcessingRun,
-	conflictErr error,
-) error {
-	_, attentionErr := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID:        run.TenantID,
-		ProcessingRunID: run.ID,
-		AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-			Code:    entity.InferenceIngestionProcessingRunAttentionStateConflict,
-			Message: stringPointer(conflictErr.Error()),
-		}},
-	})
-	if attentionErr != nil {
-		return fmt.Errorf("%w; cannot mark state conflict: %v", conflictErr, attentionErr)
-	}
-	return conflictErr
 }
 
 func removeProcessingRunAttentionReasons(
@@ -2500,6 +2563,13 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 
 	resolvedJob, readinessErr := service.resolveCurrentIngestionModel(ctx, job)
 	if readinessErr == nil {
+		// Until the dispatch is recorded: auto-sleep must not stop the container
+		// between its readiness check and the run.
+		var endUse func()
+		endUse, readinessErr = service.holdModel(ctx, resolvedJob.ContainerID)
+		defer endUse()
+	}
+	if readinessErr == nil {
 		readinessErr = service.ensureResolvedInferenceContainerReady(ctx, resolvedJob)
 	}
 	if readinessErr != nil {
@@ -2754,28 +2824,55 @@ func (service *InferenceCommandService) recordKnownProcessingExecutionDispatchFa
 	if processingRunID == "" || processingExecutionID == "" {
 		return
 	}
-	if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(
-		repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID: processingExecutionID, Status: entity.InferenceIngestionProcessingJobStatusFailed,
-			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:     nonEmptyStringPointer(canonicalStudyServiceModality(job.DICOMModality)),
-			ErrorMessage: stringPointer(dispatchErr.Error()),
+	job.ModelName = strings.TrimSpace(job.ModelName) // as shouldDispatchCommittedProcessingExecution looks it up
+	service.failPendingExecution(
+		ctx, candidate, job, processingRunID, processingExecutionID, canonicalStudyServiceModality(job.DICOMModality),
+		dispatchErr, entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
+	)
+}
+
+// failPendingExecution ends an execution study-service never accepted. An
+// execution that is no longer pending (a callback, a cancellation or the
+// expiry came first) keeps its state.
+func (service *InferenceCommandService) failPendingExecution(
+	ctx context.Context,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	processingRunID, executionID, modality string,
+	dispatchErr error,
+	attentionReasonCode string,
+) {
+	pending := entity.InferenceIngestionProcessingJobStatusPending
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:        candidate.TenantID,
+			ProcessingRunID: processingRunID,
+			ExecutionID:     executionID,
+			CandidateID:     candidate.ID,
+			ModelName:       job.ModelName,
+			Status:          entity.InferenceIngestionProcessingJobStatusFailed,
+			ExpectedStatus:  &pending,
+			ModelVersion:    nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+			Modality:        nonEmptyStringPointer(strings.TrimSpace(modality)),
+			ErrorMessage:    stringPointer(dispatchErr.Error()),
+			AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
+				Code: attentionReasonCode,
+			}},
 		},
-	); err != nil {
-		log.Printf("[Ingestion dispatch] cannot fail known pre-dispatch execution candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
-			candidate.ID, processingRunID, processingExecutionID, err,
-		)
+	)
+	if err != nil {
+		log.Printf("[Ingestion dispatch] cannot fail execution candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
+			candidate.ID, processingRunID, executionID, err)
 		return
 	}
-	if _, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-		TenantID: candidate.TenantID, ProcessingRunID: processingRunID,
-		AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-			Code: entity.InferenceIngestionProcessingRunAttentionDispatchFailed,
-		}},
-	}); err != nil {
-		log.Printf("[Ingestion dispatch] cannot aggregate known pre-dispatch failure candidate_id=%s processing_run_id=%s execution_id=%s err=%v",
-			candidate.ID, processingRunID, processingExecutionID, err,
-		)
+	if !transition.Changed {
+		log.Printf("[Ingestion dispatch] dispatch failure not recorded, execution already moved on candidate_id=%s processing_run_id=%s execution_id=%s status=%s",
+			candidate.ID, processingRunID, executionID, transition.Execution.Status)
+		return
+	}
+	if processingRunID != "" {
+		service.publishCommittedWorklistNotification(ctx, transition)
 	}
 }
 
@@ -2832,17 +2929,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 		if err != nil {
 			return fmt.Errorf("cannot load correlated queued execution: %w", err)
 		}
-		if !existing.Status.CanTransitionTo(entity.InferenceIngestionProcessingJobStatusQueued) {
-			return nil
-		}
-		if err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		}); err != nil {
+		if err := service.recordAcceptedDispatch(
+			ctx, candidate, job, processingRunID, existing.ID, dispatchRequest.Modality, studyServiceJobID,
+		); err != nil {
 			return fmt.Errorf("cannot persist correlated queued execution: %w", err)
 		}
 		return nil
@@ -2868,18 +2957,9 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 			return fmt.Errorf("cannot load duplicate queued processing dispatch: %w", queryErr)
 		}
 
-		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			return nil
-		}
-
-		updateErr := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:                existing.ID,
-			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
-			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:          nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			StudyServiceJobID: &studyServiceJobID,
-			ErrorMessage:      nil,
-		})
+		updateErr := service.recordAcceptedDispatch(
+			ctx, candidate, job, trimmedPointerValue(existing.ProcessingRunID), existing.ID, dispatchRequest.Modality, studyServiceJobID,
+		)
 		if updateErr != nil {
 			return fmt.Errorf("cannot update duplicate queued processing dispatch: %w", updateErr)
 		}
@@ -2887,6 +2967,38 @@ func (service *InferenceCommandService) recordQueuedProcessingDispatch(ctx conte
 	}
 
 	return fmt.Errorf("cannot persist queued processing dispatch: %w", err)
+}
+
+// recordAcceptedDispatch queues an execution study-service accepted. The job's
+// own callbacks can arrive first: the execution then keeps the later state.
+func (service *InferenceCommandService) recordAcceptedDispatch(
+	ctx context.Context,
+	candidate entity.InferenceIngestionCandidate,
+	job entity.InferenceIngestionJob,
+	processingRunID, executionID, modality, studyServiceJobID string,
+) error {
+	transition, err := service.InferenceProcessingRunRepositoryInterface.ApplyProcessingRunExecutionTransition(
+		ctx,
+		repositoryTypes.ApplyInferenceIngestionProcessingTransition{
+			TenantID:          candidate.TenantID,
+			ProcessingRunID:   processingRunID,
+			ExecutionID:       executionID,
+			CandidateID:       candidate.ID,
+			ModelName:         job.ModelName,
+			Status:            entity.InferenceIngestionProcessingJobStatusQueued,
+			ModelVersion:      nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+			Modality:          nonEmptyStringPointer(strings.TrimSpace(modality)),
+			StudyServiceJobID: &studyServiceJobID,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if transition.Outcome == repositoryTypes.ProcessingTransitionOutcomeIgnored {
+		log.Printf("[Ingestion dispatch] accepted dispatch did not queue the execution, it already moved on candidate_id=%s processing_run_id=%s execution_id=%s study_service_job_id=%s status=%s",
+			candidate.ID, processingRunID, executionID, studyServiceJobID, transition.Execution.Status)
+	}
+	return nil
 }
 
 func (service *InferenceCommandService) markProcessingRunDispatchAttention(ctx context.Context, tenantID, processingRunID string) error {
@@ -3041,36 +3153,9 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 		if existing.Status != entity.InferenceIngestionProcessingJobStatusPending {
 			return
 		}
-		transitioned, err := service.InferenceProcessingRunRepositoryInterface.FailPendingProcessingRunExecution(
-			ctx,
-			repositoryTypes.FailPendingInferenceIngestionProcessingJob{
-				ID:              existing.ID,
-				ProcessingRunID: processingRunID,
-				CandidateID:     candidate.ID,
-				TenantID:        candidate.TenantID,
-				ModelName:       job.ModelName,
-				ModelVersion:    nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-				Modality:        nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-				ErrorMessage:    stringPointer(dispatchErr.Error()),
-			},
+		service.failPendingExecution(
+			ctx, candidate, job, processingRunID, existing.ID, dispatchRequest.Modality, dispatchErr, attentionReasonCode,
 		)
-		if err != nil {
-			log.Printf("[Ingestion dispatch] cannot update correlated failed execution candidate_id=%s processing_run_id=%s model_name=%s err=%v",
-				candidate.ID, processingRunID, job.ModelName, err)
-			return
-		}
-		if !transitioned {
-			return
-		}
-		if _, err := service.RecalculateStudyProcessingRun(ctx, types.RecalculateStudyProcessingRun{
-			TenantID: candidate.TenantID, ProcessingRunID: processingRunID,
-			AttentionReasonsToAdd: entity.InferenceIngestionProcessingRunAttentionReasons{{
-				Code: attentionReasonCode,
-			}},
-		}); err != nil {
-			log.Printf("[Ingestion dispatch] cannot aggregate correlated failed execution candidate_id=%s processing_run_id=%s model_name=%s err=%v",
-				candidate.ID, processingRunID, job.ModelName, err)
-		}
 		return
 	}
 
@@ -3099,24 +3184,9 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 			return
 		}
 
-		if existing.Status != entity.InferenceIngestionProcessingJobStatusFailed && existing.StudyServiceJobID != nil {
-			return
-		}
-
-		updateErr := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionProcessingJob(repositoryTypes.UpdateInferenceIngestionProcessingJob{
-			ID:           existing.ID,
-			Status:       entity.InferenceIngestionProcessingJobStatusFailed,
-			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
-			Modality:     nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
-			ErrorMessage: stringPointer(dispatchErr.Error()),
-		})
-		if updateErr != nil {
-			log.Printf("[Ingestion dispatch] cannot update duplicate failed processing dispatch candidate_id=%s ingestion_job_id=%s err=%v",
-				candidate.ID,
-				job.ID,
-				updateErr,
-			)
-		}
+		service.failPendingExecution(
+			ctx, candidate, job, trimmedPointerValue(existing.ProcessingRunID), existing.ID, dispatchRequest.Modality, dispatchErr, attentionReasonCode,
+		)
 		return
 	}
 
@@ -3535,6 +3605,11 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	// TODO: remove this
 	predictionStartTime := time.Now()
 
+	endUse, err := service.beginModelUse(containerID)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	defer endUse()
 	payload := service.newPredictPayloadBudget()
 	defer payload.close()
 	predictRequest, containerName, err := service.generateInferenceModelPredictRequest(ctx, tenantID, containerID, data, payload)
@@ -3674,6 +3749,32 @@ func (service *InferenceCommandService) predictInferenceModelWithQuota(
 	return predictionResult, nil
 }
 
+// beginModelUse marks a use of a container for auto-sleep. It is refused while
+// auto-sleep is stopping that container.
+func (service *InferenceCommandService) beginModelUse(containerID string) (end func(), err error) {
+	if service.ModelPower == nil {
+		return func() {}, nil
+	}
+	end, ok := service.ModelPower.Begin(containerID)
+	if !ok {
+		return end, errors.New(apiError.ModelGoingToSleep)
+	}
+	return end, nil
+}
+
+// holdModel marks a use of a container for a run that is already accepted. It
+// waits for the end of an auto-sleep stop instead of failing the run.
+func (service *InferenceCommandService) holdModel(ctx context.Context, containerID string) (end func(), err error) {
+	if service.ModelPower == nil {
+		return func() {}, nil
+	}
+	end, ok := service.ModelPower.Hold(ctx, strings.TrimSpace(containerID))
+	if !ok {
+		return end, errors.New(apiError.ModelGoingToSleep)
+	}
+	return end, nil
+}
+
 // PredictPreparedInferenceModel authorizes an internal prepared request against
 // the tenant's model registry before using the same predictor as user traffic.
 func (service *InferenceCommandService) PredictPreparedInferenceModel(
@@ -3712,6 +3813,13 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	if containerID == "" || containerName == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
 	}
+	// Counted under the resolved ID: a name or a pinned deployment can mean
+	// another container than the reference suggests.
+	endUse, err := service.beginModelUse(containerID)
+	if err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
+	defer endUse()
 
 	if execution != nil {
 		execution.source.ContainerName = containerName
@@ -3817,7 +3925,12 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 	if !preparedCanonicalContainerID.MatchString(inferenceModel.ContainerID) {
 		return errors.New(apiError.MissingRecord)
 	}
-	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, service.DockerSDKInterface.RemoveContainer); err != nil {
+	if err = service.withDrainedContainer(ctx, inferenceModel.ContainerID, func(ctx context.Context, id string) error {
+		// A session that cannot be ended now ends when its container is gone.
+		done, _ := service.takeOverModel(ctx, id)
+		defer done()
+		return service.DockerSDKInterface.RemoveContainer(ctx, id)
+	}); err != nil {
 		return err
 	}
 
@@ -3837,8 +3950,8 @@ func (service *InferenceCommandService) RemoveInferenceModel(ctx context.Context
 }
 
 // RemoveInferenceIngestionJob removes an inference ingestion job
-func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, ID string) error {
-	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(ID)
+func (service *InferenceCommandService) RemoveInferenceIngestionJob(ctx context.Context, tenantID, ID string) error {
+	err := service.InferenceCommandRepositoryInterface.DeleteInferenceIngestionJob(tenantID, ID)
 	if err != nil {
 		return err
 	}
@@ -3856,10 +3969,12 @@ func (service *InferenceCommandService) RemoveOnboardingModelQuestionnaireAnswer
 	return nil
 }
 
-// RemoveModelFeedback removes model feedback
+// RemoveModelFeedback withdraws the vote of a user on one report. Withdrawing
+// a vote that is not there succeeds: the second click of two asks for nothing
+// more. Older duplicates go too, or the next read would show one of them; a
+// vote on another registration of the model is not a duplicate.
 func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context, data types.RemoveModelFeedback) error {
-	// get model feedback
-	modelFeedback, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackByUserModelID(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
+	votes, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbacksOfReport(ctx, repositoryTypes.GetModelFeedbackByUserModelID{
 		TenantID:    data.TenantID,
 		UserID:      data.UserID,
 		ModelID:     data.ModelID,
@@ -3868,32 +3983,27 @@ func (service *InferenceCommandService) RemoveModelFeedback(ctx context.Context,
 	if err != nil {
 		return err
 	}
-
-	// delete model feedback
-	err = service.InferenceCommandRepositoryInterface.DeleteModelFeedback(ctx, modelFeedback.ID)
-	if err != nil {
-		return err
-	}
-	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
-		FeedbackID: modelFeedback.ID, ExecutionID: modelFeedback.ExecutionID, ProcessingRunID: modelFeedback.RunID,
-		StudyServiceJobID: modelFeedback.StudyServiceJobID, ModelID: data.ModelID,
-		UserID: data.UserID, Rating: "none", Action: "withdrawn",
-	}, data.TenantID)
-
-	// get model feedback answers
-	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, modelFeedback.ID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return err
+	if len(votes) == 0 {
+		return nil
 	}
 
-	// delete model feedback answers
-	for _, modelFeedbackAnswer := range modelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, modelFeedbackAnswer.ID)
-		if err != nil {
-			return err
+	current := votes[0]
+	ids := []string{}
+	for _, vote := range votes {
+		if vote.InferenceModelID == current.InferenceModelID {
+			ids = append(ids, vote.ID)
 		}
 	}
+	withdrawn, err := service.InferenceCommandRepositoryInterface.DeleteModelFeedbacks(ctx, ids)
+	if err != nil || !withdrawn {
+		return err
+	}
 
+	service.recordModelFeedback(ctx, medlog.FeedbackDraft{
+		FeedbackID: current.ID, ExecutionID: current.ExecutionID, ProcessingRunID: current.RunID,
+		StudyServiceJobID: current.StudyServiceJobID, ModelID: data.ModelID,
+		UserID: data.UserID, Rating: "none", Action: "withdrawn",
+	}, data.TenantID)
 	return nil
 }
 
@@ -3903,7 +4013,50 @@ func (service *InferenceCommandService) RestartInferenceModelContainer(ctx conte
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.RestartContainer)
+	var refused error
+	err = service.withDrainedContainer(ctx, containerID, func(ctx context.Context, id string) error {
+		refused = service.startByOperator(ctx, id, service.DockerSDKInterface.RestartContainer, true)
+		return refused
+	})
+	if refused != nil {
+		return refused
+	}
+	return err
+}
+
+// startByOperator starts or restarts a container for an administrator. The
+// model is always on from then: its wake session ends first and nothing wakes,
+// adopts or stops the container until the start is done.
+//
+// When the end of the session cannot be stored, only a new start time protects
+// the container from it. A restart, or the start of a stopped container, gives
+// one; the start of a running container changes nothing and is refused.
+func (service *InferenceCommandService) startByOperator(ctx context.Context, containerID string, start func(context.Context, string) error, restart bool) error {
+	done, err := service.takeOverModel(ctx, containerID)
+	defer done()
+	if err != nil && err.Error() == apiError.ModelGoingToSleep {
+		return err
+	}
+	if err != nil && !restart {
+		info, inspectErr := service.DockerSDKInterface.GetContainerInfo(ctx, containerID)
+		if inspectErr != nil {
+			return errors.New(apiError.DockerError)
+		}
+		if info.Lifecycle != dockerTypes.LifecycleStopped {
+			return err
+		}
+	}
+	if err := start(ctx, containerID); err != nil {
+		return errors.New(apiError.DockerError)
+	}
+	return nil
+}
+
+func (service *InferenceCommandService) takeOverModel(ctx context.Context, containerID string) (done func(), err error) {
+	if service.ModelPower == nil {
+		return func() {}, nil
+	}
+	return service.ModelPower.TakeOver(ctx, containerID)
 }
 
 // activeDeploymentChecker is implemented by the deployment operation manager.
@@ -3947,22 +4100,38 @@ func (service *InferenceCommandService) StartInferenceModelContainer(ctx context
 	if err = service.refuseLifecycleDuringDeployment(ctx); err != nil {
 		return err
 	}
-	err = service.DockerSDKInterface.StartContainer(ctx, containerID)
-	if err != nil {
-		return errors.New(apiError.DockerError)
-	}
-
-	return nil
+	return service.startByOperator(ctx, containerID, service.DockerSDKInterface.StartContainer, false)
 }
 
 // StartInferenceIngestionJob starts an inference ingestion job
-func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusRunning)
+func (service *InferenceCommandService) StartInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusRunning)
+}
+
+// setIngestionJobStatus starts or stops a job of the tenant; a job of another
+// tenant reads as missing. A job paused for a deployment
+// is refused while a deployment runs, which resumes it at the end. When none
+// runs, an interrupted deployment could not resume it and asked for a review:
+// the administrator's choice then ends the pause.
+func (service *InferenceCommandService) setIngestionJobStatus(ctx context.Context, tenantID, jobID string, status entity.InferenceIngestionJobStatus) error {
+	paused := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
+	if paused == nil || paused.Error() != apiError.InferenceIngestionJobPausedForDeploy {
+		return paused
+	}
+	// Read the job before the deployments: see ReleasePausedInferenceIngestionJob.
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(jobID)
 	if err != nil {
 		return err
 	}
-
-	return nil
+	if job.Status != entity.InferenceIngestionJobStatusPausedForDeploy {
+		// The deployment ended in between and gave the job back.
+		return service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(tenantID, jobID, status)
+	}
+	if service.refuseLifecycleDuringDeployment(ctx) != nil {
+		return paused
+	}
+	log.Printf("[ingestion] event=abandoned_pause_released job_id=%s status=%s", jobID, status)
+	return service.InferenceCommandRepositoryInterface.ReleasePausedInferenceIngestionJob(tenantID, jobID, status, job.UpdatedAt)
 }
 
 // StopInferenceModelContainer stops an inference model container
@@ -3971,17 +4140,27 @@ func (service *InferenceCommandService) StopInferenceModelContainer(ctx context.
 	if err != nil {
 		return err
 	}
-	return service.withDrainedContainer(ctx, containerID, service.DockerSDKInterface.StopContainer)
+	var refused error
+	err = service.withDrainedContainer(ctx, containerID, func(ctx context.Context, id string) error {
+		// Before the stop: a wake that is starting the container would
+		// otherwise leave it running after it.
+		done, takeOverErr := service.takeOverModel(ctx, id)
+		defer done()
+		if takeOverErr != nil && takeOverErr.Error() == apiError.ModelGoingToSleep {
+			refused = takeOverErr
+			return refused
+		}
+		return service.DockerSDKInterface.StopContainer(ctx, id)
+	})
+	if refused != nil {
+		return refused
+	}
+	return err
 }
 
 // StopInferenceIngestionJob stops an inference ingestion job
-func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, jobID string) error {
-	err := service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobStatus(jobID, entity.InferenceIngestionJobStatusStopped)
-	if err != nil {
-		return err
-	}
-
-	return nil
+func (service *InferenceCommandService) StopInferenceIngestionJob(ctx context.Context, tenantID, jobID string) error {
+	return service.setIngestionJobStatus(ctx, tenantID, jobID, entity.InferenceIngestionJobStatusStopped)
 }
 
 // UpdateInferenceModel updates an inference model
@@ -4009,6 +4188,7 @@ func (service *InferenceCommandService) UpdateInferenceIngestionJob(ctx context.
 
 	err = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJob(repositoryTypes.UpdateInferenceIngestionJob{
 		ID:                     data.ID,
+		TenantID:               data.TenantID,
 		Modalities:             data.Modalities,
 		RecentWindowMinutes:    jobConfig.RecentWindowMinutes,
 		StabilityMinutes:       jobConfig.StabilityMinutes,
@@ -4044,14 +4224,18 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		ModelID:     data.ModelID,
 		ExecutionID: data.ExecutionID,
 		PreferredID: preferredID,
+
+		InferenceModelID: data.InferenceModelID,
 	})
 	missing := err != nil && err.Error() == apiError.MissingRecord
 	if err != nil && !missing {
 		return err
 	}
-	// The log says "set" for a vote record created now and "changed" for one
-	// that existed, whatever other votes the user has on the model.
-	newVote := false
+	// Every state, also one written by an older version, accepts the same
+	// votes as "no vote"; a withdrawal goes through RemoveModelFeedback.
+	if !entity.NoFeedbackType.CanMoveTo(data.FeedbackType) {
+		return errors.New(apiError.InvalidPayload)
+	}
 
 	if modelFeedbackID != nil {
 		if missing {
@@ -4067,12 +4251,24 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		existingID := existing.ID
 		modelFeedbackID = &existingID
 	} else {
-		modelFeedbackIDStr := generateID()
-		modelFeedbackID = &modelFeedbackIDStr
-		newVote = true
+		// Two first clicks at the same time both come here: the same id makes
+		// the second an update of the first.
+		documentID := entity.ModelFeedbackDocumentID(data.TenantID, data.UserID, data.InferenceModelID, data.ModelID, data.ExecutionID)
+		modelFeedbackID = &documentID
 	}
 
-	err = service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
+	answers := make([]repositoryTypes.AddModelFeedbackAnswer, len(data.ModelFeedbackAnswers))
+	for i, answer := range data.ModelFeedbackAnswers {
+		answers[i] = repositoryTypes.AddModelFeedbackAnswer{
+			ID:                     entity.ModelFeedbackAnswerDocumentID(*modelFeedbackID, answer.QuestionnaireID, i),
+			ModelFeedbackID:        *modelFeedbackID,
+			QuestionnaireID:        answer.QuestionnaireID,
+			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
+			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
+			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
+		}
+	}
+	created, err := service.InferenceCommandRepositoryInterface.UpsertModelFeedback(ctx, repositoryTypes.UpsertModelFeedback{
 		ID:                *modelFeedbackID,
 		TenantID:          data.TenantID,
 		InferenceModelID:  data.InferenceModelID,
@@ -4082,43 +4278,16 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 		RunID:             data.RunID,
 		ExecutionID:       data.ExecutionID,
 		StudyServiceJobID: data.StudyServiceJobID,
+		Answers:           answers,
 	})
 	if err != nil {
 		return err
 	}
 
-	// delete exiting feedback answers
-	// get model feedback answers
-	modelFeedbackAnswers, err := service.InferenceQueryRepositoryInterface.SelectModelFeedbackAnswersByFeedbackID(ctx, *modelFeedbackID)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return err
-	}
-
-	// delete model feedback answers
-	for _, modelFeedbackAnswer := range modelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.DeleteModelFeedbackAnswer(ctx, modelFeedbackAnswer.ID)
-		if err != nil {
-			return err
-		}
-	}
-
-	// add model feedback answers
-	for _, answer := range data.ModelFeedbackAnswers {
-		err = service.InferenceCommandRepositoryInterface.InsertModelFeedbackAnswer(ctx, repositoryTypes.AddModelFeedbackAnswer{
-			ID:                     generateID(),
-			ModelFeedbackID:        *modelFeedbackID,
-			QuestionnaireID:        answer.QuestionnaireID,
-			QuestionnaireQuestion:  answer.QuestionnaireQuestion,
-			QuestionnaireAnswerIDs: answer.QuestionnaireAnswerIDs,
-			QuestionnaireAnswers:   answer.QuestionnaireAnswers,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
+	// The log says "set" for a vote record created now and "changed" for one
+	// that existed, whatever other votes the user has on the model.
 	action := "changed"
-	if newVote {
+	if created {
 		action = "set"
 	}
 	reasons, hasComment := feedbackReasons(data.ModelFeedbackAnswers)

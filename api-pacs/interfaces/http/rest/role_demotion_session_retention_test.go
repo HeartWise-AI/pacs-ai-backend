@@ -332,9 +332,11 @@ func (reads *demotionFeedbackReads) read() bool {
 func issueDemotionSession(t *testing.T, command *iamService.IAMCommandService, user repositoryTypes.GetTenantUser) string {
 	t.Helper()
 	sessionID := ksuid.New().String()
+	epoch, err := command.GetUserSessionEpoch(context.Background(), user.TenantID, user.ID)
+	require.NoError(t, err)
 	require.NoError(t, command.SetTokenSession(context.Background(), iamServiceTypes.SetTokenSession{
 		SessionID: sessionID, TenantID: user.TenantID, UserID: user.ID, Role: user.Role,
-		ExpireTimeInSeconds: iamEntity.ExpireTimeInSeconds,
+		ExpireTimeInSeconds: iamEntity.ExpireTimeInSeconds, Epoch: epoch,
 	}))
 	return sessionID
 }

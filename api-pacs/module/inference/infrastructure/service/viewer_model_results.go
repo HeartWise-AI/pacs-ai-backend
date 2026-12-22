@@ -236,6 +236,11 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 	if service.StudyResultsProvider == nil {
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
+	if visible, err := service.studyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyLatestModelResults{}, err
+	} else if !visible {
+		return response, nil
+	}
 
 	label := strings.TrimSpace(data.Label)
 	if label != "" {
@@ -281,7 +286,11 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				strings.EqualFold(strings.TrimSpace(entry.info.ModelName), item.ModelName)
 		}
 
-		if runID := trimmedPointerValue(result.ProcessingRunID); runID != "" {
+		runID := trimmedPointerValue(result.ProcessingRunID)
+		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
+			runID = entity.SkipRetryRunID(tenantID, item.StudyServiceJobID)
+		}
+		if runID != "" {
 			run, cached := runs[runID]
 			if !cached {
 				if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&
@@ -440,6 +449,9 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	if service.ProcessingResultProviderInterface == nil {
 		return types.ModelReport{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.ModelReport{}, err
+	}
 	job, found, err := service.ProcessingResultProviderInterface.GetJobResultByID(ctx, tenantID, jobID)
 	if err != nil {
 		return types.ModelReport{}, errors.New(apiError.InferenceResultServiceUnavailable)
@@ -474,6 +486,9 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	}
 	if service.ProcessingResultProviderInterface == nil {
 		return types.StudyJobResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyJobResult{}, err
 	}
 	job, found, err := service.ProcessingResultProviderInterface.GetJobResultByID(ctx, tenantID, jobID)
 	if err != nil {
@@ -511,6 +526,11 @@ func (service *InferenceQueryService) renderStoredResult(ctx context.Context, te
 	entry := service.loadViewerModelDirectory(ctx, tenantID).match(modelName, modelVersion)
 	if entry == nil {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
+	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))
+	defer endUse()
+	if !ok {
+		return types.ModelReport{}, errors.New(apiError.InferenceModelUnavailable)
 	}
 	// Same addressing as managed predict: the tenant's current registration,
 	// started if needed and reached by its Docker container name.

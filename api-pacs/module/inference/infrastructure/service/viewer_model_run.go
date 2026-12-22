@@ -57,6 +57,15 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
 	}
+	// The run holds the container from here until its execution is stored, which
+	// holds it from then on. A model that auto-sleep is stopping, or whose wake
+	// failed, takes no new run: the readiness check would start it again without
+	// the GPU check of a wake.
+	endUse, err := service.beginModelUse(strings.TrimSpace(model.ContainerID))
+	if err != nil {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
+	}
+	defer endUse()
 	modelInfo, err := service.viewerModelInfo(ctx, model)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err

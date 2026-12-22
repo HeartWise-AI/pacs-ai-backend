@@ -20,6 +20,7 @@ func TestInferenceIngestionProcessingJobStatusTransitionMatrix(t *testing.T) {
 	}
 	allowed := map[InferenceIngestionProcessingJobStatus]map[InferenceIngestionProcessingJobStatus]bool{
 		InferenceIngestionProcessingJobStatusPending: {
+			InferenceIngestionProcessingJobStatusRunning:   true,
 			InferenceIngestionProcessingJobStatusQueued:    true,
 			InferenceIngestionProcessingJobStatusCompleted: true,
 			InferenceIngestionProcessingJobStatusSkipped:   true,
@@ -95,6 +96,7 @@ func TestInferenceIngestionProcessingJobSkipReasonCodesAreValid(t *testing.T) {
 		InferenceIngestionProcessingJobSkipReasonModelNotApplicable,
 		InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet,
 		InferenceIngestionProcessingJobSkipReasonModelDisabled,
+		InferenceIngestionProcessingJobSkipReasonInputQCFailed,
 	}
 
 	for _, code := range codes {

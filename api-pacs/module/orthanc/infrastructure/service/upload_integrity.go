@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"api-pacs/module/orthanc/domain/entity"
+	"api-pacs/module/orthanc/domain/repository"
 )
 
 // CountStudyInstances asks Orthanc's DICOMweb QIDO-RS (dicomWebBase is
@@ -94,11 +95,11 @@ func numberOfStudyRelatedInstances(result json.RawMessage) (int, bool) {
 	return value, true
 }
 
-// UploadIntegrity tells whether an uploaded study still holds only what its
-// upload stored: no more instances than recorded. Answers are cached for TTL
-// per upload and recorded count, since a viewer reads a study in many
-// requests.
+// UploadIntegrity tells whether an uploaded study still holds only the
+// instances its upload stored. Answers are cached for TTL per upload and
+// recorded count, since a viewer reads a study in many requests.
 type UploadIntegrity struct {
+	Uploads func() repository.OrthancStudyUploadRepositoryInterface
 	// OrthancBaseURL is Orthanc's REST root; read at each check when empty
 	// from ORTHANC_BASE_URL by the caller.
 	OrthancBaseURL func() string
@@ -116,7 +117,7 @@ type integrityAnswer struct {
 
 // Intact reports whether the study holds no instance the upload did not store.
 func (integrity *UploadIntegrity) Intact(ctx context.Context, upload entity.StudyUpload) (bool, error) {
-	key := upload.ID + "|" + strconv.Itoa(upload.InstanceCount)
+	key := upload.ID + "|" + strconv.Itoa(upload.InstanceCount) + "|" + strconv.Itoa(upload.AcceptedRequests)
 	now := time.Now()
 	integrity.mu.Lock()
 	if answer, ok := integrity.cache[key]; ok && now.Before(answer.expires) {
@@ -129,11 +130,12 @@ func (integrity *UploadIntegrity) Intact(ctx context.Context, upload entity.Stud
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	count, _, err := CountStudyInstances(ctx, client, strings.TrimSuffix(integrity.OrthancBaseURL(), "/")+"/dicom-web", upload.StudyInstanceUID)
+	instances := &uploadInstances{uploads: integrity.Uploads(), orthancBaseURL: integrity.OrthancBaseURL(), client: client}
+	_, others, _, err := instances.split(ctx, upload, false)
 	if err != nil {
 		return false, err
 	}
-	intact := count <= upload.InstanceCount
+	intact := len(others) == 0
 
 	integrity.mu.Lock()
 	defer integrity.mu.Unlock()

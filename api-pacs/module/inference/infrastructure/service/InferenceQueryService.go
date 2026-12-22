@@ -45,6 +45,11 @@ type InferenceQueryService struct {
 	// UpstreamInputsDeriver previews the values a model computes from other
 	// models' stored results (docs/upstream-model-inputs.md). Nil disables it.
 	UpstreamInputsDeriver dockerInferenceTypes.UpstreamInputsDeriverInterface
+	// ResultVisibility answers whether the signed-in user may read a study's
+	// results (a private gateway upload, live or expired, only by its uploader
+	// and uploads.view_all). The study result routes and the upstream inputs
+	// check it; nil disables the check.
+	ResultVisibility StudyResultVisibility
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).
@@ -56,6 +61,12 @@ type InferenceQueryService struct {
 	// AvailableModelStore keeps that last good model info across api-pacs
 	// restarts. Nil keeps it in memory only.
 	AvailableModelStore AvailableModelInfoStore
+	// ModelPower knows the wake sessions. Nil derives the power state from the
+	// container alone.
+	ModelPower ModelPowerReader
+	// imageInfoTried holds the containers that are neither stopped nor starting
+	// whose metadata files were tried.
+	imageInfoTried sync.Map
 	// FeedbackUsers resolves voter names for the admin feedback list. Nil (or
 	// a failed lookup) leaves names and emails null.
 	FeedbackUsers PredictionsUserDirectory
@@ -220,6 +231,12 @@ func (service *InferenceQueryService) lastModelInfo(ctx context.Context, contain
 // registered. The store is updated only when the registered set changes.
 func (service *InferenceQueryService) retainModelInfo(ctx context.Context, registered map[string]struct{}) {
 	service.availableModels.retain(registered)
+	service.imageInfoTried.Range(func(containerID, _ any) bool {
+		if _, ok := registered[containerID.(string)]; !ok {
+			service.imageInfoTried.Delete(containerID)
+		}
+		return true
+	})
 	if service.AvailableModelStore == nil || !service.availableModels.storeUsable(time.Now()) {
 		return
 	}
@@ -238,6 +255,15 @@ func (service *InferenceQueryService) retainModelInfo(ctx context.Context, regis
 		service.availableModels.pauseStore(time.Now())
 		service.availableModels.forgetPersistedSet()
 	}
+}
+
+// beginModelUse keeps auto-sleep from stopping a container this service sends
+// a request to.
+func (service *InferenceQueryService) beginModelUse(containerID string) (end func(), ok bool) {
+	if service.ModelPower == nil {
+		return func() {}, true
+	}
+	return service.ModelPower.Begin(containerID)
 }
 
 // GetInferenceQuota returns the current tenant/user allowance and active work.
@@ -461,7 +487,17 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 						log.Printf("model info for %s unavailable, using last known info", containerName)
 						cached.ContainerName = containerName
 						cached.OutputMode = inferenceModel.OutputMode
+						cached.Power = service.powerOf(containerInfo.ID, containerInfo.Lifecycle)
 						availableByIndex[index] = &cached
+					}
+				}
+
+				// A model that is waking or going to sleep does not answer in time:
+				// use what is known about it without asking.
+				if service.powerOf(containerInfo.ID, containerInfo.Lifecycle) != entity.ModelPowerRunning {
+					if _, ok := service.lastModelInfo(egCtx, inferenceModel.ContainerID); ok {
+						useCached(errors.New("the model is not ready"))
+						return nil
 					}
 				}
 
@@ -510,6 +546,7 @@ func (service *InferenceQueryService) GetInferenceAvailableModels(ctx context.Co
 					OutputMode:                    inferenceModel.OutputMode,
 				}
 				service.rememberModelInfo(egCtx, result)
+				result.Power = service.powerOf(containerInfo.ID, containerInfo.Lifecycle)
 				availableByIndex[index] = &result
 			}
 
@@ -589,7 +626,7 @@ func parseInferenceIngestionCandidateStatus(status string) (entity.InferenceInge
 // authenticated tenant. The repository remains responsible for enforcing the
 // tenant predicate; this layer normalizes input and maps persistence types into
 // the public frontend contract.
-func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context, data types.GetWorklistStudyStatuses) (types.WorklistStudyStatusPage, error) {
+func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Context, data types.GetWorklistStudyStatuses) (types.WorklistStudyStatusPage, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	limit, err := normalizeWorklistPagination(tenantID, data.Limit, data.Offset)
 	if err != nil {
@@ -604,6 +641,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context
 	repositoryPage, err := service.InferenceQueryRepositoryInterface.ListWorklistStudyStatuses(repositoryTypes.ListWorklistStudyStatuses{
 		TenantID:          tenantID,
 		StudyInstanceUIDs: studyInstanceUIDs,
+		PrivateFrom:       privateFrom(ctx, service.ResultVisibility),
 		Limit:             limit,
 		Offset:            data.Offset,
 	})
@@ -628,6 +666,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(_ context.Context
 			Trigger:           status.RunTrigger,
 			Phase:             status.Phase,
 			Outcome:           status.Outcome,
+			OutcomeRank:       entity.OptionalProcessingRunOutcomeRank(status.Phase, status.Outcome),
 			AttentionRequired: status.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{
@@ -693,6 +732,9 @@ func (service *InferenceQueryService) GetStudyProcessingRunHistory(ctx context.C
 	if studyInstanceUID == "" {
 		return types.StudyProcessingRunHistoryPage{}, errors.New(apiError.InvalidPayload)
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return types.StudyProcessingRunHistoryPage{}, err
+	}
 
 	repositoryPage, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunHistoryPage(ctx, repositoryTypes.ListInferenceIngestionProcessingRuns{
 		TenantID: tenantID, StudyInstanceUID: studyInstanceUID, Limit: limit, Offset: data.Offset,
@@ -747,6 +789,9 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 	if err != nil {
 		return types.ProcessingRunDetail{}, err
 	}
+	if err := service.requireStudyVisible(ctx, tenantID, run.StudyInstanceUID); err != nil {
+		return types.ProcessingRunDetail{}, err
+	}
 
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 	if err != nil {
@@ -770,6 +815,9 @@ func (service *InferenceQueryService) GetProcessingRunExecutionResult(ctx contex
 
 	run, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID)
 	if err != nil {
+		return types.ProcessingRunExecutionResult{}, err
+	}
+	if err := service.requireStudyVisible(ctx, tenantID, run.StudyInstanceUID); err != nil {
 		return types.ProcessingRunExecutionResult{}, err
 	}
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, runID, executionID)
@@ -815,7 +863,7 @@ func executionResultJobMatches(job types.StudyServiceJob, run entity.InferenceIn
 	if strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != strings.TrimSpace(run.StudyInstanceUID) ||
 		trimmedPointerValue(job.TenantID) != tenantID ||
-		trimmedPointerValue(job.ProcessingRunID) != runID ||
+		(trimmedPointerValue(job.ProcessingRunID) != runID && !(run.IsSkipRetry() && trimmedPointerValue(job.ProcessingRunID) == "")) ||
 		trimmedPointerValue(job.CandidateID) != strings.TrimSpace(execution.CandidateID) ||
 		strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName) ||
 		!strings.EqualFold(strings.TrimSpace(job.Status), string(entity.InferenceIngestionProcessingJobStatusCompleted)) {
@@ -899,6 +947,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			Trigger:           run.RunTrigger,
 			Phase:             run.Phase,
 			Outcome:           run.Outcome,
+			OutcomeRank:       entity.ProcessingRunOutcomeRank(run.Phase, run.Outcome),
 			AttentionRequired: run.AttentionRequired,
 			AttentionReasons:  attentionReasons,
 			ProcessingRunCounts: types.ProcessingRunCounts{

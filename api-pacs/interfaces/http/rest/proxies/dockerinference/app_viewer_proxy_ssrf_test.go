@@ -28,7 +28,7 @@ var errDialBlocked = errors.New("dial blocked by test")
 // appViewerProxyRouter mounts AppViewerProxy the way InitRouter does: the
 // docker-inference viewer route sits on /proxy with the process-wide
 // middleware and without a session guard. The orthanc proxy beside it is
-// the route that does use TokenSessionOrthancProxyAuthGuard.
+// the route that does use TokenSessionAuthGuard.
 func appViewerProxyRouter() http.Handler {
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)

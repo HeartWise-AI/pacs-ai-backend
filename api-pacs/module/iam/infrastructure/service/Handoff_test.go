@@ -87,8 +87,14 @@ func (m memoryUsers) GetTenantUserByID(_ context.Context, tenantID, id string) (
 }
 
 type memorySessions struct {
-	created []types.SetTokenSession
-	err     error
+	epoch    int64
+	epochErr error
+	created  []types.SetTokenSession
+	err      error
+}
+
+func (m *memorySessions) GetUserSessionEpoch(context.Context, string, string) (int64, error) {
+	return m.epoch, m.epochErr
 }
 
 func (m *memorySessions) SetTokenSession(_ context.Context, data types.SetTokenSession) error {
@@ -296,4 +302,23 @@ func TestLinkRequiresTheSameVerifiedEmail(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrHandoffNotAllowed)
 	require.Empty(t, f.links.saved)
+}
+
+func TestExchangeIssuesTheSessionUnderTheEpochReadBeforeTheProfile(t *testing.T) {
+	ctx := context.Background()
+	f := newHandoffFixture()
+	f.sessions.epoch = 4
+	f.links.links = []iamRepository.AccountLink{{Provider: HandoffProviderCardioAgent, ExternalUID: "fb-1", TenantID: "t1", PacsUserID: "u1"}}
+	result, err := f.service.MintHandoff(ctx, mintRequest())
+	require.NoError(t, err)
+	_, err = f.service.ExchangeHandoff(ctx, codeFromURL(t, result.URL, "handoff"), "10.0.0.1")
+	require.NoError(t, err)
+	require.EqualValues(t, 4, f.sessions.created[0].Epoch)
+
+	f.sessions.epochErr = errors.New("redis unavailable")
+	result, err = f.service.MintHandoff(ctx, mintRequest())
+	require.NoError(t, err)
+	_, err = f.service.ExchangeHandoff(ctx, codeFromURL(t, result.URL, "handoff"), "10.0.0.1")
+	require.ErrorIs(t, err, ErrHandoffUnavailable)
+	require.Len(t, f.sessions.created, 1)
 }
