@@ -84,3 +84,143 @@ def test_dicom_becomes_one_model_clip():
 def test_constant_high_bit_video_does_not_divide_by_zero():
     clip = CustomPredictionService()._process_dicom(make_dicom(np.full((3, 16, 16), 700, np.uint16), "MONOCHROME2"))
     assert clip.max() < 0.05
+
+
+# --- colour, stills, non-finite values and host failures, through the real functions ---------------------------
+
+import cv2
+import models.procedure_view as procedure_view
+from models.procedure_view import VideoEncodingError, to_grayscale, training_video_frames
+from pydicom.pixels.processing import convert_color_space
+from utils.dicom_pixels import decode_pixel_array
+
+
+def make_colour(pixels: np.ndarray, photometric: str) -> Dataset:
+    ds = make_dicom(pixels[..., 0], photometric)
+    ds.SamplesPerPixel, ds.PlanarConfiguration = 3, 0
+    ds.BitsStored = ds.BitsAllocated
+    ds.HighBit = ds.BitsStored - 1
+    ds.PixelData = pixels.tobytes()
+    return ds
+
+
+COLOUR = RNG.integers(0, 256, (3, 16, 16, 3), dtype=np.uint8)
+LUMA = np.stack([cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in COLOUR])
+
+
+def test_ybr_pixel_data_is_already_rgb_when_it_is_reduced_to_gray():
+    stored = convert_color_space(COLOUR, "RGB", "YBR_FULL")
+    decoded = decode_pixel_array(make_colour(stored, "YBR_FULL"))
+    assert np.abs(decoded.astype(int) - COLOUR).max() <= 1  # rounding of the two conversions
+    assert np.abs(to_grayscale(decoded).astype(int) - LUMA).max() <= 1
+    assert np.abs(to_grayscale(stored).astype(int) - LUMA).max() > 20  # what a missing conversion would give
+
+
+def _frames_to_encode(monkeypatch, dicom):
+    captured = []
+
+    def capture(video):
+        captured.append(np.array(video))
+        raise _Captured
+
+    monkeypatch.setattr(logic, "training_video_frames", capture)
+    with pytest.raises(_Captured):
+        CustomPredictionService()._process_dicom(dicom)
+    return captured[0]
+
+
+def test_rgb_becomes_luma(monkeypatch):
+    assert np.array_equal(_frames_to_encode(monkeypatch, make_colour(COLOUR, "RGB")), LUMA)
+
+
+def test_high_bit_colour_is_reduced_to_gray_before_the_min_max(monkeypatch):
+    pixels = COLOUR.astype(np.uint16) * 16
+    pixels[0, 0, 0] = (65535, 0, 0)  # one saturated channel must not set the range of the gray video
+    luma = np.stack([cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in pixels])
+    assert np.array_equal(_frames_to_encode(monkeypatch, make_colour(pixels, "RGB")), min_max(luma))
+
+
+def make_float(values: np.ndarray) -> Dataset:
+    ds = make_dicom(TWELVE_BIT, "MONOCHROME2")
+    del ds.PixelData, ds.BitsStored, ds.HighBit, ds.PixelRepresentation
+    ds.BitsAllocated = 32
+    ds.FloatPixelData = values.astype(np.float32).tobytes()
+    return ds
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_non_finite_pixels_are_unreadable(bad):
+    values = TWELVE_BIT.astype(np.float32)
+    assert CustomPredictionService()._prepare(make_float(values)).shape == (16, 224, 224)
+    values[1, 2, 3] = bad
+    assert CustomPredictionService()._prepare(make_float(values)).code == "unreadable_pixels"
+
+
+@pytest.mark.parametrize("still", ["gray", "colour", "no pixel data", "unsupported transfer syntax"])
+def test_a_still_is_not_multi_frame_whether_or_not_it_can_be_read(still):
+    ds = make_colour(COLOUR[:1], "RGB") if still == "colour" else make_dicom(EIGHT_BIT[:1], "MONOCHROME2")
+    if still == "no pixel data":
+        del ds.PixelData, ds.NumberOfFrames
+    if still == "unsupported transfer syntax":
+        ds.file_meta.TransferSyntaxUID = "1.2.840.10008.1.2.4.100"
+    assert CustomPredictionService()._prepare(ds).code == "not_multi_frame"
+
+
+class _BrokenWriter:
+    """A disk that is full: OpenCV reports nothing and the file is missing or short."""
+
+    def __init__(self, opened, kept):
+        self.opened, self.kept, self.writer = opened, kept, None
+
+    def __call__(self, *args):
+        self.writer = _WRITER(*args)
+        return self
+
+    def isOpened(self):
+        return self.opened
+
+    def write(self, frame):
+        if self.kept > 0:
+            self.kept -= 1
+            self.writer.write(frame)
+
+    def release(self):
+        self.writer.release()
+
+
+_WRITER = cv2.VideoWriter
+
+
+@pytest.mark.parametrize("opened, kept", [(False, 0), (True, 0), (True, 2)])
+def test_a_failed_video_encoding_is_a_host_failure(monkeypatch, opened, kept):
+    monkeypatch.setattr(procedure_view.cv2, "VideoWriter", _BrokenWriter(opened, kept))
+    with pytest.raises(VideoEncodingError):
+        CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+
+
+def test_no_space_for_the_temporary_directory_is_a_host_failure(monkeypatch):
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(procedure_view.tempfile, "TemporaryDirectory", full)
+    with pytest.raises(OSError):
+        CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+
+
+def test_memory_error_hidden_by_the_decoder_is_a_host_failure(monkeypatch):
+    import utils.dicom_pixels as dicom_pixels
+
+    def out_of_memory(_dicom):
+        try:
+            raise MemoryError
+        except MemoryError:
+            raise dicom_pixels.PixelDataError("unreadable encapsulated pixel data") from None
+
+    monkeypatch.setattr(dicom_pixels, "check_pixel_data", out_of_memory)
+    with pytest.raises(dicom_pixels.PixelDataError):
+        CustomPredictionService()._prepare(make_dicom(EIGHT_BIT, "MONOCHROME2"))
+
+
+def test_empty_frames_are_an_input_error():
+    with pytest.raises(ValueError):
+        training_video_frames(np.zeros((0, 16, 16), np.uint8))

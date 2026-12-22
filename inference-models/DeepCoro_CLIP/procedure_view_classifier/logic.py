@@ -1,5 +1,6 @@
 import os
 import json
+import cv2
 import torch
 import base64
 import pydicom
@@ -11,7 +12,14 @@ from io import BytesIO
 from typing import List
 from datetime import time
 
-from models.procedure_view import ProcedureViewModel, frames_to_clip, to_grayscale, to_training_uint8, training_video_frames
+from models.procedure_view import (
+    ProcedureViewModel,
+    VideoEncodingError,
+    frames_to_clip,
+    to_grayscale,
+    to_training_uint8,
+    training_video_frames,
+)
 
 from utils.dicom_pixels import decode_pixel_array
 from utils.http_utils import Config, PredictRequest
@@ -56,6 +64,21 @@ class RunError(ValueError):
     def __init__(self, code: str):
         super().__init__(RUN_ERRORS[code])
         self.code = code
+
+
+def host_failure(exc: BaseException | None) -> bool:
+    """Whether memory, disk or the video encoder failed, also when another exception hides it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (MemoryError, VideoEncodingError)):
+            return True
+        if isinstance(exc, OSError) and exc.errno is not None:  # Pillow's decoding errors are OSErrors without errno
+            return True
+        if isinstance(exc, cv2.error) and getattr(exc, "code", None) == cv2.Error.StsNoMem:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def error_row(code: str, series_time: time | None = None, series_uid: str | None = None, sop_uid: str | None = None) -> dict:
@@ -166,6 +189,12 @@ class CustomPredictionService(BasePredictionService):
             print(f"Error loading model: {e}")
             raise e  
 
+    def stop_model(self):
+        CustomPredictionService.models.clear()
+        CustomPredictionService.is_initialized = False
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _is_valid_base64(self, dicom_base64):
         try:
             if isinstance(dicom_base64, str):
@@ -243,7 +272,7 @@ class CustomPredictionService(BasePredictionService):
         entries, they come after the good runs, in request order, and the request fails only if every run is bad."""
         metadata = getattr(request, "additionalMetadata", None) or {}
         error_entries = metadata.get(RUN_ERRORS_REQUEST_KEY) == RUN_ERRORS_REQUEST_VALUE
-        encoded_runs = [encoded for series in request.seriesInstanceImages.values() for encoded in series.values()]
+        encoded_runs = [encoded for series in (request.seriesInstanceImages or {}).values() for encoded in series.values()]
         if not encoded_runs:
             raise ValueError("Classifier requires at least one video")
         rows, dicoms, positions, identities = [None] * len(encoded_runs), [], [], set()
@@ -288,28 +317,26 @@ class CustomPredictionService(BasePredictionService):
                 raise ValueError("Missing identity")
             return dicom
         except Exception as exc:
+            if host_failure(exc):
+                raise
             raise RunError("invalid_dicom") from exc
 
     def _prepare(self, dicom: pydicom.Dataset) -> torch.Tensor | RunError:
-        """The clip of one run, or why it has none. Host failures (memory, disk) still fail the request."""
+        """The clip of one run, or why it has none. Host failures (memory, disk, encoder) fail the request."""
         try:
             clip = self._process_dicom(dicom)
-        except MemoryError:
-            raise
         except Exception as exc:
-            if isinstance(exc, OSError) and exc.errno is not None:  # Pillow's decoding errors are OSErrors without errno
+            if host_failure(exc):
                 raise
             return RunError("unreadable_pixels")
         return RunError("not_multi_frame") if clip is None else clip
 
     def _process_dicom(self, dicom: pydicom.Dataset) -> torch.Tensor | None:
         """Full-frame 8-bit grayscale video -> (16,224,224) clip; None for a single image."""
-        pixels = to_training_uint8(decode_pixel_array(dicom), getattr(dicom, "PhotometricInterpretation", None))
-        if pixels.ndim == 3 and int(getattr(dicom, "SamplesPerPixel", 1) or 1) > 1:
-            return None  # one RGB image
-        if pixels.ndim < 3:
-            return None
-        return frames_to_clip(training_video_frames(to_grayscale(pixels)))
+        if int(getattr(dicom, "NumberOfFrames", 1) or 1) < 2:
+            return None  # before decoding: a still is not a video, readable or not
+        pixels = to_training_uint8(to_grayscale(decode_pixel_array(dicom)), getattr(dicom, "PhotometricInterpretation", None))
+        return frames_to_clip(training_video_frames(pixels))
 
     def _extract_series_time(self, dicom: pydicom.Dataset) -> time | None:
         return self._extract_dicom_time(dicom, 'SeriesTime')
@@ -357,9 +384,6 @@ class CustomPredictionService(BasePredictionService):
         timed = [i for i, (series_time, _, _) in enumerate(identities) if series_time is not None]
         for i in sorted(set(range(len(dicoms))) - set(timed)):
             results[i] = self._bad_run("missing_series_time", identities[i], error_entries)
-        chronology = dict(zip(timed, chronology_times([
-            (identities[i][0], self._extract_dicom_time(dicoms[i], 'AcquisitionTime'),
-             self._extract_dicom_time(dicoms[i], 'ContentTime')) for i in timed])))
         config = CustomPredictionService.config
         size = max(1, int(getattr(config, "forward_batch_size", 1)))
         workers = max(1, int(getattr(config, "preprocess_workers", 1)))
@@ -379,13 +403,22 @@ class CustomPredictionService(BasePredictionService):
                         raise ValueError("Classifier returned a different number of predictions than videos")
                     for row, (i, _) in enumerate(chunk):
                         if all(np.isfinite(values[row]).all() for values in outputs.values()):
-                            results[i] = self._result(outputs, row, identities[i], chronology[i], config.phase_rule)
+                            results[i] = self._result(outputs, row, identities[i], config.phase_rule)
                         else:
                             results[i] = self._bad_run("invalid_output", identities[i], error_entries)
+        # Only now: a run in error must not decide which tag orders the runs that share its SeriesTime.
+        good = [i for i in timed if results[i].get("status") != ERROR_STATUS]
+        effective_times = chronology_times([
+            (identities[i][0], self._extract_dicom_time(dicoms[i], 'AcquisitionTime'),
+             self._extract_dicom_time(dicoms[i], 'ContentTime')) for i in good])
+        for i, (effective, source) in zip(good, effective_times):
+            if source != "SeriesTime":
+                # Only for videos whose SeriesTime is shared: other predictions stay as before.
+                results[i].update({"chronology_time": effective.isoformat(), "chronology_source": source})
         return results
 
     @staticmethod
-    def _result(outputs: dict[str, np.ndarray], row: int, identity: tuple, chronology: tuple[time, str], phase_rule) -> dict:
+    def _result(outputs: dict[str, np.ndarray], row: int, identity: tuple, phase_rule) -> dict:
         series_time, series_uid, sop_uid = identity
         result = video_labels(outputs, row, CustomPredictionService.class_mapping, phase_rule)
         result.update({
@@ -394,8 +427,4 @@ class CustomPredictionService(BasePredictionService):
             "series_instance_uid": series_uid,
             "sop_instance_uid": sop_uid,
         })
-        effective, source = chronology
-        if source != "SeriesTime":
-            # Only for videos whose SeriesTime is shared: other predictions stay as before.
-            result.update({"chronology_time": effective.isoformat(), "chronology_source": source})
         return result

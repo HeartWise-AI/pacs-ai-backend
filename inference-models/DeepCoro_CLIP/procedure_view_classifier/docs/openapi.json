@@ -464,7 +464,8 @@
           },
           "additionalMetadata": {
             "type": "object",
-            "nullable": true
+            "nullable": true,
+            "description": "ambiguousTimingStatus = undetermined: return the labels when PCI timing is tied. runErrors = entries: return an error entry for a bad run instead of failing the request."
           },
           "outputMode": {
             "type": "string",
@@ -632,8 +633,27 @@
           "predictions": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/VideoPrediction"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/VideoPrediction"
+                },
+                {
+                  "$ref": "#/components/schemas/VideoPredictionError"
+                }
+              ]
             }
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Only when at least one run is in error (additionalMetadata.runErrors = entries). Do not conclude that a run is diagnostic."
+          },
+          "error_count": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of runs in error; only with incomplete"
           }
         }
       },
@@ -872,6 +892,162 @@
                 "maximum": 90
               }
             }
+          }
+        }
+      },
+      "VideoPredictionError": {
+        "type": "object",
+        "description": "A run without a result, only when the request asks for error entries",
+        "required": [
+          "sop_instance_uid",
+          "series_instance_uid",
+          "dicom_name",
+          "series_time",
+          "status",
+          "error",
+          "error_message",
+          "input_index",
+          "main_structure",
+          "contrast_agent",
+          "stent_presence",
+          "dominance",
+          "dominance_left_probability",
+          "phase",
+          "phase_probabilities",
+          "main_structure_model",
+          "projection",
+          "stent_probability",
+          "projection_angles"
+        ],
+        "properties": {
+          "sop_instance_uid": {
+            "type": "string",
+            "nullable": true
+          },
+          "series_instance_uid": {
+            "type": "string",
+            "nullable": true
+          },
+          "dicom_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "series_time": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "error"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_dicom",
+              "missing_series_time",
+              "not_multi_frame",
+              "unreadable_pixels",
+              "invalid_output"
+            ]
+          },
+          "error_message": {
+            "type": "string",
+            "description": "Fixed text of the code, without identifiers"
+          },
+          "input_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Position of the run in the request"
+          },
+          "main_structure": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "contrast_agent": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "stent_presence": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "dominance": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "dominance_left_probability": {
+            "type": "number",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "phase": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "phase_probabilities": {
+            "type": "object",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "main_structure_model": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "projection": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "stent_probability": {
+            "type": "number",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
+          },
+          "projection_angles": {
+            "type": "object",
+            "nullable": true,
+            "enum": [
+              null
+            ],
+            "description": "Always null"
           }
         }
       }

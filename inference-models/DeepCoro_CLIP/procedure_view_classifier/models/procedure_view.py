@@ -47,8 +47,15 @@ def frames_to_clip(frames: Sequence[np.ndarray] | np.ndarray) -> torch.Tensor:
     return x.half()  # infer_v2.py batches half-precision clips; kept for identical inputs
 
 
+class VideoEncodingError(RuntimeError):
+    """The host could not encode a valid video (for example a full disk): not a fault of the DICOM."""
+
+
 def to_grayscale(pixels: np.ndarray) -> np.ndarray:
-    """(F,H,W) unchanged; (F,H,W,3) RGB -> (F,H,W)."""
+    """(F,H,W) unchanged; (F,H,W,3) RGB -> (F,H,W) luma, as a colour archive video is read.
+
+    ``decode_pixel_array`` returns RGB for YBR_* input too: pydicom converts it.
+    """
     if pixels.ndim == 3:
         return pixels
     if pixels.ndim != 4 or pixels.shape[-1] != 3:
@@ -64,6 +71,8 @@ def to_training_uint8(pixels: np.ndarray, photometric_interpretation: str | None
     """
     if pixels.dtype != np.uint8:
         values = pixels.astype(np.float32)
+        if not np.isfinite(values).all():
+            raise ValueError("Pixel data has non-finite values")
         low, high = values.min(), values.max()
         pixels = ((values - low) / max(high - low, 1) * 255).astype(np.uint8)
     if str(photometric_interpretation or "").strip().upper() == "MONOCHROME1":
@@ -78,13 +87,15 @@ def training_video_frames(frames: np.ndarray) -> np.ndarray:
     16 sampled frames: the encoder's rate control depends on the earlier frames. The output also depends on the
     OpenCV release: re-check the parity with archived videos before changing it.
     """
+    if frames.dtype != np.uint8 or frames.ndim != 3 or 0 in frames.shape:
+        raise ValueError("Expected 8-bit grayscale frames")
     height, width = frames.shape[1:]
     with tempfile.TemporaryDirectory(prefix="procedure-view-") as directory:
         path = os.path.join(directory, "video.avi")
         writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 15, (width, height))
         try:
             if not writer.isOpened():
-                raise ValueError("Cannot encode the video")
+                raise VideoEncodingError("Cannot encode the video")
             for frame in frames:
                 writer.write(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR))
         finally:
@@ -100,7 +111,7 @@ def training_video_frames(frames: np.ndarray) -> np.ndarray:
         finally:
             capture.release()
     if len(decoded) != len(frames):
-        raise ValueError(f"Video encoding returned {len(decoded)} of {len(frames)} frames")
+        raise VideoEncodingError(f"Video encoding returned {len(decoded)} of {len(frames)} frames")
     return np.stack(decoded)
 
 

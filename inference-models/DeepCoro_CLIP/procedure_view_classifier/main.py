@@ -2,14 +2,13 @@
 import asyncio
 import json
 import os
-import signal
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.diagnostic_contract import verified_preprocessing_contract
-from utils.idle_watchdog import IdleWatchdog
+from utils.idle_watchdog import IdleWatchdog, restart_when_idle
 from utils.model_lifecycle import (
     ModelLifecycle,
     install_model_lifecycle_routes,
@@ -70,21 +69,16 @@ app.mount("/docs", StaticFiles(directory=os.path.join(root_path, "docs"), html=T
 model_lifecycle = ModelLifecycle(PredictionService, config, inference_lock)
 install_model_lifecycle_routes(app, model_lifecycle)
 
-idle_watchdog = IdleWatchdog()
+idle_watchdog = IdleWatchdog(model_info.resources.idleTimeoutSeconds)
 
 
 @app.on_event("startup")
 async def startup_event():
-    asyncio.create_task(check_inactivity())
+    app.state.inactivity_task = asyncio.create_task(check_inactivity())  # the event loop keeps only a weak reference
 
 
 async def check_inactivity():
-    while True:
-        await asyncio.sleep(1)
-        if idle_watchdog.expired() and PredictionService.is_initialized:  # nothing to free before a model is loaded
-            print("No requests received for 10 minutes. Restarting server...")
-            PredictionService.stop_model()
-            os.kill(os.getpid(), signal.SIGTERM)
+    await restart_when_idle(idle_watchdog, model_lifecycle)
 
 
 @app.middleware("http")
@@ -97,6 +91,13 @@ async def track_model_requests(request: Request, call_next):
 
 @app.post("/inference/predict")
 async def predict(request: PredictRequest):
+    if not any((request.seriesInstanceImages or {}).values()):
+        return HTTPResponse(
+            status=400,
+            success=False,
+            message="Classifier requires at least one video",
+            error_code="INVALID_REQUEST",
+        ).to_response()
     async with model_lifecycle.inference():
         try:
             PredictionService.load_model(config)

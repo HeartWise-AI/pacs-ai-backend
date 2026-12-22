@@ -494,6 +494,47 @@ def test_error_entries_have_every_class_field_of_a_good_row():
     assert set(logic.CLASS_FIELDS) == set(labels())
 
 
+def _tied_study(monkeypatch, videos, bad, metadata=ENTRIES):
+    """``videos``: (SeriesTime, AcquisitionTime, head override); the runs in ``bad`` fail in the way given."""
+    service = CustomPredictionService()
+
+    def process(dicom):
+        i = int(dicom.SeriesInstanceUID.split(".")[-1])
+        if isinstance(bad.get(i), Exception):
+            raise bad[i]
+        return None if i in bad and bad[i] is None else torch.full((16, 4, 4), float(i))
+
+    def model(batch):
+        i = int(batch[0, 0, 0, 0])
+        return head_outputs([{"stent": np.nan} if i in bad else videos[i][2]])
+
+    install(monkeypatch, model)
+    monkeypatch.setattr(service, "_process_dicom", process)
+    images = {i: {0: _dicom_base64(_video(i, st, at))} for i, (st, at, _) in enumerate(videos)}
+    response = asyncio.run(service._handle_json_output(SimpleNamespace(seriesInstanceImages=images, additionalMetadata=metadata)))
+    return {int(r["series_instance_uid"].split(".")[-1]): r for r in response["predictions"]}
+
+
+FAILURES = {"not_multi_frame": None, "unreadable_pixels": ValueError("broken"), "invalid_output": "nan"}
+
+
+@pytest.mark.parametrize("code", FAILURES)
+@pytest.mark.parametrize("acquisition", [None, "163820"])  # missing, or the same as a good run's
+def test_a_bad_run_does_not_hide_the_acquisition_times_of_the_good_runs(monkeypatch, code, acquisition):
+    videos = [("163824", "163820", {}), ("163824", "163907", {"device": 0.9}), ("163824", acquisition, {})]
+    rows = _tied_study(monkeypatch, videos, {2: FAILURES[code]})
+    assert [rows[i]["status"] for i in range(3)] == ["diagnostic", "PCI", "error"] and rows[2]["error"] == code
+    assert rows[0]["chronology_time"] == "16:38:20" and rows[1]["chronology_source"] == "AcquisitionTime"
+
+
+@pytest.mark.parametrize("code", FAILURES)
+def test_a_bad_run_does_not_move_a_good_run_after_pci(monkeypatch, code):
+    videos = [("163800", "163930", {}), ("163800", "163801", {}), ("163900", None, {"device": 0.9})]
+    rows = _tied_study(monkeypatch, videos, {1: FAILURES[code]})
+    assert [rows[i]["status"] for i in range(3)] == ["diagnostic", "error", "PCI"]
+    assert "chronology_time" not in rows[0]
+
+
 @pytest.mark.parametrize("code", BAD)
 def test_a_request_where_every_run_is_bad_fails(monkeypatch, code):
     bad = [BAD[code]] * 2
@@ -560,9 +601,59 @@ def test_a_host_failure_is_not_blamed_on_the_run(monkeypatch, failure):
         _post(monkeypatch, [{}, {"prepared": failure}])
 
 
+def test_memory_error_while_reading_a_dicom_is_not_an_invalid_dicom(monkeypatch):
+    encoded = _dicom_base64(_video(1, "160000"))
+
+    def out_of_memory(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(logic.pydicom, "dcmread", out_of_memory)
+    with pytest.raises(MemoryError):
+        _post(monkeypatch, [encoded, "not base64"])
+
+
 def test_a_truncated_image_is_a_bad_run(monkeypatch):
     out = _post(monkeypatch, [{}, {"prepared": OSError("image file is truncated")}])
     assert out["predictions"][-1]["error"] == "unreadable_pixels"
+
+
+def _schema_problems(value, schema, schemas, where=""):
+    """The few OpenAPI 3.0 keywords that docs/openapi.json uses for predictions."""
+    if "$ref" in schema:
+        return _schema_problems(value, schemas[schema["$ref"].split("/")[-1]], schemas, where)
+    if "oneOf" in schema:
+        found = [_schema_problems(value, option, schemas, where) for option in schema["oneOf"]]
+        return [] if sum(not f for f in found) == 1 else [f"{where}: matches {sum(not f for f in found)} of {len(found)} schemas {found}"]
+    if value is None:
+        return [] if schema.get("nullable") else [f"{where}: null"]
+    kinds = {"string": str, "number": (int, float), "integer": int, "boolean": bool, "object": dict, "array": list}
+    problems = [] if isinstance(value, kinds[schema["type"]]) else [f"{where}: not a {schema['type']}"]
+    if "enum" in schema and value not in schema["enum"]:
+        problems.append(f"{where}: {value!r}")
+    if isinstance(value, dict):
+        problems += [f"{where}.{k}: missing" for k in schema.get("required", []) if k not in value]
+        problems += [f"{where}.{k}: undeclared" for k in value if k not in schema.get("properties", {})]
+        for k in set(value) & set(schema.get("properties", {})):
+            problems += _schema_problems(value[k], schema["properties"][k], schemas, f"{where}.{k}")
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            problems += _schema_problems(item, schema["items"], schemas, f"{where}[{i}]")
+    return problems
+
+
+def test_responses_match_the_published_schema(monkeypatch):
+    schemas = json.loads((ROOT / "docs/openapi.json").read_text(encoding="utf-8"))["components"]["schemas"]
+    complete = _json(_post(monkeypatch, [{}, {"device": 0.9}, {}]))
+    incomplete = _json(_post(monkeypatch, [{}, *BAD.values()]))
+    assert incomplete["error_count"] == len(BAD)
+    for response in (complete, incomplete):
+        assert _schema_problems(response, schemas["PredictResponse"], schemas) == []
+    assert set(schemas["VideoPredictionError"]["properties"]["error"]["enum"]) == set(logic.RUN_ERRORS)
+
+
+def test_a_request_without_images_fails_clearly(monkeypatch):
+    with pytest.raises(ValueError, match="at least one video"):
+        asyncio.run(CustomPredictionService()._handle_json_output(SimpleNamespace(seriesInstanceImages=None)))
 
 
 def test_declared_contract_advertises_run_errors():

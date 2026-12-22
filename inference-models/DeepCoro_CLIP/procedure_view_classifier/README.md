@@ -11,7 +11,8 @@ an attentive probe). Model ID, container name, request, identity fields, label s
 
 ## Response
 
-One row per video in `predictions`; the full schema is in `docs/openapi.json`.
+One row per video in `predictions`. `docs/CONTRACT.md` is the contract for consumers; the full schema is in
+`docs/openapi.json`.
 
 - Kept from 1.x: `main_structure`, `contrast_agent`, `stent_presence`, `dominance`,
   `dominance_left_probability`, `status`, `series_time`, `dicom_name`, `series_instance_uid`,
@@ -53,7 +54,8 @@ A run that cannot be read or classified fails the whole request, unless the requ
 has `incomplete: true` and `error_count`. **Do not conclude from an incomplete response that a run is diagnostic**:
 the missing run may be the one that started PCI. Do not cache it as a complete classification. Even with the option,
 the request fails when every run is bad, when two inputs share a SOP Instance UID, when PCI timing is ambiguous (see
-above), or when the model or host fails.
+above), or when the model or host (memory, disk, video encoder) fails.
+A request without any image gets HTTP 400.
 
 For diagnostic selection, require `status = diagnostic`, a left or right coronary `main_structure`,
 `contrast_agent = yes` and `stent_presence = absent`, and select SOP instances, not series.
