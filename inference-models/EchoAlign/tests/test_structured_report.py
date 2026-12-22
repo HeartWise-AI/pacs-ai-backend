@@ -1,4 +1,5 @@
 """0.1.6 structured echo report: SR sent with the request, shared engine and thresholds. Synthetic data only."""
+import copy
 import json
 
 import pytest
@@ -144,9 +145,9 @@ GRADED_LINES = [
 ]
 
 
-def _graded(key, grade, probabilities):
+def _graded(key, grade, probabilities, cfg=None):
     head = {"type": "ordinal", "grade": grade, "probabilities": probabilities}
-    report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {key: head}}}, None, None)
+    report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {key: head}}}, None, None, cfg)
     return [item["text"] for item in report["conclusion"]]
 
 
@@ -176,3 +177,45 @@ def test_every_reported_grade_is_tested_and_in_its_own_percentage():
 @pytest.mark.parametrize("probabilities", [{}, {"moderate": 0.1}, {"moderate": 0.1, "severe": None}])
 def test_a_sum_that_misses_a_grade_is_not_shown(probabilities):
     assert _graded("la_enlargement_grade", "moderate", probabilities)[0]["en"] == "Moderate LA enlargement (AI estimate)"
+
+
+def _moderate_la(percentages):
+    """The moderate LA line with other ``percentages`` in the thresholds file (None: a file that has none)."""
+    cfg = copy.deepcopy(echo_report.load_config())
+    rule = next(r for r in cfg["aiRules"]["EchoAlign"] if r["key"] == "la_enlargement_grade")
+    if percentages is None:
+        del rule["percentages"]
+    else:
+        rule["percentages"] = percentages
+    return _graded("la_enlargement_grade", "moderate", {"normal": 0.3, "mild": 0.2, "moderate": 0.1, "severe": 0.4}, cfg)[0]
+
+
+@pytest.mark.parametrize("percentages", [
+    None, {}, {"moderate": None}, {"moderate": {}},
+    {"moderate": {"sumOf": [], "en": "moderate or severe", "fr": "modérée ou sévère"}},
+    {"moderate": {"en": "moderate or severe", "fr": "modérée ou sévère"}},
+    {"moderate": {"sumOf": ["moderate", "severe"]}},
+])
+def test_no_percentage_without_a_sum_and_its_name(percentages):
+    assert _moderate_la(percentages) == {"en": "Moderate LA enlargement (AI estimate)",
+                                         "fr": "Dilatation OG modérée (estimation IA)"}
+
+
+def test_a_label_missing_in_one_language_drops_the_percentage_in_that_language_only():
+    text = _moderate_la({"moderate": {"sumOf": ["moderate", "severe"], "en": "moderate or severe"}})
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(moderate or severe) 50 %)",
+                    "fr": "Dilatation OG modérée (estimation IA)"}
+
+
+def test_the_sum_and_its_name_are_an_edit_of_the_thresholds_file():
+    text = _moderate_la({"moderate": {"sumOf": ["mild", "moderate", "severe"], "en": "mild, moderate or severe",
+                                      "fr": "légère, modérée ou sévère"}})
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(mild, moderate or severe) 70 %)",
+                    "fr": "Dilatation OG modérée (estimation IA, P(légère, modérée ou sévère) 70 %)"}
+
+
+def test_the_version_is_the_same_in_the_manifest_and_the_facts():
+    version = json.load(open("data/model_info.json", encoding="utf-8"))["version"]
+    facts = json.load(open("data/model_facts.json", encoding="utf-8"))
+    for lang in ("en", "fr"):
+        assert facts[lang]["Summary"]["Version"] == version and version in facts[lang]["Changelogs"]
