@@ -108,6 +108,8 @@ func TestUploadTransitionsSQL(t *testing.T) {
 	try := func(name string, before entity.StudyUpload, change entity.UploadTransition) error {
 		study++
 		before.StudyInstanceUID = fmt.Sprintf("1.2.26.%d", study)
+		_, err := db.Conn.Exec("DELETE FROM tenant_study_upload_instances")
+		require.NoError(t, err)
 		id, err := insertUploadRow(db, before)
 		require.NoError(t, err, name)
 		before.ID, change.ID = id, id
@@ -213,6 +215,7 @@ func TestUploadTransitionsSQL(t *testing.T) {
 						"end, other epoch":  entity.EndUploadRequest(earlier, []string{"1"}, nil, true, now),
 						"record, receiving": entity.RecordInstances(entity.StudyUpload{ID: "x", Status: entity.UploadReceiving}, []string{"1", "2"}, []string{"3"}, now),
 						"record, live":      entity.RecordInstances(entity.StudyUpload{ID: "x", Status: entity.UploadLive}, []string{"1", "2"}, []string{"3"}, now),
+						"find":              entity.FindInstances(entity.StudyUpload{ID: "x", Status: entity.UploadReceiving}, []string{"1", "2"}, []string{"3"}, now),
 						"settle":            entity.SettleUpload(before, now),
 						"settle, outdated":  entity.SettleUpload(outdated, now),
 						"settle idle":       entity.SettleIdleUpload(before, []string{"1"}, nil, now),
@@ -226,7 +229,7 @@ func TestUploadTransitionsSQL(t *testing.T) {
 						// "x" may be read as settled empty or not: the row decides
 						_ = try(fmt.Sprintf("%s from %s, expires %s, lease %s, open %d", name, from, expires, leaseLeft, open), before, change)
 						if open >= 3 && change.To == entity.UploadLive {
-							change.To, change.Stored, change.From = entity.UploadClaimed, nil, []entity.UploadStatus{entity.UploadReceiving}
+							change.To, change.Stored, change.Found, change.From = entity.UploadClaimed, nil, nil, []entity.UploadStatus{entity.UploadReceiving}
 							require.ErrorIs(t, try(name+", as if empty", before, change), entity.ErrUploadTransitionLost)
 						}
 					}
@@ -402,7 +405,7 @@ func TestUploadSweepsAndLookupsUseAnIndex(t *testing.T) {
 	_, err := db.Conn.Exec(`INSERT INTO tenant_study_uploads (tenant_id, study_instance_uid, uploaded_by_user_id, expires_at, instance_count, status, closed_reason, deleted_at)
 		SELECT 'tenant-a', '1.2.29.' || n, 'u1', now(), 1, 'closed', 'deleted', now() FROM generate_series(1, 20000) n`)
 	require.NoError(t, err)
-	_, err = db.Conn.Exec(`INSERT INTO tenant_study_upload_instances (upload_id, instance_id, refused) SELECT id, n, n > 4 AND study_instance_uid = '1.2.29.7' FROM tenant_study_uploads, generate_series(1, 5) n`)
+	_, err = db.Conn.Exec(`INSERT INTO tenant_study_upload_instances (upload_id, instance_id, refused) SELECT id, CAST(id AS text) || n, n > 4 AND study_instance_uid = '1.2.29.7' FROM tenant_study_uploads, generate_series(1, 5) n`)
 	require.NoError(t, err)
 	_, err = db.Conn.Exec("ANALYZE tenant_study_uploads, tenant_study_upload_instances")
 	require.NoError(t, err)

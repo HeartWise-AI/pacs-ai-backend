@@ -30,8 +30,13 @@ type OrthancStudyUploadRepositoryInterface interface {
 	// upload stored, or with refused those stored after it ended, which are
 	// waiting to be deleted. Those stored are forgotten once it is closed.
 	SelectUploadInstances(ctx context.Context, uploadID string, refused bool) ([]string, error)
-	// RefuseInstances records instances a request stored after its upload ended.
+	// RefuseInstances records instances a request stored after its upload
+	// ended, but those another upload has.
 	RefuseInstances(ctx context.Context, uploadID string, instanceIDs []string) error
+	// LeaseRefusedDeletion reserves the deletion of an upload's refused
+	// instances (StudyUpload.DeletingUntil). It returns false while another one
+	// is under way, or an upload of the study is receiving instances.
+	LeaseRefusedDeletion(ctx context.Context, uploadID string, at, until time.Time) (bool, error)
 	// ForgetRefusedInstances ends that, once they are deleted.
 	ForgetRefusedInstances(ctx context.Context, uploadID string, instanceIDs []string) error
 	// SelectRefusingUploads returns at most limit uploads with refused

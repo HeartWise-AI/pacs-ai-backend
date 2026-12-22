@@ -55,25 +55,22 @@ func (requests *UploadRequests) Continues(ctx context.Context, upload entity.Stu
 		return false, err
 	}
 	if len(own)+len(gone) > 0 {
-		change := entity.RecordInstances(upload, instanceIDs(own), gone, requests.now())
+		change := entity.FindInstances(upload, instanceIDs(own), gone, requests.now())
 		change.SettledAfter = &upload.AcceptedRequests
 		_, err = requests.Uploads.TransitionUpload(ctx, change)
 	}
 	return err == nil, err
 }
 
-// End records the instances a STOW-RS request stored, and those only, and
-// returns the upload after it. accepted is the row returned when the request
-// was accepted, sops what Orthanc's answer lists as stored. The last open
-// request settles the upload.
+// End records the instances a request stored (Orthanc IDs), and those only,
+// and returns the upload after it. accepted is the row returned when the
+// request was accepted. The last open request settles the upload.
 //
-// With certain false (no answer: Orthanc may still be storing), or when the
-// instances cannot be read, the upload stays in receiving until the retention
-// job settles it, whatever later requests do.
-func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, sops []string, certain bool) (entity.StudyUpload, error) {
-	stored, lookupErr := requests.instances().stored(ctx, accepted.StudyInstanceUID, sops)
-	ended, err := requests.end(ctx, accepted, stored, nil, certain && lookupErr == nil)
-	return ended, errors.Join(err, lookupErr)
+// With certain false (no answer: Orthanc may have stored more, or still be
+// storing) the upload stays in receiving until the retention job settles it,
+// whatever later requests do.
+func (requests *UploadRequests) End(ctx context.Context, accepted entity.StudyUpload, stored []string, certain bool) (entity.StudyUpload, error) {
+	return requests.end(ctx, accepted, stored, nil, certain)
 }
 
 func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUpload, stored, dropped []string, certain bool) (entity.StudyUpload, error) {
@@ -118,11 +115,10 @@ func (requests *UploadRequests) end(ctx context.Context, accepted entity.StudyUp
 // settle ends receiving if no request is open. Another request that is
 // accepted meanwhile settles the upload in its turn.
 func (requests *UploadRequests) settle(ctx context.Context, current entity.StudyUpload) (entity.StudyUpload, error) {
-	now := requests.now()
-	if current.Status != entity.UploadReceiving || current.OpenRequests > 0 || (current.UncertainUntil != nil && current.UncertainUntil.After(now)) {
+	if current.Status != entity.UploadReceiving || current.OpenRequests > 0 || current.UncertainUntil != nil {
 		return current, nil
 	}
-	settled, err := requests.Uploads.TransitionUpload(ctx, entity.SettleUpload(current, now))
+	settled, err := requests.Uploads.TransitionUpload(ctx, entity.SettleUpload(current, requests.now()))
 	if errors.Is(err, entity.ErrUploadTransitionLost) {
 		return current, nil
 	}
@@ -145,7 +141,7 @@ func (requests *UploadRequests) read(ctx context.Context, upload entity.StudyUpl
 }
 
 // refuse handles a request that outlived its upload, and deletes exactly what
-// it stored; the retention job does when that fails. When a tenant came to own
+// it stored; the retention job does when that fails or has to wait. When a tenant came to own
 // the study, the instances are the tenant's, like any store into its studies.
 func (requests *UploadRequests) refuse(ctx context.Context, upload entity.StudyUpload, stored []string, certain bool) error {
 	owned, err := requests.Owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
@@ -165,7 +161,7 @@ func (requests *UploadRequests) refuse(ctx context.Context, upload entity.StudyU
 	if err := requests.Uploads.RefuseInstances(ctx, upload.ID, stored); err != nil {
 		return errors.Join(ErrUploadRefused, err)
 	}
-	if err := requests.instances().deleteRefused(ctx, upload); err != nil {
+	if err := requests.instances().deleteRefused(ctx, upload, requests.now()); err != nil {
 		log.Printf("[study-uploads] cannot delete the instances refused by upload %s, left to the retention job: %v", upload.ID, err)
 	}
 	return ErrUploadRefused

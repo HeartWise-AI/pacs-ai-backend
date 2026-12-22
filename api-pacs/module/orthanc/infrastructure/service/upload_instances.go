@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -23,9 +24,10 @@ type orthancInstance struct {
 		SOPInstanceUID string `json:"SOPInstanceUID"`
 	} `json:"MainDicomTags"`
 	Metadata struct {
-		// Origin is how it was stored: "Plugins" for STOW-RS, "RestApi" for a
-		// modification, "DicomProtocol" for a C-STORE (a PACS). Orthanc keeps
-		// the first copy, and its origin, when an instance is sent again.
+		// Origin is how it was stored: "RestApi" for POST /instances or a
+		// modification, "Plugins" for STOW-RS, "DicomProtocol" for a C-STORE
+		// (a PACS). Orthanc keeps the first copy, and its origin, when an
+		// instance is sent again.
 		Origin       string `json:"Origin"`
 		ModifiedFrom string `json:"ModifiedFrom"`
 	} `json:"Metadata"`
@@ -42,16 +44,29 @@ type uploadInstances struct {
 	client         *http.Client
 }
 
+// uploaded: stored by a user's request (POST /instances, or STOW-RS before
+// migration 000026) or modified by api-pacs, not received from a PACS.
+func (instance orthancInstance) uploaded() bool {
+	return instance.Metadata.Origin == "RestApi" || instance.Metadata.Origin == "Plugins"
+}
+
 func (instances *uploadInstances) post(ctx context.Context, path string, body, answer interface{}) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(instances.orthancBaseURL, "/")+path, bytes.NewReader(encoded))
+	return instances.send(ctx, http.MethodPost, path, "application/json", bytes.NewReader(encoded), int64(len(encoded)), answer)
+}
+
+func (instances *uploadInstances) send(ctx context.Context, method, path, contentType string, body io.Reader, size int64, answer interface{}) error {
+	request, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(instances.orthancBaseURL, "/")+path, body)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		request.ContentLength = size
+		request.Header.Set("Content-Type", contentType)
+	}
 	client := instances.client
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
@@ -65,25 +80,30 @@ func (instances *uploadInstances) post(ctx context.Context, path string, body, a
 		_, _ = io.Copy(io.Discard, response.Body)
 		return orthancStatusError{path: path, status: response.StatusCode}
 	}
-	if answer == nil {
-		_, err = io.Copy(io.Discard, response.Body)
-		return err
-	}
-	return json.NewDecoder(response.Body).Decode(answer)
+	return answerOf(response, answer)
 }
 
-// list returns the instances of the study, with sop only those of that SOP
-// Instance UID.
-func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID, sop string) ([]orthancInstance, error) {
-	query := map[string]string{"StudyInstanceUID": studyInstanceUID}
-	if sop != "" {
-		query["SOPInstanceUID"] = sop
+// list returns every instance of the study. Orthanc cuts the list short,
+// whatever limit is asked for, when its option LimitFindInstances is set (not
+// LimitFindResults): that is an error, as one left out may be a PACS's. The
+// count has no limit, and is read first since instances may be arriving.
+func (instances *uploadInstances) list(ctx context.Context, studyInstanceUID string) ([]orthancInstance, error) {
+	query := map[string]interface{}{"Level": "Instance", "Query": map[string]string{"StudyInstanceUID": studyInstanceUID}}
+	var held struct {
+		Count int `json:"Count"`
 	}
+	if err := instances.post(ctx, "/tools/count-resources", query, &held); err != nil {
+		return nil, err
+	}
+	query["ResponseContent"] = []string{"MainDicomTags", "Metadata", "Parent"}
 	var found []orthancInstance
-	err := instances.post(ctx, "/tools/find", map[string]interface{}{
-		"Level": "Instance", "Query": query, "ResponseContent": []string{"MainDicomTags", "Metadata", "Parent"},
-	}, &found)
-	return found, err
+	if err := instances.post(ctx, "/tools/find", query, &found); err != nil {
+		return nil, err
+	}
+	if len(found) < held.Count {
+		return nil, fmt.Errorf("Orthanc lists %d of %d instances of a study", len(found), held.Count) //nolint:staticcheck // a name
+	}
+	return found, nil
 }
 
 func (instances *uploadInstances) delete(ctx context.Context, ids []string) error {
@@ -94,14 +114,14 @@ func (instances *uploadInstances) delete(ctx context.Context, ids []string) erro
 // the recorded ones Orthanc no longer holds.
 //
 // adopt adds those a request stored without recording them (a crash, no
-// answer from Orthanc): instances that arrived through STOW-RS and can only be
-// this uploader's, as nobody else ever uploaded the study.
+// answer from Orthanc): uploaded instances that can only be this uploader's,
+// as nobody else ever uploaded the study.
 func (instances *uploadInstances) split(ctx context.Context, upload entity.StudyUpload, adopt bool) (own, others []orthancInstance, gone []string, err error) {
 	ids, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	listed, err := instances.list(ctx, upload.StudyInstanceUID, "")
+	listed, err := instances.list(ctx, upload.StudyInstanceUID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -111,10 +131,11 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 	}
 	// An upload older than the record of instances (migration 000026), and not
 	// changed since, has a count only.
+	refused := map[string]bool{}
 	unrecorded := len(ids) == 0 && upload.InstanceCount > 0 && upload.AcceptedRequests == 0
 	uploaded := 0
 	for _, instance := range listed {
-		if instance.Metadata.Origin == "Plugins" || instance.Metadata.ModifiedFrom != "" {
+		if instance.uploaded() {
 			uploaded++
 		}
 	}
@@ -122,15 +143,19 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 		if adopt, err = instances.onlyUploader(ctx, upload); err != nil {
 			return nil, nil, nil, err
 		}
+		if adopt { // those of the user's earlier uploads are to be deleted
+			if refused, err = instances.refused(ctx, upload.StudyInstanceUID); err != nil {
+				return nil, nil, nil, err
+			}
+		}
 	}
 	for _, instance := range listed {
-		stowed, modified := instance.Metadata.Origin == "Plugins", instance.Metadata.ModifiedFrom != ""
-		mine := (stowed || modified) && (recorded[instance.ID] || recorded[instance.Metadata.ModifiedFrom])
+		mine := instance.uploaded() && (recorded[instance.ID] || recorded[instance.Metadata.ModifiedFrom])
 		switch {
 		case unrecorded:
-			mine = (stowed || modified) && uploaded <= upload.InstanceCount
+			mine = instance.uploaded() && uploaded <= upload.InstanceCount
 		case adopt:
-			mine = mine || stowed
+			mine = mine || (instance.uploaded() && instance.Metadata.ModifiedFrom == "" && !refused[instance.ID])
 		}
 		delete(recorded, instance.ID)
 		if mine {
@@ -145,6 +170,25 @@ func (instances *uploadInstances) split(ctx context.Context, upload entity.Study
 	return own, others, gone, nil
 }
 
+// refused returns the instances refused by any upload of the study.
+func (instances *uploadInstances) refused(ctx context.Context, studyInstanceUID string) (map[string]bool, error) {
+	private, err := instances.uploads.SelectPrivateUploads(ctx, []string{studyInstanceUID})
+	if err != nil {
+		return nil, err
+	}
+	refused := map[string]bool{}
+	for _, upload := range private {
+		ids, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			refused[id] = true
+		}
+	}
+	return refused, nil
+}
+
 // onlyUploader reports whether nobody but the upload's user ever uploaded the study.
 func (instances *uploadInstances) onlyUploader(ctx context.Context, upload entity.StudyUpload) (bool, error) {
 	private, err := instances.uploads.SelectPrivateUploads(ctx, []string{upload.StudyInstanceUID})
@@ -156,103 +200,46 @@ func (instances *uploadInstances) onlyUploader(ctx context.Context, upload entit
 	}), nil
 }
 
-// stored returns the Orthanc IDs of the instances a STOW-RS request stored,
-// from the SOP Instance UIDs of its answer. An instance a PACS had stored
-// before is not the request's, and a UID held by several instances (different
-// patients) does not tell which one is: neither is returned.
-func (instances *uploadInstances) stored(ctx context.Context, studyInstanceUID string, sops []string) ([]string, error) {
-	if len(sops) == 0 {
-		return nil, nil
-	}
-	only := ""
-	if len(sops) == 1 {
-		only = sops[0]
-	}
-	listed, err := instances.list(ctx, studyInstanceUID, only)
-	if err != nil {
-		return nil, err
-	}
-	found := map[string][]orthancInstance{}
-	for _, instance := range listed {
-		found[instance.MainDicomTags.SOPInstanceUID] = append(found[instance.MainDicomTags.SOPInstanceUID], instance)
-	}
-	var ids []string
-	for sop := range found {
-		if len(found[sop]) == 1 && found[sop][0].Metadata.Origin == "Plugins" && slices.Contains(sops, sop) {
-			ids = append(ids, found[sop][0].ID)
-		}
-	}
-	return ids, nil
-}
-
 // deleteRefused deletes the instances stored through the upload after it
-// ended, and nothing else: not those of a study a tenant owns now, nor those
-// the open upload of the study stored too.
-func (instances *uploadInstances) deleteRefused(ctx context.Context, upload entity.StudyUpload) error {
+// ended, and nothing else, unless a tenant owns the study. It leaves them to a
+// later pass while an upload of the study receives instances, which may
+// include them.
+//
+// It holds a lease meanwhile, taken before the owners are read. A retrieve
+// records its owner first and looks for a lease next
+// (OrthancCommandService.waitForPurge), as for a purge.
+func (instances *uploadInstances) deleteRefused(ctx context.Context, upload entity.StudyUpload, at time.Time) error {
+	leased, err := instances.uploads.LeaseRefusedDeletion(ctx, upload.ID, at, at.Add(entity.UploadPurgeLease))
+	if err != nil || !leased {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, entity.UploadPurgeLimit)
+	defer cancel()
 	refused, err := instances.uploads.SelectUploadInstances(ctx, upload.ID, true)
-	if err != nil || len(refused) == 0 {
-		return err
-	}
-	open, err := instances.uploads.SelectOpenUploads(ctx, []string{upload.StudyInstanceUID})
 	if err != nil {
 		return err
-	}
-	var kept []string
-	for _, other := range open {
-		ids, err := instances.uploads.SelectUploadInstances(ctx, other.ID, false)
-		if err != nil {
-			return err
-		}
-		kept = append(kept, ids...)
-	}
-	listed, err := instances.list(ctx, upload.StudyInstanceUID, "")
-	if err != nil {
-		return err
-	}
-	var doomed []string
-	for _, instance := range listed {
-		fromPACS := instance.Metadata.Origin != "Plugins" && instance.Metadata.ModifiedFrom == ""
-		if slices.Contains(refused, instance.ID) && !slices.Contains(kept, instance.ID) && !fromPACS {
-			doomed = append(doomed, instance.ID)
-		}
 	}
 	owned, err := instances.owners.SelectOwnedStudies(ctx, []string{upload.StudyInstanceUID})
 	if err != nil {
 		return err
 	}
-	if len(owned) == 0 && len(doomed) > 0 {
-		if err := instances.delete(ctx, doomed); err != nil {
+	if len(owned) == 0 && upload.ClosedReason != entity.UploadClosedPromoted {
+		listed, err := instances.list(ctx, upload.StudyInstanceUID)
+		if err != nil {
 			return err
 		}
-		log.Printf("[study-uploads] deleted %d instances stored after upload %s ended", len(doomed), upload.ID)
+		var doomed []string
+		for _, instance := range listed {
+			if slices.Contains(refused, instance.ID) && instance.uploaded() {
+				doomed = append(doomed, instance.ID)
+			}
+		}
+		if len(doomed) > 0 {
+			if err := instances.delete(ctx, doomed); err != nil {
+				return err
+			}
+			log.Printf("[study-uploads] deleted %d instances stored after upload %s ended", len(doomed), upload.ID)
+		}
 	}
 	return instances.uploads.ForgetRefusedInstances(ctx, upload.ID, refused)
-}
-
-// StoredSOPInstances reads the SOP Instance UIDs a STOW-RS answer (DICOM JSON)
-// lists as stored, whatever its status. It reports false when the answer does
-// not tell.
-func StoredSOPInstances(answer []byte) ([]string, bool) {
-	type uids struct {
-		Value []string `json:"Value"`
-	}
-	var body struct {
-		// Referenced SOP Sequence, and in it Referenced SOP Instance UID.
-		Stored *struct {
-			Value []struct {
-				SOPInstanceUID uids `json:"00081155"`
-			} `json:"Value"`
-		} `json:"00081199"`
-	}
-	if json.Unmarshal(answer, &body) != nil || body.Stored == nil {
-		return nil, false
-	}
-	var sops []string
-	for _, item := range body.Stored.Value {
-		if len(item.SOPInstanceUID.Value) != 1 || item.SOPInstanceUID.Value[0] == "" {
-			return nil, false
-		}
-		sops = append(sops, item.SOPInstanceUID.Value[0])
-	}
-	return sops, true
 }

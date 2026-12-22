@@ -42,6 +42,7 @@ ALTER TABLE tenant_study_uploads
     DROP COLUMN accepted_requests,
     DROP COLUMN lease_until,
     DROP COLUMN uncertain_until,
+    DROP COLUMN deleting_until,
     ADD CONSTRAINT tenant_study_uploads_tenant_study_key UNIQUE (tenant_id, study_instance_uid);
 CREATE INDEX IF NOT EXISTS tenant_study_uploads_expiry_idx
     ON tenant_study_uploads (expires_at) WHERE deleted_at IS NULL;

@@ -17,30 +17,41 @@ import (
 )
 
 // restOrthanc adds to pagedOrthanc the REST calls of the retention job and the
-// ownership sync, a hook that runs once a STOW-RS request has reached Orthanc
+// ownership sync, a hook that runs once an instance has reached Orthanc
 // and before it stores anything, and a switch that breaks QIDO-RS.
 type restOrthanc struct {
 	*pagedOrthanc
 	beforeStore func()
-	qidoDown    bool // /tools/find too
+	afterStore  func() // once it is stored, before the answer
+	qidoDown    bool   // /tools/find too
 	deleteDown  bool
-	refuse      bool // STOW-RS stores nothing and answers 400
+	refuse      bool // nothing is stored, answered as 400
 }
 
 func (store *restOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/dicom-web"):
-		if r.Method == http.MethodGet && store.qidoDown {
-			http.Error(w, "busy", http.StatusServiceUnavailable)
-			return
-		}
-		if hook := store.beforeStore; r.Method == http.MethodPost && hook != nil {
+	case r.URL.Path == "/instances":
+		if hook := store.beforeStore; hook != nil {
 			store.beforeStore = nil
 			hook()
 		}
-		if r.Method == http.MethodPost && store.refuse {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"00081199":{"vr":"SQ"}}`))
+		if store.refuse {
+			http.Error(w, "bad file format", http.StatusBadRequest)
+			return
+		}
+		answer := httptest.NewRecorder()
+		store.sharedOrthanc.serveREST(answer, r)
+		if hook := store.afterStore; hook != nil {
+			store.afterStore = nil
+			hook()
+		}
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+	case strings.HasPrefix(r.URL.Path, "/studies/"):
+		store.sharedOrthanc.serveREST(w, r)
+	case strings.HasPrefix(r.URL.Path, "/dicom-web"):
+		if r.Method == http.MethodGet && store.qidoDown {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
 		store.pagedOrthanc.ServeHTTP(w, r)

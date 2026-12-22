@@ -116,7 +116,7 @@ func (changer *UploadModality) ChangeModality(ctx context.Context, tenantID, use
 		defer cancel()
 		// Only the instances modified from the upload's are its own; others
 		// may have arrived meanwhile.
-		listed, listErr := requests.instances().list(endCtx, studyInstanceUID, "")
+		listed, listErr := requests.instances().list(endCtx, studyInstanceUID)
 		var now, gone []string
 		for _, instance := range listed {
 			if slices.Contains(replaced, instance.ID) || slices.Contains(replaced, instance.Metadata.ModifiedFrom) {

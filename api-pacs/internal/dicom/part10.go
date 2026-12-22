@@ -10,14 +10,18 @@ import (
 
 // Part10UIDs are the UIDs read from the header of a DICOM Part 10 file.
 type Part10UIDs struct {
-	SOPInstanceUID   string
-	StudyInstanceUID string
+	SOPClassUID       string
+	SOPInstanceUID    string
+	StudyInstanceUID  string
+	SeriesInstanceUID string
 }
 
 const (
 	tagTransferSyntaxUID    uint32 = 0x00020010
+	tagSOPClassUID          uint32 = 0x00080016
 	tagSOPInstanceUID       uint32 = 0x00080018
 	tagStudyInstanceUID     uint32 = 0x0020000D
+	tagSeriesInstanceUID    uint32 = 0x0020000E
 	tagItem                 uint32 = 0xFFFEE000
 	tagItemDelimitation     uint32 = 0xFFFEE00D
 	tagSequenceDelimitation uint32 = 0xFFFEE0DD
@@ -28,8 +32,9 @@ const (
 
 var errMalformedPart10 = errors.New("malformed DICOM part 10 header")
 
-// ReadPart10UIDs reads the SOP Instance UID and the Study Instance UID of a
-// DICOM Part 10 file. It stops at the Study Instance UID, discards the values
+// ReadPart10UIDs reads the SOP and Study Instance UIDs of a DICOM Part 10
+// file, and the Series Instance UID if it follows at once (empty otherwise).
+// It stops there, discards the values
 // of the elements before it without holding them, and fails on elements out
 // of order and on deflated or big endian transfer syntaxes.
 func ReadPart10UIDs(r io.Reader) (Part10UIDs, error) {
@@ -84,6 +89,10 @@ func ReadPart10UIDs(r io.Reader) (Part10UIDs, error) {
 		previous = element.tag
 
 		switch element.tag {
+		case tagSOPClassUID:
+			if uids.SOPClassUID, err = readUID(in, element.length); err != nil {
+				return uids, err
+			}
 		case tagSOPInstanceUID:
 			if uids.SOPInstanceUID, err = readUID(in, element.length); err != nil {
 				return uids, err
@@ -91,6 +100,9 @@ func ReadPart10UIDs(r io.Reader) (Part10UIDs, error) {
 		case tagStudyInstanceUID:
 			if uids.StudyInstanceUID, err = readUID(in, element.length); err != nil {
 				return uids, err
+			}
+			if next, err := readElementHeader(in, implicit); err == nil && next.tag == tagSeriesInstanceUID {
+				uids.SeriesInstanceUID, _ = readUID(in, next.length)
 			}
 			return uids, nil
 		default:

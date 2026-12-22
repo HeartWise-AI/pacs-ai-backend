@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
+	domainRepository "api-pacs/module/orthanc/domain/repository"
+	"api-pacs/module/orthanc/domain/repository/uploadtest"
 )
 
 // TestStudyUploadSQL runs the upload repository's SQL against a scratch
@@ -228,4 +231,73 @@ func TestUploadInstancesSQL(t *testing.T) {
 	refusing, err = uploads.SelectRefusingUploads(ctx, 10, nil)
 	require.NoError(t, err)
 	require.Empty(t, refusing)
+}
+
+// An instance is one upload's at a time: PostgreSQL and the in-memory store of
+// the other tests agree on whose.
+func TestAnInstanceIsOneUploadsSQL(t *testing.T) {
+	db := uploadScratchDatabase(t, uploadMigrations...)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for name, uploads := range map[string]domainRepository.OrthancStudyUploadRepositoryInterface{
+		"postgresql": &OrthancStudyUploadRepository{PostgresSQLDBHandlerInterface: db}, "memory": &uploadtest.Memory{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			claim := func(user string) entity.StudyUpload {
+				upload, created, err := uploads.ClaimUpload(ctx, entity.StudyUpload{TenantID: "tenant-a", StudyInstanceUID: "1.2.32.1", UploadedByUserID: user, UploadedAt: at, ExpiresAt: at.Add(24 * time.Hour)})
+				require.NoError(t, err)
+				require.True(t, created)
+				return upload
+			}
+			ids := func(upload entity.StudyUpload, refused bool) []string {
+				ids, err := uploads.SelectUploadInstances(ctx, upload.ID, refused)
+				require.NoError(t, err)
+				slices.Sort(ids)
+				return ids
+			}
+			lease := func(upload entity.StudyUpload, at time.Time) bool {
+				leased, err := uploads.LeaseRefusedDeletion(ctx, upload.ID, at, at.Add(entity.UploadPurgeLease))
+				require.NoError(t, err)
+				return leased
+			}
+			first := claim("a")
+			later := at.Add(entity.AbandonedUploadAge)
+			_, err := uploads.TransitionUpload(ctx, entity.AbandonUpload(first.ID, later))
+			require.NoError(t, err)
+			require.NoError(t, uploads.RefuseInstances(ctx, first.ID, []string{"1", "2", "2", "3"}))
+
+			// one deletion at a time, and a retrieve sees it
+			require.True(t, lease(first, later))
+			require.False(t, lease(first, later.Add(time.Minute)))
+			private, err := uploads.SelectPrivateUploads(ctx, []string{"1.2.32.1"})
+			require.NoError(t, err)
+			require.True(t, private[0].Deleting(later))
+			require.False(t, private[0].Deleting(later.Add(entity.UploadPurgeLease)))
+			require.True(t, lease(first, later.Add(entity.UploadPurgeLease)), "one that died")
+			require.NoError(t, uploads.ForgetRefusedInstances(ctx, first.ID, []string{"3"}))
+			require.True(t, lease(first, later), "it ended")
+			require.NoError(t, uploads.ForgetRefusedInstances(ctx, first.ID, nil))
+
+			second := claim("b")
+			accepted, err := uploads.TransitionUpload(ctx, entity.AcceptUploadRequest(second.ID, at))
+			require.NoError(t, err)
+			require.False(t, lease(first, later), "the study is receiving instances")
+
+			// one found in Orthanc stays refused, one stored anew does not
+			changed, err := uploads.TransitionUpload(ctx, entity.FindInstances(accepted, []string{"1", "4"}, nil, at))
+			require.NoError(t, err)
+			require.Equal(t, 1, changed.InstanceCount)
+			require.Equal(t, []string{"4"}, ids(second, false))
+			changed, err = uploads.TransitionUpload(ctx, entity.EndUploadRequest(accepted, []string{"2", "2"}, nil, true, at))
+			require.NoError(t, err)
+			require.Equal(t, 2, changed.InstanceCount)
+			require.Equal(t, []string{"2", "4"}, ids(second, false))
+			require.Equal(t, []string{"1"}, ids(first, true))
+
+			// an instance of the open upload cannot be refused by an earlier one
+			require.NoError(t, uploads.RefuseInstances(ctx, first.ID, []string{"2", "5"}))
+			require.Equal(t, []string{"2", "4"}, ids(second, false))
+			require.Equal(t, []string{"1", "5"}, ids(first, true))
+		})
+	}
 }

@@ -71,8 +71,9 @@ func (job *UploadRetention) instances() *uploadInstances {
 	return &uploadInstances{uploads: job.Uploads, owners: job.Owners, orthancBaseURL: job.OrthancBaseURL, client: job.Client}
 }
 
-// RunOnce deletes refused instances, finishes interrupted purges, settles the uploads left in receiving,
-// purges those expired now, then closes the abandoned ones.
+// RunOnce deletes refused instances, finishes interrupted purges, settles the
+// uploads left in receiving, purges those expired now, then closes the
+// abandoned ones.
 func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport, error) {
 	var report UploadRetentionReport
 	for _, step := range []struct {
@@ -85,7 +86,7 @@ func (job *UploadRetention) RunOnce(ctx context.Context) (UploadRetentionReport,
 			next: func(limit int, skip []string) ([]entity.StudyUpload, error) {
 				return job.Uploads.SelectRefusingUploads(ctx, limit, skip)
 			},
-			handle: func(upload entity.StudyUpload) error { return job.instances().deleteRefused(ctx, upload) },
+			handle: func(upload entity.StudyUpload) error { return job.instances().deleteRefused(ctx, upload, job.now()) },
 		},
 		{
 			name: "finish the purge of",
@@ -207,7 +208,7 @@ func instanceIDs(instances []orthancInstance) []string {
 // Orthanc holds for the study came some other way and are left alone, neither
 // shown to the uploader nor deleted, until a tenant retrieves the study.
 func (job *UploadRetention) abandon(ctx context.Context, upload entity.StudyUpload, report *UploadRetentionReport) error {
-	others, err := job.instances().list(ctx, upload.StudyInstanceUID, "")
+	others, err := job.instances().list(ctx, upload.StudyInstanceUID)
 	if err != nil {
 		return err
 	}

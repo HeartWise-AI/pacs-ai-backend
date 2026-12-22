@@ -7,10 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"api-pacs/module/orthanc/domain/entity"
+	"api-pacs/module/orthanc/domain/repository"
 	"api-pacs/module/orthanc/domain/repository/uploadtest"
+	"api-pacs/module/orthanc/infrastructure/service/types"
 )
 
 const lateStudy = "1.2.30.4"
@@ -26,6 +29,7 @@ type lateStage struct {
 	stale    entity.StudyUpload
 	now      time.Time
 	failing  bool
+	onDelete func() // before an answered /tools/bulk-delete deletes
 }
 
 func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
@@ -36,6 +40,9 @@ func newLateStage(t *testing.T, before int, expires time.Duration) *lateStage {
 		if stage.failing && r.URL.Path == "/tools/bulk-delete" {
 			http.Error(w, "busy", http.StatusInternalServerError)
 			return
+		}
+		if stage.onDelete != nil && r.URL.Path == "/tools/bulk-delete" {
+			stage.onDelete()
 		}
 		stage.orthanc.ServeHTTP(w, r)
 	}))
@@ -243,29 +250,6 @@ func TestLateInstancesNeverJoinAnotherUsersUpload(t *testing.T) {
 	}
 }
 
-// Two patients under the same UIDs: the answer does not tell whose instance it
-// lists, so neither is taken for the request's.
-func TestAnAmbiguousInstanceIsNobodys(t *testing.T) {
-	stage := newLateStage(t, 0, 240*time.Hour)
-	stage.now = stage.now.Add(-entity.UploadReceivingLease)
-	stage.orthanc.instances = []heldInstance{{id: "patient-1", study: lateStudy, sop: "same"}, {id: "patient-2", study: lateStudy, sop: "same"}}
-	ended, err := stage.requests.End(context.Background(), stage.stale, []string{"same"}, true)
-	require.NoError(t, err)
-	require.Equal(t, entity.UploadClaimed, ended.Status)
-	require.Zero(t, ended.InstanceCount)
-}
-
-// An image a PACS had sent before is answered as stored by Orthanc, which
-// keeps the first copy: it does not become the upload's.
-func TestAnInstanceAPACSStoredFirstIsNotTheUploads(t *testing.T) {
-	stage := newLateStage(t, 0, 240*time.Hour)
-	stage.now = stage.now.Add(-entity.UploadReceivingLease)
-	stage.orthanc.store(lateStudy, "pushed", 2, true)
-	ended, err := stage.requests.End(context.Background(), stage.stale, []string{"pushed-1"}, true)
-	require.NoError(t, err)
-	require.Zero(t, ended.InstanceCount)
-}
-
 // A request that ends after its lease must not take a later request off the
 // open ones, which would settle the upload while that one is storing; one that
 // ends while later requests hold the lease must take itself off.
@@ -297,21 +281,97 @@ func TestAStaleRequestEndsItselfOnly(t *testing.T) {
 	require.Equal(t, 3, ended.InstanceCount)
 }
 
-func TestStoredSOPInstances(t *testing.T) {
-	for name, tc := range map[string]struct {
-		answer string
-		sops   []string
-		told   bool
-	}{
-		"stored and failed": {`{"00081198":{"vr":"SQ","Value":[{"00081155":{"vr":"UI","Value":["1.9"]}}]},"00081199":{"vr":"SQ","Value":[{"00081155":{"vr":"UI","Value":["1.1"]}},{"00081155":{"vr":"UI","Value":["1.2"]}}]}}`, []string{"1.1", "1.2"}, true},
-		"nothing stored":    {`{"00081198":{"vr":"SQ"},"00081199":{"vr":"SQ"}}`, nil, true},
-		"no list":           {`{"HttpStatus":400}`, nil, false},
-		"an unnamed one":    {`{"00081199":{"Value":[{}]}}`, nil, false},
-		"not JSON":          {`<NativeDicomModel/>`, nil, false},
-		"empty":             {``, nil, false},
-	} {
-		sops, told := StoredSOPInstances([]byte(tc.answer))
-		require.Equal(t, tc.told, told, name)
-		require.Equal(t, tc.sops, sops, name)
+// A request got no answer. The next one ends once the first cannot be storing
+// any more, but before the retention job looked for what it stored.
+func TestALaterRequestDoesNotSettleAnUnansweredOne(t *testing.T) {
+	for name, tc := range map[string]struct{ stored, want int }{"stored one": {1, 4}, "stored nothing": {0, 3}} {
+		t.Run(name, func(t *testing.T) {
+			stage := newLateStage(t, 0, 240*time.Hour)
+			ctx := context.Background()
+			start := stage.now.Add(-entity.UploadReceivingLease - time.Minute)
+			stage.now = start
+			stage.orthanc.store(lateStudy, "unanswered", 3, false)
+			_, err := stage.requests.End(ctx, stage.stale, nil, false)
+			require.NoError(t, err)
+			stage.now = start.Add(55 * time.Minute)
+			next, err := stage.uploads.TransitionUpload(ctx, entity.AcceptUploadRequest("u1", stage.now))
+			require.NoError(t, err)
+			stage.now = start.Add(entity.UploadReceivingLease + 5*time.Minute)
+			stage.orthanc.store(lateStudy, "next", tc.stored, false)
+			_, err = stage.requests.End(ctx, next, []string{"next-1"}[:tc.stored], true)
+			require.NoError(t, err)
+			require.Equal(t, entity.UploadReceiving, stage.uploads.Get("u1").Status)
+
+			stage.now = stage.now.Add(entity.UploadReceivingLease)
+			stage.retain(t)
+			row := stage.uploads.Get("u1")
+			require.Equal(t, entity.UploadLive, row.Status)
+			require.Equal(t, tc.want, row.InstanceCount)
+			_, others, _, err := stage.job.instances().split(ctx, row, false)
+			require.NoError(t, err)
+			require.Empty(t, others, "its uploader reads it")
+			stage.now = stage.now.Add(240 * time.Hour)
+			stage.retain(t)
+			require.Empty(t, stage.orthanc.ids())
+		})
 	}
+}
+
+// Orthanc set to cut its lists short (LimitFindInstances): nothing is
+// concluded from one, whether to show, to purge or to forget.
+func TestATruncatedListIsAnError(t *testing.T) {
+	stage := newLateStage(t, 3, 30*time.Minute)
+	ctx := context.Background()
+	_, err := stage.uploads.TransitionUpload(ctx, entity.SettleIdleUpload(stage.stale, nil, nil, stage.now))
+	require.NoError(t, err)
+	stage.orthanc.store(lateStudy, "pushed", 2, true)
+	stage.orthanc.limit = 3
+	integrity := &UploadIntegrity{Uploads: func() repository.OrthancStudyUploadRepositoryInterface { return stage.uploads }, OrthancBaseURL: func() string { return stage.requests.OrthancBaseURL }}
+	_, err = integrity.Intact(ctx, stage.uploads.Get("u1"))
+	require.Error(t, err, "the PACS images are the ones left out")
+	report, err := stage.job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Failed)
+	require.Equal(t, entity.UploadPurging, stage.uploads.Get("u1").Status)
+	require.Len(t, stage.orthanc.ids(), 5)
+
+	stage.orthanc.limit = 0
+	stage.now = stage.now.Add(entity.UploadSweepInterval)
+	stage.retain(t)
+	require.Equal(t, []string{"pushed-1", "pushed-2"}, stage.orthanc.ids())
+}
+
+// A tenant retrieves the study while the instances an ended upload refused are
+// being deleted: nothing is moved, nor found complete, before that is over.
+func TestARetrieveWaitsForTheDeletionOfRefusedInstances(t *testing.T) {
+	stage := newLateStage(t, 0, 240*time.Hour)
+	ctx := context.Background()
+	_, err := stage.uploads.TransitionUpload(ctx, entity.AbandonUpload("u1", stage.now))
+	require.NoError(t, err)
+	stage.now = time.Now()
+	stage.orthanc.store(lateStudy, "late", 5, false)
+	require.NoError(t, stage.uploads.RefuseInstances(ctx, "u1", []string{"late-1", "late-2", "late-3", "late-4", "late-5"}))
+
+	local := &localCopy{complete: func() bool {
+		assert.Empty(t, stage.orthanc.ids(), "the copy looked at is about to be deleted")
+		return false
+	}}
+	service := &OrthancCommandService{OrthancCommandRepositoryInterface: movableModality{}, OrthancTenantStudyRepositoryInterface: stage.owners, OrthancAPIInterface: local, LiveUploads: stage.uploads}
+	retrieved := make(chan error, 1)
+	stage.onDelete = func() {
+		go func() {
+			_, err := service.RetrieveModalityStudyBySeries(ctx, types.RetrieveModalityStudyBySeries{TenantID: "tenant-a", ModalityID: "pacs", StudyInstanceUID: lateStudy})
+			retrieved <- err
+		}()
+		time.Sleep(3 * purgePoll)
+	}
+	stage.retain(t)
+	require.NoError(t, <-retrieved)
+	require.Equal(t, []string{"find", "move"}, local.calls)
+
+	// and once a tenant owns the study, nothing is deleted
+	stage.orthanc.store(lateStudy, "more", 1, false)
+	require.NoError(t, stage.uploads.RefuseInstances(ctx, "u1", []string{"more-1"}))
+	stage.retain(t)
+	require.Equal(t, []string{"more-1"}, stage.orthanc.ids())
 }

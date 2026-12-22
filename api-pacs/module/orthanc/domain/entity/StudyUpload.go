@@ -35,8 +35,18 @@ type StudyUpload struct {
 	// over by the retention job. Set in those states only.
 	LeaseUntil *time.Time `db:"lease_until"`
 	// UncertainUntil: a request ended without telling what it stored, so the
-	// upload is not settled before this time. Set in receiving only.
+	// upload is settled by the retention job only. Set in receiving only.
 	UncertainUntil *time.Time `db:"uncertain_until"`
+	// DeletingUntil: instances the upload refused are being deleted from
+	// Orthanc, until then at the latest.
+	DeletingUntil *time.Time `db:"deleting_until"`
+}
+
+// Deleting reports whether instances of the study may be being deleted from
+// Orthanc on the upload's behalf.
+func (upload StudyUpload) Deleting(now time.Time) bool {
+	return (upload.Status == UploadPurging && upload.LeaseUntil != nil && upload.LeaseUntil.After(now)) ||
+		(upload.DeletingUntil != nil && upload.DeletingUntil.After(now))
 }
 
 // IsBy reports whether the upload is the user's in the tenant.

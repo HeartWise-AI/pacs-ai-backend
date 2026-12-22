@@ -324,26 +324,24 @@ const purgePoll = 200 * time.Millisecond
 
 var purgeWait = 20 * time.Second
 
-// waitForPurge returns once no upload of the study is being purged. Call it
-// after recording the tenant as owner: a purge that starts, or is resumed,
+// waitForPurge returns once nothing of the study is being deleted: no upload
+// of it is purged, nor instances one refused. Call it after recording the tenant as owner: a purge that starts, or is resumed,
 // later sees the owner and keeps the study. One past its lease was
 // interrupted and deletes nothing any more. It fails when a purge outlasts
 // purgeWait: the study may still be being deleted.
 func (service *OrthancCommandService) waitForPurge(ctx context.Context, studyInstanceUID string) error {
 	for deadline := time.Now().Add(purgeWait); ; {
-		open, err := service.LiveUploads.SelectOpenUploads(ctx, []string{studyInstanceUID})
+		uploads, err := service.LiveUploads.SelectPrivateUploads(ctx, []string{studyInstanceUID})
 		if err != nil {
 			log.Println("[study-uploads] cannot check for a purge of a retrieved study:", err)
 			return errors.New(apiError.DatabaseError)
 		}
 		now := time.Now()
-		if !slices.ContainsFunc(open, func(upload entity.StudyUpload) bool {
-			return upload.Status == entity.UploadPurging && upload.LeaseUntil.After(now)
-		}) {
+		if !slices.ContainsFunc(uploads, func(upload entity.StudyUpload) bool { return upload.Deleting(now) }) {
 			return nil
 		}
 		if now.After(deadline) {
-			log.Println("[study-uploads] an expired upload of a retrieved study is still being deleted, retrieve again later")
+			log.Println("[study-uploads] uploaded images of a retrieved study are still being deleted, retrieve again later")
 			return errors.New(apiError.OrthancError)
 		}
 		select {

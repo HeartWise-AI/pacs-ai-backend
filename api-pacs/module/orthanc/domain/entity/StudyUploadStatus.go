@@ -100,7 +100,8 @@ const (
 	UploadReceivingLease = time.Hour
 )
 
-// UploadPurgeLimit bounds the purge of one upload. UploadPurgeLease is how
+// UploadPurgeLimit bounds the purge of one upload, and the deletion of the
+// instances refused by one (StudyUpload.DeletingUntil). UploadPurgeLease is how
 // long after its start another pass may take it over, and a retrieve of the
 // study need not wait for it: longer than the limit, so that no deletion is
 // under way any more.
@@ -130,11 +131,13 @@ type UploadTransition struct {
 	At   time.Time
 	// Reason is set when To is closed, and only then.
 	Reason UploadClosedReason
-	// Stored are the Orthanc IDs of instances the upload's requests stored,
-	// recorded with the change; Dropped those it recorded that are replaced.
+	// Stored are the Orthanc IDs of instances a request of the upload just
+	// stored, recorded with the change; Found those that were in Orthanc and
+	// are taken for the upload's, unless another upload has them. Dropped are
+	// those it recorded that are gone.
 	// InstanceCount follows, but never returns to zero: an upload that stored
 	// something stays one that did.
-	Stored, Dropped []string
+	Stored, Found, Dropped []string
 	// Epoch, when set, requires that the upload has been in its state since
 	// then: a request does not end one the retention job settled without it.
 	Epoch *time.Time
@@ -144,7 +147,8 @@ type UploadTransition struct {
 	// was accepted since AcceptedRequests had this value.
 	SettledAfter *int
 	// Uncertain: the request ended without Orthanc's answer, so it may still
-	// be storing. No request settles the upload for UploadReceivingLease.
+	// be storing. Only the retention job, which looks for what it stored,
+	// settles the upload, after UploadReceivingLease.
 	Uncertain bool
 	// Idle requires that the upload is past LeaseUntil.
 	Idle bool
@@ -172,10 +176,10 @@ func AcceptUploadRequest(id string, at time.Time) UploadTransition {
 }
 
 // ChangeUpload is AcceptUploadRequest for a request that replaces the
-// instances of a live upload; stored are those it holds.
-func ChangeUpload(id string, stored []string, at time.Time) UploadTransition {
+// instances of a live upload; found are those it holds.
+func ChangeUpload(id string, found []string, at time.Time) UploadTransition {
 	change := AcceptUploadRequest(id, at)
-	change.From, change.Stored = []UploadStatus{UploadLive}, stored
+	change.From, change.Found = []UploadStatus{UploadLive}, found
 	return change
 }
 
@@ -192,6 +196,11 @@ func RecordInstances(upload StudyUpload, stored, dropped []string, at time.Time)
 	return UploadTransition{ID: upload.ID, From: []UploadStatus{upload.Status}, To: upload.Status, At: at, Stored: stored, Dropped: dropped}
 }
 
+// FindInstances records instances of the upload that were in Orthanc already.
+func FindInstances(upload StudyUpload, found, dropped []string, at time.Time) UploadTransition {
+	return UploadTransition{ID: upload.ID, From: []UploadStatus{upload.Status}, To: upload.Status, At: at, Found: found, Dropped: dropped}
+}
+
 // SettleUpload ends receiving once upload was read with no request open.
 func SettleUpload(upload StudyUpload, at time.Time) UploadTransition {
 	return settled(UploadTransition{ID: upload.ID, At: at, SettledAfter: &upload.AcceptedRequests}, upload)
@@ -199,8 +208,8 @@ func SettleUpload(upload StudyUpload, at time.Time) UploadTransition {
 
 // SettleIdleUpload settles an upload whose requests never reported back (a
 // crash, a lost connection) with the instances found to be its own.
-func SettleIdleUpload(upload StudyUpload, stored, dropped []string, at time.Time) UploadTransition {
-	return settled(UploadTransition{ID: upload.ID, At: at, Idle: true, Stored: stored, Dropped: dropped}, upload)
+func SettleIdleUpload(upload StudyUpload, found, dropped []string, at time.Time) UploadTransition {
+	return settled(UploadTransition{ID: upload.ID, At: at, Idle: true, Found: found, Dropped: dropped}, upload)
 }
 
 // settled: live, or claimed when the upload never stored anything. One that
@@ -208,7 +217,7 @@ func SettleIdleUpload(upload StudyUpload, stored, dropped []string, at time.Time
 // and it is closed as missing at its expiry.
 func settled(change UploadTransition, upload StudyUpload) UploadTransition {
 	change.From, change.To = []UploadStatus{UploadReceiving}, UploadLive
-	if len(change.Stored) == 0 && upload.InstanceCount == 0 {
+	if len(change.Found) == 0 && upload.InstanceCount == 0 {
 		change.To = UploadClaimed
 	}
 	return change
@@ -280,8 +289,8 @@ func (change UploadTransition) Validate() error {
 		return refuse("one request at a time, in receiving only")
 	case change.Uncertain && change.To != UploadReceiving:
 		return refuse("uncertain outside receiving")
-	case len(change.Stored) > 0 && change.To != UploadReceiving && change.To != UploadLive:
-		return refuse("%s with %d instances", change.To, len(change.Stored))
+	case len(change.Stored)+len(change.Found) > 0 && change.To != UploadReceiving && change.To != UploadLive:
+		return refuse("%s with instances", change.To)
 	}
 	return nil
 }
