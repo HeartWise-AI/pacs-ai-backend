@@ -276,7 +276,7 @@ def test_discordant_as_grading_is_listed():
 
 def test_echoalign_findings_use_released_thresholds():
     heads = {
-        "lvh_grade": {"type": "ordinal", "grade": "mild", "probabilities": {"normal": 0.4, "mild": 0.5, "moderate": 0.1}},
+        "lvh_grade": {"type": "ordinal", "grade": "mild", "probabilities": {"normal": 0.4, "mild": 0.5, "moderate": 0.1, "severe": 0.0}},
         "rv_systolic_dysfunction": {"type": "classification", "probability": 0.08, "threshold": 0.0043, "called": True},
         "aortic_stenosis_classification": {"type": "classification", "probability": 0.001, "threshold": 0.0177, "called": False},
         "aortic_stenosis_grade": {"type": "ordinal", "grade": "normal", "probabilities": {"normal": 0.99, "severe": 0.0}},
@@ -286,7 +286,7 @@ def test_echoalign_findings_use_released_thresholds():
     }
     report = er.build_report("EchoAlign (research use only)", {"predictions": {"allHeads": heads}}, None, None, CFG)
     assert er.conclusion_lines(report, "en") == [
-        "Left ventricle — Mild LV hypertrophy (AI estimate, 60 %)",
+        "Left ventricle — Mild LV hypertrophy (AI estimate, P(mild, moderate or severe) 60 %)",
         "Right ventricle — RV systolic dysfunction (AI estimate, 8 %, threshold <1 %)",
     ]
     av = next(s for s in report["sections"] if s["id"] == "av")
