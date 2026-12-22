@@ -19,9 +19,11 @@ func TestACommandWithWrongArgumentsNeverStartsTheServer(t *testing.T) {
 		"medlog-verify", "medlog-set-aside", "medlog-requeue t", "medlog-requeue t e x",
 		"medlog-acknowledge t e", "medlog-acknowledge t e an unquoted reason",
 		"medlog-backfill-feedback", "medlog-annotate-triggers", "medlog-typo t", "log-hash",
+		"medlog_verify t", "loghash 1.2", "backfill-orthanc --dry-run", "--help", "serve",
+		"backfill-orthanc-tenant-studies --dryrun", "backfill-orthanc-tenant-studies -n",
 	} {
 		var stderr bytes.Buffer
-		if code, isCommand := runCommand(strings.Fields(line), fakes, &stderr); !isCommand || code == 0 || stderr.Len() == 0 {
+		if code, isCommand := runCommand(strings.Fields(line), fakes, &stderr); !isCommand || code != 64 || stderr.Len() == 0 {
 			t.Errorf("%q: code %d, command %v, %q", line, code, isCommand, stderr.String())
 		}
 	}

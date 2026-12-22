@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,34 +81,36 @@ type command struct {
 	// least and most bound the number of arguments.
 	least, most int
 	run         func(args []string) int
+	// flags, when set, are the only arguments accepted.
+	flags []string
 }
 
 var commands = map[string]command{
 	// Prints the log form of a UID, to find its lines in the logs.
-	"log-hash": {"<uid>", 1, 1, logHash},
+	"log-hash": {usage: "<uid>", least: 1, most: 1, run: logHash},
 	// Assigns every study in the shared Orthanc to its tenant and prints a report.
-	"backfill-orthanc-tenant-studies": {"[--dry-run]", 0, 1, func(args []string) int {
-		return backfillOrthancTenantStudies(len(args) > 0 && args[0] == "--dry-run")
-	}},
+	"backfill-orthanc-tenant-studies": {usage: "[--dry-run]", most: 1, flags: []string{"--dry-run"},
+		run: func(args []string) int { return backfillOrthancTenantStudies(len(args) > 0) }},
 	// Verifies the AI usage log hash chain of a tenant, from Elasticsearch,
 	// against the chain head in Postgres.
-	"medlog-verify": {"<tenant-id>", 1, 1, func(args []string) int { return medlogVerify(args[0]) }},
+	"medlog-verify": {usage: "<tenant-id>", least: 1, most: 1, run: func(args []string) int { return medlogVerify(args[0]) }},
 	// Events the AI usage log could not accept (set aside, not in the chain).
 	// List them, send one back to the chain once its cause is fixed, or close
 	// it for good.
-	"medlog-set-aside":   {"<tenant-id>", 1, 1, func(args []string) int { return medlogSetAside("medlog-set-aside", args) }},
-	"medlog-requeue":     {"<tenant-id> <event-id>", 2, 2, func(args []string) int { return medlogSetAside("medlog-requeue", args) }},
-	"medlog-acknowledge": {`<tenant-id> <event-id> "<reason>"`, 3, 3, func(args []string) int { return medlogSetAside("medlog-acknowledge", args) }},
+	"medlog-set-aside":   {usage: "<tenant-id>", least: 1, most: 1, run: func(args []string) int { return medlogSetAside("medlog-set-aside", args) }},
+	"medlog-requeue":     {usage: "<tenant-id> <event-id>", least: 2, most: 2, run: func(args []string) int { return medlogSetAside("medlog-requeue", args) }},
+	"medlog-acknowledge": {usage: `<tenant-id> <event-id> "<reason>"`, least: 3, most: 3, run: func(args []string) int { return medlogSetAside("medlog-acknowledge", args) }},
 	// Logs the stored model votes of a tenant in the AI usage log, once.
-	"medlog-backfill-feedback": {"<tenant-id>", 1, 1, func(args []string) int { return medlogBackfillFeedback(args[0]) }},
+	"medlog-backfill-feedback": {usage: "<tenant-id>", least: 1, most: 1, run: func(args []string) int { return medlogBackfillFeedback(args[0]) }},
 	// States, once, the trigger code of every logged model-run event that has
 	// no trigger field (appended annotations; stored events are not changed).
-	"medlog-annotate-triggers": {"<tenant-id>", 1, 1, func(args []string) int { return medlogAnnotateTriggers(args[0]) }},
+	"medlog-annotate-triggers": {usage: "<tenant-id>", least: 1, most: 1, run: func(args []string) int { return medlogAnnotateTriggers(args[0]) }},
 }
 
-// runCommand runs the command that args names. A command given the wrong
-// arguments, or an unknown medlog- one, prints its usage: it must never start
-// a second server, which would mark a running model deployment interrupted.
+// runCommand runs the command that args names; only a start without arguments
+// is the server. An unknown command or wrong arguments print the usage: a typo
+// must never start a second server, which would mark a running model deployment
+// interrupted.
 func runCommand(args []string, commands map[string]command, stderr io.Writer) (code int, isCommand bool) {
 	if len(args) == 0 {
 		return 0, false
@@ -114,13 +118,12 @@ func runCommand(args []string, commands map[string]command, stderr io.Writer) (c
 	name, args := args[0], args[1:]
 	named, known := commands[name]
 	if !known {
-		if !strings.HasPrefix(name, "medlog-") {
-			return 0, false
-		}
-		fmt.Fprintf(stderr, "unknown command %s\n", name)
+		fmt.Fprintf(stderr, "unknown command %s; without arguments api-pacs starts the server, the commands are %s\n",
+			name, strings.Join(slices.Sorted(maps.Keys(commands)), ", "))
 		return 64, true
 	}
-	if len(args) < named.least || len(args) > named.most {
+	unknownFlag := func(arg string) bool { return named.flags != nil && !slices.Contains(named.flags, arg) }
+	if len(args) < named.least || len(args) > named.most || slices.ContainsFunc(args, unknownFlag) {
 		fmt.Fprintf(stderr, "usage: api-pacs %s %s\n", name, named.usage)
 		return 64, true
 	}
