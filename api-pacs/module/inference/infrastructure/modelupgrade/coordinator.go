@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -713,6 +714,9 @@ func validateCatalogCandidate(version entity.InferenceModelVersion, candidate Va
 		candidateProvenance.WeightsPath != catalogProvenance.WeightsPath ||
 		candidateProvenance.WeightsSHA256 != catalogProvenance.WeightsSHA256 {
 		return fmt.Errorf("%w: candidate provenance does not match the selected catalog version", ErrCandidateContract)
+	}
+	if !reflect.DeepEqual(registeredProvenance(candidateProvenance).SameOutputsAs, catalogProvenance.SameOutputsAs) {
+		return fmt.Errorf("%w: candidate provenance.sameOutputsAs does not match the selected catalog version", ErrCandidateContract)
 	}
 	return nil
 }

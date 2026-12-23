@@ -1,6 +1,8 @@
 package http
 
 import (
+	"encoding/json"
+
 	"github.com/go-playground/validator/v10"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
@@ -81,6 +83,26 @@ type PublishInferenceModelVersionRequest struct {
 	PullRequest    int64                               `json:"pullRequest"`
 	WorkflowRun    string                              `json:"workflowRun"`
 	Provenance     *entity.InferenceModelProvenance    `json:"provenance" validate:"required"`
+}
+
+// UnmarshalJSON holds the published provenance to the rules of model-info: an
+// unknown, misspelled or null field is an error. Decoding into the entity alone
+// would drop it, and the catalog would then contradict the image.
+func (request *PublishInferenceModelVersionRequest) UnmarshalJSON(data []byte) error {
+	type publishRequestAlias PublishInferenceModelVersionRequest
+
+	var decoded publishRequestAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var served struct {
+		Provenance *dockerInferenceTypes.ModelProvenance `json:"provenance"`
+	}
+	if err := json.Unmarshal(data, &served); err != nil {
+		return err
+	}
+	*request = PublishInferenceModelVersionRequest(decoded)
+	return nil
 }
 
 type InferenceModelVersionResponse struct {

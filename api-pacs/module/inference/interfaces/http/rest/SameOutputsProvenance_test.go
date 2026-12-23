@@ -124,14 +124,20 @@ func TestPublishRejectsMalformedSameOutputsAs(t *testing.T) {
 		"not a version": `{"version": "latest", "checkedFor": "2.2.9"}`,
 		"missing field": `{"version": "2.2.6"}`,
 		"number":        `{"version": 2, "checkedFor": "2.2.9"}`,
+		"null":          `null`,
+		"extra field":   `{"version": "2.2.6", "checkedFor": "2.2.9", "by": "me"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, recorder := publishSameOutputs(t,
 				strings.Replace(sameOutputsProvenance, `{"version": "2.2.6", "checkedFor": "2.2.9"}`, block, 1))
-			require.NotEqual(t, http.StatusCreated, recorder.Code)
-			if service.published != nil {
-				require.Error(t, service.published.Validate())
-			}
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			require.Nil(t, service.published)
 		})
 	}
+}
+
+func TestPublishRejectsMisspelledProvenanceField(t *testing.T) {
+	service, recorder := publishSameOutputs(t, strings.Replace(sameOutputsProvenance, "sameOutputsAs", "sameOutputAs", 1))
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Nil(t, service.published)
 }
