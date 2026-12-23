@@ -166,13 +166,17 @@ func TestFIFOAndBusyModelDoesNotBlockOtherModel(t *testing.T) {
 	b.add(1, 10, 20)
 	b.add(2, 10, 20)
 	started := make(chan string, 8)
-	release := make(chan struct{}, 8)
+	// One release channel per model. With a single channel, a release meant for
+	// model 2 was sometimes taken by the next queued request of model 1, which
+	// starts as soon as the first one ends: model 2 then waited until its
+	// operation timeout.
+	release := map[string]chan struct{}{id(1): make(chan struct{}, 8), id(2): make(chan struct{}, 8)}
 	b.predict = func(ctx context.Context, m Model, r types.PredictRequest) (types.PredictResponse, error) {
 		started <- m.ContainerID
 		select {
 		case <-ctx.Done():
 			return types.PredictResponse{}, ctx.Err()
-		case <-release:
+		case <-release[m.ContainerID]:
 			return types.PredictResponse{Success: true}, nil
 		}
 	}
@@ -195,19 +199,19 @@ func TestFIFOAndBusyModelDoesNotBlockOtherModel(t *testing.T) {
 		t.Fatal("busy model blocked other queue")
 	}
 	// Release both concurrent models; same-model queued completions remain ordered.
-	release <- struct{}{}
-	release <- struct{}{}
+	release[id(1)] <- struct{}{}
+	release[id(2)] <- struct{}{}
 	receive(t, one)
 	receive(t, other)
 	if <-started != id(1) {
 		t.Fatal("wrong queued model")
 	}
-	release <- struct{}{}
+	release[id(1)] <- struct{}{}
 	receive(t, two)
 	if <-started != id(1) {
 		t.Fatal("wrong final model")
 	}
-	release <- struct{}{}
+	release[id(1)] <- struct{}{}
 	receive(t, three)
 	assertIdle(t, m, 20)
 	if len(b.loads) != 2 {
