@@ -72,6 +72,7 @@ is refused with 422 (`INVALID_RESULT`); a body over 64 KB is refused with 413.
 
 ## Changelog
 
+- 1.0.6: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.
 - 1.0.5: release-only version bump to publish the existing reviewed CathEF-CLIP artifact through the
   model catalog ingestion pipeline. No change to weights, preprocessing, predictions, or reports.
 - 1.0.4: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot

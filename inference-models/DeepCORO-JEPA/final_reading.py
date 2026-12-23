@@ -15,6 +15,8 @@ move to the LCx line in a left-dominant study), then one dominance line. Each se
     not flagged, shown 50-69%         intermediate ~60%         intermédiaire ~60 %
     not flagged, shown 1-29%          (mild: "mild disease elsewhere", or "mild disease only")
     shown 0%                          (nothing)
+    no usable % (display_pct None), possible   possible significant lesion   lésion significative possible
+    no usable %, not flagged          (nothing)
 
 From rules fr2 (container 2.2.5), an abnormal predicted LAD FFR or iFR (`lad_physiology`) opens the LAD line and
 makes it red: "severe by predicted FFR and iFR (prox and mid LAD)" / "sévère selon la FFR et l'iFR prédites (IVA
@@ -63,6 +65,8 @@ WORDS = {
     "mild_moderate": ("mild to moderate", ("légère à modérée", "légères à modérées", "léger à modéré")),
     "moderate": ("moderate", ("modérée", "modérées", "modéré")),
     "intermediate": ("intermediate", ("intermédiaire", "intermédiaires", "intermédiaire")),
+    "possible": ("possible significant lesion", ("lésion significative possible", "lésions significatives possibles",
+                                                 "lésion significative possible")),
 }
 TAGS = {"calcif": ("calcified", ("calcifiée", "calcifiées", "calcifié")), "thrombus": ("thrombus", ("thrombus",) * 3)}
 # table category of each phrase key (EN · FR), also for the mild and normal segments the final reading leaves out
@@ -70,7 +74,8 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
             "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
-            "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "normal": ("Normal", "Normal")}
+            "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
+            "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Not flagged", "Non signalé")}
 
 
 def rounded(pct: float) -> int:
@@ -78,13 +83,12 @@ def rounded(pct: float) -> int:
     return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
 
 
-def rounded_text(v: dict) -> str:
+def rounded_text(v: dict, lang: str | None = None) -> str:
     """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
     "100%" when occluded, "0%" when shown 0%."""
-    if is_occluded(v):
-        return "100%"
     pct = int(v["display_pct"])
-    return f"~{rounded(pct)}%" if pct else "0%"
+    text = "100" if is_occluded(v) else f"~{rounded(pct)}" if pct else "0"
+    return f"{text}\u00a0%" if lang == "fr" else f"{text}%"
 
 
 def is_occluded(v: dict) -> bool:
@@ -92,8 +96,11 @@ def is_occluded(v: dict) -> bool:
 
 
 def phrase_key(v: dict, segment: str) -> str:
-    """The phrase of a displayed segment (see the module table); "mild" and "normal" are not listed."""
-    pct, state = int(v["display_pct"]), v.get("display_state")
+    """The phrase of a displayed segment (see the module table); "mild", "normal" and "not_flagged" are not listed."""
+    state = v.get("display_state")
+    if v["display_pct"] is None:  # the model gives no usable % for this segment
+        return "possible" if state == "possible" else "not_flagged"
+    pct = int(v["display_pct"])
     if is_occluded(v):
         return "occluded"
     if state == "severe":
@@ -107,7 +114,7 @@ def band(v: dict, segment: str) -> str:
     """green: shown 0% and not flagged; red: severe (>= 70%, left main >= 50%) or occluded; yellow: the rest."""
     if v.get("display_state") == "severe" or is_occluded(v):
         return "red"
-    return "green" if int(v["display_pct"]) == 0 and v.get("display_state") != "possible" else "yellow"
+    return "green" if not v["display_pct"] and v.get("display_state") != "possible" else "yellow"
 
 
 def category(v: dict, segment: str) -> tuple[str, str]:
@@ -116,7 +123,7 @@ def category(v: dict, segment: str) -> tuple[str, str]:
 
 def _value(v: dict, key: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
-    if key == "occluded":
+    if key in ("occluded", "possible"):
         return "", ""
     n = rounded(int(v["display_pct"]))
     return f" ~{n}%", f" ~{n} %"
@@ -154,7 +161,7 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
             return "not imaged", "non imagé" if masculine else "non imagée", "grey"
         return "not shown", "non affiché" if masculine else "non affichée", "grey"
     keys = {g: phrase_key(segs[g], g) for g in present}
-    listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal")]
+    listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal", "not_flagged")]
     mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
     for g in listed(branches):
@@ -164,6 +171,8 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
     mild = any(keys[g] == "mild" for g in present)
     worst = max((BANDS.index(band(segs[g], g)) for g in present), default=0)
     if not mains and not side:
+        if "not_flagged" in keys.values():  # segments without a usable %: say only what the model says
+            return "no segment flagged", "aucun segment signalé", BANDS[worst]
         if mild:
             return ("mild disease, no significant stenosis", "atteinte légère, sans sténose significative", BANDS[worst])
         return ("no significant disease", "pas de maladie significative", BANDS[worst])

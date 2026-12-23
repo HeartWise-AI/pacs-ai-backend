@@ -200,7 +200,22 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "description": "Language of the report. `fr`: in French. `en`, another value or none: in English.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr"
+              ]
+            }
+          }
+        ]
       }
     },
     "/inference/model-info": {
@@ -239,7 +254,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "Angiogram",
-                    "version": "6.0.5",
+                    "version": "6.0.6",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -381,7 +396,7 @@
                         "Description": "DeepCORO-CLIP based estimator of a modified SYNTAX score from a complete multi-view coronary angiography study. Emits continuous global, left and right scores plus four-class severity.",
                         "Developed_by": "HeartWise.AI / Montreal Heart Institute",
                         "Development_period": "2025-2026",
-                        "Version": "6.0.5 (CardioSYNTAX v3, 16-segment reference standard)"
+                        "Version": "6.0.6 (CardioSYNTAX v3, 16-segment reference standard)"
                       },
                       "Mechanism": {
                         "Outcome": "Modified SYNTAX score (continuous) and four-class severity",
@@ -643,12 +658,25 @@
             "type": "object",
             "description": "Immutable source and model artifact identifiers.",
             "properties": {
-              "sourceRepository": {"type": "string"},
-              "sourceRevision": {"type": "string", "nullable": true},
-              "modelRepository": {"type": "string"},
-              "modelRevision": {"type": "string"},
-              "weightsPath": {"type": "string"},
-              "weightsSha256": {"type": "string"}
+              "sourceRepository": {
+                "type": "string"
+              },
+              "sourceRevision": {
+                "type": "string",
+                "nullable": true
+              },
+              "modelRepository": {
+                "type": "string"
+              },
+              "modelRevision": {
+                "type": "string"
+              },
+              "weightsPath": {
+                "type": "string"
+              },
+              "weightsSha256": {
+                "type": "string"
+              }
             }
           },
           "resources": {
@@ -867,7 +895,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "6.0.5"
+            "example": "6.0.6"
           }
         }
       }

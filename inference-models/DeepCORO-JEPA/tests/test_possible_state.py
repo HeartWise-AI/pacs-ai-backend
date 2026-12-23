@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import display_calibration as dc  # noqa: E402
-import report_html  # noqa: E402
+import coronary_report  # noqa: E402
 from logic import CustomPredictionService  # noqa: E402
 from report_input import ResultError, predictions_of  # noqa: E402
 from test_logic_units import GROUPS  # noqa: E402
@@ -135,13 +135,13 @@ def test_left_main_chance_reads_50():
 def test_possible_labels_stay_inside_the_schema():
     preds = _preds(prob={g: 0.15 for g in GROUPS}, severity={g: 20.0 for g in GROUPS})
     segs = {g: v for g, v in preds["segments"].items() if g != "lvp"}
-    svg = report_html.schema_svg(segs, {}, states={g: v["display_state"] for g, v in segs.items()})
+    svg = coronary_report.schema_svg(segs, {}, states={g: v["display_state"] for g, v in segs.items()})
     import re
     boxes = re.findall(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"', svg)
     assert len(boxes) == 17
     for x, y, w, h in boxes:
-        assert 0 <= float(x) and float(x) + float(w) <= report_html.VIEW_W
-        assert 0 <= float(y) and float(y) + float(h) <= report_html.VIEW_H
+        assert 0 <= float(x) and float(x) + float(w) <= coronary_report.VIEW_W
+        assert 0 <= float(y) and float(y) + float(h) <= coronary_report.VIEW_H
 
 
 def test_a_result_stored_before_2_2_3_keeps_the_two_state_report():

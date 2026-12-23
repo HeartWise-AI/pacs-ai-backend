@@ -41,6 +41,10 @@ RUN --mount=type=secret,id=hf_token \
 # Copy application files
 COPY main.py .
 COPY logic.py .
+COPY report_html.py .
+COPY coronary_report.py .
+COPY final_reading.py .
+COPY report_input.py .
 COPY config.json .
 COPY data/ ./data/
 COPY docs/ ./docs/

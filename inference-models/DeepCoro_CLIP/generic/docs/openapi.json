@@ -481,6 +481,306 @@
           }
         }
       }
+    },
+    "/inference/render-report": {
+      "post": {
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Render report",
+        "description": "HTML report of a stored JSON-mode result, drawn like the DeepCORO-JEPA report. CPU only: no model load, no forward pass, no GPU; does not count as model activity. Nothing stored is copied into the page: the numbers and calls are checked and the report is drawn from them, and a result whose diagnosis or recommendation text is not what this model writes for those numbers is refused. Body at most 64 KB.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderReportRequest"
+              },
+              "example": {
+                "result": {
+                  "diagnosis": "Model diagnosis:\nRCA:\n  Proximal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid RCA - stenosis: blocked (74.9%), calcified: calcified, cto: cto, thrombus: normal\n  Distal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterior Descending Artery - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterolateral Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nLCA:\n  Left Main Branch - stenosis: blocked (6.1%), calcified: calcified, cto: normal, thrombus: normal\n  Proximal LAD - stenosis: blocked (86.4%), calcified: calcified, cto: normal, thrombus: normal\n  Mid LAD - stenosis: blocked (48.3%), calcified: normal, cto: normal, thrombus: normal\n  Distal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D1 Branch - stenosis: blocked (0.9%), calcified: normal, cto: normal, thrombus: normal\n  D2 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Proximal LCX - stenosis: blocked (2.1%), calcified: normal, cto: normal, thrombus: thrombus\n  Mid LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM1 (Obtuse Marginal 1) - stenosis: blocked (0.4%), calcified: normal, cto: normal, thrombus: normal\n  OM2 (Obtuse Marginal 2) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nOther:\n  LVp - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Branch Vessel - stenosis: normal, calcified: normal, cto: normal, thrombus: normal",
+                  "predictions": {
+                    "LVp": {
+                      "stenosis_prob": 0.00049,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.2,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.2,
+                      "diagnosis_cto": "normal",
+                      "regression": 0.3
+                    },
+                    "Proximal RCA": {
+                      "stenosis_prob": 0.07553,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.01504,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00436,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00536,
+                      "diagnosis_cto": "normal",
+                      "regression": 24.0
+                    },
+                    "Mid RCA": {
+                      "stenosis_prob": 0.39804,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.05436,
+                      "diagnosis_calcif": "calcified",
+                      "thrombus_prob": 0.00504,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.0405,
+                      "diagnosis_cto": "cto",
+                      "regression": 74.9
+                    },
+                    "Distal RCA": {
+                      "stenosis_prob": 0.013407,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00684,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00232,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00172,
+                      "diagnosis_cto": "normal",
+                      "regression": 0.81
+                    },
+                    "Posterior Descending Artery": {
+                      "stenosis_prob": 0.012857,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00264,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00124,
+                      "diagnosis_cto": "normal",
+                      "regression": 0.98
+                    },
+                    "Posterolateral Branch": {
+                      "stenosis_prob": 0.009405,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00048,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00068,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00136,
+                      "diagnosis_cto": "normal",
+                      "regression": 1.15
+                    },
+                    "Left Main Branch": {
+                      "stenosis_prob": 0.08736,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.0414,
+                      "diagnosis_calcif": "calcified",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.2,
+                      "diagnosis_cto": "normal",
+                      "regression": 6.1
+                    },
+                    "Proximal LAD": {
+                      "stenosis_prob": 0.4809,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.13122,
+                      "diagnosis_calcif": "calcified",
+                      "thrombus_prob": 0.00344,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00172,
+                      "diagnosis_cto": "normal",
+                      "regression": 86.4
+                    },
+                    "Mid LAD": {
+                      "stenosis_prob": 0.42096,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.03576,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00152,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00636,
+                      "diagnosis_cto": "normal",
+                      "regression": 48.3
+                    },
+                    "Distal LAD": {
+                      "stenosis_prob": 0.019769,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00104,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00068,
+                      "diagnosis_cto": "normal",
+                      "regression": 1.83
+                    },
+                    "D1 Branch": {
+                      "stenosis_prob": 0.18312,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.00824,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.0012,
+                      "diagnosis_cto": "normal",
+                      "regression": 0.9
+                    },
+                    "D2 Branch": {
+                      "stenosis_prob": 0.032376,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.0026,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00036,
+                      "diagnosis_cto": "normal",
+                      "regression": 2.17
+                    },
+                    "Proximal LCX": {
+                      "stenosis_prob": 0.0996,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.00828,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00054,
+                      "diagnosis_thrombus": "thrombus",
+                      "cto_prob": 0.00332,
+                      "diagnosis_cto": "normal",
+                      "regression": 2.1
+                    },
+                    "Mid LCX": {
+                      "stenosis_prob": 0.036417,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00248,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.00112,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00448,
+                      "diagnosis_cto": "normal",
+                      "regression": 2.51
+                    },
+                    "Distal LCX": {
+                      "stenosis_prob": 0.006615,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.002,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00044,
+                      "diagnosis_cto": "normal",
+                      "regression": 2.68
+                    },
+                    "OM1 (Obtuse Marginal 1)": {
+                      "stenosis_prob": 0.09399,
+                      "diagnosis_stenosis": "blocked",
+                      "calcif_prob": 0.00416,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00076,
+                      "diagnosis_cto": "normal",
+                      "regression": 0.4
+                    },
+                    "OM2 (Obtuse Marginal 2)": {
+                      "stenosis_prob": 0.051389,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00364,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00344,
+                      "diagnosis_cto": "normal",
+                      "regression": 3.02
+                    },
+                    "Branch Vessel": {
+                      "stenosis_prob": 0.020631,
+                      "diagnosis_stenosis": "normal",
+                      "calcif_prob": 0.00116,
+                      "diagnosis_calcif": "normal",
+                      "thrombus_prob": 0.2,
+                      "diagnosis_thrombus": "normal",
+                      "cto_prob": 0.00048,
+                      "diagnosis_cto": "normal",
+                      "regression": 3.19
+                    }
+                  },
+                  "modelRecommendations": {
+                    "en": "<strong>Coronary thrombus detected. URGENT EVALUATION REQUIRED.</strong> Immediately consult an interventional cardiologist for thrombolysis or thrombectomy evaluation based on clinical situation. <br><br>\n\n<strong>Chronic Total Occlusion (CTO) detected.</strong> Specialized evaluation recommended for advanced revascularization techniques (retrograde, subintimal dissection). <br><br>\n\n<strong>Coronary stenosis detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>\n\n<strong>Coronary calcification detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>",
+                    "fr": "<strong>Thrombus coronarien détecté. ÉVALUATION URGENTE REQUISE.</strong> Consulter immédiatement un cardiologue interventionnel pour évaluation de thrombolyse ou thrombectomie selon la situation clinique. <br><br>\n\n<strong>Occlusion chronique totale (CTO) détectée.</strong> Évaluation spécialisée recommandée pour techniques de revascularisation avancées (rétrograde, dissection subintimale). <br><br>\n\n<strong>Sténose coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>\n\n<strong>Calcification coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>",
+                    "presentable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Report rendered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/APIResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/RenderReportResponse"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body larger than 64 KB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                },
+                "example": {
+                  "success": false,
+                  "message": "Body larger than 65536 bytes",
+                  "data": {},
+                  "errorCode": "PAYLOAD_TOO_LARGE"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Body is not JSON, or the result is not a DeepCoro_CLIP generic JSON-mode result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIErrorResponse"
+                },
+                "example": {
+                  "success": false,
+                  "message": "Cannot render this result: predictions.Mid LAD.regression: must be within [0, 100]",
+                  "data": {},
+                  "errorCode": "INVALID_RESULT"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "description": "Language of the report. `en` or `fr`: one language. Another value or none: headings and final reading in English and French.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr"
+              ]
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -699,6 +999,33 @@
           },
           "error": {
             "type": "string"
+          }
+        }
+      },
+      "RenderReportRequest": {
+        "type": "object",
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "type": "object",
+            "description": "The data object of a JSON-mode predict response ({diagnosis, predictions, modelRecommendations}) as stored by the caller; the whole response envelope is accepted too. The stored answer without a diagnostic run (predictions {}) renders that message."
+          }
+        }
+      },
+      "RenderReportResponse": {
+        "type": "object",
+        "properties": {
+          "htmlBase64": {
+            "type": "string",
+            "description": "Base64-encoded HTML report"
+          },
+          "modelVersion": {
+            "type": "string",
+            "description": "Container version that rendered the report",
+            "example": "1.2.0"
           }
         }
       }

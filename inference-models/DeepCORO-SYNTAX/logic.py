@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import tempfile
 import uuid
 from io import BytesIO
@@ -16,6 +17,7 @@ from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from report_input import (
     NO_VIDEO_HTML,
+    NO_VIDEO_HTML_FR,
     NO_VIDEO_RESULT,
     boolean,
     difference,
@@ -89,6 +91,15 @@ class VideoMILWrapper(torch.nn.Module):
         if video_mask is not None and video_mask.shape[-1] == N:
             attention_mask = video_mask.to(device=embeddings.device, dtype=torch.bool)
         return self.mil_model(embeddings, mask=attention_mask)
+
+
+def french_text(text: str) -> str:
+    """A French sentence of this model as the report prints it: the category in French, decimal comma, space before %.
+    The stored JSON text is not changed (a stored result is recognised by it)."""
+    for band_en, band_fr in (("(Zero)", "(nul)"), ("Low (", "faible ("), ("Intermediate (", "intermédiaire ("), ("High (>=", "élevé (≥")):
+        text = text.replace(band_en, band_fr)
+    text = re.sub(r"(\d)\.(\d)", r"\1,\2", text)
+    return re.sub(r"(\d)%", "\\1\u00a0%", text)
 
 
 class CustomPredictionService(BasePredictionService):
@@ -304,22 +315,39 @@ class CustomPredictionService(BasePredictionService):
 
     # -- HTML report -----------------------------------------------------
 
-    def _render_html(self, preds: dict[str, object], recs: dict[str, object]) -> str:
+    BAND_FR = ("Nul", "Faible (1-22)", "Intermédiaire (23-32)", "Élevé (≥33)")
+    WARNING_EN = """<strong>Research use only — not for clinical decision-making.</strong>
+ The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory
+ score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased
+ downward, most in occlusive and multivessel disease. The model does not localise the points it
+ assigns. Manuscript under peer review; no regulatory clearance."""
+    WARNING_FR = """<strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>
+ L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il
+ omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas
+ de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours
+ d'évaluation par les pairs ; aucune autorisation réglementaire."""
+
+    def _render_html(self, preds: dict[str, object], recs: dict[str, object], lang: str | None = None) -> str:
+        say = lambda en, fr: fr if lang == "fr" else en
         cm = CustomPredictionService._class_mapping
         threshold = cm["syntax_category"]["threshold_binary_ge23"]
         glob = round(float(preds.get("syntax", 0.0)), 1)
         left = round(float(preds.get("syntax_left", 0.0)), 1)
         right = round(float(preds.get("syntax_right", 0.0)), 1)
         band_idx, band = self._band(float(preds.get("syntax", 0.0)))
+        band = say(band, self.BAND_FR[band_idx])
         flagged = float(preds.get("syntax", 0.0)) >= threshold
         # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
         # above it and still be in the low category: it gets its own line and never names a category.
         badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
-        screening = "At or above" if flagged else "Below"
-        en = recs.get("en", "")
+        screening = say(f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
+                        f"{'Au niveau ou au-dessus du' if flagged else 'Sous le'} seuil de dépistage d'un score de 23 ou plus")
+        text = say(recs.get("en", ""), french_text(recs.get("fr", "")))
+        points = lambda x: say(f"{x}", french_text(f"{x}"))
+        warning = say(self.WARNING_EN, self.WARNING_FR)
 
         html = f"""<!DOCTYPE html>
-<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>
+<html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>
 <style>
  body{{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}}
  .card{{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}}
@@ -337,30 +365,28 @@ class CustomPredictionService(BasePredictionService):
 </style></head>
 <body><div class=\"card\">
  <h1>DeepCORO-SYNTAX</h1>
- <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>
+ <div class=\"subtitle\">{say("Modified SYNTAX score (16-segment) estimated from the whole angiographic study",
+                            "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")}</div>
  <div class=\"metric\">
-   <div><div class=\"val\">{glob}</div><div class=\"lbl\">Modified SYNTAX, points</div></div>
-   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening} the screening threshold for a score of 23 or more</div></div>
+   <div><div class=\"val\">{points(glob)}</div><div class=\"lbl\">{say("Modified SYNTAX, points", "SYNTAX modifié, points")}</div></div>
+   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening}</div></div>
  </div>
  <div class=\"terr\">
-   <div><div class=\"v\">{left}</div><div class=\"lbl\">Left territory</div></div>
-   <div><div class=\"v\">{right}</div><div class=\"lbl\">Right territory</div></div>
+   <div><div class=\"v\">{points(left)}</div><div class=\"lbl\">{say("Left territory", "Territoire gauche")}</div></div>
+   <div><div class=\"v\">{points(right)}</div><div class=\"lbl\">{say("Right territory", "Territoire droit")}</div></div>
  </div>
- <div class=\"rec\">{en}</div>
- <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>
- The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory
- score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased
- downward, most in occlusive and multivessel disease. The model does not localise the points it
- assigns. Manuscript under peer review; no regulatory clearance.</div>
+ <div class=\"rec\">{text}</div>
+ <div class=\"warn\">{warning}</div>
 </div></body></html>"""
         return html
 
     # -- report of a stored result ---------------------------------------
 
     @classmethod
-    def report_html(cls, result) -> str:
+    def report_html(cls, result, lang: str | None = None) -> str:
         """The HTML report of a stored JSON-mode result (`data` of a JSON-mode predict response), identical to
-        what HTML-mode predict returns for the same prediction. No model, no weights, no GPU.
+        what HTML-mode predict returns for the same prediction. No model, no weights, no GPU. `lang` "fr" gives the same
+        page in French, from the French recommendation this model writes for the prediction.
 
         Nothing stored is copied into the page. The stored numbers are checked, then a raw model output is found
         whose JSON output, regenerated by the code that serves predict, is the stored result; the report is
@@ -372,7 +398,7 @@ class CustomPredictionService(BasePredictionService):
         if not result["predictions"]:
             if difference(NO_VIDEO_RESULT, result) is not None:
                 fail("predictions", "is empty but the result is not the no-video answer")
-            return NO_VIDEO_HTML
+            return NO_VIDEO_HTML_FR if lang == "fr" else NO_VIDEO_HTML
         if not hasattr(CustomPredictionService, "_class_mapping"):
             # The same file load_model reads; needed for thresholds and names.
             with open(os.path.join(MODEL_DIRECTORY, "class_mapping.json")) as fp:
@@ -391,7 +417,7 @@ class CustomPredictionService(BasePredictionService):
                 for recommendations in (current, service._recommendations_before_6_0_5(preds))
             ]
             if None in wheres:
-                return service._render_html(preds, current)
+                return service._render_html(preds, current, lang)
             where = wheres[0]
             first = first or where
             if not where.startswith("predictions"):

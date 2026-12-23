@@ -116,7 +116,7 @@ def test_render_report_equals_html_mode_predict(client, monkeypatch, lvef, proba
     assert rendered.status_code == 200, rendered.text
     body = rendered.json()
     import main
-    assert body["success"] is True and body["data"]["modelVersion"] == main.served_model_info["version"] == "1.0.5"
+    assert body["success"] is True and body["data"]["modelVersion"] == main.served_model_info["version"] == "1.0.6"
     assert body["data"]["htmlBase64"] == html_mode["data"]["htmlBase64"]
     assert f"{round(lvef, 1)}%" in _html(rendered)
     # the whole response envelope is accepted too
@@ -327,7 +327,7 @@ def test_render_report_is_not_model_activity():
 def test_model_info_advertises_render_report(client):
     data = client.get("/inference/model-info").json()["data"]
     assert data["capabilities"] == {"renderReport": True}
-    assert data["version"] == "1.0.5" and "build" not in data
+    assert data["version"] == "1.0.6" and "build" not in data
     manifest = json.loads((ROOT / "data" / "model_info.json").read_text(encoding="utf-8"))
     for dockerfile in ("Dockerfile", "Dockerfile.local"):
         text = (ROOT / dockerfile).read_text(encoding="utf-8")
@@ -349,3 +349,36 @@ def test_checked_result_rejects_non_finite_python_floats():
         result["predictions"]["LVEF"]["value"] = bad
         with pytest.raises(ResultError, match="predictions.LVEF.value"):
             CustomPredictionService.report_html(result)
+
+
+FRENCH_CASES = [{"Value": lvef, "y_true_cat": p} for lvef in (12.34, 39.96, 45.0, 60.7) for p in (0.005, 0.5, 0.96)]
+ENGLISH_WORDS = re.compile(r"\b(the|of|threshold|estimate|score of|reduced|preserved|abnormal|predicted|Low|High|Report|territory|"
+                           r"Research|not for)\b", re.I)
+
+
+def _in_french(client, stored, query="?language=fr") -> str:
+    response = client.post(f"/inference/render-report{query}", json={"result": stored})
+    assert response.status_code == 200, response.text
+    return base64.b64decode(response.json()["data"]["htmlBase64"]).decode("utf-8")
+
+
+def test_the_french_report_has_no_english_text(client, service):
+    for preds in FRENCH_CASES:
+        stored = _live_json(service, preds)
+        html = _in_french(client, stored)
+        text = re.sub(r"<[^>]+>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S))
+        assert '<html lang="fr">' in html and ENGLISH_WORDS.findall(text) == [], preds
+        assert "&lt;strong" not in html and re.search(r"\d\.\d|\d%", text) is None  # decimal comma, space before %
+    assert "FEVG prédite" in html and "Rapport CathEF-CLIP" in html and "LVEF" not in text
+
+
+@pytest.mark.parametrize("query", ["", "?language=", "?language=en", "?language=en-CA", "?language=es", "?language=%3Cb%3E", "?lang=fr"])
+def test_any_other_language_gives_the_report_of_before(client, service, query):
+    preds = FRENCH_CASES[4]
+    assert _in_french(client, _live_json(service, preds), query) == service._render_html(preds, service._recommendations(preds))
+
+
+def test_a_regional_code_is_its_language_and_the_no_video_page_follows_it(client, service):
+    stored = _live_json(service, FRENCH_CASES[4])
+    assert _in_french(client, stored, "?language=FR-ca") == _in_french(client, stored)
+    assert "Aucune vidéo" in _in_french(client, NO_VIDEO_RESULT)

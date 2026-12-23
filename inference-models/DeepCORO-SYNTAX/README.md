@@ -140,6 +140,7 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 
 ## Changelog
 
+- 6.0.6: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.
 - 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) states the category of the
   score ("In the low category.") and no longer mentions the operating threshold. It used to say "Above the
   intermediate-to-high operating threshold" for a low score of 17 to 22.9.

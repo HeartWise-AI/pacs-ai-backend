@@ -52,7 +52,30 @@ docker run -p 8000:8000 --gpus all deepcoro-clip-generic:local
 docker run -it --network pacs-net --gpus all --entrypoint /bin/bash deepcoro-clip-generic:local
 ```
 
+## Report
+
+`POST /inference/render-report` with `{"result": <data of a JSON-mode predict>}` answers `{"htmlBase64", "modelVersion"}`
+without loading the model. `?language=en` or `?language=fr` gives the report in one language; without it, headings and the
+final reading are in both. The body is checked by `report_input.py`: numbers, calls against `models/class_mapping.json`, and
+the two stored texts against what this model writes; anything else answers 422.
+
+`coronary_report.py` and `final_reading.py` are copies of the DeepCORO-JEPA files (each image is built from its own
+directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copies.py` fails when they differ.
+`report_html.py` holds what is specific to this model:
+
+- the % is shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the other segments the
+  estimate stays near 0% even when the segment is flagged (381 results stored at MHI), so they show only whether they are
+  flagged;
+- flagged and 70% or more is severe; every other flagged segment is a possible significant lesion;
+- calcification, thrombus and CTO calls are tags in the table, not on the schema or in the final reading, because of
+  their very low thresholds. The stored `modelRecommendations`, which ask for an urgent evaluation on any thrombus call,
+  are not printed;
+- dominance, occlusion, FFR/iFR, stent and attention images are not outputs of this model, and the report says so.
+
 ## Changelog
 
+- 1.2.0: new report, drawn like the DeepCORO-JEPA report, and `/inference/render-report` for stored results
+  (`capabilities.renderReport`). HTML-mode predict returns the same report instead of the previous page. JSON output,
+  weights, preprocessing, thresholds and calls are unchanged, and results stored by 1.1.1 and later can be rendered.
 - 1.1.3: release-only patch bump so the existing 1.1.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.1.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python dependencies are now pinned to the versions of the previous image. Same weights, preprocessing, thresholds and report; predictions checked against the previous image on synthetic and real XA studies.
