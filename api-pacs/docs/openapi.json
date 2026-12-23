@@ -4702,7 +4702,7 @@
       "get": {
         "tags": ["inference"],
         "summary": "Render the HTML report of a completed execution",
-        "description": "Loads the stored result of one completed execution owned by the authenticated tenant user's tenant and asks the model's current registered container to re-render its HTML report (POST /api/inference/render-report, no model forward pass). The user's credentials are never forwarded to the model. The call is bounded by VIEWER_REPORT_RENDER_TIMEOUT_SECONDS (default 60) and VIEWER_REPORT_MAX_BYTES (default 32 MiB).",
+        "description": "Loads the stored result of one completed execution owned by the authenticated tenant user's tenant and asks the model's current registered container to re-render its HTML report (POST /api/inference/render-report, no model forward pass). The input QC summary (qc) that study-service adds to a stored result is not sent to the model. The user's credentials are never forwarded to the model. The call is bounded by VIEWER_REPORT_RENDER_TIMEOUT_SECONDS (default 60) and VIEWER_REPORT_MAX_BYTES (default 32 MiB).",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "runId", "in": "path", "required": true, "schema": { "type": "string" } },
