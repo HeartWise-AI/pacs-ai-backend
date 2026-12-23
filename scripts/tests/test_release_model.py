@@ -195,6 +195,79 @@ class ReleaseModelTests(unittest.TestCase):
                 with self.assertRaises(RELEASE.ReleaseError):
                     self.metadata()
 
+    def test_same_outputs_block_is_kept_and_a_stale_or_malformed_one_is_refused(self):
+        block = {"version": "1.2.0", "checkedFor": "1.2.3"}
+        self.assertNotIn("sameOutputsAs", self.metadata().provenance)
+        self.manifest["provenance"]["sameOutputsAs"] = block
+        self.write_manifest()
+        self.assertEqual(block, self.metadata().provenance["sameOutputsAs"])
+        candidate = RELEASE.prepare_release_metadata(
+            self.metadata(), channel="candidate", source_branch="b", pull_request=1, workflow_run="1")
+        self.assertEqual(block, candidate.provenance["sameOutputsAs"])
+
+        for wrong, message in (
+            ({"version": "1.2.0", "checkedFor": "1.2.2"}, "checkedFor is 1.2.2, but this release is 1.2.3"),
+            ({"version": "1.2.3", "checkedFor": "1.2.3"}, "earlier release"),
+            ({"version": "1.10.0", "checkedFor": "1.2.3"}, "not earlier"),
+            ({"version": "latest", "checkedFor": "1.2.3"}, "must be"),
+            ({"version": "1.2.0"}, "must be"),
+            ({**block, "by": "me"}, "must be"),
+            (None, "must be"),
+        ):
+            with self.subTest(wrong):
+                self.manifest["provenance"]["sameOutputsAs"] = wrong
+                self.write_manifest()
+                with self.assertRaisesRegex(RELEASE.ReleaseError, message):
+                    self.metadata()
+
+    def test_release_with_different_outputs_is_never_published(self):
+        self.manifest["provenance"]["sameOutputsAs"] = {"version": "1.2.0", "checkedFor": "1.2.3"}
+        self.write_manifest()
+        self.write_dockerfile()
+        token_file = self.root / "hf_token"
+        token_file.write_text("x", encoding="utf-8")
+        args = argparse.Namespace(
+            model_dir=str(self.model_dir), channel="release", publish=True, publish_latest=False,
+            reuse_existing=False, image_repository=None, repository_map=str(self.repository_map),
+            allowed_namespace="heartwisehub", hf_token_file=str(token_file),
+            evidence=str(self.root / "evidence.json"), runtime_timeout_seconds=1, workflow_run="1")
+        metadata = RELEASE.prepare_release_metadata(
+            self.metadata(), channel="release", source_branch=None, pull_request=None, workflow_run="1")
+        for existing in (False, True):
+            args.reuse_existing = existing
+            with (
+                self.subTest(existing=existing),
+                mock.patch.multiple(
+                    RELEASE, REPOSITORY_ROOT=self.root, require_clean_worktree=mock.DEFAULT,
+                    require_merged_source=mock.DEFAULT, build_image=mock.DEFAULT, verify_packaged_weights=mock.DEFAULT,
+                    verify_runtime_image=mock.DEFAULT, publish_image=mock.DEFAULT,
+                    resolve_source_revision=lambda: SOURCE_REVISION,
+                    resolve_source_repository=lambda: "HeartWise-AI/pacs-ai-backend",
+                    remote_version_exists=lambda _image: existing,
+                    pull_existing_image=lambda *_args: ("sha256:" + "d" * 64, metadata.labels, "sha256:" + "e" * 64),
+                    inspect_image=lambda _image: ("sha256:" + "d" * 64, metadata.labels, []),
+                ) as mocks,
+                mock.patch.object(RELEASE.same_outputs, "verify",
+                                  side_effect=RELEASE.same_outputs.SameOutputsError("predictions differ")) as verify,
+            ):
+                with self.assertRaisesRegex(RELEASE.ReleaseError, "predictions differ"):
+                    RELEASE.release(args)
+                self.assertEqual("heartwisehub/pacs-ai-example:1.2.3", verify.call_args.args[1])
+                mocks["publish_image"].assert_not_called()
+                self.assertFalse(Path(args.evidence).exists())
+
+                verify.side_effect, verify.return_value = None, "equal"
+                mocks["publish_image"].return_value = ("sha256:" + "e" * 64, [])
+                evidence = RELEASE.release(args)
+                self.assertEqual(metadata.same_outputs_as, evidence["sameOutputsAs"])
+                self.assertEqual("equal", evidence["sameOutputsCheck"])
+                Path(args.evidence).unlink()
+
+    def test_release_without_the_block_compares_nothing(self):
+        with mock.patch.object(RELEASE.same_outputs, "verify") as verify:
+            self.assertIsNone(RELEASE.verify_same_outputs(self.model_dir, "image", "repository", self.metadata()))
+        verify.assert_not_called()
+
     def test_local_only_manifest_is_refused_before_release(self):
         self.manifest["releaseChannel"] = "local"
         self.write_manifest()

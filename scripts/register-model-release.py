@@ -83,6 +83,10 @@ def load_catalog_payload(evidence_path: Path) -> dict[str, Any]:
             "weightsSha256": require_string(weights.get("sha256"), "weights.sha256"),
         },
     }
+    if "sameOutputsAs" in evidence:
+        if not evidence.get("sameOutputsCheck"):
+            raise CatalogRegistrationError("Release evidence declares sameOutputsAs without the result of its check")
+        payload["provenance"]["sameOutputsAs"] = evidence["sameOutputsAs"]
     if channel == "CANDIDATE":
         payload.update(
             {

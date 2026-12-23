@@ -166,6 +166,10 @@ func validateInferenceModelVersionProvenance(provenance *InferenceModelProvenanc
 		!modelSHA256Pattern.MatchString(provenance.WeightsSHA256) {
 		return fmt.Errorf("provenance must contain valid immutable source and weights identifiers")
 	}
+	if same := provenance.SameOutputsAs; same != nil &&
+		(!modelVersionPattern.MatchString(same.Version) || !modelVersionPattern.MatchString(same.CheckedFor)) {
+		return fmt.Errorf("provenance.sameOutputsAs must contain version and checkedFor as semantic versions")
+	}
 	return nil
 }
 

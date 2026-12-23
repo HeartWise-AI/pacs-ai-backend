@@ -12,6 +12,9 @@ on:
       - "scripts/model_image_repository.py"
       - "scripts/release-model.py"
       - "scripts/report_chain.py"
+      - "scripts/same_outputs.py"
+      - "scripts/same_outputs_worker.py"
+      - "scripts/tests/test_same_outputs.py"
       - "scripts/verify-model.py"
       - "scripts/tests/test_verify_model.py"
   push:
@@ -26,6 +29,9 @@ on:
       - "scripts/model_image_repository.py"
       - "scripts/release-model.py"
       - "scripts/report_chain.py"
+      - "scripts/same_outputs.py"
+      - "scripts/same_outputs_worker.py"
+      - "scripts/tests/test_same_outputs.py"
       - "scripts/verify-model.py"
       - "scripts/tests/test_verify_model.py"
   workflow_dispatch:
@@ -107,7 +113,7 @@ jobs:
     runs-on:
       group: pacs-model-release-approved
       labels: [self-hosted, linux, x64, sd4health, pacs-ai-release]
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       DOCKERHUB_USERNAME_FILE: /etc/pacs-ai-release/secrets/dockerhub_username
       DOCKERHUB_TOKEN_FILE: /etc/pacs-ai-release/secrets/dockerhub_token

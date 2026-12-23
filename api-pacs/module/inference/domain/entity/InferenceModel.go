@@ -51,6 +51,15 @@ type InferenceModelProvenance struct {
 	ModelRevision    string  `firestore:"model_revision" json:"modelRevision"`
 	WeightsPath      string  `firestore:"weights_path" json:"weightsPath"`
 	WeightsSHA256    string  `firestore:"weights_sha256" json:"weightsSha256"`
+	// SameOutputsAs is stored and served as the model declares it.
+	SameOutputsAs *InferenceModelSameOutputs `firestore:"same_outputs_as,omitempty" json:"sameOutputsAs,omitempty"`
+}
+
+// InferenceModelSameOutputs names an earlier release whose JSON results this
+// one repeats exactly, and the version the release check compared.
+type InferenceModelSameOutputs struct {
+	Version    string `firestore:"version" json:"version"`
+	CheckedFor string `firestore:"checked_for" json:"checkedFor"`
 }
 
 // GetModelName returns the model name of inference entity that can be used for naming schemas

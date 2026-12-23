@@ -168,6 +168,10 @@ def check_identity(info: dict[str, Any], expected: dict[str, Any]) -> str:
         served = info.get("provenance") if isinstance(info.get("provenance"), dict) else {}
         fields.update({f"provenance.{name}": (served.get(name), expected["provenance"].get(name))
                        for name in PROVENANCE_FIELDS})
+        same_outputs = served.get("sameOutputsAs"), expected["provenance"].get("sameOutputsAs")
+        if same_outputs[0] != same_outputs[1]:
+            raise ReportChainError("/inference/model-info: provenance.sameOutputsAs is {!r}, expected {!r}".format(
+                *same_outputs))
     elif info.get("provenance") is not None:
         raise ReportChainError("/inference/model-info has a provenance, but none is expected")
     unknown = [name for name, (_, want) in fields.items() if not isinstance(want, str) or not want.strip()]

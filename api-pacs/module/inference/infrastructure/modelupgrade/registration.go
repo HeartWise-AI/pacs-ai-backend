@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -32,11 +33,6 @@ func DeploymentFromCandidate(
 		return entity.InferenceModelDeployment{}, fmt.Errorf("%w: provenance: %v", ErrCandidateContract, err)
 	}
 
-	var sourceRevision *string
-	if provenance.SourceRevision != nil {
-		value := *provenance.SourceRevision
-		sourceRevision = &value
-	}
 	return entity.InferenceModelDeployment{
 		GPUUUID:          candidate.GPUUUID,
 		ContainerID:      strings.TrimSpace(candidate.ContainerID),
@@ -47,15 +43,8 @@ func DeploymentFromCandidate(
 		LocalImageID:     strings.TrimSpace(candidate.LocalImageID),
 		ModelVersion:     strings.TrimSpace(candidate.ModelInfo.Version),
 		ModelName:        strings.TrimSpace(candidate.ModelInfo.ModelName),
-		Provenance: &entity.InferenceModelProvenance{
-			SourceRepository: provenance.SourceRepository,
-			SourceRevision:   sourceRevision,
-			ModelRepository:  provenance.ModelRepository,
-			ModelRevision:    provenance.ModelRevision,
-			WeightsPath:      provenance.WeightsPath,
-			WeightsSHA256:    provenance.WeightsSHA256,
-		},
-		DeployedAt: deployedAt.Unix(),
+		Provenance:       registeredProvenance(provenance),
+		DeployedAt:       deployedAt.Unix(),
 	}, nil
 }
 
@@ -108,18 +97,30 @@ func DeploymentFromMovedCandidate(
 		}
 	}
 	if provenance := candidate.ModelInfo.Provenance; provenance != nil && provenance.Validate() == nil && provenance.SourceRevision != nil {
-		revision := *provenance.SourceRevision
-		deployment.Provenance = &entity.InferenceModelProvenance{
-			SourceRepository: provenance.SourceRepository,
-			SourceRevision:   &revision,
-			ModelRepository:  provenance.ModelRepository,
-			ModelRevision:    provenance.ModelRevision,
-			WeightsPath:      provenance.WeightsPath,
-			WeightsSHA256:    provenance.WeightsSHA256,
-		}
+		deployment.Provenance = registeredProvenance(provenance)
 	}
 	if deployment.CatalogVersionID == "" || deployment.ImageReference == "" || deployment.Provenance == nil {
 		return entity.InferenceModelDeployment{}, fmt.Errorf("%w: moved candidate identity is incomplete", ErrCandidateContract)
 	}
 	return deployment, nil
+}
+
+// registeredProvenance copies the validated provenance a model serves into its
+// registration record.
+func registeredProvenance(provenance *dockerInferenceTypes.ModelProvenance) *entity.InferenceModelProvenance {
+	registered := &entity.InferenceModelProvenance{
+		SourceRepository: provenance.SourceRepository,
+		ModelRepository:  provenance.ModelRepository,
+		ModelRevision:    provenance.ModelRevision,
+		WeightsPath:      provenance.WeightsPath,
+		WeightsSHA256:    provenance.WeightsSHA256,
+	}
+	if provenance.SourceRevision != nil {
+		revision := *provenance.SourceRevision
+		registered.SourceRevision = &revision
+	}
+	if same := provenance.SameOutputsAs; same != nil {
+		registered.SameOutputsAs = &entity.InferenceModelSameOutputs{Version: same.Version, CheckedFor: same.CheckedFor}
+	}
+	return registered
 }

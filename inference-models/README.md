@@ -130,6 +130,58 @@ The platform stores more than your container returns, and reads more than `/infe
    The image and container modes run points 1 to 3 against the served endpoints, and fail when the name, version or
    provenance is not the expected one. The release script refuses to publish an image whose resources or report fail.
 
+### A release that changes only the report: how to declare it
+
+The chat agent accepts a new version of a model without a review of its numbers when the release says, and the release
+script has checked, that its JSON results are those of an earlier release. Add this to `provenance` in
+`data/model_info.json`:
+
+```json
+"sameOutputsAs": {"version": "2.2.6", "checkedFor": "2.2.9"}
+```
+
+- `version`: the earlier release whose JSON numbers, thresholds and calls this one repeats exactly.
+- `checkedFor`: the version of this release. In the next release the old value counts for nothing and the release script
+  refuses it, so a copied block cannot vouch for a version nobody compared.
+- **Leave the block out when any JSON output changes**, even one digit or one word, and when you are not sure. Remove it
+  when you start such a release from one that had it. Most releases have no block, and nothing changes for them.
+
+You need the block, the older image in the registry, and nothing else: `scripts/release-model.py` compares the new image
+with `<repository>:<version>` before it publishes, and `verify-model.py image` repeats it. All of this must be equal:
+
+1. **What the sites run on a GPU, byte for byte:** every file under `/app/models` (weights, thresholds, class mapping,
+   configuration and network code), `config.json`, every other Python file that imports a GPU library such as torch, and
+   the functions of `logic.py` that use one. The rest of `logic.py` and the report code may change: they run on the CPU
+   at the sites too, and points 3 and 4 compare what they return.
+2. **The versions of Python and of the installed packages**, except those that only install software or serve HTTP, and
+   the environment variables of the image.
+3. **The complete JSON answer of `/inference/predict`** to the same studies: `docs/examples/predict_request_json.json` if
+   the model has one (no patient data), otherwise two synthetic studies made for the modality (XA, US, ECG, DX, CR). A
+   model that reads `coronaryViews` gets the view labels and the dominance as study-service sends them.
+4. **The results of the code after the network**, for the raw outputs behind the documented examples (`REPLAYS`, point 1
+   above) and for 200 sets of drawn outputs per example. This finds a threshold that is written in the code.
+
+Equal is exact: no tolerance, numbers to the last bit, and `1` is not `1.0`. On one machine, with the same number of
+threads, the same calculation gives the same bits, so a difference is a change. In the result and its `predictions`, these
+keys are skipped, and nowhere deeper: `version` and `modelVersion` when they hold the release's own version, `provenance`,
+`timestamp`, and `predictions.seconds` (the elapsed time of EchoAlign).
+
+**What it does not show.** The predictions are compared on the CPU only, never on a GPU. The GPU path is covered by
+identical code and packages (points 1 and 2), not by a measurement; a helper without torch that changes what the network
+receives only on a GPU would be missed. The check also samples inputs and cannot prove equality for all of them. Read
+your diff of `logic.py` too. For EchoAlign the drawn outputs vary the classification heads only.
+
+The release is refused when anything differs, when the older image cannot be pulled or has other weights, when the model
+skips the study or gives no prediction, and when it has no JSON mode or no entry in `REPLAYS`. A model that cannot run on
+a CPU cannot declare the block.
+
+The images run one after the other on 4 CPU cores and at most 32 GB of memory, without network: about 8 minutes per image
+for DeepCORO-JEPA, and the whole comparison stops after 75 minutes. A container also stops by itself at that time if the
+script was killed. The older image is pulled by digest, so a local image under the same tag stays as it is.
+
+An image built outside the release script (a site overlay) has no such check and must not carry the block. api-pacs and
+the model's `utils/resource_config.py` must know the key: see [Deploying a model on a site](../docs/deploying-on-a-site.md).
+
 To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
 
 ## Publish / register

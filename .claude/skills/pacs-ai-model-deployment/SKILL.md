@@ -84,6 +84,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 
 - Work in a worktree from `origin/master`, branch `feat/ra-<model>-model`. Copy the closest sibling (`inference-models/DeepCORO-MACE` for study-level DeepCORO-CLIP angiogram models, `inference-models/CathEF-CLIP` for CLIP video models). `inference-model-template/` (renamed from the old template in #793) is the generic skeleton, not the starting point for a CLIP model.
 - `data/model_info.json`: semantic version, complete `provenance` (`sourceRepository`, `modelRepository`, immutable `modelRevision`, `weightsPath`, `weightsSha256`; `sourceRevision` stays null, the workflow stamps it), resources, DICOM level and upload limits, `supportedAdditionalMetadata` (`[]` = no Step-2 page), EN/FR feedback questionnaires. See `docs/model-provenance-contract.md`.
+- A release that changes only the report may add `provenance.sameOutputsAs` (`version`: the earlier release with the same JSON results, `checkedFor`: this release's own version), so that the chat agent accepts it without a hand-edited version list. The release script compares both images and refuses the release if one output differs. Remove the block from any release that changes an output. Never put it in a local overlay. See "how to declare it" in `inference-models/README.md`.
 - `download_model.py`: this model's HF repo, pinned revision, and a SHA-256 check that fails on mismatch. The Dockerfile reads the HF token only through `RUN --mount=type=secret,id=hf_token`.
 - `models/config.json`: encoder settings, `num_videos`, pooling, checkpoint file name, and the training `dataset_mean`/`dataset_std` (wrong stats give garbage outputs).
 - `models/class_mapping.json`: heads, task, threshold.
@@ -117,6 +118,7 @@ Follow `docs/deploying-on-a-site.md` in pacs-ai-backend; it has the commands. Do
 
 - Before: record the active version (step 1.1). If the running image is not in the catalog, as with a local overlay image, there is no version to go back to: stop.
 - Before: list the model's linked ingestion jobs and whether any is `RUNNING`. If one is and study-service has deployment discovery disabled, it answers 409 and the switch fails at `drain_active`: stop the jobs, switch, update study-service, start them again.
+- Before: a model with `provenance.sameOutputsAs` needs an api-pacs that knows the key; an older one rejects it. Deploy api-pacs first, and before rolling api-pacs back switch such models back first.
 - Before: dump whole databases, not a list of tables. `alembic_version` is study-service's migration, `backend_alembic_version` the chat's.
 - Before: choose check studies whose images are still in the local archive, and read the report in the "before" screenshot.
 - After: check the registration, the linked jobs, `verify-model.py container` with the catalog entry, and that a real request is admitted.

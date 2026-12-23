@@ -12,6 +12,9 @@ on:
       - "scripts/tests/test_report_chain.py"
       - "scripts/tests/report_chain_worker.py"
       - "scripts/report_chain.py"
+      - "scripts/same_outputs.py"
+      - "scripts/same_outputs_worker.py"
+      - "scripts/tests/test_same_outputs.py"
       - "scripts/tests/test_register_model_release.py"
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
@@ -45,6 +48,9 @@ on:
       - "scripts/tests/test_report_chain.py"
       - "scripts/tests/report_chain_worker.py"
       - "scripts/report_chain.py"
+      - "scripts/same_outputs.py"
+      - "scripts/same_outputs_worker.py"
+      - "scripts/tests/test_same_outputs.py"
       - "scripts/tests/test_register_model_release.py"
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
@@ -96,6 +102,7 @@ jobs:
           scripts.tests.test_runtime_model_version
           scripts.tests.test_ensure_release_disk_space
           scripts.tests.test_report_chain
+          scripts.tests.test_same_outputs
           -v
       - run: bash -n scripts/deploy-model.sh
 

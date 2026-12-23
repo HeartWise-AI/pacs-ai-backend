@@ -65,6 +65,8 @@ python3 scripts/verify-model.py image inference-models/<ModelName> \
 
 Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the three checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
 
+When the manifest declares `provenance.sameOutputsAs`, a `same-outputs` check pulls that earlier release too and requires identical network code, packages and model files and exactly equal JSON results (`inference-models/README.md`, "A release that changes only the report"). It runs both images on the CPU and can take many minutes. In `container` mode this check is a `SKIP`.
+
 ## Container verification
 
 ```bash

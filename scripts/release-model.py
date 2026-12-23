@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
-    from scripts import report_chain
+    from scripts import report_chain, same_outputs
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -28,6 +28,7 @@ try:
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
     import report_chain
+    import same_outputs
     from model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -97,6 +98,7 @@ class ReleaseMetadata:
     model_revision: str
     weights_path: str
     weights_sha256: str
+    same_outputs_as: dict[str, str] | None = None
     channel: str = RELEASE_CHANNEL
     base_version: str | None = None
     source_branch: str | None = None
@@ -104,8 +106,8 @@ class ReleaseMetadata:
     workflow_run: str | None = None
 
     @property
-    def provenance(self) -> dict[str, str]:
-        return {
+    def provenance(self) -> dict[str, Any]:
+        provenance: dict[str, Any] = {
             "sourceRepository": self.source_repository,
             "sourceRevision": self.source_revision,
             "modelRepository": self.model_repository,
@@ -113,6 +115,9 @@ class ReleaseMetadata:
             "weightsPath": self.weights_path,
             "weightsSha256": self.weights_sha256,
         }
+        if self.same_outputs_as is not None:
+            provenance["sameOutputsAs"] = self.same_outputs_as
+        return provenance
 
     @property
     def labels(self) -> dict[str, str]:
@@ -284,7 +289,7 @@ def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetad
         )
     fields = set(provenance)
     missing = sorted(PROVENANCE_FIELDS - fields)
-    unknown = sorted(fields - PROVENANCE_FIELDS)
+    unknown = sorted(fields - PROVENANCE_FIELDS - {"sameOutputsAs"})
     if missing:
         raise ReleaseError(f"Missing provenance fields: {', '.join(missing)}")
     if unknown:
@@ -326,6 +331,13 @@ def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetad
     if not SHA256_PATTERN.fullmatch(weights_sha256):
         raise ReleaseError("provenance.weightsSha256 must be a 64-character lowercase SHA-256")
 
+    same_outputs_as = None
+    if "sameOutputsAs" in provenance:
+        try:
+            same_outputs_as = same_outputs.declared(provenance["sameOutputsAs"], version)
+        except same_outputs.SameOutputsError as exc:
+            raise ReleaseError(str(exc)) from exc
+
     return ReleaseMetadata(
         model_id=model_id,
         model_name=model_name,
@@ -336,6 +348,7 @@ def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetad
         model_revision=model_revision,
         weights_path=weights_path,
         weights_sha256=weights_sha256,
+        same_outputs_as=same_outputs_as,
     )
 
 
@@ -658,6 +671,24 @@ def verify_runtime_image(
         run_command(("docker", "rm", "--force", container_name), check=False)
 
 
+def verify_same_outputs(
+    model_dir: Path, image: str, image_repository: str, metadata: ReleaseMetadata
+) -> str | None:
+    """Compare the image with the release named in provenance.sameOutputsAs; None when the model declares none."""
+    if metadata.same_outputs_as is None:
+        return None
+    log(f"Comparing the results of {image} with release {metadata.same_outputs_as['version']}")
+    try:
+        outcome = same_outputs.verify(
+            model_dir, image, image_repository, metadata.same_outputs_as, metadata.version,
+            metadata.weights_sha256, run_command, inspect_image,
+        )
+    except same_outputs.SameOutputsError as exc:
+        raise ReleaseError(str(exc)) from exc
+    log(outcome)
+    return outcome
+
+
 def runtime_probe(model_dir: Path) -> Callable[[str], None]:
     """Refuse an image that serves other resources than its manifest, or whose report endpoint rejects a result as
     the platform stores it."""
@@ -742,8 +773,9 @@ def build_evidence(
     digest: str | None,
     aliases: Sequence[str],
     reused_existing: bool = False,
+    same_outputs_check: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    evidence = {
         "schemaVersion": 2,
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "status": "published" if digest else "built",
@@ -786,6 +818,10 @@ def build_evidence(
             "runAttempt": os.getenv("GITHUB_RUN_ATTEMPT"),
         },
     }
+    if metadata.same_outputs_as is not None:
+        evidence["sameOutputsAs"] = metadata.same_outputs_as
+        evidence["sameOutputsCheck"] = same_outputs_check
+    return evidence
 
 
 def write_evidence(path: Path, evidence: dict[str, Any]) -> None:
@@ -861,6 +897,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
         log(f"Existing image labels verified ({image_id})")
         verify_packaged_weights(image, metadata)
         verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
+        same_outputs_check = verify_same_outputs(model_dir, image, image_repository, metadata)
         evidence = build_evidence(
             metadata=metadata,
             image=image,
@@ -868,6 +905,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
             digest=digest,
             aliases=[],
             reused_existing=True,
+            same_outputs_check=same_outputs_check,
         )
         write_evidence(Path(args.evidence).resolve(), evidence)
         return evidence
@@ -879,6 +917,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
     log(f"Image labels verified ({image_id})")
     verify_packaged_weights(image, metadata)
     verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
+    same_outputs_check = verify_same_outputs(model_dir, image, image_repository, metadata)
 
     digest: str | None = None
     aliases: list[str] = []
@@ -896,6 +935,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
         image_id=image_id,
         digest=digest,
         aliases=aliases,
+        same_outputs_check=same_outputs_check,
     )
     write_evidence(Path(args.evidence).resolve(), evidence)
     return evidence

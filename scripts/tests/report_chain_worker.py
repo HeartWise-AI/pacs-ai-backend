@@ -221,19 +221,19 @@ def _clip(example, candidate):
     return {}
 
 
-class _EmptyBatch(_Placeholder):
-    """The video batch of a request whose videos are not decoded; the fake network does not look at it."""
+class _BlankVideo(_Placeholder):
+    """A video of one frame, or a batch of one; the fake network does not look at it."""
 
-    shape = (0,)
+    shape = (1,)
 
     def to(self, *args, **kwargs):
         return self
 
-    unsqueeze = to
+    unsqueeze = permute = contiguous = cpu = numpy = to
 
 
 def _clip_generic(example, candidate):
-    """The whole _run_inference runs, without a video; the network answers one tensor per head."""
+    """The whole _run_inference runs, on one blank video; the network answers one tensor per head."""
     import logic
     import report_input
     if candidate:
@@ -242,7 +242,7 @@ def _clip_generic(example, candidate):
     heads, runs = service.read_class_mapping(), []
     if example is not None and example["predictions"]:
         config = json.loads(Path("models/config.json").read_text(encoding="utf-8"))
-        config["VideoMILWrapper"]["num_videos"] = 0
+        config["VideoMILWrapper"]["num_videos"] = config["VideoEncoder"]["num_frames"] = 1
         service.model_config = config
         names = {suffix: prob for suffix, prob, _call, _word in report_input.FINDINGS.values()}
         outputs = {}
@@ -257,9 +257,10 @@ def _clip_generic(example, candidate):
 
         service.models["video_mil_wrapper"] = Network()
         torch = sys.modules["torch"]
-        torch.from_numpy = lambda values: _EmptyBatch()
+        torch.from_numpy = lambda values: _BlankVideo()
         torch.zeros = lambda shape, **options: np.zeros(shape)
-        runs = [{}]
+        runs = [types.SimpleNamespace(SeriesInstanceUID="1.2.3")]
+        _answers(process_dicom_to_video=lambda self, dicom, name: np.zeros((1, 1, 1, 3)))
     _answers(_select_diagnostic_runs=lambda self, dicoms: runs)
     return {}
 
@@ -309,7 +310,7 @@ def _jepa(example, candidate):
         thresholds["pressure_operating_point"] = physiology["operating_point"]
     if lesions := predictions.get("lesion_thresholds"):
         thresholds["lesion_operating_point"] = lesions["operating_point"]
-        for name in lesions.keys() - {"operating_point"}:
+        for name in sorted(lesions.keys() - {"operating_point"}):
             res[f"lesion_{name}_probability"] = per_segment(f"{name}_prob")
             values[f"{name}_prob"] = lesions[name]
     for name, p in (predictions.get("study_lesions") or {}).items():

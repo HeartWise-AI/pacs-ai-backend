@@ -96,6 +96,10 @@ touched by the switch: ignore them.
    purged; a stored result of it proves nothing about the new container.
 7. **Take the "before" picture of the report** of the typical study, and read it. If it already says "The report could
    not be rendered", the comparison after the switch would call the failure "unchanged".
+8. **Is api-pacs recent enough for `sameOutputsAs`?** Only if the model's `provenance` has that block. An older api-pacs
+   drops it from the catalog and refuses the model-info of the new container, so the switch fails. Deploy api-pacs first.
+   It must also be the version that the release was registered with: an entry registered through an older api-pacs has no
+   block, cannot be corrected, and does not match the image. Publish a new patch version then.
 
 ## 2. Switch
 
@@ -141,7 +145,9 @@ Do all of these. `COMPLETED` alone does not show that the model answers.
    deployed, checks the idle timeout and resources, and that the report renders the model's example bare and as the
    platform stores it. It loads no weights. `report-chain` says `SKIP ... NOT CHECKED` for an image whose source has no
    documented report example yet; step 3.6 then decides. For an image that is not in the catalog, give `--source-revision <commit>`
-   instead. A local-only model has no provenance: `runtime-provenance` says `SKIP`, and you compare
+   instead. `same-outputs: SKIP` means that the model declares the same results as an earlier version
+   (`provenance.sameOutputsAs`); the release compared the two images, and this step does not repeat it. An image built
+   on the site was never compared: it must not have the block. A local-only model has no provenance: `runtime-provenance` says `SKIP`, and you compare
    `docker inspect -f '{{.Image}}' "$C"` with the image you built.
 4. **Restart policy**, only after `COMPLETED` and with the old container stopped. A managed switch creates the new
    container with the policy `no`, so that a failed or interrupted candidate cannot come back by itself. With `no` the
@@ -210,4 +216,14 @@ What the API restores by itself, and what it leaves, is in
 
   Then repeat section 2 and all of section 3 in the same shell. 3.4 too: this switch also creates a new container.
   Never remove and re-add a registration: that deletes its ingestion history.
+- **Rolling api-pacs itself back** to a version that does not know `provenance.sameOutputsAs`: first switch every model
+  whose provenance has that block back to a version without it. The older api-pacs refuses their model-info, also the copy
+  it stored, and the model cannot be used. This lists them:
+
+  ```bash
+  for id in $(api "$H/api/v1/inference/model/list" | jq -r '.data[].id'); do
+    api "$H/api/v1/inference/model/$id/versions" \
+      | jq -r --arg m "$id" '.data[] | select(.active and .provenance.sameOutputsAs) | "\($m) \(.modelId) \(.version)"'
+  done
+  ```
 - Keep the previous container and image until 3.5 and 3.6 have passed.
