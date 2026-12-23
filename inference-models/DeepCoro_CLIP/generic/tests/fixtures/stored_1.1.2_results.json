@@ -633,6 +633,15 @@
     "fr": "Aucune séquence diagnostique de coronaire gauche ou droite avec contraste n'a été identifiée (les séquences d'ICP, avec stent, post-ICP, sans contraste ou non coronariennes sont exclues).",
     "presentable": false
    }
+  },
+  "no_readable_video": {
+   "diagnosis": "Error in _process_predictions",
+   "predictions": "Error in _process_predictions",
+   "modelRecommendations": {
+    "en": "Error in _process_predictions",
+    "fr": "Erreur dans _process_predictions",
+    "presentable": true
+   }
   }
  }
 }

@@ -148,7 +148,13 @@ def _main() -> int:
     if len(dicoms) != 1 or str(dicoms[0].SeriesInstanceUID) != path_uid:
         print(f"decoded {[getattr(d, 'SeriesInstanceUID', None) for d in dicoms]!r}, want {path_uid!r}")
         return 2
-    service._run_inference(dicoms)
+    try:
+        service._run_inference(dicoms)
+    except RuntimeError as error:
+        # No weights are loaded here. The AVI is written before the forward pass; a model that does not hide a failed
+        # pass stops at the missing network, and at nothing earlier.
+        if not isinstance(error.__cause__, KeyError) or error.__cause__.args != ("video_mil_wrapper",):
+            raise
     if not sentinel.is_file() or sentinel.read_bytes() != payload:
         print(f"sentinel exists={sentinel.exists()} path={sentinel}")
         return 1

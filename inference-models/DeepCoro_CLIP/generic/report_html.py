@@ -17,8 +17,10 @@ What is shown, from numbers the model returns (none is recomputed and none is ch
 """
 from __future__ import annotations
 
+from html import escape
+
 import final_reading as fr
-from coronary_report import (LESION_NAMES, band_legend, category, compact_table, dec, detail_rows, lesion_value, percent,
+from coronary_report import (CSS, CSS_COMPACT, LESION_NAMES, band_legend, category, compact_table, dec, detail_rows, lesion_value, percent,
                              report_page, say, schema_svg, severe_from, shown)
 from report_input import FINDINGS, segment_names
 
@@ -46,6 +48,38 @@ NOTES_FR = (f"« – » : aucun % n'est affiché, car le modèle ne donne pas de
 SIDES = ("The result does not record which coronary arteries were imaged: “not flagged” can also mean not seen.",
          "Le résultat n'indique pas quelles coronaires ont été filmées : « non signalée » peut aussi vouloir dire non vue.")
 NAME_LV = ("posterior LV branch", "branche ventriculaire gauche postérieure")
+
+
+UNREAD = ("No reading: the model could not read any video of this study.",
+          "Aucune lecture : le modèle n'a pu lire aucune vidéo de cet examen.")
+UNREAD_NOTE = ("This says nothing about the coronary arteries. Read the angiogram, and run the model again if the images can be "
+               "opened in the viewer.",
+               "Cela ne dit rien des coronaires. Lire l'angiographie, et relancer le modèle si les images s'ouvrent dans le "
+               "visualiseur.")
+UNREAD_OLD = ("This result was stored by an earlier version, which gave the same answer when the analysis itself failed.",
+              "Ce résultat a été enregistré par une version antérieure, qui donnait la même réponse quand l'analyse "
+              "elle-même échouait.")
+
+
+def unread_page(lang: str | None = None, old: bool = False) -> str:
+    """The page of a study without a video the model could read: no schema, no segment, no finding. `lang` None: English,
+    then French. `old`: a result of 1.1.3 or earlier, which does not tell this from a failed analysis."""
+    texts = (UNREAD, UNREAD_NOTE, *((UNREAD_OLD,) if old else ()))
+    cards = "".join(f'<section class="card" lang="{code}"><h2>{escape(texts[0][i])}</h2>'
+                    + "".join(f'<p class="note-line">{escape(t[i])}</p>' for t in texts[1:]) + "</section>"
+                    for i, code in enumerate(("en", "fr")) if lang in (None, code))
+    return f"""<!doctype html>
+<html lang="{lang or "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{say(lang, "DeepCORO-CLIP Coronary Report", "Rapport coronarien DeepCORO-CLIP")}</title>
+<style>{CSS}{CSS_COMPACT}</style></head><body>
+<div class="wrap">
+<header>
+  <div><div class="eyebrow">{say(lang, "AI coronary angiography reading", "Lecture de la coronarographie par IA")}</div>
+  <h1>DeepCORO-CLIP generic</h1></div>
+  <div class="meta"><span class="research">{say(lang, "Research use only", "Recherche uniquement")}</span></div>
+</header>
+{cards}
+</div></body></html>"""
 
 
 def rules_text(lang: str | None) -> str:

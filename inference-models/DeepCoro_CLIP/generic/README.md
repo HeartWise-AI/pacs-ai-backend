@@ -59,6 +59,11 @@ without loading the model. `?language=en` or `?language=fr` gives the report in 
 final reading are in both. The body is checked by `report_input.py`: numbers, calls against `models/class_mapping.json`, and
 the two stored texts against what this model writes; anything else answers 422.
 
+When no video of the study can be decoded, predict answers 200 with `predictions: {}` and "No video could be extracted or
+processed from the current DICOM series"; the report is a page that says so, without schema or segments. 1.1.3 and earlier
+answered 200 with the text "Error in _process_predictions" as the result, also when the forward pass failed; that stored
+result gets the same page, which says so. A failed forward pass now answers 500 (`PROCESSING_ERROR`).
+
 `coronary_report.py` and `final_reading.py` are copies of the DeepCORO-JEPA files (each image is built from its own
 directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copies.py` fails when they differ.
 `report_html.py` holds what is specific to this model:
@@ -81,5 +86,7 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 - 1.2.0: new report, drawn like the DeepCORO-JEPA report, and `/inference/render-report` for stored results
   (`capabilities.renderReport`). HTML-mode predict returns the same report instead of the previous page. JSON output,
   weights, preprocessing, thresholds and calls are unchanged, and results stored by 1.1.1 and later can be rendered.
+  Without a video that can be decoded, predict answers an empty result that says so instead of an error text, and a failed
+  forward pass is an error (500) instead of a success.
 - 1.1.3: release-only patch bump so the existing 1.1.2 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.1.2: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot PyTorch advisories (incl. critical GHSA-53q9-r3pm-6pq6 and high GHSA-63cw-57p8-fm3p). Unpinned Python dependencies are now pinned to the versions of the previous image. Same weights, preprocessing, thresholds and report; predictions checked against the previous image on synthetic and real XA studies.
