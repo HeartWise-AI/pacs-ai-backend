@@ -309,8 +309,9 @@ class VerifyModelTests(unittest.TestCase):
 
 
 @contextlib.contextmanager
-def served_model(directory: Path, *, info_changes=None, accepted_keys=None):
-    """A model container: its manifest with a source revision, and a report endpoint that refuses other keys."""
+def served_model(directory: Path, *, info_changes=None, accepted_keys=None, follows_language=True):
+    """A model container: its manifest with a source revision, and a report endpoint that refuses other keys and
+    follows ?language=."""
     info = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
     if "provenance" in info:
         info["provenance"]["sourceRevision"] = "a" * 40
@@ -337,7 +338,8 @@ def served_model(directory: Path, *, info_changes=None, accepted_keys=None):
             if set(result) != set(accepted_keys or ("diagnosis", "predictions", "modelRecommendations")):
                 self.answer(422, {"success": False, "message": "result: must have exactly the keys"})
                 return
-            html = base64.b64encode(b"<h1>Report</h1>").decode()
+            query = self.path.partition("?")[2] if follows_language else ""
+            html = base64.b64encode(f"<h1>Report {query}</h1>".encode()).decode()
             self.answer(200, {"success": True, "data": {"htmlBase64": html}})
 
         def log_message(self, *_args):
@@ -393,6 +395,14 @@ class ServedModelTests(unittest.TestCase):
 
     def test_a_report_that_refuses_the_own_result_fails(self):
         self.assertEqual("FAIL", self.checks(accepted_keys=("predictions",))["report-chain"]["status"])
+
+    def test_a_report_that_ignores_or_does_not_document_the_language_fails(self):
+        check = self.checks(follows_language=False)["report-chain"]
+        self.assertEqual("FAIL", check["status"])
+        self.assertIn("English and French", check["detail"])
+        with mock.patch.object(VERIFY.report_chain, "takes_language", return_value=False):
+            self.assertEqual("FAIL", self.checks()["report-chain"]["status"])
+            self.assertEqual("PASS", self.checks(follows_language=False)["report-chain"]["status"])
 
     def test_a_container_of_another_build_fails(self):
         """Values of the right form that are not the expected ones, and missing ones."""

@@ -51,7 +51,7 @@ For a model with a report endpoint, also run the report chain (needs `fastapi`, 
 python3 -m unittest scripts.tests.test_report_chain
 ```
 
-It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
+It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code, without a language and with `?language=en` and `fr`. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
 
 ## Image verification
 

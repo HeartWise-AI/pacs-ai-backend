@@ -21,6 +21,8 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "scripts"))
 
 import report_chain  # noqa: E402
 
+# Samples a model documents as drawn in one language: a JEPA result from before 2.2.4 has no French page.
+ONE_LANGUAGE = {"DeepCORO-JEPA": "report example"}
 WORKER = Path(__file__).resolve().parent / "report_chain_worker.py"
 
 
@@ -53,7 +55,7 @@ class ReportChainTest(unittest.TestCase):
 
     def test_models_with_a_report_endpoint_are_found(self):
         names = {path.name for path in self.models}
-        self.assertLessEqual({"CathEF-CLIP", "DeepRV-CLIP", "DeepCORO-JEPA", "EchoAlign", "clinical"}, names)
+        self.assertLessEqual({"CathEF-CLIP", "DeepRV-CLIP", "DeepCORO-JEPA", "EchoAlign", "clinical", "generic"}, names)
 
     def test_model_info_declares_the_report_endpoint(self):
         """api-pacs calls render-report only for models that declare it."""
@@ -88,6 +90,31 @@ class ReportChainTest(unittest.TestCase):
                 self.assertEqual(200, sample["chain"]["status"], f"{name}: {sample['chain']['message']}")
                 self.assertEqual(sample["bare"]["html"], sample["chain"]["html"], name)
         self.for_each_model(check)
+
+    def test_the_report_comes_in_the_language_of_the_viewer(self):
+        """api-pacs adds ?language=en or fr to every report request (reportLanguage in render_report.go). A model that
+        documents the option must follow it; one that does not must draw the same report as without it."""
+        def check(outcome):
+            one_language = ONE_LANGUAGE.get(outcome["model"])
+            for name, sample in outcome["samples"].items():
+                for language, report in sample["languages"].items():
+                    for path in ("bare", "chain"):
+                        self.assertEqual(200, report[path]["status"],
+                                         f"{name}, {language}, {path}: {report[path]['message']}")
+                    self.assertTrue(report["bare"]["html"] == report["chain"]["html"],
+                                    f"{name}, {language}: the keys the platform adds change the report")
+                english, french = (sample["languages"][language]["bare"]["html"] for language in ("en", "fr"))
+                if outcome["takesLanguage"] and not (one_language and name.startswith(one_language)):
+                    self.assertTrue(english != french, f"{name}: the same report in English and in French")
+                else:
+                    self.assertTrue(sample["bare"]["html"] == english == french,
+                                    f"{name}: the report follows the language, docs/openapi.json does not say so")
+        self.for_each_model(check)
+
+    def test_the_coronary_reports_take_a_language(self):
+        """Since #898. Without the documented parameter the test above would expect one language of them."""
+        with_language = {path.name for path in self.models if report_chain.takes_language(path)}
+        self.assertLessEqual({"CathEF-CLIP", "DeepRV-CLIP", "DeepCORO-JEPA", "DeepCORO-SYNTAX", "generic"}, with_language)
 
     def test_predict_never_writes_a_platform_key(self):
         """study-service would overwrite it, or api-pacs remove it."""

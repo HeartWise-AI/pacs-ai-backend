@@ -23,6 +23,7 @@ MODEL_ROOT = REPOSITORY_ROOT / "inference-models"
 PLATFORM_KEYS_PATH = MODEL_ROOT / "tests" / "report_chain" / "platform_result_keys.json"
 REPORT_ENDPOINT = "/inference/render-report"
 REPORT_ROUTE_PATTERN = re.compile(r"""@\w+\.post\(\s*["']/inference/render-report["']""")
+REPORT_LANGUAGES = ("en", "fr")  # what api-pacs asks for: reportLanguage in render_report.go
 PROVENANCE_FIELDS = ("sourceRepository", "sourceRevision", "modelRepository", "modelRevision", "weightsPath",
                      "weightsSha256")
 
@@ -90,6 +91,18 @@ def documented_prediction(directory: Path) -> dict[str, Any] | None:
     except (KeyError, TypeError):
         return None
     return result if isinstance(result, dict) and result.get("predictions") else None
+
+
+def takes_language(directory: Path) -> bool:
+    """docs/openapi.json documents the `language` query parameter of the report. api-pacs sends it to every model;
+    one without the option ignores it."""
+    document = json.loads((directory / "docs" / "openapi.json").read_text(encoding="utf-8"))
+    parameters = document["paths"][REPORT_ENDPOINT]["post"].get("parameters") or []
+    return any(parameter.get("name") == "language" and parameter.get("in") == "query" for parameter in parameters)
+
+
+def language_query(language: str | None) -> str:
+    return "" if language is None else f"language={language}"
 
 
 def as_stored(result: dict[str, Any], model_name: str) -> dict[str, Any]:
@@ -180,8 +193,11 @@ def check_resources(info: dict[str, Any], manifest: dict[str, Any]) -> str:
     return f"Idle timeout {idle} s and GPU resources match data/model_info.json"
 
 
-def _rendered(base_url: str, result: dict[str, Any], label: str) -> bytes:
-    status, answer = _request(f"{base_url}{REPORT_ENDPOINT}", {"result": result})
+def _rendered(base_url: str, result: dict[str, Any], label: str, language: str | None = None) -> bytes:
+    if language is not None:
+        label = f"{label}, language {language}"
+    query = language_query(language)
+    status, answer = _request(f"{base_url}{REPORT_ENDPOINT}" + (f"?{query}" if query else ""), {"result": result})
     if status != 200 or answer.get("success") is not True:
         raise ReportChainError(f"{REPORT_ENDPOINT} answered HTTP {status} to {label}: {answer.get('message')}")
     data = answer.get("data")
@@ -195,15 +211,34 @@ def _rendered(base_url: str, result: dict[str, Any], label: str) -> bytes:
 
 
 def check_report(base_url: str, info: dict[str, Any], directory: Path) -> str | None:
-    """Render the model's example result bare, then as stored by the platform and filtered by api-pacs. None for a
-    model without a report."""
+    """Render the model's example result bare, then as stored by the platform and filtered by api-pacs, without a
+    language and in each language the viewer can ask for. None for a model without a report."""
     if not require_endpoint_and_declaration_agree(directory, info, "/inference/model-info"):
         return None
     manifest = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
-    example = example_result(directory)
-    bare = _rendered(base_url, example, "the model's own example result")
-    stored = as_stored(example, manifest["modelName"])
-    chain = _rendered(base_url, sent_to_model(stored), "the example as stored by the platform and sent by api-pacs")
-    if chain != bare:
-        raise ReportChainError("the keys the platform adds change the report")
-    return f"Report rendered ({len(bare)} bytes), bare and through the platform chain"
+
+    def render(result: dict[str, Any], label: str) -> dict[str | None, bytes]:
+        sent = sent_to_model(as_stored(result, manifest["modelName"]))
+        reports = {}
+        for language in (None, *REPORT_LANGUAGES):
+            bare = _rendered(base_url, result, label, language)
+            chain = _rendered(base_url, sent, f"{label} as stored by the platform and sent by api-pacs", language)
+            if chain != bare:
+                raise ReportChainError("the keys the platform adds change the report")
+            reports[language] = bare
+        return reports
+
+    reports = render(example_result(directory), "the model's own example result")
+    size = f"Report rendered ({len(reports[None])} bytes), bare and through the platform chain"
+    if takes_language(directory):
+        prediction = documented_prediction(directory)
+        if reports["en"] == reports["fr"] and prediction is not None:
+            # The first example can be a result of an older version, from before the report had a language (JEPA).
+            reports = render(prediction, "the documented predict result")
+        if reports["en"] == reports["fr"]:
+            raise ReportChainError("docs/openapi.json documents a report language, but the reports in English and "
+                                   "French are the same")
+        return f"{size}, in English and in French"
+    if len(set(reports.values())) != 1:
+        raise ReportChainError("the report follows the language parameter, but docs/openapi.json does not document it")
+    return f"{size}; no language option"

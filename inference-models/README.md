@@ -101,6 +101,8 @@ The platform stores more than your container returns, and reads more than `/infe
    - `capabilities.renderReport` is `true` in `data/model_info.json`; without it api-pacs never asks for the report;
    - `docs/openapi.json` has a synthetic request example for it, and at least one documented result is exactly what
      `/inference/predict` writes;
+   - api-pacs adds `?language=en` or `?language=fr`, the language of the viewer. A report that follows it documents the
+     `language` query parameter in `docs/openapi.json`; one in a single language ignores it. The test asks for both.
    - the model has an entry in `REPLAYS` of `scripts/tests/report_chain_worker.py`. The test then runs predict output ->
      keys added by the platform -> api-pacs filter -> your report code, without weights:
 

@@ -221,6 +221,49 @@ def _clip(example, candidate):
     return {}
 
 
+class _EmptyBatch(_Placeholder):
+    """The video batch of a request whose videos are not decoded; the fake network does not look at it."""
+
+    shape = (0,)
+
+    def to(self, *args, **kwargs):
+        return self
+
+    unsqueeze = to
+
+
+def _clip_generic(example, candidate):
+    """The whole _run_inference runs, without a video; the network answers one tensor per head."""
+    import logic
+    import report_input
+    if candidate:
+        return None
+    service = logic.CustomPredictionService
+    heads, runs = service.read_class_mapping(), []
+    if example is not None and example["predictions"]:
+        config = json.loads(Path("models/config.json").read_text(encoding="utf-8"))
+        config["VideoMILWrapper"]["num_videos"] = 0
+        service.model_config = config
+        names = {suffix: prob for suffix, prob, _call, _word in report_input.FINDINGS.values()}
+        outputs = {}
+        for head, spec in heads.items():
+            values = example["predictions"][spec["name"]]
+            prob = next((prob for suffix, prob in names.items() if head.endswith(f"_{suffix}")), None)
+            outputs[head] = Tensor([values["regression"] if prob is None else _logit(values[prob])])
+
+        class Network(_Placeholder):
+            def __call__(self, videos, video_mask):
+                return dict(outputs)
+
+        service.models["video_mil_wrapper"] = Network()
+        torch = sys.modules["torch"]
+        torch.from_numpy = lambda values: _EmptyBatch()
+        torch.zeros = lambda shape, **options: np.zeros(shape)
+        runs = [{}]
+    _answers(_select_diagnostic_runs=lambda self, dicoms: runs)
+    return {}
+
+
 def _dinov3(example, candidate):
     import logic
     if candidate:
@@ -396,6 +439,7 @@ REPLAYS = {
     "DeepCORO-MACE": _clip,
     "DeepCORO-SCAD": _clip,
     "DeepCORO-SYNTAX": _clip,
+    "DeepCoro_CLIP/generic": _clip_generic,
     "DeepECG-CLIP-DINOv3": _dinov3,
     "DeepRV-CLIP": _clip,
     "EchoAlign": _echoalign,
@@ -407,7 +451,19 @@ REPLAYS = {
 # -- requests --------------------------------------------------------------------------------------------------
 
 
-def _request(app, method: str, path: str, payload=None) -> tuple[int, dict]:
+def _same(left, right) -> bool:
+    """Equal JSON, but a probability may lose its last bits on the way through logit and sigmoid: the models that do
+    not round their numbers store those bits."""
+    if isinstance(left, float) and isinstance(right, float):
+        return math.isclose(left, right, rel_tol=1e-9)
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_same(value, right[key]) for key, value in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(_same, left, right))
+    return left == right
+
+
+def _request(app, method: str, path: str, payload=None, query: str = "") -> tuple[int, dict]:
     body = b"" if payload is None else json.dumps(payload).encode("utf-8")
     sent: list[dict] = []
     incoming = [{"type": "http.request", "body": body, "more_body": False}]
@@ -420,7 +476,7 @@ def _request(app, method: str, path: str, payload=None) -> tuple[int, dict]:
 
     scope = {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
-        "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        "path": path, "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
         "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
         "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80), "app": app, "state": {},
     }
@@ -450,6 +506,7 @@ def run(directory: Path) -> dict:
     status, info = _request(main.app, "GET", "/inference/model-info")
     outcome["modelName"] = info["data"]["modelName"]
     outcome["renderReport"] = (info["data"].get("capabilities") or {}).get("renderReport") is True
+    outcome["takesLanguage"] = report_chain.takes_language(directory)
 
     def predict(sample):
         for candidate in range(64):
@@ -464,8 +521,9 @@ def run(directory: Path) -> dict:
                 raise RuntimeError(f"predict answered HTTP {status}: {answer.get('message')}")
             yield answer["data"]
 
-    def render(result):
-        status, answer = _request(main.app, "POST", report_chain.REPORT_ENDPOINT, {"result": result})
+    def render(result, language=None):
+        status, answer = _request(main.app, "POST", report_chain.REPORT_ENDPOINT, {"result": result},
+                                  report_chain.language_query(language))
         html = (answer.get("data") or {}).get("htmlBase64") if status == 200 else None
         return {"status": status, "message": answer.get("message"), "html": html}
 
@@ -483,10 +541,13 @@ def run(directory: Path) -> dict:
         for index, result in enumerate(distinct):
             stored = report_chain.as_stored(result, outcome["modelName"])
             outcome["samples"][f"{name} {index + 1}"] = {
-                "isWhatPredictWrites": result == sample,
+                "isWhatPredictWrites": _same(result, sample),
                 "keys": sorted(result),
                 "bare": render(result),
                 "chain": render(report_chain.sent_to_model(stored)),
+                "languages": {language: {"bare": render(result, language),
+                                         "chain": render(report_chain.sent_to_model(stored), language)}
+                              for language in report_chain.REPORT_LANGUAGES},
             }
             if os.environ.get("REPORT_CHAIN_DUMP"):  # to update a documented example
                 outcome["samples"][f"{name} {index + 1}"]["result"] = result
