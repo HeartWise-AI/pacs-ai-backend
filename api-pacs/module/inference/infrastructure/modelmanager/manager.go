@@ -1119,7 +1119,13 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 	for {
 		// Looked up again after every wait: nothing is carried across one.
 		if !m.ready || m.reconciling {
-			releaseGate()
+			if owned {
+				// Every release of the gate is followed by a wake: it settles
+				// the rollbacks that wait for this candidate. Without it they
+				// would stay pending and no reconciliation could start.
+				releaseGate()
+				m.wakeLocked()
+			}
 			m.mu.Unlock()
 			return false, ErrNotReconciled
 		}
@@ -1127,16 +1133,21 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 		if !tracked || unloaded {
 			break
 		}
+		taken := false
 		if !candidate.blocked || !candidate.abandoned {
 			// Closed at once, whoever owns the gate: the end of a drain or of
 			// a preparation leaves an abandoned model closed and reclaimable.
-			candidate.blocked, candidate.abandoned = true, true
-			m.wakeLocked() // queued requests leave with AdmissionBlocked
+			candidate.blocked, candidate.abandoned, taken = true, true, true
 		}
 		if !owned && !candidate.draining && !candidate.preparing {
-			candidate.draining, owned = true, true
+			candidate.draining, owned, taken = true, true, true
 		}
-		if owned && !candidate.active && !m.hasQueuedLocked(candidateID) {
+		if taken {
+			m.wakeLocked() // queued requests leave with AdmissionBlocked
+		}
+		// Requests still queued for a closed model can only leave. They are
+		// waited for while there is time, and do not stop the unload after it.
+		if owned && !candidate.active && (!m.hasQueuedLocked(candidateID) || ctx.Err() != nil) {
 			if !candidate.loaded && candidate.reserved == 0 && !candidate.leased {
 				releaseGate()
 				break
@@ -1171,7 +1182,6 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 				m.reopenAfter[predecessorID] = candidateID
 				log.Printf("[model-manager] rollback: candidate=%.12s is still busy, predecessor=%.12s stays closed until it is idle", candidateID, predecessorID)
 			}
-			// Reopens at once if only requests that are leaving were counted.
 			m.wakeLocked()
 			old, closed := m.models[predecessorID]
 			closed = closed && old.blocked

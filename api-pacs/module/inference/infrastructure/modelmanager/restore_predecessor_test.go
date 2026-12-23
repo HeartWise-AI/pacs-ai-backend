@@ -610,6 +610,98 @@ func TestRestorePredecessorKeepsOtherRequestsOffTheCandidateItWaitsFor(t *testin
 	}
 }
 
+// The harm: a rollback that waited for the candidate with its gate, and ended
+// because the ledger was lost meanwhile, released the gate without a wake. A
+// rollback that had given up on the same candidate stayed pending for good,
+// and with it every later reconciliation was refused.
+func TestRestorePredecessorThatEndsOnALostLedgerSettlesWhatWaitedForItsGate(t *testing.T) {
+	b := newFake()
+	m := switched(t, b)
+	started, release := holdCandidate(b)
+	inFlight := request(m, 2)
+	<-started
+	// A first rollback gives up at its deadline: the predecessor is to be
+	// reopened once the candidate is idle.
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	if admitting, err := m.RestorePredecessor(expired, id(1), id(2)); admitting || !errors.Is(err, ErrModelBusy) {
+		t.Fatalf("admitting=%v err=%v", admitting, err)
+	}
+	// A second one waits for the candidate, holding its gate.
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.RestorePredecessor(context.Background(), id(1), id(2))
+		done <- err
+	}()
+	until(t, func() bool { return entryOf(m, 2).draining })
+	// The ledger is lost, as after a preparation that could not be cleaned up,
+	// and then the candidate's request ends.
+	m.mu.Lock()
+	m.ready = false
+	m.mu.Unlock()
+	close(release)
+	<-inFlight
+	if err := <-done; !errors.Is(err, ErrNotReconciled) {
+		t.Fatalf("err=%v", err)
+	}
+	m.mu.Lock()
+	pending, candidate := len(m.reopenAfter), *m.models[id(2)]
+	m.mu.Unlock()
+	if pending != 0 || candidate.draining || !candidate.blocked || !candidate.abandoned {
+		t.Fatalf("pending rollbacks=%d candidate=%+v", pending, candidate)
+	}
+	if err := m.Reconcile(context.Background(), []string{id(1)}); err != nil {
+		t.Fatalf("the manager cannot be reconciled any more: %v", err)
+	}
+}
+
+// heldPrepare keeps one model in admission until proceed is closed.
+type heldPrepare struct {
+	*fakeBackend
+	id               string
+	entered, proceed chan struct{}
+}
+
+func (held heldPrepare) Prepare(ctx context.Context, id string) (Model, error) {
+	if id == held.id {
+		close(held.entered)
+		<-held.proceed
+	}
+	return held.fakeBackend.Prepare(ctx, id)
+}
+
+// The harm: at the deadline, a request still queued for the idle candidate,
+// which could only leave, made the rollback skip the unload and report a busy
+// candidate. The candidate kept its memory and its container.
+func TestRestorePredecessorUnloadsAnIdleCandidateAtTheDeadlineDespiteAQueuedRequest(t *testing.T) {
+	b := newFake()
+	b.add(3, 10, 10)
+	m := switched(t, b)
+	// Another model is being admitted: requests that arrive now stay queued.
+	admitting3, proceed := make(chan struct{}), make(chan struct{})
+	m.backend = heldPrepare{b, id(3), admitting3, proceed}
+	other := request(m, 3)
+	<-admitting3
+	queued := request(m, 2)
+	until(t, func() bool { return m.Snapshot().Models[id(2)].QueueDepth == 1 })
+
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	admitting, err := m.RestorePredecessor(expired, id(1), id(2))
+	if !admitting || err != nil {
+		t.Fatalf("admitting=%v err=%v", admitting, err)
+	}
+	if candidate := entryOf(m, 2); candidate.reserved != 0 || candidate.loaded || !candidate.abandoned {
+		t.Fatalf("the idle candidate was not unloaded: %+v", candidate)
+	}
+	var refused *AdmissionBlocked
+	if err = <-queued; !errors.As(err, &refused) {
+		t.Fatalf("the queued request was not refused: %v", err)
+	}
+	close(proceed)
+	receive(t, other)
+}
+
 // A reconciliation replaces the entries. It does not start while an operation
 // owns a gate or a rollback still waits to reopen a container.
 func TestReconcileRefusesWhileAGateIsOwned(t *testing.T) {
