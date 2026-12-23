@@ -81,8 +81,8 @@ func TestCandidateContainerConfigsPreserveRuntimeWithoutIdentityConflicts(t *tes
 	if hostConfig.PortBindings != nil || hostConfig.PublishAllPorts || hostConfig.Links != nil || hostConfig.AutoRemove || hostConfig.ContainerIDFile != "" {
 		t.Fatalf("active identity settings leaked into candidate: %+v", hostConfig)
 	}
-	if hostConfig.RestartPolicy != active.HostConfig.RestartPolicy {
-		t.Fatalf("candidate restart policy = %+v, active = %+v", hostConfig.RestartPolicy, active.HostConfig.RestartPolicy)
+	if hostConfig.RestartPolicy.Name != container.RestartPolicyDisabled {
+		t.Fatalf("candidate restart policy = %q", hostConfig.RestartPolicy.Name)
 	}
 	if len(networkConfig.EndpointsConfig) != 2 {
 		t.Fatalf("candidate network memberships = %v", networkConfig.EndpointsConfig)
@@ -95,33 +95,6 @@ func TestCandidateContainerConfigsPreserveRuntimeWithoutIdentityConflicts(t *tes
 
 	if active.HostConfig.PortBindings == nil || !active.HostConfig.PublishAllPorts || !active.HostConfig.AutoRemove {
 		t.Fatal("building candidate configuration mutated the active configuration")
-	}
-}
-
-// A managed switch on 2026-12-22 replaced an "unless-stopped" container by one
-// with "no", which would have stayed down after a reboot.
-func TestCandidateKeepsTheRestartPolicyOfTheContainerItReplaces(t *testing.T) {
-	sdk := &DockerSDK{Network: "pacs-net"}
-	for _, policy := range []container.RestartPolicy{
-		{Name: container.RestartPolicyUnlessStopped},
-		{Name: container.RestartPolicyAlways},
-		{Name: container.RestartPolicyOnFailure, MaximumRetryCount: 3},
-		{Name: container.RestartPolicyDisabled},
-	} {
-		for _, keep := range []bool{false, true} {
-			active := container.InspectResponse{
-				Name: "/model", HostConfig: &container.HostConfig{RestartPolicy: policy, AutoRemove: true}, Config: &container.Config{},
-			}
-			_, hostConfig, _ := sdk.candidateContainerConfigs(dockertypes.CreateCandidateContainer{
-				Image: "heartwise/model:2.0.0", KeepActiveConfiguration: keep,
-			}, active)
-			if hostConfig.RestartPolicy != policy {
-				t.Errorf("keep=%t: restart policy = %+v, want %+v", keep, hostConfig.RestartPolicy, policy)
-			}
-			if hostConfig.AutoRemove {
-				t.Errorf("keep=%t: Docker refuses AutoRemove with a restart policy", keep)
-			}
-		}
 	}
 }
 

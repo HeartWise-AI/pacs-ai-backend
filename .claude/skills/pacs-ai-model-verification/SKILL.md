@@ -68,12 +68,14 @@ Image verification pulls the artifact, checks its OCI labels and packaged checkp
 ## Container verification
 
 ```bash
-python3 scripts/verify-model.py container inference-models/<ModelName> --url http://<container address>/api
+python3 scripts/verify-model.py container inference-models/<ModelName> --url http://<container address>/api \
+  --catalog-entry catalog.json   # or --source-revision <commit>, for an image that is not in the catalog
 ```
 
-- `runtime-identity`: model-info has the version, `provenance.sourceRevision` and `provenance.weightsSha256`. Local-only models have no provenance and report `SKIP`.
+- `runtime-identity`: the model ID, name, version and all provenance fields equal the catalog entry (an entry of `GET /api/v1/inference/model/<id>/versions`), or the manifest with the given source revision. Without either argument it fails for a model with provenance.
+- `runtime-provenance`: `SKIP` for a local-only model, which declares none: only its name and version were compared, so check the image ID by hand.
 - `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
-- `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model has no report endpoint.
+- `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model neither declares nor serves a report; one without the other fails.
 
 Use the checkout the image was built from. The requests load no weights.
 

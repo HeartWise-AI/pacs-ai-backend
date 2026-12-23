@@ -112,8 +112,9 @@ jobs:
           cache-dependency-path: api-pacs/go.sum
       - name: Install Redis test dependency
         run: sudo apt-get update && sudo apt-get install --yes redis-server
+      # -count=1: the test cache does not see changes in ../inference-models, which the report tests read.
       - run: >-
-          go test -race
+          go test -race -count=1
           ./infrastructures/providers/api/dockerinference/...
           ./infrastructures/providers/sdk/docker/...
           ./module/inference/infrastructure/modelmanager/...

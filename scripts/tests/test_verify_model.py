@@ -310,7 +310,8 @@ class VerifyModelTests(unittest.TestCase):
 def served_model(directory: Path, *, info_changes=None, accepted_keys=None):
     """A model container: its manifest with a source revision, and a report endpoint that refuses other keys."""
     info = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
-    info["provenance"]["sourceRevision"] = "a" * 40
+    if "provenance" in info:
+        info["provenance"]["sourceRevision"] = "a" * 40
     for path, value in (info_changes or {}).items():
         node = info
         *parents, last = path.split(".")
@@ -350,17 +351,33 @@ def served_model(directory: Path, *, info_changes=None, accepted_keys=None):
         server.server_close()
 
 
+REVISION = "a" * 40
+
+
+def catalog_entry(directory: Path, **changes):
+    """An entry of GET .../model/<id>/versions for the release of this checkout."""
+    manifest = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
+    provenance = {**manifest["provenance"], "sourceRevision": REVISION, **changes.pop("provenance", {})}
+    return {"version": manifest["version"], "baseVersion": manifest["version"], "provenance": provenance, **changes}
+
+
 class ServedModelTests(unittest.TestCase):
     model = REPOSITORY_ROOT / "inference-models" / "DeepRV-CLIP"
 
-    def checks(self, **served):
-        with served_model(self.model, **served) as url:
-            return {check["name"]: check for check in VERIFY.served_model_checks(self.model, url)}
+    def checks(self, model=None, entry=None, source_revision=None, **served):
+        model = model or self.model
+        if entry is None and source_revision is None and model == self.model:
+            entry = catalog_entry(model)
+        with served_model(model, **served) as url, mock.patch.object(VERIFY, "git_revision", return_value=REVISION):
+            evidence = VERIFY.container_evidence(model, url, entry, source_revision)
+        return {check["name"]: check for check in evidence["checks"]}
 
     def test_a_strict_model_passes_through_the_api_filter(self):
-        checks = self.checks()
-        self.assertEqual({"PASS"}, {check["status"] for check in checks.values()}, checks)
-        self.assertEqual({"runtime-identity", "runtime-resources", "report-chain"}, set(checks))
+        for expected in ({"entry": catalog_entry(self.model)}, {"source_revision": REVISION}):
+            checks = self.checks(**expected)
+            self.assertEqual({"PASS"}, {check["status"] for check in checks.values()}, checks)
+            self.assertEqual(
+                {"runtime-identity", "runtime-provenance", "runtime-resources", "report-chain"}, set(checks))
 
     def test_a_platform_key_that_reaches_a_strict_model_fails(self):
         with mock.patch.object(VERIFY.report_chain, "sent_to_model", side_effect=lambda stored: stored):
@@ -371,43 +388,103 @@ class ServedModelTests(unittest.TestCase):
     def test_a_report_that_refuses_the_own_result_fails(self):
         self.assertEqual("FAIL", self.checks(accepted_keys=("predictions",))["report-chain"]["status"])
 
-    def test_model_info_must_carry_version_source_and_weights(self):
-        for path in ("version", "provenance.sourceRevision", "provenance.weightsSha256"):
-            with self.subTest(path):
-                check = self.checks(info_changes={path: None})["runtime-identity"]
-                self.assertEqual("FAIL", check["status"])
-                self.assertIn(path, check["detail"])
+    def test_a_container_of_another_build_fails(self):
+        """Values of the right form that are not the expected ones, and missing ones."""
+        for path, stale in (
+            ("modelId", "Other"), ("modelName", "DeepRV_CLIP"), ("version", "0.9.0"),
+            ("provenance.sourceRevision", "b" * 40), ("provenance.weightsSha256", "c" * 64),
+            ("provenance.modelRevision", "d" * 40), ("provenance.weightsPath", "other.pt"),
+        ):
+            for value in (stale, None, "  "):
+                for expected in ({"entry": catalog_entry(self.model)}, {"source_revision": REVISION}):
+                    with self.subTest(path=path, value=value, expected=list(expected)):
+                        checks = self.checks(info_changes={path: value}, **expected)
+                        self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                        self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+                        self.assertIn(path, checks["runtime-identity"]["detail"])
+
+    def test_the_container_must_be_the_catalog_version_that_was_deployed(self):
+        for entry in (
+            catalog_entry(self.model, provenance={"sourceRevision": "b" * 40}),
+            catalog_entry(self.model, provenance={"weightsSha256": "b" * 64}),   # another checkout
+            catalog_entry(self.model, version="0.9.0", baseVersion="0.9.0"),
+            catalog_entry(self.model, provenance={"sourceRevision": None}),
+            {"version": "1.0.0"},
+        ):
+            with self.subTest(entry):
+                self.assertEqual("FAIL", self.checks(entry=entry)["runtime-identity"]["status"])
+
+    def test_a_candidate_version_is_compared_with_its_catalog_entry(self):
+        version = catalog_entry(self.model)["version"] + "-rc.1.abc"
+        checks = self.checks(entry=catalog_entry(self.model, version=version), info_changes={"version": version})
+        self.assertEqual("PASS", checks["runtime-identity"]["status"], checks)
+
+    def test_an_unknown_expected_build_is_a_failure_not_a_skip(self):
+        with served_model(self.model) as url, mock.patch.object(VERIFY, "git_revision", return_value=REVISION):
+            evidence = VERIFY.container_evidence(self.model, url)
+        self.assertEqual("FAIL", evidence["overall"])
+        self.assertIn("--catalog-entry", evidence["checks"][0]["detail"])
+
+    def test_a_local_only_model_is_compared_by_name_and_version(self):
+        model = REPOSITORY_ROOT / "inference-models" / "VentricAI" / "clinical"
+        checks = self.checks(model=model)
+        self.assertEqual("PASS", checks["runtime-identity"]["status"], checks)
+        self.assertEqual("SKIP", checks["runtime-provenance"]["status"])
+        self.assertIn("image ID", checks["runtime-provenance"]["detail"])
+        for changes in ({"version": "0.0.1"}, {"version": "  "}, {"version": None}, {"modelName": "Other"},
+                        {"provenance": {"sourceRevision": REVISION}}):
+            with self.subTest(changes):
+                checks = self.checks(model=model, info_changes=changes)
+                self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+        self.assertEqual("FAIL", self.checks(model=model, source_revision=REVISION)["runtime-identity"]["status"])
 
     def test_model_info_must_carry_the_idle_timeout_and_resources(self):
         for changes in ({"resources": None}, {"resources.idleTimeoutSeconds": 0}, {"resources.peakMemoryMiB": 1}):
             with self.subTest(changes):
                 self.assertEqual("FAIL", self.checks(info_changes=changes)["runtime-resources"]["status"])
 
-    def test_the_wrong_model_and_an_undeclared_report_fail(self):
-        checks = self.checks(info_changes={"modelId": "Other", "capabilities": {}})
-        self.assertEqual("FAIL", checks["runtime-identity"]["status"])
-        self.assertEqual("FAIL", checks["report-chain"]["status"])
+    def test_the_report_keys_follow_the_manifest_not_the_served_name(self):
+        """A misnamed DeepCORO-JEPA must still get the keys study-service adds to DeepCORO-JEPA."""
+        jepa = REPOSITORY_ROOT / "inference-models" / "DeepCORO-JEPA"
+        own = VERIFY.report_chain.example_result(jepa)
+        with served_model(jepa, info_changes={"modelName": "DeepCORO_JEPA"}, accepted_keys=tuple(own)) as url:
+            info = VERIFY.report_chain.served_model_info(url)
+            with self.assertRaisesRegex(VERIFY.report_chain.ReportChainError, "422"):
+                VERIFY.report_chain.check_report(url, info, jepa)
+
+    def test_a_report_declared_without_an_endpoint_or_the_reverse_fails(self):
+        self.assertEqual("FAIL", self.checks(info_changes={"capabilities": {}})["report-chain"]["status"])
+        with mock.patch.object(VERIFY.report_chain, "has_report_endpoint", return_value=False):
+            self.assertEqual("FAIL", self.checks()["report-chain"]["status"])
+            static = VERIFY.check_result("report-contract", lambda: VERIFY.validate_report_contract(self.model))
+            self.assertEqual("FAIL", static["status"])
+            self.assertEqual("SKIP", self.checks(info_changes={"capabilities": {}})["report-chain"]["status"])
 
     def test_a_container_that_does_not_answer_fails(self):
-        checks = VERIFY.served_model_checks(self.model, "http://127.0.0.1:9/api")
+        checks = VERIFY.served_model_checks(
+            self.model, "http://127.0.0.1:9/api", lambda: VERIFY.expected_identity(self.model, None, REVISION))
         self.assertEqual({"FAIL"}, {check["status"] for check in checks})
 
     def test_image_mode_reports_the_served_checks_without_a_container(self):
         with (
-            mock.patch.object(VERIFY, "git_revision", return_value="a" * 40),
+            mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
             mock.patch.object(VERIFY, "run_command"),
         ):
             evidence = VERIFY.image_evidence(self.model, "heartwisehub/deeprv-clip:latest", 1)
         statuses = {check["name"]: check["status"] for check in evidence["checks"]}
         self.assertEqual("FAIL", statuses["report-chain"])
+        self.assertEqual("FAIL", statuses["runtime-identity"])
 
-    def test_release_refuses_an_image_whose_report_fails(self):
-        probe = VERIFY.RELEASE.report_probe(self.model)
+    def test_release_refuses_an_image_whose_report_or_resources_are_wrong(self):
+        probe = VERIFY.RELEASE.runtime_probe(self.model)
         with served_model(self.model) as url:
             probe(url)
-        with served_model(self.model, accepted_keys=("predictions",)) as url:
-            with self.assertRaises(VERIFY.RELEASE.ReleaseError):
-                probe(url)
+        for served in ({"accepted_keys": ("predictions",)}, {"info_changes": {"resources.idleTimeoutSeconds": 0}},
+                       {"info_changes": {"resources": None}}):
+            with self.subTest(served), served_model(self.model, **served) as url:
+                with self.assertRaises(VERIFY.RELEASE.ReleaseError):
+                    probe(url)
 
     def test_every_report_model_meets_the_static_report_contract(self):
         for directory in VERIFY.report_chain.report_models():

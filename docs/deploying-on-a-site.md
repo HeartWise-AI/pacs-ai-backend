@@ -9,13 +9,23 @@ there because skipping it caused or hid a failure on 2026-12-19 to 2026-12-23.
 H="https://<site>"                     # $TOK: a session token with models.manage; never print it
 M="<registration id>" NAME="<container name>" V="<catalog version id>"
 api(){ curl -sS -H "Authorization: Bearer $TOK" "$@"; }
-q(){ docker exec -i postgresql sh -c 'psql -U "$POSTGRES_USER" -d inference_db -At -v m="$0"' "$M" <<< "$1"; }
-D=$HOME/deploy-$(date +%Y%m%d-%H%M); (umask 077; mkdir -p "$D")
+umask 077                              # for the whole session: the files below hold patient data
+D=$HOME/deploy-$(date +%Y%m%d-%H%M); mkdir -p "$D"
+DB=$(docker exec api-pacs printenv POSTGRES_DB_DATABASE); echo "${DB:?api-pacs names no database}"   # differs by site
+C=$(docker inspect -f '{{.Id}}' "$NAME")
+api "$H/api/v1/inference/model/$M/versions" | jq --arg v "$V" '.data[] | select(.id == $v)' > "$D/catalog.json"
+A=$(jq -r .modelId "$D/catalog.json"); echo "${A:?version $V is not in the catalog}"
+q(){ docker exec -i postgresql sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$0" -At -v m="$1" -v c="$2" -v a="$3"' \
+  "$DB" "$M" "$C" "$A" <<< "$1"; }
+LINKED="from ingestion_jobs where model_id = :'m' or container_id = :'c' or model_id = :'a'"
 ```
+
+`LINKED` finds the same jobs as the switch: a job can name the registration, only the container, or the model ID of the
+artifact. Jobs of another `tenant_id` are not touched by the switch: ignore them.
 
 ## 1. Before
 
-1. **Linked ingestion jobs.** `q "select id, status, model_version, left(container_id, 12) from ingestion_jobs where model_id = :'m'"`
+1. **Linked ingestion jobs.** `q "select tenant_id, id, status, model_version, left(container_id, 12) $LINKED"`
    - No row, or none `RUNNING`: nothing to pause, study-service is not asked.
    - A `RUNNING` row: the switch succeeds only if study-service confirms the new version (step 2).
    - A `PAUSED_FOR_DEPLOY` row: an earlier switch did not finish. Resolve it first
@@ -40,12 +50,10 @@ D=$HOME/deploy-$(date +%Y%m%d-%H%M); (umask 077; mkdir -p "$D")
 4. **Record the state to come back to.**
 
    ```bash
-   docker inspect -f '{{.Id}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' "$NAME" | tee "$D/container.txt"
+   docker inspect -f '{{.Id}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' "$C" | tee "$D/container.txt"
    api "$H/api/v1/inference/model/list" | jq --arg m "$M" '.data[] | select(.id == $m)' > "$D/registration.json"
-   q "select * from ingestion_jobs where model_id = :'m'" > "$D/jobs.txt"
+   q "select * $LINKED" > "$D/jobs.txt"
    ```
-
-   Read the restart policy. If it is `no`, the new container copies `no`: see step 3.4.
 5. **Back up whole databases**, never a list of tables: a backup of the chat once held 4 of its 17 tables. Then check
    that the dump can be read and compare the table counts.
 
@@ -55,7 +63,8 @@ D=$HOME/deploy-$(date +%Y%m%d-%H%M); (umask 077; mkdir -p "$D")
    docker exec cardio-postgres sh -c 'psql -U "$POSTGRES_USER" -d cardio_agent -Atc "select count(*) from pg_tables where schemaname = '"'public'"'"'
    ```
 
-   Do the same for `inference_db` in `postgresql`. The dumps hold patient data: keep them mode 600, on the site.
+   Do the same for the database `$DB` in the container `postgresql`. The dumps hold patient data: keep them on the
+   site, and check with `ls -l "$D"` that only you can read them (`-rw-------`).
    Two services share the `cardio_agent` database and each has its own migration table: `alembic_version` belongs to
    study-service, `backend_alembic_version` to the chat (medical-agent). Read the one of the service you deploy.
 6. **Choose the check studies now.** One typical study and one the model must skip, of the model's modality. Their images
@@ -81,21 +90,31 @@ Do all of these. `COMPLETED` alone does not show that the model answers.
 
 1. **Registration.** It must show the new image and container, and the old container must be stopped:
    `api "$H/api/v1/inference/model/list" | jq --arg m "$M" '.data[] | select(.id == $m) | {dockerImage, container: .container.id}'`
-2. **Linked jobs.** Repeat the query of 1.1: the same jobs, the same statuses as before, the new version and container.
+2. **Linked jobs.** Set `OLD=$C` and `C=$(docker inspect -f '{{.Id}}' <new container>)`, then repeat the query of 1.1:
+   the same jobs, the same statuses as before, the new version and container. No job may still name `$OLD`.
 3. **The container itself.** Same checkout as the image:
 
    ```bash
-   IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' <new container> | cut -d' ' -f1)
-   python3 scripts/verify-model.py container inference-models/<Model> --url "http://$IP/api"
+   IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "pacs-net").IPAddress}}' "$C")
+   python3 scripts/verify-model.py container inference-models/<Model> --url "http://$IP/api" \
+     --catalog-entry "$D/catalog.json"
    ```
 
-   It checks the version, source revision and weights hash, the idle timeout and resources, and that the report renders
-   the model's example bare and as the platform stores it. It loads no weights.
-4. **Restart policy.** `docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' <new container>` must be
-   `unless-stopped`; with `no` the model stays down after a host reboot. The candidate copies the policy of the
-   container it replaces, so a `no` left by an api-pacs older than this rule, by a first registration or by a manual
-   `docker run` is copied too. Correct it, without a restart:
-   `docker update --restart unless-stopped <new container>`.
+   It compares the name, version and provenance (source revision, weights hash) with the catalog entry that was
+   deployed, checks the idle timeout and resources, and that the report renders the model's example bare and as the
+   platform stores it. It loads no weights. For an image that is not in the catalog, give `--source-revision <commit>`
+   instead. A local-only model has no provenance: `runtime-provenance` says `SKIP`, and you compare
+   `docker inspect -f '{{.Image}}' "$C"` with the image you built.
+4. **Restart policy**, only after `COMPLETED` and with the old container stopped. A managed switch creates the new
+   container with the policy `no`, so that a failed or interrupted candidate cannot come back by itself. With `no` the
+   active model stays down after a host reboot. Docker also starts a *stopped* container with the policy `always` when
+   it restarts, and the old model would then run beside the new one. Neither command restarts anything:
+
+   ```bash
+   docker update --restart unless-stopped "$C"
+   docker update --restart no "$OLD"        # skip if it was already removed
+   docker inspect -f '{{.Name}} {{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' "$C" "$OLD"
+   ```
 5. **A real request.** Run the typical study from the viewer. It must be admitted, end `COMPLETED` with the new version,
    and `docker logs --since 10m api-pacs 2>&1 | grep 'admission is blocked'` must find nothing. The second study must end
    `skipped` with a readable reason.
@@ -126,6 +145,7 @@ done
 - `rollbackError` set, or `INTERRUPTED`: find the step with
   `docker logs --since 1h api-pacs 2>&1 | grep event=rollback_step_failed`, then compare the registration, the running
   container and the jobs with the files of 1.4 before changing anything. Jobs may still be paused.
-- `COMPLETED` but wrong: deploy the previous catalog version with the commands of section 2, then repeat section 3.
+- `COMPLETED` but wrong: deploy the previous catalog version with the commands of section 2, then repeat section 3
+  (3.4 too: this switch also creates a new container).
   Never remove and re-add a registration: that deletes its ingestion history.
 - Keep the previous container and image until 3.5 and 3.6 have passed.

@@ -22,9 +22,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MODEL_ROOT = REPOSITORY_ROOT / "inference-models"
 PLATFORM_KEYS_PATH = MODEL_ROOT / "tests" / "report_chain" / "platform_result_keys.json"
 REPORT_ENDPOINT = "/inference/render-report"
-REPORT_ROUTE_PATTERN = re.compile(r"""@app\.post\(\s*["']/inference/render-report["']""")
-GIT_REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
-SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+REPORT_ROUTE_PATTERN = re.compile(r"""@\w+\.post\(\s*["']/inference/render-report["']""")
+PROVENANCE_FIELDS = ("sourceRepository", "sourceRevision", "modelRepository", "modelRevision", "weightsPath",
+                     "weightsSha256")
 
 
 class ReportChainError(RuntimeError):
@@ -38,6 +38,25 @@ def contract() -> dict[str, Any]:
 def has_report_endpoint(directory: Path) -> bool:
     main = directory / "main.py"
     return main.is_file() and REPORT_ROUTE_PATTERN.search(main.read_text(encoding="utf-8")) is not None
+
+
+def declares_report(info: dict[str, Any]) -> bool:
+    capabilities = info.get("capabilities")
+    return isinstance(capabilities, dict) and capabilities.get("renderReport") is True
+
+
+def require_endpoint_and_declaration_agree(directory: Path, info: dict[str, Any], source: str) -> bool:
+    """True for a model with a report, False for one without. api-pacs asks for the report of a model that declares
+    one, and of no other; the checks here find the endpoint in main.py. One without the other is an error."""
+    served, declared = has_report_endpoint(directory), declares_report(info)
+    if served and not declared:
+        raise ReportChainError(
+            f"main.py serves {REPORT_ENDPOINT} but {source} does not declare capabilities.renderReport: "
+            "api-pacs would never call it")
+    if declared and not served:
+        raise ReportChainError(
+            f"{source} declares capabilities.renderReport but main.py has no @app.post(\"{REPORT_ENDPOINT}\")")
+    return served
 
 
 def report_models(root: Path = MODEL_ROOT) -> list[Path]:
@@ -82,8 +101,10 @@ def as_stored(result: dict[str, Any], model_name: str) -> dict[str, Any]:
     return stored
 
 
-def sent_to_model(stored: dict[str, Any]) -> dict[str, Any]:
+def sent_to_model(stored: Any) -> Any:
     """What api-pacs sends to the model for this stored result."""
+    if not isinstance(stored, dict):
+        return stored
     sent = dict(stored)
     for entry in contract()["keys"]:
         value = sent.get(entry["key"])
@@ -126,19 +147,25 @@ def served_model_info(base_url: str) -> dict[str, Any]:
     return answer["data"]
 
 
-def check_identity(info: dict[str, Any]) -> str:
-    """version, source revision and weights hash: without them a stored result cannot be traced to a build."""
-    provenance = info.get("provenance") if isinstance(info.get("provenance"), dict) else {}
-    problems = []
-    if not isinstance(info.get("version"), str) or not info["version"].strip():
-        problems.append("version")
-    if not GIT_REVISION_PATTERN.fullmatch(str(provenance.get("sourceRevision"))):
-        problems.append("provenance.sourceRevision")
-    if not SHA256_PATTERN.fullmatch(str(provenance.get("weightsSha256"))):
-        problems.append("provenance.weightsSha256")
-    if problems:
-        raise ReportChainError("/inference/model-info has no valid " + ", ".join(problems))
-    return f"{info['version']} built from {provenance['sourceRevision'][:12]}"
+def check_identity(info: dict[str, Any], expected: dict[str, Any]) -> str:
+    """The container is the expected build. `expected` has the modelId, modelName, version and provenance of the
+    release metadata or of the catalog entry; a value that is missing there is an error, not a skipped comparison."""
+    fields = {name: (info.get(name), expected.get(name)) for name in ("modelId", "modelName", "version")}
+    if expected.get("provenance") is not None:
+        served = info.get("provenance") if isinstance(info.get("provenance"), dict) else {}
+        fields.update({f"provenance.{name}": (served.get(name), expected["provenance"].get(name))
+                       for name in PROVENANCE_FIELDS})
+    elif info.get("provenance") is not None:
+        raise ReportChainError("/inference/model-info has a provenance, but none is expected")
+    unknown = [name for name, (_, want) in fields.items() if not isinstance(want, str) or not want.strip()]
+    if unknown:
+        raise ReportChainError("No expected value for " + ", ".join(unknown))
+    wrong = [f"{name} is {got!r}, expected {want!r}" for name, (got, want) in fields.items() if got != want]
+    if wrong:
+        raise ReportChainError("/inference/model-info: " + "; ".join(wrong))
+    if expected.get("provenance") is None:
+        return f"{info['modelName']} {info['version']}"
+    return f"{info['modelName']} {info['version']} built from {expected['provenance']['sourceRevision'][:12]}"
 
 
 def check_resources(info: dict[str, Any], manifest: dict[str, Any]) -> str:
@@ -167,17 +194,15 @@ def _rendered(base_url: str, result: dict[str, Any], label: str) -> bytes:
     return html
 
 
-def check_report(base_url: str, info: dict[str, Any], directory: Path) -> str:
-    """Render the model's example result bare, then as stored by the platform and filtered by api-pacs."""
-    capabilities = info.get("capabilities") if isinstance(info.get("capabilities"), dict) else {}
-    if capabilities.get("renderReport") is not True:
-        raise ReportChainError(
-            f"main.py serves {REPORT_ENDPOINT} but model-info does not declare capabilities.renderReport: "
-            "api-pacs would never call it"
-        )
+def check_report(base_url: str, info: dict[str, Any], directory: Path) -> str | None:
+    """Render the model's example result bare, then as stored by the platform and filtered by api-pacs. None for a
+    model without a report."""
+    if not require_endpoint_and_declaration_agree(directory, info, "/inference/model-info"):
+        return None
+    manifest = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
     example = example_result(directory)
     bare = _rendered(base_url, example, "the model's own example result")
-    stored = as_stored(example, str(info.get("modelName")))
+    stored = as_stored(example, manifest["modelName"])
     chain = _rendered(base_url, sent_to_model(stored), "the example as stored by the platform and sent by api-pacs")
     if chain != bare:
         raise ReportChainError("the keys the platform adds change the report")

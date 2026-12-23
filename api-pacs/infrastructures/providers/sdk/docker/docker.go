@@ -298,15 +298,15 @@ func (d *DockerSDK) candidateContainerConfigs(
 		copied.DNSOptions = append([]string(nil), active.HostConfig.DNSOptions...)
 
 		// A candidate shares runtime requirements, but not the active
-		// deployment's externally visible identity. It keeps the restart
-		// policy: it replaces the active container, and with "no" the model
-		// stays down after a host reboot. Docker applies the policy only to a
-		// container that was started and not stopped by an operator.
+		// deployment's externally visible identity or lifecycle policy.
 		copied.PortBindings = nil
 		copied.PublishAllPorts = false
 		copied.Links = nil
 		copied.AutoRemove = false
 		copied.ContainerIDFile = ""
+		if !keep {
+			copied.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
+		}
 		hostConfig = &copied
 	}
 	// Containers created before the limit existed run without one; a candidate

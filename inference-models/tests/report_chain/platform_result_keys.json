@@ -45,6 +45,14 @@
     {"name": "the model's own qc kept", "stored": {"predictions": {}, "qc": {"score": 1}}, "sent": {"predictions": {}, "qc": {"score": 1}}},
     {"name": "qc that is not an object kept", "stored": {"predictions": {}, "qc": "passed"}, "sent": {"predictions": {}, "qc": "passed"}},
     {"name": "another schema kept", "stored": {"predictions": {}, "qc": {"schema": "other-qc-v1"}}, "sent": {"predictions": {}, "qc": {"schema": "other-qc-v1"}}},
+    {"name": "null qc kept", "stored": {"predictions": {}, "qc": null}, "sent": {"predictions": {}, "qc": null}},
+    {"name": "schema that only contains the prefix kept", "stored": {"predictions": {}, "qc": {"schema": "x-pacs-ai-input-qc-v1"}}, "sent": {"predictions": {}, "qc": {"schema": "x-pacs-ai-input-qc-v1"}}},
+    {"name": "schema shorter than the prefix kept", "stored": {"predictions": {}, "qc": {"schema": "pacs-ai-input-qc"}}, "sent": {"predictions": {}, "qc": {"schema": "pacs-ai-input-qc"}}},
+    {"name": "numeric schema kept", "stored": {"predictions": {}, "qc": {"schema": 123}}, "sent": {"predictions": {}, "qc": {"schema": 123}}},
+    {"name": "list schema kept", "stored": {"predictions": {}, "qc": {"schema": ["pacs-ai-input-qc-v1"]}}, "sent": {"predictions": {}, "qc": {"schema": ["pacs-ai-input-qc-v1"]}}},
+    {"name": "list qc kept", "stored": {"predictions": {}, "qc": [{"schema": "pacs-ai-input-qc-v1"}]}, "sent": {"predictions": {}, "qc": [{"schema": "pacs-ai-input-qc-v1"}]}},
+    {"name": "list result kept", "stored": [1, 2], "sent": [1, 2]},
+    {"name": "null result kept", "stored": null, "sent": null},
     {"name": "selection audit forwarded", "stored": {"predictions": {}, "diagnosticSelection": {"cap": 12}}, "sent": {"predictions": {}, "diagnosticSelection": {"cap": 12}}}
   ]
 }

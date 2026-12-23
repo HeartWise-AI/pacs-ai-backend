@@ -589,6 +589,8 @@ def fetch_runtime_model_info(port: int) -> dict[str, Any]:
 def verify_runtime_payload(payload: dict[str, Any], metadata: ReleaseMetadata) -> None:
     if payload.get("modelId") != metadata.model_id:
         raise ReleaseError("Runtime modelId does not match model_info.json")
+    if payload.get("modelName") != metadata.model_name:
+        raise ReleaseError("Runtime modelName does not match model_info.json")
     if payload.get("version") != metadata.version:
         raise ReleaseError("Runtime model version does not match model_info.json")
     if payload.get("provenance") != metadata.provenance:
@@ -656,15 +658,16 @@ def verify_runtime_image(
         run_command(("docker", "rm", "--force", container_name), check=False)
 
 
-def report_probe(model_dir: Path) -> Callable[[str], None]:
-    """Refuse an image whose report endpoint rejects a result as the platform stores it."""
+def runtime_probe(model_dir: Path) -> Callable[[str], None]:
+    """Refuse an image that serves other resources than its manifest, or whose report endpoint rejects a result as
+    the platform stores it."""
 
     def probe(base_url: str) -> None:
-        if not report_chain.has_report_endpoint(model_dir):
-            return
+        manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
         try:
             info = report_chain.served_model_info(base_url)
-            log(report_chain.check_report(base_url, info, model_dir))
+            log(report_chain.check_resources(info, manifest))
+            log(report_chain.check_report(base_url, info, model_dir) or "The model has no report endpoint")
         except report_chain.ReportChainError as exc:
             raise ReleaseError(str(exc)) from exc
 
@@ -857,7 +860,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
         verify_image_labels(labels, metadata)
         log(f"Existing image labels verified ({image_id})")
         verify_packaged_weights(image, metadata)
-        verify_runtime_image(image, metadata, args.runtime_timeout_seconds, report_probe(model_dir))
+        verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
         evidence = build_evidence(
             metadata=metadata,
             image=image,
@@ -875,7 +878,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
     verify_image_labels(labels, metadata)
     log(f"Image labels verified ({image_id})")
     verify_packaged_weights(image, metadata)
-    verify_runtime_image(image, metadata, args.runtime_timeout_seconds, report_probe(model_dir))
+    verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
 
     digest: str | None = None
     aliases: list[str] = []

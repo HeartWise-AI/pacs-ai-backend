@@ -121,11 +121,12 @@ The platform stores more than your container returns, and reads more than `/infe
    python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests
    python3 scripts/verify-model.py image inference-models/<Model> --image heartwisehub/<repo>@sha256:<digest>
    # An image without a registry digest (a site overlay): start it, then
-   python3 scripts/verify-model.py container inference-models/<Model> --url http://<address>/api
+   python3 scripts/verify-model.py container inference-models/<Model> --url http://<address>/api \
+     --source-revision <commit the image was built from>
    ```
 
-   The image and container modes run points 1 to 3 against the served endpoints. The release script refuses to publish an
-   image whose report fails.
+   The image and container modes run points 1 to 3 against the served endpoints, and fail when the name, version or
+   provenance is not the expected one. The release script refuses to publish an image whose resources or report fail.
 
 To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	dockertypes "api-pacs/infrastructures/providers/sdk/docker/types"
@@ -80,8 +81,8 @@ func TestCandidateContainerDockerIntegration(t *testing.T) {
 	if len(candidate.HostConfig.PortBindings) != 0 || candidate.HostConfig.PublishAllPorts {
 		t.Fatalf("candidate claimed host ports: %+v", candidate.HostConfig.PortBindings)
 	}
-	if candidate.HostConfig.RestartPolicy != active.HostConfig.RestartPolicy {
-		t.Fatalf("candidate restart policy = %+v, active = %+v", candidate.HostConfig.RestartPolicy, active.HostConfig.RestartPolicy)
+	if candidate.HostConfig.RestartPolicy.Name != container.RestartPolicyDisabled {
+		t.Fatalf("candidate restart policy = %q", candidate.HostConfig.RestartPolicy.Name)
 	}
 	if len(candidate.HostConfig.DeviceRequests) != len(active.HostConfig.DeviceRequests) {
 		t.Fatalf("candidate GPU requests = %v, active = %v", candidate.HostConfig.DeviceRequests, active.HostConfig.DeviceRequests)

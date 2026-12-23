@@ -118,7 +118,8 @@ Follow `docs/deploying-on-a-site.md` in pacs-ai-backend; it has the commands. Do
 - Before: list the model's linked ingestion jobs and whether any is `RUNNING`. If one is and study-service has deployment discovery disabled, it answers 409 and the switch fails at `drain_active`: stop the jobs, switch, update study-service, start them again.
 - Before: dump whole databases, not a list of tables. `alembic_version` is study-service's migration, `backend_alembic_version` the chat's.
 - Before: choose check studies whose images are still in the local archive, and read the report in the "before" screenshot.
-- After: check the registration, the linked jobs, the restart policy (`unless-stopped`), `verify-model.py container`, and that a real request is admitted.
+- After: check the registration, the linked jobs, `verify-model.py container` with the catalog entry, and that a real request is admitted.
+- After `COMPLETED` only: `docker update --restart unless-stopped <new>` and `--restart no <old>`. A managed switch leaves the new container on `no`, which stays down after a host reboot, and a stopped container on `always` comes back.
 - The angiogram view classifier serves three models. Change it, or roll study-service back, only in the order of cardio-agent `study-service/docs/jepa-diagnostic-video-selection.md` ("Changing the classifier"): an older study-service would store its labels under the wrong release.
 
 - Existing model: activate the catalog version through api-pacs, either Workspace Settings in the viewer or `POST /api/v1/inference/model/<id>/versions/<versionId>/deploy`, then poll `GET /api/v1/inference/model/<id>/deployments/<deploymentId>` until `COMPLETED`. A failed activation restores the previous deployment; deploying an older version is the rollback. On MHI, `~/models-other-rollout/deploy-managed.sh` wraps this and also renames the candidate container and repoints `ingestion_jobs`.

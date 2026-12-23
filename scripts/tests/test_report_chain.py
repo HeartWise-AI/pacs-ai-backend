@@ -58,7 +58,16 @@ class ReportChainTest(unittest.TestCase):
     def test_model_info_declares_the_report_endpoint(self):
         """api-pacs calls render-report only for models that declare it."""
         self.for_each_model(lambda outcome: self.assertTrue(
-            outcome["renderReport"], "data/model_info.json: capabilities.renderReport must be true"))
+            outcome["renderReport"], "/inference/model-info: capabilities.renderReport must be true"))
+
+    def test_the_declaration_and_the_endpoint_agree_in_every_model(self):
+        """Also in the models that no other test here sees, because no endpoint was found in main.py."""
+        manifests = sorted(report_chain.MODEL_ROOT.rglob("data/model_info.json"))
+        self.assertGreater(len(manifests), len(self.models))
+        for path in manifests:
+            with self.subTest(path.parent.parent.name):
+                report_chain.require_endpoint_and_declaration_agree(
+                    path.parent.parent, json.loads(path.read_text(encoding="utf-8")), "data/model_info.json")
 
     def test_a_documented_example_is_what_predict_writes(self):
         self.for_each_model(lambda outcome: self.assertTrue(
@@ -80,6 +89,15 @@ class ReportChainTest(unittest.TestCase):
                 self.assertEqual(sample["bare"]["html"], sample["chain"]["html"], name)
         self.for_each_model(check)
 
+    def test_predict_never_writes_a_platform_key(self):
+        """study-service would overwrite it, or api-pacs remove it."""
+        platform = {entry["key"] for entry in report_chain.contract()["keys"]}
+
+        def check(outcome):
+            for name, sample in outcome["samples"].items():
+                self.assertFalse(platform.intersection(sample["keys"]), name)
+        self.for_each_model(check)
+
 
 class PlatformKeysTest(unittest.TestCase):
     def test_filter_cases(self):
@@ -93,12 +111,6 @@ class PlatformKeysTest(unittest.TestCase):
                 self.assertIn(entry["apiPacs"], ("removed", "forwarded"))
                 sent = report_chain.sent_to_model({"predictions": {}, entry["key"]: entry["example"]})
                 self.assertEqual(entry["apiPacs"] == "forwarded", entry["key"] in sent)
-
-    def test_predict_never_writes_a_platform_key(self):
-        """study-service would overwrite it."""
-        for entry in report_chain.contract()["keys"]:
-            for directory in report_chain.report_models():
-                self.assertNotIn(entry["key"], report_chain.example_result(directory), directory.name)
 
 
 if __name__ == "__main__":

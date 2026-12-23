@@ -26,14 +26,15 @@ const (
 	platformKeysFile    = inferenceModelsRoot + "/tests/report_chain/platform_result_keys.json"
 )
 
-var reportRoutePattern = regexp.MustCompile(`@app\.post\(\s*["']/inference/render-report["']`)
+var reportRoutePattern = regexp.MustCompile(`@\w+\.post\(\s*["']/inference/render-report["']`)
 
 type platformResultKeys struct {
 	Keys []struct {
-		Key     string          `json:"key"`
-		Models  []string        `json:"models"`
-		APIPacs string          `json:"apiPacs"`
-		Example json.RawMessage `json:"example"`
+		Key          string          `json:"key"`
+		Models       []string        `json:"models"`
+		APIPacs      string          `json:"apiPacs"`
+		SchemaPrefix string          `json:"schemaPrefix"`
+		Example      json.RawMessage `json:"example"`
 	} `json:"keys"`
 	FilterCases []struct {
 		Name   string          `json:"name"`
@@ -101,6 +102,29 @@ func TestRenderReportFollowsTheSharedFilterCases(t *testing.T) {
 				t.Fatalf("sent %s, want %s", got, tt.Sent)
 			}
 		})
+	}
+}
+
+// The Python copy of the filter reads the keys and prefixes from the shared
+// file; the filter here has its own. They must say the same.
+func TestTheSharedKeysDescribeThisFilter(t *testing.T) {
+	var contract platformResultKeys
+	readJSONFile(t, platformKeysFile, &contract)
+	removed := map[string]string{}
+	for _, entry := range contract.Keys {
+		switch entry.APIPacs {
+		case "removed":
+			removed[entry.Key] = entry.SchemaPrefix
+		case "forwarded":
+			if entry.SchemaPrefix != "" {
+				t.Errorf("%s: a forwarded key has no schemaPrefix", entry.Key)
+			}
+		default:
+			t.Errorf(`%s: apiPacs is %q, want "removed" or "forwarded"`, entry.Key, entry.APIPacs)
+		}
+	}
+	if want := map[string]string{"qc": inputQCSchemaPrefix}; !reflect.DeepEqual(removed, want) {
+		t.Fatalf("the shared file says api-pacs removes %v, withoutInputQC removes %v", removed, want)
 	}
 }
 
