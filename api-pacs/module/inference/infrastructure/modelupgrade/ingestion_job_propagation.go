@@ -91,6 +91,40 @@ func NewIngestionJobPropagator(
 	return &IngestionJobPropagator{database: database, pollInterval: config.PollInterval}, nil
 }
 
+const linkedIngestionJobs = `tenant_id = :tenant_id
+			AND (model_id = :registration_id
+				OR container_id = :previous_container_id
+				OR (:previous_artifact_id <> '' AND model_id = :previous_artifact_id))`
+
+// HasRunningJobs reports whether PrepareAndDrain would pause a running job.
+func (propagator *IngestionJobPropagator) HasRunningJobs(ctx context.Context, request IngestionJobPropagationRequest) (bool, error) {
+	containerID, artifactID := "", ""
+	if request.Previous != nil {
+		containerID = strings.TrimSpace(request.Previous.ContainerID)
+		artifactID = strings.TrimSpace(request.Previous.ArtifactModelID)
+	}
+	tx, err := propagator.database.Begin()
+	if err != nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := sqlx.NamedQueryContext(ctx, tx, `SELECT id FROM ingestion_jobs
+		WHERE `+linkedIngestionJobs+` AND COALESCE(paused_from_status, status) = :running_status LIMIT 1`, map[string]interface{}{
+		"tenant_id": strings.TrimSpace(request.TenantID), "registration_id": strings.TrimSpace(request.RegistrationID),
+		"previous_container_id": containerID, "previous_artifact_id": artifactID,
+		"running_status": entity.InferenceIngestionJobStatusRunning,
+	})
+	if err != nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	defer rows.Close()
+	running := rows.Next()
+	if rows.Err() != nil {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	return running, nil
+}
+
 func (propagator *IngestionJobPropagator) PrepareAndDrain(
 	ctx context.Context,
 	request IngestionJobPropagationRequest,
@@ -120,10 +154,7 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 	const selectLinked = `SELECT id, tenant_id, container_id, model_id, model_version,
 			COALESCE(paused_from_status, status) AS status
 		FROM ingestion_jobs
-		WHERE tenant_id = :tenant_id
-			AND (model_id = :registration_id
-				OR container_id = :previous_container_id
-				OR (:previous_artifact_id <> '' AND model_id = :previous_artifact_id))
+		WHERE ` + linkedIngestionJobs + `
 		ORDER BY id
 		FOR UPDATE`
 	rows, err := sqlx.NamedQueryContext(ctx, tx, selectLinked, map[string]interface{}{

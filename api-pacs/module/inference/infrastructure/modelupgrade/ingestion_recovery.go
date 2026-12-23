@@ -71,6 +71,20 @@ func (p *IngestionJobPropagator) LoadPaused(ctx context.Context, id string) (*In
 	return &plan, nil
 }
 
+// resumesJobs reports whether ending the pause starts a job. Jobs that were
+// stopped dispatch nothing to study-service, so nothing has to be confirmed.
+func (plan *IngestionJobPropagationPlan) resumesJobs() bool {
+	if plan == nil {
+		return false
+	}
+	for _, job := range plan.Jobs {
+		if job.Status == entity.InferenceIngestionJobStatusRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *UpgradeCoordinator) confirmLinkedDeployment(ctx context.Context, tenantID, modelID string, d entity.InferenceModelDeployment) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -96,7 +110,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 	}
 	conflict := errors.New(apiError.InferenceIngestionJobUpgradeConflict)
 	if plan.TenantID != op.TenantID || plan.RegistrationID != op.ModelID || plan.Target.ContainerID == op.Source.ContainerID ||
-		(plan.RequireRefresh && c.config.ConfirmDeployment == nil) {
+		(plan.RequireRefresh && plan.resumesJobs() && c.config.ConfirmDeployment == nil) {
 		return 0, conflict
 	}
 	for _, job := range plan.Jobs {
@@ -151,7 +165,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 			}
 		}
 	}
-	if c.config.ConfirmDeployment != nil {
+	if c.config.ConfirmDeployment != nil && plan.resumesJobs() {
 		if err := c.confirmLinkedDeployment(ctx, op.TenantID, op.ModelID, d); err != nil {
 			return 0, err
 		}

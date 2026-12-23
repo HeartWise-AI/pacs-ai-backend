@@ -106,8 +106,11 @@ func TestValidateRegistrationRestoreSupportsCompleteAndLegacyBaselines(t *testin
 
 	partial := legacy
 	partial.Previous.ImageDigest = "sha256:unknown"
-	if _, err := validateRegistrationRestore(partial); err == nil || err.Error() != apiError.InvalidPayload {
-		t.Fatalf("partial rollback baseline returned %v", err)
+	// A registration switched by hand can hold an incomplete snapshot. The
+	// rollback puts back what was there; refusing it would leave the
+	// registration on the failed candidate.
+	if persist, err := validateRegistrationRestore(partial); err != nil || !persist {
+		t.Fatalf("partial rollback baseline: persist=%v err=%v", persist, err)
 	}
 
 	sameContainer := legacy
