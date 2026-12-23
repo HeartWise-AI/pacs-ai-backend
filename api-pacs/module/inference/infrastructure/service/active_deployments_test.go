@@ -103,6 +103,8 @@ func TestStudyServiceMustAcknowledgeReadyDeployment(t *testing.T) {
 	require.Nil(t, svc.DeploymentConfirmation("", ""))
 	require.Error(t, svc.DeploymentConfirmation("http://study.invalid", "")(ctx, target))
 	require.Error(t, svc.DeploymentConfirmation("", "secret")(ctx, target))
+	require.Nil(t, DiscoveryCheck("", ""))
+	require.Error(t, DiscoveryCheck("http://study.invalid", "")(ctx))
 
 	ack := func(revision string) string { return `{"revision":"` + revision + `"}` }
 	ok := ack(registry.Revision)
@@ -130,6 +132,13 @@ func TestStudyServiceMustAcknowledgeReadyDeployment(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
+			// The check only asks whether study-service refreshes; the revision
+			// is compared after the switch.
+			if checkErr := DiscoveryCheck(server.URL, "secret")(ctx); tc.want == apiError.InferenceUpgradeUnavailable {
+				require.EqualError(t, checkErr, tc.want)
+			} else {
+				require.NoError(t, checkErr)
+			}
 			confirm := svc.DeploymentConfirmation(server.URL+"/", "secret")
 			err := confirm(ctx, target)
 			if tc.want != "" {

@@ -212,3 +212,24 @@ func TestDatabaseRefusesToEndAPauseByStatusAlone(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestHasRunningJobsSeesWhatTheDeploymentWouldPause(t *testing.T) {
+	f := newPauseFixture(t)
+	request := propagationRequest()
+	request.TenantID = pauseTenant
+	check := func(want bool) {
+		t.Helper()
+		running, err := f.propagator.HasRunningJobs(context.Background(), request)
+		require.NoError(t, err)
+		require.Equal(t, want, running)
+	}
+	check(false)
+	f.addJob("pause-it-stopped", entity.InferenceIngestionJobStatusStopped)
+	check(false)
+	f.addJob("pause-it-running", entity.InferenceIngestionJobStatusRunning)
+	check(true)
+	f.pause("pause-it-op") // left paused by an interrupted deployment
+	check(true)
+	request.TenantID = "another-tenant"
+	check(false)
+}

@@ -39,9 +39,20 @@ must contain the exact `READY` identity for that tenant and registration, includ
 the new container, model name and version, catalog version, digest and local image.
 The HTTP request has a 15-second timeout within a 30-second confirmation deadline.
 
-Stale or unavailable discovery triggers activation rollback. Jobs return to their
-original routing and run states after the previous registration is restored. If
-that restoration fails, jobs stay paused and the operation reports rollback failure.
+Only running jobs need this confirmation. When every linked job was stopped, nothing
+resumes, and the jobs are re-pointed without asking study-service. When one was
+running, the API asks study-service for a refresh before it pauses the jobs, and again
+before it drains the live model. A study-service with managed discovery disabled
+answers 409: it routes by its static configuration and would refuse the new version.
+The deployment then fails at `drain_active` with the model and the jobs as they were.
+On such an installation, stop the linked jobs, deploy, update the study-service
+configuration, then start the jobs.
+
+Stale or unavailable discovery after the switch triggers activation rollback. Jobs
+return to their original routing and run states after the previous registration is
+restored, with the snapshot it had, complete or not. If that restoration fails, jobs
+stay paused and the operation reports rollback failure. The API log names the failed
+step (`event=rollback_step_failed`).
 Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
 and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
 Deployments with no linked jobs continue to use periodic discovery.

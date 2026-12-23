@@ -252,10 +252,17 @@ type coordinatorIngestionJobs struct {
 	activateErr   error
 	restoreErr    error
 	updated       int
+	startedLate   bool // a job was started between the check and the pause
+	runningErr    error
 }
 
 func (fake *coordinatorIngestionJobs) LoadPaused(context.Context, string) (*IngestionJobPropagationPlan, error) {
 	return fake.plan, nil
+}
+
+func (fake *coordinatorIngestionJobs) HasRunningJobs(context.Context, IngestionJobPropagationRequest) (bool, error) {
+	*fake.events = append(*fake.events, "ingestion.running")
+	return fake.plan == nil || (!fake.startedLate && fake.plan.resumesJobs()), fake.runningErr
 }
 
 func (fake *coordinatorIngestionJobs) PrepareAndDrain(
