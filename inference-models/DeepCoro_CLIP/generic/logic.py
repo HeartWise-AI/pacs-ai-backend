@@ -11,25 +11,21 @@ import pydicom
 import torch
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
+from coronary_report import say
+from report_html import render_report, unread_page
+from report_input import (NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR, NO_DIAGNOSTIC_RUN_RESULT, NO_VIDEO_RESULT,
+                          UNREAD_RESULT, ResultError, checked_predictions)
 from torchvision.transforms import v2
 from utils.dicom_bounds import read_dicom, release_decoded_pixels, within_decode_bounds
 from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.genericLogic import BasePredictionService
-from utils.html_parser import HTMLParser
 from utils.http_utils import Config, PredictRequest
 from pathlib import Path
 from typing import Optional, Tuple
 
 
 SERIES_TIME_TAG = (0x0008, 0x0031)
-NO_DIAGNOSTIC_RUN_EN = (
-    "No diagnostic left or right coronary contrast run was identified among the uploaded series "
-    "(PCI, stented, post-PCI, non-contrast and non-coronary runs are excluded)."
-)
-NO_DIAGNOSTIC_RUN_FR = (
-    "Aucune séquence diagnostique de coronaire gauche ou droite avec contraste n'a été identifiée "
-    "(les séquences d'ICP, avec stent, post-ICP, sans contraste ou non coronariennes sont exclues)."
-)
+MODEL_DIRECTORY = Path(__file__).resolve().parent / "models"
 
 
 class VideoMILWrapper(torch.nn.Module):
@@ -137,6 +133,13 @@ class CustomPredictionService(BasePredictionService):
     DEFAULT_DATASET_MEAN = [122.09012603759766, 122.09012603759766, 122.09012603759766]
     DEFAULT_DATASET_STD = [28.790834426879883, 28.790834426879883, 28.790834426879883]
 
+    @classmethod
+    def read_class_mapping(cls) -> dict:
+        """Segment names and decision thresholds. No weights: the report of a stored result needs it too."""
+        if not hasattr(CustomPredictionService, "_class_mapping"):
+            CustomPredictionService._class_mapping = json.loads((MODEL_DIRECTORY / "class_mapping.json").read_text(encoding="utf-8"))
+        return CustomPredictionService._class_mapping
+
     def load_model(self, config: Config):
         print("Loading model")
 
@@ -145,9 +148,7 @@ class CustomPredictionService(BasePredictionService):
             return
 
         # Load the class mapping from the local package
-        class_mapping_path = os.path.join("models", "class_mapping.json")
-        with open(class_mapping_path) as fp:
-            CustomPredictionService._class_mapping = json.load(fp)
+        self.read_class_mapping()
 
         # Load the HuggingFacemodel config 
         with open(os.path.join("models", "config.json")) as fp:
@@ -571,55 +572,46 @@ class CustomPredictionService(BasePredictionService):
 
         dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
-            message = NO_DIAGNOSTIC_RUN_EN
-            return {
-                "htmlBase64": base64.b64encode(f"<h1>{message}</h1>".encode("utf-8")).decode("utf-8"),
-                "diagnosis": message,
-                "probability": {},
-                "recommendations": {"en": message, "fr": NO_DIAGNOSTIC_RUN_FR},
-            }
+            return {"htmlBase64": base64.b64encode(f"<h1>{NO_DIAGNOSTIC_RUN_EN}</h1>".encode("utf-8")).decode("utf-8")}
             
         probability = self._run_inference(dicoms)
 
         if not probability:
-            return {
-                "htmlBase64": base64.b64encode(b"<h1>No video could be extracted or processed from the current DICOM series</h1>").decode("utf-8"),
-                "diagnosis": "No video could be extracted or processed from the current DICOM series",
-                "probability": {},
-                "recommendations": {
-                    "en": "No video could be extracted or processed from the current DICOM series",
-                    "fr": "Aucune vidéo ne peut être extraite ou traitée à partir de la série DICOM actuelle"
-                }
-            }
-            
-        # Obtain per-head diagnosis/interpretation
-        structured_predictions: dict[str, dict] = self._process_predictions(probability)
+            return {"htmlBase64": base64.b64encode(unread_page().encode("utf-8")).decode("utf-8")}
 
-        # Transform into a diagnosis string
-        try:    
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {e}")
-            diagnosis = "Error in _get_diagnosis"
+        html = self._render_html(self._process_predictions(probability))
+        return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
-        # Generate recommendations based on stenosis analysis
-        recommendations_en = self._get_recommendations(structured_predictions, "en")
-        recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-        
-        # Prepare comprehensive data for HTML parser
-        html_data = {
-            "diagnosis": diagnosis,
-            "probability": structured_predictions,
-            "recommendations": {"en": recommendations_en, "fr": recommendations_fr},
-        }
+    @classmethod
+    def _render_html(cls, predictions: dict, lang: Optional[str] = None) -> str:
+        return render_report(predictions, cls.read_class_mapping(), lang)
 
-        try:
-            html_output = HTMLParser.generate_detection_results(html_data)
-        except Exception as e:
-            print(f"Error in HTMLParser.generate_detection_results: {e}")
-            html_output = "Error in HTMLParser.generate_detection_results"
+    @classmethod
+    def report_html(cls, result, lang: Optional[str] = None) -> str:
+        """The HTML report of a stored JSON-mode result (`data` of a JSON-mode predict response), the document HTML-mode
+        predict returns for the same prediction. No model, no weights, no GPU. `lang`: "en" or "fr" for a report in one
+        language, None for headings and final reading in both.
 
-        return {"htmlBase64": base64.b64encode(html_output.encode("utf-8")).decode("utf-8")}
+        Nothing stored is copied into the page. The numbers and calls are checked, and the stored diagnosis and
+        recommendations must be the text this model writes for them; else ResultError. The recommendations are not drawn:
+        they ask for an urgent evaluation on any thrombus call, and most of these are false alarms. The page lists the
+        segments with a thrombus or CTO call under the final reading."""
+        result, predictions = checked_predictions(result, cls.read_class_mapping())
+        if result in (NO_VIDEO_RESULT, UNREAD_RESULT):
+            return unread_page(lang, old=result == UNREAD_RESULT)
+        if not predictions:
+            return f"<h1>{say(lang, NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR)}</h1>"
+        service = cls()
+        # a stored -0.0 loses its sign in the database, not in the stored text
+        if result["diagnosis"].replace("(-0.0%)", "(0.0%)") != service._get_diagnosis(predictions):
+            raise ResultError("diagnosis: is not the text this model writes for these predictions")
+        if result["modelRecommendations"] != service._model_recommendations(predictions):
+            raise ResultError("modelRecommendations: is not the text this model writes for these predictions")
+        return cls._render_html(predictions, lang)
+
+    def _model_recommendations(self, predictions: dict) -> dict:
+        return {"en": self._get_recommendations(predictions, "en"), "fr": self._get_recommendations(predictions, "fr"),
+                "presentable": True}
 
     async def _handle_json_output(self, request: PredictRequest):
         dicoms = []
@@ -667,43 +659,17 @@ class CustomPredictionService(BasePredictionService):
                 
         dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
-            return {
-                "diagnosis": NO_DIAGNOSTIC_RUN_EN,
-                "predictions": {},
-                "modelRecommendations": {"en": NO_DIAGNOSTIC_RUN_EN, "fr": NO_DIAGNOSTIC_RUN_FR, "presentable": False},
-            }
+            return NO_DIAGNOSTIC_RUN_RESULT
                 
-        try:
-            probability: dict[str, float] = self._run_inference(dicoms)
-        except Exception as e:
-            print(f"Error in _run_inference: {e}")
-            return {
-                "diagnosis": "Error in _run_inference",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _run_inference",
-                    "fr": "Erreur dans _run_inference",
-                    "presentable": True,
-                }
-            }
+        # An error of the forward pass is not caught here: predict answers 500 and the caller records a failed job,
+        # not a completed one with an error text as its result.
+        probability = self._run_inference(dicoms)
+        if not probability:
+            return NO_VIDEO_RESULT
 
         # Obtain per-head diagnosis/interpretation
-        try:
-            structured_predictions: dict[str, dict] = self._process_predictions(probability)
-        except Exception as e:
-            print(f"Error in _process_predictions: {e}")
-            structured_predictions = {
-                "diagnosis": "Error in _process_predictions",
-                "predictions": "Error in _process_predictions",
-                "modelRecommendations": {
-                    "en": "Error in _process_predictions",
-                    "fr": "Erreur dans _process_predictions",
-                    "presentable": True,
-                }
-            }
-            return structured_predictions
+        structured_predictions: dict[str, dict] = self._process_predictions(probability)
 
-        
         # Transform into a diagnosis string
         try:    
             diagnosis = self._get_diagnosis(structured_predictions)
@@ -713,22 +679,16 @@ class CustomPredictionService(BasePredictionService):
         
         try:
             # Generate recommendations based on stenosis analysis
-            recommendations_en = self._get_recommendations(structured_predictions, "en")
-            recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-            
+            recommendations = self._model_recommendations(structured_predictions)
         except Exception as e:
             print(f"Error in _get_recommendations: {e}")
-            recommendations_en = "Error in _get_recommendations"
-            recommendations_fr = "Error in _get_recommendations"
+            recommendations = {"en": "Error in _get_recommendations", "fr": "Error in _get_recommendations",
+                               "presentable": True}
 
         return {
             "diagnosis": diagnosis,
             "predictions": structured_predictions,
-            "modelRecommendations": {
-                "en": recommendations_en,
-                "fr": recommendations_fr,
-                "presentable": True,
-            },
+            "modelRecommendations": recommendations,
         }
 
     def process_dicom_to_video(
@@ -832,6 +792,7 @@ class CustomPredictionService(BasePredictionService):
         return float("inf")
 
     def _run_inference(self, dicoms: list[pydicom.Dataset]) -> dict[str, float] | None:
+        """Outputs of the heads, or None when no video of `dicoms` could be decoded. Raises when the forward pass fails."""
         try:
             videos = []
             max_videos = CustomPredictionService.model_config["VideoMILWrapper"]["num_videos"]
@@ -857,7 +818,7 @@ class CustomPredictionService(BasePredictionService):
                 # Process video
                 try:
                     video = self.process_dicom_to_video(dicom, dicom_name)
-                    if video is None:
+                    if video is None or len(video) == 0:
                         print(f"Failed to process DICOM {dicom_name}")
                         continue
                 except Exception as e:
@@ -900,6 +861,9 @@ class CustomPredictionService(BasePredictionService):
                 videos.append(video)
                 dicom_ok += 1
 
+            if not videos:
+                return None
+
             video_batch = torch.from_numpy(np.array(videos)).to(dtype=torch.float32)
             num_real_videos = video_batch.shape[0]
 
@@ -936,12 +900,12 @@ class CustomPredictionService(BasePredictionService):
                     outputs[key] = torch.clamp(outputs[key], min=0, max=100)
             return outputs
 
-        except Exception:
+        except Exception as e:
             # Make sure to clean GPU memory even if there's an error
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            
-            return None
+            print(f"Inference failed: {e!r}")
+            raise RuntimeError(f"Inference failed: {type(e).__name__}") from e
         
 def process_dicom_video(
     dicom: pydicom.Dataset, 

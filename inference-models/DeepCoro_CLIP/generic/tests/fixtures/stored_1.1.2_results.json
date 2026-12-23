@@ -1,0 +1,647 @@
+{
+ "about": "Answers written by the released DeepCoro_CLIP generic 1.1.2 code for synthetic outputs of the heads.",
+ "results": {
+  "diseased": {
+   "diagnosis": "Model diagnosis:\nRCA:\n  Proximal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterior Descending Artery - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterolateral Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nLCA:\n  Left Main Branch - stenosis: blocked (2.3%), calcified: normal, cto: normal, thrombus: normal\n  Proximal LAD - stenosis: blocked (86.4%), calcified: calcified, cto: normal, thrombus: normal\n  Mid LAD - stenosis: blocked (48.0%), calcified: normal, cto: normal, thrombus: normal\n  Distal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D1 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D2 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Proximal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM1 (Obtuse Marginal 1) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM2 (Obtuse Marginal 2) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nOther:\n  LVp - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Branch Vessel - stenosis: normal, calcified: normal, cto: normal, thrombus: normal",
+   "predictions": {
+    "LVp": {
+     "regression": 0.3100000023841858,
+     "stenosis_prob": 0.0005600000149570405,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.20000000298023224,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal RCA": {
+     "regression": 24.0,
+     "stenosis_prob": 0.04315999895334244,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.015039999969303608,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00535999983549118,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.004360000137239695,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid RCA": {
+     "regression": 0.9900000095367432,
+     "stenosis_prob": 0.05135999992489815,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.012079999782145023,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.008999999612569809,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.005040000192821026,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal RCA": {
+     "regression": 1.3300000429153442,
+     "stenosis_prob": 0.013079999946057796,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.006839999929070473,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.002319999970495701,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterior Descending Artery": {
+     "regression": 1.6699999570846558,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026400000788271427,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012400000123307109,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterolateral Branch": {
+     "regression": 2.009999990463257,
+     "stenosis_prob": 0.0083600003272295,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0004799999878741801,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0013599999947473407,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0006799999973736703,
+     "diagnosis_thrombus": "normal"
+    },
+    "Left Main Branch": {
+     "regression": 2.3499999046325684,
+     "stenosis_prob": 0.08190000057220459,
+     "diagnosis_stenosis": "blocked",
+     "calcif_prob": 0.009200000204145908,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal LAD": {
+     "regression": 86.4000015258789,
+     "stenosis_prob": 0.4580000042915344,
+     "diagnosis_stenosis": "blocked",
+     "calcif_prob": 0.14579999446868896,
+     "diagnosis_calcif": "calcified",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00343999988399446,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LAD": {
+     "regression": 48.0,
+     "stenosis_prob": 0.3508000075817108,
+     "diagnosis_stenosis": "blocked",
+     "calcif_prob": 0.035760000348091125,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0063599999994039536,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0015200000489130616,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LAD": {
+     "regression": 3.369999885559082,
+     "stenosis_prob": 0.014919999986886978,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0010400000028312206,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0006799999973736703,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D1 Branch": {
+     "regression": 0.47999998927116394,
+     "stenosis_prob": 0.052319999784231186,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00824000034481287,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012000000569969416,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D2 Branch": {
+     "regression": 0.8199999928474426,
+     "stenosis_prob": 0.02271999977529049,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026000000070780516,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0003600000054575503,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal LCX": {
+     "regression": 1.159999966621399,
+     "stenosis_prob": 0.03319999948143959,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00827999971807003,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0033199999015778303,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00011999999696854502,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LCX": {
+     "regression": 1.5,
+     "stenosis_prob": 0.023879999294877052,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0024800000246614218,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.004480000119656324,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.001120000029914081,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LCX": {
+     "regression": 1.840000033378601,
+     "stenosis_prob": 0.00419999985024333,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0020000000949949026,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004400000034365803,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM1 (Obtuse Marginal 1)": {
+     "regression": 2.180000066757202,
+     "stenosis_prob": 0.028920000419020653,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0041600000113248825,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0007600000244565308,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM2 (Obtuse Marginal 2)": {
+     "regression": 2.5199999809265137,
+     "stenosis_prob": 0.03068000078201294,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.003640000009909272,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00343999988399446,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Branch Vessel": {
+     "regression": 2.859999895095825,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0011599999852478504,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004799999878741801,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    }
+   },
+   "modelRecommendations": {
+    "en": "<strong>Coronary stenosis detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>\n\n<strong>Coronary calcification detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>",
+    "fr": "<strong>Sténose coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>\n\n<strong>Calcification coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>",
+    "presentable": true
+   }
+  },
+  "lesion_flags_without_stenosis": {
+   "diagnosis": "Model diagnosis:\nRCA:\n  Proximal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid RCA - stenosis: normal, calcified: normal, cto: cto, thrombus: thrombus\n  Distal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterior Descending Artery - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterolateral Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nLCA:\n  Left Main Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: thrombus\n  Proximal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D1 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D2 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Proximal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM1 (Obtuse Marginal 1) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM2 (Obtuse Marginal 2) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nOther:\n  LVp - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Branch Vessel - stenosis: normal, calcified: normal, cto: normal, thrombus: normal",
+   "predictions": {
+    "LVp": {
+     "regression": 0.3100000023841858,
+     "stenosis_prob": 0.0005600000149570405,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.20000000298023224,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal RCA": {
+     "regression": 0.6499999761581421,
+     "stenosis_prob": 0.04315999895334244,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.015039999969303608,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00535999983549118,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.004360000137239695,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid RCA": {
+     "regression": 0.9900000095367432,
+     "stenosis_prob": 0.05135999992489815,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.012079999782145023,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.06750000268220901,
+     "diagnosis_cto": "cto",
+     "thrombus_prob": 0.03779999911785126,
+     "diagnosis_thrombus": "thrombus"
+    },
+    "Distal RCA": {
+     "regression": 1.3300000429153442,
+     "stenosis_prob": 0.013079999946057796,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.006839999929070473,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.002319999970495701,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterior Descending Artery": {
+     "regression": 1.6699999570846558,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026400000788271427,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012400000123307109,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterolateral Branch": {
+     "regression": 2.009999990463257,
+     "stenosis_prob": 0.0083600003272295,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0004799999878741801,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0013599999947473407,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0006799999973736703,
+     "diagnosis_thrombus": "normal"
+    },
+    "Left Main Branch": {
+     "regression": 2.3499999046325684,
+     "stenosis_prob": 0.02184000052511692,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.009200000204145908,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.6000000238418579,
+     "diagnosis_thrombus": "thrombus"
+    },
+    "Proximal LAD": {
+     "regression": 2.690000057220459,
+     "stenosis_prob": 0.04580000042915344,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.029160000383853912,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00343999988399446,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LAD": {
+     "regression": 3.0299999713897705,
+     "stenosis_prob": 0.07016000151634216,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.035760000348091125,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0063599999994039536,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0015200000489130616,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LAD": {
+     "regression": 3.369999885559082,
+     "stenosis_prob": 0.014919999986886978,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0010400000028312206,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0006799999973736703,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D1 Branch": {
+     "regression": 0.47999998927116394,
+     "stenosis_prob": 0.052319999784231186,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00824000034481287,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012000000569969416,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D2 Branch": {
+     "regression": 0.8199999928474426,
+     "stenosis_prob": 0.02271999977529049,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026000000070780516,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0003600000054575503,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal LCX": {
+     "regression": 1.159999966621399,
+     "stenosis_prob": 0.03319999948143959,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00827999971807003,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0033199999015778303,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00011999999696854502,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LCX": {
+     "regression": 1.5,
+     "stenosis_prob": 0.023879999294877052,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0024800000246614218,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.004480000119656324,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.001120000029914081,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LCX": {
+     "regression": 1.840000033378601,
+     "stenosis_prob": 0.00419999985024333,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0020000000949949026,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004400000034365803,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM1 (Obtuse Marginal 1)": {
+     "regression": 2.180000066757202,
+     "stenosis_prob": 0.028920000419020653,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0041600000113248825,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0007600000244565308,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM2 (Obtuse Marginal 2)": {
+     "regression": 2.5199999809265137,
+     "stenosis_prob": 0.03068000078201294,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.003640000009909272,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00343999988399446,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Branch Vessel": {
+     "regression": 2.859999895095825,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0011599999852478504,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004799999878741801,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    }
+   },
+   "modelRecommendations": {
+    "en": "<strong>Coronary thrombus detected. URGENT EVALUATION REQUIRED.</strong> Immediately consult an interventional cardiologist for thrombolysis or thrombectomy evaluation based on clinical situation. <br><br>\n\n<strong>Chronic Total Occlusion (CTO) detected.</strong> Specialized evaluation recommended for advanced revascularization techniques (retrograde, subintimal dissection). <br><br>",
+    "fr": "<strong>Thrombus coronarien détecté. ÉVALUATION URGENTE REQUISE.</strong> Consulter immédiatement un cardiologue interventionnel pour évaluation de thrombolyse ou thrombectomie selon la situation clinique. <br><br>\n\n<strong>Occlusion chronique totale (CTO) détectée.</strong> Évaluation spécialisée recommandée pour techniques de revascularisation avancées (rétrograde, dissection subintimale). <br><br>",
+    "presentable": true
+   }
+  },
+  "nothing_flagged": {
+   "diagnosis": "Model diagnosis:\nRCA:\n  Proximal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal RCA - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterior Descending Artery - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Posterolateral Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nLCA:\n  Left Main Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Proximal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LAD - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D1 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  D2 Branch - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Proximal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Mid LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Distal LCX - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM1 (Obtuse Marginal 1) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  OM2 (Obtuse Marginal 2) - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\nOther:\n  LVp - stenosis: normal, calcified: normal, cto: normal, thrombus: normal\n  Branch Vessel - stenosis: normal, calcified: normal, cto: normal, thrombus: normal",
+   "predictions": {
+    "LVp": {
+     "regression": 0.3100000023841858,
+     "stenosis_prob": 0.0005600000149570405,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.20000000298023224,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal RCA": {
+     "regression": 0.6499999761581421,
+     "stenosis_prob": 0.04315999895334244,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.015039999969303608,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00535999983549118,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.004360000137239695,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid RCA": {
+     "regression": 0.9900000095367432,
+     "stenosis_prob": 0.05135999992489815,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.012079999782145023,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.008999999612569809,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.005040000192821026,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal RCA": {
+     "regression": 1.3300000429153442,
+     "stenosis_prob": 0.013079999946057796,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.006839999929070473,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.002319999970495701,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterior Descending Artery": {
+     "regression": 1.6699999570846558,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026400000788271427,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012400000123307109,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Posterolateral Branch": {
+     "regression": 2.009999990463257,
+     "stenosis_prob": 0.0083600003272295,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0004799999878741801,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0013599999947473407,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0006799999973736703,
+     "diagnosis_thrombus": "normal"
+    },
+    "Left Main Branch": {
+     "regression": 2.3499999046325684,
+     "stenosis_prob": 0.02184000052511692,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.009200000204145908,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.20000000298023224,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal LAD": {
+     "regression": 2.690000057220459,
+     "stenosis_prob": 0.04580000042915344,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.029160000383853912,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00171999994199723,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00343999988399446,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LAD": {
+     "regression": 3.0299999713897705,
+     "stenosis_prob": 0.07016000151634216,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.035760000348091125,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0063599999994039536,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.0015200000489130616,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LAD": {
+     "regression": 3.369999885559082,
+     "stenosis_prob": 0.014919999986886978,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0010400000028312206,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0006799999973736703,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D1 Branch": {
+     "regression": 0.47999998927116394,
+     "stenosis_prob": 0.052319999784231186,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00824000034481287,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0012000000569969416,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "D2 Branch": {
+     "regression": 0.8199999928474426,
+     "stenosis_prob": 0.02271999977529049,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0026000000070780516,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0003600000054575503,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Proximal LCX": {
+     "regression": 1.159999966621399,
+     "stenosis_prob": 0.03319999948143959,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.00827999971807003,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0033199999015778303,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.00011999999696854502,
+     "diagnosis_thrombus": "normal"
+    },
+    "Mid LCX": {
+     "regression": 1.5,
+     "stenosis_prob": 0.023879999294877052,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0024800000246614218,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.004480000119656324,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.001120000029914081,
+     "diagnosis_thrombus": "normal"
+    },
+    "Distal LCX": {
+     "regression": 1.840000033378601,
+     "stenosis_prob": 0.00419999985024333,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0020000000949949026,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004400000034365803,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM1 (Obtuse Marginal 1)": {
+     "regression": 2.180000066757202,
+     "stenosis_prob": 0.028920000419020653,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0041600000113248825,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0007600000244565308,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "OM2 (Obtuse Marginal 2)": {
+     "regression": 2.5199999809265137,
+     "stenosis_prob": 0.03068000078201294,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.003640000009909272,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.00343999988399446,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    },
+    "Branch Vessel": {
+     "regression": 2.859999895095825,
+     "stenosis_prob": 0.011959999799728394,
+     "diagnosis_stenosis": "normal",
+     "calcif_prob": 0.0011599999852478504,
+     "diagnosis_calcif": "normal",
+     "cto_prob": 0.0004799999878741801,
+     "diagnosis_cto": "normal",
+     "thrombus_prob": 0.20000000298023224,
+     "diagnosis_thrombus": "normal"
+    }
+   },
+   "modelRecommendations": {
+    "en": "<strong>No significant coronary pathology detected.</strong> Continue routine clinical monitoring per established protocols. <br><br>",
+    "fr": "<strong>Aucune pathologie coronarienne significative détectée.</strong> Continuer la surveillance clinique de routine selon les protocoles établis. <br><br>",
+    "presentable": true
+   }
+  },
+  "no_diagnostic_run": {
+   "diagnosis": "No diagnostic left or right coronary contrast run was identified among the uploaded series (PCI, stented, post-PCI, non-contrast and non-coronary runs are excluded).",
+   "predictions": {},
+   "modelRecommendations": {
+    "en": "No diagnostic left or right coronary contrast run was identified among the uploaded series (PCI, stented, post-PCI, non-contrast and non-coronary runs are excluded).",
+    "fr": "Aucune séquence diagnostique de coronaire gauche ou droite avec contraste n'a été identifiée (les séquences d'ICP, avec stent, post-ICP, sans contraste ou non coronariennes sont exclues).",
+    "presentable": false
+   }
+  },
+  "no_readable_video": {
+   "diagnosis": "Error in _process_predictions",
+   "predictions": "Error in _process_predictions",
+   "modelRecommendations": {
+    "en": "Error in _process_predictions",
+    "fr": "Erreur dans _process_predictions",
+    "presentable": true
+   }
+  }
+ }
+}

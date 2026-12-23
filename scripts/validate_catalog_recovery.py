@@ -182,6 +182,8 @@ def validate_evidence(
             f"evidence.weights.{evidence_key}",
         )
 
+    require_equal(evidence.get("sameOutputsAs"), provenance.get("sameOutputsAs"), "evidence.sameOutputsAs")
+
     version = model_info.get("version")
     expected_reference = f"{image_repository}:{version}"
     digest = image.get("registryDigest")

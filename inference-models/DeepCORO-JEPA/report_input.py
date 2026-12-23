@@ -28,10 +28,10 @@ import binascii
 import math
 import re
 
-from display_calibration import (CATEGORY_LABELS, DISPLAY_STATES, anchor_pct, anchored, calibrations, category,
-                                 chance_version, display_state, severe_table_version, shown_occluded, shown_severe)
+from coronary_report import CATEGORY_LABELS, LESION_NAMES, SEGMENT_NAMES, category
+from display_calibration import (DISPLAY_STATES, anchor_pct, anchored, calibrations, chance_version, display_state,
+                                 severe_table_version, shown_occluded, shown_severe)
 from final_reading import KNOWN_RULES, final_reading
-from report_html import LESION_NAMES, SEGMENT_NAMES
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
 SIDES = ("left", "right")

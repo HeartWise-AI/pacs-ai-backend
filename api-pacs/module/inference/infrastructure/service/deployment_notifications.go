@@ -79,6 +79,20 @@ func (service *InferenceCommandService) DeploymentConfirmation(baseURL, token st
 	}
 }
 
+// DiscoveryCheck reports whether study-service refreshes its deployment registry
+// on request. A study-service with managed discovery disabled answers 409: it
+// routes by its own static configuration, which this API cannot confirm.
+func DiscoveryCheck(baseURL, token string) func(context.Context) error {
+	baseURL, token = strings.TrimSpace(baseURL), strings.TrimSpace(token)
+	if baseURL == "" && token == "" {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		_, err := refreshDeploymentRevision(ctx, baseURL, token)
+		return err
+	}
+}
+
 func refreshDeploymentRevision(ctx context.Context, baseURL, token string) (string, error) {
 	unavailable := errors.New(apiError.InferenceUpgradeUnavailable)
 	if baseURL == "" || token == "" {

@@ -134,7 +134,7 @@ func (m *Manager) dropGhostReservations(ctx context.Context) int {
 		var target *entry
 		targetID := ""
 		for id, e := range m.models {
-			if _, done := checked[e]; done || e.active || e.blocked || e.draining || e.preparing ||
+			if _, done := checked[e]; done || e.active || e.held() || e.draining || e.preparing ||
 				(e.reserved == 0 && !e.leased) || e.model.ContainerID != id || m.hasQueuedLocked(id) {
 				continue
 			}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -29,6 +30,25 @@ func savePause(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPl
 		VALUES ($1, $2)`, plan.OperationID, string(payload))
 	if err != nil {
 		return errors.New(apiError.DatabaseError)
+	}
+	return nil
+}
+
+// dropSupersededPauses deletes the snapshots that earlier deployments of this
+// registration left behind. One deployment runs per model, so any other
+// snapshot belongs to one that ended without resuming its jobs: nothing reads
+// it again, and it would keep the containers it names from being cleaned up.
+// The jobs keep their original status in paused_from_status.
+func dropSupersededPauses(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPlan) error {
+	result, err := tx.ExecContext(ctx, `DELETE FROM model_deployment_ingestion_pauses
+		WHERE operation_id <> $1 AND snapshot->>'TenantID' = $2 AND snapshot->>'RegistrationID' = $3`,
+		plan.OperationID, plan.TenantID, plan.RegistrationID)
+	if err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	if count, err := result.RowsAffected(); err == nil && count > 0 {
+		log.Printf("[model-deployment] event=superseded_ingestion_pauses_dropped deployment_id=%s model_id=%s count=%d",
+			plan.OperationID, plan.RegistrationID, count)
 	}
 	return nil
 }
@@ -71,6 +91,20 @@ func (p *IngestionJobPropagator) LoadPaused(ctx context.Context, id string) (*In
 	return &plan, nil
 }
 
+// resumesJobs reports whether ending the pause starts a job. Jobs that were
+// stopped dispatch nothing to study-service, so nothing has to be confirmed.
+func (plan *IngestionJobPropagationPlan) resumesJobs() bool {
+	if plan == nil {
+		return false
+	}
+	for _, job := range plan.Jobs {
+		if job.Status == entity.InferenceIngestionJobStatusRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *UpgradeCoordinator) confirmLinkedDeployment(ctx context.Context, tenantID, modelID string, d entity.InferenceModelDeployment) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -96,7 +130,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 	}
 	conflict := errors.New(apiError.InferenceIngestionJobUpgradeConflict)
 	if plan.TenantID != op.TenantID || plan.RegistrationID != op.ModelID || plan.Target.ContainerID == op.Source.ContainerID ||
-		(plan.RequireRefresh && c.config.ConfirmDeployment == nil) {
+		(plan.RequireRefresh && plan.resumesJobs() && c.config.ConfirmDeployment == nil) {
 		return 0, conflict
 	}
 	for _, job := range plan.Jobs {
@@ -151,7 +185,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 			}
 		}
 	}
-	if c.config.ConfirmDeployment != nil {
+	if c.config.ConfirmDeployment != nil && plan.resumesJobs() {
 		if err := c.confirmLinkedDeployment(ctx, op.TenantID, op.ModelID, d); err != nil {
 			return 0, err
 		}
@@ -159,7 +193,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 	if switched {
 		return c.ingestionJobs.Activate(ctx, plan)
 	}
-	if err := c.ingestionJobs.Restore(ctx, plan); err != nil {
+	if err := c.ingestionJobs.Restore(ctx, plan, true); err != nil {
 		return 0, err
 	}
 	return len(plan.Jobs), nil

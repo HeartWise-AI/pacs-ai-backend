@@ -22,6 +22,7 @@ not authorize deployment, study dispatch, polling, or backfill.
 
 - Use `source` for a model PR, a new model directory, or an update to model code or metadata.
 - Use `image` only for an already built immutable image identified by `repository@sha256:<digest>`.
+- Use `container` for a running container: a site overlay image without a registry digest, or the check after a deployment.
 - Default to `source` when the request does not identify an image digest.
 
 ## Source verification
@@ -42,7 +43,15 @@ python3 scripts/verify-model.py source --changed-since <base-revision> \
 
 Add `--run-model-tests` only when the model's Python dependencies are installed. A skipped model-test check means source verification is incomplete for release readiness, even when static verification passes.
 
-The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, and forbidden credentials or packaged weights. Models that set `"releaseChannel": "local"` in `data/model_info.json` are local-only: they require `Dockerfile.local` instead of an official Dockerfile, skip image-repository and release-Dockerfile checks with an explicit reason, and must not declare provenance or appear in the publication mapping.
+The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, the report contract (a model that serves `/inference/render-report` declares `capabilities.renderReport` and documents an example), and forbidden credentials or packaged weights. Models that set `"releaseChannel": "local"` in `data/model_info.json` are local-only: they require `Dockerfile.local` instead of an official Dockerfile, skip image-repository and release-Dockerfile checks with an explicit reason, and must not declare provenance or appear in the publication mapping.
+
+For a model with a report endpoint, also run the report chain (needs `fastapi`, `pydantic`, `pydicom` and `numpy`, no weights or GPU):
+
+```bash
+python3 -m unittest scripts.tests.test_report_chain
+```
+
+It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code, without a language and with `?language=en` and `fr`. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
 
 ## Image verification
 
@@ -54,7 +63,23 @@ python3 scripts/verify-model.py image inference-models/<ModelName> \
   --json model-verification-evidence.json
 ```
 
-Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the three checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+
+When the manifest declares `provenance.sameOutputsAs`, a `same-outputs` check pulls that earlier release too and requires identical network code, packages and model files and exactly equal JSON results (`inference-models/README.md`, "A release that changes only the report"). It runs both images on the CPU and can take many minutes. In `container` mode this check is a `SKIP`.
+
+## Container verification
+
+```bash
+python3 scripts/verify-model.py container inference-models/<ModelName> --url http://<container address>/api \
+  --catalog-entry catalog.json   # or --source-revision <commit>, for an image that is not in the catalog
+```
+
+- `runtime-identity`: the model ID, name, version and all provenance fields equal the catalog entry (an entry of `GET /api/v1/inference/model/<id>/versions`), or the manifest with the given source revision. Without either argument it fails for a model with provenance.
+- `runtime-provenance`: `SKIP` for a model with `releaseChannel: "local"`, which declares none (a released model without provenance fails): only its name and version were compared, so check the image ID by hand.
+- `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
+- `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model neither declares nor serves a report; one without the other fails.
+
+Use an up-to-date checkout, also for an older image: the source (manifest, report example) is read at the revision the image was built from, so that commit must be in the clone. An older source without a report example gives `report-chain: SKIP ... NOT CHECKED`; open a report in the viewer. The requests load no weights.
 
 ## Safety
 

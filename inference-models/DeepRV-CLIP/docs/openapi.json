@@ -255,7 +255,22 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "description": "Language of the report. `fr`: in French. `en`, another value or none: in English.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr"
+              ]
+            }
+          }
+        ]
       }
     },
     "/inference/model-info": {
@@ -817,7 +832,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "1.0.4"
+            "example": "1.0.5"
           }
         }
       }

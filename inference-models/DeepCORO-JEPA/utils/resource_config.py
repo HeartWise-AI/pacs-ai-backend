@@ -15,12 +15,30 @@ from pydantic import (
     StrictStr,
     ValidationError,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
 GIT_REVISION_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+
+
+class SameOutputsAs(BaseModel):
+    """An earlier release whose JSON results this one repeats exactly, and the version that was checked."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: StrictStr
+    checkedFor: StrictStr
+
+    @field_validator("version", "checkedFor")
+    @classmethod
+    def validate_version(cls, value: str) -> str:
+        if not VERSION_PATTERN.fullmatch(value):
+            raise ValueError("must be a release version such as 1.0.0")
+        return value
 
 
 class ModelProvenance(BaseModel):
@@ -34,6 +52,21 @@ class ModelProvenance(BaseModel):
     modelRevision: StrictStr
     weightsPath: StrictStr
     weightsSha256: StrictStr
+    sameOutputsAs: SameOutputsAs | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_undeclared_same_outputs(self, handler):
+        payload = handler(self)
+        if self.sameOutputsAs is None:
+            payload.pop("sameOutputsAs", None)
+        return payload
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_explicit_null_same_outputs(cls, value: Any):
+        if isinstance(value, dict) and "sameOutputsAs" in value and value["sameOutputsAs"] is None:
+            raise ValueError("sameOutputsAs must be omitted or contain a complete object")
+        return value
 
     @field_validator("sourceRepository", "modelRepository")
     @classmethod

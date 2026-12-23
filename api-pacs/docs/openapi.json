@@ -4702,11 +4702,12 @@
       "get": {
         "tags": ["inference"],
         "summary": "Render the HTML report of a completed execution",
-        "description": "Loads the stored result of one completed execution owned by the authenticated tenant user's tenant and asks the model's current registered container to re-render its HTML report (POST /api/inference/render-report, no model forward pass). The user's credentials are never forwarded to the model. The call is bounded by VIEWER_REPORT_RENDER_TIMEOUT_SECONDS (default 60) and VIEWER_REPORT_MAX_BYTES (default 32 MiB).",
+        "description": "Loads the stored result of one completed execution owned by the authenticated tenant user's tenant and asks the model's current registered container to re-render its HTML report (POST /api/inference/render-report, no model forward pass). The input QC summary (qc) that study-service adds to a stored result is not sent to the model. The user's credentials are never forwarded to the model. The call is bounded by VIEWER_REPORT_RENDER_TIMEOUT_SECONDS (default 60) and VIEWER_REPORT_MAX_BYTES (default 32 MiB).",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "runId", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "executionId", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "executionId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "language", "in": "query", "required": false, "description": "Language of the report (en or fr; a tag such as fr-CA counts as fr). Any other value, none, or a model without a language option gives the model's default report.", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": { "description": "Rendered report", "headers": { "Cache-Control": { "description": "Model results and reports are never cached", "schema": { "type": "string", "enum": ["no-store"] } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelReportResponse" } } } },
@@ -4730,7 +4731,8 @@
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
-          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "language", "in": "query", "required": false, "description": "Language of the report (en or fr; a tag such as fr-CA counts as fr). Any other value, none, or a model without a language option gives the model's default report.", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": { "description": "Rendered report", "headers": { "Cache-Control": { "description": "Model results and reports are never cached", "schema": { "type": "string", "enum": ["no-store"] } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelReportResponse" } } } },

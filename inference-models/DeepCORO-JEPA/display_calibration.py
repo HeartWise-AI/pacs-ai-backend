@@ -50,6 +50,8 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+from coronary_report import category
+
 DATA_DIR = Path(__file__).resolve().parent / "data"
 SEVERE_CHANCE_PATH = DATA_DIR / "severe_chance_calibration.json"  # possible state (2.2.3), served model only
 DISPLAY_STATES = ("severe", "possible", "not_flagged")
@@ -57,8 +59,6 @@ CALIBRATION_PATH = DATA_DIR / "stenosis_display.json"  # the served model
 STORED_RESULT_PATHS = (DATA_DIR / "stenosis_display_v15.json", DATA_DIR / "stenosis_display_v13.json")  # earlier models, for stored results only
 LEGACY_MODEL_VERSION = "v13"  # a result without `model_version` was stored by 1.1.0 to 1.4.1, which served v13
 ROUNDINGS = ("nearest", "down")
-CATEGORY_LABELS = {"normal": "Normal", "mild": "Mild (<30%)", "moderate": "30-49%", "intermediate": "50-69%",
-                   "severe": "≥70%", "occluded": "Occluded"}
 
 
 def _load(path: Path) -> dict:
@@ -281,15 +281,6 @@ def add_possible(segments: dict, model_version: str | None = None, skip=()) -> d
         if chance is not None:
             v["p_severe_calibrated"] = chance
     return segments
-
-
-def category(pct: float, occluded: bool = False) -> str:
-    """Angiographic category of a displayed %: normal, mild (< 30), moderate (30-49), intermediate (50-69),
-    severe (>= 70) or occluded (shown 100% occluded, see shown_occluded)."""
-    if occluded:
-        return "occluded"
-    return ("normal" if pct <= 0 else "mild" if pct < 30 else "moderate" if pct < 50
-            else "intermediate" if pct < 70 else "severe")
 
 
 def display_category(v: dict, model_version: str | None = None, segment: str | None = None, anchor: bool = False) -> str:

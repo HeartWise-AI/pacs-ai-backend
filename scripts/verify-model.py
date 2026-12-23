@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify PACS-AI model source contracts and immutable Docker images."""
+"""Verify PACS-AI model source contracts, immutable Docker images and running containers."""
 
 from __future__ import annotations
 
@@ -10,12 +10,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 try:
+    from scripts import report_chain
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -24,6 +27,7 @@ try:
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import report_chain
     from model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -58,7 +62,11 @@ SHARED_CONTRACT_PATHS = frozenset(
         ".github/workflows/model-verification.yml",
         "AGENTS.md",
         "scripts/model_image_repository.py",
+        "inference-models/tests/report_chain/platform_result_keys.json",
         "scripts/release-model.py",
+        "scripts/report_chain.py",
+        "scripts/same_outputs.py",
+        "scripts/same_outputs_worker.py",
         "scripts/tests/test_verify_model.py",
         "scripts/verify-model.py",
     }
@@ -216,7 +224,12 @@ def check_result(name: str, operation: Callable[[], str | None]) -> dict[str, st
         return {"name": name, "status": "PASS", "detail": detail}
     except SkipCheck as exc:
         return {"name": name, "status": "SKIP", "detail": str(exc)}
-    except (VerificationError, ModelImageRepositoryError, RELEASE.ReleaseError) as exc:
+    except (
+        VerificationError,
+        ModelImageRepositoryError,
+        RELEASE.ReleaseError,
+        report_chain.ReportChainError,
+    ) as exc:
         return {"name": name, "status": "FAIL", "detail": str(exc)}
     except Exception as exc:  # Keep evidence when an unexpected verifier error occurs.
         return {"name": name, "status": "FAIL", "detail": f"Unexpected error: {exc}"}
@@ -403,6 +416,18 @@ def validate_openapi(directory: Path) -> str:
     return f"OpenAPI declares all {len(REQUIRED_OPENAPI_PATHS)} required endpoints"
 
 
+NO_REPORT = "The model declares no report and serves none"
+
+
+def validate_report_contract(directory: Path) -> str:
+    """Static half of the report check; scripts/tests/test_report_chain.py runs the model's own code."""
+    manifest = load_json_object(directory / "data" / "model_info.json")
+    if not report_chain.require_endpoint_and_declaration_agree(directory, manifest, "data/model_info.json"):
+        raise SkipCheck(NO_REPORT)
+    result = report_chain.example_result(directory)
+    return f"{report_chain.REPORT_ENDPOINT} documents an example with keys {', '.join(sorted(result))}"
+
+
 def validate_model_artifacts(directory: Path) -> str:
     forbidden_credentials = [
         path.relative_to(directory).as_posix()
@@ -454,6 +479,7 @@ def source_model_result(directory: Path, source_revision: str, run_tests: bool) 
         check_result("shared-helpers", lambda: validate_shared_helpers(directory)),
         check_result("model-facts", lambda: validate_model_facts(directory)),
         check_result("openapi", lambda: validate_openapi(directory)),
+        check_result("report-contract", lambda: validate_report_contract(directory)),
         check_result("source-artifacts", lambda: validate_model_artifacts(directory)),
         check_result("model-tests", lambda: validate_model_tests(directory, run_tests)),
     ]
@@ -484,6 +510,157 @@ def overall_status(checks: Iterable[dict[str, str]]) -> str:
     if "SKIP" in statuses:
         return "PASS_WITH_SKIPS"
     return "PASS"
+
+
+def source_at_revision(directory: Path, revision: str, target: Path) -> Path:
+    """The model directory as it was at `revision`, extracted into `target`. The image may be older than this
+    checkout, and older than the rename of model-examples/ to inference-models/."""
+    require(
+        run_command(("git", "cat-file", "-e", f"{revision}^{{commit}}"), check=False).returncode == 0,
+        f"This clone does not have the source revision {revision}: git fetch origin {revision}",
+    )
+    model = directory.relative_to(MODEL_ROOT).as_posix()
+    for root in ("inference-models", "model-examples"):
+        path = f"{root}/{model}"
+        if run_command(("git", "cat-file", "-e", f"{revision}:{path}"), check=False).returncode:
+            continue
+        archive = target / "source.tar"
+        run_command(("git", "archive", "--format=tar", f"--output={archive}", revision, path))
+        with tarfile.open(archive) as source:
+            source.extractall(target, filter="data")
+        return target / path
+    raise VerificationError(f"The source revision {revision} has no model {model}")
+
+
+def expected_identity(
+    directory: Path, catalog_entry: dict[str, Any] | None = None, source_revision: str | None = None
+) -> dict[str, Any]:
+    """What /inference/model-info must say: the manifest of the model's source, with the version and provenance of
+    the catalog entry, or with the source revision the image was built from."""
+    manifest = load_json_object(directory / "data" / "model_info.json")
+    expected = {name: manifest.get(name) for name in ("modelId", "modelName", "version", "provenance")}
+    if catalog_entry is not None:
+        provenance = catalog_entry.get("provenance")
+        require(isinstance(provenance, dict), "The catalog entry has no provenance")
+        for name, value in (manifest.get("provenance") or {}).items():
+            require(
+                name == "sourceRevision" or provenance.get(name) == value,
+                f"The catalog entry and the model's source differ in provenance.{name}",
+            )
+        base_version = catalog_entry.get("baseVersion") or catalog_entry.get("version")
+        require(
+            base_version == manifest.get("version"),
+            f"The catalog entry is version {base_version}, the model's source is {manifest.get('version')}",
+        )
+        expected.update(version=catalog_entry.get("version"), provenance=provenance)
+    elif expected["provenance"] is not None:
+        require(
+            source_revision is not None,
+            "The expected source revision is unknown: give --catalog-entry or --source-revision",
+        )
+        expected["provenance"] = {**expected["provenance"], "sourceRevision": source_revision}
+    else:
+        require(
+            is_local_only_model(directory),
+            "data/model_info.json declares no provenance, so the build cannot be verified; only a model with "
+            'releaseChannel="local" may omit it',
+        )
+        require(source_revision is None, "A local-only model declares no provenance to compare with --source-revision")
+    return expected
+
+
+def served_model_checks(
+    directory: Path, base_url: str | None, expected: Callable[[], dict[str, Any]], older_source: bool = False
+) -> list[dict[str, str]]:
+    """Read-only checks of a running container. They load no weights and do not count as model activity.
+    `older_source`: `directory` is not this checkout, so it may predate the documented report example."""
+    state: dict[str, Any] = {}
+
+    def info() -> dict[str, Any]:
+        require(base_url is not None, "The container did not start or did not serve model-info")
+        if "info" not in state:
+            state["info"] = report_chain.served_model_info(base_url)
+        return state["info"]
+
+    def verify_provenance() -> str:
+        if expected().get("provenance") is None:
+            info()
+            raise SkipCheck(
+                'Local-only model (releaseChannel="local"): it declares no provenance, so only its name and version '
+                "were compared. Check the image ID of the container by hand"
+            )
+        return f"Weights {info()['provenance']['weightsSha256'][:12]} and source revision are the expected ones"
+
+    def verify_identity() -> str:
+        return report_chain.check_identity(info(), expected())
+
+    def verify_resources() -> str:
+        return report_chain.check_resources(
+            info(), load_json_object(directory / "data" / "model_info.json")
+        )
+
+    def verify_report() -> str:
+        if older_source and report_chain.has_report_endpoint(directory):
+            try:
+                report_chain.example_result(directory)
+            except report_chain.ReportChainError as exc:
+                raise SkipCheck(
+                    f"NOT CHECKED, open a report in the viewer: the source of this image predates the example ({exc})"
+                ) from exc
+        detail = report_chain.check_report(base_url, info(), directory)
+        if detail is None:
+            raise SkipCheck(NO_REPORT)
+        return detail
+
+    identity = check_result("runtime-identity", verify_identity)
+    provenance = (
+        check_result("runtime-provenance", verify_provenance)
+        if identity["status"] == "PASS"
+        else {"name": "runtime-provenance", "status": "FAIL", "detail": "runtime-identity failed"}
+    )
+    return [
+        identity,
+        provenance,
+        check_result("runtime-resources", verify_resources),
+        check_result("report-chain", verify_report),
+    ]
+
+
+def container_evidence(
+    directory: Path, base_url: str, catalog_entry: dict[str, Any] | None = None, source_revision: str | None = None
+) -> dict[str, Any]:
+    """Checks the container against the source it was built from, which may be another version than this checkout."""
+    revision = source_revision
+    if catalog_entry is not None:
+        revision = (catalog_entry.get("provenance") or {}).get("sourceRevision")
+    with tempfile.TemporaryDirectory() as target:
+        source = directory
+        if isinstance(revision, str) and RELEASE.GIT_REVISION_PATTERN.fullmatch(revision):
+            if not is_local_only_model(directory):
+                source = source_at_revision(directory, revision, Path(target))
+        checks = served_model_checks(
+            source,
+            base_url.rstrip("/"),
+            lambda: expected_identity(source, catalog_entry, source_revision),
+            older_source=source != directory,
+        )
+        manifest = load_json_object(source / "data" / "model_info.json")
+    if "sameOutputsAs" in (manifest.get("provenance") or {}):
+        checks.append({"name": "same-outputs", "status": "SKIP", "detail":
+                       "A running container is not compared with the earlier release: see sameOutputsCheck in its "
+                       "release evidence, or use image mode"})
+    return {
+        "schemaVersion": 1,
+        "mode": "container",
+        "generatedAt": utc_now(),
+        "repositoryRevision": git_revision(),
+        "modelDirectory": directory.relative_to(REPOSITORY_ROOT).as_posix(),
+        "modelId": manifest.get("modelId"),
+        "modelName": manifest.get("modelName"),
+        "version": (catalog_entry or manifest).get("version"),
+        "overall": overall_status(checks),
+        "checks": checks,
+    }
 
 
 def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[str, Any]:
@@ -535,11 +712,25 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
         RELEASE.verify_packaged_weights(image, metadata)
         return f"Packaged checkpoint matches {metadata.weights_sha256}"
 
+    def expected() -> dict[str, Any]:
+        metadata = state["metadata"]
+        return {"modelId": metadata.model_id, "modelName": metadata.model_name, "version": metadata.version,
+                "provenance": metadata.provenance}
+
     def verify_runtime() -> str:
         metadata = state.get("metadata")
         require(metadata is not None, "Image labels must verify before runtime verification")
-        RELEASE.verify_runtime_image(image, metadata, timeout_seconds)
+
+        def probe(base_url: str) -> None:
+            state["served"] = served_model_checks(directory, base_url, expected)
+
+        RELEASE.verify_runtime_image(image, metadata, timeout_seconds, probe)
         return "Runtime model-info matches the source manifest and provenance"
+
+    def verify_same_outputs() -> str:
+        metadata = state.get("metadata")
+        require(metadata is not None, "Image labels must verify before the comparison with the earlier release")
+        return RELEASE.verify_same_outputs(directory, image, resolve_image_repository(directory), metadata)
 
     checks = [
         check_result("immutable-image", check_reference),
@@ -548,7 +739,10 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
         check_result("checkpoint-sha256", verify_weights),
         check_result("runtime-model-info", verify_runtime),
     ]
+    checks += state.get("served") or served_model_checks(directory, None, expected)
     manifest = load_json_object(directory / "data" / "model_info.json")
+    if "sameOutputsAs" in (manifest.get("provenance") or {}):
+        checks.append(check_result("same-outputs", verify_same_outputs))
     return {
         "schemaVersion": 1,
         "mode": "image",
@@ -626,6 +820,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Temporary container startup timeout",
     )
     image.add_argument("--json", dest="evidence_path", help="Write JSON evidence to this path")
+
+    container = subparsers.add_parser(
+        "container", help="Check a running model container (site overlay images, post-deployment)"
+    )
+    container.add_argument("model_directory", help="Model directory matching the container")
+    container.add_argument(
+        "--url", required=True, help="Base URL, e.g. http://<container address>/api"
+    )
+    build = container.add_mutually_exclusive_group()
+    build.add_argument(
+        "--catalog-entry", type=Path,
+        help="JSON file with the catalog version that was deployed (an entry of GET .../model/<id>/versions)",
+    )
+    build.add_argument(
+        "--source-revision", help="Commit the image was built from, for an image that is not in the catalog"
+    )
+    container.add_argument("--json", dest="evidence_path", help="Write JSON evidence to this path")
     return parser.parse_args(argv)
 
 
@@ -656,6 +867,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             evidence = source_evidence(
                 sorted(directories), args.changed_since, args.run_model_tests
+            )
+        elif args.mode == "container":
+            evidence = container_evidence(
+                model_directory(args.model_directory),
+                args.url,
+                load_json_object(args.catalog_entry) if args.catalog_entry else None,
+                args.source_revision,
             )
         else:
             require(

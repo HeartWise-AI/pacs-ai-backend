@@ -688,30 +688,14 @@ func validateRegistrationRestore(data types.RestoreInferenceModelRegistration) (
 		previous.ContainerID == "" || previous.ImageReference == "" || previous.ContainerID == data.ExpectedContainerID {
 		return false, errors.New(apiError.InvalidPayload)
 	}
-	complete := deploymentSnapshotComplete(previous)
-	legacy := previous.ImageDigest == "" && previous.LocalImageID == "" && previous.ModelVersion == "" &&
+	// The baseline is what the same registration held before the switch, so it
+	// is put back as it was. An incomplete snapshot, for example of a model
+	// registered by hand, must not leave the registration on the failed
+	// candidate. Without any snapshot field there is none to put back.
+	legacy := previous.CatalogVersionID == "" && previous.ArtifactModelID == "" && previous.ModelName == "" &&
+		previous.ImageDigest == "" && previous.LocalImageID == "" && previous.ModelVersion == "" &&
 		previous.Provenance == nil && previous.DeployedAt == 0
-	// A locally built image is a complete snapshot without a registry digest.
-	// Refusing it would leave a failed move unable to restore the registration.
-	withDigest := previous
-	withDigest.ImageDigest = "sha256:local-build"
-	localBuild := previous.ImageDigest == "" && deploymentSnapshotComplete(withDigest)
-	if !complete && !legacy && !localBuild {
-		return false, errors.New(apiError.InvalidPayload)
-	}
-	return complete || localBuild, nil
-}
-
-func deploymentSnapshotComplete(deployment entity.InferenceModelDeployment) bool {
-	if deployment.ImageDigest == "" || deployment.LocalImageID == "" || deployment.ModelVersion == "" ||
-		deployment.Provenance == nil || deployment.DeployedAt <= 0 {
-		return false
-	}
-	provenance := deployment.Provenance
-	return strings.TrimSpace(provenance.SourceRepository) != "" &&
-		provenance.SourceRevision != nil && strings.TrimSpace(*provenance.SourceRevision) != "" &&
-		strings.TrimSpace(provenance.ModelRepository) != "" && strings.TrimSpace(provenance.ModelRevision) != "" &&
-		strings.TrimSpace(provenance.WeightsPath) != "" && strings.TrimSpace(provenance.WeightsSHA256) != ""
+	return !legacy, nil
 }
 
 func validateCurrentRegistration(

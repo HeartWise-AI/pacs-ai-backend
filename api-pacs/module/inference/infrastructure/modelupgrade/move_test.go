@@ -117,11 +117,8 @@ func TestMoveRestoresIngestionJobsWhenActivationFails(t *testing.T) {
 	}
 	assertEventsEndWith(t, *f.events,
 		"ingestion.activate",
-		"manager.drain:"+testCandidateID,
-		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
-		"manager.prepare:"+testActiveContainerID,
 		"registration.restore",
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 		"ingestion.restore",
 	)
@@ -141,7 +138,7 @@ func TestMoveRestoresIngestionJobsWhenDrainFails(t *testing.T) {
 	assertEventsEndWith(t, *f.events,
 		"ingestion.prepare",
 		"manager.drain:"+testActiveContainerID,
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 		"ingestion.restore",
 	)
@@ -313,7 +310,8 @@ func TestAutomaticMoveNeverDrainsAModelThatIsInUse(t *testing.T) {
 			t.Fatal("candidate of a refused move was not removed")
 		}
 		for _, event := range *f.events {
-			if strings.HasPrefix(event, "manager.unblock") || strings.HasPrefix(event, "manager.replace") || event == "registration.replace" {
+			if strings.HasPrefix(event, "manager.unblock") || strings.HasPrefix(event, "manager.replace") ||
+				strings.HasPrefix(event, "manager.restore") || event == "registration.replace" {
 				t.Fatalf("a refused move changed the active model: %v", *f.events)
 			}
 		}

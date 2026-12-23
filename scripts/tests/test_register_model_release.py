@@ -81,6 +81,16 @@ class RegisterModelReleaseTests(unittest.TestCase):
         self.assertNotIn("pullRequest", payload)
         self.assertNotIn("workflowRun", payload)
 
+    def test_same_outputs_block_reaches_the_catalog_only_with_its_check(self):
+        self.assertNotIn("sameOutputsAs", CATALOG.load_catalog_payload(self.evidence_path)["provenance"])
+        self.evidence["sameOutputsAs"] = block = {"version": "5.9.0", "checkedFor": "6.0.0"}
+        self.evidence_path.write_text(json.dumps(self.evidence), encoding="utf-8")
+        with self.assertRaisesRegex(CATALOG.CatalogRegistrationError, "without the result of its check"):
+            CATALOG.load_catalog_payload(self.evidence_path)
+        self.evidence["sameOutputsCheck"] = "equal"
+        self.evidence_path.write_text(json.dumps(self.evidence), encoding="utf-8")
+        self.assertEqual(block, CATALOG.load_catalog_payload(self.evidence_path)["provenance"]["sameOutputsAs"])
+
     def test_candidate_evidence_preserves_release_context(self):
         self.evidence["model"]["version"] = "6.0.1-rc.366.aaaaaaaa"
         self.evidence["image"]["reference"] = (

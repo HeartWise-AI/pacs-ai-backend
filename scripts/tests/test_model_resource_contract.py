@@ -157,6 +157,19 @@ class ModelResourceContractTests(unittest.TestCase):
                     RESOURCE_CONFIG.ModelInfo.model_validate(model_info)
                 self.assertIn(field, str(context.exception))
 
+    def test_same_outputs_block_is_served_as_declared_and_omitted_when_absent(self):
+        model_info = self.valid_model_info()
+        for block in (None, {"version": "2.2.6", "checkedFor": "2.2.9"}):
+            model_info["provenance"] = self.valid_provenance(**({"sameOutputsAs": block} if block else {}))
+            served = RESOURCE_CONFIG.model_info_payload(
+                RESOURCE_CONFIG.ModelInfo.model_validate(model_info), "d" * 40, "2.2.9")
+            self.assertEqual({**model_info["provenance"], "sourceRevision": "d" * 40}, served["provenance"])
+        for wrong in (None, {}, {"version": "2.2.6"}, {"version": "latest", "checkedFor": "2.2.9"},
+                      {"version": "2.2.6", "checkedFor": "2.2.9", "by": "me"}):
+            with self.subTest(wrong), self.assertRaises(RESOURCE_CONFIG.ValidationError):
+                model_info["provenance"] = self.valid_provenance(sameOutputsAs=wrong)
+                RESOURCE_CONFIG.ModelInfo.model_validate(model_info)
+
     def test_malformed_provenance_is_rejected(self):
         invalid_values = {
             "source repository URL": {"sourceRepository": "https://github.com/repo"},

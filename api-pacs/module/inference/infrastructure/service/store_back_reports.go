@@ -46,7 +46,9 @@ func (reports *StoreBackReports) RegisteredStoreBackReport(ctx context.Context, 
 		return fail(apiError.MissingRecord)
 	}
 	modelVersion := trimmedPointerValue(result.ModelVersion)
-	report, err := reports.Results.renderStoredResultIn(ctx, directory, currentName, modelVersion, result.Result)
+	// No reader, so no language: the model's default report. Only a PDF is stored back,
+	// and no model with a language option writes one.
+	report, err := reports.Results.renderStoredResultIn(ctx, directory, currentName, modelVersion, result.Result, "")
 	if err != nil {
 		return fail(apiError.MissingRecord)
 	}

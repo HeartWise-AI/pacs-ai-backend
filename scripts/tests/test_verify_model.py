@@ -1,8 +1,15 @@
+import base64
+import contextlib
+import copy
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -300,6 +307,300 @@ class VerifyModelTests(unittest.TestCase):
         self.assertEqual("PASS", statuses["required-files"])
         self.assertEqual("PASS", statuses["image-repository"])
         self.assertNotEqual("FAIL", statuses["release-contract"])
+
+
+@contextlib.contextmanager
+def served_model(directory: Path, *, info_changes=None, accepted_keys=None, follows_language=True):
+    """A model container: its manifest with a source revision, and a report endpoint that refuses other keys and
+    follows ?language=."""
+    info = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
+    if "provenance" in info:
+        info["provenance"]["sourceRevision"] = "a" * 40
+    for path, value in (info_changes or {}).items():
+        node = info
+        *parents, last = path.split(".")
+        for key in parents:
+            node = node[key]
+        node[last] = value
+
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self, status, body):
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            self.answer(200, {"success": True, "data": info})
+
+        def do_POST(self):
+            result = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["result"]
+            if set(result) != set(accepted_keys or ("diagnosis", "predictions", "modelRecommendations")):
+                self.answer(422, {"success": False, "message": "result: must have exactly the keys"})
+                return
+            query = self.path.partition("?")[2] if follows_language else ""
+            html = base64.b64encode(f"<h1>Report {query}</h1>".encode()).decode()
+            self.answer(200, {"success": True, "data": {"htmlBase64": html}})
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/api"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+REVISION = "a" * 40
+
+
+def catalog_entry(directory: Path, **changes):
+    """An entry of GET .../model/<id>/versions for the release of this checkout."""
+    manifest = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
+    provenance = {**manifest["provenance"], "sourceRevision": REVISION, **changes.pop("provenance", {})}
+    return {"version": manifest["version"], "baseVersion": manifest["version"], "provenance": provenance, **changes}
+
+
+class ServedModelTests(unittest.TestCase):
+    model = REPOSITORY_ROOT / "inference-models" / "DeepRV-CLIP"
+
+    def checks(self, model=None, entry=None, source_revision=None, **served):
+        model = model or self.model
+        if entry is None and source_revision is None and model == self.model:
+            entry = catalog_entry(model)
+        with (
+            served_model(model, **served) as url,
+            mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
+            mock.patch.object(VERIFY, "source_at_revision", side_effect=lambda directory, *_: directory),
+        ):
+            evidence = VERIFY.container_evidence(model, url, entry, source_revision)
+        return {check["name"]: check for check in evidence["checks"]}
+
+    def test_a_strict_model_passes_through_the_api_filter(self):
+        for expected in ({"entry": catalog_entry(self.model)}, {"source_revision": REVISION}):
+            checks = self.checks(**expected)
+            self.assertEqual({"PASS"}, {check["status"] for check in checks.values()}, checks)
+            self.assertEqual(
+                {"runtime-identity", "runtime-provenance", "runtime-resources", "report-chain"}, set(checks))
+
+    def test_a_platform_key_that_reaches_a_strict_model_fails(self):
+        with mock.patch.object(VERIFY.report_chain, "sent_to_model", side_effect=lambda stored: stored):
+            check = self.checks()["report-chain"]
+        self.assertEqual("FAIL", check["status"])
+        self.assertIn("422", check["detail"])
+
+    def test_a_report_that_refuses_the_own_result_fails(self):
+        self.assertEqual("FAIL", self.checks(accepted_keys=("predictions",))["report-chain"]["status"])
+
+    def test_a_report_that_ignores_or_does_not_document_the_language_fails(self):
+        check = self.checks(follows_language=False)["report-chain"]
+        self.assertEqual("FAIL", check["status"])
+        self.assertIn("English and French", check["detail"])
+        with mock.patch.object(VERIFY.report_chain, "takes_language", return_value=False):
+            self.assertEqual("FAIL", self.checks()["report-chain"]["status"])
+            self.assertEqual("PASS", self.checks(follows_language=False)["report-chain"]["status"])
+
+    def test_a_container_of_another_build_fails(self):
+        """Values of the right form that are not the expected ones, and missing ones."""
+        for path, stale in (
+            ("modelId", "Other"), ("modelName", "DeepRV_CLIP"), ("version", "0.9.0"),
+            ("provenance.sourceRevision", "b" * 40), ("provenance.weightsSha256", "c" * 64),
+            ("provenance.modelRevision", "d" * 40), ("provenance.weightsPath", "other.pt"),
+        ):
+            for value in (stale, None, "  "):
+                for expected in ({"entry": catalog_entry(self.model)}, {"source_revision": REVISION}):
+                    with self.subTest(path=path, value=value, expected=list(expected)):
+                        checks = self.checks(info_changes={path: value}, **expected)
+                        self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                        self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+                        self.assertIn(path, checks["runtime-identity"]["detail"])
+
+    def test_the_container_must_be_the_catalog_version_that_was_deployed(self):
+        for entry in (
+            catalog_entry(self.model, provenance={"sourceRevision": "b" * 40}),
+            catalog_entry(self.model, provenance={"weightsSha256": "b" * 64}),   # another checkout
+            catalog_entry(self.model, version="0.9.0", baseVersion="0.9.0"),
+            catalog_entry(self.model, provenance={"sourceRevision": None}),
+            {"version": "1.0.0"},
+        ):
+            with self.subTest(entry):
+                self.assertEqual("FAIL", self.checks(entry=entry)["runtime-identity"]["status"])
+
+    def test_a_candidate_version_is_compared_with_its_catalog_entry(self):
+        version = catalog_entry(self.model)["version"] + "-rc.1.abc"
+        checks = self.checks(entry=catalog_entry(self.model, version=version), info_changes={"version": version})
+        self.assertEqual("PASS", checks["runtime-identity"]["status"], checks)
+
+    def test_an_unknown_expected_build_is_a_failure_not_a_skip(self):
+        with served_model(self.model) as url, mock.patch.object(VERIFY, "git_revision", return_value=REVISION):
+            evidence = VERIFY.container_evidence(self.model, url)
+        self.assertEqual("FAIL", evidence["overall"])
+        self.assertIn("--catalog-entry", evidence["checks"][0]["detail"])
+
+    def test_a_local_only_model_is_compared_by_name_and_version(self):
+        model = REPOSITORY_ROOT / "inference-models" / "VentricAI" / "clinical"
+        checks = self.checks(model=model)
+        self.assertEqual("PASS", checks["runtime-identity"]["status"], checks)
+        self.assertEqual("SKIP", checks["runtime-provenance"]["status"])
+        self.assertIn("image ID", checks["runtime-provenance"]["detail"])
+        for changes in ({"version": "0.0.1"}, {"version": "  "}, {"version": None}, {"modelName": "Other"},
+                        {"provenance": {"sourceRevision": REVISION}}):
+            with self.subTest(changes):
+                checks = self.checks(model=model, info_changes=changes)
+                self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+        self.assertEqual("FAIL", self.checks(model=model, source_revision=REVISION)["runtime-identity"]["status"])
+
+    def test_a_released_model_without_provenance_fails_and_is_not_called_local_only(self):
+        """DeepRV has neither provenance nor releaseChannel="local"."""
+        model = REPOSITORY_ROOT / "inference-models" / "DeepRV"
+        for source_revision in (None, REVISION):
+            checks = self.checks(model=model, source_revision=source_revision)
+            self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+            self.assertIn("declares no provenance", checks["runtime-identity"]["detail"])
+            self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+
+    def test_an_older_container_is_checked_against_its_own_source(self):
+        """After a rollback the container is older than the checkout, and the model may have moved since."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model = root / "inference-models" / "DeepRV-CLIP"
+
+            def git(*arguments):
+                return subprocess.run(
+                    ("git", "-c", "user.name=t", "-c", "user.email=t@example.org", *arguments),
+                    cwd=root, check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            def commit(message):
+                git("add", "-A")
+                git("commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            def edit(path, change):
+                document = json.loads(path.read_text(encoding="utf-8"))
+                change(document)
+                path.write_text(json.dumps(document), encoding="utf-8")
+
+            git("init", "-q")
+            older = root / "model-examples" / "DeepRV-CLIP"
+            shutil.copytree(self.model, older)
+            info = older / "data" / "model_info.json"
+            edit(info, lambda document: document.update(version="0.9.0"))
+            openapi = older / "docs" / "openapi.json"
+            documented = openapi.read_text(encoding="utf-8")
+            edit(openapi, lambda document: document["paths"].pop("/inference/render-report"))
+            undocumented = commit("0.9.0 without the report example")
+            openapi.write_text(documented, encoding="utf-8")
+            released = commit("0.9.0")
+            (root / "inference-models").mkdir()
+            git("mv", "model-examples/DeepRV-CLIP", "inference-models/DeepRV-CLIP")
+            edit(model / "data" / "model_info.json", lambda document: document.update(version="1.0.0"))
+            commit("1.0.0")
+
+            def run(revision, **changes):
+                entry = catalog_entry(self.model, version="0.9.0", baseVersion="0.9.0",
+                                      provenance={"sourceRevision": revision})
+                served = {"version": "0.9.0", "provenance.sourceRevision": revision, **changes}
+                with served_model(self.model, info_changes=served) as url:
+                    evidence = VERIFY.container_evidence(model, url, entry)
+                return evidence["overall"], {check["name"]: check for check in evidence["checks"]}
+
+            with mock.patch.object(VERIFY, "REPOSITORY_ROOT", root), \
+                    mock.patch.object(VERIFY, "MODEL_ROOT", root / "inference-models"):
+                overall, checks = run(released)
+                self.assertEqual("PASS", overall, checks)
+                overall, checks = run(released, version="1.0.0")
+                self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                overall, checks = run(undocumented)
+                self.assertEqual("PASS_WITH_SKIPS", overall, checks)
+                self.assertIn("NOT CHECKED", checks["report-chain"]["detail"])
+                with self.assertRaisesRegex(VERIFY.VerificationError, "git fetch origin"):
+                    run("f" * 40)
+
+    def test_model_info_must_carry_the_idle_timeout_and_resources(self):
+        for changes in ({"resources": None}, {"resources.idleTimeoutSeconds": 0}, {"resources.peakMemoryMiB": 1}):
+            with self.subTest(changes):
+                self.assertEqual("FAIL", self.checks(info_changes=changes)["runtime-resources"]["status"])
+
+    def test_the_report_keys_follow_the_manifest_not_the_served_name(self):
+        """A misnamed DeepCORO-JEPA must still get the keys study-service adds to DeepCORO-JEPA."""
+        jepa = REPOSITORY_ROOT / "inference-models" / "DeepCORO-JEPA"
+        own = VERIFY.report_chain.example_result(jepa)
+        with served_model(jepa, info_changes={"modelName": "DeepCORO_JEPA"}, accepted_keys=tuple(own)) as url:
+            info = VERIFY.report_chain.served_model_info(url)
+            with self.assertRaisesRegex(VERIFY.report_chain.ReportChainError, "422"):
+                VERIFY.report_chain.check_report(url, info, jepa)
+
+    def test_a_report_declared_without_an_endpoint_or_the_reverse_fails(self):
+        self.assertEqual("FAIL", self.checks(info_changes={"capabilities": {}})["report-chain"]["status"])
+        with mock.patch.object(VERIFY.report_chain, "has_report_endpoint", return_value=False):
+            self.assertEqual("FAIL", self.checks()["report-chain"]["status"])
+            static = VERIFY.check_result("report-contract", lambda: VERIFY.validate_report_contract(self.model))
+            self.assertEqual("FAIL", static["status"])
+            self.assertEqual("SKIP", self.checks(info_changes={"capabilities": {}})["report-chain"]["status"])
+
+    def test_a_container_that_does_not_answer_fails(self):
+        checks = VERIFY.served_model_checks(
+            self.model, "http://127.0.0.1:9/api", lambda: VERIFY.expected_identity(self.model, None, REVISION))
+        self.assertEqual({"FAIL"}, {check["status"] for check in checks})
+
+    def test_image_mode_reports_the_served_checks_without_a_container(self):
+        with (
+            mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
+            mock.patch.object(VERIFY, "run_command"),
+        ):
+            evidence = VERIFY.image_evidence(self.model, "heartwisehub/deeprv-clip:latest", 1)
+        statuses = {check["name"]: check["status"] for check in evidence["checks"]}
+        self.assertEqual("FAIL", statuses["report-chain"])
+        self.assertEqual("FAIL", statuses["runtime-identity"])
+
+    def test_image_mode_compares_outputs_only_when_the_model_declares_the_block(self):
+        def names(manifest=None):
+            load = VERIFY.load_json_object
+            with (
+                mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
+                mock.patch.object(VERIFY, "run_command"),
+                mock.patch.object(VERIFY, "load_json_object",
+                                  side_effect=lambda path: copy.deepcopy(manifest) if manifest else load(path)),
+            ):
+                evidence = VERIFY.image_evidence(self.model, "heartwisehub/deeprv-clip:latest", 1)
+            return {check["name"]: check["status"] for check in evidence["checks"]}
+
+        self.assertNotIn("same-outputs", names())
+        manifest = json.loads((self.model / "data" / "model_info.json").read_text(encoding="utf-8"))
+        manifest["provenance"]["sameOutputsAs"] = {"version": "1.0.0", "checkedFor": manifest["version"]}
+        self.assertEqual("FAIL", names(manifest)["same-outputs"])
+
+    def test_the_served_same_outputs_block_must_be_the_expected_one(self):
+        block = {"version": "1.0.0", "checkedFor": "1.0.1"}
+        plain = VERIFY.expected_identity(self.model, None, REVISION)
+        declared = {**plain, "provenance": {**plain["provenance"], "sameOutputsAs": block}}
+        check = VERIFY.report_chain.check_identity
+        check(declared, declared)
+        for served, expected in ((plain, declared), (declared, plain)):
+            with self.assertRaisesRegex(VERIFY.report_chain.ReportChainError, "sameOutputsAs"):
+                check(served, expected)
+
+    def test_release_refuses_an_image_whose_report_or_resources_are_wrong(self):
+        probe = VERIFY.RELEASE.runtime_probe(self.model)
+        with served_model(self.model) as url:
+            probe(url)
+        for served in ({"accepted_keys": ("predictions",)}, {"info_changes": {"resources.idleTimeoutSeconds": 0}},
+                       {"info_changes": {"resources": None}}):
+            with self.subTest(served), served_model(self.model, **served) as url:
+                with self.assertRaises(VERIFY.RELEASE.ReleaseError):
+                    probe(url)
+
+    def test_every_report_model_meets_the_static_report_contract(self):
+        for directory in VERIFY.report_chain.report_models():
+            with self.subTest(directory.name):
+                self.assertIn("predictions", VERIFY.validate_report_contract(directory))
 
 
 if __name__ == "__main__":

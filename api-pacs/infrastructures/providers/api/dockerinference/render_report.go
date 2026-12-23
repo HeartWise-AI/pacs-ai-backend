@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	types "api-pacs/infrastructures/providers/api/dockerinference/types"
@@ -21,7 +22,47 @@ var renderReportClient = &http.Client{
 	},
 }
 
-// RenderReport posts a stored JSON-mode result to POST /api/inference/render-report.
+// inputQCSchemaPrefix starts the "schema" of the input QC summary that study-service
+// adds to a stored result (cardio-agent study-service/src/services/input_qc.py).
+const inputQCSchemaPrefix = "pacs-ai-input-qc-"
+
+// withoutInputQC returns the stored result as the model wrote it. study-service
+// adds a top-level "qc" summary to the result of every model with a QC policy;
+// models accept only their own keys and refuse the report otherwise. A "qc" of
+// any other kind belongs to the model and stays. The stored result is unchanged.
+func withoutInputQC(result json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(result, &fields) != nil {
+		return result
+	}
+	var qc struct {
+		Schema string `json:"schema"`
+	}
+	if json.Unmarshal(fields["qc"], &qc) != nil || !strings.HasPrefix(qc.Schema, inputQCSchemaPrefix) {
+		return result
+	}
+	delete(fields, "qc")
+	stripped, err := json.Marshal(fields)
+	if err != nil {
+		return result
+	}
+	return stripped
+}
+
+// reportLanguage returns the language to ask the model for, "en" or "fr", from a
+// language tag ("fr-CA" is "fr"). Anything else is "": the model then draws its
+// default report, and no text of the user request reaches the model URL.
+func reportLanguage(tag string) string {
+	code, _, _ := strings.Cut(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(tag)), "_", "-"), "-")
+	if code == "en" || code == "fr" {
+		return code
+	}
+	return ""
+}
+
+// RenderReport posts a stored JSON-mode result to POST /api/inference/render-report,
+// without the input QC summary study-service added to it, and asks for the report
+// in request.Language when it is one of reportLanguage.
 // Only Content-Type is sent: no Authorization or cookie from the user request.
 func (d *DockerInferenceAPI) RenderReport(
 	ctx context.Context,
@@ -36,6 +77,10 @@ func (d *DockerInferenceAPI) RenderReport(
 	if err != nil {
 		return types.RenderReportResponse{}, err
 	}
+	if language := reportLanguage(request.Language); language != "" {
+		url += "?language=" + language
+	}
+	request.Result = withoutInputQC(request.Result)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return types.RenderReportResponse{}, err

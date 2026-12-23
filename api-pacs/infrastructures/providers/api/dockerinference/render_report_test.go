@@ -43,6 +43,83 @@ func TestRenderReportPostsOnlyStoredResultWithoutCredentials(t *testing.T) {
 	}
 }
 
+// The language goes in the query, which a model without a language option ignores;
+// the body keeps its single key, because models refuse any other one.
+func TestRenderReportAsksForAKnownLanguageOnly(t *testing.T) {
+	const stored = `{"predictions":{}}`
+	var gotQuery, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := io.ReadAll(r.Body)
+		gotQuery, gotBody = r.URL.RawQuery, string(payload)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"htmlBase64":"PGgxPg=="}}`))
+	}))
+	defer server.Close()
+
+	for language, want := range map[string]string{
+		"": "", "fr": "language=fr", "en": "language=en", "fr-CA": "language=fr", " EN_us ": "language=en",
+		"es": "", "french": "", "test-LNG": "", "fr&x=1": "", "../fr": "",
+	} {
+		_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(context.Background(), testContainerName,
+			types.RenderReportRequest{Result: json.RawMessage(stored), Language: language}, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotQuery != want || gotBody != `{"result":`+stored+`}` {
+			t.Fatalf("language %q: query=%q body=%s", language, gotQuery, gotBody)
+		}
+	}
+}
+
+// Results of models with a QC policy (CathEF-CLIP, DeepRV-CLIP since 2026-12-19)
+// carry study-service's "qc" summary; the models refuse any key they did not write.
+func TestRenderReportSendsTheResultWithoutTheInputQCSummary(t *testing.T) {
+	const own = `"diagnosis":"<strong>58.0 %</strong>","modelRecommendations":{"en":"a","fr":"é","presentable":true},"predictions":{"LVEF":{"unit":"%","value":58.0},"n":12345678901234567890}`
+	const summary = `{"schema":"pacs-ai-input-qc-v1","policyVersion":"p-1","evaluated":2,"passed":1,"excluded":1,"outcome":"partial","series":[{"index":0,"passed":true,"reasons":[]}]}`
+	tests := []struct{ name, stored, want string }{
+		{"summary removed", `{` + own + `,"qc":` + summary + `}`, `{` + own + `}`},
+		{"later schema version removed", `{"predictions":{},"qc":{"schema":"pacs-ai-input-qc-v2"}}`, `{"predictions":{}}`},
+		{"no summary", `{` + own + `}`, `{` + own + `}`},
+		{"nested qc kept", `{"predictions":{"qc":` + summary + `}}`, `{"predictions":{"qc":` + summary + `}}`},
+		{"the model's own qc kept", `{"predictions":{},"qc":{"score":1}}`, `{"predictions":{},"qc":{"score":1}}`},
+		{"qc that is not an object kept", `{"predictions":{},"qc":"passed"}`, `{"predictions":{},"qc":"passed"}`},
+		{"null qc kept", `{"predictions":{},"qc":null}`, `{"predictions":{},"qc":null}`},
+		{"not an object", `[1,2]`, `[1,2]`},
+		{"another schema kept", `{"predictions":{},"qc":{"schema":"other-qc-v1"}}`, `{"predictions":{},"qc":{"schema":"other-qc-v1"}}`},
+		{"schema that only contains the prefix kept", `{"predictions":{},"qc":{"schema":"x-pacs-ai-input-qc-v1"}}`, `{"predictions":{},"qc":{"schema":"x-pacs-ai-input-qc-v1"}}`},
+		{"numeric schema kept", `{"predictions":{},"qc":{"schema":123}}`, `{"predictions":{},"qc":{"schema":123}}`},
+		{"list schema kept", `{"predictions":{},"qc":{"schema":["pacs-ai-input-qc-v1"]}}`, `{"predictions":{},"qc":{"schema":["pacs-ai-input-qc-v1"]}}`},
+		{"null result", `null`, `null`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent types.RenderReportRequest
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("body: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"success":true,"data":{"htmlBase64":"PGgxPg=="}}`))
+			}))
+			defer server.Close()
+			stored := json.RawMessage(tt.stored)
+
+			_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(context.Background(), testContainerName,
+				types.RenderReportRequest{Result: stored}, 1024)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The wire form escapes <, > and &: undo it to compare the numbers and texts as stored.
+			got := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace(string(sent.Result))
+			if got != tt.want {
+				t.Fatalf("sent %s, want %s", got, tt.want)
+			}
+			if string(stored) != tt.stored {
+				t.Fatalf("the stored result was changed: %s", stored)
+			}
+		})
+	}
+}
+
 func TestRenderReportMapsStatusesAndEnforcesSizeCap(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

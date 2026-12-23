@@ -3,6 +3,8 @@
 PACS-AI is the authority for the artifact currently registered for each tenant.
 DockerHub tags and study-service code pins are not deployment evidence.
 
+To carry out a deployment, follow [Deploying a model on a site](deploying-on-a-site.md).
+
 `GET /internal/v1/inference/deployments` requires the existing trusted
 `STUDY_SERVICE_CALLBACK_TOKEN`. Its version-1 snapshot contains `revision` and
 `models`; each entry carries `tenantId`, `registrationId`, `modelName`,
@@ -39,9 +41,65 @@ must contain the exact `READY` identity for that tenant and registration, includ
 the new container, model name and version, catalog version, digest and local image.
 The HTTP request has a 15-second timeout within a 30-second confirmation deadline.
 
-Stale or unavailable discovery triggers activation rollback. Jobs return to their
-original routing and run states after the previous registration is restored. If
-that restoration fails, jobs stay paused and the operation reports rollback failure.
+Only running jobs need this confirmation. When every linked job was stopped, nothing
+resumes, and the jobs are re-pointed without asking study-service. When one was
+running, the API asks study-service for a refresh before it pauses the jobs, and again
+before it drains the live model. A study-service with managed discovery disabled
+answers 409: it routes by its static configuration and would refuse the new version.
+The deployment then fails at `drain_active` with the model and the jobs as they were.
+On such an installation, stop the linked jobs, deploy, update the study-service
+configuration, then start the jobs.
+
+Stale or unavailable discovery after the switch triggers activation rollback. Jobs
+return to their original routing and run states after the previous registration is
+restored, with the snapshot it had, complete or not. If that restoration fails, jobs
+stay paused and the operation reports rollback failure. The API log names the failed
+step (`event=rollback_step_failed`).
+
+## How a rollback ends
+
+A rollback first restores the registration, when the switch had replaced it. If that
+fails, nothing else is changed: the registration names the candidate, the candidate
+keeps answering direct requests, the jobs stay paused, and the next deployment of the
+model starts from the candidate.
+
+Then the model manager ends the rollback in one step (`RestorePredecessor`). It gives
+the candidate up: admission to it is closed for good, the request it admitted is
+awaited, and the model is unloaded. While it waits it holds the candidate's drain
+gate, so no other request or sweep unloads the candidate in between. It then reopens
+the previous container. The previous container is not loaded again by the rollback:
+the first request loads it, after unloading whatever an uncertain step left behind.
+No failed unload or load can keep the previous container closed.
+
+The linked jobs are then given back with the routing they had, and the pause record
+is consumed. A job that was stopped is stopped again in every case. A job that was
+running starts again only when the previous container admits requests.
+
+| What happened | Previous container | Candidate | Linked jobs | Operation |
+| --- | --- | --- | --- | --- |
+| Candidate unloaded | admits requests | closed, no memory, container removed | given back with their original status | `ROLLED_BACK` |
+| Candidate could not be unloaded | admits requests | closed; its reservation is taken by the next request that needs the memory (retried every minute), by the idle sweep, or dropped once the container is gone; container kept | given back with their original status | `FAILED`, rollback error |
+| Candidate still busy after `RollbackTimeout` | closed until the candidate is idle, then reopened by the manager without a restart | closed; its memory can be taken as soon as it is idle; container kept | stopped jobs are stopped again, running jobs stay `PAUSED_FOR_DEPLOY` | `FAILED`, rollback error |
+
+The third case is logged as `event=rollback_step_failed step=restore_predecessor`
+and `event=ingestion_jobs_left_paused jobs=N`, and by the manager as
+`rollback: candidate=… is still busy` and later `predecessor=… admits requests again`.
+A request is bounded by the manager's queue and operation timeouts, so the wait ends.
+A candidate whose process never answers is ended by stopping its container. Until the
+candidate is idle, the previous container cannot be drained, replaced or loaded by
+another deployment or by a manual stop or restart.
+
+A job left paused is resumed by an administrator (Start or Stop on the job, logged
+as `event=abandoned_pause_released`) or by the next deployment of the model that
+succeeds, which re-points it and gives it the status it had before the first pause.
+A deployment that fails gives such a job back as it found it, still paused: it does
+not start a job that an earlier rollback had to leave paused.
+
+A deployment also deletes the pause records earlier deployments of the same
+registration left in `model_deployment_ingestion_pauses`
+(`event=superseded_ingestion_pauses_dropped`). Such a record remains when the
+registration could not be restored or the jobs could not be given back, and
+would otherwise keep an old container from being retired.
 Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
 and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
 Deployments with no linked jobs continue to use periodic discovery.
@@ -74,7 +132,8 @@ If any job has changed since the pause or the active deployment cannot be verifi
 the operation requests operator review. Compare the registration and container
 with the snapshot in `model_deployment_ingestion_pauses` for the operation ID.
 Check the current jobs and outstanding processing before manually resolving
-the affected set. Retain unresolved records until that review is complete.
+the affected set. Retain unresolved records until that review is complete: the
+next deployment of the same registration deletes them.
 Do not roll back the migration with outstanding pauses. Operations interrupted
 before this migration have no saved job state to recover.
 

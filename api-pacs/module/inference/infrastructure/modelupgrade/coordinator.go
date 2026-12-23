@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +110,10 @@ type CoordinatorConfig struct {
 	AllowCandidateDeployments bool
 	// ConfirmDeployment checks study-service discovery before linked jobs resume.
 	ConfirmDeployment func(context.Context, entity.ActiveDeployment) error
-	Retention *PredecessorRetention
+	// CheckDiscovery asks study-service, before the model is drained, whether
+	// ConfirmDeployment can succeed at all. Its discovery may be disabled.
+	CheckDiscovery func(context.Context) error
+	Retention      *PredecessorRetention
 	// The offline GPU migration owns the stop, network changes and rollback.
 	ExternalPredecessorCleanup bool
 	// NameHandOverTimeout bounds the name hand-over that ends a move,
@@ -139,6 +143,10 @@ type UpgradeManager interface {
 	ReplaceDrained(string, string) error
 	PrepareBlocked(context.Context, string) error
 	Unblock(string) error
+	// RestorePredecessor ends a rollback in one manager step: the candidate is
+	// given up and the previous container admits requests again. It reports
+	// whether the previous container admits requests.
+	RestorePredecessor(ctx context.Context, predecessorID, candidateID string) (bool, error)
 }
 
 type UpgradeModelReader interface {
@@ -160,9 +168,12 @@ type UpgradeRegistrationRepository interface {
 
 type LinkedIngestionJobPropagator interface {
 	LoadPaused(context.Context, string) (*IngestionJobPropagationPlan, error)
+	HasRunningJobs(context.Context, IngestionJobPropagationRequest) (bool, error)
 	PrepareAndDrain(context.Context, IngestionJobPropagationRequest) (*IngestionJobPropagationPlan, error)
 	Activate(context.Context, *IngestionJobPropagationPlan) (int, error)
-	Restore(context.Context, *IngestionJobPropagationPlan) error
+	// Restore ends the pause without the switch. With resumeRunning false the
+	// jobs that were running stay paused.
+	Restore(ctx context.Context, plan *IngestionJobPropagationPlan, resumeRunning bool) error
 }
 
 type UpgradeCoordinator struct {
@@ -488,8 +499,8 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	if err = reportUpgradeStage(ctx, request, UpgradeStageDrain); err != nil {
 		return UpgradeResult{}, upgradeFailure(UpgradeStageDrain, err, coordinator.removeCandidate(ctx, candidateID))
 	}
-	drainCtx, cancelDrain := context.WithTimeout(ctx, coordinator.config.DrainTimeout)
 	var ingestionPlan *IngestionJobPropagationPlan
+	var propagation IngestionJobPropagationRequest
 	if coordinator.ingestionJobs != nil {
 		// Moves keep the same image/version but still create a new container_id.
 		// Linked jobs must be re-pointed or they keep routing to the drained one.
@@ -501,16 +512,44 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			snapshot.ContainerID = registered.ContainerID
 			previous = &snapshot
 		}
-		ingestionPlan, err = coordinator.ingestionJobs.PrepareAndDrain(drainCtx, IngestionJobPropagationRequest{
+		propagation = IngestionJobPropagationRequest{
 			OperationID: request.OperationID, RequireRefresh: coordinator.config.ConfirmDeployment != nil,
 			TenantID: request.TenantID, RegistrationID: request.ModelID,
 			Previous: previous, Target: deployment,
-		})
+		}
+		// Ask before any job is paused: a site whose discovery is disabled then
+		// has nothing to restore, even if the API restarts now.
+		running := false
+		if coordinator.config.CheckDiscovery != nil {
+			running, err = coordinator.ingestionJobs.HasRunningJobs(ctx, propagation)
+		}
+		if err == nil && running {
+			err = coordinator.checkDiscovery(ctx, request)
+		}
+		if err != nil {
+			return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, coordinator.removeCandidate(ctx, candidateID))
+		}
+	}
+	drainCtx, cancelDrain := context.WithTimeout(ctx, coordinator.config.DrainTimeout)
+	if coordinator.ingestionJobs != nil {
+		ingestionPlan, err = coordinator.ingestionJobs.PrepareAndDrain(drainCtx, propagation)
 		if err != nil {
 			cancelDrain()
 			return UpgradeResult{}, upgradeRollbackFailure(
 				UpgradeStageDrain, err, coordinator.removeCandidate(ctx, candidateID),
 			)
+		}
+		// Ask again before the live model is drained: draining the jobs can take
+		// minutes, a job may have been started meanwhile, and after the switch
+		// the same answer costs a full rollback.
+		if ingestionPlan.resumesJobs() {
+			if err = coordinator.checkDiscovery(ctx, request); err != nil {
+				cancelDrain()
+				return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, errors.Join(
+					coordinator.removeCandidate(ctx, candidateID),
+					coordinator.restoreIngestionJobs(ctx, ingestionPlan, true),
+				))
+			}
 		}
 	}
 	if request.Automatic {
@@ -527,7 +566,7 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			// Admission was never closed, so there is nothing to reopen.
 			rollbackErr := errors.Join(
 				coordinator.removeCandidate(ctx, candidateID),
-				coordinator.restoreIngestionJobs(ctx, ingestionPlan),
+				coordinator.restoreIngestionJobs(ctx, ingestionPlan, true),
 			)
 			return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, rollbackErr)
 		}
@@ -535,59 +574,32 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		err = coordinator.manager.BlockAndDrain(drainCtx, registered.ContainerID)
 	}
 	cancelDrain()
+	// From here on the registered container is closed or drained. Every failure
+	// ends the same way; the registration has not changed yet.
+	rollback := func() error {
+		return coordinator.returnToPredecessor(ctx, request, registered.ContainerID, candidateID, bootstrapMissing, false, ingestionPlan)
+	}
 	if err != nil {
-		rollbackErr := errors.Join(
-			coordinator.manager.Unblock(registered.ContainerID),
-			coordinator.removeCandidate(ctx, candidateID),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, rollbackErr)
+		// Nothing replaced the container yet: it reopens even if it was missing,
+		// and the candidate never reached the manager.
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err,
+			coordinator.returnToPredecessor(ctx, request, registered.ContainerID, candidateID, false, true, ingestionPlan))
 	}
 	if err = reportUpgradeStage(ctx, request, UpgradeStagePrepare); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStagePrepare, err, rollback())
 	}
 	if err = coordinator.manager.ReplaceDrained(registered.ContainerID, candidateID); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, false, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStagePrepare, err, rollback())
 	}
 	if err = coordinator.manager.PrepareBlocked(ctx, candidateID); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStagePrepare, err, rollback())
 	}
 	if err = coordinator.verifyPreparedCandidate(ctx, validated); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStagePrepare, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStagePrepare, err, rollback())
 	}
 
 	if err = reportUpgradeStage(ctx, request, UpgradeStageActivate); err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollback())
 	}
 	previous, err := coordinator.registrations.ReplaceInferenceModelRegistration(ctx, repositoryTypes.ReplaceInferenceModelRegistration{
 		ID: request.ModelID, TenantID: request.TenantID,
@@ -595,18 +607,12 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 		Deployment: deployment, KeepsRunningImage: running != nil,
 	})
 	if err != nil {
-		rollbackErr := errors.Join(
-			coordinator.rollbackBeforeActivation(ctx, registered.ContainerID, candidateID, true, bootstrapMissing),
-			coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-		)
-		return UpgradeResult{}, upgradeRollbackFailure(
-			UpgradeStageActivate, err, coordinator.cleanupAfterRollback(ctx, candidateID, rollbackErr),
-		)
+		return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageActivate, err, rollback())
 	}
 	updatedIngestionJobs := 0
 	err = coordinator.manager.Unblock(candidateID)
 	if err == nil && ingestionPlan != nil {
-		if confirm := coordinator.config.ConfirmDeployment; confirm != nil && len(ingestionPlan.Jobs) > 0 {
+		if confirm := coordinator.config.ConfirmDeployment; confirm != nil && ingestionPlan.resumesJobs() {
 			err = coordinator.confirmLinkedDeployment(ctx, request.TenantID, request.ModelID, deployment)
 		}
 		if err == nil {
@@ -655,16 +661,32 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 	return result, nil
 }
 
+// checkDiscovery has its own deadline, whatever the drain has used.
+func (coordinator *UpgradeCoordinator) checkDiscovery(ctx context.Context, request UpgradeRequest) error {
+	if coordinator.config.CheckDiscovery == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := coordinator.config.CheckDiscovery(ctx)
+	if err != nil {
+		log.Printf("[model-deployment] event=discovery_unavailable deployment_id=%s model_id=%s reason=%q",
+			request.OperationID, request.ModelID, "study-service cannot confirm the new version for the running ingestion jobs")
+	}
+	return err
+}
+
 func (coordinator *UpgradeCoordinator) restoreIngestionJobs(
 	ctx context.Context,
 	plan *IngestionJobPropagationPlan,
+	resumeRunning bool,
 ) error {
 	if coordinator.ingestionJobs == nil || plan == nil {
 		return nil
 	}
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
-	return coordinator.ingestionJobs.Restore(rollbackCtx, plan)
+	return coordinator.ingestionJobs.Restore(rollbackCtx, plan, resumeRunning)
 }
 
 func reportUpgradeStage(ctx context.Context, request UpgradeRequest, stage UpgradeStage) error {
@@ -692,6 +714,9 @@ func validateCatalogCandidate(version entity.InferenceModelVersion, candidate Va
 		candidateProvenance.WeightsPath != catalogProvenance.WeightsPath ||
 		candidateProvenance.WeightsSHA256 != catalogProvenance.WeightsSHA256 {
 		return fmt.Errorf("%w: candidate provenance does not match the selected catalog version", ErrCandidateContract)
+	}
+	if !reflect.DeepEqual(registeredProvenance(candidateProvenance).SameOutputsAs, catalogProvenance.SameOutputsAs) {
+		return fmt.Errorf("%w: candidate provenance.sameOutputsAs does not match the selected catalog version", ErrCandidateContract)
 	}
 	return nil
 }
@@ -721,20 +746,6 @@ func (coordinator *UpgradeCoordinator) endUpgrade(key string) {
 	coordinator.inFlightMu.Unlock()
 }
 
-// cleanupAfterRollback removes a candidate only after the manager has
-// confirmed that the old deployment is restored. Otherwise the container is
-// deliberately retained as evidence and for explicit recovery.
-func (coordinator *UpgradeCoordinator) cleanupAfterRollback(
-	ctx context.Context,
-	candidateID string,
-	rollbackErr error,
-) error {
-	if rollbackErr != nil {
-		return rollbackErr
-	}
-	return coordinator.removeCandidate(ctx, candidateID)
-}
-
 func (coordinator *UpgradeCoordinator) verifyPreparedCandidate(ctx context.Context, candidate ValidatedCandidate) error {
 	runtime, err := coordinator.api.GetModelRuntime(ctx, candidate.ContainerName)
 	if err != nil {
@@ -749,33 +760,63 @@ func (coordinator *UpgradeCoordinator) verifyPreparedCandidate(ctx context.Conte
 	return nil
 }
 
-func (coordinator *UpgradeCoordinator) rollbackBeforeActivation(
-	ctx context.Context,
-	oldContainerID, candidateID string,
-	candidateTracked bool,
-	bootstrapMissing bool,
-) error {
-	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
-	defer cancel()
-	if candidateTracked {
-		if err := coordinator.manager.BlockAndDrain(rollbackCtx, candidateID); err != nil {
-			return err
-		}
-		if err := coordinator.manager.ReplaceDrained(candidateID, oldContainerID); err != nil {
-			return err
-		}
-	}
-	if bootstrapMissing {
-		// The legacy container was already gone. Restore its blocked manager
-		// tombstone instead of pretending it can be prepared and admitted.
+// rollbackStepFailed logs where a rollback failed: the operation only records
+// that it did.
+func rollbackStepFailed(request UpgradeRequest, step string, err error) error {
+	if err == nil {
 		return nil
 	}
-	if err := coordinator.manager.PrepareBlocked(rollbackCtx, oldContainerID); err != nil {
-		return err
-	}
-	return coordinator.manager.Unblock(oldContainerID)
+	log.Printf("[model-deployment] event=rollback_step_failed deployment_id=%s model_id=%s step=%s err=%v",
+		request.OperationID, request.ModelID, step, err)
+	return fmt.Errorf("%s: %w", step, err)
 }
 
+// returnToPredecessor ends every rollback once the registration names the
+// previous container (again). The manager gives the candidate up and reopens
+// the previous container in one step, which no failed unload or load can
+// stop. The candidate container is removed only when the manager step
+// succeeded, or when the candidate never reached the manager (candidateUnused);
+// otherwise it is kept as evidence.
+//
+// The linked jobs get back the status they had, with one exception: a job
+// that was RUNNING stays paused when the previous container does not admit
+// requests, because every study it sent would be refused. That happens when
+// the candidate is still busy at the end of RollbackTimeout. The manager then
+// reopens the previous container by itself once the candidate is idle, and
+// the job waits for an administrator's Start or the next deployment of the
+// model that succeeds. Jobs that were stopped are given back in every case.
+func (coordinator *UpgradeCoordinator) returnToPredecessor(
+	ctx context.Context,
+	request UpgradeRequest,
+	oldContainerID, candidateID string,
+	bootstrapMissing, candidateUnused bool,
+	ingestionPlan *IngestionJobPropagationPlan,
+) error {
+	predecessorID := oldContainerID
+	if bootstrapMissing {
+		// The legacy container was already gone: its tombstone stays closed
+		// instead of pretending it can be admitted.
+		predecessorID = ""
+	}
+	managerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
+	admitting, managerErr := coordinator.manager.RestorePredecessor(managerCtx, predecessorID, candidateID)
+	cancel()
+	managerErr = rollbackStepFailed(request, "restore_predecessor", managerErr)
+	var removeErr error
+	if managerErr == nil || candidateUnused {
+		removeErr = rollbackStepFailed(request, "remove_candidate", coordinator.removeCandidate(ctx, candidateID))
+	}
+	resumeRunning := admitting || bootstrapMissing
+	var pausedErr error
+	if !resumeRunning && ingestionPlan.resumesJobs() {
+		// Restore logs event=ingestion_jobs_left_paused with their number.
+		pausedErr = errors.New("running ingestion jobs were left paused: the previous container does not admit requests yet")
+	}
+	return errors.Join(managerErr, removeErr, pausedErr,
+		rollbackStepFailed(request, "restore_ingestion_jobs", coordinator.restoreIngestionJobs(ctx, ingestionPlan, resumeRunning)))
+}
+
+// rollbackActivated undoes a switch whose registration was already replaced.
 func (coordinator *UpgradeCoordinator) rollbackActivated(
 	ctx context.Context,
 	request UpgradeRequest,
@@ -785,37 +826,20 @@ func (coordinator *UpgradeCoordinator) rollbackActivated(
 	bootstrapMissing bool,
 	ingestionPlan *IngestionJobPropagationPlan,
 ) error {
-	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
-	defer cancel()
-	if err := coordinator.manager.BlockAndDrain(rollbackCtx, candidateID); err != nil {
-		return err
-	}
-	if err := coordinator.manager.ReplaceDrained(candidateID, registered.ContainerID); err != nil {
-		return err
-	}
-	if !bootstrapMissing {
-		if err := coordinator.manager.PrepareBlocked(rollbackCtx, registered.ContainerID); err != nil {
-			return err
-		}
-	}
-	if err := coordinator.registrations.RestoreInferenceModelRegistration(rollbackCtx, repositoryTypes.RestoreInferenceModelRegistration{
+	// The registration comes first and does not depend on the manager. While it
+	// names the candidate, the candidate keeps serving and the jobs stay
+	// paused: an uncertain rollback is left for the next deployment.
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
+	err := coordinator.registrations.RestoreInferenceModelRegistration(restoreCtx, repositoryTypes.RestoreInferenceModelRegistration{
 		ID: request.ModelID, TenantID: request.TenantID,
 		ExpectedContainerID: candidate.ContainerID, ExpectedImageReference: candidate.ImageReference,
 		Previous: previous,
-	}); err != nil {
-		return err
+	})
+	cancel()
+	if err != nil {
+		return rollbackStepFailed(request, "restore_registration", err)
 	}
-	if !bootstrapMissing {
-		if err := coordinator.manager.Unblock(registered.ContainerID); err != nil {
-			return err
-		}
-	}
-	// Resume the original jobs only after the old registration is restored.
-	// An uncertain rollback must leave them paused for reconciliation.
-	return errors.Join(
-		coordinator.removeCandidate(rollbackCtx, candidateID),
-		coordinator.restoreIngestionJobs(ctx, ingestionPlan),
-	)
+	return coordinator.returnToPredecessor(ctx, request, registered.ContainerID, candidateID, bootstrapMissing, false, ingestionPlan)
 }
 
 func (coordinator *UpgradeCoordinator) removeCandidate(ctx context.Context, candidateID string) error {

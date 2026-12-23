@@ -78,7 +78,8 @@ This operation:
 4. builds the semantic-version tag without creating `latest`;
 5. inspects the local image labels and independently re-hashes the packaged checkpoint;
 6. starts a temporary container and compares `/inference/model-info` with the release inputs;
-7. writes build evidence without a registry digest.
+7. compares the image with the earlier release, if the manifest declares `provenance.sameOutputsAs`;
+8. writes build evidence without a registry digest.
 
 `Dockerfile.local` is a development-only path for weights already present on disk. It must verify those bytes before use, carry the `ai.heartwise.release.channel=local` label, and use a visibly local tag. It is never accepted by `release-model.py` and must not publish an official version.
 
@@ -106,7 +107,7 @@ The workflow obtains the Docker repository from `.github/model-image-repositorie
 The protected `model-release` environment provides manual approval. The workflow refuses commits not reachable from `origin/master` and refuses to overwrite an existing semantic-version tag. It then runs:
 
 ```text
-preflight -> build -> inspect -> runtime check -> push version -> resolve digest -> evidence
+preflight -> build -> inspect -> runtime and report check -> push version -> resolve digest -> evidence
 ```
 
 The versioned image and immutable digest are authoritative. `latest`, when explicitly requested, is only a convenience alias and is never recorded as deployment identity. After publication, the workflow sends the verified release evidence to the catalog API. This creates an immutable, idempotent Firestore catalog entry; it does not deploy the image.
@@ -147,7 +148,8 @@ The workflow uploads `model-release-evidence.json` and includes it in the job su
 - checkpoint path and SHA-256;
 - versioned image reference and local image ID;
 - resolved registry digest and immutable image reference;
-- GitHub actor and workflow run identity.
+- GitHub actor and workflow run identity;
+- `sameOutputsAs` and the result of its check, when the model declares it;
 - release channel, intended stable version, source branch, pull request, and whether an existing image was reused.
 
 It never records a token, password, secret path, or secret value. If catalog registration must be retried independently, download the evidence artifact and run `scripts/register-model-release.py` with the protected catalog URL and credential file. The operation is idempotent for the same artifact and rejects conflicting metadata. Pass `--api-url` with the instance's API path prefix (for example `https://<host>/api` when nginx serves the backend under `/api`). A backend certificate signed by a private CA needs `--ca-file <ca.pem>`; `--insecure` skips TLS verification and is only for an expired certificate on a trusted network.
@@ -170,7 +172,7 @@ During development, use disposable local tags and local BuildKit secrets. Before
 4. add its unique approved Docker Hub repository to `.github/model-image-repositories.json`;
 5. make the official Dockerfile consume all required `PACS_AI_*` arguments;
 6. make the downloader pin and verify the supplied artifact;
-7. measure resources and run startup and inference tests;
+7. measure resources, run startup and inference tests, and go through [Before you ship a model image](../inference-models/README.md#before-you-ship-a-model-image);
 8. merge the reviewed code, then manually approve the official release.
 
-Publication adds the immutable artifact to the version catalog but does not replace a running PACS-AI model. Initial registration remains a separate controlled operation. For an existing registration, an owner or administrator selects any available catalog version in Workspace Settings. PACS-AI validates and activates that exact artifact transactionally; failed activation automatically restores the previous deployment, and selecting an older available version performs a deliberate rollback.
+Publication adds the immutable artifact to the version catalog but does not replace a running PACS-AI model. Initial registration remains a separate controlled operation. For an existing registration, an owner or administrator selects any available catalog version in Workspace Settings. PACS-AI validates and activates that exact artifact transactionally; failed activation automatically restores the previous deployment, and selecting an older available version performs a deliberate rollback. The checks before and after it are in [Deploying a model on a site](deploying-on-a-site.md).

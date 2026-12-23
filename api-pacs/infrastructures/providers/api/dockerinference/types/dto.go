@@ -61,13 +61,46 @@ type ModelProvenance struct {
 	ModelRevision    string  `json:"modelRevision"`
 	WeightsPath      string  `json:"weightsPath"`
 	WeightsSHA256    string  `json:"weightsSha256"`
+	// SameOutputsAs is optional and passed on unchanged: cardio-agent decides
+	// what it is worth (docs/model-provenance-contract.md).
+	SameOutputsAs *SameOutputsAs `json:"sameOutputsAs,omitempty"`
+}
+
+// SameOutputsAs names an earlier release whose JSON results this one repeats
+// exactly. CheckedFor is the version the release check compared.
+type SameOutputsAs struct {
+	Version    string `json:"version"`
+	CheckedFor string `json:"checkedFor"`
 }
 
 var (
 	gitRevisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	repositoryPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	sha256Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	versionPattern     = regexp.MustCompile(
+		`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`,
+	)
 )
+
+func (same *SameOutputsAs) UnmarshalJSON(data []byte) error {
+	type sameOutputsAsAlias SameOutputsAs
+
+	var decoded sameOutputsAsAlias
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return fmt.Errorf("provenance.sameOutputsAs: %w", err)
+	}
+	*same = SameOutputsAs(decoded)
+	return same.Validate()
+}
+
+func (same SameOutputsAs) Validate() error {
+	if !versionPattern.MatchString(same.Version) || !versionPattern.MatchString(same.CheckedFor) {
+		return fmt.Errorf("provenance.sameOutputsAs must contain version and checkedFor as semantic versions")
+	}
+	return nil
+}
 
 func (provenance *ModelProvenance) UnmarshalJSON(data []byte) error {
 	type modelProvenanceAlias ModelProvenance
@@ -85,7 +118,12 @@ func (provenance *ModelProvenance) UnmarshalJSON(data []byte) error {
 		"weightsPath",
 		"weightsSha256",
 	}
-	allowedFields := make(map[string]struct{}, len(requiredFields))
+	allowedFields := map[string]struct{}{"sameOutputsAs": {}}
+	// A pointer field is left nil by an explicit null without reaching its own
+	// UnmarshalJSON.
+	if raw, present := fields["sameOutputsAs"]; present && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return fmt.Errorf("provenance.sameOutputsAs must be omitted or contain a complete object")
+	}
 	for _, field := range requiredFields {
 		allowedFields[field] = struct{}{}
 		rawValue, present := fields[field]
@@ -128,6 +166,9 @@ func (provenance ModelProvenance) Validate() error {
 	}
 	if !sha256Pattern.MatchString(provenance.WeightsSHA256) {
 		return fmt.Errorf("provenance.weightsSha256 must be a 64-character lowercase SHA-256")
+	}
+	if provenance.SameOutputsAs != nil {
+		return provenance.SameOutputsAs.Validate()
 	}
 	return nil
 }
@@ -304,6 +345,10 @@ func (modelInfo ModelInfo) SupportsReportRendering() bool {
 // RenderReportRequest carries the stored JSON-mode result data object.
 type RenderReportRequest struct {
 	Result json.RawMessage `json:"result"`
+	// Language is the language asked for ("fr", "en-CA"). It goes in the query
+	// string, not in the body: models refuse a body with any other key than
+	// "result", and a model without a language option ignores the query.
+	Language string `json:"-"`
 }
 
 // RenderReportResponse is the model container render-report envelope.

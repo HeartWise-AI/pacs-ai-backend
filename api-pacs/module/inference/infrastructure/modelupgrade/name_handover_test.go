@@ -324,7 +324,7 @@ func TestNameHandOverFailureLeavesTheMoveCompleted(t *testing.T) {
 			}
 			for _, event := range *f.events {
 				if event == "registration.restore" || strings.HasPrefix(event, "docker.remove") ||
-					strings.HasPrefix(event, "manager.drain:"+testCandidateID) {
+					strings.HasPrefix(event, "manager.restore:") {
 					t.Fatalf("a hand-over failure rolled the move back: %v", *f.events)
 				}
 			}
