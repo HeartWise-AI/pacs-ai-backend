@@ -19,7 +19,8 @@ sys.path.insert(0, str(ROOT))
 
 import report_html  # noqa: E402
 from logic import CustomPredictionService  # noqa: E402
-from report_input import FINDINGS, NO_DIAGNOSTIC_RUN_RESULT, ResultError, segment_names  # noqa: E402
+from report_input import (FINDINGS, NO_DIAGNOSTIC_RUN_RESULT, NO_VIDEO_RESULT, UNREAD_RESULT, ResultError,  # noqa: E402
+                          segment_names)  # noqa: E402
 
 CLASS_MAPPING = json.loads((ROOT / "models" / "class_mapping.json").read_text(encoding="utf-8"))
 NAMES = segment_names(CLASS_MAPPING)
@@ -286,6 +287,71 @@ def test_the_answer_without_a_diagnostic_run(client):
     assert "No diagnostic left or right" in html_of(post(client, NO_DIAGNOSTIC_RUN_RESULT))
     changed = {**NO_DIAGNOSTIC_RUN_RESULT, "diagnosis": "<script>alert(1)</script>"}
     assert post(client, changed).status_code == 422
+
+
+@pytest.fixture
+def without_model(monkeypatch):
+    """predict with the real decoding, no weights and one run kept by the filter that is not a readable video."""
+    import pydicom
+    monkeypatch.setattr(CustomPredictionService, "is_initialized", True)
+    monkeypatch.setattr(CustomPredictionService, "load_model", lambda self, config: None)
+    monkeypatch.setattr(CustomPredictionService, "model_config", {"VideoMILWrapper": {"num_videos": 10}, "VideoEncoder": {"num_frames": 16}}, raising=False)
+    monkeypatch.setattr(CustomPredictionService, "models", {"video_mil_wrapper": None}, raising=False)
+    monkeypatch.setattr(CustomPredictionService, "_select_diagnostic_runs", lambda self, dicoms: [pydicom.Dataset()])
+
+
+def predicted(client, mode="JSON"):
+    return client.post("/inference/predict", json={"seriesInstanceImages": {}, "seriesInstanceMetadata": {}, "outputMode": mode})
+
+
+def assert_unread_page(html: str, lang: str | None, old: bool):
+    seen = visible(html)
+    for i, code in enumerate(("en", "fr")):
+        for text, shown in ((report_html.UNREAD[i], True), (report_html.UNREAD_NOTE[i], True), (report_html.UNREAD_OLD[i], old)):
+            assert (text in seen) == (shown and lang in (None, code))
+    body_html = body(html)
+    assert "<svg" not in body_html and "<table" not in body_html and "final-reading" not in body_html
+    assert not re.search(r"\bnormal|no stenosis|aucune sténose|not flagged|non signalé|no significant|LAD|IVA|Error in|Erreur dans", seen, re.I)
+
+
+@pytest.mark.parametrize("query, lang", [("", None), ("?language=en", "en"), ("?language=fr", "fr")])
+def test_a_study_without_a_readable_video_from_predict_to_the_report(client, without_model, query, lang):
+    """The chain: predict finds no video it can decode, its answer is stored, the report of the stored answer says so."""
+    answer = predicted(client)
+    assert answer.status_code == 200 and answer.json()["success"] and answer.json()["data"] == NO_VIDEO_RESULT
+    html = html_of(post(client, json.loads(json.dumps(answer.json()["data"])), query))
+    assert_unread_page(html, lang, old=False)
+    if lang is None:
+        assert base64.b64decode(predicted(client, "HTML").json()["data"]["htmlBase64"]).decode("utf-8") == html
+
+
+def test_a_video_without_a_frame_is_not_readable(client, without_model, monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(CustomPredictionService, "process_dicom_to_video", lambda self, dicom, name: np.asarray([]))
+    assert predicted(client).json()["data"] == NO_VIDEO_RESULT
+
+
+@pytest.mark.parametrize("mode", ["JSON", "HTML"])
+def test_a_failed_forward_pass_is_an_error_and_not_a_result(client, without_model, monkeypatch, mode):
+    import numpy as np
+    monkeypatch.setattr(CustomPredictionService, "process_dicom_to_video",
+                        lambda self, dicom, name: np.zeros((20, 32, 32, 3), dtype=np.uint8))
+    answer = predicted(client, mode)  # the wrapper is None: the pass raises
+    assert answer.status_code == 500 and answer.json()["success"] is False
+    assert "Inference failed" in answer.json()["message"]
+
+
+@pytest.mark.parametrize("query, lang", [("", None), ("?language=en", "en"), ("?language=fr", "fr")])
+def test_the_error_text_stored_by_1_1_2_gets_the_same_page(client, query, lang):
+    assert RELEASED["no_readable_video"] == UNREAD_RESULT  # written by the 1.1.2 code
+    assert_unread_page(html_of(post(client, RELEASED["no_readable_video"], query)), lang, old=True)
+
+
+@pytest.mark.parametrize("result", [NO_VIDEO_RESULT, UNREAD_RESULT])
+def test_an_answer_without_a_reading_is_accepted_only_word_for_word(client, result):
+    for key in ("diagnosis", "predictions"):
+        assert post(client, {**result, key: "<script>alert(1)</script>"}).status_code == 422
+    assert post(client, {**result, "extra": 1}).status_code == 422
 
 
 def _set(*path_and_value):

@@ -8,7 +8,8 @@ Shape (the same since 1.1.1; the caller may pass the whole response envelope):
 
 Every number is checked for type and range, every yes/no call against its probability and the threshold of
 class_mapping.json. The two texts are not drawn; `report_html` in logic.py compares them with the text this model writes
-for these predictions. The answer without a diagnostic run (`predictions` {}) is accepted too. Pure Python (no torch).
+for these predictions. The answers without a reading (READINGLESS: no diagnostic run, no video that could be decoded, and
+the error text 1.1.3 and earlier stored for the latter) are accepted only word for word. Pure Python (no torch).
 """
 from __future__ import annotations
 
@@ -27,12 +28,36 @@ NO_DIAGNOSTIC_RUN_RESULT = {
     "predictions": {},
     "modelRecommendations": {"en": NO_DIAGNOSTIC_RUN_EN, "fr": NO_DIAGNOSTIC_RUN_FR, "presentable": False},
 }
+# predict could not decode any video of the study (1.2.0)
+NO_VIDEO_EN = "No video could be extracted or processed from the current DICOM series"
+NO_VIDEO_RESULT = {
+    "diagnosis": NO_VIDEO_EN,
+    "predictions": {},
+    "modelRecommendations": {
+        "en": "No video could be extracted or processed.",
+        "fr": "Aucune vidéo n'a pu être extraite ou traitée.",
+        "presentable": False,
+    },
+}
+# what 1.1.3 and earlier answered instead, and also when the forward pass failed: the two cannot be told apart
+UNREAD_RESULT = {
+    "diagnosis": "Error in _process_predictions",
+    "predictions": "Error in _process_predictions",
+    "modelRecommendations": {
+        "en": "Error in _process_predictions",
+        "fr": "Erreur dans _process_predictions",
+        "presentable": True,
+    },
+}
 RESULT_KEYS = {"diagnosis", "predictions", "modelRecommendations"}
 # finding: (suffix of its class_mapping key, result key of its probability, result key of its call, word of a positive call)
 FINDINGS = {"stenosis": ("stenosis_binary", "stenosis_prob", "diagnosis_stenosis", "blocked"),
             "calcif": ("calcif_binary", "calcif_prob", "diagnosis_calcif", "calcified"),
             "thrombus": ("thrombus", "thrombus_prob", "diagnosis_thrombus", "thrombus"),
             "cto": ("cto", "cto_prob", "diagnosis_cto", "cto")}
+
+
+READINGLESS = (NO_DIAGNOSTIC_RUN_RESULT, NO_VIDEO_RESULT, UNREAD_RESULT)
 
 
 class ResultError(ValueError):
@@ -61,14 +86,15 @@ def _number(value, path: str, high: float) -> float:
 
 
 def checked_predictions(result, class_mapping: dict) -> tuple[dict, dict]:
-    """(result without its envelope, predictions in the order of class_mapping.json). Raises ResultError."""
+    """(result without its envelope, predictions in the order of class_mapping.json; {} for a result of READINGLESS).
+    Raises ResultError."""
     if isinstance(result, dict) and "data" in result and "success" in result:
         result = result["data"]
     result = _object(result, "result", RESULT_KEYS)
-    if not result["predictions"]:
-        if result != NO_DIAGNOSTIC_RUN_RESULT:
-            raise ResultError("predictions: is empty but the result is not the answer without a diagnostic run")
+    if result in READINGLESS:
         return result, {}
+    if not result["predictions"]:
+        raise ResultError("predictions: is empty but the result is not an answer without a reading of this model")
     names = segment_names(class_mapping)
     stored = _object(result["predictions"], "predictions", set(names.values()))
     fields = {"regression", *(key for _, prob, call, _ in FINDINGS.values() for key in (prob, call))}
