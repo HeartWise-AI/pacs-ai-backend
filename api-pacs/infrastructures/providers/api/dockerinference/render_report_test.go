@@ -57,6 +57,11 @@ func TestRenderReportSendsTheResultWithoutTheInputQCSummary(t *testing.T) {
 		{"qc that is not an object kept", `{"predictions":{},"qc":"passed"}`, `{"predictions":{},"qc":"passed"}`},
 		{"null qc kept", `{"predictions":{},"qc":null}`, `{"predictions":{},"qc":null}`},
 		{"not an object", `[1,2]`, `[1,2]`},
+		{"another schema kept", `{"predictions":{},"qc":{"schema":"other-qc-v1"}}`, `{"predictions":{},"qc":{"schema":"other-qc-v1"}}`},
+		{"schema that only contains the prefix kept", `{"predictions":{},"qc":{"schema":"x-pacs-ai-input-qc-v1"}}`, `{"predictions":{},"qc":{"schema":"x-pacs-ai-input-qc-v1"}}`},
+		{"numeric schema kept", `{"predictions":{},"qc":{"schema":123}}`, `{"predictions":{},"qc":{"schema":123}}`},
+		{"list schema kept", `{"predictions":{},"qc":{"schema":["pacs-ai-input-qc-v1"]}}`, `{"predictions":{},"qc":{"schema":["pacs-ai-input-qc-v1"]}}`},
+		{"null result", `null`, `null`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
