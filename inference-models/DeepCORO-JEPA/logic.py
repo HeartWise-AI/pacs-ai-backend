@@ -46,7 +46,8 @@ import torch
 import display_calibration
 from final_reading import final_reading
 from explain import capture_pooling, explain_segments, side_attention
-from report_html import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, render_report, shown  # noqa: F401
+from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
+from report_html import render_report
 from utils.dicom_pixels import decode_pixel_array
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
@@ -78,6 +79,7 @@ NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right corona
 MAX_VIEW_ENTRIES = 64
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
+NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
 
 
 def not_assessed(preds: dict) -> set:
@@ -832,12 +834,19 @@ class CustomPredictionService(BasePredictionService):
         return str(facts["en"]["Summary"].get("Model_version", ""))
 
     @classmethod
-    def report_html(cls, preds: Optional[dict]) -> str:
+    def report_html(cls, preds: Optional[dict], lang: Optional[str] = None) -> str:
         """The HTML report of a JSON-mode `predictions` object. HTML-mode predict and /inference/render-report both
-        call this on the public (JSON) predictions, so a stored JSON result renders to the same document."""
+        call this on the public (JSON) predictions, so a stored JSON result renders to the same document. `lang`: "en"
+        or "fr" for a report in one language (results from 2.2.4 on), None for the English and French report. An older
+        result has no French page: it keeps its own page whatever the language."""
         if not preds:
-            return NO_VIDEO_HTML
-        return render_report(preds, cls.report_model_version(preds), cls.recommendations(preds)["en"])
+            return say(lang, NO_VIDEO_HTML, NO_VIDEO_HTML_FR)
+        if not preds.get("final_reading"):
+            lang = None
+        recommendation = cls.recommendations(preds)[lang or "en"]
+        if lang == "fr":  # the page says CTO; the stored text keeps its word
+            recommendation = recommendation.replace("d'OTC", "de CTO")
+        return render_report(preds, cls.report_model_version(preds), recommendation, lang)
 
     def render_html(self, preds: dict) -> str:
         return self.report_html(self.public(preds))

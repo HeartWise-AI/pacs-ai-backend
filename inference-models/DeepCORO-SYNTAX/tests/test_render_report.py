@@ -8,6 +8,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -451,3 +452,45 @@ def test_non_finite_python_floats_are_rejected():
         _set_main(result, bad)
         with pytest.raises(ResultError, match=MAIN_PATH.replace(".", r"\.")):
             CustomPredictionService.report_html(result)
+
+
+ENGLISH_WORDS = re.compile(r"\b(the|of|threshold|estimate|score of|reduced|preserved|abnormal|predicted|Low|High|Report|territory|"
+                           r"Research|not for)\b", re.I)
+
+
+def _in_french(client, stored, query="?language=fr") -> str:
+    response = client.post(f"/inference/render-report{query}", json={"result": stored})
+    assert response.status_code == 200, response.text
+    return base64.b64decode(response.json()["data"]["htmlBase64"]).decode("utf-8")
+
+
+def test_the_french_report_has_no_english_text(client, service):
+    for preds in cases.edge_preds():
+        stored = _live_json(service, preds)
+        html = _in_french(client, stored)
+        text = re.sub(r"<[^>]+>", " ", re.sub(r"<style>.*?</style>", "", html, flags=re.S))
+        assert '<html lang="fr">' in html and ENGLISH_WORDS.findall(text) == [], preds
+        assert "&lt;strong" not in html and re.search(r"\d\.\d|\d%", text) is None  # decimal comma, space before %
+    assert "Territoire gauche" in html and "Recherche uniquement" in html
+
+
+@pytest.mark.parametrize("query", ["", "?language=", "?language=en", "?language=en-CA", "?language=es", "?language=%3Cb%3E", "?lang=fr"])
+def test_any_other_language_gives_the_report_of_before(client, service, query):
+    preds = cases.edge_preds()[4]
+    assert _in_french(client, _live_json(service, preds), query) == _live_html(service, preds)
+
+
+def test_a_regional_code_is_its_language_and_the_no_video_page_follows_it(client, service):
+    stored = _live_json(service, cases.edge_preds()[4])
+    assert _in_french(client, stored, "?language=FR-ca") == _in_french(client, stored)
+    assert "Aucune vidéo" in _in_french(client, NO_VIDEO_RESULT)
+
+
+REPORTS_BEFORE = json.loads((ROOT / "tests" / "fixtures" / "reports_6.0.5.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", REPORTS_BEFORE)
+@pytest.mark.parametrize("query", ["", "?language=en"])
+def test_without_french_the_page_is_the_one_6_0_5_drew(client, case, query):
+    """The fixture was written by the 6.0.5 code, before the report had a language."""
+    assert _in_french(client, case["result"], query) == case["html"]

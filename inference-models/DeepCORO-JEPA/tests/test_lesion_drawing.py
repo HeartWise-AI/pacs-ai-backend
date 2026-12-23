@@ -14,8 +14,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import report_html  # noqa: E402
-from report_html import GEOMETRY, GEOMETRY_LEFT, PARENT, PARENT_LEFT, occluded_upstream, render_report, schema_svg  # noqa: E402
+import coronary_report  # noqa: E402
+from coronary_report import GEOMETRY, GEOMETRY_LEFT, PARENT, PARENT_LEFT, occluded_upstream  # noqa: E402
+from report_html import render_report  # noqa: E402
 from report_input import predictions_of  # noqa: E402
 
 CUTS = {"operating_point": "test", "calcif": 0.2, "thrombus": 0.2, "cto": 0.2}
@@ -32,6 +33,15 @@ def _segments(**flags) -> dict:
         for k in ("calcif", "thrombus", "cto"):
             segs[g].update({f"{k}_prob": 0.9 if k in on else 0.01, k: k in on})
     return segs
+
+
+def _displayed(v: dict) -> dict:
+    """The segment with the shown % of a v13/v15 result: 100 when flagged CTO."""
+    return {"display_pct": 100 if v["cto"] else round(v["stenosis_pct"]), **v}
+
+
+def schema_svg(segs: dict, *args, **kwargs) -> str:
+    return coronary_report.schema_svg({g: _displayed(v) for g, v in segs.items()}, *args, **kwargs)
 
 
 def _crop(segment: str, crop: str = JPEG) -> dict:
@@ -55,8 +65,8 @@ def test_the_tree_is_connected_as_drawn():
     for geometry, parent in ((GEOMETRY, PARENT), (GEOMETRY_LEFT, PARENT_LEFT)):
         assert set(parent) | {"prox_rca", "left_main"} == set(geometry)
         for g, p in parent.items():
-            (sx, sy), t = geometry[g][0][0], report_html.attach_t(geometry[p][0], geometry[g][0][0])
-            px, py = report_html.bez(geometry[p][0], t)
+            (sx, sy), t = geometry[g][0][0], coronary_report.attach_t(geometry[p][0], geometry[g][0][0])
+            px, py = coronary_report.bez(geometry[p][0], t)
             assert ((sx - px) ** 2 + (sy - py) ** 2) ** 0.5 < 12, (g, p)  # each branch starts on its parent
 
 
@@ -92,16 +102,16 @@ def test_segments_distal_to_a_cto_are_grey_and_the_others_are_not(left, occluded
     geometry = GEOMETRY_LEFT if left else GEOMETRY
     grey, red = _paths(svg, "vessel noflow"), _paths(svg, "vessel")
     for g, (c, _w, _label) in geometry.items():
-        d = report_html.path_d(c)
+        d = coronary_report.path_d(c)
         if g == occluded:  # red up to the block mark, grey beyond it
-            near, far = report_html.split(c, report_html.CTO_AT)
-            assert report_html.path_d(near) in red and report_html.path_d(far) in grey and d not in red + grey
+            near, far = coronary_report.split(c, coronary_report.CTO_AT)
+            assert coronary_report.path_d(near) in red and coronary_report.path_d(far) in grey and d not in red + grey
         elif g in distal:
             assert d in grey and d not in red, g
         else:
             assert d in red and d not in grey, g
     assert svg.count('class="cto-mark"') == 1
-    name = report_html.SEGMENT_NAMES[occluded]
+    name = coronary_report.SEGMENT_NAMES[occluded]
     assert svg.count(f"no antegrade flow shown (distal to the CTO flag of {name})") == len(distal - {"lvp"})  # hover text of each labelled segment
 
 
@@ -112,12 +122,12 @@ def test_without_a_cto_nothing_is_grey():
 
 
 def test_unlabelled_twigs_follow_the_vessel_they_arise_from():
-    acute_marginal = report_html.path_d(report_html.DECOR[0][0])  # arises from the mid RCA before its block mark
+    acute_marginal = coronary_report.path_d(coronary_report.DECOR[0][0])  # arises from the mid RCA before its block mark
     svg = schema_svg(_segments(mid_rca=("cto",)), CUTS)
     assert acute_marginal in _paths(svg, "vessel") and acute_marginal not in _paths(svg, "vessel noflow")
     svg = schema_svg(_segments(prox_rca=("cto",)), CUTS)
     assert acute_marginal in _paths(svg, "vessel noflow")
-    assert all(report_html.path_d(c) in _paths(svg, "vessel noflow") for c, _w, _p in report_html.DECOR)
+    assert all(coronary_report.path_d(c) in _paths(svg, "vessel noflow") for c, _w, _p in coronary_report.DECOR)
 
 
 def test_a_flagged_segment_distal_to_a_cto_keeps_its_label_and_marks():
@@ -126,12 +136,12 @@ def test_a_flagged_segment_distal_to_a_cto_keeps_its_label_and_marks():
     svg = schema_svg(segs, CUTS)
     assert svg.count('class="cto-mark"') == 2 and svg.count('class="thrombus"') == 1 and svg.count('class="calc"') == 1
     assert svg.count('class="thr-lobe"') == 5 and svg.count('class="calc-plate"') == 6
-    assert f"Dist RCA {report_html.displayed_pct(segs['dist_rca'])}%" in svg and "Calcified · Thrombus" in svg and '<g class="lbl flag">' in svg
+    assert f"Dist RCA {_displayed(segs['dist_rca'])['display_pct']}%" in svg and "Calcified · Thrombus" in svg and '<g class="lbl flag">' in svg
     # the plaques of the distal RCA, PDA and posterolateral stay, their lumen in the grey of the vessel
     assert svg.count('class="lumen noflow"') == 3 and svg.count('class="plaque"') == 15
     # the occluded mid RCA is grey on both sides of its own mark: it lies beyond the proximal occlusion
-    near, far = report_html.split(GEOMETRY["mid_rca"][0], report_html.CTO_AT)
-    assert {report_html.path_d(near), report_html.path_d(far)} <= set(_paths(svg, "vessel noflow"))
+    near, far = coronary_report.split(GEOMETRY["mid_rca"][0], coronary_report.CTO_AT)
+    assert {coronary_report.path_d(near), coronary_report.path_d(far)} <= set(_paths(svg, "vessel noflow"))
 
 
 def test_the_hidden_posterior_lv_branch_does_not_block_anything():
@@ -152,7 +162,7 @@ def test_a_calcified_segment_gets_a_grey_band_wider_than_the_vessel(left):
     assert [b[0] for b in bands] == ["Mid RCA: calcification flag", "Distal LCx: calcification flag"]
     for (_title, d_edge, w_edge, d_band, w_band), g in zip(bands, ("mid_rca", "dist_lcx")):
         c, w, _label = geometry[g]
-        assert d_edge == d_band == report_html.path_d(c) and float(w_edge) > float(w_band) >= w + 12
+        assert d_edge == d_band == coronary_report.path_d(c) and float(w_edge) > float(w_band) >= w + 12
     assert svg.index('class="calc-bands"') < svg.index('class="vessels"')  # behind the vessel
     # calcium plates on the vessel wall, drawn over the vessels
     assert svg.count('<g class="calc-plates">') == 2 and svg.count('class="calc-plate"') == 12
@@ -172,7 +182,7 @@ CLOT = re.compile(r'<g class="thrombus" transform="translate\(([\d.]+) ([\d.]+)\
 
 
 def _near(point, c, t) -> bool:
-    x, y = report_html.bez(c, t)
+    x, y = coronary_report.bez(c, t)
     return abs(float(point[0]) - x) < 0.1 and abs(float(point[1]) - y) < 0.1
 
 
@@ -190,7 +200,7 @@ def test_a_thrombus_flag_draws_a_clot_in_the_lumen(left, flags, at):
     x, y, _angle, title, edge, lobes = clots[0]
     c, w, _label = (GEOMETRY_LEFT if left else GEOMETRY)["dist_rca"]
     assert title == "Distal RCA: thrombus flag" and _near((x, y), c, at)
-    assert ("cto" in flags) == (at < report_html.CTO_AT)
+    assert ("cto" in flags) == (at < coronary_report.CTO_AT)
     # a lobulated shape, outlined: the same lobes drawn as outline then as fill, at least as high as the vessel
     radii = [float(r) for r in re.findall(r' r="([\d.]+)"', lobes)]
     assert edge.count("<circle") == lobes.count("<circle") == 5 and len(set(radii)) > 3 and 2 * max(radii) >= max(w, 13)

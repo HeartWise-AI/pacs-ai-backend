@@ -116,7 +116,7 @@ func (controller *InferenceQueryController) GetProcessingRunExecutionReport(w ht
 	}
 	report, err := controller.InferenceQueryServiceInterface.GetProcessingRunExecutionReport(r.Context(), serviceTypes.GetProcessingRunExecutionReport{
 		TenantID: tenantID, RunID: chi.URLParam(r, "runId"), ExecutionID: chi.URLParam(r, "executionId"),
-		AllowModel: allowModel,
+		Language: r.URL.Query().Get("language"), AllowModel: allowModel,
 	})
 	if err != nil {
 		writeViewerResultsError(w, err.Error())
@@ -143,6 +143,7 @@ func (controller *InferenceQueryController) GetStudyJobReport(w http.ResponseWri
 		TenantID:          tenantID,
 		StudyInstanceUID:  chi.URLParam(r, "studyInstanceUID"),
 		StudyServiceJobID: chi.URLParam(r, "studyServiceJobId"),
+		Language:          r.URL.Query().Get("language"),
 		AllowModel:        allowModel,
 	})
 	if err != nil {

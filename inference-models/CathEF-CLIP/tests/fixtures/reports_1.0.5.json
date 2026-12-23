@@ -1,0 +1,105 @@
+{
+ "about": "Synthetic results and the report CathEF-CLIP 1.0.5 drew for each (origin/master cd521e0f, before the language parameter).",
+ "cases": [
+  {
+   "result": {
+    "diagnosis": "CathEF-CLIP: LVEF = 31.4% | Reduced EF (<40%) (P=0.91)",
+    "predictions": {
+     "LVEF": {
+      "value": 31.4,
+      "unit": "%"
+     },
+     "reducedEF": {
+      "probability": 0.91,
+      "threshold": 0.5,
+      "diagnosis": "reduced"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Reduced LVEF detected (predicted 31.4%, P(EF<40%)=0.91).</strong> Obtain transthoracic echocardiogram to confirm systolic dysfunction and consider guideline-directed heart failure management.",
+     "fr": "<strong>LVEF réduite détectée (prédite 31.4%, P(FEVG<40%)=0.91).</strong> Obtenir une échocardiographie transthoracique pour confirmer la dysfonction systolique et envisager la prise en charge de l'insuffisance cardiaque selon les recommandations.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>CathEF-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e74c3c;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>CathEF-CLIP LVEF Prediction</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from left coronary angiogram</div>\n <div class=\"metric\">\n   <div><div class=\"val\">31.4%</div><div class=\"lbl\">Predicted LVEF</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Reduced EF (<40%)</span><div style=\"margin-top:8px;color:#6c757d;\">P(EF&lt;40%) = 0.91</div></div>\n </div>\n <div class=\"rec\"><strong>Reduced LVEF detected (predicted 31.4%, P(EF<40%)=0.91).</strong> Obtain transthoracic echocardiogram to confirm systolic dysfunction and consider guideline-directed heart failure management.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "CathEF-CLIP: LVEF = 40.0% | Preserved EF (P=0.20)",
+    "predictions": {
+     "LVEF": {
+      "value": 40.0,
+      "unit": "%"
+     },
+     "reducedEF": {
+      "probability": 0.2,
+      "threshold": 0.5,
+      "diagnosis": "preserved"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Reduced LVEF detected (predicted 40.0%, P(EF<40%)=0.20).</strong> Obtain transthoracic echocardiogram to confirm systolic dysfunction and consider guideline-directed heart failure management.",
+     "fr": "<strong>LVEF réduite détectée (prédite 40.0%, P(FEVG<40%)=0.20).</strong> Obtenir une échocardiographie transthoracique pour confirmer la dysfonction systolique et envisager la prise en charge de l'insuffisance cardiaque selon les recommandations.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>CathEF-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>CathEF-CLIP LVEF Prediction</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from left coronary angiogram</div>\n <div class=\"metric\">\n   <div><div class=\"val\">40.0%</div><div class=\"lbl\">Predicted LVEF</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Preserved EF</span><div style=\"margin-top:8px;color:#6c757d;\">P(EF&lt;40%) = 0.20</div></div>\n </div>\n <div class=\"rec\"><strong>Reduced LVEF detected (predicted 40.0%, P(EF<40%)=0.20).</strong> Obtain transthoracic echocardiogram to confirm systolic dysfunction and consider guideline-directed heart failure management.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "CathEF-CLIP: LVEF = 45.6% | Preserved EF (P=0.32)",
+    "predictions": {
+     "LVEF": {
+      "value": 45.6,
+      "unit": "%"
+     },
+     "reducedEF": {
+      "probability": 0.32,
+      "threshold": 0.5,
+      "diagnosis": "preserved"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Borderline LVEF (45.6%).</strong> Consider transthoracic echocardiogram for confirmation.",
+     "fr": "<strong>LVEF limite (45.6%).</strong> Envisager une échocardiographie transthoracique pour confirmation.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>CathEF-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>CathEF-CLIP LVEF Prediction</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from left coronary angiogram</div>\n <div class=\"metric\">\n   <div><div class=\"val\">45.6%</div><div class=\"lbl\">Predicted LVEF</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Preserved EF</span><div style=\"margin-top:8px;color:#6c757d;\">P(EF&lt;40%) = 0.32</div></div>\n </div>\n <div class=\"rec\"><strong>Borderline LVEF (45.6%).</strong> Consider transthoracic echocardiogram for confirmation.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "CathEF-CLIP: LVEF = 60.7% | Preserved EF (P=0.04)",
+    "predictions": {
+     "LVEF": {
+      "value": 60.7,
+      "unit": "%"
+     },
+     "reducedEF": {
+      "probability": 0.04,
+      "threshold": 0.5,
+      "diagnosis": "preserved"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Preserved LVEF (60.7%).</strong> No further cardiac imaging required based on this prediction alone.",
+     "fr": "<strong>LVEF préservée (60.7%).</strong> Aucune imagerie cardiaque supplémentaire requise sur la seule base de cette prédiction.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>CathEF-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>CathEF-CLIP LVEF Prediction</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from left coronary angiogram</div>\n <div class=\"metric\">\n   <div><div class=\"val\">60.7%</div><div class=\"lbl\">Predicted LVEF</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Preserved EF</span><div style=\"margin-top:8px;color:#6c757d;\">P(EF&lt;40%) = 0.04</div></div>\n </div>\n <div class=\"rec\"><strong>Preserved LVEF (60.7%).</strong> No further cardiac imaging required based on this prediction alone.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "No video could be extracted from the current DICOM series",
+    "predictions": {},
+    "modelRecommendations": {
+     "en": "No video could be extracted or processed.",
+     "fr": "Aucune vidéo n'a pu être extraite ou traitée.",
+     "presentable": false
+    }
+   },
+   "html": "<h1>No video could be extracted from the current DICOM series</h1>"
+  }
+ ]
+}

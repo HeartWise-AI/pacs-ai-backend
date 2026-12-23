@@ -49,8 +49,20 @@ func withoutInputQC(result json.RawMessage) json.RawMessage {
 	return stripped
 }
 
+// reportLanguage returns the language to ask the model for, "en" or "fr", from a
+// language tag ("fr-CA" is "fr"). Anything else is "": the model then draws its
+// default report, and no text of the user request reaches the model URL.
+func reportLanguage(tag string) string {
+	code, _, _ := strings.Cut(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(tag)), "_", "-"), "-")
+	if code == "en" || code == "fr" {
+		return code
+	}
+	return ""
+}
+
 // RenderReport posts a stored JSON-mode result to POST /api/inference/render-report,
-// without the input QC summary study-service added to it.
+// without the input QC summary study-service added to it, and asks for the report
+// in request.Language when it is one of reportLanguage.
 // Only Content-Type is sent: no Authorization or cookie from the user request.
 func (d *DockerInferenceAPI) RenderReport(
 	ctx context.Context,
@@ -64,6 +76,9 @@ func (d *DockerInferenceAPI) RenderReport(
 	url, err := d.modelURL(ctx, containerName, "/api/inference/render-report")
 	if err != nil {
 		return types.RenderReportResponse{}, err
+	}
+	if language := reportLanguage(request.Language); language != "" {
+		url += "?language=" + language
 	}
 	request.Result = withoutInputQC(request.Result)
 	body, err := json.Marshal(request)

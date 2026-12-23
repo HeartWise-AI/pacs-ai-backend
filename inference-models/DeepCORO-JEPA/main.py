@@ -176,18 +176,24 @@ async def _bounded_body(request: Request, limit: int) -> bytes | None:
     return bytes(body) if seen <= limit else None
 
 
-def _render_stored_result(payload) -> tuple[str, str]:
+def report_language(value: str | None) -> str | None:
+    """"en" or "fr" from the `language` query parameter ("fr-CA" is "fr"); None (the default report) for anything else."""
+    code = (value or "").strip().lower().replace("_", "-").split("-")[0]
+    return code if code in ("en", "fr") else None
+
+
+def _render_stored_result(payload, language: str | None = None) -> tuple[str, str]:
     """(HTML, report header version) of a stored result. Both follow the model version of the stored result, not
     the served one: a v13 result keeps its v13 display values and is headed "v13-cal1"."""
     if not isinstance(payload, dict) or set(payload) != {"result"}:
         raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
     preds = predictions_of(payload["result"])
-    return CustomPredictionService.report_html(preds), CustomPredictionService.report_model_version(preds)
+    return CustomPredictionService.report_html(preds, language), CustomPredictionService.report_model_version(preds)
 
 
 @app.post("/inference/render-report")
-async def render_report(request: Request):
-    """HTML report of a stored JSON-mode result. CPU only: no model load, no forward pass, no GPU, and it does not
+async def render_report(request: Request, language: str | None = None):
+    """HTML report of a stored JSON-mode result, in the `language` asked for (en, fr), else in English and French. CPU only: no model load, no forward pass, no GPU, and it does not
     count as model activity (the idle timer and the inference semaphore are left alone)."""
     body = await _bounded_body(request, RENDER_REPORT_MAX_BYTES)
     if body is None:
@@ -199,7 +205,7 @@ async def render_report(request: Request):
         return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
                             message=f"Body is not valid JSON: {e}").to_response()
     try:
-        html, report_version = await run_in_threadpool(_render_stored_result, payload)
+        html, report_version = await run_in_threadpool(_render_stored_result, payload, report_language(language))
     except ResultError as e:
         return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
                             message=f"Cannot render this result: {e}").to_response()

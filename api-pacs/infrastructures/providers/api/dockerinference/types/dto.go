@@ -304,6 +304,10 @@ func (modelInfo ModelInfo) SupportsReportRendering() bool {
 // RenderReportRequest carries the stored JSON-mode result data object.
 type RenderReportRequest struct {
 	Result json.RawMessage `json:"result"`
+	// Language is the language asked for ("fr", "en-CA"). It goes in the query
+	// string, not in the body: models refuse a body with any other key than
+	// "result", and a model without a language option ignores the query.
+	Language string `json:"-"`
 }
 
 // RenderReportResponse is the model container render-report envelope.

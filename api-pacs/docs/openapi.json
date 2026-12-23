@@ -4706,7 +4706,8 @@
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "runId", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "executionId", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "executionId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "language", "in": "query", "required": false, "description": "Language of the report (en or fr; a tag such as fr-CA counts as fr). Any other value, none, or a model without a language option gives the model's default report.", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": { "description": "Rendered report", "headers": { "Cache-Control": { "description": "Model results and reports are never cached", "schema": { "type": "string", "enum": ["no-store"] } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelReportResponse" } } } },
@@ -4730,7 +4731,8 @@
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
-          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "language", "in": "query", "required": false, "description": "Language of the report (en or fr; a tag such as fr-CA counts as fr). Any other value, none, or a model without a language option gives the model's default report.", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": { "description": "Rendered report", "headers": { "Cache-Control": { "description": "Model results and reports are never cached", "schema": { "type": "string", "enum": ["no-store"] } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ModelReportResponse" } } } },

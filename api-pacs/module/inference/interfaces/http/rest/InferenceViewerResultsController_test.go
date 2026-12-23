@@ -197,6 +197,16 @@ func TestReportEndpointsReturnHTMLAndMapErrors(t *testing.T) {
 	}
 }
 
+func TestReportEndpointsPassTheLanguageAskedFor(t *testing.T) {
+	service := &viewerResultsQueryService{report: serviceTypes.ModelReport{HTMLBase64: "PGgxPg==", ContentType: "text/html"}}
+	controller := InferenceQueryController{InferenceQueryServiceInterface: service}
+
+	controller.GetProcessingRunExecutionReport(httptest.NewRecorder(), viewerRequest(http.MethodGet, "/report?language=fr", "", map[string]string{"runId": "run-1", "executionId": "execution-1"}))
+	require.Equal(t, "fr", service.reportInput.Language)
+	controller.GetStudyJobReport(httptest.NewRecorder(), viewerRequest(http.MethodGet, "/report?language=en", "", map[string]string{"studyInstanceUID": "1.2.3", "studyServiceJobId": "job-1"}))
+	require.Equal(t, "en", service.jobInput.Language)
+}
+
 func TestViewerEndpointsRequireTenant(t *testing.T) {
 	controller := InferenceQueryController{InferenceQueryServiceInterface: &viewerResultsQueryService{}}
 	recorder := httptest.NewRecorder()
