@@ -103,7 +103,7 @@ func TestStartOrStopDuringAPauseDoesNotBreakTheResume(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 2, updated)
 			} else {
-				require.NoError(t, f.propagator.Restore(ctx, plan))
+				require.NoError(t, f.propagator.Restore(ctx, plan, true))
 			}
 			require.Equal(t, "RUNNING", f.status("pause-it-running"))
 			require.Equal(t, "STOPPED", f.status("pause-it-stopped"))
@@ -196,7 +196,7 @@ func TestResumeOfAPauseMadeBeforeThePausedStatus(t *testing.T) {
 	require.NoError(t, err)
 	plan, err := f.propagator.LoadPaused(context.Background(), "pause-it-1")
 	require.NoError(t, err)
-	require.NoError(t, f.propagator.Restore(context.Background(), plan))
+	require.NoError(t, f.propagator.Restore(context.Background(), plan, true))
 	require.Equal(t, "RUNNING", f.status("pause-it-running"))
 }
 
@@ -232,4 +232,94 @@ func TestHasRunningJobsSeesWhatTheDeploymentWouldPause(t *testing.T) {
 	check(true)
 	request.TenantID = "another-tenant"
 	check(false)
+}
+
+// The harm: a deployment that ended with its running jobs still paused left
+// its snapshot behind for good, and the snapshot kept the automatic cleanup
+// from ever removing the old container it names.
+func TestNextDeploymentDropsTheSnapshotOfAPauseNobodyEnds(t *testing.T) {
+	f := newPauseFixture(t)
+	ctx := context.Background()
+	f.addJob("pause-it-running", "RUNNING")
+	inUse := func(container string) (used bool) {
+		require.NoError(t, f.db.Get(&used, predecessorInUse, container, container))
+		return used
+	}
+	snapshots := func() (ids []string) {
+		require.NoError(t, f.db.Select(&ids, `SELECT operation_id FROM model_deployment_ingestion_pauses
+			WHERE operation_id LIKE 'pause-it-%' ORDER BY operation_id`))
+		return ids
+	}
+
+	// The first deployment rolls back while its candidate is still computing:
+	// the job stays paused and the snapshot is never consumed.
+	f.pause("pause-it-1")
+	// A pause of another registration of the tenant belongs to its own deployment.
+	_, err := f.db.Exec(`INSERT INTO model_deployment_ingestion_pauses (operation_id, snapshot) VALUES ('pause-it-other',
+		jsonb_build_object('OperationID', 'pause-it-other', 'TenantID', CAST($1 AS text), 'RegistrationID', 'registration-2', 'Jobs', jsonb_build_array()))`, pauseTenant)
+	require.NoError(t, err)
+
+	// The next deployment of the model takes the job over with the status it
+	// had before the first, and drops the first one's snapshot.
+	plan := f.pause("pause-it-2")
+	require.Equal(t, entity.InferenceIngestionJobStatusRunning, plan.Jobs[0].Status)
+	require.Equal(t, []string{"pause-it-2", "pause-it-other"}, snapshots())
+	require.True(t, inUse("old-container"), "the job still points at the old container")
+
+	updated, err := f.propagator.Activate(ctx, plan)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated)
+	require.Equal(t, "RUNNING", f.status("pause-it-running"))
+	require.Equal(t, []string{"pause-it-other"}, snapshots())
+	require.False(t, inUse("old-container"), "nothing refers to the old container any more")
+}
+
+// The harm: a rollback that could not resume a running job left every linked
+// job paused, the stopped ones too. And the rollback of the next deployment
+// started the job the first had left paused, against a container that was
+// still closed or was no longer the registered one.
+func TestRollbackGivesJobsBackAsTheDeploymentFoundThem(t *testing.T) {
+	f := newPauseFixture(t)
+	ctx := context.Background()
+	f.addJob("pause-it-running", "RUNNING")
+	f.addJob("pause-it-stopped", "STOPPED")
+	pausedFrom := func() (from string) {
+		require.NoError(t, f.db.Get(&from, `SELECT COALESCE(CAST(paused_from_status AS text), '') FROM ingestion_jobs WHERE id = 'pause-it-running'`))
+		return from
+	}
+	records := func() (count int) {
+		require.NoError(t, f.db.Get(&count, `SELECT count(*) FROM model_deployment_ingestion_pauses WHERE operation_id LIKE 'pause-it-%'`))
+		return count
+	}
+
+	// The first deployment rolls back while the old container does not admit
+	// requests: the stopped job is given back, the running one stays paused.
+	require.NoError(t, f.propagator.Restore(ctx, f.pause("pause-it-1"), false))
+	require.Equal(t, "PAUSED_FOR_DEPLOY", f.status("pause-it-running"))
+	require.Equal(t, "RUNNING", pausedFrom())
+	require.Equal(t, "STOPPED", f.status("pause-it-stopped"))
+	require.NoError(t, f.commands.DeleteInferenceIngestionJob(pauseTenant, "pause-it-stopped"), "a stopped job is not held by the pause")
+	require.Zero(t, records(), "the rollback consumed its record")
+
+	// The next deployment takes the paused job over with the status from
+	// before the first. It fails before it closes anything, and after a
+	// restart: the job is given back paused.
+	second := f.pause("pause-it-2")
+	require.Equal(t, entity.InferenceIngestionJobStatusRunning, second.Jobs[0].Status)
+	require.True(t, second.Jobs[0].Paused)
+	second, err := f.propagator.LoadPaused(ctx, "pause-it-2")
+	require.NoError(t, err)
+	require.NoError(t, f.propagator.Restore(ctx, second, true))
+	require.Equal(t, "PAUSED_FOR_DEPLOY", f.status("pause-it-running"))
+	require.Equal(t, "RUNNING", pausedFrom())
+	require.Zero(t, records())
+
+	// A deployment that succeeds resumes it on the new container.
+	updated, err := f.propagator.Activate(ctx, f.pause("pause-it-3"))
+	require.NoError(t, err)
+	require.Equal(t, 1, updated)
+	require.Equal(t, "RUNNING", f.status("pause-it-running"))
+	var container string
+	require.NoError(t, f.db.Get(&container, `SELECT container_id FROM ingestion_jobs WHERE id = 'pause-it-running'`))
+	require.Equal(t, "new-container", container)
 }

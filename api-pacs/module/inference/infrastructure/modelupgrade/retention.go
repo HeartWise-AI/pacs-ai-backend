@@ -111,6 +111,20 @@ func (row predecessorRecord) matches(info docker.GetContainerInfoResult) bool {
 		info.Lifecycle == docker.LifecycleStopped && row.StoppedNS > 0 && !info.FinishedAt.IsZero() && info.FinishedAt.UnixNano() == row.StoppedNS
 }
 
+// predecessorInUse guards stopped jobs as well as running ones, including
+// paused jobs awaiting operator review. The snapshot of a pause that no
+// deployment will end is dropped by the next deployment of its model (see
+// dropSupersededPauses), so it does not hold a container back for good.
+const predecessorInUse = `SELECT EXISTS (
+		SELECT 1 FROM ingestion_jobs WHERE starts_with($1, lower(trim(container_id)))
+			OR lower(ltrim(container_id, '/')) = lower($2)
+		UNION ALL
+		SELECT 1 FROM model_deployment_ingestion_pauses p
+		WHERE p.snapshot->'Target'->>'containerId' = $1 OR EXISTS (
+			SELECT 1 FROM jsonb_array_elements(p.snapshot->'Jobs') AS entry WHERE entry->>'ContainerID' = $1
+		)
+	)`
+
 func (r *PredecessorRetention) retire(ctx context.Context, row, keep predecessorRecord) error {
 	if row.Tenant == "" || row.Model == "" || !fullDockerID.MatchString(row.ID) || !fullDockerID.MatchString(row.Successor) ||
 		row.ID == row.Successor || row.SuccessImage == "" || !fullDockerID.MatchString(keep.ID) || !fullDockerID.MatchString(keep.Successor) {
@@ -152,20 +166,11 @@ func (r *PredecessorRetention) retire(ctx context.Context, row, keep predecessor
 	if !current {
 		return nil
 	}
-	// Guard stopped jobs as well as running ones, including paused jobs
-	// awaiting operator review. Recheck for deployments just before removal.
 	var used bool
-	if err := r.DB.GetContext(ctx, &used, `SELECT EXISTS (
-		SELECT 1 FROM ingestion_jobs WHERE starts_with($1, lower(trim(container_id)))
-			OR lower(ltrim(container_id, '/')) = lower($2)
-		UNION ALL
-		SELECT 1 FROM model_deployment_ingestion_pauses p
-		WHERE p.snapshot->'Target'->>'containerId' = $1 OR EXISTS (
-			SELECT 1 FROM jsonb_array_elements(p.snapshot->'Jobs') AS entry WHERE entry->>'ContainerID' = $1
-		)
-	)`, row.ID, name); err != nil || used {
+	if err := r.DB.GetContext(ctx, &used, predecessorInUse, row.ID, name); err != nil || used {
 		return err
 	}
+	// Recheck for deployments just before removal.
 	if busy, err := r.Busy(ctx); err != nil || busy {
 		return err
 	}

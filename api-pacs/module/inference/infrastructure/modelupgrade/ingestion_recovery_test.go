@@ -123,7 +123,7 @@ func TestInterruptedIngestionRecovery(t *testing.T) {
 				case "source":
 					for _, job := range plan.Jobs {
 						mock.ExpectExec("UPDATE ingestion_jobs SET container_id").
-							WithArgs(job.ContainerID, job.ModelID, job.ModelVersion, string(job.Status), job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, "RUNNING").
+							WithArgs(job.ContainerID, job.ModelID, job.ModelVersion, string(job.Status), nil, job.ID, job.TenantID, job.ContainerID, job.ModelID, job.ModelVersion, "RUNNING").
 							WillReturnResult(sqlmock.NewResult(0, 1))
 					}
 					mock.ExpectCommit()

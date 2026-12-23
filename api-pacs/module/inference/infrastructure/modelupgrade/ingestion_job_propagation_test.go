@@ -1,7 +1,11 @@
 package modelupgrade
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +97,8 @@ func TestIngestionPauseRequiresDurableSnapshot(t *testing.T) {
 	mock.ExpectQuery("SELECT id, tenant_id, container_id").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}).
 			AddRow("job", req.TenantID, req.Previous.ContainerID, req.RegistrationID, "1.0.0", "RUNNING"))
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs(req.OperationID, sqlmock.AnyArg()).
 		WillReturnError(context.DeadlineExceeded)
 	mock.ExpectRollback()
@@ -104,11 +110,71 @@ func TestIngestionPauseRequiresDurableSnapshot(t *testing.T) {
 	}
 }
 
+// The superseded records are deleted in the transaction of the pause: a pause
+// that fails keeps them, and a delete that fails pauses nothing.
+func TestSupersededPausesAreDroppedWithThePause(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		deleteErr error
+		deleted   int64
+	}{
+		{name: "two records dropped", deleted: 2},
+		{name: "the delete fails", deleteErr: errors.New("connection lost")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newPropagationTestDatabase(t)
+			propagator, err := NewIngestionJobPropagator(db, IngestionJobPropagatorConfig{PollInterval: time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mock.ExpectBegin()
+			mock.ExpectQuery("SELECT id, tenant_id, container_id(.|\n)*paused_from_status IS NOT NULL AS paused").
+				WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status", "paused"}).
+					AddRow("job", "tenant-1", "old-container", "registration-1", "1.0.0", "RUNNING", true))
+			drop := mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\n)*operation_id <>").
+				WithArgs("op", "tenant-1", "registration-1")
+			if tc.deleteErr != nil {
+				drop.WillReturnError(tc.deleteErr)
+				// A trap: the record of the pause must not be attempted.
+				mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WillReturnResult(sqlmock.NewResult(0, 1))
+			} else {
+				drop.WillReturnResult(sqlmock.NewResult(0, tc.deleted))
+				mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs("op", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec("UPDATE ingestion_jobs(.|\n)*SET status").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+				mock.ExpectQuery("SELECT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(false))
+			}
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+			plan, err := propagator.PrepareAndDrain(context.Background(), propagationRequest())
+			if tc.deleteErr != nil {
+				if plan != nil || err == nil || err.Error() != apiError.DatabaseError {
+					t.Fatalf("plan=%+v err=%v", plan, err)
+				}
+				if unmet := mock.ExpectationsWereMet(); unmet == nil || !strings.Contains(unmet.Error(), "INSERT INTO model_deployment_ingestion_pauses") {
+					t.Fatalf("the pause was recorded after the delete failed: %v", unmet)
+				}
+				return
+			}
+			if err != nil || !plan.Jobs[0].Paused ||
+				!strings.Contains(logged.String(), "event=superseded_ingestion_pauses_dropped deployment_id=op model_id=registration-1 count=2") {
+				t.Fatalf("plan=%+v err=%v log=%q", plan, err, logged.String())
+			}
+			if err = mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestIngestionJobPropagatorNoLinkedJobsIsNoop(t *testing.T) {
 	database, mock := newPropagationTestDatabase(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}))
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 	propagator, err := NewIngestionJobPropagator(database, IngestionJobPropagatorConfig{})
 	if err != nil {
@@ -135,6 +201,8 @@ func TestIngestionJobPropagatorDrainsRetargetsAndResumesPriorRunningJobs(t *test
 		AddRow("job-stopped", "tenant-1", "old-container", "artifact-model", "1.0.0", entity.InferenceIngestionJobStatusStopped)
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").WillReturnRows(linkedRows)
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs("op", savedIngestionPause{}).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE ingestion_jobs(.|\\n)*SET status").WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()

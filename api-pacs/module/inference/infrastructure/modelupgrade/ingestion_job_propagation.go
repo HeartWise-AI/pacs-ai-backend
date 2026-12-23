@@ -33,6 +33,9 @@ type ingestionJobPropagationSnapshot struct {
 	ModelID      string                             `db:"model_id"`
 	ModelVersion string                             `db:"model_version"`
 	Status       entity.InferenceIngestionJobStatus `db:"status"`
+	// Paused: an earlier deployment had left the job paused when this one
+	// took it over. Status is then the status from before that pause.
+	Paused bool `db:"paused"`
 }
 
 type IngestionJobPropagationPlan struct {
@@ -149,10 +152,10 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// A job still paused here was left by an interrupted deployment (one
+	// A job still paused here was left by an earlier deployment (one
 	// deployment runs per model): it keeps the status it had before that one.
 	const selectLinked = `SELECT id, tenant_id, container_id, model_id, model_version,
-			COALESCE(paused_from_status, status) AS status
+			COALESCE(paused_from_status, status) AS status, paused_from_status IS NOT NULL AS paused
 		FROM ingestion_jobs
 		WHERE ` + linkedIngestionJobs + `
 		ORDER BY id
@@ -185,6 +188,9 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 		TenantID: request.TenantID, RegistrationID: request.RegistrationID,
 		Target: request.Target, Jobs: jobs,
 	}
+	if err = dropSupersededPauses(ctx, tx, plan); err != nil {
+		return nil, err
+	}
 	if len(jobs) == 0 {
 		if err = tx.Commit(); err != nil {
 			return nil, errors.New(apiError.DatabaseError)
@@ -215,7 +221,7 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 
 	if err = propagator.waitUntilDrained(ctx, jobIDs); err != nil {
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		restoreErr := propagator.Restore(rollbackCtx, plan)
+		restoreErr := propagator.Restore(rollbackCtx, plan, true)
 		cancel()
 		return nil, errors.Join(err, restoreErr)
 	}
@@ -275,9 +281,17 @@ func (propagator *IngestionJobPropagator) Activate(
 	return len(plan.Jobs), nil
 }
 
+// Restore gives the jobs back the routing and status they had before the
+// pause and consumes its record. A job that was RUNNING stays paused, with
+// that status kept for whoever ends the pause, in two cases: resumeRunning is
+// false, because the container it sends studies to does not admit requests;
+// or an earlier deployment had already left it paused, and a deployment that
+// fails gives a job back as it found it. Such a job is resumed by an
+// administrator or by the next deployment that succeeds.
 func (propagator *IngestionJobPropagator) Restore(
 	ctx context.Context,
 	plan *IngestionJobPropagationPlan,
+	resumeRunning bool,
 ) error {
 	if plan == nil || len(plan.Jobs) == 0 {
 		return nil
@@ -293,16 +307,23 @@ func (propagator *IngestionJobPropagator) Restore(
 	if err = lockAndVerifyPropagationJobs(ctx, tx, plan); err != nil {
 		return err
 	}
+	leftPaused := 0
 	for _, job := range plan.Jobs {
+		status, pausedFrom := job.Status, interface{}(nil)
+		if job.Status == entity.InferenceIngestionJobStatusRunning && (job.Paused || !resumeRunning) {
+			status, pausedFrom = entity.InferenceIngestionJobStatusPausedForDeploy, job.Status
+			leftPaused++
+		}
 		result, updateErr := tx.NamedExecContext(ctx, `UPDATE ingestion_jobs
 			SET container_id = :container_id, model_id = :model_id, model_version = :model_version,
-				status = :original_status, paused_from_status = NULL, updated_at = CURRENT_TIMESTAMP
+				status = :status, paused_from_status = :paused_from_status, updated_at = CURRENT_TIMESTAMP
 			WHERE id = :id AND tenant_id = :tenant_id
 				AND container_id = :container_id AND model_id = :model_id AND model_version = :model_version
 				AND status <> :running_status`, map[string]interface{}{
 			"id": job.ID, "tenant_id": job.TenantID, "container_id": job.ContainerID,
 			"model_id": job.ModelID, "model_version": job.ModelVersion,
-			"original_status": job.Status, "running_status": entity.InferenceIngestionJobStatusRunning,
+			"status": status, "paused_from_status": pausedFrom,
+			"running_status": entity.InferenceIngestionJobStatusRunning,
 		})
 		if updateErr != nil {
 			return errors.New(apiError.DatabaseError)
@@ -314,6 +335,10 @@ func (propagator *IngestionJobPropagator) Restore(
 	}
 	if err = tx.Commit(); err != nil {
 		return errors.New(apiError.DatabaseError)
+	}
+	if leftPaused > 0 {
+		log.Printf("[model-deployment] event=ingestion_jobs_left_paused deployment_id=%s tenant_id=%s model_id=%s jobs=%d resume_running=%t",
+			plan.OperationID, plan.TenantID, plan.RegistrationID, leftPaused, resumeRunning)
 	}
 	return nil
 }
