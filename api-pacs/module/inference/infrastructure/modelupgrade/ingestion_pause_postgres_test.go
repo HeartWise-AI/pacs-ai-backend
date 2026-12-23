@@ -233,3 +233,43 @@ func TestHasRunningJobsSeesWhatTheDeploymentWouldPause(t *testing.T) {
 	request.TenantID = "another-tenant"
 	check(false)
 }
+
+// The harm: a deployment that ended with its running jobs still paused left
+// its snapshot behind for good, and the snapshot kept the automatic cleanup
+// from ever removing the old container it names.
+func TestNextDeploymentDropsTheSnapshotOfAPauseNobodyEnds(t *testing.T) {
+	f := newPauseFixture(t)
+	ctx := context.Background()
+	f.addJob("pause-it-running", "RUNNING")
+	inUse := func(container string) (used bool) {
+		require.NoError(t, f.db.Get(&used, predecessorInUse, container, container))
+		return used
+	}
+	snapshots := func() (ids []string) {
+		require.NoError(t, f.db.Select(&ids, `SELECT operation_id FROM model_deployment_ingestion_pauses
+			WHERE operation_id LIKE 'pause-it-%' ORDER BY operation_id`))
+		return ids
+	}
+
+	// The first deployment rolls back while its candidate is still computing:
+	// the job stays paused and the snapshot is never consumed.
+	f.pause("pause-it-1")
+	// A pause of another registration of the tenant belongs to its own deployment.
+	_, err := f.db.Exec(`INSERT INTO model_deployment_ingestion_pauses (operation_id, snapshot) VALUES ('pause-it-other',
+		jsonb_build_object('OperationID', 'pause-it-other', 'TenantID', CAST($1 AS text), 'RegistrationID', 'registration-2', 'Jobs', jsonb_build_array()))`, pauseTenant)
+	require.NoError(t, err)
+
+	// The next deployment of the model takes the job over with the status it
+	// had before the first, and drops the first one's snapshot.
+	plan := f.pause("pause-it-2")
+	require.Equal(t, entity.InferenceIngestionJobStatusRunning, plan.Jobs[0].Status)
+	require.Equal(t, []string{"pause-it-2", "pause-it-other"}, snapshots())
+	require.True(t, inUse("old-container"), "the job still points at the old container")
+
+	updated, err := f.propagator.Activate(ctx, plan)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated)
+	require.Equal(t, "RUNNING", f.status("pause-it-running"))
+	require.Equal(t, []string{"pause-it-other"}, snapshots())
+	require.False(t, inUse("old-container"), "nothing refers to the old container any more")
+}

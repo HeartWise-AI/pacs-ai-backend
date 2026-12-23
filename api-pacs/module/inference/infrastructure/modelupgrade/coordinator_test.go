@@ -179,6 +179,7 @@ func (fake *coordinatorValidator) ValidateContainer(
 type coordinatorManager struct {
 	events *[]string
 	fail   map[string]error
+	closed bool // the rollback leaves the predecessor closed
 }
 
 func (fake *coordinatorManager) BlockAndDrain(_ context.Context, id string) error {
@@ -195,6 +196,11 @@ func (fake *coordinatorManager) PrepareBlocked(_ context.Context, id string) err
 
 func (fake *coordinatorManager) Unblock(id string) error {
 	return fake.operation("unblock:" + id)
+}
+
+func (fake *coordinatorManager) RestorePredecessor(_ context.Context, predecessorID, candidateID string) (bool, error) {
+	err := fake.operation("restore:" + predecessorID + ":" + candidateID)
+	return predecessorID != "" && !fake.closed, err
 }
 
 func (fake *coordinatorManager) operation(event string) error {
@@ -618,9 +624,8 @@ func TestLinkedJobsWaitForStudyService(t *testing.T) {
 				t.Fatalf("unexpected rollback: %v, events=%v", err, *f.events)
 			}
 			assertEventAbsent(t, *f.events, "docker.stop:")
-			assertEventsEndWith(t, *f.events, "study.confirm", "manager.drain:"+testCandidateID,
-				"manager.replace:"+testCandidateID+":"+testActiveContainerID, "manager.prepare:"+testActiveContainerID,
-				"registration.restore", "manager.unblock:"+testActiveContainerID, "docker.remove:"+testCandidateID, "ingestion.restore")
+			assertEventsEndWith(t, *f.events, "study.confirm", "registration.restore",
+				"manager.restore:"+testActiveContainerID+":"+testCandidateID, "docker.remove:"+testCandidateID, "ingestion.restore")
 		})
 	}
 }
@@ -653,6 +658,10 @@ func TestUnconfirmedRegistrationRollbackKeepsLinkedJobsPaused(t *testing.T) {
 	}
 	assertEventAbsent(t, *f.events, "ingestion.activate")
 	assertEventAbsent(t, *f.events, "ingestion.restore")
+	// The registration still names the candidate: it is neither given up in
+	// the manager nor removed.
+	assertEventAbsent(t, *f.events, "manager.restore")
+	assertEventAbsent(t, *f.events, "docker.remove:")
 }
 
 func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t *testing.T) {
@@ -670,11 +679,8 @@ func TestUpgradeCoordinatorRestoresIngestionJobsWhenPropagationActivationFails(t
 	}
 	assertEventsEndWith(t, *fixture.events,
 		"ingestion.activate",
-		"manager.drain:"+testCandidateID,
-		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
-		"manager.prepare:"+testActiveContainerID,
 		"registration.restore",
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 		"ingestion.restore",
 	)
@@ -779,8 +785,7 @@ func TestUpgradeCoordinatorRestoresMissingTombstoneWhenBootstrapPreparationFails
 		t.Fatalf("bootstrap preparation error = %v", err)
 	}
 	wantTail := []string{
-		"manager.drain:" + testCandidateID,
-		"manager.replace:" + testCandidateID + ":" + testActiveContainerID,
+		"manager.restore::" + testCandidateID, // the missing container's tombstone stays closed
 		"docker.remove:" + testCandidateID,
 	}
 	if len(*fixture.events) < len(wantTail) || !reflect.DeepEqual((*fixture.events)[len(*fixture.events)-len(wantTail):], wantTail) {
@@ -920,10 +925,7 @@ func TestUpgradeCoordinatorRollsBackManagerWhenCandidatePreparationFails(t *test
 	assertUpgradeStage(t, err, UpgradeStagePrepare)
 	assertEventsEndWith(t, *fixture.events,
 		"manager.prepare:"+testCandidateID,
-		"manager.drain:"+testCandidateID,
-		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
-		"manager.prepare:"+testActiveContainerID,
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 	)
 }
@@ -937,10 +939,7 @@ func TestUpgradeCoordinatorRollsBackManagerWhenRegistrationSwitchFails(t *testin
 	assertEventAbsent(t, *fixture.events, "registration.restore")
 	assertEventsEndWith(t, *fixture.events,
 		"registration.replace",
-		"manager.drain:"+testCandidateID,
-		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
-		"manager.prepare:"+testActiveContainerID,
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 	)
 }
@@ -954,11 +953,8 @@ func TestUpgradeCoordinatorRestoresRegistrationWhenCandidateCannotBeUnblocked(t 
 	assertEventsEndWith(t, *fixture.events,
 		"registration.replace",
 		"manager.unblock:"+testCandidateID,
-		"manager.drain:"+testCandidateID,
-		"manager.replace:"+testCandidateID+":"+testActiveContainerID,
-		"manager.prepare:"+testActiveContainerID,
 		"registration.restore",
-		"manager.unblock:"+testActiveContainerID,
+		"manager.restore:"+testActiveContainerID+":"+testCandidateID,
 		"docker.remove:"+testCandidateID,
 	)
 	if fixture.registrations.restored.Previous.ContainerID != testActiveContainerID ||
@@ -969,9 +965,9 @@ func TestUpgradeCoordinatorRestoresRegistrationWhenCandidateCannotBeUnblocked(t 
 
 func TestUpgradeCoordinatorRetainsCandidateWhenRollbackCannotBeConfirmed(t *testing.T) {
 	fixture := newCoordinatorFixture(t)
-	rollbackErr := errors.New("candidate drain failed")
+	rollbackErr := errors.New("candidate unload failed")
 	fixture.manager.fail["prepare:"+testCandidateID] = errors.New("load failed")
-	fixture.manager.fail["drain:"+testCandidateID] = rollbackErr
+	fixture.manager.fail["restore:"+testActiveContainerID+":"+testCandidateID] = rollbackErr
 
 	_, err := fixture.upgrade(t)
 	upgradeErr := assertUpgradeStage(t, err, UpgradeStagePrepare)

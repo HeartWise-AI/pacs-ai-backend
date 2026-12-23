@@ -39,7 +39,7 @@ func (m *Manager) recoverQuarantined(ctx context.Context) {
 		now := time.Now()
 		var victim *entry
 		for _, e := range m.models {
-			if e.active || e.blocked || e.draining || e.preparing || e.state != api.RuntimeError || (e.reserved == 0 && !e.leased) || now.Before(e.recoverAfter) {
+			if e.active || e.held() || e.draining || e.preparing || e.state != api.RuntimeError || (e.reserved == 0 && !e.leased) || now.Before(e.recoverAfter) {
 				continue
 			}
 			victim = e
@@ -93,10 +93,11 @@ func (m *Manager) evictIdle(ctx context.Context) {
 		}
 		var victim *entry
 		for id, e := range m.models {
-			if e.active || e.blocked || e.leased || e.state != api.RuntimeReady || !e.loaded || m.hasQueuedLocked(id) {
+			if e.active || e.held() || e.draining || e.preparing || e.leased || e.state != api.RuntimeReady || !e.loaded || m.hasQueuedLocked(id) {
 				continue
 			}
-			if time.Since(e.lastUsed) < time.Duration(e.model.Resources.IdleTimeoutSeconds)*time.Second {
+			// An abandoned candidate has no idle period to wait out.
+			if !e.abandoned && time.Since(e.lastUsed) < time.Duration(e.model.Resources.IdleTimeoutSeconds)*time.Second {
 				continue
 			}
 			if victim == nil || e.lastUsed.Before(victim.lastUsed) {
@@ -113,7 +114,7 @@ func (m *Manager) evictIdle(ctx context.Context) {
 		m.wakeLocked()
 		m.mu.Unlock()
 		unloadCtx, cancel := context.WithTimeout(ctx, m.config.OperationTimeout)
-		_ = m.evict(unloadCtx, victim, model)
+		_ = m.evict(unloadCtx, victim, model, 0)
 		cancel()
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -29,6 +30,25 @@ func savePause(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPl
 		VALUES ($1, $2)`, plan.OperationID, string(payload))
 	if err != nil {
 		return errors.New(apiError.DatabaseError)
+	}
+	return nil
+}
+
+// dropSupersededPauses deletes the snapshots that earlier deployments of this
+// registration left behind. One deployment runs per model, so any other
+// snapshot belongs to one that ended without resuming its jobs: nothing reads
+// it again, and it would keep the containers it names from being cleaned up.
+// The jobs keep their original status in paused_from_status.
+func dropSupersededPauses(ctx context.Context, tx *sqlx.Tx, plan *IngestionJobPropagationPlan) error {
+	result, err := tx.ExecContext(ctx, `DELETE FROM model_deployment_ingestion_pauses
+		WHERE operation_id <> $1 AND snapshot->>'TenantID' = $2 AND snapshot->>'RegistrationID' = $3`,
+		plan.OperationID, plan.TenantID, plan.RegistrationID)
+	if err != nil {
+		return errors.New(apiError.DatabaseError)
+	}
+	if count, err := result.RowsAffected(); err == nil && count > 0 {
+		log.Printf("[model-deployment] event=superseded_ingestion_pauses_dropped deployment_id=%s model_id=%s count=%d",
+			plan.OperationID, plan.RegistrationID, count)
 	}
 	return nil
 }

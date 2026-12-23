@@ -53,6 +53,42 @@ return to their original routing and run states after the previous registration 
 restored, with the snapshot it had, complete or not. If that restoration fails, jobs
 stay paused and the operation reports rollback failure. The API log names the failed
 step (`event=rollback_step_failed`).
+
+## How a rollback ends
+
+A rollback first restores the registration, when the switch had replaced it. If that
+fails, nothing else is changed: the registration names the candidate, the candidate
+keeps answering direct requests, the jobs stay paused, and the next deployment of the
+model starts from the candidate.
+
+Then the model manager ends the rollback in one step (`RestorePredecessor`). It gives
+the candidate up: admission to it is closed for good, the request it admitted is
+awaited, and the model is unloaded. It then reopens the previous container. The
+previous container is not loaded again by the rollback: the first request loads it,
+after unloading whatever an uncertain step left behind. No failed unload or load can
+keep the previous container closed.
+
+| What happened | Previous container | Candidate | Linked jobs | Operation |
+| --- | --- | --- | --- | --- |
+| Candidate unloaded | admits requests | closed, no memory, container removed | resumed with their original status | `ROLLED_BACK` |
+| Candidate could not be unloaded | admits requests | closed; its reservation is taken by the next request that needs the memory (retried every minute), by the idle sweep, or dropped once the container is gone; container kept | resumed | `FAILED`, rollback error |
+| Candidate still computing after `RollbackTimeout` | closed until the candidate's request ends, then reopened by the manager without a restart | closed; its memory can be taken as soon as it is idle; container kept | stopped jobs are restored, running jobs stay `PAUSED_FOR_DEPLOY` | `FAILED`, rollback error |
+
+The third case is logged as `event=rollback_step_failed step=restore_predecessor`
+and `event=ingestion_jobs_left_paused`, and by the manager as
+`rollback: candidate=… is still busy` and later `predecessor=… admits requests again`.
+A request is bounded by the manager's queue and operation timeouts, so the wait ends.
+A candidate whose process never answers is ended by stopping its container. Until the
+candidate is idle, the previous container cannot be drained by another deployment
+or by a manual stop or restart.
+
+Jobs left paused are resumed by an administrator (Start or Stop on the job, logged
+as `event=abandoned_pause_released`) or by the next deployment of the model, which
+takes them over with the status they had before the first pause. That deployment
+also deletes the pause records earlier deployments of the same registration left in
+`model_deployment_ingestion_pauses` (`event=superseded_ingestion_pauses_dropped`),
+so that a record nobody will consume does not keep an old container from being
+retired.
 Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
 and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
 Deployments with no linked jobs continue to use periodic discovery.
@@ -85,7 +121,8 @@ If any job has changed since the pause or the active deployment cannot be verifi
 the operation requests operator review. Compare the registration and container
 with the snapshot in `model_deployment_ingestion_pauses` for the operation ID.
 Check the current jobs and outstanding processing before manually resolving
-the affected set. Retain unresolved records until that review is complete.
+the affected set. Retain unresolved records until that review is complete: the
+next deployment of the same registration deletes them.
 Do not roll back the migration with outstanding pauses. Operations interrupted
 before this migration have no saved job state to recover.
 

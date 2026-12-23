@@ -93,6 +93,8 @@ func TestIngestionPauseRequiresDurableSnapshot(t *testing.T) {
 	mock.ExpectQuery("SELECT id, tenant_id, container_id").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}).
 			AddRow("job", req.TenantID, req.Previous.ContainerID, req.RegistrationID, "1.0.0", "RUNNING"))
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs(req.OperationID, sqlmock.AnyArg()).
 		WillReturnError(context.DeadlineExceeded)
 	mock.ExpectRollback()
@@ -109,6 +111,8 @@ func TestIngestionJobPropagatorNoLinkedJobsIsNoop(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "container_id", "model_id", "model_version", "status"}))
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 	propagator, err := NewIngestionJobPropagator(database, IngestionJobPropagatorConfig{})
 	if err != nil {
@@ -135,6 +139,8 @@ func TestIngestionJobPropagatorDrainsRetargetsAndResumesPriorRunningJobs(t *test
 		AddRow("job-stopped", "tenant-1", "old-container", "artifact-model", "1.0.0", entity.InferenceIngestionJobStatusStopped)
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, tenant_id, container_id, model_id, model_version").WillReturnRows(linkedRows)
+	mock.ExpectExec("DELETE FROM model_deployment_ingestion_pauses(.|\\n)*operation_id <>").
+		WithArgs("op", "tenant-1", "registration-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO model_deployment_ingestion_pauses").WithArgs("op", savedIngestionPause{}).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE ingestion_jobs(.|\\n)*SET status").WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()

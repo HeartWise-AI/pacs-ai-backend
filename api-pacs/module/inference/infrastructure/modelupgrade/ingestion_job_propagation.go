@@ -185,6 +185,9 @@ func (propagator *IngestionJobPropagator) PrepareAndDrain(
 		TenantID: request.TenantID, RegistrationID: request.RegistrationID,
 		Target: request.Target, Jobs: jobs,
 	}
+	if err = dropSupersededPauses(ctx, tx, plan); err != nil {
+		return nil, err
+	}
 	if len(jobs) == 0 {
 		if err = tx.Commit(); err != nil {
 			return nil, errors.New(apiError.DatabaseError)
