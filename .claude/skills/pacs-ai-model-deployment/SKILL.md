@@ -115,6 +115,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 
 Follow `docs/deploying-on-a-site.md` in pacs-ai-backend; it has the commands. Do not skip:
 
+- Before: record the active version (step 1.1). If the running image is not in the catalog, as with a local overlay image, there is no version to go back to: stop.
 - Before: list the model's linked ingestion jobs and whether any is `RUNNING`. If one is and study-service has deployment discovery disabled, it answers 409 and the switch fails at `drain_active`: stop the jobs, switch, update study-service, start them again.
 - Before: dump whole databases, not a list of tables. `alembic_version` is study-service's migration, `backend_alembic_version` the chat's.
 - Before: choose check studies whose images are still in the local archive, and read the report in the "before" screenshot.

@@ -73,11 +73,11 @@ python3 scripts/verify-model.py container inference-models/<ModelName> --url htt
 ```
 
 - `runtime-identity`: the model ID, name, version and all provenance fields equal the catalog entry (an entry of `GET /api/v1/inference/model/<id>/versions`), or the manifest with the given source revision. Without either argument it fails for a model with provenance.
-- `runtime-provenance`: `SKIP` for a local-only model, which declares none: only its name and version were compared, so check the image ID by hand.
+- `runtime-provenance`: `SKIP` for a model with `releaseChannel: "local"`, which declares none (a released model without provenance fails): only its name and version were compared, so check the image ID by hand.
 - `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
 - `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model neither declares nor serves a report; one without the other fails.
 
-Use the checkout the image was built from. The requests load no weights.
+Use an up-to-date checkout, also for an older image: the source (manifest, report example) is read at the revision the image was built from, so that commit must be in the clone. An older source without a report example gives `report-chain: SKIP ... NOT CHECKED`; open a report in the viewer. The requests load no weights.
 
 ## Safety
 

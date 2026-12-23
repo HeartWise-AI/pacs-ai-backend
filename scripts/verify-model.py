@@ -10,6 +10,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -508,11 +510,31 @@ def overall_status(checks: Iterable[dict[str, str]]) -> str:
     return "PASS"
 
 
+def source_at_revision(directory: Path, revision: str, target: Path) -> Path:
+    """The model directory as it was at `revision`, extracted into `target`. The image may be older than this
+    checkout, and older than the rename of model-examples/ to inference-models/."""
+    require(
+        run_command(("git", "cat-file", "-e", f"{revision}^{{commit}}"), check=False).returncode == 0,
+        f"This clone does not have the source revision {revision}: git fetch origin {revision}",
+    )
+    model = directory.relative_to(MODEL_ROOT).as_posix()
+    for root in ("inference-models", "model-examples"):
+        path = f"{root}/{model}"
+        if run_command(("git", "cat-file", "-e", f"{revision}:{path}"), check=False).returncode:
+            continue
+        archive = target / "source.tar"
+        run_command(("git", "archive", "--format=tar", f"--output={archive}", revision, path))
+        with tarfile.open(archive) as source:
+            source.extractall(target, filter="data")
+        return target / path
+    raise VerificationError(f"The source revision {revision} has no model {model}")
+
+
 def expected_identity(
     directory: Path, catalog_entry: dict[str, Any] | None = None, source_revision: str | None = None
 ) -> dict[str, Any]:
-    """What /inference/model-info must say: the manifest of this checkout, with the version and provenance of the
-    catalog entry, or with the source revision the image was built from."""
+    """What /inference/model-info must say: the manifest of the model's source, with the version and provenance of
+    the catalog entry, or with the source revision the image was built from."""
     manifest = load_json_object(directory / "data" / "model_info.json")
     expected = {name: manifest.get(name) for name in ("modelId", "modelName", "version", "provenance")}
     if catalog_entry is not None:
@@ -521,13 +543,12 @@ def expected_identity(
         for name, value in (manifest.get("provenance") or {}).items():
             require(
                 name == "sourceRevision" or provenance.get(name) == value,
-                f"The catalog entry and this checkout differ in provenance.{name}: "
-                "use the checkout the image was built from",
+                f"The catalog entry and the model's source differ in provenance.{name}",
             )
         base_version = catalog_entry.get("baseVersion") or catalog_entry.get("version")
         require(
             base_version == manifest.get("version"),
-            f"The catalog entry is version {base_version}, this checkout is {manifest.get('version')}",
+            f"The catalog entry is version {base_version}, the model's source is {manifest.get('version')}",
         )
         expected.update(version=catalog_entry.get("version"), provenance=provenance)
     elif expected["provenance"] is not None:
@@ -537,14 +558,20 @@ def expected_identity(
         )
         expected["provenance"] = {**expected["provenance"], "sourceRevision": source_revision}
     else:
+        require(
+            is_local_only_model(directory),
+            "data/model_info.json declares no provenance, so the build cannot be verified; only a model with "
+            'releaseChannel="local" may omit it',
+        )
         require(source_revision is None, "A local-only model declares no provenance to compare with --source-revision")
     return expected
 
 
 def served_model_checks(
-    directory: Path, base_url: str | None, expected: Callable[[], dict[str, Any]]
+    directory: Path, base_url: str | None, expected: Callable[[], dict[str, Any]], older_source: bool = False
 ) -> list[dict[str, str]]:
-    """Read-only checks of a running container. They load no weights and do not count as model activity."""
+    """Read-only checks of a running container. They load no weights and do not count as model activity.
+    `older_source`: `directory` is not this checkout, so it may predate the documented report example."""
     state: dict[str, Any] = {}
 
     def info() -> dict[str, Any]:
@@ -571,6 +598,13 @@ def served_model_checks(
         )
 
     def verify_report() -> str:
+        if older_source and report_chain.has_report_endpoint(directory):
+            try:
+                report_chain.example_result(directory)
+            except report_chain.ReportChainError as exc:
+                raise SkipCheck(
+                    f"NOT CHECKED, open a report in the viewer: the source of this image predates the example ({exc})"
+                ) from exc
         detail = report_chain.check_report(base_url, info(), directory)
         if detail is None:
             raise SkipCheck(NO_REPORT)
@@ -593,10 +627,22 @@ def served_model_checks(
 def container_evidence(
     directory: Path, base_url: str, catalog_entry: dict[str, Any] | None = None, source_revision: str | None = None
 ) -> dict[str, Any]:
-    checks = served_model_checks(
-        directory, base_url.rstrip("/"), lambda: expected_identity(directory, catalog_entry, source_revision)
-    )
-    manifest = load_json_object(directory / "data" / "model_info.json")
+    """Checks the container against the source it was built from, which may be another version than this checkout."""
+    revision = source_revision
+    if catalog_entry is not None:
+        revision = (catalog_entry.get("provenance") or {}).get("sourceRevision")
+    with tempfile.TemporaryDirectory() as target:
+        source = directory
+        if isinstance(revision, str) and RELEASE.GIT_REVISION_PATTERN.fullmatch(revision):
+            if not is_local_only_model(directory):
+                source = source_at_revision(directory, revision, Path(target))
+        checks = served_model_checks(
+            source,
+            base_url.rstrip("/"),
+            lambda: expected_identity(source, catalog_entry, source_revision),
+            older_source=source != directory,
+        )
+        manifest = load_json_object(source / "data" / "model_info.json")
     return {
         "schemaVersion": 1,
         "mode": "container",

@@ -6,31 +6,62 @@ here is in [inference-models/README.md](../inference-models/README.md#before-you
 there because skipping it caused or hid a failure on 2026-12-19 to 2026-12-23.
 
 ```bash
-H="https://<site>"                     # $TOK: a session token with models.manage; never print it
-M="<registration id>" NAME="<container name>" V="<catalog version id>"
-api(){ curl -sS -H "Authorization: Bearer $TOK" "$@"; }
+H="https://<site>" M="<registration id>" V="<catalog version id>"
+read -rsp 'Session token with models.manage: ' TOK
+# The header goes through a pipe: a token in the arguments of curl is visible to every user of the host.
+api(){ curl -sS -H @<(printf 'Authorization: Bearer %s\n' "$TOK") "$@"; }
 umask 077                              # for the whole session: the files below hold patient data
 D=$HOME/deploy-$(date +%Y%m%d-%H%M); mkdir -p "$D"
 DB=$(docker exec api-pacs printenv POSTGRES_DB_DATABASE); echo "${DB:?api-pacs names no database}"   # differs by site
-C=$(docker inspect -f '{{.Id}}' "$NAME")
-api "$H/api/v1/inference/model/$M/versions" | jq --arg v "$V" '.data[] | select(.id == $v)' > "$D/catalog.json"
-A=$(jq -r .modelId "$D/catalog.json"); echo "${A:?version $V is not in the catalog}"
 q(){ docker exec -i postgresql sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$0" -At -v m="$1" -v c="$2" -v a="$3"' \
   "$DB" "$M" "$C" "$A" <<< "$1"; }
 LINKED="from ingestion_jobs where model_id = :'m' or container_id = :'c' or model_id = :'a'"
 ```
 
-`LINKED` finds the same jobs as the switch: a job can name the registration, only the container, or the model ID of the
-artifact. Jobs of another `tenant_id` are not touched by the switch: ignore them.
+`q` and `LINKED` are used from step 1.2 on, after 1.1 has set `C` and `A`. `LINKED` finds the same jobs as the switch: a
+job can name the registration, only the container, or the model ID of the artifact. Jobs of another `tenant_id` are not
+touched by the switch: ignore them.
 
 ## 1. Before
 
-1. **Linked ingestion jobs.** `q "select tenant_id, id, status, model_version, left(container_id, 12) $LINKED"`
+1. **Record the active version, or stop.** The API can only go back to a version that is in the catalog. After the
+   switch it no longer says which one was active, so find it now:
+
+   ```bash
+   api "$H/api/v1/inference/model/list" | jq --arg m "$M" '.data[] | select(.id == $m)' > "$D/registration.json"
+   C=$(jq -r .container.id "$D/registration.json")
+   docker inspect -f '{{.Id}} {{.Name}} {{.Config.Image}} {{.Image}} {{.HostConfig.RestartPolicy.Name}}' "$C" \
+     | tee "$D/container.txt"
+   api "$H/api/v1/inference/model/$M/versions" > "$D/versions.json"
+   jq --arg v "$V" '.data[] | select(.id == $v)' "$D/versions.json" > "$D/catalog.json"
+   A=$(jq -r .modelId "$D/catalog.json"); echo "${A:?version $V is not in the catalog}"
+   # PREV: the available catalog version whose image is the image that runs now
+   RUNNING=$(docker inspect -f '{{.Image}}' "$C") PREV=
+   while IFS=$'\t' read -r id reference digest; do
+     repository=${reference%%@*}; repository=${repository%:*}
+     [ "$(docker image inspect -f '{{.Id}}' "$repository@$digest" 2>/dev/null)" = "$RUNNING" ] && PREV=$id
+   done < <(jq -r '.data[] | select(.status == "AVAILABLE") | [.id, .imageReference, .imageDigest] | @tsv' "$D/versions.json")
+   jq --arg v "$PREV" '.data[] | select(.id == $v)' "$D/versions.json" > "$D/previous.json"
+   echo "${PREV:-STOP: the running image is not in the catalog, there is no version to go back to}"
+   ```
+
+   **On `STOP`, do not switch.** It is the normal case for a local overlay image (`*-local:*`). The old container is
+   kept after a switch, but no API call registers it again, and the nearest catalog version is not what was running: it
+   lacks the changes of the overlay. First do one of these:
+   - Publish the image that runs now, the same image ID, to the registry and the catalog
+     ([release process](model-image-release.md)), and repeat this step until it prints a version ID.
+   - Or have a restore procedure for this container written, tried on another container and accepted by the owner of the
+     site before the switch. There is none in this repository. Removing and adding the registration is not one: it
+     deletes the ingestion history.
+2. **Linked ingestion jobs.** `q "select tenant_id, id, status, model_version, left(container_id, 12) $LINKED"`
    - No row, or none `RUNNING`: nothing to pause, study-service is not asked.
-   - A `RUNNING` row: the switch succeeds only if study-service confirms the new version (step 2).
+   - A `RUNNING` row: the switch succeeds only if study-service confirms the new version (step 1.3).
    - A `PAUSED_FOR_DEPLOY` row: an earlier switch did not finish. Resolve it first
-     ([recovery](active-model-deployments.md#interrupted-deployment-recovery)).
-2. **Does study-service follow deployments?** Only when a job is `RUNNING`. The check changes nothing:
+     ([rollback](active-model-deployments.md#how-a-rollback-ends),
+     [interruption](active-model-deployments.md#interrupted-deployment-recovery)): the next deployment deletes the
+     pause record that says how the jobs were.
+   - Keep the rows: `q "select * $LINKED" > "$D/jobs.txt"`
+3. **Does study-service follow deployments?** Only when a job is `RUNNING`. The check changes nothing:
 
    ```bash
    docker exec study-service /app/.venv/bin/python -c \
@@ -41,19 +72,12 @@ artifact. Jobs of another `tenant_id` are not touched by the switch: ignore them
    serving. On such a site: stop each running job (`POST $H/api/v1/inference/ingestion/job/<id>/stop`), switch, set the
    new version in the study-service configuration and recreate the API and every worker, then start the same jobs
    (`.../start`). Write down which jobs were running.
-3. **Order with study-service.** A result key that study-service adds needs an api-pacs that removes it, or a model
+4. **Order with study-service.** A result key that study-service adds needs an api-pacs that removes it, or a model
    that accepts it: deploy that api-pacs first. The angiogram view classifier serves DeepCORO-JEPA, CathEF-CLIP and
    DeepRV-CLIP and must change together with study-service. An older study-service checks the classifier for
    DeepCORO-JEPA only and would store the labels of the new classifier as those of the old one for the other two. This
    applies to a study-service rollback too. Follow "Changing the classifier" in cardio-agent
    `study-service/docs/jepa-diagnostic-video-selection.md`.
-4. **Record the state to come back to.**
-
-   ```bash
-   docker inspect -f '{{.Id}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' "$C" | tee "$D/container.txt"
-   api "$H/api/v1/inference/model/list" | jq --arg m "$M" '.data[] | select(.id == $m)' > "$D/registration.json"
-   q "select * $LINKED" > "$D/jobs.txt"
-   ```
 5. **Back up whole databases**, never a list of tables: a backup of the chat once held 4 of its 17 tables. Then check
    that the dump can be read and compare the table counts.
 
@@ -88,11 +112,24 @@ api-pacs meanwhile. On anything but `COMPLETED`, go to section 4. The new contai
 
 Do all of these. `COMPLETED` alone does not show that the model answers.
 
-1. **Registration.** It must show the new image and container, and the old container must be stopped:
-   `api "$H/api/v1/inference/model/list" | jq --arg m "$M" '.data[] | select(.id == $m) | {dockerImage, container: .container.id}'`
-2. **Linked jobs.** Set `OLD=$C` and `C=$(docker inspect -f '{{.Id}}' <new container>)`, then repeat the query of 1.1:
-   the same jobs, the same statuses as before, the new version and container. No job may still name `$OLD`.
-3. **The container itself.** Same checkout as the image:
+1. **Registration.** Take the new container from the result of the operation, not by name: the old container may still
+   have the usual name.
+
+   ```bash
+   OLD=$C
+   C=$(api "$H/api/v1/inference/model/$M/deployments/$DEP" \
+     | jq -r '.data.deployment | select(.status == "COMPLETED") | .active.containerId // empty')
+   [ -n "$C" ] && [ "$C" != "$OLD" ] && echo "new container $C" || echo "STOP: no new container"
+   api "$H/api/v1/inference/model/list" \
+     | jq --arg m "$M" --arg c "$C" '.data[] | select(.id == $m) | {dockerImage, isNewContainer: (.container.id == $c)}'
+   docker inspect -f '{{.Name}} {{.State.Status}}' "$C" "$OLD"
+   ```
+
+   `isNewContainer` must be `true` and the old container stopped. On `STOP`, do not go on with the next steps.
+2. **Linked jobs.** Repeat the query of 1.2: the same jobs, the same statuses as before, the new version and container. No
+   job may still name `$OLD`.
+3. **The container itself.** Use the scripts of an up-to-date `master`, also for an older image: the verifier reads the
+   model's source at the revision the image was built from (`git fetch origin` first).
 
    ```bash
    IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "pacs-net").IPAddress}}' "$C")
@@ -102,7 +139,8 @@ Do all of these. `COMPLETED` alone does not show that the model answers.
 
    It compares the name, version and provenance (source revision, weights hash) with the catalog entry that was
    deployed, checks the idle timeout and resources, and that the report renders the model's example bare and as the
-   platform stores it. It loads no weights. For an image that is not in the catalog, give `--source-revision <commit>`
+   platform stores it. It loads no weights. `report-chain` says `SKIP ... NOT CHECKED` for an image whose source has no
+   documented report example yet; step 3.6 then decides. For an image that is not in the catalog, give `--source-revision <commit>`
    instead. A local-only model has no provenance: `runtime-provenance` says `SKIP`, and you compare
    `docker inspect -f '{{.Image}}' "$C"` with the image you built.
 4. **Restart policy**, only after `COMPLETED` and with the old container stopped. A managed switch creates the new
@@ -116,8 +154,10 @@ Do all of these. `COMPLETED` alone does not show that the model answers.
    docker inspect -f '{{.Name}} {{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' "$C" "$OLD"
    ```
 5. **A real request.** Run the typical study from the viewer. It must be admitted, end `COMPLETED` with the new version,
-   and `docker logs --since 10m api-pacs 2>&1 | grep 'admission is blocked'` must find nothing. The second study must end
-   `skipped` with a readable reason.
+   and this must find nothing:
+   `docker logs --since 10m api-pacs 2>&1 | grep -E 'event=predict_stream .*outcome=manager_unavailable'`.
+   A line means the model manager refused a request: admission to the model is still closed, or there was no room on the
+   GPU in time. The second study must end `skipped` with a readable reason.
 6. **The report, of a new result and of one stored before the switch.** Read the text. The page can load, and a
    screenshot can match the one before, while the report area shows only "The report could not be rendered". From the
    API, HTTP 200 is required:
@@ -140,12 +180,34 @@ done
 
 ## 4. Rollback
 
-- `FAILED` or `ROLLED_BACK` without `rollbackError`: the API has restored the previous version. Check 3.1, 3.2 and 3.5
-  against the files of 1.4 anyway.
-- `rollbackError` set, or `INTERRUPTED`: find the step with
-  `docker logs --since 1h api-pacs 2>&1 | grep event=rollback_step_failed`, then compare the registration, the running
-  container and the jobs with the files of 1.4 before changing anything. Jobs may still be paused.
-- `COMPLETED` but wrong: deploy the previous catalog version with the commands of section 2, then repeat section 3
-  (3.4 too: this switch also creates a new container).
+What the API restores by itself, and what it leaves, is in
+[How a rollback ends](active-model-deployments.md#how-a-rollback-ends).
+
+- `FAILED` or `ROLLED_BACK` without `rollbackError`: the previous version is restored. Verify it: the registration names
+  the container of `container.txt`, the jobs are as in `jobs.txt`, then 3.5, and 3.3 with the old entry (`$C` is still
+  the old container): `cp "$D/previous.json" "$D/catalog.json"`.
+- `rollbackError` set: change nothing yet, and do not start another deployment, which deletes older pause records. Read
+
+  ```bash
+  docker logs --since 1h api-pacs 2>&1 \
+    | grep -E 'event=(rollback_step_failed|ingestion_jobs_left_paused)|rollback: candidate=|admits requests again'
+  ```
+
+  and compare the registration, the containers and the jobs with the files of 1.1 and 1.2.
+  - The candidate could not be unloaded: the previous container serves and the jobs were given back.
+  - The candidate was still busy: the previous container stays closed until the candidate is idle, then reopens by itself
+    (`admits requests again`); do not restart it. Jobs that were running stay `PAUSED_FOR_DEPLOY`. When it has reopened
+    and 3.5 passes, start the ones that were running in `jobs.txt` (`POST .../ingestion/job/<id>/start`).
+  - The registration could not be restored: it names the candidate, which keeps answering. Fix that first.
+- `INTERRUPTED` (api-pacs restarted): follow
+  [Interrupted deployment recovery](active-model-deployments.md#interrupted-deployment-recovery).
+- `COMPLETED` but wrong: go back to the version recorded in 1.1.
+
+  ```bash
+  echo "${PREV:?no catalog version to go back to: use the restore procedure agreed in 1.1}"
+  V=$PREV; cp "$D/previous.json" "$D/catalog.json"      # 3.3 must now expect the old version
+  ```
+
+  Then repeat section 2 and all of section 3 in the same shell. 3.4 too: this switch also creates a new container.
   Never remove and re-add a registration: that deletes its ingestion history.
 - Keep the previous container and image until 3.5 and 3.6 have passed.

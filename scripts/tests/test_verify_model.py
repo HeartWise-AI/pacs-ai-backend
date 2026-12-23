@@ -2,6 +2,8 @@ import base64
 import contextlib
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -368,7 +370,11 @@ class ServedModelTests(unittest.TestCase):
         model = model or self.model
         if entry is None and source_revision is None and model == self.model:
             entry = catalog_entry(model)
-        with served_model(model, **served) as url, mock.patch.object(VERIFY, "git_revision", return_value=REVISION):
+        with (
+            served_model(model, **served) as url,
+            mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
+            mock.patch.object(VERIFY, "source_at_revision", side_effect=lambda directory, *_: directory),
+        ):
             evidence = VERIFY.container_evidence(model, url, entry, source_revision)
         return {check["name"]: check for check in evidence["checks"]}
 
@@ -438,6 +444,73 @@ class ServedModelTests(unittest.TestCase):
                 self.assertEqual("FAIL", checks["runtime-identity"]["status"])
                 self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
         self.assertEqual("FAIL", self.checks(model=model, source_revision=REVISION)["runtime-identity"]["status"])
+
+    def test_a_released_model_without_provenance_fails_and_is_not_called_local_only(self):
+        """DeepRV has neither provenance nor releaseChannel="local"."""
+        model = REPOSITORY_ROOT / "inference-models" / "DeepRV"
+        for source_revision in (None, REVISION):
+            checks = self.checks(model=model, source_revision=source_revision)
+            self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+            self.assertIn("declares no provenance", checks["runtime-identity"]["detail"])
+            self.assertEqual("FAIL", checks["runtime-provenance"]["status"])
+
+    def test_an_older_container_is_checked_against_its_own_source(self):
+        """After a rollback the container is older than the checkout, and the model may have moved since."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model = root / "inference-models" / "DeepRV-CLIP"
+
+            def git(*arguments):
+                return subprocess.run(
+                    ("git", "-c", "user.name=t", "-c", "user.email=t@example.org", *arguments),
+                    cwd=root, check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            def commit(message):
+                git("add", "-A")
+                git("commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            def edit(path, change):
+                document = json.loads(path.read_text(encoding="utf-8"))
+                change(document)
+                path.write_text(json.dumps(document), encoding="utf-8")
+
+            git("init", "-q")
+            older = root / "model-examples" / "DeepRV-CLIP"
+            shutil.copytree(self.model, older)
+            info = older / "data" / "model_info.json"
+            edit(info, lambda document: document.update(version="0.9.0"))
+            openapi = older / "docs" / "openapi.json"
+            documented = openapi.read_text(encoding="utf-8")
+            edit(openapi, lambda document: document["paths"].pop("/inference/render-report"))
+            undocumented = commit("0.9.0 without the report example")
+            openapi.write_text(documented, encoding="utf-8")
+            released = commit("0.9.0")
+            (root / "inference-models").mkdir()
+            git("mv", "model-examples/DeepRV-CLIP", "inference-models/DeepRV-CLIP")
+            edit(model / "data" / "model_info.json", lambda document: document.update(version="1.0.0"))
+            commit("1.0.0")
+
+            def run(revision, **changes):
+                entry = catalog_entry(self.model, version="0.9.0", baseVersion="0.9.0",
+                                      provenance={"sourceRevision": revision})
+                served = {"version": "0.9.0", "provenance.sourceRevision": revision, **changes}
+                with served_model(self.model, info_changes=served) as url:
+                    evidence = VERIFY.container_evidence(model, url, entry)
+                return evidence["overall"], {check["name"]: check for check in evidence["checks"]}
+
+            with mock.patch.object(VERIFY, "REPOSITORY_ROOT", root), \
+                    mock.patch.object(VERIFY, "MODEL_ROOT", root / "inference-models"):
+                overall, checks = run(released)
+                self.assertEqual("PASS", overall, checks)
+                overall, checks = run(released, version="1.0.0")
+                self.assertEqual("FAIL", checks["runtime-identity"]["status"])
+                overall, checks = run(undocumented)
+                self.assertEqual("PASS_WITH_SKIPS", overall, checks)
+                self.assertIn("NOT CHECKED", checks["report-chain"]["detail"])
+                with self.assertRaisesRegex(VERIFY.VerificationError, "git fetch origin"):
+                    run("f" * 40)
 
     def test_model_info_must_carry_the_idle_timeout_and_resources(self):
         for changes in ({"resources": None}, {"resources.idleTimeoutSeconds": 0}, {"resources.peakMemoryMiB": 1}):
