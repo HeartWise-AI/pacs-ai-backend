@@ -99,6 +99,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 - Measure GPU memory with `scripts/benchmark-model-resources.py` and put the numbers in `resources`.
 - Run the model's tests and the repo's manifest and release tests. Then the verifier, every check PASS (a SKIP of model tests is not release-ready):
   `python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests --json model-verification-evidence.json`
+- Go through "Before you ship a model image" in `inference-models/README.md`. For a model with a report endpoint, add it to `REPLAYS` in `scripts/tests/report_chain_worker.py` and run `python3 -m unittest scripts.tests.test_report_chain`.
 - Optional local candidate build (no publish): `python3 scripts/release-model.py inference-models/<Model> --image-repository heartwisehub/<repo> --hf-token-file <path>`.
 - Push and open the PR to `master`. The repo requires a review. Read the inline review comments (Sourcery, Cursor) and answer them before merging.
 
@@ -111,6 +112,14 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 - Verify the published image by digest: `python3 scripts/verify-model.py image inference-models/<Model> --image heartwisehub/<repo>@sha256:<digest>`.
 
 ## 8. Deploy on a PACS-AI site (needs approval)
+
+Follow `docs/deploying-on-a-site.md` in pacs-ai-backend; it has the commands. Do not skip:
+
+- Before: list the model's linked ingestion jobs and whether any is `RUNNING`. If one is and study-service has deployment discovery disabled, it answers 409 and the switch fails at `drain_active`: stop the jobs, switch, update study-service, start them again.
+- Before: dump whole databases, not a list of tables. `alembic_version` is study-service's migration, `backend_alembic_version` the chat's.
+- Before: choose check studies whose images are still in the local archive, and read the report in the "before" screenshot.
+- After: check the registration, the linked jobs, the restart policy (`unless-stopped`), `verify-model.py container`, and that a real request is admitted.
+- The angiogram view classifier serves three models. Change it, or roll study-service back, only in the order of cardio-agent `study-service/docs/jepa-diagnostic-video-selection.md` ("Changing the classifier"): an older study-service would store its labels under the wrong release.
 
 - Existing model: activate the catalog version through api-pacs, either Workspace Settings in the viewer or `POST /api/v1/inference/model/<id>/versions/<versionId>/deploy`, then poll `GET /api/v1/inference/model/<id>/deployments/<deploymentId>` until `COMPLETED`. A failed activation restores the previous deployment; deploying an older version is the rollback. On MHI, `~/models-other-rollout/deploy-managed.sh` wraps this and also renames the candidate container and repoints `ingestion_jobs`.
 - New model: initial registration is a separate step. `scripts/deploy-model.sh --register-only` can register an already published image, but it removes and re-adds an existing model, which cascade-deletes its ingestion history (issue #243). Do not use it on a model that is already registered.
@@ -136,7 +145,8 @@ Follow cardio-agent `.agents/skills/add-study-service-model/SKILL.md` (and `add-
 
 - In the viewer, run the model from the AI menu on a de-identified demo study of its modality and read the full report. Check the version shown, the outputs against the parity numbers, and (echo) the calibrated values.
 - Input QC: rerun one typical study and one study without the required views. The first must show `qc.outcome` `passed` or `partial` with the excluded series and reasons (`pipeline_jobs.qc_json`); the second must end `skipped` with `REQUIRED_SERIES_MISSING` or `INPUT_QC_FAILED` and the model not called.
-- Stored results still render: the report may recompute display values from stored raw outputs, so old results can change appearance.
+- Wait for a replaced service to answer `/health` before judging it (the chat needs about 40 s).
+- Stored results still render: open the report of a result stored before the switch and of a new one, and read the text. "The report could not be rendered" before and after is a failure, not "unchanged". The report may recompute display values from stored raw outputs, so old results can change appearance.
 - A newly arriving study is picked up by automatic ingestion, if the model has an ingestion job.
 - Check the gateway logs show one GPU UUID for the container and no lifecycle 401s.
 - Keep the previous container and image until the result is confirmed; write the rollback steps down.

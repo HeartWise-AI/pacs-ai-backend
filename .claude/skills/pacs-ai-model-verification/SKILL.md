@@ -22,6 +22,7 @@ not authorize deployment, study dispatch, polling, or backfill.
 
 - Use `source` for a model PR, a new model directory, or an update to model code or metadata.
 - Use `image` only for an already built immutable image identified by `repository@sha256:<digest>`.
+- Use `container` for a running container: a site overlay image without a registry digest, or the check after a deployment.
 - Default to `source` when the request does not identify an image digest.
 
 ## Source verification
@@ -42,7 +43,15 @@ python3 scripts/verify-model.py source --changed-since <base-revision> \
 
 Add `--run-model-tests` only when the model's Python dependencies are installed. A skipped model-test check means source verification is incomplete for release readiness, even when static verification passes.
 
-The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, and forbidden credentials or packaged weights. Models that set `"releaseChannel": "local"` in `data/model_info.json` are local-only: they require `Dockerfile.local` instead of an official Dockerfile, skip image-repository and release-Dockerfile checks with an explicit reason, and must not declare provenance or appear in the publication mapping.
+The verifier checks the manifest and resource contract, approved image mapping, provenance-aware Dockerfile contract, lifecycle helpers, OpenAPI endpoints, model tests, the report contract (a model that serves `/inference/render-report` declares `capabilities.renderReport` and documents an example), and forbidden credentials or packaged weights. Models that set `"releaseChannel": "local"` in `data/model_info.json` are local-only: they require `Dockerfile.local` instead of an official Dockerfile, skip image-repository and release-Dockerfile checks with an explicit reason, and must not declare provenance or appear in the publication mapping.
+
+For a model with a report endpoint, also run the report chain (needs `fastapi`, `pydantic`, `pydicom` and `numpy`, no weights or GPU):
+
+```bash
+python3 -m unittest scripts.tests.test_report_chain
+```
+
+It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
 
 ## Image verification
 
@@ -54,7 +63,19 @@ python3 scripts/verify-model.py image inference-models/<ModelName> \
   --json model-verification-evidence.json
 ```
 
-Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the three checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+
+## Container verification
+
+```bash
+python3 scripts/verify-model.py container inference-models/<ModelName> --url http://<container address>/api
+```
+
+- `runtime-identity`: model-info has the version, `provenance.sourceRevision` and `provenance.weightsSha256`. Local-only models have no provenance and report `SKIP`.
+- `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
+- `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model has no report endpoint.
+
+Use the checkout the image was built from. The requests load no weights.
 
 ## Safety
 

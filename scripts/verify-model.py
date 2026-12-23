@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify PACS-AI model source contracts and immutable Docker images."""
+"""Verify PACS-AI model source contracts, immutable Docker images and running containers."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts import report_chain
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -24,6 +25,7 @@ try:
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import report_chain
     from model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -58,7 +60,9 @@ SHARED_CONTRACT_PATHS = frozenset(
         ".github/workflows/model-verification.yml",
         "AGENTS.md",
         "scripts/model_image_repository.py",
+        "inference-models/tests/report_chain/platform_result_keys.json",
         "scripts/release-model.py",
+        "scripts/report_chain.py",
         "scripts/tests/test_verify_model.py",
         "scripts/verify-model.py",
     }
@@ -216,7 +220,12 @@ def check_result(name: str, operation: Callable[[], str | None]) -> dict[str, st
         return {"name": name, "status": "PASS", "detail": detail}
     except SkipCheck as exc:
         return {"name": name, "status": "SKIP", "detail": str(exc)}
-    except (VerificationError, ModelImageRepositoryError, RELEASE.ReleaseError) as exc:
+    except (
+        VerificationError,
+        ModelImageRepositoryError,
+        RELEASE.ReleaseError,
+        report_chain.ReportChainError,
+    ) as exc:
         return {"name": name, "status": "FAIL", "detail": str(exc)}
     except Exception as exc:  # Keep evidence when an unexpected verifier error occurs.
         return {"name": name, "status": "FAIL", "detail": f"Unexpected error: {exc}"}
@@ -403,6 +412,20 @@ def validate_openapi(directory: Path) -> str:
     return f"OpenAPI declares all {len(REQUIRED_OPENAPI_PATHS)} required endpoints"
 
 
+def validate_report_contract(directory: Path) -> str:
+    """Static half of the report check; scripts/tests/test_report_chain.py runs the model's own code."""
+    if not report_chain.has_report_endpoint(directory):
+        raise SkipCheck(f"main.py does not serve {report_chain.REPORT_ENDPOINT}")
+    manifest = load_json_object(directory / "data" / "model_info.json")
+    require(
+        (manifest.get("capabilities") or {}).get("renderReport") is True,
+        "data/model_info.json must declare capabilities.renderReport: api-pacs never calls "
+        f"{report_chain.REPORT_ENDPOINT} otherwise",
+    )
+    result = report_chain.example_result(directory)
+    return f"{report_chain.REPORT_ENDPOINT} documents an example with keys {', '.join(sorted(result))}"
+
+
 def validate_model_artifacts(directory: Path) -> str:
     forbidden_credentials = [
         path.relative_to(directory).as_posix()
@@ -454,6 +477,7 @@ def source_model_result(directory: Path, source_revision: str, run_tests: bool) 
         check_result("shared-helpers", lambda: validate_shared_helpers(directory)),
         check_result("model-facts", lambda: validate_model_facts(directory)),
         check_result("openapi", lambda: validate_openapi(directory)),
+        check_result("report-contract", lambda: validate_report_contract(directory)),
         check_result("source-artifacts", lambda: validate_model_artifacts(directory)),
         check_result("model-tests", lambda: validate_model_tests(directory, run_tests)),
     ]
@@ -484,6 +508,64 @@ def overall_status(checks: Iterable[dict[str, str]]) -> str:
     if "SKIP" in statuses:
         return "PASS_WITH_SKIPS"
     return "PASS"
+
+
+def served_model_checks(directory: Path, base_url: str | None) -> list[dict[str, str]]:
+    """Read-only checks of a running container. They load no weights and do not count as model activity."""
+    state: dict[str, Any] = {}
+
+    def info() -> dict[str, Any]:
+        require(base_url is not None, "The container did not start or did not serve model-info")
+        if "info" not in state:
+            state["info"] = report_chain.served_model_info(base_url)
+        return state["info"]
+
+    def verify_identity() -> str:
+        served = info()
+        manifest = load_json_object(directory / "data" / "model_info.json")
+        require(
+            served.get("modelId") == manifest.get("modelId"),
+            f"The container serves {served.get('modelId')}, not {manifest.get('modelId')}",
+        )
+        if is_local_only_model(directory):
+            require(bool(served.get("version")), "/inference/model-info has no version")
+            raise SkipCheck(
+                f"{served['version']}: local-only model (releaseChannel=\"local\") declares no provenance"
+            )
+        return report_chain.check_identity(served)
+
+    def verify_resources() -> str:
+        return report_chain.check_resources(
+            info(), load_json_object(directory / "data" / "model_info.json")
+        )
+
+    def verify_report() -> str:
+        if not report_chain.has_report_endpoint(directory):
+            raise SkipCheck(f"main.py does not serve {report_chain.REPORT_ENDPOINT}")
+        return report_chain.check_report(base_url, info(), directory)
+
+    return [
+        check_result("runtime-identity", verify_identity),
+        check_result("runtime-resources", verify_resources),
+        check_result("report-chain", verify_report),
+    ]
+
+
+def container_evidence(directory: Path, base_url: str) -> dict[str, Any]:
+    checks = served_model_checks(directory, base_url.rstrip("/"))
+    manifest = load_json_object(directory / "data" / "model_info.json")
+    return {
+        "schemaVersion": 1,
+        "mode": "container",
+        "generatedAt": utc_now(),
+        "repositoryRevision": git_revision(),
+        "modelDirectory": directory.relative_to(REPOSITORY_ROOT).as_posix(),
+        "modelId": manifest.get("modelId"),
+        "modelName": manifest.get("modelName"),
+        "version": manifest.get("version"),
+        "overall": overall_status(checks),
+        "checks": checks,
+    }
 
 
 def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[str, Any]:
@@ -538,7 +620,11 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
     def verify_runtime() -> str:
         metadata = state.get("metadata")
         require(metadata is not None, "Image labels must verify before runtime verification")
-        RELEASE.verify_runtime_image(image, metadata, timeout_seconds)
+
+        def probe(base_url: str) -> None:
+            state["served"] = served_model_checks(directory, base_url)
+
+        RELEASE.verify_runtime_image(image, metadata, timeout_seconds, probe)
         return "Runtime model-info matches the source manifest and provenance"
 
     checks = [
@@ -548,6 +634,7 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
         check_result("checkpoint-sha256", verify_weights),
         check_result("runtime-model-info", verify_runtime),
     ]
+    checks += state.get("served") or served_model_checks(directory, None)
     manifest = load_json_object(directory / "data" / "model_info.json")
     return {
         "schemaVersion": 1,
@@ -626,6 +713,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Temporary container startup timeout",
     )
     image.add_argument("--json", dest="evidence_path", help="Write JSON evidence to this path")
+
+    container = subparsers.add_parser(
+        "container", help="Check a running model container (site overlay images, post-deployment)"
+    )
+    container.add_argument("model_directory", help="Model directory matching the container")
+    container.add_argument(
+        "--url", required=True, help="Base URL, e.g. http://<container address>/api"
+    )
+    container.add_argument("--json", dest="evidence_path", help="Write JSON evidence to this path")
     return parser.parse_args(argv)
 
 
@@ -657,6 +753,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             evidence = source_evidence(
                 sorted(directories), args.changed_since, args.run_model_tests
             )
+        elif args.mode == "container":
+            evidence = container_evidence(model_directory(args.model_directory), args.url)
         else:
             require(
                 args.runtime_timeout_seconds > 0,

@@ -1,0 +1,50 @@
+{
+  "about": "Top-level keys the platform adds to a stored model result, and what api-pacs does with each before POST /inference/render-report. Read by scripts/tests/test_report_chain.py, by api-pacs report_chain_test.go and by scripts/verify-model.py. The writer side is pinned in cardio-agent study-service/tests/unit/test_stored_result_contract.py: a key added there must be added here, and be 'removed' by the filter in api-pacs/infrastructures/providers/api/dockerinference/render_report.go or accepted by every model listed.",
+  "keys": [
+    {
+      "key": "qc",
+      "writer": "cardio-agent study-service/src/services/study_inference_pipeline.py (docs/input-qc.md)",
+      "models": ["*"],
+      "apiPacs": "removed",
+      "schemaPrefix": "pacs-ai-input-qc-",
+      "example": {
+        "schema": "pacs-ai-input-qc-v1",
+        "policyVersion": "example-qc-1",
+        "policy": {"modalities": ["XA"], "minFrames": 2},
+        "evaluated": 2,
+        "passed": 1,
+        "excluded": 1,
+        "outcome": "partial",
+        "series": [
+          {"index": 0, "passed": true, "reasons": [], "seriesNumber": "1", "modality": "XA", "frames": 60},
+          {"index": 1, "passed": false, "reasons": ["1 frame, fewer than 2"], "failedChecks": ["minFrames"], "seriesNumber": "2", "modality": "XA", "frames": 1}
+        ]
+      }
+    },
+    {
+      "key": "diagnosticSelection",
+      "writer": "cardio-agent study-service/src/services/diagnostic_coronary.py",
+      "models": ["DeepCORO-JEPA"],
+      "apiPacs": "forwarded",
+      "example": {
+        "policy": "example-policy",
+        "classifierVersion": "2.0.0",
+        "inputVideoCount": 3,
+        "eligibleVideoCount": 2,
+        "selectedVideoCount": 2,
+        "selectedSOPIDs": ["1.2.3.1", "1.2.3.2"],
+        "cap": 12
+      }
+    }
+  ],
+  "filterCases": [
+    {"name": "summary removed", "stored": {"predictions": {"n": 1.5}, "qc": {"schema": "pacs-ai-input-qc-v1"}}, "sent": {"predictions": {"n": 1.5}}},
+    {"name": "later schema version removed", "stored": {"predictions": {}, "qc": {"schema": "pacs-ai-input-qc-v2"}}, "sent": {"predictions": {}}},
+    {"name": "no summary", "stored": {"predictions": {}}, "sent": {"predictions": {}}},
+    {"name": "nested qc kept", "stored": {"predictions": {"qc": {"schema": "pacs-ai-input-qc-v1"}}}, "sent": {"predictions": {"qc": {"schema": "pacs-ai-input-qc-v1"}}}},
+    {"name": "the model's own qc kept", "stored": {"predictions": {}, "qc": {"score": 1}}, "sent": {"predictions": {}, "qc": {"score": 1}}},
+    {"name": "qc that is not an object kept", "stored": {"predictions": {}, "qc": "passed"}, "sent": {"predictions": {}, "qc": "passed"}},
+    {"name": "another schema kept", "stored": {"predictions": {}, "qc": {"schema": "other-qc-v1"}}, "sent": {"predictions": {}, "qc": {"schema": "other-qc-v1"}}},
+    {"name": "selection audit forwarded", "stored": {"predictions": {}, "diagnosticSelection": {"cap": 12}}, "sent": {"predictions": {}, "diagnosticSelection": {"cap": 12}}}
+  ]
+}

@@ -65,6 +65,9 @@ DICOM-vs-mp4 decode path; a large gap means wrong video selection or wrong mean/
 Use **`.claude/skills/pacs-ai-model-verification/SKILL.md`** when reviewing a new or updated model,
 checking release readiness, or verifying an immutable published image. The skill routes deterministic
 checks through `scripts/verify-model.py`; verification does not authorize publication or deployment.
+Before shipping an image go through "Before you ship a model image" in
+[inference-models/README.md](inference-models/README.md#before-you-ship-a-model-image); to install it on a site, follow
+[docs/deploying-on-a-site.md](docs/deploying-on-a-site.md).
 
 ## api-pacs SQL and deploy rules (learned 2026-11-14)
 

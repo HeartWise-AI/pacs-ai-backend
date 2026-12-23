@@ -93,6 +93,42 @@ docker build --secret id=hf_token,src=./hf_token.txt -t heartwisehub/<model>:<v>
 ```
 Keep `hf_token.txt` gitignored. Gated repos return 401 anonymously.
 
+## Before you ship a model image
+
+The platform stores more than your container returns, and reads more than `/inference/predict`. Check, in this order:
+
+1. **The report accepts what the platform stores.** For a model with `POST /inference/render-report`:
+   - `capabilities.renderReport` is `true` in `data/model_info.json`; without it api-pacs never asks for the report;
+   - `docs/openapi.json` has a synthetic request example for it, and at least one documented result is exactly what
+     `/inference/predict` writes;
+   - the model has an entry in `REPLAYS` of `scripts/tests/report_chain_worker.py`. The test then runs predict output ->
+     keys added by the platform -> api-pacs filter -> your report code, without weights:
+
+     ```bash
+     python3 -m unittest scripts.tests.test_report_chain     # needs fastapi, pydantic, pydicom, numpy
+     ```
+
+   A strict report input is fine: refuse unknown keys. When predict gains a key, the report input must accept it in the
+   same change. Keys added by study-service are listed in `tests/report_chain/platform_result_keys.json`. The `qc` key
+   was added without this check on 2026-12-19, and the reports of two models were refused for four days.
+2. **Model-info identifies the container.** `/inference/model-info` returns `version`, `provenance.sourceRevision` and
+   `provenance.weightsSha256`. study-service and the view-classifier check refuse or mislabel results without them.
+3. **The idle timeout and resources are declared and measured** (`resources.idleTimeoutSeconds`,
+   `peakMemoryMiB`...; `scripts/benchmark-model-resources.py`). The model manager uses them to unload and place models.
+4. **The verifier passes** on the source, then on the image:
+
+   ```bash
+   python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests
+   python3 scripts/verify-model.py image inference-models/<Model> --image heartwisehub/<repo>@sha256:<digest>
+   # An image without a registry digest (a site overlay): start it, then
+   python3 scripts/verify-model.py container inference-models/<Model> --url http://<address>/api
+   ```
+
+   The image and container modes run points 1 to 3 against the served endpoints. The release script refuses to publish an
+   image whose report fails.
+
+To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
+
 ## Publish / register
 Provenance-aware images are published only after merge through the protected release workflow. For a local build and verification using the official Dockerfile:
 ```bash

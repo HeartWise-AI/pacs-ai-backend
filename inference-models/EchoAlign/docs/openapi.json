@@ -166,6 +166,545 @@
         }
       }
     },
+    "/inference/render-report": {
+      "post": {
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Render a stored prediction report",
+        "description": "HTML report of a stored JSON-mode result, without loading the model. The example holds synthetic values passed through the predict code of this model.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "result"
+                ],
+                "properties": {
+                  "result": {
+                    "type": "object",
+                    "description": "The data object of a JSON-mode predict response"
+                  },
+                  "measured": {
+                    "type": "object",
+                    "description": "Optional echo-sr-measurements/1 result"
+                  },
+                  "sex": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "result": {
+                  "predictions": {
+                    "attribution": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
+                    "license": "CC BY-NC 4.0",
+                    "instanceSelection": "multiframe",
+                    "clipsUsed": 1,
+                    "skipped": {
+                      "invalid": 0,
+                      "non_image": 0,
+                      "tee": 0,
+                      "single_frame": 0
+                    },
+                    "summary": {
+                      "aorticStenosis": {
+                        "moderateOrSevereProbability": 0.7503,
+                        "moderateOrSevereCalled": true,
+                        "grade": "moderate",
+                        "gradeProbabilities": {
+                          "normal": 0.0229,
+                          "mild": 0.2067,
+                          "moderate": 0.6863,
+                          "severe": 0.084
+                        },
+                        "severeProbability": 0.084,
+                        "avPeakVelocity": 2.914,
+                        "meanGradient": 19.62,
+                        "peakGradient": 33.95
+                      },
+                      "ejectionFraction": 58.4,
+                      "regurgitation": {
+                        "aortic_regurgitation": "trace",
+                        "mitral_regurgitation": "mild",
+                        "tricuspid_regurgitation": "trace"
+                      }
+                    },
+                    "keyHeads": {
+                      "aortic_stenosis_classification": {
+                        "type": "classification",
+                        "probability": 0.7503,
+                        "threshold": 0.35,
+                        "called": true
+                      },
+                      "aortic_stenosis_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.0229,
+                          "mild": 0.2067,
+                          "moderate": 0.6863,
+                          "severe": 0.084
+                        },
+                        "expectedGrade": 1.832,
+                        "grade": "moderate",
+                        "gradeIndex": 2
+                      },
+                      "transaortic_peak_velocity": {
+                        "type": "regression",
+                        "value": 2.914,
+                        "unit": "m/s"
+                      },
+                      "transaortic_mean_gradient": {
+                        "type": "regression",
+                        "value": 19.62,
+                        "unit": "mmHg"
+                      },
+                      "transaortic_peak_gradient": {
+                        "type": "regression",
+                        "value": 33.95,
+                        "unit": "mmHg"
+                      },
+                      "aortic_valve_replacement": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "ejection_fraction": {
+                        "type": "regression",
+                        "value": 58.4,
+                        "unit": "%"
+                      },
+                      "lv_systolic_dysfunction": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "lv_systolic_dysfunction_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "0": 0.8618,
+                          "1": 0.1166,
+                          "2": 0.0158,
+                          "3": 0.0058
+                        },
+                        "expectedGrade": 0.166,
+                        "grade": "0",
+                        "gradeIndex": 0
+                      },
+                      "aortic_regurgitation": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "aortic_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.3998,
+                          "trace": 0.4884,
+                          "mild": 0.0892,
+                          "moderate": 0.0199,
+                          "severe": 0.0027
+                        },
+                        "expectedGrade": 0.737,
+                        "grade": "trace",
+                        "gradeIndex": 1
+                      },
+                      "mitral_regurgitation_classification": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "mitral_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.1104,
+                          "trace": 0.3001,
+                          "mild": 0.5468,
+                          "moderate": 0.0406,
+                          "severe": 0.002
+                        },
+                        "expectedGrade": 1.524,
+                        "grade": "mild",
+                        "gradeIndex": 2
+                      },
+                      "tricuspid_regurgitation_classification": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "tricuspid_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.1422,
+                          "trace": 0.5768,
+                          "mild": 0.2592,
+                          "moderate": 0.0192,
+                          "severe": 0.0026
+                        },
+                        "expectedGrade": 1.163,
+                        "grade": "trace",
+                        "gradeIndex": 1
+                      }
+                    },
+                    "allHeads": {
+                      "aortic_stenosis_classification": {
+                        "type": "classification",
+                        "probability": 0.7503,
+                        "threshold": 0.35,
+                        "called": true
+                      },
+                      "aortic_stenosis_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.0229,
+                          "mild": 0.2067,
+                          "moderate": 0.6863,
+                          "severe": 0.084
+                        },
+                        "expectedGrade": 1.832,
+                        "grade": "moderate",
+                        "gradeIndex": 2
+                      },
+                      "transaortic_peak_velocity": {
+                        "type": "regression",
+                        "value": 2.914,
+                        "unit": "m/s"
+                      },
+                      "transaortic_mean_gradient": {
+                        "type": "regression",
+                        "value": 19.62,
+                        "unit": "mmHg"
+                      },
+                      "transaortic_peak_gradient": {
+                        "type": "regression",
+                        "value": 33.95,
+                        "unit": "mmHg"
+                      },
+                      "aortic_valve_replacement": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "ejection_fraction": {
+                        "type": "regression",
+                        "value": 58.4,
+                        "unit": "%"
+                      },
+                      "lv_systolic_dysfunction": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "lv_systolic_dysfunction_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "0": 0.8618,
+                          "1": 0.1166,
+                          "2": 0.0158,
+                          "3": 0.0058
+                        },
+                        "expectedGrade": 0.166,
+                        "grade": "0",
+                        "gradeIndex": 0
+                      },
+                      "aortic_regurgitation": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "aortic_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.3998,
+                          "trace": 0.4884,
+                          "mild": 0.0892,
+                          "moderate": 0.0199,
+                          "severe": 0.0027
+                        },
+                        "expectedGrade": 0.737,
+                        "grade": "trace",
+                        "gradeIndex": 1
+                      },
+                      "mitral_regurgitation_classification": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "mitral_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.1104,
+                          "trace": 0.3001,
+                          "mild": 0.5468,
+                          "moderate": 0.0406,
+                          "severe": 0.002
+                        },
+                        "expectedGrade": 1.524,
+                        "grade": "mild",
+                        "gradeIndex": 2
+                      },
+                      "tricuspid_regurgitation_classification": {
+                        "type": "classification",
+                        "probability": 0.1301,
+                        "threshold": 0.35,
+                        "called": false
+                      },
+                      "tricuspid_regurgitation_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.1422,
+                          "trace": 0.5768,
+                          "mild": 0.2592,
+                          "moderate": 0.0192,
+                          "severe": 0.0026
+                        },
+                        "expectedGrade": 1.163,
+                        "grade": "trace",
+                        "gradeIndex": 1
+                      }
+                    },
+                    "zeroShotScores": {},
+                    "perClip": [
+                      {
+                        "series": "0",
+                        "instance": "0",
+                        "frames": 60,
+                        "seriesNumber": 1,
+                        "instanceNumber": 1,
+                        "aorticStenosisProbability": 0.7503,
+                        "aorticStenosisSevereProbability": 0.084,
+                        "avPeakVelocity": 2.914,
+                        "ejectionFraction": 58.4
+                      }
+                    ],
+                    "seconds": 1.0
+                  },
+                  "structuredReport": {
+                    "schema": "echo-structured-report/1",
+                    "thresholdsVersion": "2026-12-22.1",
+                    "model": "EchoAlign",
+                    "sex": null,
+                    "sexUnknown": true,
+                    "hasMeasured": false,
+                    "sections": [
+                      {
+                        "id": "lv",
+                        "title": {
+                          "en": "Left ventricle",
+                          "fr": "Ventricule gauche"
+                        },
+                        "group": null,
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "ejection_fraction",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV ejection fraction",
+                              "fr": "Fraction d'éjection VG"
+                            },
+                            "value": 58.4,
+                            "unit": "%",
+                            "band": 9.5,
+                            "display": "58.4 %",
+                            "flagged": false
+                          },
+                          {
+                            "key": "lv_systolic_dysfunction_grade",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV systolic function",
+                              "fr": "Fonction systolique VG"
+                            },
+                            "display": "0",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "av",
+                        "title": {
+                          "en": "Aortic valve",
+                          "fr": "Valve aortique"
+                        },
+                        "group": "valves",
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "transaortic_mean_gradient",
+                            "section": "av",
+                            "label": {
+                              "en": "Aortic valve mean gradient",
+                              "fr": "Gradient moyen aortique"
+                            },
+                            "value": 19.62,
+                            "unit": "mmHg",
+                            "band": 12.5,
+                            "display": "19.6 mmHg",
+                            "flagged": false
+                          },
+                          {
+                            "key": "transaortic_peak_gradient",
+                            "section": "av",
+                            "label": {
+                              "en": "Aortic valve peak gradient",
+                              "fr": "Gradient maximal aortique"
+                            },
+                            "value": 33.95,
+                            "unit": "mmHg",
+                            "band": 16.9,
+                            "display": "34.0 mmHg",
+                            "flagged": false
+                          },
+                          {
+                            "key": "aortic_valve_replacement",
+                            "section": "av",
+                            "label": {
+                              "en": "Aortic valve replacement",
+                              "fr": "Prothèse valvulaire aortique"
+                            },
+                            "display": "not called",
+                            "probability": 0.1301,
+                            "threshold": 0.35,
+                            "flagged": false
+                          },
+                          {
+                            "key": "aortic_regurgitation_grade",
+                            "section": "av",
+                            "label": {
+                              "en": "Aortic valve regurgitation",
+                              "fr": "Insuffisance aortique"
+                            },
+                            "display": "trace",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": [],
+                        "asScreening": {
+                          "pSevere": 0.084,
+                          "pAny": 0.9771,
+                          "grade": "moderate",
+                          "vmax": 2.914,
+                          "vmaxUncorrected": null,
+                          "vmaxBand": 1.14,
+                          "calibratedLabel": null,
+                          "pModerateOrSevere": 0.7503,
+                          "moderateOrSevereCalled": true,
+                          "threshold": 0.35,
+                          "note": {
+                            "en": "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses the AV peak velocity and gradients towards the middle of the range and did not call severe AS on MHI; use the measured Doppler values (Vmax, mean gradient, valve area).",
+                            "fr": "Scores de dépistage IA à partir des clips 2D et couleur (sans spectres Doppler) : pas un diagnostic. EchoAlign resserre la vitesse de pointe aortique et les gradients vers le milieu de l'échelle et n'a pas attribué de SA sévère à l'ICM ; utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
+                          }
+                        }
+                      },
+                      {
+                        "id": "mv",
+                        "title": {
+                          "en": "Mitral valve",
+                          "fr": "Valve mitrale"
+                        },
+                        "group": "valves",
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "mitral_regurgitation_grade",
+                            "section": "mv",
+                            "label": {
+                              "en": "Mitral valve regurgitation",
+                              "fr": "Insuffisance mitrale"
+                            },
+                            "display": "mild",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "tv",
+                        "title": {
+                          "en": "Tricuspid valve",
+                          "fr": "Valve tricuspide"
+                        },
+                        "group": "valves",
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "tricuspid_regurgitation_grade",
+                            "section": "tv",
+                            "label": {
+                              "en": "Tricuspid valve regurgitation",
+                              "fr": "Insuffisance tricuspide"
+                            },
+                            "display": "trace",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      }
+                    ],
+                    "conclusion": [
+                      {
+                        "structure": "av",
+                        "concept": "as",
+                        "source": "ai",
+                        "text": {
+                          "en": "Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 35 %)",
+                          "fr": "Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 35 %)"
+                        },
+                        "probability": 0.7503,
+                        "structureLabel": {
+                          "en": "Aortic valve",
+                          "fr": "Valve aortique"
+                        },
+                        "line": {
+                          "en": "Aortic valve — Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 35 %)",
+                          "fr": "Valve aortique — Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 35 %)"
+                        }
+                      }
+                    ],
+                    "noAbnormality": false,
+                    "noAbnormalityText": {
+                      "en": "No significant abnormality detected (measured + AI)",
+                      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+                    },
+                    "aiSkipped": null
+                  },
+                  "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
+                  "modelRecommendations": {
+                    "en": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
+                    "fr": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
+                    "presentable": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rendered HTML report"
+          },
+          "413": {
+            "description": "Payload too large"
+          },
+          "422": {
+            "description": "Invalid stored result"
+          }
+        }
+      }
+    },
     "/inference/model-info": {
       "get": {
         "tags": [
