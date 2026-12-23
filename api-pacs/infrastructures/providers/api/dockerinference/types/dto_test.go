@@ -287,6 +287,32 @@ func TestModelProvenanceRejectsIncompleteAndMalformedContracts(t *testing.T) {
 			},
 			errorField: "unexpected",
 		},
+		{
+			name:       "null same outputs",
+			mutate:     func(value map[string]interface{}) { value["sameOutputsAs"] = nil },
+			errorField: "sameOutputsAs",
+		},
+		{
+			name: "same outputs without the checked version",
+			mutate: func(value map[string]interface{}) {
+				value["sameOutputsAs"] = map[string]interface{}{"version": "2.2.6"}
+			},
+			errorField: "sameOutputsAs",
+		},
+		{
+			name: "same outputs with a mutable version",
+			mutate: func(value map[string]interface{}) {
+				value["sameOutputsAs"] = map[string]interface{}{"version": "latest", "checkedFor": "2.2.9"}
+			},
+			errorField: "sameOutputsAs",
+		},
+		{
+			name: "same outputs with an unknown field",
+			mutate: func(value map[string]interface{}) {
+				value["sameOutputsAs"] = map[string]interface{}{"version": "2.2.6", "checkedFor": "2.2.9", "by": "x"}
+			},
+			errorField: "sameOutputsAs",
+		},
 	}
 
 	for _, test := range tests {
@@ -313,4 +339,16 @@ func TestModelInfoRejectsExplicitNullProvenance(t *testing.T) {
 	var modelInfo ModelInfo
 	err := json.Unmarshal([]byte(body), &modelInfo)
 	require.ErrorContains(t, err, "provenance must be omitted")
+}
+
+func TestModelProvenanceKeepsSameOutputsAsAndOmitsItWhenAbsent(t *testing.T) {
+	body := `{"sourceRepository":"HeartWise-AI/pacs-ai-backend","sourceRevision":null,"modelRepository":"heartwise/example-model",` +
+		`"modelRevision":"` + strings.Repeat("b", 40) + `","weightsPath":"model.pt","weightsSha256":"` + strings.Repeat("c", 64) + `"`
+	for _, document := range []string{body + `}`, body + `,"sameOutputsAs":{"version":"2.2.6","checkedFor":"2.2.9"}}`} {
+		var provenance ModelProvenance
+		require.NoError(t, json.Unmarshal([]byte(document), &provenance))
+		served, err := json.Marshal(provenance)
+		require.NoError(t, err)
+		require.JSONEq(t, document, string(served))
+	}
 }
