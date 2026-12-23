@@ -43,6 +43,33 @@ func TestRenderReportPostsOnlyStoredResultWithoutCredentials(t *testing.T) {
 	}
 }
 
+// The language goes in the query, which a model without a language option ignores;
+// the body keeps its single key, because models refuse any other one.
+func TestRenderReportAsksForAKnownLanguageOnly(t *testing.T) {
+	const stored = `{"predictions":{}}`
+	var gotQuery, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, _ := io.ReadAll(r.Body)
+		gotQuery, gotBody = r.URL.RawQuery, string(payload)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"htmlBase64":"PGgxPg=="}}`))
+	}))
+	defer server.Close()
+
+	for language, want := range map[string]string{
+		"": "", "fr": "language=fr", "en": "language=en", "fr-CA": "language=fr", " EN_us ": "language=en",
+		"es": "", "french": "", "test-LNG": "", "fr&x=1": "", "../fr": "",
+	} {
+		_, err := (&DockerInferenceAPI{Addresses: serverAddresses(server)}).RenderReport(context.Background(), testContainerName,
+			types.RenderReportRequest{Result: json.RawMessage(stored), Language: language}, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotQuery != want || gotBody != `{"result":`+stored+`}` {
+			t.Fatalf("language %q: query=%q body=%s", language, gotQuery, gotBody)
+		}
+	}
+}
+
 // Results of models with a QC policy (CathEF-CLIP, DeepRV-CLIP since 2026-12-19)
 // carry study-service's "qc" summary; the models refuse any key they did not write.
 func TestRenderReportSendsTheResultWithoutTheInputQCSummary(t *testing.T) {

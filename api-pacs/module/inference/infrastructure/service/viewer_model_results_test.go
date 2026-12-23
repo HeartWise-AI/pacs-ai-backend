@@ -277,10 +277,11 @@ func TestGetStudyJobReportRendersOwnedCompletedJobWithBoundedCall(t *testing.T) 
 	service.ReportMaxBytes = 1024
 
 	report, err := service.GetStudyJobReport(context.Background(), serviceTypes.GetStudyJobReport{
-		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-legacy",
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-legacy", Language: "fr",
 	})
 
 	require.NoError(t, err)
+	require.Equal(t, "fr", renderer.request.Language)
 	require.Equal(t, "PGh0bWw+PC9odG1sPg==", report.HTMLBase64)
 	require.Equal(t, "text/html", report.ContentType)
 	require.Equal(t, "jepa", renderer.containerName)

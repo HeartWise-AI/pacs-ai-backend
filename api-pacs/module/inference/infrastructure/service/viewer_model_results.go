@@ -470,7 +470,7 @@ func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx contex
 	if err != nil {
 		return types.ModelReport{}, err
 	}
-	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result)
+	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result, data.Language)
 }
 
 // GetStudyJobReport re-renders a legacy completed study-service job that has
@@ -507,7 +507,7 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	if !validExecutionResultJSON(job.ResultJSON) {
 		return types.ModelReport{}, errors.New(apiError.InferenceExecutionResultInvalid)
 	}
-	return service.renderStoredResultIn(ctx, directory, job.ModelName, trimmedPointerValue(job.ModelVersion), job.ResultJSON)
+	return service.renderStoredResultIn(ctx, directory, job.ModelName, trimmedPointerValue(job.ModelVersion), job.ResultJSON, data.Language)
 }
 
 // GetStudyJobResult returns the stored result JSON of one completed
@@ -557,11 +557,12 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 }
 
 func (service *InferenceQueryService) renderStoredResult(ctx context.Context, tenantID, modelName, modelVersion string, result json.RawMessage) (types.ModelReport, error) {
-	return service.renderStoredResultIn(ctx, service.newRequestModelDirectory(tenantID), modelName, modelVersion, result)
+	return service.renderStoredResultIn(ctx, service.newRequestModelDirectory(tenantID), modelName, modelVersion, result, "")
 }
 
-// renderStoredResultIn is renderStoredResult with the directory of the request.
-func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, directory *requestModelDirectory, modelName, modelVersion string, result json.RawMessage) (types.ModelReport, error) {
+// renderStoredResultIn is renderStoredResult with the directory of the request
+// and the language the reader asked for ("" is the model's default report).
+func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, directory *requestModelDirectory, modelName, modelVersion string, result json.RawMessage, language string) (types.ModelReport, error) {
 	if service.ModelReportRenderer == nil || service.DockerSDKInterface == nil || service.DockerInferenceAPIInterface == nil {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
@@ -603,7 +604,7 @@ func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, 
 	defer cancel()
 	// Only the stored result is sent. The caller's token never reaches the model.
 	rendered, err := service.ModelReportRenderer.RenderReport(renderCtx, containerName, dockerInferenceTypes.RenderReportRequest{
-		Result: result,
+		Result: result, Language: language,
 	}, maxBytes)
 	if err != nil {
 		switch {

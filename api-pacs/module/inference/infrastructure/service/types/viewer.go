@@ -72,6 +72,8 @@ type GetProcessingRunExecutionReport struct {
 	TenantID    string
 	RunID       string
 	ExecutionID string
+	// Language asks for the report in "en" or "fr"; "" is the model's default.
+	Language string
 	// AllowModel, when set, must accept the result's model-info modelId
 	// (custom-role model access); otherwise the call is ForbiddenAccess.
 	AllowModel func(modelID string) bool
@@ -83,6 +85,8 @@ type GetStudyJobReport struct {
 	TenantID          string
 	StudyInstanceUID  string
 	StudyServiceJobID string
+	// Language asks for the report in "en" or "fr"; "" is the model's default.
+	Language string
 	// AllowModel, when set, must accept the result's model-info modelId
 	// (custom-role model access); otherwise the call is ForbiddenAccess.
 	AllowModel func(modelID string) bool
