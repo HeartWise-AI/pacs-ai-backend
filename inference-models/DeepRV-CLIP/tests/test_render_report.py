@@ -400,3 +400,21 @@ def test_a_regional_code_is_its_language_and_the_no_video_page_follows_it(client
     stored = _live_json(service, cases.edge_preds()[4])
     assert _in_french(client, stored, "?language=FR-ca") == _in_french(client, stored)
     assert "Aucune vidéo" in _in_french(client, NO_VIDEO_RESULT)
+
+
+REPORTS_BEFORE = json.loads((ROOT / "tests" / "fixtures" / "reports_1.0.4.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", REPORTS_BEFORE)
+@pytest.mark.parametrize("query", ["", "?language=en"])
+def test_without_french_the_page_is_the_one_1_0_4_drew(client, case, query):
+    """The fixture was written by the 1.0.4 code, before the report had a language."""
+    assert _in_french(client, case["result"], query) == case["html"]
+
+
+def test_both_languages_say_possible(client, service):
+    stored = _live_json(service, {"Outcome": 0.82})
+    assert "Possible RV systolic dysfunction" in _in_french(client, stored, "?language=en")
+    french = _in_french(client, stored)
+    assert "Dysfonction systolique ventriculaire droite possible (P=0,82)" in french and "probable" not in french
+    assert "droite probable" in stored["modelRecommendations"]["fr"]  # the stored text is not changed

@@ -595,7 +595,8 @@ class CustomPredictionService(BasePredictionService):
 
         Nothing stored is copied into the page. The numbers and calls are checked, and the stored diagnosis and
         recommendations must be the text this model writes for them; else ResultError. The recommendations are not drawn:
-        they ask for an urgent evaluation on any thrombus call, and its thresholds are very low."""
+        they ask for an urgent evaluation on any thrombus call, and most of these are false alarms. The page lists the
+        segments with a thrombus or CTO call under the final reading."""
         result, predictions = checked_predictions(result, cls.read_class_mapping())
         if not predictions:
             return f"<h1>{say(lang, NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR)}</h1>"

@@ -382,3 +382,13 @@ def test_a_regional_code_is_its_language_and_the_no_video_page_follows_it(client
     stored = _live_json(service, FRENCH_CASES[4])
     assert _in_french(client, stored, "?language=FR-ca") == _in_french(client, stored)
     assert "Aucune vidéo" in _in_french(client, NO_VIDEO_RESULT)
+
+
+REPORTS_BEFORE = json.loads((ROOT / "tests" / "fixtures" / "reports_1.0.5.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", REPORTS_BEFORE)
+@pytest.mark.parametrize("query", ["", "?language=en"])
+def test_without_french_the_page_is_the_one_1_0_5_drew(client, case, query):
+    """The fixture was written by the 1.0.5 code, before the report had a language."""
+    assert _in_french(client, case["result"], query) == case["html"]

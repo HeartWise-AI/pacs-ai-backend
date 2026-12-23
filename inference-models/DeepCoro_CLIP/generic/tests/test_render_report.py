@@ -93,12 +93,12 @@ def test_final_reading_in_both_languages():
     result = stored(**DISEASED)
     assert reading(CustomPredictionService.report_html(result, "en")) == [
         "left main possible significant lesion.",
-        "prox LAD severe ~90%, then mid LAD moderate to severe ~50%.",
-        "prox LCx possible significant lesion.",
-        "no segment flagged.",
+        "prox LAD severe ~90%, then mid LAD moderate to severe ~50%; calcification flag: prox LAD.",
+        "prox LCx possible significant lesion; thrombus flag: prox LCx.",
+        "no stenosis flagged, mild disease by the estimated %; CTO flag: mid RCA.",
         "not provided (schema drawn right dominant)."]
     assert reading(CustomPredictionService.report_html(result, "fr"))[1] == (
-        "IVA proximale sévère ~90 %, puis IVA moyenne modérée à sévère ~50 %.")
+        "IVA proximale sévère ~90 %, puis IVA moyenne modérée à sévère ~50 % ; calcification signalée : IVA proximale.")
 
 
 def test_each_language_is_complete_and_nothing_is_an_escaped_tag():
@@ -123,38 +123,130 @@ def test_a_percentage_is_shown_only_where_the_estimate_is_usable():
     for name in ("Left main", "First obtuse marginal", "Proximal LCx"):  # flagged with an estimate near 0%
         row = table_row(html, name)
         assert '<td class="num">–</td>' in row and "Possible lesion" in row
-    assert '<td class="num">0%</td>' in table_row(html, "Mid RCA") and "Not flagged" in table_row(html, "Distal RCA")
+    for name in ("Mid RCA", "Distal RCA"):
+        row = table_row(html, name)
+        assert '<td class="num">–</td>' in row and "Stenosis not flagged" in row
 
 
 @pytest.mark.parametrize("estimate, factor, shown, state", [
     (70.0, 2.0, 70, "severe"), (69.9, 2.0, 69, "possible"), (5.0, 2.0, 5, "possible"), (4.9, 2.0, None, "possible"),
-    (4.9, 0.4, 0, "not_flagged"), (38.0, 0.4, 38, "not_flagged"), (88.0, 0.4, 69, "not_flagged")])
+    (4.9, 0.4, None, "not_flagged"), (38.0, 0.4, 38, "not_flagged"), (88.0, 0.4, 69, "not_flagged")])
 def test_shown_percentage_and_state(estimate, factor, shown, state):
     result = stored(mid_lad_stenosis=estimate, mid_lad_stenosis_binary=factor)
     v = report_html.segments_of(result["predictions"], CLASS_MAPPING)["mid_lad"]
     assert (v["display_pct"], v["display_state"]) == (shown, state) and v["stenosis_pct"] == estimate
 
 
-def test_lesion_calls_are_tags_of_the_table_and_not_on_the_schema_or_in_the_reading():
+def notes(html: str) -> list[str]:
+    box = html[html.index('id="final-reading"'):html.index("</section>", html.index('id="final-reading"'))]
+    return [unescape(x) for x in re.findall(r'<p class="note-line">(.*?)</p>', box)]
+
+
+def body(html: str) -> str:
+    return html[html.index("</style>"):]
+
+
+def test_lesion_calls_are_named_in_the_reading_and_the_table_and_not_drawn():
     html = CustomPredictionService.report_html(stored(**DISEASED), "en")
     assert "Calcified" in table_row(html, "Proximal LAD") and "Thrombus" in table_row(html, "Proximal LCx")
     assert "CTO flag" in table_row(html, "Mid RCA")
     svg = html[html.index("<svg class=\"schema\""):html.index("</svg>")]
     assert "cto-mark" not in svg and 'class="thrombus"' not in svg and 'class="calc"' not in svg
-    assert not re.search("calcif|thrombus|CTO", " ".join(reading(html)))
+    assert "thrombus flag: prox LCx" in reading(html)[2] and "CTO flag: mid RCA" in reading(html)[3]
+
+
+@pytest.mark.parametrize("call, en, fr_text", [("thrombus", "Thrombus flag", "Thrombus signalé"), ("cto", "CTO flag", "CTO signalée")])
+def test_a_lesion_call_without_a_stenosis_flag_is_never_reassuring(call, en, fr_text):
+    result = stored(**{f"mid_rca_{call}": 3.0, "mid_rca_stenosis": 0.6})
+    english, french = (CustomPredictionService.report_html(result, lang) for lang in ("en", "fr"))
+    assert reading(english)[3] == f"no stenosis flagged; {en[0].lower() if call == 'thrombus' else en[0]}{en[1:]}: mid RCA."
+    assert reading(french)[3] == f"aucune sténose signalée ; {'t' if call == 'thrombus' else 'C'}{fr_text[1:]} : CD moyenne."
+    assert notes(english)[0] == f"{en}: mid RCA. These flags raise many false alarms: check them on the angiogram."
+    assert notes(french)[0] == (f"{fr_text} : CD moyenne. Ces signalements donnent beaucoup de fausses alertes : à vérifier "
+                                "sur l'angiographie.")
+    assert "Stenosis not flagged" in table_row(english, "Mid RCA") and "cat-chip grey" in table_row(english, "Mid RCA")
+
+
+def test_a_segment_that_is_not_flagged_is_neutral_because_it_may_not_have_been_imaged():
+    """The result has the same shape whichever side was imaged, so nothing is green or normal, and the page says why."""
+    result = stored(**{f"{g}_stenosis": 0.0 for g in NAMES})
+    for lang in (None, "en", "fr"):
+        html = CustomPredictionService.report_html(result, lang)
+        assert not re.search(r"(cat-chip|dot|band-)[ -]?green", body(html))
+        table = html[html.index('<div class="tables">'):html.index("</section>", html.index('<div class="tables">'))]
+        svg = html[html.index('<svg class="schema"'):html.index("</svg>")]
+        for part in (" ".join(reading(html)), table, svg):
+            assert not re.search(r"\bnormal|no significant disease|pas de maladie|>0\s?%", part, re.I)
+        assert report_html.SIDES[lang == "fr"] in notes(html)
+    assert notes(CustomPredictionService.report_html(result, "en")) == [report_html.SIDES[0]]
+
+
+def test_calls_on_the_posterior_lv_branch_are_visible():
+    result = stored(lvp_stenosis_binary=2.0, lvp_thrombus=1.5, lvp_cto=1.5)
+    assert notes(CustomPredictionService.report_html(result, "en"))[:2] == [
+        "Thrombus flag: posterior LV branch. CTO flag: posterior LV branch. These flags raise many false alarms: check them "
+        "on the angiogram.",
+        "Flagged on the posterior LV branch, which is not on the schema: stenosis, thrombus, CTO."]
+    assert notes(CustomPredictionService.report_html(result, "fr"))[1] == (
+        "Signalé sur la branche ventriculaire gauche postérieure, absente du schéma : sténose, thrombus, CTO.")
+
+
+@pytest.mark.parametrize("estimate, factor, text, words", [
+    (88.0, 0.4, "~65%", "intermediate ~65%"), (67.0, 2.0, "~65%", "moderate to severe ~65%"),
+    (64.0, 2.0, "~60%", "moderate to severe ~60%"), (70.0, 2.0, "~70%", "severe ~70%")])
+def test_only_a_severe_segment_reads_70(estimate, factor, text, words):
+    html = CustomPredictionService.report_html(stored(mid_lad_stenosis=estimate, mid_lad_stenosis_binary=factor), "en")
+    assert f'<td class="num">{text}</td>' in table_row(html, "Mid LAD") and f"mid LAD {words}." in reading(html)
+    assert f"Mid LAD {text}<" in html
+
+
+@pytest.mark.parametrize("factor", [0.4, 2.0])
+def test_an_estimate_that_is_not_shown_is_in_the_hover_text_and_the_method(factor):
+    html = CustomPredictionService.report_html(stored(D1_stenosis=85.0, D1_stenosis_binary=factor), "en")
+    assert '<td class="num">–</td>' in table_row(html, "First diagonal")
+    assert "no % shown (model estimate 85.0%)" in table_row(html, "First diagonal")
+    assert re.search(r"First diagonal: no % shown \(model estimate 85\.0%\)", html[:html.index("</svg>")])
+    assert "est. 85%" in html[html.index('id="method"'):]
+    assert "usually stays near 0%" in re.sub(r"\s+", " ", html)
+
+
+def test_the_text_about_the_thresholds_is_true_of_the_class_mapping():
+    cuts = [v["threshold"] for k, v in CLASS_MAPPING.items() if k.endswith(("_calcif_binary", "_thrombus", "_cto"))]
+    assert len(cuts) == 54 and sum(c < 0.03 for c in cuts) > 27 and max(cuts) == 0.5 and cuts.count(0.5) == 13
+    html = CustomPredictionService.report_html(stored(), "en")
+    assert "often below 0.03 and 0.5 for some" in html and "low thresholds" not in html and "orange" not in body(html)
+    assert "yellow, dashed outline" in html
 
 
 def test_the_report_says_what_the_model_does_not_give():
     result = stored()
     assert "Not provided by this model: coronary dominance" in CustomPredictionService.report_html(result, "en")
     assert "Non fourni par ce modèle : dominance coronaire" in CustomPredictionService.report_html(result, "fr")
-    assert reading(CustomPredictionService.report_html(result, "en"))[:4] == ["no segment flagged."] * 4
+    assert reading(CustomPredictionService.report_html(result, "en"))[:4] == ["no stenosis flagged."] * 4
 
 
 def test_the_stored_urgent_recommendation_is_not_printed():
     result = stored(prox_lcx_thrombus=3.0)
     assert "URGENT EVALUATION" in result["modelRecommendations"]["en"]
     assert "URGENT" not in CustomPredictionService.report_html(result) and "URGENT" not in CustomPredictionService.report_html(result, "fr")
+
+
+RELEASED = json.loads((ROOT / "tests" / "fixtures" / "stored_1.1.2_results.json").read_text(encoding="utf-8"))["results"]
+
+
+@pytest.mark.parametrize("name, line", [
+    ("diseased", (1, "prox LAD severe ~90%, then mid LAD moderate to severe ~50%; calcification flag: prox LAD.")),
+    ("lesion_flags_without_stenosis", (3, "no stenosis flagged; thrombus flag: mid RCA; CTO flag: mid RCA.")),
+    ("nothing_flagged", (1, "no stenosis flagged."))])
+def test_results_written_by_the_released_1_1_2_are_accepted(client, name, line):
+    """The fixture is what the code of the 1.1.2 image answered for synthetic outputs of the heads."""
+    html = html_of(post(client, RELEASED[name], "?language=en"))
+    assert reading(html)[line[0]] == line[1]
+    assert html_of(post(client, RELEASED[name], "?language=fr")) != html
+
+
+def test_the_1_1_2_answer_without_a_diagnostic_run_is_accepted(client):
+    assert "No diagnostic left or right" in html_of(post(client, RELEASED["no_diagnostic_run"]))
 
 
 def test_a_stored_result_renders_the_html_mode_report(client, monkeypatch):

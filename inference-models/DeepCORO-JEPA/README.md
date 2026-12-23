@@ -352,7 +352,8 @@ so a stored result renders with its pictures; 1.2.0 results render with a note i
 /inference/model-info` advertises `capabilities.renderReport: true`.
 
 `?language=en` or `?language=fr` (2.2.8) gives the report of a 2.2.4 or later result in that language only. Without it the
-report is in English and French, as before. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
+report is in English and French, as before. An older result has no French page and keeps its own page whatever
+the language. The French page says CTO; the stored French text of 2.2.4 to 2.2.8 says OTC and is not changed. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
 `DeepCoro_CLIP/generic` after a change (`scripts/tests/test_coronary_report_copies.py`).
 
 **What 1.2.0 changes against 1.1.1:** same weights, thresholds and JSON values. The HTML report

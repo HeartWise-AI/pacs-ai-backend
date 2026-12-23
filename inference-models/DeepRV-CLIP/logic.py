@@ -94,9 +94,10 @@ class VideoMILWrapper(torch.nn.Module):
 
 
 def french_text(text: str) -> str:
-    """A French sentence of this model as the report prints it: decimal comma, space before %. The stored JSON text is
-    not changed (a stored result is recognised by it)."""
-    text = re.sub(r"(\d)\.(\d)", r"\1,\2", text)
+    """A French sentence of this model as the report prints it: decimal comma, space before %, and "possible" as in the
+    English sentence where the stored one says "probable". The stored JSON text is not changed (a stored result is
+    recognised by it)."""
+    text = re.sub(r"(\d)\.(\d)", r"\1,\2", text.replace("droite probable", "droite possible"))
     return re.sub(r"(\d)%", "\\1\u00a0%", text)
 
 

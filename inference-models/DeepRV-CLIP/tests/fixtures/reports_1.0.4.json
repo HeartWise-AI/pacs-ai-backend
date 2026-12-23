@@ -1,0 +1,89 @@
+{
+ "about": "Synthetic results and the report DeepRV-CLIP 1.0.4 drew for each (origin/master cd521e0f, before the language parameter).",
+ "cases": [
+  {
+   "result": {
+    "diagnosis": "DeepRV-CLIP: Abnormal RV systolic function (P=0.82)",
+    "predictions": {
+     "abnormalRV": {
+      "probability": 0.82,
+      "threshold": 0.5,
+      "diagnosis": "abnormal"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Possible RV systolic dysfunction (P=0.82).</strong> Consider transthoracic echocardiogram with dedicated RV assessment (TAPSE, RV S', FAC) to confirm and quantify dysfunction.",
+     "fr": "<strong>Dysfonction systolique ventriculaire droite probable (P=0.82).</strong> Envisager une échocardiographie transthoracique avec évaluation VD dédiée (TAPSE, S' du VD, FAC) pour confirmer et quantifier la dysfonction.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepRV-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e74c3c;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepRV-CLIP RV Systolic Function</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from L+R coronary angiograms</div>\n <div class=\"metric\">\n   <div><div class=\"val\">82.0%</div><div class=\"lbl\">P(abnormal RV)</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Abnormal RV</span><div style=\"margin-top:8px;color:#6c757d;\">Threshold = 0.5</div></div>\n </div>\n <div class=\"rec\"><strong>Possible RV systolic dysfunction (P=0.82).</strong> Consider transthoracic echocardiogram with dedicated RV assessment (TAPSE, RV S', FAC) to confirm and quantify dysfunction.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepRV-CLIP: Abnormal RV systolic function (P=0.50)",
+    "predictions": {
+     "abnormalRV": {
+      "probability": 0.5,
+      "threshold": 0.5,
+      "diagnosis": "abnormal"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Possible RV systolic dysfunction (P=0.50).</strong> Consider transthoracic echocardiogram with dedicated RV assessment (TAPSE, RV S', FAC) to confirm and quantify dysfunction.",
+     "fr": "<strong>Dysfonction systolique ventriculaire droite probable (P=0.50).</strong> Envisager une échocardiographie transthoracique avec évaluation VD dédiée (TAPSE, S' du VD, FAC) pour confirmer et quantifier la dysfonction.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepRV-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e74c3c;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepRV-CLIP RV Systolic Function</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from L+R coronary angiograms</div>\n <div class=\"metric\">\n   <div><div class=\"val\">50.0%</div><div class=\"lbl\">P(abnormal RV)</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Abnormal RV</span><div style=\"margin-top:8px;color:#6c757d;\">Threshold = 0.5</div></div>\n </div>\n <div class=\"rec\"><strong>Possible RV systolic dysfunction (P=0.50).</strong> Consider transthoracic echocardiogram with dedicated RV assessment (TAPSE, RV S', FAC) to confirm and quantify dysfunction.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepRV-CLIP: Normal RV systolic function (P=0.46)",
+    "predictions": {
+     "abnormalRV": {
+      "probability": 0.46,
+      "threshold": 0.5,
+      "diagnosis": "normal"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Normal RV systolic function predicted (P=0.46).</strong> No additional RV-focused imaging indicated based on this prediction alone.",
+     "fr": "<strong>Fonction systolique du VD prédite normale (P=0.46).</strong> Aucune imagerie VD supplémentaire indiquée sur la seule base de cette prédiction.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepRV-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepRV-CLIP RV Systolic Function</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from L+R coronary angiograms</div>\n <div class=\"metric\">\n   <div><div class=\"val\">46.0%</div><div class=\"lbl\">P(abnormal RV)</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Normal RV</span><div style=\"margin-top:8px;color:#6c757d;\">Threshold = 0.5</div></div>\n </div>\n <div class=\"rec\"><strong>Normal RV systolic function predicted (P=0.46).</strong> No additional RV-focused imaging indicated based on this prediction alone.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepRV-CLIP: Normal RV systolic function (P=0.11)",
+    "predictions": {
+     "abnormalRV": {
+      "probability": 0.11,
+      "threshold": 0.5,
+      "diagnosis": "normal"
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Normal RV systolic function predicted (P=0.11).</strong> No additional RV-focused imaging indicated based on this prediction alone.",
+     "fr": "<strong>Fonction systolique du VD prédite normale (P=0.11).</strong> Aucune imagerie VD supplémentaire indiquée sur la seule base de cette prédiction.",
+     "presentable": true
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepRV-CLIP Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:18px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepRV-CLIP RV Systolic Function</h1>\n <div class=\"subtitle\">DeepCORO-CLIP linear-probe estimate from L+R coronary angiograms</div>\n <div class=\"metric\">\n   <div><div class=\"val\">11.0%</div><div class=\"lbl\">P(abnormal RV)</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Normal RV</span><div style=\"margin-top:8px;color:#6c757d;\">Threshold = 0.5</div></div>\n </div>\n <div class=\"rec\"><strong>Normal RV systolic function predicted (P=0.11).</strong> No additional RV-focused imaging indicated based on this prediction alone.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "No video could be extracted from the current DICOM series",
+    "predictions": {},
+    "modelRecommendations": {
+     "en": "No video could be extracted or processed.",
+     "fr": "Aucune vidéo n'a pu être extraite ou traitée.",
+     "presentable": false
+    }
+   },
+   "html": "<h1>No video could be extracted from the current DICOM series</h1>"
+  }
+ ]
+}

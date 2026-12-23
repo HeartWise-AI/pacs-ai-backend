@@ -837,10 +837,16 @@ class CustomPredictionService(BasePredictionService):
     def report_html(cls, preds: Optional[dict], lang: Optional[str] = None) -> str:
         """The HTML report of a JSON-mode `predictions` object. HTML-mode predict and /inference/render-report both
         call this on the public (JSON) predictions, so a stored JSON result renders to the same document. `lang`: "en"
-        or "fr" for a report in one language (results from 2.2.4 on), None for the English and French report."""
+        or "fr" for a report in one language (results from 2.2.4 on), None for the English and French report. An older
+        result has no French page: it keeps its own page whatever the language."""
         if not preds:
             return say(lang, NO_VIDEO_HTML, NO_VIDEO_HTML_FR)
-        return render_report(preds, cls.report_model_version(preds), cls.recommendations(preds)[lang or "en"], lang)
+        if not preds.get("final_reading"):
+            lang = None
+        recommendation = cls.recommendations(preds)[lang or "en"]
+        if lang == "fr":  # the page says CTO; the stored text keeps its word
+            recommendation = recommendation.replace("d'OTC", "de CTO")
+        return render_report(preds, cls.report_model_version(preds), recommendation, lang)
 
     def render_html(self, preds: dict) -> str:
         return self.report_html(self.public(preds))

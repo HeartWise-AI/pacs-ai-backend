@@ -16,7 +16,7 @@ move to the LCx line in a left-dominant study), then one dominance line. Each se
     not flagged, shown 1-29%          (mild: "mild disease elsewhere", or "mild disease only")
     shown 0%                          (nothing)
     no usable % (display_pct None), possible   possible significant lesion   lésion significative possible
-    no usable %, not flagged          (nothing)
+    no usable %, not flagged          (nothing; the vessel line says "no stenosis flagged", never "no disease")
 
 From rules fr2 (container 2.2.5), an abnormal predicted LAD FFR or iFR (`lad_physiology`) opens the LAD line and
 makes it red: "severe by predicted FFR and iFR (prox and mid LAD)" / "sévère selon la FFR et l'iFR prédites (IVA
@@ -27,8 +27,12 @@ Results stored with fr1 or fr2 keep their text.
 
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
 distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
-and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), yellow
-(1-69%, possible included), red (severe or occluded).
+and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), grey (no %
+and not flagged: nothing is claimed), yellow (1-69%, possible included), red (severe or occluded).
+
+Two optional fields of a segment, not used by DeepCORO-JEPA: `calls`, lesion calls that are named at the end of the
+vessel line ("thrombus flag: mid RCA") instead of being drawn; `below_severe`, which keeps the rounding of a segment that
+is not severe under 70% (65-69% reads "~65%").
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ import math
 
 RULES = "fr3"  # version of these rules, stored with the text
 KNOWN_RULES = ("fr1", "fr2", "fr3")  # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values
-BANDS = ("green", "yellow", "red")
+BANDS = ("green", "grey", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
 VESSELS = (
@@ -75,7 +79,10 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
             "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
-            "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Not flagged", "Non signalé")}
+            "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
+# a lesion call named in the vessel line (`calls`)
+CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
+         "calcif": ("calcification flag", "calcification signalée")}
 
 
 def rounded(pct: float) -> int:
@@ -83,11 +90,17 @@ def rounded(pct: float) -> int:
     return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
 
 
+def rounded_pct(v: dict) -> int:
+    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70."""
+    n = rounded(int(v["display_pct"]))
+    return 65 if v.get("below_severe") and v.get("display_state") != "severe" and n >= 70 else n
+
+
 def rounded_text(v: dict, lang: str | None = None) -> str:
     """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
     "100%" when occluded, "0%" when shown 0%."""
     pct = int(v["display_pct"])
-    text = "100" if is_occluded(v) else f"~{rounded(pct)}" if pct else "0"
+    text = "100" if is_occluded(v) else f"~{rounded_pct(v)}" if pct else "0"
     return f"{text}\u00a0%" if lang == "fr" else f"{text}%"
 
 
@@ -111,9 +124,12 @@ def phrase_key(v: dict, segment: str) -> str:
 
 
 def band(v: dict, segment: str) -> str:
-    """green: shown 0% and not flagged; red: severe (>= 70%, left main >= 50%) or occluded; yellow: the rest."""
+    """green: shown 0% and not flagged; grey: no % and not flagged; red: severe (>= 70%, left main >= 50%) or occluded;
+    yellow: the rest."""
     if v.get("display_state") == "severe" or is_occluded(v):
         return "red"
+    if v["display_pct"] is None and v.get("display_state") != "possible":
+        return "grey"
     return "green" if not v["display_pct"] and v.get("display_state") != "possible" else "yellow"
 
 
@@ -125,7 +141,7 @@ def _value(v: dict, key: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
     if key in ("occluded", "possible"):
         return "", ""
-    n = rounded(int(v["display_pct"]))
+    n = rounded_pct(v)
     return f" ~{n}%", f" ~{n} %"
 
 
@@ -153,6 +169,13 @@ def _signature(v: dict, key: str) -> tuple:
     return key, _value(v, key), _tags(v, key, 1)
 
 
+def calls_text(segs: dict, names: list) -> tuple[str, str]:
+    """The lesion `calls` of these segments: ("thrombus flag: mid RCA; CTO flag: mid RCA", "thrombus signalé : …")."""
+    hit = [(words, [g for g in names if k in segs[g].get("calls", ())]) for k, words in CALLS.items()]
+    return ("; ".join(f"{en}: {', '.join(NAME_EN[g] for g in gs)}" for (en, _), gs in hit if gs),
+            " ; ".join(f"{fr} : {', '.join(NAME_FR[g] for g in gs)}" for (_, fr), gs in hit if gs))
+
+
 def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False) -> tuple[str, str, str]:
     """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read."""
     present = [g for g in (*main, *branches) if g in segs]
@@ -170,9 +193,13 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
     side = [_item(grp, segs[grp[0]], keys[grp[0]]) for grp in groups]
     mild = any(keys[g] == "mild" for g in present)
     worst = max((BANDS.index(band(segs[g], g)) for g in present), default=0)
+    calls_en, calls_fr = calls_text(segs, present)
     if not mains and not side:
         if "not_flagged" in keys.values():  # segments without a usable %: say only what the model says
-            return "no segment flagged", "aucun segment signalé", BANDS[worst]
+            en, fr = "no stenosis flagged", "aucune sténose signalée"
+            if mild:
+                en, fr = f"{en}, mild disease by the estimated %", f"{fr}, atteinte légère selon le % estimé"
+            return (f"{en}; {calls_en}" if calls_en else en, f"{fr} ; {calls_fr}" if calls_fr else fr, BANDS[worst])
         if mild:
             return ("mild disease, no significant stenosis", "atteinte légère, sans sténose significative", BANDS[worst])
         return ("no significant disease", "pas de maladie significative", BANDS[worst])
@@ -186,6 +213,9 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
     if mild:
         parts_en.append("mild disease elsewhere")
         parts_fr.append("atteinte légère ailleurs")
+    if calls_en:
+        parts_en.append(calls_en)
+        parts_fr.append(calls_fr)
     return "; ".join(parts_en), " ; ".join(parts_fr), BANDS[worst]
 
 

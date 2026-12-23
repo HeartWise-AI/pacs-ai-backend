@@ -5,9 +5,11 @@ import base64
 import json
 import re
 from html import unescape
+from pathlib import Path
 
 import pytest
 
+from report_input import predictions_of
 from test_final_reading import SERVICE, _result
 from test_render_report import client  # noqa: F401 (fixture)
 
@@ -74,3 +76,31 @@ def test_the_endpoint_draws_the_language_asked_for(client, query, lang):  # noqa
 
 def test_the_no_video_page_follows_the_language():
     assert "Aucune vidéo" in SERVICE.report_html(None, "fr") and "No video" in SERVICE.report_html(None)
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+STORED = {name: predictions_of(json.loads((FIXTURES / f"stored_{name}_response.json").read_text(encoding="utf-8")))
+          for name in ("v13_1.4.1", "v15_2.1.0", "v19_2.2.3", "v19_2.2.7")}
+
+
+def test_without_a_language_the_page_is_the_one_2_2_7_drew(client):  # noqa: F811
+    """Both files were written by the 2.2.7 code, before the report had a language."""
+    page = (FIXTURES / "stored_v19_2.2.7_report.html").read_text(encoding="utf-8").rstrip("\n")
+    assert SERVICE.report_html(STORED["v19_2.2.7"]) == page == _post(client, STORED["v19_2.2.7"], "?language=es")
+    assert SERVICE.report_html(STORED["v19_2.2.7"], "fr") != page
+
+
+@pytest.mark.parametrize("name", ["v13_1.4.1", "v15_2.1.0", "v19_2.2.3"])
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_a_result_older_than_2_2_4_keeps_its_page_in_every_language(name, lang):
+    page = (FIXTURES / f"stored_{name}_report.html").read_text(encoding="utf-8").rstrip("\n")
+    assert SERVICE.report_html(STORED[name], lang) == page
+    assert "Modèle de recherche, ne pas utiliser" not in page
+
+
+def test_the_french_page_says_cto_and_never_otc():
+    preds = _full_result()
+    preds["segments"]["mid_lad"]["cto"] = True
+    french = _text(SERVICE.report_html(preds, "fr"))
+    assert "CTO" in french and "OTC" not in french and "de thrombus et de CTO manquent" in french
+    assert "d'OTC" in SERVICE.recommendations(preds)["fr"]  # the stored text is not changed

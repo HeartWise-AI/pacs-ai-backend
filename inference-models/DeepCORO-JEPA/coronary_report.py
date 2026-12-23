@@ -258,7 +258,8 @@ def pct_text(v: dict, lang: str | None = None) -> str:
     """Displayed value as text: "normal" for 0, otherwise the %."""
     pct = displayed_pct(v)
     if pct is None:
-        return say(lang, "no % estimate", "sans estimation du %")
+        estimate = percent(lang, format(v["stenosis_pct"], ".1f"))
+        return say(lang, f"no % shown (model estimate {estimate})", f"aucun % affiché (estimation du modèle {estimate})")
     return "normal" if pct == 0 else percent(lang, str(pct))
 
 
@@ -367,7 +368,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 f" (signalé, affiché sous {severe_from(g)} % : lésion significative possible"
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
-        shown_as = ("sans estimation du % utilisable, " if v.get("display_pct") is None else
+        shown_as = (f"{pct_text(v, lang)}, " if v.get("display_pct") is None else
                     f"affiché {pct_text(v, lang)} ({CATEGORY_LABELS_FR[display_category(v)]}) ; "
                     + ("occlus (P(occlusion) au-dessus de son seuil d'affichage, " + occlusion_tag(v, lang) + "), " if v.get("occluded")
                        else "occlus (CTO signalée), " if is_occluded(v) else "")
@@ -381,7 +382,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
             f" (flagged but shown below {severe_from(g)}%: possible significant lesion" + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
-    shown_as = ("no usable % estimate, " if v.get("display_pct") is None else
+    shown_as = (f"{pct_text(v)}, " if v.get("display_pct") is None else
                 f"shown {pct_text(v)} ({CATEGORY_LABELS[display_category(v)]}); "
                 + ("occluded (P(occluded) above its display threshold, " + (v.get("occlusion_tag") or "") + "), " if v.get("occluded")
                    else "occluded (CTO flag), " if is_occluded(v) else "")
@@ -592,7 +593,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                 continue
             pct = displayed_pct(v)
             model = (f'<span class="muted small"> est. {percent(lang, format(v["stenosis_pct"], ".0f"))}</span>'
-                     if is_occluded(v) and not v.get("occluded") else "")
+                     if pct is None or is_occluded(v) and not v.get("occluded") else "")
             shown_pct = ("–" if pct is None else percent(lang, str(pct)) if pct else
                          f'<span class="normal">{percent(lang, "0")}</span>')
             title = escape(pct_text(v, lang) if pct is None else
@@ -696,11 +697,13 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: 
 
 
 def final_box(reading: dict, lang: str | None = None) -> str:
+    """`reading["notes"]`, when a model has some: {"en": [text], "fr": [text]} printed under the lines."""
     def block(code: str, title: str) -> str:
         rows = "".join(f'<dt><i class="dot {x["band"] or "none"}"></i>{escape(x["label_" + code])}</dt>'
                        f'<dd>{escape(x[code])}.</dd>' for x in reading["lines"])
         heading = f'<p class="fr-lang">{title}</p>' if lang is None else ""
-        return f'<div lang="{code}">{heading}<dl>{rows}</dl></div>'
+        notes = "".join(f'<p class="note-line">{escape(n)}</p>' for n in (reading.get("notes") or {}).get(code, ()))
+        return f'<div lang="{code}">{heading}<dl>{rows}</dl>{notes}</div>'
     blocks = "".join(block(code, title) for code, title in (("en", "English"), ("fr", "Français")) if lang in (None, code))
     return (f'<section class="card final" id="final-reading"><h2>{both(lang, "Final reading", "Lecture finale")}</h2>'
             f'<div class="fr-grid">{blocks}</div></section>')
@@ -959,11 +962,13 @@ TABLE_TAG = {"calcif": "Calcified", "thrombus": "Thrombus", "cto": "CTO flag"}
 TABLE_TAG_FR = {"calcif": "Calcifié", "thrombus": "Thrombus", "cto": "CTO signalée"}
 
 
-def band_legend(lang: str | None = None, green: tuple[str, str] | None = None,
+def band_legend(lang: str | None = None, grey: tuple[str, str] | None = None,
                 red: tuple[str, str] | None = None) -> str:
-    """The legend of the severity colours. `green`, `red`: (EN, FR) of a model for which they mean something else."""
+    """The legend of the severity colours. `grey`: (EN, FR) of a model that has no green, only segments without a % and
+    not flagged; `red`: (EN, FR) of a model for which it means something else."""
     swatch = lambda cls, text: f'<span><i class="sw band-{cls}"></i>{text}</span>'
-    return (swatch("green", both(lang, *(green or ("No CAD (0%)", "Pas de maladie" if lang is None else "Pas de maladie (0 %)"))))
+    return ((f'<span><i class="sw lbl"></i>{both(lang, *grey)}</span>' if grey else
+             swatch("green", both(lang, "No CAD (0%)", "Pas de maladie" if lang is None else "Pas de maladie (0 %)")))
             + swatch("yellow", both(lang, "1–69%", "Non sévère" if lang is None else "1–69 %, non sévère"))
             + swatch("possible", both(lang, "Possible significant lesion: flagged, shown below 70%",
                                       "Lésion significative possible" + (" : signalée, affichée sous 70 %" if lang else "")))

@@ -64,12 +64,16 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 `report_html.py` holds what is specific to this model:
 
 - the % is shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the other segments the
-  estimate stays near 0% even when the segment is flagged (381 results stored at MHI), so they show only whether they are
-  flagged;
-- flagged and 70% or more is severe; every other flagged segment is a possible significant lesion;
-- calcification, thrombus and CTO calls are tags in the table, not on the schema or in the final reading, because of
-  their very low thresholds. The stored `modelRecommendations`, which ask for an urgent evaluation on any thrombus call,
-  are not printed;
+  estimate usually stays near 0% even when the segment is flagged (381 results stored at MHI), so they show only whether
+  they are flagged. An estimate below 5% is not shown either; an estimate that is not shown is in the hover text and the
+  method details;
+- flagged and 70% or more is severe; every other flagged segment is a possible significant lesion, and never reads more
+  than "~65%";
+- a segment that is not flagged is grey, "stenosis not flagged", never green or "normal": the result does not record which
+  coronary arteries were imaged, and the report says so under the final reading;
+- calcification, thrombus and CTO calls are named in the vessel lines and tagged in the table, not drawn on the schema.
+  Segments with a thrombus or CTO call, and any call on the posterior LV branch, are also listed under the final reading.
+  The stored `modelRecommendations`, which ask for an urgent evaluation on any thrombus call, are not printed;
 - dominance, occlusion, FFR/iFR, stent and attention images are not outputs of this model, and the report says so.
 
 ## Changelog
