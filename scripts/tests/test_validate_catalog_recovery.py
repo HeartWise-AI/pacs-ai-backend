@@ -175,6 +175,12 @@ class ValidateCatalogRecoveryTests(unittest.TestCase):
                 self.evidence[section][field] = original
                 self.write_evidence()
 
+    def test_same_outputs_block_must_match_the_manifest(self):
+        self.evidence["sameOutputsAs"] = {"version": "1.0.0", "checkedFor": "1.0.1"}
+        self.write_evidence()
+        with self.assertRaisesRegex(RECOVERY.CatalogRecoveryValidationError, "sameOutputsAs"):
+            self.validate()
+
     def test_fetch_source_run_uses_authenticated_github_api(self):
         requests = []
 

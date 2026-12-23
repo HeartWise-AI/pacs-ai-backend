@@ -78,7 +78,8 @@ This operation:
 4. builds the semantic-version tag without creating `latest`;
 5. inspects the local image labels and independently re-hashes the packaged checkpoint;
 6. starts a temporary container and compares `/inference/model-info` with the release inputs;
-7. writes build evidence without a registry digest.
+7. compares the image with the earlier release, if the manifest declares `provenance.sameOutputsAs`;
+8. writes build evidence without a registry digest.
 
 `Dockerfile.local` is a development-only path for weights already present on disk. It must verify those bytes before use, carry the `ai.heartwise.release.channel=local` label, and use a visibly local tag. It is never accepted by `release-model.py` and must not publish an official version.
 
@@ -147,7 +148,8 @@ The workflow uploads `model-release-evidence.json` and includes it in the job su
 - checkpoint path and SHA-256;
 - versioned image reference and local image ID;
 - resolved registry digest and immutable image reference;
-- GitHub actor and workflow run identity.
+- GitHub actor and workflow run identity;
+- `sameOutputsAs` and the result of its check, when the model declares it;
 - release channel, intended stable version, source branch, pull request, and whether an existing image was reused.
 
 It never records a token, password, secret path, or secret value. If catalog registration must be retried independently, download the evidence artifact and run `scripts/register-model-release.py` with the protected catalog URL and credential file. The operation is idempotent for the same artifact and rejects conflicting metadata. Pass `--api-url` with the instance's API path prefix (for example `https://<host>/api` when nginx serves the backend under `/api`). A backend certificate signed by a private CA needs `--ca-file <ca.pem>`; `--insecure` skips TLS verification and is only for an expired certificate on a trusted network.

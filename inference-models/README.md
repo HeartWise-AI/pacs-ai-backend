@@ -130,6 +130,44 @@ The platform stores more than your container returns, and reads more than `/infe
    The image and container modes run points 1 to 3 against the served endpoints, and fail when the name, version or
    provenance is not the expected one. The release script refuses to publish an image whose resources or report fail.
 
+### A release that changes only the report: how to declare it
+
+The chat agent accepts a new version of a model without a review of its numbers when the release says, and the release
+script has checked, that its JSON results are those of an earlier release. Add this to `provenance` in
+`data/model_info.json`:
+
+```json
+"sameOutputsAs": {"version": "2.2.6", "checkedFor": "2.2.9"}
+```
+
+- `version`: the earlier release whose JSON numbers, thresholds and calls this one repeats exactly.
+- `checkedFor`: the version of this release. In the next release the old value counts for nothing and the release script
+  refuses it, so a copied block cannot vouch for a version nobody compared.
+- **Leave the block out when any JSON output changes**, even one digit or one word, and when you are not sure. Remove it
+  when you start such a release from one that had it. Most releases have no block, and nothing changes for them.
+
+You need the block, the older image in the registry, and nothing else: `scripts/release-model.py` compares the new image
+with `<repository>:<version>` before it publishes, and `verify-model.py image` repeats it. Both images run on four
+CPU cores without network, about 8 minutes per image for DeepCORO-JEPA. All of this must be equal:
+
+1. every packaged file under `/app/models` except Python code: weights, thresholds, class mapping, configuration;
+2. the complete JSON answer of `/inference/predict` to the same studies: `docs/examples/predict_request_json.json` if the
+   model has one (no patient data), otherwise two synthetic studies made for the modality (XA, US, ECG, DX, CR);
+3. the results of the code after the network, for the raw outputs behind the documented examples (`REPLAYS`, point 1
+   above) and for 200 sets of drawn outputs per example. This finds a threshold that is written in the code.
+
+Equal is exact: no tolerance, numbers to the last bit, and `1` is not `1.0`. On one machine, with the same number of
+threads, the same calculation gives the same bits, so a difference is a change. Only the identity is skipped: a version key
+that holds the release's own version, `provenance`, and the keys `timestamp`, `createdAt`, `generatedAt` and `seconds`.
+
+The release is refused when anything differs, when the older image cannot be pulled or has other weights, when the model
+gives no prediction for the study, and when the model has no JSON mode or no entry in `REPLAYS`. A model that cannot run
+on a CPU cannot declare the block. The check samples inputs: it cannot prove equality for all of them, so read
+your diff of `logic.py` too. For EchoAlign the drawn outputs vary the classification heads only.
+
+An image built outside the release script (a site overlay) has no such check and must not carry the block. api-pacs and
+the model's `utils/resource_config.py` must know the key: see [Deploying a model on a site](../docs/deploying-on-a-site.md).
+
 To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
 
 ## Publish / register

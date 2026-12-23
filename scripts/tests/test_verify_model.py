@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import copy
 import importlib.util
 import json
 import shutil
@@ -558,6 +559,33 @@ class ServedModelTests(unittest.TestCase):
         statuses = {check["name"]: check["status"] for check in evidence["checks"]}
         self.assertEqual("FAIL", statuses["report-chain"])
         self.assertEqual("FAIL", statuses["runtime-identity"])
+
+    def test_image_mode_compares_outputs_only_when_the_model_declares_the_block(self):
+        def names(manifest=None):
+            load = VERIFY.load_json_object
+            with (
+                mock.patch.object(VERIFY, "git_revision", return_value=REVISION),
+                mock.patch.object(VERIFY, "run_command"),
+                mock.patch.object(VERIFY, "load_json_object",
+                                  side_effect=lambda path: copy.deepcopy(manifest) if manifest else load(path)),
+            ):
+                evidence = VERIFY.image_evidence(self.model, "heartwisehub/deeprv-clip:latest", 1)
+            return {check["name"]: check["status"] for check in evidence["checks"]}
+
+        self.assertNotIn("same-outputs", names())
+        manifest = json.loads((self.model / "data" / "model_info.json").read_text(encoding="utf-8"))
+        manifest["provenance"]["sameOutputsAs"] = {"version": "1.0.0", "checkedFor": manifest["version"]}
+        self.assertEqual("FAIL", names(manifest)["same-outputs"])
+
+    def test_the_served_same_outputs_block_must_be_the_expected_one(self):
+        block = {"version": "1.0.0", "checkedFor": "1.0.1"}
+        plain = VERIFY.expected_identity(self.model, None, REVISION)
+        declared = {**plain, "provenance": {**plain["provenance"], "sameOutputsAs": block}}
+        check = VERIFY.report_chain.check_identity
+        check(declared, declared)
+        for served, expected in ((plain, declared), (declared, plain)):
+            with self.assertRaisesRegex(VERIFY.report_chain.ReportChainError, "sameOutputsAs"):
+                check(served, expected)
 
     def test_release_refuses_an_image_whose_report_or_resources_are_wrong(self):
         probe = VERIFY.RELEASE.runtime_probe(self.model)

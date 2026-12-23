@@ -310,7 +310,7 @@ def _jepa(example, candidate):
         thresholds["pressure_operating_point"] = physiology["operating_point"]
     if lesions := predictions.get("lesion_thresholds"):
         thresholds["lesion_operating_point"] = lesions["operating_point"]
-        for name in lesions.keys() - {"operating_point"}:
+        for name in sorted(lesions.keys() - {"operating_point"}):
             res[f"lesion_{name}_probability"] = per_segment(f"{name}_prob")
             values[f"{name}_prob"] = lesions[name]
     for name, p in (predictions.get("study_lesions") or {}).items():

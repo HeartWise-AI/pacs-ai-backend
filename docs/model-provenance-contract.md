@@ -27,7 +27,10 @@ The Python inference runtime and Go backend apply the same rules:
 - `modelRevision` is a required 40-character lowercase commit SHA for the model repository.
 - `weightsPath` is a normalized, repository-relative POSIX path. Absolute paths, backslashes, empty segments, `.` and `..` are rejected.
 - `weightsSha256` is the 64-character lowercase SHA-256 of the checkpoint bytes.
-- Unknown or missing provenance fields are rejected.
+- `sameOutputsAs` is optional: `{"version": "2.2.6", "checkedFor": "2.2.9"}` says that this release (`checkedFor`) returns
+  exactly the JSON results of an earlier one (`version`). Both are release versions. The release script compares the two
+  images and refuses the block when they differ; see [how to declare it](../inference-models/README.md#a-release-that-changes-only-the-report-how-to-declare-it).
+- Any other unknown field, and any missing one, is rejected.
 
 The reproducible image build supplies `PACS_AI_SOURCE_REVISION`. The inference runtime validates that value and substitutes it for the source manifest's `null` value in `/inference/model-info`. The source manifest remains reusable and does not change during the build.
 
@@ -57,5 +60,7 @@ The backend preserves the optional provenance object returned by an inference co
 
 - `GET /v1/inference/model/proxy/container/{containerID}/info`
 - the available-inference-model response used by administration workflows
+
+`sameOutputsAs` passes through unchanged there, and in the version catalog and the deployment record.
 
 Persistence of resolved Docker digests, upgrade history, and rollback metadata belongs to the transactional managed-upgrade phase.

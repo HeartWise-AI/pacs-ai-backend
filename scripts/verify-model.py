@@ -65,6 +65,8 @@ SHARED_CONTRACT_PATHS = frozenset(
         "inference-models/tests/report_chain/platform_result_keys.json",
         "scripts/release-model.py",
         "scripts/report_chain.py",
+        "scripts/same_outputs.py",
+        "scripts/same_outputs_worker.py",
         "scripts/tests/test_verify_model.py",
         "scripts/verify-model.py",
     }
@@ -643,6 +645,10 @@ def container_evidence(
             older_source=source != directory,
         )
         manifest = load_json_object(source / "data" / "model_info.json")
+    if "sameOutputsAs" in (manifest.get("provenance") or {}):
+        checks.append({"name": "same-outputs", "status": "SKIP", "detail":
+                       "A running container is not compared with the earlier release: see sameOutputsCheck in its "
+                       "release evidence, or use image mode"})
     return {
         "schemaVersion": 1,
         "mode": "container",
@@ -721,6 +727,11 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
         RELEASE.verify_runtime_image(image, metadata, timeout_seconds, probe)
         return "Runtime model-info matches the source manifest and provenance"
 
+    def verify_same_outputs() -> str:
+        metadata = state.get("metadata")
+        require(metadata is not None, "Image labels must verify before the comparison with the earlier release")
+        return RELEASE.verify_same_outputs(directory, image, resolve_image_repository(directory), metadata)
+
     checks = [
         check_result("immutable-image", check_reference),
         check_result("docker-pull", pull_image),
@@ -730,6 +741,8 @@ def image_evidence(directory: Path, image: str, timeout_seconds: int) -> dict[st
     ]
     checks += state.get("served") or served_model_checks(directory, None, expected)
     manifest = load_json_object(directory / "data" / "model_info.json")
+    if "sameOutputsAs" in (manifest.get("provenance") or {}):
+        checks.append(check_result("same-outputs", verify_same_outputs))
     return {
         "schemaVersion": 1,
         "mode": "image",
