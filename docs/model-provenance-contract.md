@@ -61,6 +61,7 @@ The backend preserves the optional provenance object returned by an inference co
 - `GET /v1/inference/model/proxy/container/{containerID}/info`
 - the available-inference-model response used by administration workflows
 
-`sameOutputsAs` passes through unchanged there, and in the version catalog and the deployment record.
+`sameOutputsAs` passes through unchanged there, and in the version catalog and the deployment record. Publishing refuses a null, incomplete or misspelled block, and a
+deployment is refused when the image and its catalog entry do not have the same one.
 
 Persistence of resolved Docker digests, upgrade history, and rollback metadata belongs to the transactional managed-upgrade phase.

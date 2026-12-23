@@ -98,6 +98,8 @@ touched by the switch: ignore them.
    not be rendered", the comparison after the switch would call the failure "unchanged".
 8. **Is api-pacs recent enough for `sameOutputsAs`?** Only if the model's `provenance` has that block. An older api-pacs
    drops it from the catalog and refuses the model-info of the new container, so the switch fails. Deploy api-pacs first.
+   It must also be the version that the release was registered with: an entry registered through an older api-pacs has no
+   block, cannot be corrected, and does not match the image. Publish a new patch version then.
 
 ## 2. Switch
 
@@ -214,4 +216,14 @@ What the API restores by itself, and what it leaves, is in
 
   Then repeat section 2 and all of section 3 in the same shell. 3.4 too: this switch also creates a new container.
   Never remove and re-add a registration: that deletes its ingestion history.
+- **Rolling api-pacs itself back** to a version that does not know `provenance.sameOutputsAs`: first switch every model
+  whose provenance has that block back to a version without it. The older api-pacs refuses their model-info, also the copy
+  it stored, and the model cannot be used. This lists them:
+
+  ```bash
+  for id in $(api "$H/api/v1/inference/model/list" | jq -r '.data[].id'); do
+    api "$H/api/v1/inference/model/$id/versions" \
+      | jq -r --arg m "$id" '.data[] | select(.active and .provenance.sameOutputsAs) | "\($m) \(.modelId) \(.version)"'
+  done
+  ```
 - Keep the previous container and image until 3.5 and 3.6 have passed.

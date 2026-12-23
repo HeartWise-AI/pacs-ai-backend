@@ -1,7 +1,7 @@
 """The part of the sameOutputsAs check that runs inside a model image; scripts/same_outputs.py starts it.
 
-    python same_outputs_worker.py files                      SHA-256 of every packaged file under /app/models
-    python same_outputs_worker.py requests MODALITY COUNT    synthetic predict requests
+    python same_outputs_worker.py contents                   what must be identical: model files, code, packages
+    python same_outputs_worker.py requests MODALITY COUNT VIEWS   synthetic predict requests
     python same_outputs_worker.py predict REQUESTS.json      answers of the model served in this container
     python same_outputs_worker.py replay EXAMPLES.json       answers of the image's own code to given network outputs
 
@@ -10,11 +10,15 @@ Prints one JSON object. The studies are drawn from fixed random numbers; there i
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
+import importlib.metadata
 import io
 import json
 import os
+import platform
+import re
 import sys
 import time
 import traceback
@@ -30,16 +34,120 @@ START_TIMEOUT_SECONDS = 300
 PREDICT_TIMEOUT_SECONDS = 1800
 SWEEPS = 200
 
+# -- what must be identical -------------------------------------------------------------------------------------
 
-def files() -> dict:
-    found = {}
+# Libraries that can run on a GPU: code that uses them may take another path there than on this CPU.
+GPU_LIBRARIES = frozenset({
+    "accelerate", "cupy", "jax", "keras", "lightning", "monai", "onnxruntime", "safetensors", "tensorflow", "timm",
+    "torch", "torchaudio", "torchvision", "transformers", "triton", "xformers",
+})
+GPU_ATTRIBUTES = frozenset({"autocast", "bfloat16", "cuda", "device", "float16", "half", "is_cuda", "to"})
+GPU_TEXT = re.compile(r"cuda|gpu|float16|bf16|fp16|autocast", re.IGNORECASE)
+# They install software, serve HTTP or fetch files. Every other package counts as one that can change a number.
+OTHER_PACKAGES = frozenset({
+    "annotated-types", "anyio", "certifi", "charset-normalizer", "click", "fastapi", "filelock", "h11", "hf-xet",
+    "httpcore", "httpx", "huggingface-hub", "idna", "jinja2", "markupsafe", "pip", "pydantic", "pydantic-core",
+    "requests", "setuptools", "sniffio", "starlette", "supervisor", "typing-extensions", "typing-inspection",
+    "urllib3", "uv", "uvicorn", "wheel",
+})
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _imported(tree: ast.AST) -> set:
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots |= {alias.name.partition(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            roots.add(node.module.partition(".")[0])
+    return roots
+
+
+def _without_docstrings(tree: ast.AST) -> ast.AST:
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(
+                    first.value.value, str):
+                node.body = node.body[1:] or [ast.Pass()]
+    return tree
+
+
+def gpu_code(source: str, packaged: frozenset = frozenset()) -> dict:
+    """The parts of a module that can behave differently on a GPU: every function, method or other statement that
+    uses a GPU library, a module packaged with the weights, or a device. {name: its code without comments}"""
+    tree = _without_docstrings(ast.parse(source))
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            module = getattr(node, "module", None)
+            for alias in node.names:
+                root = (module or alias.name).partition(".")[0]
+                if root in GPU_LIBRARIES or root in packaged:
+                    names.add((alias.asname or alias.name).partition(".")[0])
+
+    def on_gpu(statement):
+        for node in ast.walk(statement):
+            if (isinstance(node, ast.Name) and node.id in names
+                    or isinstance(node, ast.Attribute) and node.attr in GPU_ATTRIBUTES
+                    or isinstance(node, ast.keyword) and node.arg in GPU_ATTRIBUTES
+                    or isinstance(node, ast.Constant) and isinstance(node.value, str) and GPU_TEXT.search(node.value)
+                    or isinstance(node, ast.alias) and (node.asname or node.name).partition(".")[0] in names):
+                return True
+        return False
+
+    found, counts = {}, {}
+
+    def visit(statements, prefix):
+        for statement in statements:
+            if isinstance(statement, ast.ClassDef):
+                visit(statement.body, f"{prefix}{statement.name}.")
+                bases = [*statement.bases, *statement.keywords, *statement.decorator_list]
+                if any(map(on_gpu, bases)):
+                    found[f"{prefix}{statement.name}"] = "; ".join(map(ast.dump, bases))
+            elif on_gpu(statement):
+                name = prefix + getattr(statement, "name", "statement")
+                counts[name] = counts.get(name, 0) + 1
+                found[name if counts[name] == 1 else f"{name} {counts[name]}"] = ast.dump(statement)
+
+    visit(tree.body, "")
+    return found
+
+
+def contents() -> dict:
+    """Model files and model code byte for byte; other code that can use a GPU; packages; environment."""
+    files, code = {}, {}
     for path in sorted(MODELS.rglob("*")):
         relative = path.relative_to(MODELS)
-        if not path.is_file() or path.suffix in {".py", ".pyc"} or CACHES & set(relative.parts):
+        if path.is_file() and path.suffix != ".pyc" and not CACHES & set(relative.parts):
+            files[f"models/{relative.as_posix()}"] = _sha256(path)
+    # A name that is also in /app (utils) is imported from there.
+    packaged = {path.stem for path in MODELS.rglob("*.py")} | {path.name for path in MODELS.rglob("*") if path.is_dir()}
+    packaged = frozenset({"models"} | packaged - {path.stem for path in APP.iterdir()})
+    if (APP / "config.json").is_file():
+        files["config.json"] = _sha256(APP / "config.json")
+    for path in sorted(APP.rglob("*.py")):
+        relative = path.relative_to(APP)
+        if relative.parts[0] in {"models", "docs", "tests"} or CACHES & set(relative.parts) or (
+                relative.name == "download_model.py"):
             continue
-        with path.open("rb") as stream:
-            found[relative.as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return found
+        source = path.read_text(encoding="utf-8")
+        if relative.as_posix() == "logic.py":  # it also holds the report code, which may change
+            for name, part in gpu_code(source, packaged).items():
+                code[f"logic.py: {name}"] = hashlib.sha256(part.encode("utf-8")).hexdigest()
+        elif _imported(ast.parse(source)) & GPU_LIBRARIES:
+            code[relative.as_posix()] = _sha256(path)
+    packages = {re.sub(r"[-_.]+", "-", item.metadata["Name"]).lower(): item.version
+                for item in importlib.metadata.distributions() if item.metadata["Name"]}
+    environment = {name: hashlib.sha256(value.encode("utf-8")).hexdigest() for name, value in os.environ.items()
+                   if name != "HOSTNAME" and not name.startswith("PACS_AI_")}
+    return {"files": files, "code": code, "environment": environment, "packages": {
+        "python": platform.python_version(),
+        **{name: version for name, version in sorted(packages.items()) if name not in OTHER_PACKAGES}}}
 
 
 # -- synthetic studies ------------------------------------------------------------------------------------------
@@ -143,8 +251,21 @@ def _ecg(random, number: int):
     return dataset
 
 
-def requests(modality: str, count: int) -> list:
-    """One request with a single run, and one with `count` runs."""
+def _coronary_metadata(images: dict) -> dict:
+    """What study-service sends to DeepCORO-JEPA (jepa_metadata in its diagnostic_coronary.py): the view of every run,
+    with runs of both sides, and the dominance."""
+    uids = [f"1.2.826.0.1.3680043.10.999.{number}.1" for number in images]
+    labels = ["Left Coronary", "Right Coronary"]
+    return {
+        "coronaryViews": [{"sopInstanceUID": uid, "viewLabel": labels[index % 2]} for index, uid in enumerate(uids)],
+        "coronaryDominance": {"call": "right", "method": "majority", "leftVotes": 0, "rightVotes": len(uids),
+                              "videoCount": len(uids), "meanLeftProbability": 0.1},
+    }
+
+
+def requests(modality: str, count: int, views: bool) -> list:
+    """One request with a single run and no metadata, and one with `count` runs, with their coronary views if the model
+    reads them."""
     import numpy as np
 
     built = []
@@ -157,7 +278,7 @@ def requests(modality: str, count: int) -> list:
             dataset.save_as(buffer, enforce_file_format=True)
             images[str(number)] = {"1": base64.b64encode(buffer.getvalue()).decode("ascii")}
         built.append({"outputMode": "JSON", "seriesInstanceImages": images, "seriesInstanceMetadata": {},
-                      "additionalMetadata": {}})
+                      "additionalMetadata": _coronary_metadata(images) if views and runs > 1 else {}})
     return built
 
 
@@ -257,11 +378,12 @@ def replay(path: str) -> dict:
             candidate += 1
         for seed in range(SWEEPS if sample is not None else 0):
             answer = ask(sample, seed % candidate, np.random.default_rng(seed))
-            drawn[f"{name}, drawn outputs {seed}"] = answer
+            drawn[f"{name}, candidate {seed % candidate}, drawn outputs {seed}"] = answer
     return {"documented": documented, "drawn": drawn}
 
 
-COMMANDS = {"files": files, "requests": lambda modality, count: requests(modality, int(count)),
+COMMANDS = {"contents": contents,
+            "requests": lambda modality, count, views: requests(modality, int(count), views == "views"),
             "predict": predict, "replay": replay}
 
 
