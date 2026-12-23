@@ -390,6 +390,7 @@ class ReleaseModelTests(unittest.TestCase):
         RELEASE.verify_runtime_payload(
             {
                 "modelId": metadata.model_id,
+                "modelName": metadata.model_name,
                 "version": metadata.version,
                 "provenance": metadata.provenance,
             },
@@ -398,10 +399,21 @@ class ReleaseModelTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RELEASE.ReleaseError, "label verification"):
             RELEASE.verify_image_labels({}, metadata)
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "Runtime modelName"):
+            RELEASE.verify_runtime_payload(
+                {
+                    "modelId": metadata.model_id,
+                    "modelName": "Other",
+                    "version": metadata.version,
+                    "provenance": metadata.provenance,
+                },
+                metadata,
+            )
         with self.assertRaisesRegex(RELEASE.ReleaseError, "Runtime provenance"):
             RELEASE.verify_runtime_payload(
                 {
                     "modelId": metadata.model_id,
+                    "modelName": metadata.model_name,
                     "version": metadata.version,
                     "provenance": {**metadata.provenance, "weightsSha256": "d" * 64},
                 },
@@ -429,6 +441,7 @@ class ReleaseModelTests(unittest.TestCase):
         metadata = self.metadata()
         payload = {
             "modelId": metadata.model_id,
+            "modelName": metadata.model_name,
             "version": metadata.version,
             "provenance": metadata.provenance,
         }

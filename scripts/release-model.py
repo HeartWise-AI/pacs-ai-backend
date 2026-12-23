@@ -13,19 +13,21 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
+    from scripts import report_chain
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import report_chain
     from model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -587,13 +589,21 @@ def fetch_runtime_model_info(port: int) -> dict[str, Any]:
 def verify_runtime_payload(payload: dict[str, Any], metadata: ReleaseMetadata) -> None:
     if payload.get("modelId") != metadata.model_id:
         raise ReleaseError("Runtime modelId does not match model_info.json")
+    if payload.get("modelName") != metadata.model_name:
+        raise ReleaseError("Runtime modelName does not match model_info.json")
     if payload.get("version") != metadata.version:
         raise ReleaseError("Runtime model version does not match model_info.json")
     if payload.get("provenance") != metadata.provenance:
         raise ReleaseError("Runtime provenance does not match the release metadata")
 
 
-def verify_runtime_image(image: str, metadata: ReleaseMetadata, timeout_seconds: int) -> None:
+def verify_runtime_image(
+    image: str,
+    metadata: ReleaseMetadata,
+    timeout_seconds: int,
+    probe: Callable[[str], None] | None = None,
+) -> None:
+    """Start the image and compare model-info; `probe` then gets the base URL of the running container."""
     container_name = f"pacs-ai-release-check-{uuid.uuid4().hex[:12]}"
     log("Starting a temporary container for /inference/model-info verification")
     run_command(
@@ -626,7 +636,7 @@ def verify_runtime_image(image: str, metadata: ReleaseMetadata, timeout_seconds:
                 payload = fetch_runtime_model_info(port)
                 verify_runtime_payload(payload, metadata)
                 log("Runtime model-info matches the release metadata")
-                return
+                break
             except (
                 ReleaseError,
                 urllib.error.URLError,
@@ -635,14 +645,33 @@ def verify_runtime_image(image: str, metadata: ReleaseMetadata, timeout_seconds:
             ) as exc:
                 last_error = str(exc)
                 time.sleep(2)
-        logs = run_command(("docker", "logs", container_name), check=False)
-        detail = (logs.stderr or logs.stdout).strip()
-        raise ReleaseError(
-            f"Runtime model-info verification timed out: {last_error}"
-            + (f"; container logs: {detail}" if detail else "")
-        )
+        else:
+            logs = run_command(("docker", "logs", container_name), check=False)
+            detail = (logs.stderr or logs.stdout).strip()
+            raise ReleaseError(
+                f"Runtime model-info verification timed out: {last_error}"
+                + (f"; container logs: {detail}" if detail else "")
+            )
+        if probe is not None:
+            probe(f"http://127.0.0.1:{port}/api")
     finally:
         run_command(("docker", "rm", "--force", container_name), check=False)
+
+
+def runtime_probe(model_dir: Path) -> Callable[[str], None]:
+    """Refuse an image that serves other resources than its manifest, or whose report endpoint rejects a result as
+    the platform stores it."""
+
+    def probe(base_url: str) -> None:
+        manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
+        try:
+            info = report_chain.served_model_info(base_url)
+            log(report_chain.check_resources(info, manifest))
+            log(report_chain.check_report(base_url, info, model_dir) or "The model has no report endpoint")
+        except report_chain.ReportChainError as exc:
+            raise ReleaseError(str(exc)) from exc
+
+    return probe
 
 
 def resolve_pushed_digest(
@@ -831,7 +860,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
         verify_image_labels(labels, metadata)
         log(f"Existing image labels verified ({image_id})")
         verify_packaged_weights(image, metadata)
-        verify_runtime_image(image, metadata, args.runtime_timeout_seconds)
+        verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
         evidence = build_evidence(
             metadata=metadata,
             image=image,
@@ -849,7 +878,7 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
     verify_image_labels(labels, metadata)
     log(f"Image labels verified ({image_id})")
     verify_packaged_weights(image, metadata)
-    verify_runtime_image(image, metadata, args.runtime_timeout_seconds)
+    verify_runtime_image(image, metadata, args.runtime_timeout_seconds, runtime_probe(model_dir))
 
     digest: str | None = None
     aliases: list[str] = []

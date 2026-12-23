@@ -3,6 +3,8 @@
 PACS-AI is the authority for the artifact currently registered for each tenant.
 DockerHub tags and study-service code pins are not deployment evidence.
 
+To carry out a deployment, follow [Deploying a model on a site](deploying-on-a-site.md).
+
 `GET /internal/v1/inference/deployments` requires the existing trusted
 `STUDY_SERVICE_CALLBACK_TOKEN`. Its version-1 snapshot contains `revision` and
 `models`; each entry carries `tenantId`, `registrationId`, `modelName`,

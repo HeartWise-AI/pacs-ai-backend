@@ -9,6 +9,9 @@ on:
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"
       - "scripts/tests/test_release_model.py"
+      - "scripts/tests/test_report_chain.py"
+      - "scripts/tests/report_chain_worker.py"
+      - "scripts/report_chain.py"
       - "scripts/tests/test_register_model_release.py"
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
@@ -39,6 +42,9 @@ on:
       - "scripts/tests/test_model_lifecycle.py"
       - "scripts/tests/test_deploy_model.py"
       - "scripts/tests/test_release_model.py"
+      - "scripts/tests/test_report_chain.py"
+      - "scripts/tests/report_chain_worker.py"
+      - "scripts/report_chain.py"
       - "scripts/tests/test_register_model_release.py"
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
@@ -89,6 +95,7 @@ jobs:
           scripts.tests.test_coronary_report_copies
           scripts.tests.test_runtime_model_version
           scripts.tests.test_ensure_release_disk_space
+          scripts.tests.test_report_chain
           -v
       - run: bash -n scripts/deploy-model.sh
 
@@ -105,8 +112,9 @@ jobs:
           cache-dependency-path: api-pacs/go.sum
       - name: Install Redis test dependency
         run: sudo apt-get update && sudo apt-get install --yes redis-server
+      # -count=1: the test cache does not see changes in ../inference-models, which the report tests read.
       - run: >-
-          go test -race
+          go test -race -count=1
           ./infrastructures/providers/api/dockerinference/...
           ./infrastructures/providers/sdk/docker/...
           ./module/inference/infrastructure/modelmanager/...

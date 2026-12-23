@@ -471,16 +471,16 @@
       "unsupported_segments": [
         "lvp"
       ],
+      "display_calibration": "cal2",
+      "severe_display_thresholds": "ppv50-1",
+      "severe_chance_calibration": "cir1",
       "explainability": [],
       "side_check": {
         "available": false,
         "reason": "view labels not provided"
       },
-      "display_calibration": "cal2",
-      "severe_display_thresholds": "ppv50-1",
-      "severe_chance_calibration": "cir1",
       "final_reading": {
-        "rules": "fr1",
+        "rules": "fr3",
         "lines": [
           {
             "vessel": "left_main",

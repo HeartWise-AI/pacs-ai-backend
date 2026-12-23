@@ -106,7 +106,7 @@ The workflow obtains the Docker repository from `.github/model-image-repositorie
 The protected `model-release` environment provides manual approval. The workflow refuses commits not reachable from `origin/master` and refuses to overwrite an existing semantic-version tag. It then runs:
 
 ```text
-preflight -> build -> inspect -> runtime check -> push version -> resolve digest -> evidence
+preflight -> build -> inspect -> runtime and report check -> push version -> resolve digest -> evidence
 ```
 
 The versioned image and immutable digest are authoritative. `latest`, when explicitly requested, is only a convenience alias and is never recorded as deployment identity. After publication, the workflow sends the verified release evidence to the catalog API. This creates an immutable, idempotent Firestore catalog entry; it does not deploy the image.
@@ -170,7 +170,7 @@ During development, use disposable local tags and local BuildKit secrets. Before
 4. add its unique approved Docker Hub repository to `.github/model-image-repositories.json`;
 5. make the official Dockerfile consume all required `PACS_AI_*` arguments;
 6. make the downloader pin and verify the supplied artifact;
-7. measure resources and run startup and inference tests;
+7. measure resources, run startup and inference tests, and go through [Before you ship a model image](../inference-models/README.md#before-you-ship-a-model-image);
 8. merge the reviewed code, then manually approve the official release.
 
-Publication adds the immutable artifact to the version catalog but does not replace a running PACS-AI model. Initial registration remains a separate controlled operation. For an existing registration, an owner or administrator selects any available catalog version in Workspace Settings. PACS-AI validates and activates that exact artifact transactionally; failed activation automatically restores the previous deployment, and selecting an older available version performs a deliberate rollback.
+Publication adds the immutable artifact to the version catalog but does not replace a running PACS-AI model. Initial registration remains a separate controlled operation. For an existing registration, an owner or administrator selects any available catalog version in Workspace Settings. PACS-AI validates and activates that exact artifact transactionally; failed activation automatically restores the previous deployment, and selecting an older available version performs a deliberate rollback. The checks before and after it are in [Deploying a model on a site](deploying-on-a-site.md).
