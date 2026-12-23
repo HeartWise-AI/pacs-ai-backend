@@ -15,40 +15,52 @@ import (
 	"api-pacs/module/inference/infrastructure/modelmanager"
 )
 
-// A job that was RUNNING is not resumed while the container it sends studies
-// to refuses them. Every rollback path decides this the same way.
-func TestRollbackLeavesRunningJobsPausedWhileThePredecessorIsClosed(t *testing.T) {
+// Every rollback gives the linked jobs back, and decides the same way whether
+// those that were RUNNING start again: only when the container they send
+// studies to admits requests. A candidate the manager could not confirm as
+// unloaded is kept.
+func TestRollbackResumesRunningJobsOnlyWhenThePredecessorAdmitsRequests(t *testing.T) {
 	restore := "restore:" + testActiveContainerID + ":" + testCandidateID
+	running, stopped := entity.InferenceIngestionJobStatusRunning, entity.InferenceIngestionJobStatusStopped
 	for _, tc := range []struct {
 		name      string
 		stage     UpgradeStage
 		fail      string // the step that starts the rollback
 		activate  bool   // or the activation of the jobs does
 		bootstrap bool   // the registered container no longer exists
-		status    entity.InferenceIngestionJobStatus
-		resumed   bool
+		open      bool   // the manager reopened the predecessor, with an error
+		jobs      []entity.InferenceIngestionJobStatus
+		resumed   bool // jobs that were running start again
 		removed   bool // the candidate container
 	}{
-		{name: "drain", stage: UpgradeStageDrain, fail: "drain:" + testActiveContainerID, status: entity.InferenceIngestionJobStatusRunning, removed: true},
-		{name: "prepare", stage: UpgradeStagePrepare, fail: "prepare:" + testCandidateID, status: entity.InferenceIngestionJobStatusRunning},
-		{name: "activation", stage: UpgradeStageActivate, activate: true, status: entity.InferenceIngestionJobStatusRunning},
-		{name: "activation, stopped job", stage: UpgradeStageActivate, activate: true, status: entity.InferenceIngestionJobStatusStopped, resumed: true},
+		{name: "drain", stage: UpgradeStageDrain, fail: "drain:" + testActiveContainerID, jobs: []entity.InferenceIngestionJobStatus{running}, removed: true},
+		{name: "prepare", stage: UpgradeStagePrepare, fail: "prepare:" + testCandidateID, jobs: []entity.InferenceIngestionJobStatus{running}},
+		{name: "activation", stage: UpgradeStageActivate, activate: true, jobs: []entity.InferenceIngestionJobStatus{running}},
+		{name: "activation, running and stopped jobs", stage: UpgradeStageActivate, activate: true, jobs: []entity.InferenceIngestionJobStatus{stopped, running}},
+		{name: "activation, stopped job", stage: UpgradeStageActivate, activate: true, jobs: []entity.InferenceIngestionJobStatus{stopped}},
 		{name: "activation, missing legacy container", stage: UpgradeStageActivate, activate: true, bootstrap: true,
-			status: entity.InferenceIngestionJobStatusRunning, resumed: true},
+			jobs: []entity.InferenceIngestionJobStatus{running}, resumed: true},
+		{name: "activation, candidate not unloaded", stage: UpgradeStageActivate, activate: true, open: true,
+			jobs: []entity.InferenceIngestionJobStatus{running, stopped}, resumed: true},
+		{name: "prepare, candidate not unloaded", stage: UpgradeStagePrepare, fail: "prepare:" + testCandidateID, open: true,
+			jobs: []entity.InferenceIngestionJobStatus{running}, resumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCoordinatorFixture(t)
-			busy := modelmanager.ErrModelBusy
-			f.manager.closed = true
-			f.manager.fail[restore] = busy
+			managerErr := modelmanager.ErrModelBusy
+			if tc.open {
+				managerErr = errors.New("candidate unload could not be confirmed")
+			}
+			f.manager.closed = !tc.open
+			f.manager.fail[restore] = managerErr
 			if tc.bootstrap {
 				f.docker.activeErr = errdefs.ErrNotFound
-				f.manager.fail["restore::"+testCandidateID] = busy
+				f.manager.fail["restore::"+testCandidateID] = managerErr
 			}
 			if tc.fail != "" {
 				f.manager.fail[tc.fail] = errors.New("step failed")
 			}
-			jobs := &coordinatorIngestionJobs{events: f.events, plan: linkedJobsPlan(tc.status)}
+			jobs := &coordinatorIngestionJobs{events: f.events, plan: linkedJobsPlan(tc.jobs...)}
 			if tc.activate {
 				jobs.activateErr = errors.New("activation conflict")
 			}
@@ -59,15 +71,17 @@ func TestRollbackLeavesRunningJobsPausedWhileThePredecessorIsClosed(t *testing.T
 
 			_, err := f.upgrade(t)
 			failure := assertUpgradeStage(t, err, tc.stage)
-			if !failure.RollbackAttempted || !errors.Is(failure.RollbackErr, busy) {
+			if !failure.RollbackAttempted || !errors.Is(failure.RollbackErr, managerErr) {
 				t.Fatalf("rollback error = %v", failure.RollbackErr)
 			}
-			if (jobs.restoredPlan != nil) != tc.resumed {
-				t.Fatalf("jobs resumed = %v, events = %v", jobs.restoredPlan != nil, *f.events)
+			// Stopped jobs are given back in every case.
+			if jobs.restoredPlan != jobs.plan || jobs.resumeRunning != tc.resumed {
+				t.Fatalf("restored=%v resume running=%v, events = %v", jobs.restoredPlan != nil, jobs.resumeRunning, *f.events)
 			}
-			if strings.Contains(logged.String(), "event=ingestion_jobs_left_paused") == tc.resumed ||
+			leftPaused := slices.Contains(tc.jobs, running) && !tc.resumed
+			if strings.Contains(failure.RollbackErr.Error(), "running ingestion jobs were left paused") != leftPaused ||
 				!strings.Contains(logged.String(), "step=restore_predecessor") {
-				t.Fatalf("log = %q", logged.String())
+				t.Fatalf("rollback error = %v, log = %q", failure.RollbackErr, logged.String())
 			}
 			// A candidate the manager could not give up is kept as evidence.
 			if slices.Contains(f.docker.removed, testCandidateID) != tc.removed {

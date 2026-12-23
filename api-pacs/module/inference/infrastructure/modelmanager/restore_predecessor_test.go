@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,6 +232,16 @@ func TestRestorePredecessorOfACandidateThatDoesNotFinish(t *testing.T) {
 	if !m.Snapshot().Models[id(1)].Blocked {
 		t.Fatal("the predecessor was reopened")
 	}
+	// Nor may that deployment replace or load a container that will reopen.
+	if err = m.ReplaceDrained(id(1), id(3)); !errors.Is(err, ErrAdmissionBlocked) {
+		t.Fatalf("the waiting predecessor was replaced: %v", err)
+	}
+	// Refused at once: it must not wait for the memory of the candidate.
+	short, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer stop()
+	if err = m.PrepareBlocked(short, id(1)); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the waiting predecessor was being loaded beside a computing candidate: %v", err)
+	}
 
 	// The candidate finishes: the predecessor reopens under the same lock,
 	// before the candidate's request returns.
@@ -251,7 +263,13 @@ func TestRestorePredecessorOfACandidateThatDoesNotFinish(t *testing.T) {
 func TestRestorePredecessorUnloadsWithItsOwnDeadline(t *testing.T) {
 	b := newFake()
 	m := switched(t, b)
-	b.unload = func(ctx context.Context, _ Model) error { return ctx.Err() }
+	b.unload = func(ctx context.Context, _ Model) error {
+		// Its own deadline is the manager's OperationTimeout, one second here.
+		if deadline, bounded := ctx.Deadline(); !bounded || time.Until(deadline) > time.Second {
+			return errors.New("the unload is not bounded by the operation timeout")
+		}
+		return ctx.Err()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	admitting, err := m.RestorePredecessor(ctx, id(1), id(2))
@@ -329,10 +347,10 @@ func TestRestorePredecessorLooksItsEntriesUpAgainAfterWaiting(t *testing.T) {
 	}
 }
 
-// Another operation that drains the candidate owns its gate, and gives it back
-// open. The candidate must end closed all the same, and is never marked
-// abandoned while that operation still decides about the gate.
-func TestRestorePredecessorDoesNotTakeAGateThatIsBeingDrained(t *testing.T) {
+// A drain of the candidate by another operation is waited for, not shared. The
+// candidate is closed for good at once, so the end of that drain cannot reopen
+// it, and the predecessor reopens only afterwards.
+func TestRestorePredecessorWaitsForADrainOfTheCandidate(t *testing.T) {
 	b := newFake()
 	m := switched(t, b)
 	stopping, proceed := make(chan struct{}), make(chan struct{})
@@ -350,12 +368,9 @@ func TestRestorePredecessorDoesNotTakeAGateThatIsBeingDrained(t *testing.T) {
 		_, err := m.RestorePredecessor(context.Background(), id(1), id(2))
 		done <- err
 	}()
-	time.Sleep(50 * time.Millisecond)
-	if candidate := entryOf(m, 2); candidate.abandoned || !candidate.draining {
-		t.Fatalf("candidate marked abandoned under another operation's drain: %+v", candidate)
-	}
-	if !m.Snapshot().Models[id(1)].Blocked {
-		t.Fatal("the predecessor was reopened before the candidate was given up")
+	until(t, func() bool { return entryOf(m, 2).abandoned })
+	if candidate := entryOf(m, 2); !candidate.draining || !candidate.active || !m.Snapshot().Models[id(1)].Blocked {
+		t.Fatalf("the rollback did not wait for the drain: %+v", candidate)
 	}
 	close(proceed)
 	if err := <-drained; err != nil {
@@ -365,6 +380,253 @@ func TestRestorePredecessorDoesNotTakeAGateThatIsBeingDrained(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertServed(t, m)
+}
+
+// The harm: a rollback whose deadline ended while another operation held the
+// candidate's gate left no trace on the candidate. The end of a manual drain
+// then reopened a model that had been rolled back, and the end of a
+// preparation left its memory held for a deployment that was over.
+func TestRestorePredecessorThatTimesOutUnderAnotherOperationStillGivesTheCandidateUp(t *testing.T) {
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	var refused *AdmissionBlocked
+
+	t.Run("a manual drain ends", func(t *testing.T) {
+		b := newFake()
+		m := switched(t, b)
+		stopping, proceed := make(chan struct{}), make(chan struct{})
+		drained := make(chan error, 1)
+		go func() {
+			drained <- m.WithManualDrain(context.Background(), id(2), func() error {
+				close(stopping)
+				<-proceed
+				return nil
+			})
+		}()
+		<-stopping
+		if admitting, err := m.RestorePredecessor(expired, "", id(2)); admitting || !errors.Is(err, ErrModelBusy) {
+			t.Fatalf("admitting=%v err=%v", admitting, err)
+		}
+		close(proceed)
+		if err := <-drained; err != nil {
+			t.Fatal(err)
+		}
+		if candidate := entryOf(m, 2); !candidate.blocked || !candidate.abandoned || candidate.draining {
+			t.Fatalf("the end of the drain reopened the candidate: %+v", candidate)
+		}
+		if _, err := m.Predict(context.Background(), id(2), types.PredictRequest{}); !errors.As(err, &refused) {
+			t.Fatalf("the candidate admitted a request: %v", err)
+		}
+	})
+
+	t.Run("a manual drain gives up under a request", func(t *testing.T) {
+		b := newFake()
+		m := switched(t, b)
+		started, release := holdCandidate(b)
+		inFlight := request(m, 2)
+		<-started
+		drainCtx, stopDrain := context.WithCancel(context.Background())
+		drained := make(chan error, 1)
+		go func() { drained <- m.WithManualDrain(drainCtx, id(2), func() error { return nil }) }()
+		until(t, func() bool { return entryOf(m, 2).draining })
+		if admitting, err := m.RestorePredecessor(expired, id(1), id(2)); admitting || !errors.Is(err, ErrModelBusy) {
+			t.Fatalf("admitting=%v err=%v", admitting, err)
+		}
+		stopDrain()
+		if err := <-drained; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		// The request still runs: neither container admits anything.
+		snapshot := m.Snapshot()
+		if !snapshot.Models[id(2)].Active || !snapshot.Models[id(2)].Blocked || !snapshot.Models[id(1)].Blocked {
+			t.Fatalf("models = %+v", snapshot.Models)
+		}
+		if _, err := m.Predict(context.Background(), id(2), types.PredictRequest{}); !errors.As(err, &refused) {
+			t.Fatalf("the candidate admitted a request: %v", err)
+		}
+		close(release)
+		receive(t, inFlight)
+		if m.Snapshot().Models[id(1)].Blocked {
+			t.Fatal("the predecessor stayed closed after the candidate finished")
+		}
+		assertServed(t, m)
+	})
+
+	t.Run("a preparation ends", func(t *testing.T) {
+		b := newFake()
+		for n := 1; n <= 3; n++ {
+			b.add(n, 80, 80)
+		}
+		m := manager(t, b, 100)
+		receive(t, request(m, 1))
+		if err := errors.Join(m.BlockAndDrain(context.Background(), id(1)), m.ReplaceDrained(id(1), id(2))); err != nil {
+			t.Fatal(err)
+		}
+		loading, proceed := make(chan struct{}), make(chan struct{})
+		b.load = func(_ context.Context, model Model) error {
+			if model.ContainerID == id(2) {
+				close(loading)
+				<-proceed
+			}
+			return nil
+		}
+		prepared := make(chan error, 1)
+		go func() { prepared <- m.PrepareBlocked(context.Background(), id(2)) }()
+		<-loading
+		if admitting, err := m.RestorePredecessor(expired, "", id(2)); admitting || !errors.Is(err, ErrModelBusy) {
+			t.Fatalf("admitting=%v err=%v", admitting, err)
+		}
+		close(proceed)
+		if err := <-prepared; err != nil {
+			t.Fatal(err)
+		}
+		if candidate := entryOf(m, 2); !candidate.blocked || !candidate.abandoned || candidate.reserved != 80 {
+			t.Fatalf("prepared candidate = %+v", candidate)
+		}
+		// Its memory goes to the next request that needs it.
+		receive(t, request(m, 3))
+		if candidate := entryOf(m, 2); candidate.reserved != 0 || candidate.loaded {
+			t.Fatalf("the candidate kept its memory: %+v", candidate)
+		}
+	})
+}
+
+// afterOperation runs a function when the manager reports the end of one kind
+// of operation, which it does after releasing its lock.
+type afterOperation struct {
+	Metrics
+	operation string
+	run       func()
+}
+
+func (hook afterOperation) ObserveOperation(operation, outcome string, duration time.Duration) {
+	if operation == hook.operation {
+		hook.run()
+	}
+	hook.Metrics.ObserveOperation(operation, outcome, duration)
+}
+
+// The harm: the rollback's unload failed, and before the rollback had the lock
+// again a request that needed the memory claimed the candidate to retry the
+// unload. The rollback took that claim for a request of the candidate, kept
+// the predecessor closed and left the running jobs paused.
+func TestRestorePredecessorReopensWhileAnotherRequestRetriesTheUnload(t *testing.T) {
+	b := newFake()
+	b.add(3, 80, 80)
+	m := switched(t, b)
+	retrying, release := make(chan struct{}), make(chan struct{})
+	var unloads atomic.Int32
+	b.unload = func(_ context.Context, model Model) error {
+		if model.ContainerID != id(2) {
+			return nil
+		}
+		if unloads.Add(1) == 1 {
+			return errors.New("unload failed")
+		}
+		close(retrying)
+		<-release
+		return nil
+	}
+	// Between the end of the rollback's unload and its next look at the
+	// candidate, a request for another model arrives and claims the candidate.
+	var other <-chan error
+	var once sync.Once
+	m.metrics = afterOperation{m.metrics, "eviction", func() {
+		once.Do(func() {
+			other = request(m, 3)
+			select {
+			case <-retrying:
+			case <-time.After(2 * time.Second):
+			}
+		})
+	}}
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	admitting, err := m.RestorePredecessor(expired, id(1), id(2))
+	if !admitting || err == nil || errors.Is(err, ErrModelBusy) {
+		t.Fatalf("admitting=%v err=%v", admitting, err)
+	}
+	if snapshot := m.Snapshot(); snapshot.Models[id(1)].Blocked || !snapshot.Models[id(2)].Active {
+		t.Fatalf("models = %+v", snapshot.Models)
+	}
+	close(release)
+	receive(t, other)
+	if candidate := entryOf(m, 2); candidate.reserved != 0 || !candidate.blocked || !candidate.abandoned {
+		t.Fatalf("candidate = %+v", candidate)
+	}
+}
+
+// The same claim can be made the moment the candidate's request ends, before
+// the rollback that waits for it runs. Which of the two goroutines gets the
+// lock first is not controllable from a test, so the case is repeated: without
+// the gate the rollback holds while it waits, the other request wins some of
+// the runs and the rollback then reports a busy candidate.
+func TestRestorePredecessorKeepsOtherRequestsOffTheCandidateItWaitsFor(t *testing.T) {
+	type rollback struct{}
+	for run := 0; run < 40; run++ {
+		b := newFake()
+		b.add(3, 80, 80)
+		m := switched(t, b)
+		started, release := holdCandidate(b)
+		inFlight := request(m, 2)
+		<-started
+		other := request(m, 3) // waits for the memory of the candidate
+		until(t, func() bool { return m.Snapshot().Models[id(3)].Active })
+
+		ctx, cancel := context.WithCancel(context.WithValue(context.Background(), rollback{}, true))
+		returned := make(chan struct{})
+		var stolen atomic.Bool
+		b.unload = func(unloadCtx context.Context, model Model) error {
+			// The rollback's unload carries the values of the rollback's context.
+			if model.ContainerID == id(2) && unloadCtx.Value(rollback{}) == nil {
+				stolen.Store(true)
+				cancel() // the rollback's deadline ends during this unload
+				select {
+				case <-returned:
+				case <-time.After(time.Second):
+				}
+			}
+			return nil
+		}
+		type result struct {
+			admitting bool
+			err       error
+		}
+		done := make(chan result, 1)
+		go func() {
+			admitting, err := m.RestorePredecessor(ctx, id(1), id(2))
+			done <- result{admitting, err}
+		}()
+		until(t, func() bool { return entryOf(m, 2).abandoned })
+		close(release)
+		got := <-done
+		close(returned)
+		cancel()
+		if !got.admitting || got.err != nil || stolen.Load() {
+			t.Fatalf("run %d: admitting=%v err=%v unloaded by the other request=%v", run, got.admitting, got.err, stolen.Load())
+		}
+		receive(t, inFlight)
+		receive(t, other)
+	}
+}
+
+// A reconciliation replaces the entries. It does not start while an operation
+// owns a gate or a rollback still waits to reopen a container.
+func TestReconcileRefusesWhileAGateIsOwned(t *testing.T) {
+	b := newFake()
+	m := switched(t, b)
+	for _, own := range []func(){
+		func() { m.models[id(2)].draining = true },
+		func() { m.models[id(2)].draining, m.models[id(2)].preparing = false, true },
+		func() { m.models[id(2)].preparing, m.reopenAfter[id(1)] = false, id(2) },
+	} {
+		m.mu.Lock()
+		own()
+		m.mu.Unlock()
+		if err := m.Reconcile(context.Background(), []string{id(2)}); err == nil || !m.Snapshot().Ready {
+			t.Fatalf("reconciliation started: %v", err)
+		}
+	}
 }
 
 // A request that needs memory takes it from an abandoned candidate before it
@@ -442,6 +704,10 @@ func TestRestorePredecessorWithoutAPredecessorOnlyGivesUpTheCandidate(t *testing
 	}
 	if candidate, old := entryOf(m, 2), entryOf(m, 1); candidate.reserved != 0 || !candidate.abandoned || !old.blocked {
 		t.Fatalf("candidate=%+v predecessor=%+v", candidate, old)
+	}
+	// Only a new deployment's ReplaceDrained makes the slot a candidate again.
+	if err = m.PrepareBlocked(context.Background(), id(2)); err == nil {
+		t.Fatal("an abandoned candidate was loaded again")
 	}
 	for _, ids := range [][2]string{{id(1), "short"}, {"short", id(2)}, {id(2), id(2)}} {
 		if _, err = m.RestorePredecessor(context.Background(), ids[0], ids[1]); err == nil {

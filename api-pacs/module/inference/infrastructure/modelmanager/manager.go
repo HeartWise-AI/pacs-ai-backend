@@ -307,12 +307,16 @@ func (m *Manager) Reconcile(ctx context.Context, containerIDs []string) (err err
 		outcome = "rejected"
 		return errors.New("cannot reconcile while admission is active")
 	}
+	// An operation that owns a gate, or a rollback that still waits for its
+	// candidate, refers to the entries a reconciliation would replace.
+	busy := len(m.reopenAfter) != 0
 	for _, e := range m.models {
-		if e.active {
-			m.mu.Unlock()
-			outcome = "rejected"
-			return errors.New("cannot reconcile while a model operation is active")
-		}
+		busy = busy || e.active || e.draining || e.preparing
+	}
+	if busy {
+		m.mu.Unlock()
+		outcome = "rejected"
+		return errors.New("cannot reconcile while a model operation is active")
 	}
 	m.reconciling = true
 	m.ready = false
@@ -785,7 +789,7 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 		m.mu.Unlock()
 		return errors.New("model drain is already in progress")
 	}
-	if _, waiting := m.reopenAfter[id]; waiting {
+	if m.reopensLaterLocked(id) {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: its rollback waits for a candidate that is still computing", ErrAdmissionBlocked)
 	}
@@ -798,9 +802,10 @@ func (m *Manager) blockAndDrain(ctx context.Context, id string, requireIdle bool
 	e.draining = true
 	// Release only our own gate, even on cancellation. A failed unload
 	// quarantines the model just as it does during an upgrade.
+	// A model a rollback gave up meanwhile stays closed.
 	finishDrain := func() {
 		e.draining = false
-		if action != nil && e.state != types.RuntimeError {
+		if action != nil && e.state != types.RuntimeError && !e.abandoned {
 			e.blocked = false
 		}
 	}
@@ -907,6 +912,10 @@ func (m *Manager) ReplaceDrained(oldID, newID string) error {
 	if !m.ready || m.reconciling {
 		return ErrNotReconciled
 	}
+	// A container a rollback will reopen is not this deployment's to replace.
+	if m.reopensLaterLocked(oldID) || m.reopensLaterLocked(newID) {
+		return fmt.Errorf("%w: a rollback will reopen this model once its candidate is idle", ErrAdmissionBlocked)
+	}
 	old, ok := m.models[oldID]
 	if !ok || !old.blocked || old.draining || old.preparing || old.active || old.loaded || old.reserved != 0 || old.leased || m.hasQueuedLocked(oldID) {
 		return errors.New("old model must be blocked and fully drained before replacement")
@@ -947,7 +956,7 @@ func (m *Manager) PrepareBlocked(ctx context.Context, id string) (err error) {
 		return ErrNotReconciled
 	}
 	e, ok := m.models[id]
-	if !ok || !e.blocked || e.draining || e.preparing || e.active || e.loaded || e.reserved != 0 || e.leased || e.state == types.RuntimeError {
+	if !ok || !e.blocked || e.abandoned || m.reopensLaterLocked(id) || e.draining || e.preparing || e.active || e.loaded || e.reserved != 0 || e.leased || e.state == types.RuntimeError {
 		m.mu.Unlock()
 		return errors.New("candidate must be registered, blocked, healthy, and fully drained")
 	}
@@ -1065,7 +1074,7 @@ func (m *Manager) Unblock(id string) error {
 	if e.state == types.RuntimeError {
 		return errors.New("model is not safe to admit")
 	}
-	if _, waiting := m.reopenAfter[id]; waiting || e.abandoned {
+	if m.reopensLaterLocked(id) || e.abandoned {
 		return errors.New("model was given up by a rollback, or is reopened by it")
 	}
 	e.blocked = false
@@ -1080,12 +1089,16 @@ func (m *Manager) Unblock(id string) error {
 // it: Predict unloads what an uncertain operation left behind and loads the
 // model on demand. An empty predecessorID only gives the candidate up.
 //
+// While it waits it holds the candidate's drain gate, as BlockAndDrain does:
+// no eviction, sweep or other operation can claim the candidate between the
+// end of its request and the unload, and no reconciliation starts.
+//
 // It reports whether the predecessor admits requests. An error with true means
 // the candidate could not be unloaded: it holds its reservation until the next
 // request that needs the memory, or the idle sweep, unloads it. An error with
-// false means the predecessor is still closed. If the candidate was still
-// computing when ctx ended, the predecessor reopens by itself as soon as the
-// candidate is idle, and until then no other drain may take its gate.
+// false means the predecessor is still closed. If the candidate was still busy
+// when ctx ended, the predecessor reopens by itself as soon as the candidate
+// is idle, and until then no other drain may take its gate.
 func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candidateID string) (admitting bool, err error) {
 	if !m.config.Enabled {
 		return false, ErrDisabled
@@ -1095,30 +1108,43 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 		return false, errors.New("full, distinct Docker container IDs are required")
 	}
 	var unloadErr error
-	unloadTried := false
+	owned, unloaded := false, false // this call holds the candidate's drain gate; its unload has run
 	m.mu.Lock()
+	releaseGate := func() {
+		if candidate, tracked := m.models[candidateID]; owned && tracked {
+			candidate.draining = false
+		}
+		owned = false
+	}
 	for {
-		// Nothing is carried across a wait: a reconciliation replaces the entries.
+		// Looked up again after every wait: nothing is carried across one.
 		if !m.ready || m.reconciling {
+			releaseGate()
 			m.mu.Unlock()
 			return false, ErrNotReconciled
 		}
 		candidate, tracked := m.models[candidateID]
-		if !tracked {
+		if !tracked || unloaded {
 			break
 		}
-		// Another operation owns the gate while it drains or prepares the
-		// candidate; take it only afterwards.
-		busy := candidate.draining || candidate.preparing
-		if !busy {
-			if !candidate.blocked || !candidate.abandoned {
-				candidate.blocked, candidate.abandoned = true, true
-				m.wakeLocked() // queued requests leave with AdmissionBlocked
-			}
-			busy = candidate.active || m.hasQueuedLocked(candidateID)
+		if !candidate.blocked || !candidate.abandoned {
+			// Closed at once, whoever owns the gate: the end of a drain or of
+			// a preparation leaves an abandoned model closed and reclaimable.
+			candidate.blocked, candidate.abandoned = true, true
+			m.wakeLocked() // queued requests leave with AdmissionBlocked
 		}
-		if !busy && !unloadTried && (candidate.loaded || candidate.reserved > 0 || candidate.leased) {
-			unloadTried = true
+		if !owned && !candidate.draining && !candidate.preparing {
+			candidate.draining, owned = true, true
+		}
+		if owned && !candidate.active && !m.hasQueuedLocked(candidateID) {
+			if !candidate.loaded && candidate.reserved == 0 && !candidate.leased {
+				releaseGate()
+				break
+			}
+			// The claim replaces the gate: nothing takes an active entry, and
+			// a backend that panics leaves no gate behind.
+			releaseGate()
+			unloaded = true
 			candidate.active = true
 			candidate.state = types.RuntimeEvicting
 			model := candidate.model
@@ -1132,23 +1158,25 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 			unloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.config.OperationTimeout)
 			unloadErr = m.evict(unloadCtx, candidate, model, 0)
 			cancel()
+			// From here on the candidate has no request and admits none: who
+			// claims it next, to unload it again, does not delay the reopening.
 			m.mu.Lock()
 			continue
-		}
-		if !busy {
-			break
 		}
 		if ctx.Err() != nil {
 			// Decided under the lock that saw the candidate busy, so the wake
 			// that ends its work cannot be missed.
-			old, closed := m.models[predecessorID]
-			closed = closed && old.blocked
-			if _, waiting := m.reopenAfter[predecessorID]; closed && !waiting && !old.draining && !old.preparing {
+			releaseGate()
+			if old, ok := m.models[predecessorID]; ok && old.blocked && !m.reopensLaterLocked(predecessorID) && !old.draining && !old.preparing {
 				m.reopenAfter[predecessorID] = candidateID
 				log.Printf("[model-manager] rollback: candidate=%.12s is still busy, predecessor=%.12s stays closed until it is idle", candidateID, predecessorID)
 			}
+			// Reopens at once if only requests that are leaving were counted.
+			m.wakeLocked()
+			old, closed := m.models[predecessorID]
+			closed = closed && old.blocked
 			m.mu.Unlock()
-			return predecessorID != "" && !closed, fmt.Errorf("%w: the candidate is still computing: %w", ErrModelBusy, ctx.Err())
+			return predecessorID != "" && !closed, fmt.Errorf("%w: the candidate is still busy: %w", ErrModelBusy, ctx.Err())
 		}
 		changed := m.changed
 		m.mu.Unlock()
@@ -1159,7 +1187,9 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 		m.mu.Lock()
 	}
 	defer m.mu.Unlock()
-	if unloadErr != nil {
+	// Settles a rollback that gave up waiting for this candidate earlier.
+	m.wakeLocked()
+	if candidate, tracked := m.models[candidateID]; unloadErr != nil && tracked && (candidate.loaded || candidate.reserved > 0 || candidate.leased) {
 		err = fmt.Errorf("candidate unload could not be confirmed: %w", unloadErr)
 	}
 	if predecessorID == "" {
@@ -1170,12 +1200,19 @@ func (m *Manager) RestorePredecessor(ctx context.Context, predecessorID, candida
 		// Absent entries are created open by the first request.
 		return true, err
 	}
-	if _, waiting := m.reopenAfter[predecessorID]; waiting || old.draining || old.preparing {
+	if m.reopensLaterLocked(predecessorID) || old.draining || old.preparing {
 		return false, errors.Join(err, fmt.Errorf("%w: another operation owns the predecessor's gate", ErrModelBusy))
 	}
 	old.blocked, old.abandoned = false, false
 	m.wakeLocked()
 	return true, err
+}
+
+// reopensLaterLocked reports whether a rollback left this container closed
+// until its candidate is idle.
+func (m *Manager) reopensLaterLocked(id string) bool {
+	_, waiting := m.reopenAfter[id]
+	return waiting
 }
 
 // reopenWaitingLocked completes the rollbacks that gave up waiting for a busy

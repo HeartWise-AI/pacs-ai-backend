@@ -170,7 +170,9 @@ type LinkedIngestionJobPropagator interface {
 	HasRunningJobs(context.Context, IngestionJobPropagationRequest) (bool, error)
 	PrepareAndDrain(context.Context, IngestionJobPropagationRequest) (*IngestionJobPropagationPlan, error)
 	Activate(context.Context, *IngestionJobPropagationPlan) (int, error)
-	Restore(context.Context, *IngestionJobPropagationPlan) error
+	// Restore ends the pause without the switch. With resumeRunning false the
+	// jobs that were running stay paused.
+	Restore(ctx context.Context, plan *IngestionJobPropagationPlan, resumeRunning bool) error
 }
 
 type UpgradeCoordinator struct {
@@ -544,7 +546,7 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 				cancelDrain()
 				return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, errors.Join(
 					coordinator.removeCandidate(ctx, candidateID),
-					coordinator.restoreIngestionJobs(ctx, ingestionPlan),
+					coordinator.restoreIngestionJobs(ctx, ingestionPlan, true),
 				))
 			}
 		}
@@ -563,7 +565,7 @@ func (coordinator *UpgradeCoordinator) Upgrade(ctx context.Context, request Upgr
 			// Admission was never closed, so there is nothing to reopen.
 			rollbackErr := errors.Join(
 				coordinator.removeCandidate(ctx, candidateID),
-				coordinator.restoreIngestionJobs(ctx, ingestionPlan),
+				coordinator.restoreIngestionJobs(ctx, ingestionPlan, true),
 			)
 			return UpgradeResult{}, upgradeRollbackFailure(UpgradeStageDrain, err, rollbackErr)
 		}
@@ -676,13 +678,14 @@ func (coordinator *UpgradeCoordinator) checkDiscovery(ctx context.Context, reque
 func (coordinator *UpgradeCoordinator) restoreIngestionJobs(
 	ctx context.Context,
 	plan *IngestionJobPropagationPlan,
+	resumeRunning bool,
 ) error {
 	if coordinator.ingestionJobs == nil || plan == nil {
 		return nil
 	}
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinator.config.RollbackTimeout)
 	defer cancel()
-	return coordinator.ingestionJobs.Restore(rollbackCtx, plan)
+	return coordinator.ingestionJobs.Restore(rollbackCtx, plan, resumeRunning)
 }
 
 func reportUpgradeStage(ctx context.Context, request UpgradeRequest, stage UpgradeStage) error {
@@ -771,13 +774,13 @@ func rollbackStepFailed(request UpgradeRequest, step string, err error) error {
 // succeeded, or when the candidate never reached the manager (candidateUnused);
 // otherwise it is kept as evidence.
 //
-// The linked jobs are resumed with the status they had, with one exception: a
-// job that was RUNNING stays paused when the previous container does not admit
+// The linked jobs get back the status they had, with one exception: a job
+// that was RUNNING stays paused when the previous container does not admit
 // requests, because every study it sent would be refused. That happens when
-// the candidate is still computing at the end of RollbackTimeout. The manager
-// then reopens the previous container by itself once the candidate is idle,
-// and the jobs wait for an administrator's Start or the next deployment of the
-// model, which takes them over with their original status.
+// the candidate is still busy at the end of RollbackTimeout. The manager then
+// reopens the previous container by itself once the candidate is idle, and
+// the job waits for an administrator's Start or the next deployment of the
+// model that succeeds. Jobs that were stopped are given back in every case.
 func (coordinator *UpgradeCoordinator) returnToPredecessor(
 	ctx context.Context,
 	request UpgradeRequest,
@@ -799,13 +802,14 @@ func (coordinator *UpgradeCoordinator) returnToPredecessor(
 	if managerErr == nil || candidateUnused {
 		removeErr = rollbackStepFailed(request, "remove_candidate", coordinator.removeCandidate(ctx, candidateID))
 	}
-	if !admitting && !bootstrapMissing && ingestionPlan.resumesJobs() {
-		log.Printf("[model-deployment] event=ingestion_jobs_left_paused deployment_id=%s model_id=%s container=%.12s reason=%q",
-			request.OperationID, request.ModelID, oldContainerID, "the previous container does not admit requests yet")
-		return errors.Join(managerErr, removeErr, errors.New("running ingestion jobs were left paused"))
+	resumeRunning := admitting || bootstrapMissing
+	var pausedErr error
+	if !resumeRunning && ingestionPlan.resumesJobs() {
+		// Restore logs event=ingestion_jobs_left_paused with their number.
+		pausedErr = errors.New("running ingestion jobs were left paused: the previous container does not admit requests yet")
 	}
-	return errors.Join(managerErr, removeErr,
-		rollbackStepFailed(request, "restore_ingestion_jobs", coordinator.restoreIngestionJobs(ctx, ingestionPlan)))
+	return errors.Join(managerErr, removeErr, pausedErr,
+		rollbackStepFailed(request, "restore_ingestion_jobs", coordinator.restoreIngestionJobs(ctx, ingestionPlan, resumeRunning)))
 }
 
 // rollbackActivated undoes a switch whose registration was already replaced.

@@ -63,32 +63,41 @@ model starts from the candidate.
 
 Then the model manager ends the rollback in one step (`RestorePredecessor`). It gives
 the candidate up: admission to it is closed for good, the request it admitted is
-awaited, and the model is unloaded. It then reopens the previous container. The
-previous container is not loaded again by the rollback: the first request loads it,
-after unloading whatever an uncertain step left behind. No failed unload or load can
-keep the previous container closed.
+awaited, and the model is unloaded. While it waits it holds the candidate's drain
+gate, so no other request or sweep unloads the candidate in between. It then reopens
+the previous container. The previous container is not loaded again by the rollback:
+the first request loads it, after unloading whatever an uncertain step left behind.
+No failed unload or load can keep the previous container closed.
+
+The linked jobs are then given back with the routing they had, and the pause record
+is consumed. A job that was stopped is stopped again in every case. A job that was
+running starts again only when the previous container admits requests.
 
 | What happened | Previous container | Candidate | Linked jobs | Operation |
 | --- | --- | --- | --- | --- |
-| Candidate unloaded | admits requests | closed, no memory, container removed | resumed with their original status | `ROLLED_BACK` |
-| Candidate could not be unloaded | admits requests | closed; its reservation is taken by the next request that needs the memory (retried every minute), by the idle sweep, or dropped once the container is gone; container kept | resumed | `FAILED`, rollback error |
-| Candidate still computing after `RollbackTimeout` | closed until the candidate's request ends, then reopened by the manager without a restart | closed; its memory can be taken as soon as it is idle; container kept | stopped jobs are restored, running jobs stay `PAUSED_FOR_DEPLOY` | `FAILED`, rollback error |
+| Candidate unloaded | admits requests | closed, no memory, container removed | given back with their original status | `ROLLED_BACK` |
+| Candidate could not be unloaded | admits requests | closed; its reservation is taken by the next request that needs the memory (retried every minute), by the idle sweep, or dropped once the container is gone; container kept | given back with their original status | `FAILED`, rollback error |
+| Candidate still busy after `RollbackTimeout` | closed until the candidate is idle, then reopened by the manager without a restart | closed; its memory can be taken as soon as it is idle; container kept | stopped jobs are stopped again, running jobs stay `PAUSED_FOR_DEPLOY` | `FAILED`, rollback error |
 
 The third case is logged as `event=rollback_step_failed step=restore_predecessor`
-and `event=ingestion_jobs_left_paused`, and by the manager as
+and `event=ingestion_jobs_left_paused jobs=N`, and by the manager as
 `rollback: candidate=… is still busy` and later `predecessor=… admits requests again`.
 A request is bounded by the manager's queue and operation timeouts, so the wait ends.
 A candidate whose process never answers is ended by stopping its container. Until the
-candidate is idle, the previous container cannot be drained by another deployment
-or by a manual stop or restart.
+candidate is idle, the previous container cannot be drained, replaced or loaded by
+another deployment or by a manual stop or restart.
 
-Jobs left paused are resumed by an administrator (Start or Stop on the job, logged
-as `event=abandoned_pause_released`) or by the next deployment of the model, which
-takes them over with the status they had before the first pause. That deployment
-also deletes the pause records earlier deployments of the same registration left in
-`model_deployment_ingestion_pauses` (`event=superseded_ingestion_pauses_dropped`),
-so that a record nobody will consume does not keep an old container from being
-retired.
+A job left paused is resumed by an administrator (Start or Stop on the job, logged
+as `event=abandoned_pause_released`) or by the next deployment of the model that
+succeeds, which re-points it and gives it the status it had before the first pause.
+A deployment that fails gives such a job back as it found it, still paused: it does
+not start a job that an earlier rollback had to leave paused.
+
+A deployment also deletes the pause records earlier deployments of the same
+registration left in `model_deployment_ingestion_pauses`
+(`event=superseded_ingestion_pauses_dropped`). Such a record remains when the
+registration could not be restored or the jobs could not be given back, and
+would otherwise keep an old container from being retired.
 Installations without study-service should leave both `STUDY_SERVICE_BASE_URL`
 and `STUDY_SERVICE_INGEST_TOKEN` empty. Setting only one fails confirmation.
 Deployments with no linked jobs continue to use periodic discovery.

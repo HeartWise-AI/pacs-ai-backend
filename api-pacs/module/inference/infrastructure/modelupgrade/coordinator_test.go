@@ -254,6 +254,7 @@ type coordinatorIngestionJobs struct {
 	request       IngestionJobPropagationRequest
 	activatedPlan *IngestionJobPropagationPlan
 	restoredPlan  *IngestionJobPropagationPlan
+	resumeRunning bool // what the last Restore was told
 	prepareErr    error
 	activateErr   error
 	restoreErr    error
@@ -318,9 +319,10 @@ func (fake *coordinatorIngestionJobs) Activate(
 func (fake *coordinatorIngestionJobs) Restore(
 	_ context.Context,
 	plan *IngestionJobPropagationPlan,
+	resumeRunning bool,
 ) error {
 	*fake.events = append(*fake.events, "ingestion.restore")
-	fake.restoredPlan = plan
+	fake.restoredPlan, fake.resumeRunning = plan, resumeRunning
 	return fake.restoreErr
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,8 +191,8 @@ func TestRollbackWithTheRealManagerServesThePredecessorAgain(t *testing.T) {
 				// The candidate still computes: the predecessor stays closed, and
 				// a running job must not send it studies.
 				snapshot := manager.Snapshot()
-				if !snapshot.Models[old].Blocked || !snapshot.Models[candidate].Blocked || (jobs.restoredPlan != nil) != tc.stopped {
-					t.Fatalf("models=%+v restored=%v", snapshot.Models, jobs.restoredPlan)
+				if !snapshot.Models[old].Blocked || !snapshot.Models[candidate].Blocked || jobs.resumeRunning {
+					t.Fatalf("models=%+v resume running=%v", snapshot.Models, jobs.resumeRunning)
 				}
 				// It reopens without a restart or a new deployment, as soon as
 				// the candidate's request has ended.
@@ -200,8 +201,14 @@ func TestRollbackWithTheRealManagerServesThePredecessorAgain(t *testing.T) {
 				if manager.Snapshot().Models[old].Blocked {
 					t.Fatal("the predecessor stayed closed after the candidate finished")
 				}
-			} else if jobs.restoredPlan != jobs.plan {
-				t.Fatal("jobs not restored")
+			} else if !jobs.resumeRunning {
+				t.Fatal("running jobs were not resumed")
+			}
+			if jobs.restoredPlan != jobs.plan {
+				t.Fatal("the jobs were not given back")
+			}
+			if leftPaused := tc.hung && !tc.stopped; strings.Contains(err.Error(), "running ingestion jobs were left paused") != leftPaused {
+				t.Fatalf("err=%v", err)
 			}
 			if tc.busy && !tc.hung {
 				<-inFlight

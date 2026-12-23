@@ -193,7 +193,7 @@ func (c *UpgradeCoordinator) RecoverIngestion(ctx context.Context, op entity.Inf
 	if switched {
 		return c.ingestionJobs.Activate(ctx, plan)
 	}
-	if err := c.ingestionJobs.Restore(ctx, plan); err != nil {
+	if err := c.ingestionJobs.Restore(ctx, plan, true); err != nil {
 		return 0, err
 	}
 	return len(plan.Jobs), nil
