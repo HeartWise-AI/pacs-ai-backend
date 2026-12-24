@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepCORO-CLIP Coronary Report</title>
+<style>
+/* Layout: header + verdict strip, then the coronary schema beside a narrow side column, then per-vessel detail. */
+:root{
+  --paper:#f7f6f4; --card:#ffffff; --ink:#1d1f24; --muted:#636872; --line:#dcdad6;
+  --vessel:#7a1712; --vessel-edge:#3b0907; --plaque:#e8a521; --label:#e4e2df; --label-ink:#1d1f24;
+  --flag:#1c3fae; --flag-ink:#ffffff; --thrombus:#5a2a8c; --ok:#1f7a4d; --warn:#b4570a; --bad:#b3261e;
+  --sev-low:#8a6d1f; --sev-mid:#b4570a; --sev-high:#b3261e; --bar:#cfd3da;
+  --noflow:#747983; --noflow-edge:#3f434b; --calc:#c9ccd2; --calc-edge:#70757f; --calc-plate:#ffffff;
+  --thr-edge:#ffffff; --thr-shine:#b79be0;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --font-cond:"Arial Narrow","Roboto Condensed","Helvetica Neue",Arial,sans-serif;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark; --paper:#15161a; --card:#1e2026; --ink:#ebecef; --muted:#9aa0aa; --line:#33363e;
+  --vessel:#a3281f; --vessel-edge:#d0574c; --label:#2e3139; --label-ink:#ebecef; --flag:#3d63d8; --thrombus:#b48ce8;
+  --ok:#4cc38a; --warn:#f0a14a; --bad:#ff7b72; --sev-low:#d9b44a; --sev-mid:#f0a14a; --sev-high:#ff7b72; --bar:#3a3e47;
+  --noflow:#676d79; --noflow-edge:#a2a7b1; --calc:#8a8f9a; --calc-edge:#d5d8de; --calc-plate:#f4f5f7;
+  --thr-edge:#15161a; --thr-shine:#eadcff;}}
+:root[data-theme="dark"]{
+  color-scheme:dark; --paper:#15161a; --card:#1e2026; --ink:#ebecef; --muted:#9aa0aa; --line:#33363e;
+  --vessel:#a3281f; --vessel-edge:#d0574c; --label:#2e3139; --label-ink:#ebecef; --flag:#3d63d8; --thrombus:#b48ce8;
+  --ok:#4cc38a; --warn:#f0a14a; --bad:#ff7b72; --sev-low:#d9b44a; --sev-mid:#f0a14a; --sev-high:#ff7b72; --bar:#3a3e47;
+  --noflow:#676d79; --noflow-edge:#a2a7b1; --calc:#8a8f9a; --calc-edge:#d5d8de; --calc-plate:#f4f5f7;
+  --thr-edge:#15161a; --thr-shine:#eadcff;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 var(--font);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto;padding-block:24px 40px;display:grid;gap:20px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px;
+  border-bottom:2px solid var(--ink);padding-bottom:10px}
+.eyebrow{font:600 11px/1 var(--font);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+h1{margin:6px 0 0;font:700 24px/1.15 var(--font);letter-spacing:-.01em;text-wrap:balance}
+h2{margin:0 0 12px;font:700 13px/1.2 var(--font);letter-spacing:.12em;text-transform:uppercase}
+h3{margin:0 0 6px;font:600 12px/1.2 var(--font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+.meta b{color:var(--ink);font-weight:600}
+.research{border:1px solid var(--bad);color:var(--bad);border-radius:3px;padding:2px 7px;font-weight:600;font-size:11.5px;
+  letter-spacing:.06em;text-transform:uppercase}
+.verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.vcell{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:12px 14px;display:grid;gap:4px;align-content:start}
+.vcell .k{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.vcell .v{font-size:15px;font-weight:600}
+.vcell.alert{border-left:4px solid var(--flag)}
+.vcell.warnc{border-left:4px solid var(--warn)}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}
+@media (max-width:900px){.main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
+.schema-card{padding:16px 16px 8px}
+.schema-title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;
+  border-bottom:1px solid var(--ink);padding-bottom:6px;margin-bottom:8px}
+.schema-title h2{margin:0;font-variant:small-caps;letter-spacing:.08em;text-transform:none;font-size:16px}
+.scroll{overflow-x:auto}
+.schema{display:block;width:100%;min-width:640px;height:auto}
+.vessel{fill:none;stroke:var(--vessel);stroke-linecap:round;stroke-linejoin:round;
+  paint-order:stroke;filter:drop-shadow(0 0 .6px var(--vessel-edge))}
+.plaque{fill:none;stroke:var(--plaque);stroke-linecap:butt}
+.lumen{fill:none;stroke:var(--vessel);stroke-linecap:butt}
+.cto-mark{stroke:var(--ink);stroke-linecap:round}
+.vessel.noflow{stroke:var(--noflow);filter:drop-shadow(0 0 .6px var(--noflow-edge))}
+.lumen.noflow{stroke:var(--noflow)}
+.calc path{fill:none;stroke-linecap:butt}
+.calc-edge{stroke:var(--calc-edge)}
+.calc-band{stroke:var(--calc)}
+.calc-plate{fill:var(--calc-plate);stroke:var(--calc-edge);stroke-width:1}
+.thr-edge{fill:var(--thr-edge);stroke:var(--thr-edge);stroke-width:3.4}
+.thr-lobe{fill:var(--thrombus)}
+.thr-shine{fill:var(--thr-shine)}
+.leader{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
+.pin{fill:var(--card);stroke:var(--muted);stroke-width:1.2}
+.lbl rect{fill:var(--label);stroke:none}
+.lbl text{fill:var(--label-ink);font-family:var(--font-cond)}
+.lbl .t1{font-size:14px;font-weight:700}
+.lbl .t2{font-size:12px}
+.lbl.flag rect{fill:var(--flag)}
+.lbl.flag text{fill:var(--flag-ink)}
+.lbl.tagged rect{stroke:var(--warn);stroke-width:1.5}
+.ostium{fill:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted);padding:6px 2px 4px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:18px;height:12px;border-radius:2px}
+.sw.flag{background:var(--flag)} .sw.lbl{background:var(--label)} .sw.plq{background:linear-gradient(var(--plaque) 0 30%,var(--vessel) 30% 70%,var(--plaque) 70%)}
+.sw-cartoon{display:inline-block;flex:none;overflow:visible}
+.side{display:grid;gap:16px}
+.phys-row{display:grid;gap:5px;padding-block:10px;border-top:1px solid var(--line)}
+.phys-row:first-of-type{border-top:0;padding-top:0}
+.phys-head{display:flex;justify-content:space-between;align-items:center}
+.phys-name{font-weight:700}
+.phys-value{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.phys-value .muted{font-size:12px;font-weight:400;margin-left:6px}
+.call{font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid}
+.call.ok{color:var(--ok)} .call.bad{color:var(--bad)}
+.muted{color:var(--muted)} .small{font-size:12px;margin:0}
+.bar{position:relative;display:block;height:6px;background:var(--bar);border-radius:3px;overflow:visible}
+.bar .fill{position:absolute;inset:0 auto 0 0;background:var(--muted);border-radius:3px}
+.bar.hit .fill{background:var(--flag)}
+.bar .cut{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);transform:translateX(-1px)}
+.thresholds dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0;font-variant-numeric:tabular-nums}
+.thresholds dt{color:var(--muted)} .thresholds dd{margin:0;font-weight:600}
+.details{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px}
+.vessel-group ul{list-style:none;margin:0;padding:0}
+.seg{display:grid;grid-template-columns:minmax(0,1fr) 48px 140px;grid-template-areas:"n p b" "l l l";gap:2px 12px;
+  align-items:center;padding:8px 6px;border-top:1px solid var(--line)}
+.seg.is-flag{background:color-mix(in srgb,var(--flag) 9%,transparent);box-shadow:inset 3px 0 0 var(--flag)}
+.sname{grid-area:n;font-weight:600;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pct{grid-area:p;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.pcol{grid-area:b;display:grid;gap:3px}
+.pnum{font-size:11.5px;font-variant-numeric:tabular-nums}
+.lesions{grid-area:l;font-size:11.5px;font-variant-numeric:tabular-nums}
+.sev-none{color:var(--muted)} .pct .normal{color:var(--ok)} .sev-low{color:var(--sev-low)} .sev-mid{color:var(--sev-mid)} .sev-high{color:var(--sev-high)}
+.chip{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:1px 6px;border-radius:3px}
+.chip.warn{background:var(--warn);color:#fff}
+.addendum{display:grid;gap:14px}
+.addendum h2{margin:0}
+.steps{margin:0;padding-left:1.3em;display:grid;gap:8px;max-width:95ch}
+.addendum-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px 24px}
+.addendum-grid p{margin:0}
+.addendum dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 8px;font-variant-numeric:tabular-nums}
+.addendum dt{color:var(--muted)} .addendum dd{margin:0;font-weight:600;text-align:right}
+.explain{display:grid;gap:10px}
+.explain h2{margin:0}
+.xgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+.xcard{margin:0;display:grid;gap:8px;align-content:start;border-top:1px solid var(--line);padding-top:10px}
+.xcard h3{margin:0;color:var(--ink);font-size:13px;display:flex;gap:10px;align-items:baseline}
+.ximgs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ximgs img{width:100%;height:auto;border-radius:3px;background:#000}
+.disclaimer{font-size:12.5px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px;max-width:80ch}
+
+:root{--region:#fbe4e2;--region-ink:#b3261e}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--region:#3a1d1c;--region-ink:#ff7b72}}
+:root[data-theme="dark"]{--region:#3a1d1c;--region-ink:#ff7b72}
+.chip.occ{background:var(--bad);color:#fff}
+.chip.region{background:var(--region-ink);color:#fff}
+.seg.is-region{background:var(--region);box-shadow:inset 3px 0 0 var(--region-ink)}
+.seg.not-assessed .sname{color:var(--muted);font-weight:500}
+.pct.notimaged{color:var(--muted);font-weight:600;font-size:12px;grid-column:2 / span 2;grid-row:1;text-align:right}
+.vessel.notimaged{stroke:var(--line);filter:none}
+.notimaged-tag{fill:var(--muted);font-size:13px;font-weight:600;letter-spacing:.04em}
+.sw.notimaged{background:var(--line)}
+.side-share{font-variant-numeric:tabular-nums}
+.side-share.warn{color:var(--warn);font-weight:600}
+.xcard.none .ximgs{display:none}
+.stent-note{color:var(--warn)}
+.region-call{font-weight:600}
+.seg{grid-template-columns:minmax(0,1fr) auto minmax(110px,140px)}
+.seg .pct{white-space:nowrap}
+
+:root{--possible:#b86e00;--possible-bg:#fff4df}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--possible:#f0a14a;--possible-bg:#3a2a12}}
+:root[data-theme="dark"]{--possible:#f0a14a;--possible-bg:#3a2a12}
+.lbl.possible rect{fill:var(--possible-bg);stroke:var(--possible);stroke-width:2.4}
+.lbl.possible text{fill:var(--label-ink)}
+.lbl.possible .t1{fill:var(--possible)}
+.sw.possible{flex:none;background:var(--possible-bg);box-shadow:inset 0 0 0 2px var(--possible)}
+.seg.is-possible{background:color-mix(in srgb,var(--possible) 10%,transparent);box-shadow:inset 3px 0 0 var(--possible)}
+.bar.possible .fill{background:var(--possible)}
+.possible-note{color:var(--possible);font-weight:600}
+.vcell.possiblec{border-left:4px solid var(--possible)}
+
+:root{--g-bg:#d3efe2;--g-ink:#0b5a40;--g-edge:#1a8a62;--y-bg:#ffe08a;--y-ink:#3b2c00;--y-edge:#9a7000;
+  --r-bg:#b3261e;--r-ink:#ffffff;--r-edge:#7a1912;--grey-bg:#e7e6e3}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--g-bg:#123d2e;--g-ink:#9fe3c4;--g-edge:#4cc38a;
+  --y-bg:#463707;--y-ink:#ffe28a;--y-edge:#e0b000;--r-bg:#c4362c;--r-ink:#ffffff;--r-edge:#ff8a80;--grey-bg:#2e3139}}
+:root[data-theme="dark"]{--g-bg:#123d2e;--g-ink:#9fe3c4;--g-edge:#4cc38a;--y-bg:#463707;--y-ink:#ffe28a;--y-edge:#e0b000;
+  --r-bg:#c4362c;--r-ink:#ffffff;--r-edge:#ff8a80;--grey-bg:#2e3139}
+.wrap>*{min-width:0}
+.final{display:grid;gap:14px}
+.final h2{margin:0}
+.fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:20px 28px}
+.fr-grid dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:0;font-size:15px;line-height:1.4}
+.fr-grid dt{font-weight:700;display:flex;align-items:baseline;gap:7px;white-space:nowrap}
+.fr-grid dd{margin:0}
+.dot{display:inline-block;flex:none;width:11px;height:11px;border-radius:50%;border:1.5px solid transparent;transform:translateY(1px)}
+.dot.green{background:var(--g-bg);border-color:var(--g-edge)} .dot.yellow{background:var(--y-bg);border-color:var(--y-edge)}
+.dot.red{background:var(--r-bg);border-color:var(--r-edge)} .dot.grey{background:var(--grey-bg);border-color:var(--line)}
+.dot.none{visibility:hidden}
+.fr-lang{font:600 12px/1 var(--font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  margin:0 0 10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.lbl.band-green rect{fill:var(--g-bg);stroke:var(--g-edge);stroke-width:1.5}
+.lbl.band-green text{fill:var(--g-ink)}
+.lbl.band-yellow rect{fill:var(--y-bg);stroke:var(--y-edge);stroke-width:1.5}
+.lbl.band-yellow text,.lbl.band-yellow .t1{fill:var(--y-ink)}
+.lbl.band-yellow.possible rect{fill:var(--y-bg);stroke:var(--y-edge);stroke-width:2.4;stroke-dasharray:6 3}
+.lbl.band-red rect{fill:var(--r-bg);stroke:var(--r-edge);stroke-width:1.5}
+.lbl.band-red text{fill:var(--r-ink)}
+.sw.band-green{background:var(--g-bg);box-shadow:inset 0 0 0 1.5px var(--g-edge)}
+.sw.band-yellow{background:var(--y-bg);box-shadow:inset 0 0 0 1.5px var(--y-edge)}
+.sw.band-possible{background:var(--y-bg);outline:2px dashed var(--y-edge);outline-offset:-2px}
+.sw.band-red{background:var(--r-bg);box-shadow:inset 0 0 0 1.5px var(--r-edge)}
+.ctable{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.ctable th{text-align:left;font:600 11px/1.2 var(--font);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  padding:6px 8px;border-bottom:1px solid var(--ink)}
+.ctable td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.ctable tr.vrow td{font-weight:700;padding-top:12px;border-bottom:1px solid var(--line);background:none}
+.ctable td.num{text-align:right;font-weight:700;width:5.5em}
+.ctable td.cat{width:1%;white-space:nowrap}
+.ctable .muted{font-weight:400}
+.cat-chip{display:inline-block;padding:1px 8px;border-radius:3px;font-size:12.5px;font-weight:600;border:1.5px solid transparent}
+.cat-chip.green{background:var(--g-bg);color:var(--g-ink);border-color:var(--g-edge)}
+.cat-chip.yellow{background:var(--y-bg);color:var(--y-ink);border-color:var(--y-edge)}
+.cat-chip.yellow.possible{border-style:dashed}
+.cat-chip.red{background:var(--r-bg);color:var(--r-ink);border-color:var(--r-edge)}
+.cat-chip.grey{background:var(--grey-bg);color:var(--muted);border-color:var(--line)}
+.ctable .chip{margin-left:6px}
+.tables{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:0 28px;align-items:start}
+@media (max-width:560px){.ctable td.cat{white-space:normal;width:auto}.ctable td,.ctable th{padding:5px 4px}}
+.note-line{margin:10px 0 0;font-size:13px}
+details.method{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 16px}
+details.method>summary{cursor:pointer;padding:14px 0;font:700 13px/1.2 var(--font);letter-spacing:.12em;text-transform:uppercase}
+details.method[open]>summary{border-bottom:1px solid var(--line);margin-bottom:14px}
+.method-body{display:grid;gap:18px;padding-bottom:16px}
+.method-body .details{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+.scroll:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+@media (max-width:440px){
+  .wrap{gap:14px;padding-block:16px 24px}
+  .card,details.method{padding-inline:12px}
+  .fr-grid dl{grid-template-columns:1fr;gap:2px}
+  .fr-grid dt:not(:first-child){margin-top:8px}
+  .fr-grid dd{padding-left:18px}
+  .method-body .seg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n p" "b b" "l l";row-gap:6px}
+  .method-body .pct.notimaged{grid-column:2}
+  .mgrid dl{grid-template-columns:1fr;gap:2px}
+  .mgrid dd{text-align:left;margin-bottom:6px}
+}
+.method-body .card{border:0;padding:0}
+.method-body p{margin:0;max-width:100ch}
+.method-body ul{margin:0;padding-left:1.2em;display:grid;gap:4px;max-width:100ch}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px 24px}
+.mgrid dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 6px;font-variant-numeric:tabular-nums}
+.mgrid dt{color:var(--muted)} .mgrid dd{margin:0;font-weight:600;text-align:right}
+.method-body .seg.is-flag{background:color-mix(in srgb,var(--r-bg) 10%,transparent);box-shadow:inset 3px 0 0 var(--r-bg)}
+.method-body .seg.is-possible{background:color-mix(in srgb,var(--y-bg) 30%,transparent);box-shadow:inset 3px 0 0 var(--y-edge)}
+.method-body .bar.hit .fill{background:var(--r-bg)} .method-body .bar.possible .fill{background:var(--y-edge)}
+.method-body .possible-note{color:var(--ink);font-weight:600}
+.phys-halo{fill:none;stroke:var(--r-bg);stroke-opacity:.22;stroke-linecap:round}
+.phys-tag rect{fill:var(--card);stroke:var(--r-bg);stroke-width:2;stroke-dasharray:6 3}
+.phys-tag text{fill:var(--r-bg);font:700 13px/1 var(--font)}
+.sw.phys{background:color-mix(in srgb,var(--r-bg) 22%,transparent);outline:2px dashed var(--r-bg);outline-offset:-2px}
+</style></head><body>
+<div class="wrap">
+<header>
+  <div><div class="eyebrow">AI coronary angiography reading</div>
+  <h1>DeepCORO-CLIP generic</h1></div>
+  <div class="meta"><span class="research">Research use only</span></div>
+</header>
+<section class="card final" id="final-reading"><h2>Final reading · Lecture finale</h2><div class="fr-grid"><div lang="en"><p class="fr-lang">English</p><dl><dt><i class="dot yellow"></i>Left main</dt><dd>left main possible significant lesion.</dd><dt><i class="dot red"></i>LAD</dt><dd>prox LAD severe ~90%, then mid LAD moderate to severe ~50%; D1 possible significant lesion; calcification flag: prox LAD.</dd><dt><i class="dot yellow"></i>LCx</dt><dd>prox LCx mild to moderate ~30%; thrombus flag: prox LCx.</dd><dt><i class="dot red"></i>RCA</dt><dd>prox RCA critical ~90%, then mid RCA intermediate ~65%; CTO flag: mid RCA.</dd><dt><i class="dot none"></i>Dominance</dt><dd>not provided (schema drawn right dominant).</dd></dl><p class="note-line">Thrombus flag: prox LCx. CTO flag: mid RCA. These flags raise many false alarms: check them on the angiogram.</p><p class="note-line">Flagged on the posterior LV branch, which is not on the schema: stenosis.</p><p class="note-line">The result does not record which coronary arteries were imaged: “not flagged” can also mean not seen.</p></div><div lang="fr"><p class="fr-lang">Français</p><dl><dt><i class="dot yellow"></i>Tronc commun</dt><dd>tronc commun lésion significative possible.</dd><dt><i class="dot red"></i>IVA</dt><dd>IVA proximale sévère ~90 %, puis IVA moyenne modérée à sévère ~50 % ; D1 lésion significative possible ; calcification signalée : IVA proximale.</dd><dt><i class="dot yellow"></i>Cx</dt><dd>Cx proximale légère à modérée ~30 % ; thrombus signalé : Cx proximale.</dd><dt><i class="dot red"></i>CD</dt><dd>CD proximale critique ~90 %, puis CD moyenne intermédiaire ~65 % ; CTO signalée : CD moyenne.</dd><dt><i class="dot none"></i>Dominance</dt><dd>non fournie (schéma en dominance droite).</dd></dl><p class="note-line">Thrombus signalé : Cx proximale. CTO signalée : CD moyenne. Ces signalements donnent beaucoup de fausses alertes : à vérifier sur l&#x27;angiographie.</p><p class="note-line">Signalé sur la branche ventriculaire gauche postérieure, absente du schéma : sténose.</p><p class="note-line">Le résultat n&#x27;indique pas quelles coronaires ont été filmées : « non signalée » peut aussi vouloir dire non vue.</p></div></div></section>
+<section class="card schema-card">
+  <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">Right dominant (not provided). Hover a label for details.</span></div>
+  <div class="scroll" role="region" aria-label="Coronary diagram · Schéma coronaire" tabindex="0"><svg class="schema" viewBox="0 0 1040 720" role="img" aria-label="Right-dominant coronary schema with the estimated stenosis of each segment; calcified segments on a grey band with calcium plates, vessels distal to a chronic total occlusion in grey, a clot symbol on segments flagged for thrombus"><text x="300" y="80" class="ostium" text-anchor="middle">RCA ostium</text><text x="420" y="80" class="ostium" text-anchor="middle">LM ostium</text><g class="calc-bands"></g><g class="vessels"><path class="vessel" d="M128,300 C180,330 230,370 262,402" stroke-width="6"/><path class="vessel" d="M300,566 C330,585 350,600 372,612" stroke-width="4"/><path class="vessel" d="M440,566 C468,585 488,600 505,612" stroke-width="4"/><path class="vessel" d="M300,92 C220,94 160,162 130,252" stroke-width="17"/><path class="vessel" d="M130,252 C110,322 105,392 115,452" stroke-width="15"/><path class="vessel" d="M115,452 C125,512 160,542 232,547" stroke-width="13"/><path class="vessel" d="M232,547 C332,612 472,642 622,647" stroke-width="9"/><path class="vessel" d="M232,547 C292,562 342,567 392,567" stroke-width="9"/><path class="vessel" d="M392,567 C432,567 472,562 512,552" stroke-width="7"/><path class="vessel" d="M420,92 C450,94 475,97 500,102" stroke-width="17"/><path class="vessel" d="M500,102 C580,112 640,132 700,172" stroke-width="15"/><path class="vessel" d="M700,172 C770,222 820,292 850,382" stroke-width="12"/><path class="vessel" d="M850,382 C880,472 880,562 850,642" stroke-width="9"/><path class="vessel" d="M652,138 C720,160 790,190 850,237" stroke-width="9"/><path class="vessel" d="M790,262 C840,282 890,312 925,355" stroke-width="8"/><path class="vessel" d="M506,108 C570,162 630,222 680,282" stroke-width="9"/><path class="vessel" d="M500,102 C495,172 490,222 478,272" stroke-width="14"/><path class="vessel" d="M478,272 C468,342 455,402 440,442" stroke-width="12"/><path class="vessel" d="M440,442 C425,477 405,502 380,517" stroke-width="9"/><path class="vessel" d="M486,200 C540,240 580,290 600,352" stroke-width="8"/><path class="vessel" d="M466,352 C505,387 530,422 545,472" stroke-width="7"/></g><g><path class="plaque" d="M300,92 C220,94 160,162 130,252" stroke-width="20" stroke-dasharray="44.8 497.8" stroke-dashoffset="-102.1"/><path class="lumen" d="M300,92 C220,94 160,162 130,252" stroke-width="1.4" stroke-dasharray="44.8 497.8" stroke-dashoffset="-102.1"/><path class="plaque" d="M130,252 C110,322 105,392 115,452" stroke-width="18" stroke-dasharray="36.4 404.3" stroke-dashoffset="-82.9"/><path class="lumen" d="M130,252 C110,322 105,392 115,452" stroke-width="4.7" stroke-dasharray="36.4 404.3" stroke-dashoffset="-82.9"/><path class="plaque" d="M500,102 C580,112 640,132 700,172" stroke-width="18" stroke-dasharray="38.5 428.0" stroke-dashoffset="-87.7"/><path class="lumen" d="M500,102 C580,112 640,132 700,172" stroke-width="2.1" stroke-dasharray="38.5 428.0" stroke-dashoffset="-87.7"/><path class="plaque" d="M700,172 C770,222 820,292 850,382" stroke-width="15" stroke-dasharray="47.3 525.1" stroke-dashoffset="-107.6"/><path class="lumen" d="M700,172 C770,222 820,292 850,382" stroke-width="6.2" stroke-dasharray="47.3 525.1" stroke-dashoffset="-107.6"/><path class="plaque" d="M500,102 C495,172 490,222 478,272" stroke-width="17" stroke-dasharray="30.9 343.2" stroke-dashoffset="-70.4"/><path class="lumen" d="M500,102 C495,172 490,222 478,272" stroke-width="10.4" stroke-dasharray="30.9 343.2" stroke-dashoffset="-70.4"/></g><g><line class="leader" x1="139" y1="139" x2="196" y2="139"/><circle class="pin" cx="196" cy="139" r="3.4"/><line class="leader" x1="138" y1="418" x2="111" y2="356"/><circle class="pin" cx="111" cy="356" r="3.4"/><line class="leader" x1="101" y1="560" x2="150" y2="520"/><circle class="pin" cx="150" cy="520" r="3.4"/><line class="leader" x1="379" y1="668" x2="408" y2="620"/><circle class="pin" cx="408" cy="620" r="3.4"/><line class="leader" x1="237" y1="600" x2="316" y2="563"/><circle class="pin" cx="316" cy="563" r="3.4"/><line class="leader" x1="462" y1="59" x2="462" y2="96"/><circle class="pin" cx="462" cy="96" r="3.4"/><line class="leader" x1="608" y1="69" x2="608" y2="126"/><circle class="pin" cx="608" cy="126" r="3.4"/><line class="leader" x1="880" y1="392" x2="790" y2="262"/><circle class="pin" cx="790" cy="262" r="3.4"/><line class="leader" x1="900" y1="540" x2="872" y2="516"/><circle class="pin" cx="872" cy="516" r="3.4"/><line class="leader" x1="754" y1="121" x2="754" y2="178"/><circle class="pin" cx="754" cy="178" r="3.4"/><line class="leader" x1="900" y1="251" x2="863" y2="300"/><circle class="pin" cx="863" cy="300" r="3.4"/><line class="leader" x1="700" y1="290" x2="598" y2="193"/><circle class="pin" cx="598" cy="193" r="3.4"/><line class="leader" x1="477" y1="194" x2="492" y2="194"/><circle class="pin" cx="492" cy="194" r="3.4"/><line class="leader" x1="415" y1="368" x2="461" y2="368"/><circle class="pin" cx="461" cy="368" r="3.4"/><line class="leader" x1="349" y1="487" x2="414" y2="487"/><circle class="pin" cx="414" cy="487" r="3.4"/><line class="leader" x1="612" y1="345" x2="556" y2="268"/><circle class="pin" cx="556" cy="268" r="3.4"/><line class="leader" x1="568" y1="470" x2="514" y2="406"/><circle class="pin" cx="514" cy="406" r="3.4"/></g><g><g class="lbl band-red"><title>Proximal RCA: shown 92% (≥70%); model estimate 92.0%, P(significant) 0.432 vs threshold 0.1079 (flagged; severe); P(calcification) 0.02; P(thrombus) 0.00; P(chronic total occlusion) 0.01</title><rect x="22" y="120" width="117" height="29" rx="3"/><text x="31" y="141" class="t1">Prox RCA ~90%</text></g><g class="lbl band-yellow"><title>Mid RCA: shown 69% (50-69%); model estimate 88.0%, P(significant) 0.051 vs threshold 0.1284 (not flagged; not severe); P(calcification) 0.01; P(thrombus) 0.01; P(chronic total occlusion) 0.07</title><rect x="138" y="418" width="109" height="29" rx="3"/><text x="147" y="439" class="t1">Mid RCA ~65%</text></g><g class="lbl band-grey"><title>Distal RCA: no % shown (model estimate 0.6%), P(significant) 0.013 vs threshold 0.0327 (not flagged; not severe); P(calcification) 0.01; P(thrombus) 0.00; P(chronic total occlusion) 0.00</title><rect x="14" y="560" width="87" height="29" rx="3"/><text x="23" y="581" class="t1">Dist RCA</text></g><g class="lbl band-grey"><title>PDA: no % shown (model estimate 0.6%), P(significant) 0.012 vs threshold 0.0299 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="330" y="668" width="49" height="29" rx="3"/><text x="339" y="689" class="t1">PDA</text></g><g class="lbl band-grey"><title>Posterolateral: no % shown (model estimate 0.6%), P(significant) 0.008 vs threshold 0.0209 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.00; P(chronic total occlusion) 0.00</title><rect x="196" y="600" width="41" height="29" rx="3"/><text x="205" y="621" class="t1">PL</text></g><g class="lbl band-yellow possible"><title>Left main: no % shown (model estimate 6.1%), P(significant) 0.082 vs threshold 0.0546 (flagged but shown below 50%: possible significant lesion); P(calcification) 0.01; P(thrombus) 0.20; P(chronic total occlusion) 0.20</title><rect x="360" y="30" width="178" height="29" rx="3"/><text x="369" y="51" class="t1">Left main · possible</text></g><g class="lbl band-red"><title>Proximal LAD: shown 86% (≥70%); model estimate 86.4%, P(significant) 0.458 vs threshold 0.1145 (flagged; severe); P(calcification) 0.15; P(thrombus) 0.00; P(chronic total occlusion) 0.00</title><rect x="560" y="40" width="117" height="29" rx="3"/><text x="569" y="61" class="t1">Prox LAD ~90%</text></g><g class="lbl band-yellow possible"><title>Mid LAD: shown 48% (30-49%); model estimate 48.0%, P(significant) 0.351 vs threshold 0.1754 (flagged but shown below 70%: possible significant lesion); P(calcification) 0.04; P(thrombus) 0.00; P(chronic total occlusion) 0.01</title><rect x="880" y="392" width="109" height="29" rx="3"/><text x="889" y="413" class="t1">Mid LAD ~50%</text></g><g class="lbl band-grey"><title>Distal LAD: no % shown (model estimate 0.6%), P(significant) 0.015 vs threshold 0.0373 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="900" y="540" width="87" height="29" rx="3"/><text x="909" y="561" class="t1">Dist LAD</text></g><g class="lbl band-yellow possible"><title>First diagonal: no % shown (model estimate 85.0%), P(significant) 0.262 vs threshold 0.1308 (flagged but shown below 70%: possible significant lesion); P(calcification) 0.01; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="748" y="92" width="125" height="29" rx="3"/><text x="757" y="113" class="t1">D1 · possible</text></g><g class="lbl band-grey"><title>Second diagonal: no % shown (model estimate 0.6%), P(significant) 0.023 vs threshold 0.0568 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="900" y="222" width="41" height="29" rx="3"/><text x="909" y="243" class="t1">D2</text></g><g class="lbl band-grey"><title>Ramus (bisector): no % shown (model estimate 0.6%), P(significant) 0.012 vs threshold 0.0299 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="700" y="290" width="64" height="29" rx="3"/><text x="709" y="311" class="t1">Ramus</text></g><g class="lbl band-yellow possible"><title>Proximal LCx: shown 26% (Mild (&lt;30%)); model estimate 26.0%, P(significant) 0.100 vs threshold 0.0830 (flagged but shown below 70%: possible significant lesion); P(calcification) 0.01; P(thrombus) 0.001; P(chronic total occlusion) 0.00</title><rect x="360" y="170" width="117" height="29" rx="3"/><text x="369" y="191" class="t1">Prox LCx ~30%</text></g><g class="lbl band-grey"><title>Mid LCx: no % shown (model estimate 0.6%), P(significant) 0.024 vs threshold 0.0597 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.00; P(chronic total occlusion) 0.00</title><rect x="336" y="340" width="79" height="29" rx="3"/><text x="345" y="361" class="t1">Mid LCx</text></g><g class="lbl band-grey"><title>Distal LCx: no % shown (model estimate 0.6%), P(significant) 0.004 vs threshold 0.0105 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="262" y="470" width="87" height="29" rx="3"/><text x="271" y="491" class="t1">Dist LCx</text></g><g class="lbl band-grey"><title>First obtuse marginal: no % shown (model estimate 0.6%), P(significant) 0.029 vs threshold 0.0723 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="612" y="345" width="49" height="29" rx="3"/><text x="621" y="366" class="t1">OM1</text></g><g class="lbl band-grey"><title>Second obtuse marginal: no % shown (model estimate 0.6%), P(significant) 0.031 vs threshold 0.0767 (not flagged; not severe); P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00</title><rect x="568" y="470" width="49" height="29" rx="3"/><text x="577" y="491" class="t1">OM2</text></g></g></svg></div>
+  <div class="legend"><span><i class="sw lbl"></i>Stenosis not flagged (not a normal finding) · Sténose non signalée</span><span><i class="sw band-yellow"></i>1–69% · Non sévère</span><span><i class="sw band-possible"></i>Possible significant lesion: flagged, shown below 70% · Lésion significative possible</span><span><i class="sw band-red"></i>Severe: flagged and ≥70% · Sévère</span></div>
+</section>
+<section class="card"><h2>Segments</h2><div class="tables"><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Category · Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">Left main · Tronc commun</td></tr><tr title="no % shown (model estimate 6.1%); P(significant) 0.082, threshold 0.0546; P(calcification) 0.01; P(thrombus) 0.20; P(chronic total occlusion) 0.20"><td>Left main</td><td class="num">–</td><td class="cat"><span class="cat-chip yellow possible">Possible lesion · Lésion possible</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Category · Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">LAD · IVA</td></tr><tr title="Model estimate 86.4%; P(significant) 0.458, threshold 0.1145; P(calcification) 0.15; P(thrombus) 0.00; P(chronic total occlusion) 0.00"><td>Proximal LAD<span class="chip warn">Calcified</span></td><td class="num">~90%</td><td class="cat"><span class="cat-chip red">Severe · Sévère</span></td></tr><tr title="Model estimate 48.0%; P(significant) 0.351, threshold 0.1754; P(calcification) 0.04; P(thrombus) 0.00; P(chronic total occlusion) 0.01"><td>Mid LAD</td><td class="num">~50%</td><td class="cat"><span class="cat-chip yellow possible">Moderate to severe · Modérée à sévère</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.015, threshold 0.0373; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>Distal LAD</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 85.0%); P(significant) 0.262, threshold 0.1308; P(calcification) 0.01; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>First diagonal</td><td class="num">–</td><td class="cat"><span class="cat-chip yellow possible">Possible lesion · Lésion possible</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.023, threshold 0.0568; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>Second diagonal</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Category · Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">LCx · Cx</td></tr><tr title="Model estimate 26.0%; P(significant) 0.100, threshold 0.0830; P(calcification) 0.01; P(thrombus) 0.001; P(chronic total occlusion) 0.00"><td>Proximal LCx<span class="chip warn">Thrombus</span></td><td class="num">~30%</td><td class="cat"><span class="cat-chip yellow possible">Mild to moderate · Légère à modérée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.024, threshold 0.0597; P(calcification) 0.00; P(thrombus) 0.00; P(chronic total occlusion) 0.00"><td>Mid LCx</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.004, threshold 0.0105; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>Distal LCx</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.029, threshold 0.0723; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>First obtuse marginal</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.031, threshold 0.0767; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>Second obtuse marginal</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.012, threshold 0.0299; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>Ramus (bisector)</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Category · Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">RCA · CD</td></tr><tr title="Model estimate 92.0%; P(significant) 0.432, threshold 0.1079; P(calcification) 0.02; P(thrombus) 0.00; P(chronic total occlusion) 0.01"><td>Proximal RCA</td><td class="num">~90%</td><td class="cat"><span class="cat-chip red">Critical · Critique</span></td></tr><tr title="Model estimate 88.0%; P(significant) 0.051, threshold 0.1284; P(calcification) 0.01; P(thrombus) 0.01; P(chronic total occlusion) 0.07"><td>Mid RCA<span class="chip warn">CTO flag</span></td><td class="num">~65%</td><td class="cat"><span class="cat-chip yellow">Intermediate · Intermédiaire</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.013, threshold 0.0327; P(calcification) 0.01; P(thrombus) 0.00; P(chronic total occlusion) 0.00"><td>Distal RCA</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.012, threshold 0.0299; P(calcification) 0.00; P(thrombus) 0.20; P(chronic total occlusion) 0.00"><td>PDA</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr><tr title="no % shown (model estimate 0.6%); P(significant) 0.008, threshold 0.0209; P(calcification) 0.00; P(thrombus) 0.00; P(chronic total occlusion) 0.00"><td>Posterolateral</td><td class="num">–</td><td class="cat"><span class="cat-chip grey">Stenosis not flagged · Sténose non signalée</span></td></tr></tbody></table></div>
+<p class="note-line">“–”: no % is shown, because the model gives no usable % for this segment or its estimate is below 5%. The estimate is in the hover text and the method details.</p><p class="note-line">Calcified, Thrombus and CTO flag: each segment has its own threshold, often below 0.03 and 0.5 for some; they are raised in many studies. They are not drawn on the schema; probabilities and thresholds are in the method details.</p><p class="note-line">Not provided by this model: coronary dominance, occlusion (100%), LAD FFR/iFR, stent, and the images where the model looked.</p></section>
+
+<p class="disclaimer">Research model, not for clinical decisions. Check every reading on the angiogram. The stenosis, calcification, thrombus and CTO flags raise many false alarms.</p>
+<details class="method" id="method"><summary>Method details · Détails de la méthode</summary><div class="method-body">
+<div><h3>How the shown % and the colours are set</h3><ul class="small">
+<li>Significant flag: P(significant) above the segment's threshold (class_mapping.json).</li>
+<li>Severe (red): flagged and estimated at 70% or more. Possible significant lesion (yellow, dashed outline): flagged, with an estimate that
+is lower or not usable.</li>
+<li>The % is the model estimate, shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the
+other segments, left main included, the estimate usually stays near 0% even when the segment is flagged (381 MHI results),
+so no % is shown. An estimate below 5% is not shown either. An estimate that is not shown is given below
+("est.").</li>
+<li>Grey: stenosis not flagged and no % shown. This is not a normal finding: the segment may not have been imaged.</li>
+<li>Final reading (fr3): fixed rules on the shown % and the flag, no language model. Percentages are rounded to the
+nearest 10; a segment that is not severe never shows more than ~65%.</li>
+<li>Display only: the stored probabilities, estimates and flags are unchanged.</li>
+</ul></div>
+<div><h3>Per segment: probabilities and thresholds</h3>
+<p class="muted small" style="margin-bottom:8px">Bar on a square-root scale; the tick is the segment's threshold. Each value: probability / threshold.</p>
+<div class="details"><section class="vessel-group"><h3>Right coronary</h3><ul><li class="seg is-flag"><span class="sname">Proximal RCA</span><span class="pct sev-high" title="≥70%; model estimate 92.0%">92%</span><span class="pcol"><span class="bar hit"><span class="fill" style="width:65.7%"></span><span class="cut" style="left:32.8%"></span></span><span class="pnum">P 0.432<span class="muted"> / 0.1079</span></span></span><span class="lesions muted">Calcification 0.0150 / 0.0376 · Thrombus 0.0044 / 0.0109 · CTO 0.0054 / 0.0134</span></li><li class="seg"><span class="sname">Mid RCA<span class="chip warn">CTO</span></span><span class="pct sev-mid" title="50-69%; model estimate 88.0%">69%</span><span class="pcol"><span class="bar"><span class="fill" style="width:22.7%"></span><span class="cut" style="left:35.8%"></span></span><span class="pnum">P 0.051<span class="muted"> / 0.1284</span></span></span><span class="lesions muted">Calcification 0.0121 / 0.0302 · Thrombus 0.0050 / 0.0126 · CTO 0.0675 / 0.0225</span></li><li class="seg"><span class="sname">Distal RCA</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:11.4%"></span><span class="cut" style="left:18.1%"></span></span><span class="pnum">P 0.013<span class="muted"> / 0.0327</span></span></span><span class="lesions muted">Calcification 0.0068 / 0.0171 · Thrombus 0.0023 / 0.0058 · CTO 0.0017 / 0.0043</span></li><li class="seg"><span class="sname">PDA</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.9%"></span><span class="cut" style="left:17.3%"></span></span><span class="pnum">P 0.012<span class="muted"> / 0.0299</span></span></span><span class="lesions muted">Calcification 0.0026 / 0.0066 · Thrombus 0.2000 / 0.5000 · CTO 0.0012 / 0.0031</span></li><li class="seg"><span class="sname">Posterolateral</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:9.1%"></span><span class="cut" style="left:14.5%"></span></span><span class="pnum">P 0.008<span class="muted"> / 0.0209</span></span></span><span class="lesions muted">Calcification 0.0005 / 0.0012 · Thrombus 0.0007 / 0.0017 · CTO 0.0014 / 0.0034</span></li></ul></section><section class="vessel-group"><h3>Left main and LAD</h3><ul><li class="seg is-possible"><span class="sname">Left main</span><span class="pct sev-none" title="no % shown (model estimate 6.1%)">–<span class="muted small"> est. 6%</span></span><span class="pcol"><span class="bar hit possible"><span class="fill" style="width:28.6%"></span><span class="cut" style="left:23.4%"></span></span><span class="pnum">P 0.082<span class="muted"> / 0.0546</span></span></span><span class="lesions muted"><span class="possible-note">Possible significant lesion · Lésion significative possible</span> · Calcification 0.0092 / 0.0230 · Thrombus 0.2000 / 0.5000 · CTO 0.2000 / 0.5000</span></li><li class="seg is-flag"><span class="sname">Proximal LAD<span class="chip warn">Calcified</span></span><span class="pct sev-high" title="≥70%; model estimate 86.4%">86%</span><span class="pcol"><span class="bar hit"><span class="fill" style="width:67.7%"></span><span class="cut" style="left:33.8%"></span></span><span class="pnum">P 0.458<span class="muted"> / 0.1145</span></span></span><span class="lesions muted">Calcification 0.1458 / 0.0729 · Thrombus 0.0034 / 0.0086 · CTO 0.0017 / 0.0043</span></li><li class="seg is-possible"><span class="sname">Mid LAD</span><span class="pct sev-low" title="30-49%; model estimate 48.0%">48%</span><span class="pcol"><span class="bar hit possible"><span class="fill" style="width:59.2%"></span><span class="cut" style="left:41.9%"></span></span><span class="pnum">P 0.351<span class="muted"> / 0.1754</span></span></span><span class="lesions muted"><span class="possible-note">Possible significant lesion · Lésion significative possible</span> · Calcification 0.0358 / 0.0894 · Thrombus 0.0015 / 0.0038 · CTO 0.0064 / 0.0159</span></li><li class="seg"><span class="sname">Distal LAD</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:12.2%"></span><span class="cut" style="left:19.3%"></span></span><span class="pnum">P 0.015<span class="muted"> / 0.0373</span></span></span><span class="lesions muted">Calcification 0.0010 / 0.0026 · Thrombus 0.2000 / 0.5000 · CTO 0.0007 / 0.0017</span></li><li class="seg is-possible"><span class="sname">First diagonal</span><span class="pct sev-none" title="no % shown (model estimate 85.0%)">–<span class="muted small"> est. 85%</span></span><span class="pcol"><span class="bar hit possible"><span class="fill" style="width:51.1%"></span><span class="cut" style="left:36.2%"></span></span><span class="pnum">P 0.262<span class="muted"> / 0.1308</span></span></span><span class="lesions muted"><span class="possible-note">Possible significant lesion · Lésion significative possible</span> · Calcification 0.0082 / 0.0206 · Thrombus 0.2000 / 0.5000 · CTO 0.0012 / 0.0030</span></li><li class="seg"><span class="sname">Second diagonal</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:15.1%"></span><span class="cut" style="left:23.8%"></span></span><span class="pnum">P 0.023<span class="muted"> / 0.0568</span></span></span><span class="lesions muted">Calcification 0.0026 / 0.0065 · Thrombus 0.2000 / 0.5000 · CTO 0.0004 / 0.0009</span></li><li class="seg"><span class="sname">Ramus (bisector)</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.9%"></span><span class="cut" style="left:17.3%"></span></span><span class="pnum">P 0.012<span class="muted"> / 0.0299</span></span></span><span class="lesions muted">Calcification 0.0012 / 0.0029 · Thrombus 0.2000 / 0.5000 · CTO 0.0005 / 0.0012</span></li></ul></section><section class="vessel-group"><h3>Circumflex</h3><ul><li class="seg is-possible"><span class="sname">Proximal LCx<span class="chip warn">Thrombus</span></span><span class="pct sev-none" title="Mild (&lt;30%); model estimate 26.0%">26%</span><span class="pcol"><span class="bar hit possible"><span class="fill" style="width:31.6%"></span><span class="cut" style="left:28.8%"></span></span><span class="pnum">P 0.100<span class="muted"> / 0.0830</span></span></span><span class="lesions muted"><span class="possible-note">Possible significant lesion · Lésion significative possible</span> · Calcification 0.0083 / 0.0207 · Thrombus 0.0009 / 0.0003 · CTO 0.0033 / 0.0083</span></li><li class="seg"><span class="sname">Mid LCx</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:15.5%"></span><span class="cut" style="left:24.4%"></span></span><span class="pnum">P 0.024<span class="muted"> / 0.0597</span></span></span><span class="lesions muted">Calcification 0.0025 / 0.0062 · Thrombus 0.0011 / 0.0028 · CTO 0.0045 / 0.0112</span></li><li class="seg"><span class="sname">Distal LCx</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:6.5%"></span><span class="cut" style="left:10.2%"></span></span><span class="pnum">P 0.004<span class="muted"> / 0.0105</span></span></span><span class="lesions muted">Calcification 0.0020 / 0.0050 · Thrombus 0.2000 / 0.5000 · CTO 0.0004 / 0.0011</span></li><li class="seg"><span class="sname">First obtuse marginal</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:17.0%"></span><span class="cut" style="left:26.9%"></span></span><span class="pnum">P 0.029<span class="muted"> / 0.0723</span></span></span><span class="lesions muted">Calcification 0.0042 / 0.0104 · Thrombus 0.2000 / 0.5000 · CTO 0.0008 / 0.0019</span></li><li class="seg"><span class="sname">Second obtuse marginal</span><span class="pct sev-none" title="no % shown (model estimate 0.6%)">–<span class="muted small"> est. 1%</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:17.5%"></span><span class="cut" style="left:27.7%"></span></span><span class="pnum">P 0.031<span class="muted"> / 0.0767</span></span></span><span class="lesions muted">Calcification 0.0036 / 0.0091 · Thrombus 0.2000 / 0.5000 · CTO 0.0034 / 0.0086</span></li></ul></section></div>
+<p class="muted small">Posterior LV branch, not shown on the schema or in the reading: flagged, P(significant) 0.0021 / 0.0014, est. 1%; calcification 0.2000 / 0.5000 · thrombus 0.2000 / 0.5000 · CTO 0.2000 / 0.5000.</p></div>
+<div><h3>How the reading is made</h3><p class="small">Up to 10 diagnostic left and right coronary runs (no PCI,
+stent or post-PCI runs, selected by a procedure and view classifier) are read by a DeepCORO-CLIP video encoder and pooled
+over the study. One output per segment gives the % stenosis, P(significant) and the calcification, thrombus and CTO
+probabilities. The result does not say how many runs were read, or of which side.</p></div>
+<div><h3>Test performance and limits</h3><ul class="small">
+<li>DeepCORO-CLIP on the MHI test set of DeepCORO-JEPA (3,194 studies): stenosis macro AUROC 0.846; mean correlation of the %
+with the report 0.33. DeepCORO-JEPA on the same set: 0.879 for stenosis.</li>
+<li>Average precision (macro): calcification 0.12, thrombus 0.33, CTO 0.13. Most of these flags are false alarms.</li>
+<li>The model finds the segment, not the lesion inside it. The schema is drawn right dominant for every study.</li>
+</ul><p class="muted small">Source: DeepCORO-JEPA container README (reference models).</p></div>
+</div></details>
+</div></body></html>
