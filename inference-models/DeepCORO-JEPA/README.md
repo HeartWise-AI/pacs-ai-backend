@@ -63,11 +63,11 @@ replaces its bands and keeps its FFR/iFR line.
   | 90-99 | critical · critique | `critical` | critical |
   | 100, occluded | occluded · occluse | `occluded` | the same |
 
-  **Left main:** below 50% as above; 50-89% significant · significatif (`severe`; it read severe from 70%); 90-99%
-  critical (`critical`).
+  **Left main:** below 50% as above; 50-69% significant · significatif (`severe`), as in 2.2.8; from 70%
+  severe and from 90% critical, like the other segments.
 - **The printed number never crosses a limit.** It is the nearest 10 (half up, at least 10), or the multiple of 5 below the
   next limit when the nearest 10 would reach that limit: 28% reads "~25%", 47% "~45%", 68% "~65%", 88% "~85%", 99% "~95%".
-  For the left main 70% is not a limit, so 68% reads "significant ~70%". The hover text and the segment detail give the exact %.
+  The limits of the left main are the same: 68% reads "significant ~65%", 72% "severe ~70%". The hover text and the segment detail give the exact %.
 - **Low end, as before:** 0% reads normal; 1-9% reads "~10%"; segments below 30% that are not flagged are summed up as "mild
   disease elsewhere" and are not named.
 - **A lesion the model flags but shows below 70%** (left main 50%) follows the same scale and keeps a flag: "mid LCx mild to

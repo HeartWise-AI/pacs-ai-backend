@@ -109,12 +109,12 @@ def _knots(version: str) -> str:
 
 # The words of a segment in the final reading, by rules: (EN, FR)
 WORDS_FR6 = ("""The word follows the exact shown %: below 30% mild, 30–49% mild to moderate, 50–69% moderate, 70–89% severe,
-90–99% critical, 100% occluded; the left main reads significant from 50% and critical from 90%. The % printed next to it is
+90–99% critical, 100% occluded; the left main reads significant at 50–69%. The % printed next to it is
 rounded to the nearest 10, or to the 5 below when that would reach the next word (47% reads ~45%). A flagged segment shown below
 70% (left main 50%) keeps its word and is marked as flagged, to verify. Unflagged segments below 30% are summed up as mild
 disease.""",
              """Le mot suit le % affiché exact : sous 30 % légère, 30–49 % légère à modérée, 50–69 % modérée, 70–89 %
-sévère, 90–99 % critique, 100 % occluse ; le tronc commun se lit significatif à partir de 50 % et critique à partir de 90 %.
+sévère, 90–99 % critique, 100 % occluse ; le tronc commun se lit significatif à 50–69 %.
 Le % imprimé à côté est arrondi à la dizaine, ou au multiple de 5 inférieur si la dizaine atteint le mot suivant (47 % se lit
 ~45 %). Un segment signalé affiché sous 70 % (tronc commun 50 %) garde son mot, avec la mention signalée, à vérifier. Les
 segments non signalés sous 30 % sont résumés comme atteinte légère.""")

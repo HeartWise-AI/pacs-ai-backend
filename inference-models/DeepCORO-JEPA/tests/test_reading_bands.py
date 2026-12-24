@@ -1,7 +1,7 @@
 """DeepCORO-JEPA 2.2.10 (display only): the stenosis scale of final reading rules fr6 (owner decision, 2026-12-24).
 
 Below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical, occluded as before. The left main is
-significant from 50% and critical from 90%. The word follows the exact `display_pct`, and the number printed next to it
+significant at 50-69%, then reads like any other segment. The word follows the exact `display_pct`, and the number printed next to it
 never crosses a limit of its band. A lesion the model flags but shows below 70% (left main 50%) reads like any other, with
 a flag. The FFR/iFR line is in test_physiology_line.py. Stored results of 2.2.8 and earlier keep their text.
 """
@@ -89,13 +89,16 @@ def test_the_word_follows_the_exact_percentage(pct, en, fr_text, severity, band)
     (49, "left main mild to moderate ~45%", "tronc commun léger à modéré ~45 %", "mild_to_moderate", "yellow"),
     (50, "left main significant ~50%", "tronc commun significatif ~50 %", "severe", "red"),
     (52, "left main significant ~50%", "tronc commun significatif ~50 %", "severe", "red"),
-    (69, "left main significant ~70%", "tronc commun significatif ~70 %", "severe", "red"),
-    (70, "left main significant ~70%", "tronc commun significatif ~70 %", "severe", "red"),
-    (89, "left main significant ~85%", "tronc commun significatif ~85 %", "severe", "red"),
+    (68, "left main significant ~65%", "tronc commun significatif ~65 %", "severe", "red"),
+    (69, "left main significant ~65%", "tronc commun significatif ~65 %", "severe", "red"),
+    (70, "left main severe ~70%", "tronc commun sévère ~70 %", "severe", "red"),
+    (72, "left main severe ~70%", "tronc commun sévère ~70 %", "severe", "red"),
+    (88, "left main severe ~85%", "tronc commun sévère ~85 %", "severe", "red"),
+    (89, "left main severe ~85%", "tronc commun sévère ~85 %", "severe", "red"),
     (90, "left main critical ~90%", "tronc commun critique ~90 %", "critical", "red"),
     (99, "left main critical ~95%", "tronc commun critique ~95 %", "critical", "red"),
 ])
-def test_the_left_main_is_significant_from_50_and_critical_from_90(pct, en, fr_text, severity, band):
+def test_the_left_main_is_significant_at_50_to_69_severe_from_70_and_critical_from_90(pct, en, fr_text, severity, band):
     got = line("left_main", seg(pct, state_of("left_main", pct)), "left_main")
     assert (got["en"], got["fr"], got["band"]) == (en, fr_text, band)
     v = study({"left_main": (pct, state_of("left_main", pct))})["segments"]["left_main"]
@@ -126,7 +129,7 @@ def test_an_occluded_segment_reads_as_before():
 
 def test_the_number_never_crosses_a_limit_of_its_band():
     for g in fr.NAME_EN:
-        limits = (1, 30, 50, 90, 100) if g == "left_main" else (1, 30, 50, 70, 90, 100)
+        limits = (1, 30, 50, 70, 90, 100)
         for pct in range(1, 100):
             v = seg(pct, state_of(g, pct))
             v["display_severity"] = fr.severity(v, g)
@@ -223,7 +226,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
         assert severity == expected, where
         word = {"normal": ("Normal", "Normal"), "mild": ("Mild", "Légère"), "mild_to_moderate": ("Mild to moderate", "Légère à modérée"),
                 "moderate": ("Moderate", "Modérée"), "critical": ("Critical", "Critique"), "occluded": ("Occluded", "Occlus"),
-                "severe": ("Significant", "Significatif") if g == "left_main" else ("Severe", "Sévère")}[severity][code]
+                "severe": ("Significant", "Significatif") if g == "left_main" and pct < 70 else ("Severe", "Sévère")}[severity][code]
         assert got["word"] == got["tip_word"] == got["detail_word"] == word, (where, got)
         assert got["tip_pct"] == ("normal" if severity == "normal" else f"{pct}{sp}%"), (where, got)  # the exact %
         number = "0" if severity == "normal" else "100" if pct == 100 else f"~{fr.rounded_pct(v, g)}"
@@ -242,7 +245,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
         else:
             assert got["label"].endswith(f"~{fr.rounded_pct(v, g)}{sp}%"), (where, got)
             if pct >= 30 or flagged:  # named on the line with the same word and number
-                said = word.lower().replace("légère à modérée", "léger à modéré").replace("légère", "léger") if code and g == "left_main" else word.lower()
+                said = word.lower().replace("légère à modérée", "léger à modéré").replace("légère", "léger").replace("modérée", "modéré") if code and g == "left_main" else word.lower()
                 flag = "" if not flagged else f" (signalé{'' if g == 'left_main' else 'e'} par le modèle, à vérifier)" if code else f" ({FLAG_EN})"
                 assert vessel[lang].endswith(f"{said} {got['number']}{flag}"), (where, vessel[lang])
             else:

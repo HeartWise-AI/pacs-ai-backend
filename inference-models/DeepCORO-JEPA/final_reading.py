@@ -32,7 +32,7 @@ displayed segment carries its word in `display_severity` (see `severity`):
     mild               1-29%, and a flagged lesion shown 0%     mild · légère
     mild_to_moderate   30-49%                                   mild to moderate · légère à modérée
     moderate           50-69%, not for the left main            moderate · modérée
-    severe             70-89%; left main 50-89%                 severe · sévère; left main: significant · significatif
+    severe             70-89%; left main 50-89%                 severe · sévère; left main 50-69%: significant · significatif
     critical           90-99%                                   critical · critique
     occluded           shown 100% occluded                      occluded · occluse
 
@@ -122,10 +122,9 @@ def rounded(pct: float) -> int:
 
 
 def scale(segment: str) -> tuple:
-    """fr6: (first %, `display_severity`) of each word of a segment that is neither normal nor occluded."""
-    if segment == "left_main":
-        return (1, "mild"), (30, "mild_to_moderate"), (50, "severe"), (90, "critical")
-    return (1, "mild"), (30, "mild_to_moderate"), (50, "moderate"), (70, "severe"), (90, "critical")
+    """fr6: (first %, `display_severity`) of each word of a segment that is neither normal nor occluded. The left main is
+    severe from 50%, with the words "significant" below 70% and "severe" from 70%."""
+    return (1, "mild"), (30, "mild_to_moderate"), (50, "severe" if segment == "left_main" else "moderate"), (70, "severe"), (90, "critical")
 
 
 def rounded_in_band(pct: int, segment: str) -> int:
@@ -191,7 +190,7 @@ def phrase_key(v: dict, segment: str) -> str:
     if "display_severity" in v:  # fr6: a mild lesion is named only when it is flagged
         word = v["display_severity"]
         return ("mild_named" if word == "mild" and state == "possible" else "mild_moderate" if word == "mild_to_moderate" else
-                "significant" if word == "severe" and segment == "left_main" else word)
+                "significant" if word == "severe" and segment == "left_main" and pct < 70 else word)
     if state == "severe":
         return "critical" if pct >= 90 else "significant" if segment == "left_main" and pct < 70 else "severe"
     if state == "possible":

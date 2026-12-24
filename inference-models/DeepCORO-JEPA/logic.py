@@ -77,7 +77,7 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
-# 2.2.10: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe (left main 50-89), 90-99 critical; a flag on
+# 2.2.10: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main 50-69 significant); a flag on
 # possible lesions; predicted FFR/iFR on its own line
 FINAL_READING_RULES = "fr6"
 MAX_EXPLAINED_SEGMENTS = 6
