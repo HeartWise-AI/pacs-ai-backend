@@ -151,7 +151,8 @@ with `<repository>:<version>` before it publishes, and `verify-model.py image` r
 
 1. **What the sites run on a GPU, byte for byte:** every file under `/app/models` (weights, thresholds, class mapping,
    configuration and network code), `config.json`, every other Python file that imports a GPU library such as torch, and
-   the functions of `logic.py` that use one. The rest of `logic.py` and the report code may change: they run on the CPU
+   the functions of `logic.py` that use one or read its tensors (`.float()`, `.cpu()`, `.detach()`, `.sigmoid()`,
+   `.softmax()`). The rest of `logic.py` and the report code may change: they run on the CPU
    at the sites too, and points 3 and 4 compare what they return.
 2. **The versions of Python and of the installed packages**, except those that only install software or serve HTTP, and
    the environment variables of the image.

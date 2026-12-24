@@ -41,7 +41,9 @@ GPU_LIBRARIES = frozenset({
     "accelerate", "cupy", "jax", "keras", "lightning", "monai", "onnxruntime", "safetensors", "tensorflow", "timm",
     "torch", "torchaudio", "torchvision", "transformers", "triton", "xformers",
 })
-GPU_ATTRIBUTES = frozenset({"autocast", "bfloat16", "cuda", "device", "float16", "half", "is_cuda", "to"})
+# The second line is for code that names no such library but gets its tensors: they may still be on the GPU, in bfloat16.
+GPU_ATTRIBUTES = frozenset({"autocast", "bfloat16", "cuda", "device", "float16", "half", "is_cuda", "to",
+                            "cpu", "detach", "float", "sigmoid", "softmax"})
 GPU_TEXT = re.compile(r"cuda|gpu|float16|bf16|fp16|autocast", re.IGNORECASE)
 # They install software, serve HTTP or fetch files. Every other package counts as one that can change a number.
 OTHER_PACKAGES = frozenset({

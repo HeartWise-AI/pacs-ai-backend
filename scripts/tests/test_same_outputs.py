@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import same_outputs
+from scripts import same_outputs, same_outputs_worker
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPOSITORY_ROOT / "scripts"
@@ -342,6 +342,19 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual({"logic.py: CustomPredictionService._run_inference"}, self.changed(
             MODEL, {"logic.py": ("            videos: list[np.ndarray] = []\n",
                                  "            videos: list[np.ndarray] = []\n            torch.set_float32_matmul_precision('high')\n")}))
+
+    def test_code_that_reads_the_outputs_of_the_network_must_be_identical(self):
+        """These functions name no GPU library, but get tensors that are still on the GPU. There, a sigmoid taken
+        before float() is rounded to bfloat16; on this CPU everything is float32 and the numbers are equal."""
+        models = REPOSITORY_ROOT / "inference-models"
+        self.assertEqual({"logic.py: CustomPredictionService.postprocess"}, self.changed(models / "DeepCORO-JEPA", {
+            "logic.py": (".float().sigmoid().cpu()", ".sigmoid().float().cpu()")}))
+        self.assertEqual({"logic.py: CustomPredictionService._attribution"}, self.changed(models / "DeepCORO-SCAD", {
+            "logic.py": ("head.weight.detach().float()", "head.weight.detach()")}))
+        for method in ("float", "cpu", "detach", "sigmoid", "softmax"):
+            with self.subTest(method):
+                source = f"def read(output):\n    return output.{method}()\n"
+                self.assertEqual({"read"}, set(same_outputs_worker.gpu_code(source)))
 
     def test_side_logic_of_jepa_must_be_identical(self):
         self.assertEqual({"explain.py"}, self.changed(REPOSITORY_ROOT / "inference-models" / "DeepCORO-JEPA", {
