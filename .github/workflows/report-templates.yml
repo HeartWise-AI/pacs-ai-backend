@@ -1,0 +1,64 @@
+name: Report templates on PostgreSQL
+
+# Tenant isolation, dot phrases under concurrency and migration 000032 are proved
+# by these tests only, and they are skipped without a database. The database is a
+# service container of the GitHub-hosted runner: it reaches nothing of ours.
+on:
+  pull_request:
+    paths:
+      - "api-pacs/module/reporttemplate/**"
+      - "api-pacs/internal/medlog/**"
+      - "api-pacs/infrastructures/database/postgresql/**"
+      - "api-pacs/go.mod"
+      - ".github/workflows/report-templates.yml"
+  push:
+    branches: [master]
+    paths:
+      - "api-pacs/module/reporttemplate/**"
+      - "api-pacs/internal/medlog/**"
+      - "api-pacs/infrastructures/database/postgresql/**"
+      - "api-pacs/go.mod"
+      - ".github/workflows/report-templates.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: report-templates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: throwaway
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: api-pacs
+    env:
+      REPORT_TEMPLATES_TEST_DATABASE_URL: postgres://postgres:throwaway@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api-pacs/go.mod
+          cache-dependency-path: api-pacs/go.sum
+      - name: Apply the migrations before 000032
+        run: |
+          set -euo pipefail
+          for file in $(ls infrastructures/database/postgresql/migrations/*.up.sql | sort); do
+            number=$(basename "$file" | cut -d_ -f1)
+            if ((10#$number < 32)); then
+              psql -q -v ON_ERROR_STOP=1 "$REPORT_TEMPLATES_TEST_DATABASE_URL" -f "$file"
+            fi
+          done
+      - run: go test -race -count=1 -v ./module/reporttemplate/...

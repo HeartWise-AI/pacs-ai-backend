@@ -157,6 +157,20 @@ const (
 	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
 	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
 	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
+	// ReportTemplateInvalid refuses a report template; the answer names the field and the reason.
+	ReportTemplateInvalid string = "REPORT_TEMPLATE_INVALID"
+	// ReportDotPhraseTaken refuses a dot phrase another of the user's templates, a shared one or a built-in one has.
+	ReportDotPhraseTaken string = "REPORT_DOT_PHRASE_TAKEN"
+	// ReportTemplateLimit refuses one more template to a user who has the most allowed.
+	ReportTemplateLimit string = "REPORT_TEMPLATE_LIMIT"
+	// ReportTemplateChanged refuses to save over a version the user has not seen.
+	ReportTemplateChanged string = "REPORT_TEMPLATE_CHANGED"
+	// ReportElementUnknown refuses to add an element the registry does not have.
+	ReportElementUnknown string = "REPORT_ELEMENT_UNKNOWN"
+	// ReportElementsUnavailable is returned when study-service cannot answer for the report elements.
+	ReportElementsUnavailable string = "REPORT_ELEMENTS_UNAVAILABLE"
+	// ReportTemplateAuditUnavailable is returned when a change of a template cannot be logged in MedLog; it is rolled back.
+	ReportTemplateAuditUnavailable string = "REPORT_TEMPLATE_AUDIT_UNAVAILABLE"
 
 	// Cloudflare-related errors
 	CloudflareAPIError string = "CLOUDFLARE_API_ERROR"

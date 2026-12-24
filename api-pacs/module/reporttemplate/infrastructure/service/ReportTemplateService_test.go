@@ -1,0 +1,469 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/stretchr/testify/require"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/medlog"
+	"api-pacs/module/reporttemplate/domain/entity"
+	"api-pacs/module/reporttemplate/infrastructure/repository"
+)
+
+const (
+	study    = "1.2.3"
+	otherID  = "00000000-0000-4000-8000-000000000002"
+	storedID = "00000000-0000-4000-8000-000000000001"
+)
+
+// studyService is study-service as the two routes of cardio-agent #1180 answer.
+type studyService struct {
+	resolved []map[string]any
+	headers  []http.Header
+	status   int
+	study    string
+}
+
+func (stub *studyService) start(t *testing.T) *StudyServiceElements {
+	t.Helper()
+	facts, err := os.ReadFile("../../domain/entity/testdata/three-vessels-left-main.json")
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stub.headers = append(stub.headers, r.Header.Clone())
+		if stub.status != 0 {
+			w.WriteHeader(stub.status)
+			return
+		}
+		if r.URL.Path == "/models/report-elements" {
+			_, _ = io.WriteString(w, `{"schema":"pacs-ai-report-elements/1","models":[
+				{"modelName":"DeepCORO-JEPA","configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]},
+				{"modelName":"PanEcho","configuredVersion":"1.3.0","origin":"model","elements":[{"id":"panecho.lvef"}]},
+				{"modelName":"echo-sr-measurements","configuredVersion":"1.0.0","origin":"measured","elements":[{"id":"echo-sr.lvef"}]}],
+				"concepts":[{"id":"lvef"},{"id":"syntax_band"}],"rules":[{"id":"diseased_vessel_count"}]}`)
+			return
+		}
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		body["path"] = r.URL.Path
+		stub.resolved = append(stub.resolved, body)
+		answer := strings.Replace(string(facts), `"studyInstanceUID": "1.2.3"`, `"studyInstanceUID": "`+stub.study+`"`, 1)
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(server.Close)
+	if stub.study == "" {
+		stub.study = study
+	}
+	return &StudyServiceElements{BaseURL: server.URL, OperatorToken: "synthetic", Client: server.Client()}
+}
+
+type results struct {
+	hidden    bool
+	accessErr error
+	check     func(name, version string) error
+}
+
+func (stub results) RequireStudyVisible(context.Context, string, string) error {
+	if stub.hidden {
+		return errors.New(apiError.MissingRecord)
+	}
+	return nil
+}
+
+func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(string) bool) (func(string, string) error, error) {
+	if stub.check != nil || stub.accessErr != nil {
+		return stub.check, stub.accessErr
+	}
+	return func(name, _ string) error {
+		if !allow(name) {
+			return errors.New(apiError.ForbiddenAccess)
+		}
+		return nil
+	}, nil
+}
+
+// memory keeps rows; the SQL is tested against PostgreSQL in the repository.
+type memory struct {
+	rows     map[string]repository.Row
+	expected int
+	audits   int
+}
+
+func (store *memory) audited(ctx context.Context, audit repository.Audit, id string, version int) error {
+	store.audits++
+	return audit(ctx, nil, id, version)
+}
+func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row, error) {
+	rows := []repository.Row{}
+	for _, row := range store.rows {
+		if row.OwnerID == userID || row.Shared {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
+}
+func (store *memory) Get(_ context.Context, _, userID, id string) (repository.Row, error) {
+	row, ok := store.rows[id]
+	if !ok || (row.OwnerID != userID && !row.Shared) {
+		return repository.Row{}, errors.New(apiError.MissingRecord)
+	}
+	return row, nil
+}
+func (store *memory) Create(ctx context.Context, _ string, row repository.Row, audit repository.Audit) (repository.Row, error) {
+	row.ID, row.Version = storedID, 1
+	if err := store.audited(ctx, audit, row.ID, 1); err != nil {
+		return repository.Row{}, err
+	}
+	store.rows[row.ID] = row
+	return row, nil
+}
+func (store *memory) Update(ctx context.Context, _ string, row repository.Row, expected int, audit repository.Audit) (repository.Row, error) {
+	store.expected = expected
+	row.Version = expected + 1
+	if err := store.audited(ctx, audit, row.ID, row.Version); err != nil {
+		return repository.Row{}, err
+	}
+	store.rows[row.ID] = row
+	return row, nil
+}
+func (store *memory) SetShared(ctx context.Context, _ string, row repository.Row, shared bool, audit repository.Audit) (repository.Row, error) {
+	row.Shared = shared
+	store.rows[row.ID] = row
+	return row, store.audited(ctx, audit, row.ID, row.Version)
+}
+func (store *memory) Delete(ctx context.Context, _, _, id string, audit repository.Audit) error {
+	delete(store.rows, id)
+	return store.audited(ctx, audit, id, 1)
+}
+func (store *memory) Versions(context.Context, string, string, string) ([]repository.VersionRow, error) {
+	return nil, nil
+}
+
+type auditLog struct {
+	events []medlog.ReportTemplateEvent
+	err    error
+}
+
+func (log *auditLog) LogReportTemplateIn(_ context.Context, _ sqlx.ExecerContext, _ string, event medlog.ReportTemplateEvent, _ time.Time) error {
+	log.events = append(log.events, event)
+	return log.err
+}
+
+type fixture struct {
+	*ReportTemplateService
+	stub  *studyService
+	store *memory
+	log   *auditLog
+}
+
+func newFixture(t *testing.T) fixture {
+	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}}, &auditLog{}
+	return fixture{&ReportTemplateService{Repository: store, Elements: stub.start(t), Results: results{}, Audit: log}, stub, store, log}
+}
+
+func member(user string) Actor {
+	return Actor{TenantID: "t1", UserID: user, CanUse: true, CanShare: true}
+}
+
+func limited(models ...string) Actor {
+	actor := member("u1")
+	actor.AllowModel = func(id string) bool {
+		for _, model := range models {
+			if model == id {
+				return true
+			}
+		}
+		return false
+	}
+	actor.AllowModelName = func(string) bool { return true }
+	return actor
+}
+
+func draft(phrase string, elements ...string) Draft {
+	items := []entity.Item{}
+	for _, id := range elements {
+		items = append(items, entity.Item{Type: entity.ItemElement, Element: id}, entity.Item{Type: entity.ItemBreak})
+	}
+	return Draft{Name: entity.Text{FR: "Test"}, DotPhrase: phrase,
+		Content: entity.Content{Sections: []entity.Section{{ID: "s", Title: entity.Text{FR: "Résultats"}, Content: items}}}}
+}
+
+func TestTheServerDecidesWhichModelsAreRead(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	_, err := fixture.Resolve(ctx, member("u1"), study, []string{"lvef"})
+	require.NoError(t, err)
+	_, err = fixture.Resolve(ctx, limited("PanEcho"), study, []string{"lvef"})
+	require.NoError(t, err)
+	_, err = fixture.Resolve(ctx, limited(), study, []string{"lvef"})
+	require.NoError(t, err)
+	require.Equal(t, "all", fixture.stub.resolved[0]["models"])
+	require.Equal(t, []any{"PanEcho"}, fixture.stub.resolved[1]["models"])
+	require.Equal(t, []any{}, fixture.stub.resolved[2]["models"], "no model is an empty list, never \"all\"")
+	require.Equal(t, "/studies/1.2.3/report-elements/resolve", fixture.stub.resolved[0]["path"])
+	require.Equal(t, "t1", fixture.stub.headers[0].Get("X-Tenant-ID"))
+	require.Equal(t, "Bearer synthetic", fixture.stub.headers[0].Get("Authorization"))
+}
+
+func TestModelAccessFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	fixture.Results = results{accessErr: errors.New(apiError.AccessUnavailable)}
+	_, err := fixture.Resolve(ctx, limited("PanEcho"), study, []string{"lvef"})
+	require.EqualError(t, err, apiError.AccessUnavailable)
+	_, err = fixture.Library(ctx, limited("PanEcho"), "")
+	require.EqualError(t, err, apiError.AccessUnavailable)
+	require.Empty(t, fixture.stub.resolved)
+
+	fixture.Results = results{check: func(string, string) error { return errors.New(apiError.AccessUnavailable) }}
+	_, err = fixture.Resolve(ctx, limited("PanEcho"), study, []string{"lvef"})
+	require.NoError(t, err)
+	require.Equal(t, []any{}, fixture.stub.resolved[0]["models"], "a model that cannot be decided is left out")
+
+	half := limited("PanEcho")
+	half.AllowModelName = nil
+	_, err = fixture.Resolve(ctx, half, study, []string{"lvef"})
+	require.EqualError(t, err, apiError.AccessUnavailable)
+}
+
+func TestLibraryLeavesOutTheModelsOfOtherRoles(t *testing.T) {
+	fixture := newFixture(t)
+	names := func(actor Actor) (string, map[string]any) {
+		raw, err := fixture.Library(context.Background(), actor, "angiogram")
+		require.NoError(t, err)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(raw, &body))
+		out := []string{}
+		for _, model := range body["models"].([]any) {
+			out = append(out, model.(map[string]any)["modelName"].(string))
+		}
+		return strings.Join(out, " "), body
+	}
+	all, _ := names(member("u1"))
+	require.Equal(t, "DeepCORO-JEPA PanEcho echo-sr-measurements", all)
+	some, body := names(limited("PanEcho"))
+	require.Equal(t, "PanEcho echo-sr-measurements", some, "measured values are for every role")
+	require.Len(t, body["concepts"], 2)
+}
+
+func TestAStudyTheUserMayNotReadIsMissing(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.Results = results{hidden: true}
+	_, err := fixture.Resolve(context.Background(), member("u1"), study, []string{"lvef"})
+	require.EqualError(t, err, apiError.MissingRecord)
+	_, err = fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+	require.EqualError(t, err, apiError.MissingRecord)
+	require.Empty(t, fixture.stub.resolved, "study-service is not asked")
+	for _, uid := range []string{"", "../x", "1.2.3/../4", strings.Repeat("1", 65)} {
+		_, err = newFixture(t).Resolve(context.Background(), member("u1"), uid, []string{"lvef"})
+		require.EqualError(t, err, apiError.InvalidPayload, uid)
+	}
+}
+
+func TestRenderFillsTheBuiltInTemplate(t *testing.T) {
+	fixture := newFixture(t)
+	report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{"access": {Option: "right-radial"}})
+	require.NoError(t, err)
+	require.Equal(t, study, report.StudyInstanceUID)
+	require.Equal(t, ".coro", report.Template.DotPhrase)
+	require.Len(t, report.Sections, 4)
+	require.Len(t, report.Pending, 3)
+	require.Equal(t, "IVA", report.Sections[1].Sentences[1].Label.FR)
+	require.Zero(t, fixture.store.audits, "nothing is stored")
+
+	_, err = fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{"access": {Option: "x"}})
+	require.Error(t, err)
+}
+
+func TestRenderRefusesTheValuesOfAnotherStudy(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.stub.study = "9.9.9"
+	_, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+	require.EqualError(t, err, apiError.ReportElementsUnavailable)
+}
+
+func TestStudyServiceWithoutTheRegistry(t *testing.T) {
+	for _, status := range []int{404, 401, 422, 500} {
+		fixture := newFixture(t)
+		fixture.stub.status = status
+		_, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+		require.EqualError(t, err, apiError.ReportElementsUnavailable)
+		_, err = fixture.Create(context.Background(), member("u1"), draft(".mien", "lvef"))
+		require.EqualError(t, err, apiError.ReportElementsUnavailable)
+	}
+}
+
+func TestElementsMustExistWhenTheyAreAdded(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	_, err := fixture.Create(ctx, member("u1"), draft(".mien", "lvef", "old.element"))
+	var unknown *UnknownElementError
+	require.True(t, errors.As(err, &unknown))
+	require.Equal(t, "old.element", unknown.Element)
+
+	// The registry dropped an element since the template was saved: the rest can still be edited.
+	stored := draft(".mien", "old.element")
+	content, _ := json.Marshal(stored.Content)
+	fixture.store.rows[storedID] = repository.Row{ID: storedID, OwnerID: "u1", NameFR: "Test", DotPhrase: ".mien", Version: 4, Content: content}
+	changed := draft(".mien", "old.element", "lvef")
+	changed.Version = 4
+	saved, err := fixture.Update(ctx, member("u1"), storedID, changed)
+	require.NoError(t, err)
+	require.Equal(t, 5, saved.Version)
+	require.Equal(t, 4, fixture.store.expected)
+	report, err := fixture.Render(ctx, member("u1"), storedID, study, nil)
+	require.NoError(t, err)
+	require.Equal(t, "non évalué", report.Sections[0].Sentences[0].Text.FR)
+}
+
+func TestABuiltInDotPhraseIsTaken(t *testing.T) {
+	fixture := newFixture(t)
+	_, err := fixture.Create(context.Background(), member("u1"), draft("CORO", "lvef"))
+	var taken *repository.DotPhraseTakenError
+	require.True(t, errors.As(err, &taken))
+	require.Equal(t, "Coronarographie diagnostique", taken.Name.FR)
+	_, err = fixture.Duplicate(context.Background(), member("u1"), "builtin-coro", entity.Text{FR: "Ma coro"}, ".coro")
+	require.True(t, errors.As(err, &taken))
+	copied, err := fixture.Duplicate(context.Background(), member("u1"), "builtin-coro", entity.Text{FR: "Ma coro"}, ".macoro")
+	require.NoError(t, err)
+	require.Len(t, copied.Content.Sections, 4)
+	require.Equal(t, entity.OriginMine, copied.Origin)
+	require.False(t, copied.Shared)
+}
+
+func TestWhoMayChangeATemplate(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	content, _ := json.Marshal(draft(".x1", "lvef").Content)
+	row := func(shared bool) repository.Row {
+		return repository.Row{ID: storedID, OwnerID: "u1", NameFR: "Test", DotPhrase: ".x1", Version: 1, Shared: shared, Content: content}
+	}
+	fixture.store.rows[storedID] = row(false)
+	forbidden, missing := apiError.ForbiddenAccess, apiError.MissingRecord
+
+	_, err := fixture.Get(ctx, member("u2"), storedID)
+	require.EqualError(t, err, missing, "a private template of another member does not exist")
+	noShare := member("u1")
+	noShare.CanShare = false
+	_, err = fixture.Share(ctx, noShare, storedID, true)
+	require.EqualError(t, err, forbidden)
+	shared, err := fixture.Share(ctx, member("u1"), storedID, true)
+	require.NoError(t, err)
+	require.True(t, shared.Shared)
+
+	seen, err := fixture.Get(ctx, member("u2"), storedID)
+	require.NoError(t, err)
+	require.Equal(t, entity.OriginWorkspace, seen.Origin)
+	require.False(t, seen.CanEdit)
+	require.False(t, seen.CanUnshare)
+	_, err = fixture.Update(ctx, member("u2"), storedID, draft(".x1", "lvef"))
+	require.EqualError(t, err, forbidden)
+	require.EqualError(t, fixture.Delete(ctx, member("u2"), storedID), forbidden)
+	_, err = fixture.Versions(ctx, member("u2"), storedID)
+	require.EqualError(t, err, forbidden)
+	_, err = fixture.Share(ctx, member("u2"), storedID, false)
+	require.EqualError(t, err, forbidden)
+
+	manager := member("u3")
+	manager.CanManage = true
+	_, err = fixture.Update(ctx, manager, storedID, draft(".x1", "lvef"))
+	require.EqualError(t, err, forbidden, "a manager unshares, and does not edit")
+	unshared, err := fixture.Share(ctx, manager, storedID, false)
+	require.NoError(t, err)
+	require.False(t, unshared.Shared)
+	require.Nil(t, unshared.Content)
+	_, err = fixture.Share(ctx, manager, storedID, true)
+	require.EqualError(t, err, missing)
+
+	for _, change := range []func() error{
+		func() error { _, err := fixture.Update(ctx, member("u1"), "builtin-coro", draft(".x2")); return err },
+		func() error { _, err := fixture.Share(ctx, manager, "builtin-coro", false); return err },
+		func() error { return fixture.Delete(ctx, member("u1"), "builtin-coro") },
+	} {
+		require.EqualError(t, change(), forbidden, "built-in templates are read-only")
+	}
+	require.EqualError(t, fixture.Delete(ctx, member("u1"), otherID), missing)
+	require.EqualError(t, fixture.Delete(ctx, member("u1"), "x'"), missing)
+
+	require.NoError(t, fixture.Delete(ctx, member("u1"), storedID))
+	actions := []string{}
+	for _, event := range fixture.log.events {
+		actions = append(actions, event.UserID+" "+event.Action)
+	}
+	require.Equal(t, []string{"u1 shared", "u3 unshared", "u1 deleted"}, actions)
+}
+
+func TestNoChangeWithoutItsAuditEvent(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.log.err = errors.New("outbox")
+	_, err := fixture.Create(context.Background(), member("u1"), draft(".x1", "lvef"))
+	require.EqualError(t, err, apiError.ReportTemplateAuditUnavailable)
+	fixture.Audit = nil
+	_, err = fixture.Create(context.Background(), member("u1"), draft(".x1", "lvef"))
+	require.EqualError(t, err, apiError.ReportTemplateAuditUnavailable)
+	require.Empty(t, fixture.store.rows)
+}
+
+func TestEveryMethodNeedsThePermission(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	for want, actor := range map[string]Actor{apiError.ForbiddenAccess: {TenantID: "t1", UserID: "u1"}, apiError.UnauthorizedAccess: {UserID: "u1", CanUse: true}} {
+		errs := []error{fixture.Delete(ctx, actor, storedID)}
+		add := func(_ any, err error) { errs = append(errs, err) }
+		add(fixture.List(ctx, actor))
+		add(fixture.Get(ctx, actor, "builtin-coro"))
+		add(fixture.Create(ctx, actor, draft(".x1")))
+		add(fixture.Duplicate(ctx, actor, "builtin-coro", entity.Text{FR: "a"}, ".x1"))
+		add(fixture.Update(ctx, actor, storedID, draft(".x1")))
+		add(fixture.Share(ctx, actor, storedID, true))
+		add(fixture.Versions(ctx, actor, storedID))
+		add(fixture.Library(ctx, actor, ""))
+		add(fixture.Resolve(ctx, actor, study, []string{"lvef"}))
+		add(fixture.Render(ctx, actor, "builtin-coro", study, nil))
+		for index, err := range errs {
+			require.EqualError(t, err, want, index)
+		}
+	}
+	require.Empty(t, fixture.stub.headers)
+}
+
+func TestListHasTheBuiltInTemplatesWithoutContent(t *testing.T) {
+	templates, err := newFixture(t).List(context.Background(), member("u1"))
+	require.NoError(t, err)
+	require.Len(t, templates, 1)
+	require.Equal(t, entity.OriginBuiltIn, templates[0].Origin)
+	require.Nil(t, templates[0].Content)
+	require.False(t, templates[0].CanEdit)
+}
+
+// The registry may answer from a run of another version than the configured one.
+func TestAValueOfAVersionTheRoleMayNotSeeIsNotShown(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	fixture.Results = results{check: func(name, version string) error {
+		if name == "DeepCORO-JEPA" && version != "2.2.9" { // the stored run is a 2.2.8
+			return errors.New(apiError.ForbiddenAccess)
+		}
+		return nil
+	}}
+	raw, err := fixture.Resolve(ctx, limited("DeepCORO-JEPA"), study, []string{"deepcoro-jepa.vessel.lad"})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "IVA proximale")
+	require.NotContains(t, string(raw), "2.2.8")
+	require.NotContains(t, string(raw), "alternatives", "they carry the source of other runs")
+	require.Contains(t, string(raw), "deepcoro-jepa.vessel.lad")
+	report, err := fixture.Render(ctx, limited("DeepCORO-JEPA"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, entity.SentenceNotAssessed, report.Sections[1].Sentences[1].State)
+	require.Contains(t, report.Sections[1].Sentences[1].Text.FR, "non évalué")
+}

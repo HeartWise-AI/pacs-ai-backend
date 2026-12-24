@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	iamEntity "api-pacs/module/iam/domain/entity"
+	reportTemplate "api-pacs/module/reporttemplate/domain/entity"
 )
 
 // Permission identifiers. They are stored in Firestore and returned to the
@@ -33,7 +34,24 @@ const (
 	// research cohorts: pseudonymised JSON Lines of the AI outputs of any
 	// exam of the workspace (docs/research-cohorts.md).
 	PermResearchCohorts = "research.cohorts"
+	// PermReportTemplatesUse allows writing reports with templates and having
+	// one's own (docs/report-templates.md).
+	PermReportTemplatesUse = "report_templates.use"
+	// PermReportTemplatesShare allows sharing one's own templates with the workspace.
+	PermReportTemplatesShare = "report_templates.share"
+	// PermReportTemplatesManage allows unsharing a template of another member.
+	PermReportTemplatesManage = "report_templates.manage"
 )
+
+// The report template permissions are in the catalog only while the feature is
+// on (REPORT_TEMPLATES_ENABLED): using and sharing for every account, managing
+// for OWNER, ADMIN and the custom roles that grant it.
+func reportTemplatePermissions() (baseline, grantable []string) {
+	if !reportTemplate.Enabled() {
+		return nil, nil
+	}
+	return []string{PermReportTemplatesUse, PermReportTemplatesShare}, []string{PermReportTemplatesManage}
+}
 
 // BaselinePermissions are held by every OWNER, ADMIN and USER account.
 var BaselinePermissions = []string{PermModelsUse, PermFeedbackVote}
@@ -64,19 +82,24 @@ const (
 
 // AllPermissions returns the full catalog, baseline first.
 func AllPermissions() []string {
-	all := make([]string, 0, len(BaselinePermissions)+len(GrantablePermissions))
+	reportBaseline, reportGrantable := reportTemplatePermissions()
+	all := make([]string, 0, len(BaselinePermissions)+len(GrantablePermissions)+len(reportBaseline)+len(reportGrantable))
 	all = append(all, BaselinePermissions...)
-	return append(all, GrantablePermissions...)
+	all = append(all, reportBaseline...)
+	all = append(all, GrantablePermissions...)
+	return append(all, reportGrantable...)
 }
 
 // IsBaselinePermission reports whether every known account holds permission.
 func IsBaselinePermission(permission string) bool {
-	return contains(BaselinePermissions, permission)
+	baseline, _ := reportTemplatePermissions()
+	return contains(BaselinePermissions, permission) || contains(baseline, permission)
 }
 
 // IsGrantablePermission reports whether a custom role may grant permission.
 func IsGrantablePermission(permission string) bool {
-	return contains(GrantablePermissions, permission)
+	_, grantable := reportTemplatePermissions()
+	return contains(GrantablePermissions, permission) || contains(grantable, permission)
 }
 
 func contains(values []string, value string) bool {
@@ -225,7 +248,8 @@ func ForRole(role string, custom *CustomRole) Access {
 		}
 		access.AllModels = true
 	case iamEntity.UserRole:
-		for _, permission := range BaselinePermissions {
+		reportBaseline, _ := reportTemplatePermissions()
+		for _, permission := range append(append([]string{}, BaselinePermissions...), reportBaseline...) {
 			access.permissions[permission] = struct{}{}
 		}
 		access.AllModels = true

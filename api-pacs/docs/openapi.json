@@ -67,6 +67,752 @@
     }
   ],
   "paths": {
+    "/report-templates": {
+      "get": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "List report templates",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The user's templates, those shared in the workspace and the built-in ones, without content.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ReportTemplate"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Create a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Private until shared.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportTemplateDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ReportTemplate"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "409": {
+            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-templates/{templateId}": {
+      "get": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Get a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. With its content.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ReportTemplate"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Save a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Owner only. version is the version that was edited.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportTemplateDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ReportTemplate"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "409": {
+            "description": "REPORT_DOT_PHRASE_TAKEN, or REPORT_TEMPLATE_CHANGED when another version was saved since"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Delete a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Owner only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-templates/{templateId}/sharing": {
+      "put": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Share or unshare a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The owner shares with report_templates.share and unshares; report_templates.manage unshares anybody's.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "shared"
+                ],
+                "properties": {
+                  "shared": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ReportTemplate"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "409": {
+            "description": "REPORT_DOT_PHRASE_TAKEN"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-templates/{templateId}/duplicate": {
+      "post": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Duplicate a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Copies any template the user may read into a private one.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "dotPhrase"
+                ],
+                "properties": {
+                  "name": {
+                    "$ref": "#/components/schemas/ReportText"
+                  },
+                  "dotPhrase": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ReportTemplate"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "409": {
+            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-templates/{templateId}/versions": {
+      "get": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Saved versions of a report template",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Owner only. The last 20, newest first, with content.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-templates/{templateId}/render": {
+      "post": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Fill a report template for one study",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. Reads the stored results; runs no model, uses no language model, stores nothing and writes nothing to the exam. Each sentence carries its source. pending lists the questions still to ask: call again with their answers.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "UUID, or the id of a built-in template (builtin-coro)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "studyInstanceUID"
+                ],
+                "properties": {
+                  "studyInstanceUID": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "answers": {
+                    "type": "object",
+                    "description": "By question id. Exactly one of option, text and skipped.",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "option": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string",
+                          "maxLength": 600
+                        },
+                        "skipped": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/FilledReport"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID: an answer that is not to a question of the template"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or ACCESS_UNAVAILABLE"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-elements": {
+      "get": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Report element library",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The registry of study-service, without the models the user's role may not see.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "modality",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or ACCESS_UNAVAILABLE"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
+    "/report-elements/studies/{studyInstanceUID}/resolve": {
+      "post": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Values of report elements for one study",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. api-pacs sends the models the user's role may see; a request that names models is refused.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "studyInstanceUID",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "elements"
+                ],
+                "properties": {
+                  "elements": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorklistBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/WorklistUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/WorklistForbidden"
+          },
+          "404": {
+            "description": "Not found, or not readable by the user"
+          },
+          "503": {
+            "description": "REPORT_ELEMENTS_UNAVAILABLE or ACCESS_UNAVAILABLE"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          }
+        }
+      }
+    },
     "/ecs/logs": {
       "get": {
         "tags": ["elasticsearch"],
@@ -2475,10 +3221,11 @@
                         "workspace.manage",
                         "studies.upload",
                         "uploads.view_all",
-                        "research.cohorts"
+                        "research.cohorts",
+                        "report_templates.manage"
                       ]
                     },
-                    "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
+                    "description": "Baseline permissions (models.use, feedback.vote; with REPORT_TEMPLATES_ENABLED, report_templates.use and report_templates.share) are accepted and ignored; unknown ones are rejected."
                   },
                   "allModels": {
                     "type": "boolean"
@@ -2632,10 +3379,11 @@
                         "workspace.manage",
                         "studies.upload",
                         "uploads.view_all",
-                        "research.cohorts"
+                        "research.cohorts",
+                        "report_templates.manage"
                       ]
                     },
-                    "description": "Baseline permissions (models.use, feedback.vote) are accepted and ignored; unknown ones are rejected."
+                    "description": "Baseline permissions (models.use, feedback.vote; with REPORT_TEMPLATES_ENABLED, report_templates.use and report_templates.share) are accepted and ignored; unknown ones are rejected."
                   },
                   "allModels": {
                     "type": "boolean"
@@ -5100,6 +5848,355 @@
   },
   "components": {
     "schemas": {
+      "ReportText": {
+        "type": "object",
+        "properties": {
+          "fr": {
+            "type": "string"
+          },
+          "en": {
+            "type": "string"
+          }
+        },
+        "description": "A text in French and English. When one is empty the other is shown."
+      },
+      "ReportCondition": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "element": {
+            "type": "string"
+          },
+          "is": {
+            "type": "string",
+            "enum": [
+              "assessed",
+              "not_assessed"
+            ]
+          }
+        },
+        "description": "question and in (option ids), or element and is."
+      },
+      "ReportTemplateContent": {
+        "type": "object",
+        "properties": {
+          "sections": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "hidden": {
+                  "type": "boolean"
+                },
+                "content": {
+                  "type": "array",
+                  "maxItems": 80,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "text",
+                          "element",
+                          "question",
+                          "break"
+                        ]
+                      },
+                      "text": {
+                        "$ref": "#/components/schemas/ReportText"
+                      },
+                      "element": {
+                        "type": "string"
+                      },
+                      "question": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "showIf": {
+                  "$ref": "#/components/schemas/ReportCondition"
+                },
+                "ifNoResult": {
+                  "type": "string",
+                  "enum": [
+                    "not_assessed",
+                    "omit",
+                    "ask"
+                  ]
+                }
+              }
+            }
+          },
+          "questions": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "options": {
+                  "type": "array",
+                  "maxItems": 12,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "$ref": "#/components/schemas/ReportText"
+                      }
+                    }
+                  }
+                },
+                "onlyIf": {
+                  "$ref": "#/components/schemas/ReportCondition"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ReportTemplateDraft": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/ReportText"
+          },
+          "dotPhrase": {
+            "type": "string",
+            "pattern": "^\\.[a-z][a-z0-9-]{1,31}$"
+          },
+          "examType": {
+            "type": "string"
+          },
+          "content": {
+            "$ref": "#/components/schemas/ReportTemplateContent"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportTemplate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "mine",
+              "workspace",
+              "builtin"
+            ]
+          },
+          "name": {
+            "$ref": "#/components/schemas/ReportText"
+          },
+          "dotPhrase": {
+            "type": "string"
+          },
+          "examType": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "fr",
+                "en"
+              ]
+            }
+          },
+          "content": {
+            "$ref": "#/components/schemas/ReportTemplateContent"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canUnshare": {
+            "type": "boolean"
+          }
+        }
+      },
+      "FilledReport": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "object"
+          },
+          "studyInstanceUID": {
+            "type": "string"
+          },
+          "renderedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "sentences": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "$ref": "#/components/schemas/ReportText"
+                      },
+                      "text": {
+                        "$ref": "#/components/schemas/ReportText"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "written",
+                          "not_assessed",
+                          "to_complete",
+                          "not_specified"
+                        ]
+                      },
+                      "predicted": {
+                        "type": "boolean"
+                      },
+                      "untranslated": {
+                        "type": "boolean"
+                      },
+                      "source": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "model",
+                              "measured",
+                              "rule",
+                              "question",
+                              "text"
+                            ]
+                          },
+                          "element": {
+                            "type": "string"
+                          },
+                          "modelName": {
+                            "type": "string"
+                          },
+                          "modelVersion": {
+                            "type": "string"
+                          },
+                          "jobId": {
+                            "type": "string"
+                          },
+                          "completedAt": {
+                            "type": "string"
+                          },
+                          "rule": {
+                            "$ref": "#/components/schemas/ReportText"
+                          },
+                          "derivedFrom": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "question": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "cautions": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/ReportText"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "element": {
+                  "type": "string"
+                },
+                "label": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "reason": {
+                  "$ref": "#/components/schemas/ReportText"
+                }
+              }
+            }
+          }
+        }
+      },
       "ResearchCohort": {
         "type": "object",
         "properties": {

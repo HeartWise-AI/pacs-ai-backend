@@ -159,3 +159,20 @@ func TestResearchCohortsPermissionIsGrantableAndHeldByOwnerAndAdminOnly(t *testi
 		"results.view_all does not imply research.cohorts")
 	require.True(t, ForRole(iamEntity.UserRole, &CustomRole{Permissions: []string{PermResearchCohorts}}).Has(PermResearchCohorts))
 }
+
+func TestReportTemplatePermissionsAreInTheCatalogOnlyWhileTheFeatureIsOn(t *testing.T) {
+	all := []string{PermReportTemplatesUse, PermReportTemplatesShare, PermReportTemplatesManage}
+	for _, permission := range all {
+		require.False(t, ForRole(iamEntity.OwnerRole, nil).Has(permission))
+		require.NotContains(t, AllPermissions(), permission)
+	}
+	t.Setenv("REPORT_TEMPLATES_ENABLED", "true")
+	user := ForRole(iamEntity.UserRole, nil)
+	require.Equal(t, []string{PermModelsUse, PermFeedbackVote, PermReportTemplatesUse, PermReportTemplatesShare}, user.PermissionList())
+	require.True(t, ForRole(iamEntity.UserRole, &CustomRole{Permissions: []string{PermReportTemplatesManage}}).Has(PermReportTemplatesManage))
+	for _, role := range []string{iamEntity.OwnerRole, iamEntity.AdminRole} {
+		require.Subset(t, ForRole(role, nil).PermissionList(), all)
+	}
+	require.Empty(t, ForRole("UNKNOWN", nil).PermissionList())
+	require.Len(t, AllPermissions(), 17)
+}

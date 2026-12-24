@@ -31,6 +31,8 @@ import (
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	accessEntity "api-pacs/module/access/domain/entity"
+	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
+	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
 )
 
 // ChiRouterInterface declares methods for the chi router
@@ -254,6 +256,38 @@ func mountResearchCohortRoutes(
 	})
 }
 
+// mountReportTemplateRoutes exposes the report templates and the report elements
+// to users who accepted the policies and hold report_templates.use. It mounts
+// nothing unless REPORT_TEMPLATES_ENABLED is true: the routes answer 404. See
+// docs/report-templates.md.
+func mountReportTemplateRoutes(
+	r chi.Router,
+	authenticate func(http.Handler) http.Handler,
+	acceptPolicy func(http.Handler) http.Handler,
+	useTemplates func(http.Handler) http.Handler,
+	handlers reportTemplateREST.Handlers,
+) {
+	if !reportTemplateEntity.Enabled() {
+		return
+	}
+	r.Group(func(r chi.Router) {
+		r.Use(authenticate)
+		r.Use(acceptPolicy)
+		r.Use(useTemplates)
+		r.Get("/report-templates", handlers.List)
+		r.Post("/report-templates", handlers.Create)
+		r.Get("/report-templates/{templateId}", handlers.Get)
+		r.Put("/report-templates/{templateId}", handlers.Update)
+		r.Delete("/report-templates/{templateId}", handlers.Delete)
+		r.Put("/report-templates/{templateId}/sharing", handlers.Share)
+		r.Post("/report-templates/{templateId}/duplicate", handlers.Duplicate)
+		r.Get("/report-templates/{templateId}/versions", handlers.Versions)
+		r.Post("/report-templates/{templateId}/render", handlers.Render)
+		r.Get("/report-elements", handlers.Library)
+		r.Post("/report-elements/studies/{studyInstanceUID}/resolve", handlers.Resolve)
+	})
+}
+
 type userMemberGuards struct {
 	invite       func(http.Handler) http.Handler
 	manage       func(http.Handler) http.Handler
@@ -326,6 +360,7 @@ func (router *router) InitRouter() *chi.Mux {
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
 	inferencePredictionsController := interfaces.ServiceContainer().RegisterInferenceRESTPredictionsController()
 	researchCohortController := interfaces.ServiceContainer().RegisterResearchCohortController(inferencePredictionsController)
+	reportTemplateController := interfaces.ServiceContainer().RegisterReportTemplateController()
 	leadCommandController := interfaces.ServiceContainer().RegisterLeadRESTCommandController()
 	orchestratorController := interfaces.ServiceContainer().RegisterOrchestratorRESTController()
 	orthancProxy := interfaces.ServiceContainer().RegisterOrthancProxy()
@@ -573,6 +608,15 @@ func (router *router) InitRouter() *chi.Mux {
 					},
 				)
 			})
+
+			// report template module (off by default)
+			mountReportTemplateRoutes(
+				r,
+				iamMiddleware.TokenSessionAuthGuard,
+				iamMiddleware.PolicyAcceptanceGuard,
+				iamMiddleware.RequirePermission(accessEntity.PermReportTemplatesUse),
+				reportTemplateController.Handlers(),
+			)
 
 			r.Route("/internal", func(r chi.Router) {
 				// Sign-in handoff minted by CardioAgent's backend (service token,
