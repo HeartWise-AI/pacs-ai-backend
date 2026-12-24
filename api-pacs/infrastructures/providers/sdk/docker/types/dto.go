@@ -54,6 +54,9 @@ type Config struct {
 	Network            string
 	GPUDefaultUUID     string
 	GPUAssignmentsJSON string
+	// ModelMemoryLimitGiB is the host memory limit of a model container, a
+	// whole number of GiB. Empty selects the default.
+	ModelMemoryLimitGiB string
 }
 
 type CreateContainer struct {

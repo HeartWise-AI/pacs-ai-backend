@@ -857,7 +857,7 @@ Add disk-usage monitoring (§10.4) to avoid hitting this state.
 ```bash
 docker compose logs --tail=200 <model-service>
 ```
-Common causes: GPU driver mismatch, missing weights, OOM.
+Common causes: GPU driver mismatch, missing weights, OOM (see [the memory limit](#memory-limit-of-model-containers)).
 
 ### 12.5 Remote PACS unreachable
 1. `echoscu` from host (section 7.4).
@@ -1086,6 +1086,8 @@ docker compose images > pacs-ai-versions.txt
 | `INFERENCE_USER_MAX_QUEUED_EXECUTIONS` | optional | `50` | Safety cap on active queued runs (viewer model runs, manual reprocessing) per tenant/user; independent of the interactive cap |
 | `INFERENCE_USER_RESERVATION_TTL_SECONDS` | optional | `7200` | Recovery TTL for an active reservation that never receives a terminal outcome |
 | `INFERENCE_USER_QUOTA_TENANT_OVERRIDES_JSON` | optional | empty | JSON object keyed by tenant ID; supports `windowSeconds`, `allowance`, `maxConcurrentExecutions`, `maxQueuedExecutions`, and `reservationTtlSeconds` |
+| **Model containers** | | | |
+| `MODEL_CONTAINER_MEMORY_LIMIT_GIB` | optional; set it on a host with 128 GB of RAM or less | `64` | Host memory (not GPU memory) one model container may use, in whole GiB from 4 to 1024. See [Memory limit of model containers](#memory-limit-of-model-containers) |
 | **Request and input safety** | | | |
 | `API_MAX_REQUEST_BODY_BYTES` | optional | `16777216` | Hard body limit for regular `/v1` API requests |
 | `INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES` | optional | `1048576` | Stricter JSON body limit for direct model predictions |
@@ -1120,6 +1122,43 @@ tenant-scoped identifiers. When `REGISTRATION_TRUSTED_PROXY_CIDRS` is empty or
 the direct peer is outside those networks, api-pacs ignores `X-Real-IP` and
 uses the socket peer address. Throttled requests return
 `REGISTRATION_RATE_LIMITED`, HTTP 429, and a `Retry-After` header in seconds.
+
+#### Memory limit of model containers
+
+Set `MODEL_CONTAINER_MEMORY_LIMIT_GIB` in `api-pacs/.env` and recreate api-pacs. A container that passes its limit is
+killed, so one model cannot take the host down. Stay at or under half of the host's RAM: 24 on a host with 64 GB, 48 with
+128 GB. The limit is per container, and several models can run at once.
+
+At start api-pacs logs `[docker] host memory limit of a model container: N GiB`, and a `WARNING` when N is over half of the
+host's RAM. It does not start with an invalid value.
+
+api-pacs applies the limit when it creates a model container: a registration, a switch to another version, or a move to
+another GPU. A running container is not changed, nor one recreated by other means (a script, `docker run`). At a switch or
+a move the log names the rule that applied:
+
+| Limit of the active container | Limit of the new one |
+|---|---|
+| none | the setting |
+| equal to the setting | the setting |
+| chosen by api-pacs (label `ai.heartwise.pacs.memory-limit`) | the setting |
+| 16 GiB without that label: the fixed limit of earlier versions | the setting |
+| anything else: set by an operator | kept, higher or lower |
+
+To bring a running container to the setting without a restart, give it that value. It keeps following the setting:
+
+```bash
+docker update --memory 64g --memory-swap 64g <container>
+```
+
+To give one model a limit of its own, use another value than the setting. To end that, update the container to the setting;
+later switches follow it again. Swap is always made equal to memory, also for a limit that is kept. When the container
+itself is gone, its own limit is gone with it: the model gets the setting, and the update must be repeated.
+
+To see whether a container reached its limit (`true` also when only a process inside was killed):
+
+```bash
+docker inspect -f '{{.State.OOMKilled}} {{.HostConfig.Memory}}' <container>
+```
 
 ### Adaptive login rollout and failure behavior
 
