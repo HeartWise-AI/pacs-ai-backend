@@ -414,3 +414,20 @@ def test_every_segment_and_finding_of_the_class_mapping_is_known():
     assert {f"{g}_{suffix}" for g in NAMES for suffix, *_ in FINDINGS.values()} == {k for k, v in CLASS_MAPPING.items() if "threshold" in v}
     with pytest.raises(ResultError):
         CustomPredictionService.report_html(None)
+
+
+# DeepCORO-JEPA 2.2.10 changed its words (rules fr6) in the shared final_reading.py. This report stays on fr3.
+@pytest.mark.parametrize("estimate, factor, number, words, french", [
+    (28.0, 2.0, "~30%", "mild to moderate ~30%", "légère à modérée ~30 %"),
+    (30.0, 0.4, "~30%", "moderate ~30%", "modérée ~30 %"), (47.0, 0.4, "~50%", "moderate ~50%", "modérée ~50 %"),
+    (42.0, 2.0, "~40%", "moderate to severe ~40%", "modérée à sévère ~40 %"),
+    (50.0, 0.4, "~50%", "intermediate ~50%", "intermédiaire ~50 %"), (68.0, 0.4, "~65%", "intermediate ~65%", "intermédiaire ~65 %"),
+    (88.0, 2.0, "~90%", "severe ~90%", "sévère ~90 %"), (92.0, 2.0, "~90%", "critical ~90%", "critique ~90 %"),
+    (99.0, 2.0, "~90%", "critical ~90%", "critique ~90 %")])
+def test_the_scale_of_deepcoro_jepa_2_2_10_does_not_reach_this_report(estimate, factor, number, words, french):
+    result = stored(mid_lad_stenosis=estimate, mid_lad_stenosis_binary=factor)
+    html, page = (CustomPredictionService.report_html(result, lang) for lang in ("en", "fr"))
+    assert f"mid LAD {words}." in reading(html) and f"IVA moyenne {french}." in reading(page)
+    assert f'<td class="num">{number}</td>' in table_row(html, "Mid LAD")
+    assert ">Flagged<" not in html and "flagged by the model" not in html and "display_severity" not in json.dumps(result)
+    assert "1–69%</span>" in html and "</i>Severe: flagged and ≥70%</span>" in html and "(fr3)" in html

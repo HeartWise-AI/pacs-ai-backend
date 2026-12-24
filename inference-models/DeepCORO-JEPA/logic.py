@@ -77,8 +77,9 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
-# 2.2.9: below ~50% mild, ~50-65% moderate, from 70% severe (left main from 50%); predicted FFR/iFR on its own line
-FINAL_READING_RULES = "fr5"
+# 2.2.10: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main 50-69 significant); a flag on
+# possible lesions; predicted FFR/iFR on its own line
+FINAL_READING_RULES = "fr6"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -349,7 +350,7 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def add_final_reading(preds: dict, enabled: Optional[bool] = None) -> None:
-        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance; 2.2.9 also
+        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance; 2.2.10 also
         writes the word of each displayed segment, `display_severity`."""
         enabled = CustomPredictionService.final_reading_enabled() if enabled is None else enabled
         if preds.get("severe_chance_calibration") and enabled:
@@ -763,7 +764,7 @@ class CustomPredictionService(BasePredictionService):
             text += (f" Not imaged ({NOT_ASSESSED_REASON[check['not_assessed_side']]}): "
                      + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS) + ".")
         p = preds.get("lad_physiology")
-        if p and p.get("assessed") is not False and reading["rules"] not in PHYSIOLOGY_RULES:  # from fr5 a line of the reading
+        if p and p.get("assessed") is not False and reading["rules"] not in PHYSIOLOGY_RULES:  # from fr6 a line of the reading
             call = lambda k: "abnormal" if p[f"{k}_abnormal"] else "normal"
             text += f" LAD FFR predicted {call('ffr')}, iFR predicted {call('ifr')}."
         for name, label in LESION_NAMES.items() if "lesion_thresholds" in preds else ():

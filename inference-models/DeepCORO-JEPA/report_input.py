@@ -20,7 +20,7 @@ and per displayed segment `display_state` (severe / possible / not_flagged, chec
 display and the significant flag) and `p_severe_calibrated` (a probability).
 2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
 final_reading.py builds from the checked segments, side check and dominance.
-2.2.9 (rules fr5) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way.
+2.2.10 (rules fr6) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way.
 """
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool =
 
 
 def _display_severity(preds: dict) -> None:
-    """2.2.9: the word of each displayed segment follows its state and its shown %. Rules before fr5 have none. Without a
+    """2.2.10: the word of each displayed segment follows its shown %. Rules before fr6 have none. Without a
     final reading, the words are optional but all of them must be right."""
     segs, reading = preds["segments"], preds.get("final_reading")
     if reading is None:
