@@ -312,6 +312,8 @@ Only prediction and explicit load calls count as model activity. Documentation, 
 
 Inference Model exposes port `80` served by a reverse proxy (Nginx for this example). See `nginx.conf` for the configuration.
 
+Keep `proxy_read_timeout` and `proxy_send_timeout` at 300 seconds or more in every proxied location: api-pacs waits that long for a prediction, and the default of nginx is 60. A contract test checks it.
+
 By default, the `/api` path prefix is reserved for the API service served in port `8000`.
 
 When serving a web app (during a WEBAPP output mode), the `/app` path prefix can be configured and used (recommended port range to use: `7000` to `7999`).
@@ -329,3 +331,7 @@ The Inference Model supports the following output modes:
 - `PDF`: Return a PDF file that can be used to display the result.
 
 The client can know the supported output modes from the `supportedOutputModes` field in the `GET /model-info` endpoint response.
+
+## Changelog
+
+- Unreleased: nginx waits 300 seconds for a prediction, as long as api-pacs does, instead of the default 60. A model copied from an older template needs the two `proxy_*_timeout` lines.

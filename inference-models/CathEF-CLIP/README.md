@@ -72,6 +72,9 @@ is refused with 422 (`INVALID_RESULT`); a body over 64 KB is refused with 413.
 
 ## Changelog
 
+- 1.0.7: nginx waits 300 seconds for a prediction, as long as api-pacs and study-service do, instead of the default 60. A
+  large study that took longer was answered 504 while the model was still computing. No change to weights,
+  preprocessing, predictions, thresholds or reports.
 - 1.0.6: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.
 - 1.0.5: release-only version bump to publish the existing reviewed CathEF-CLIP artifact through the
   model catalog ingestion pipeline. No change to weights, preprocessing, predictions, or reports.

@@ -4,6 +4,7 @@ import configparser
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -40,6 +41,43 @@ def active_nginx_listeners(config: str) -> list[str]:
             continue
         listeners.append(active_line.removeprefix("listen ").removesuffix(";").strip())
     return listeners
+
+
+def proxied_locations(config: str) -> list[tuple[str, dict[str, str]]]:
+    """Each block with a proxy_pass, with the simple directives that apply there (inherited ones included)."""
+    config = re.sub(r"#[^\n]*", "", config)
+    blocks, found = [("", {})], []
+    for text, end in re.findall(r"([^;{}]*)([;{}])", config):
+        words = text.split()
+        if words[:1] == ["include"] and words[1:] != ["/etc/nginx/mime.types"]:
+            raise ValueError(f"{' '.join(words)}: the content of this file is not checked; write it in nginx.conf")
+        if end == "{":
+            blocks.append((" ".join(words), dict(blocks[-1][1], proxy_pass=None)))
+        elif end == "}":
+            name, directives = blocks.pop()
+            if directives.get("proxy_pass"):
+                found.append((name, directives))
+        elif words:
+            blocks[-1][1][words[0]] = " ".join(words[1:])
+    return found
+
+
+def nginx_seconds(value: str) -> int:
+    match = re.fullmatch(r"(\d+)(s|m|h)?", value)
+    if match is None:
+        raise ValueError(f"unexpected nginx time {value!r}")
+    return int(match[1]) * {None: 1, "s": 1, "m": 60, "h": 3600}[match[2]]
+
+
+def platform_prediction_seconds() -> int:
+    """How long api-pacs waits for a prediction. study-service waits as long when it calls a model directly
+    (INFERENCE_TIMEOUT in cardio-agent, study-service/src/services/inference_runner.py)."""
+    source = (REPOSITORY_ROOT / "api-pacs/infrastructures/providers/api/dockerinference/dockerinference.go").read_text(
+        encoding="utf-8")
+    match = re.search(r"var predictionClient = &http\.Client\{\s*Timeout: (\d+) \* time\.Minute,", source)
+    if match is None:
+        raise ValueError("the timeout of predictionClient was not found in dockerinference.go")
+    return int(match[1]) * 60
 
 
 def exposed_docker_ports(dockerfile: str) -> list[str]:
@@ -486,6 +524,33 @@ class ModelResourceContractTests(unittest.TestCase):
             with self.subTest(model=str(model_root.relative_to(REPOSITORY_ROOT))):
                 nginx_config = nginx_path.read_text(encoding="utf-8")
                 self.assertEqual(["80"], active_nginx_listeners(nginx_config))
+
+    def test_nginx_waits_as_long_as_the_platform_for_a_prediction(self):
+        """Without these directives nginx answers 504 after 60 seconds while the model is still computing: a study of
+        35 videos failed that way on 2026-12-23."""
+        expected = platform_prediction_seconds()
+        self.assertGreaterEqual(expected, 300)
+        configs = [TEMPLATE_ROOT / "nginx.conf",
+                   *(manifest.parents[1] / "nginx.conf" for manifest in discover_model_manifests()[1:])]
+        self.assertEqual(set((REPOSITORY_ROOT / "inference-models").glob("**/nginx.conf")), set(configs[1:]))
+        for path in configs:
+            locations = proxied_locations(path.read_text(encoding="utf-8"))
+            with self.subTest(path.relative_to(REPOSITORY_ROOT).as_posix()):
+                self.assertTrue(locations, "no location with proxy_pass")
+                for location, directives in locations:
+                    for name in ("proxy_read_timeout", "proxy_send_timeout"):
+                        self.assertGreaterEqual(nginx_seconds(directives.get(name, "60s")), expected,
+                                                f"{location}: {name}")
+
+    def test_an_nginx_include_that_the_timeout_test_cannot_read_is_refused(self):
+        location = "location /api/ { proxy_pass http://localhost:8000/; proxy_read_timeout 300s; }"
+        self.assertEqual(["location /api/"], [name for name, _ in proxied_locations(
+            f"http {{ include /etc/nginx/mime.types; # include other.conf;\n server {{ {location} }} }}")])
+        for include in ("include conf.d/*.conf;", "include /etc/nginx/proxy_params;"):
+            for config in (f"http {{ {include} server {{ {location} }} }}",
+                           f"http {{ server {{ {location.replace('}', include + ' }')} }} }}"):
+                with self.subTest(config), self.assertRaisesRegex(ValueError, "include"):
+                    proxied_locations(config)
 
     def test_braingpt_dockerfile_exposes_backend_proxy_port(self):
         dockerfile = REPOSITORY_ROOT / "inference-models" / "BrainGPT_v1" / "Dockerfile"
