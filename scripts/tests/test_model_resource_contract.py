@@ -49,6 +49,8 @@ def proxied_locations(config: str) -> list[tuple[str, dict[str, str]]]:
     blocks, found = [("", {})], []
     for text, end in re.findall(r"([^;{}]*)([;{}])", config):
         words = text.split()
+        if words[:1] == ["include"] and words[1:] != ["/etc/nginx/mime.types"]:
+            raise ValueError(f"{' '.join(words)}: the content of this file is not checked; write it in nginx.conf")
         if end == "{":
             blocks.append((" ".join(words), dict(blocks[-1][1], proxy_pass=None)))
         elif end == "}":
@@ -539,6 +541,16 @@ class ModelResourceContractTests(unittest.TestCase):
                     for name in ("proxy_read_timeout", "proxy_send_timeout"):
                         self.assertGreaterEqual(nginx_seconds(directives.get(name, "60s")), expected,
                                                 f"{location}: {name}")
+
+    def test_an_nginx_include_that_the_timeout_test_cannot_read_is_refused(self):
+        location = "location /api/ { proxy_pass http://localhost:8000/; proxy_read_timeout 300s; }"
+        self.assertEqual(["location /api/"], [name for name, _ in proxied_locations(
+            f"http {{ include /etc/nginx/mime.types; # include other.conf;\n server {{ {location} }} }}")])
+        for include in ("include conf.d/*.conf;", "include /etc/nginx/proxy_params;"):
+            for config in (f"http {{ {include} server {{ {location} }} }}",
+                           f"http {{ server {{ {location.replace('}', include + ' }')} }} }}"):
+                with self.subTest(config), self.assertRaisesRegex(ValueError, "include"):
+                    proxied_locations(config)
 
     def test_braingpt_dockerfile_exposes_backend_proxy_port(self):
         dockerfile = REPOSITORY_ROOT / "inference-models" / "BrainGPT_v1" / "Dockerfile"

@@ -1,3 +1,5 @@
+> **Unreleased (the published 1.5.3 does not have it):** nginx waits 300 seconds for a prediction, as long as api-pacs does, instead of the default 60.
+
 > **Version 1.5.3: release packaging only, same code and output as 1.5.2.** Weights are pinned to
 > google/medgemma-1.5-4b-it@91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b and verified by sha256 at build time
 > (download_model.py, BuildKit `hf_token` secret); model_info.json carries the release provenance.
