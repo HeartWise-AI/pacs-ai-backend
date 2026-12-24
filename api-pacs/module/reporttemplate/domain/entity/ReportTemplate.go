@@ -129,6 +129,9 @@ type Question struct {
 	Label   Text       `json:"label"`
 	Options []Option   `json:"options"`
 	OnlyIf  *Condition `json:"onlyIf,omitempty"`
+	// Agreement is the French gender and number of the label (f, m, fp, mp), for "voie
+	// d'abord non précisée"; without it a skipped answer reads "(Voie d'abord : non précisé)".
+	Agreement string `json:"agreement,omitempty"`
 }
 
 // Content is what a template writes.
@@ -280,6 +283,9 @@ func (content *Content) Validate() error {
 		}
 		if err := checkText(field+".label", question.Label, MaxLabelLength, true); err != nil {
 			return err
+		}
+		if _, known := notSpecifiedFR[question.Agreement]; !known {
+			return invalid(field+".agreement", ReasonFormat)
 		}
 		if err := checkCount(field+".options", len(question.Options), MaxOptions); err != nil {
 			return err

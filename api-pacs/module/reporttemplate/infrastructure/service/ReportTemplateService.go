@@ -525,6 +525,9 @@ func withoutRefusedRuns(raw json.RawMessage, visible func(name, version string) 
 				ModelVersion string `json:"modelVersion"`
 			} `json:"newerRun"`
 		} `json:"source"`
+		Reason *struct {
+			Code string `json:"code"`
+		} `json:"reason"`
 	}
 	var whole map[string]json.RawMessage
 	var elements []map[string]json.RawMessage
@@ -536,8 +539,15 @@ func withoutRefusedRuns(raw json.RawMessage, visible func(name, version string) 
 		if full, err := json.Marshal(element); err != nil || json.Unmarshal(full, &from) != nil {
 			return nil, errors.New(apiError.ReportElementsUnavailable)
 		}
-		// The other values of a concept carry a source each, without their origin.
+		// The other values of a concept carry a source each, without their origin; the sources
+		// without a value say why, sometimes with the version of a run.
 		delete(element, "alternatives")
+		delete(element, "skipped")
+		if from.Source == nil && from.Reason != nil && (from.Reason.Code == "version_not_declared" || from.Reason.Code == "not_in_this_version") {
+			// A concept has no source to check, and this reason names the version of its run.
+			delete(element, "sentence")
+			element["reason"] = json.RawMessage(`{"code":"no_source","fr":"aucune source n'a de valeur pour cet examen","en":"no source has a value for this exam"}`)
+		}
 		if from.Source == nil || from.Origin == entity.SourceMeasured {
 			continue
 		}
