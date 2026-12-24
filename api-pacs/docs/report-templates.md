@@ -56,6 +56,10 @@ A question without an answer reads "à préciser" (`to_complete`); one the user 
 (`not_specified`). A section whose condition was never decided (question skipped, not answered or answered in the user's
 own words; value missing) is listed in `omitted` with the reason. Another choice is a decision: nothing is listed.
 
+Inside a sentence, a skipped answer names its question: "par voie d'abord non précisée, complication non précisée". The
+French gender and number of the label is the optional `agreement` of the question (`f`, `m`, `fp`, `mp`); without it the
+sentence reads "(Voie d'abord : non précisé)".
+
 - Models: api-pacs sends study-service the list of models the role may see, by the rule of the stored results. A model
   that cannot be decided is left out. `"all"` is sent only for a user who may see every model. A client cannot name models.
   A value read from a run of a version the role may not see is taken out of the answer, and a newer run of such a
@@ -65,6 +69,8 @@ own words; value missing) is listed in `omitted` with the reason. Another choice
 - The words are those of the registry. The label ("IVA") is separated from the rest for the layout, and the last full
   stop is dropped. The text of a vessel line is the registry's `shortText`, which does not repeat the name in the label;
   without one it is the sentence.
+- `oncePerReport` lists the remarks at the end of the sentence that other elements repeat word for word ("This sum has not
+  been evaluated..."): the report says each of them once, at its first place.
 - `source.provenance` says how the model got the value. `source.newerRun` (`status` failed, running or not_finished) says
   that a later run of the model gave no result: the viewer must show it, since the value is of the run before.
 - Predicted FFR/iFR is always alone on its line, marked `predicted`.

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -22,13 +23,16 @@ type Fact struct {
 		Code string `json:"code"`
 		Text
 	} `json:"reason"`
-	Cautions     []Text      `json:"cautions"`
-	Concept      string      `json:"concept"`
-	Origin       string      `json:"origin"`
-	Source       *FactSource `json:"source"`
-	ResolvedFrom string      `json:"resolvedFrom"`
-	DerivedFrom  []string    `json:"derivedFrom"`
-	Rule         *Text       `json:"rule"`
+	Cautions []Text `json:"cautions"`
+	// OncePerReport are the remarks at the end of the sentence that other elements repeat
+	// word for word: a report says each of them once.
+	OncePerReport []Text      `json:"oncePerReport"`
+	Concept       string      `json:"concept"`
+	Origin        string      `json:"origin"`
+	Source        *FactSource `json:"source"`
+	ResolvedFrom  string      `json:"resolvedFrom"`
+	DerivedFrom   []string    `json:"derivedFrom"`
+	Rule          *Text       `json:"rule"`
 }
 
 // FactSource is the run an element was read from.
@@ -170,6 +174,9 @@ var (
 	noResultReason  = Text{FR: "aucune réponse du registre des éléments", EN: "no answer from the element registry"}
 )
 
+// notSpecifiedFR agrees with the label of a question, by Question.Agreement.
+var notSpecifiedFR = map[string]string{"": "non précisé", "m": "non précisé", "f": "non précisée", "mp": "non précisés", "fp": "non précisées"}
+
 // CheckAnswers refuses an answer that is not to a question of the template.
 func (content Content) CheckAnswers(answers map[string]Answer) error {
 	questions, elements := map[string]Question{}, map[string]bool{}
@@ -217,6 +224,7 @@ type renderer struct {
 	answers   map[string]Answer
 	questions map[string]Question
 	asked     map[string]bool
+	remarked  map[Text]bool
 	report    *Report
 }
 
@@ -225,7 +233,7 @@ type renderer struct {
 // is never blank and never reads as normal.
 func (content Content) Render(facts []Fact, answers map[string]Answer) Report {
 	report := Report{Sections: []ReportSection{}, Pending: []PendingQuestion{}, Omitted: []Omitted{}}
-	r := &renderer{facts: map[string]Fact{}, answers: answers, questions: map[string]Question{}, asked: map[string]bool{}, report: &report}
+	r := &renderer{facts: map[string]Fact{}, answers: answers, questions: map[string]Question{}, asked: map[string]bool{}, remarked: map[Text]bool{}, report: &report}
 	for _, fact := range facts {
 		r.facts[fact.ID] = fact
 	}
@@ -336,6 +344,8 @@ type part struct {
 	ownWords  bool
 	// about names the question of an answer nobody gave, for a line that says nothing else.
 	about *Text
+	// agreement of that question's label, for an answer the user skipped.
+	agreement string
 	// missing is set for a value nobody gave in a section that leaves them out.
 	missing *Omitted
 }
@@ -450,9 +460,48 @@ func (r *renderer) answer(id string, source Source) part {
 	}
 	about := question.Label.Filled()
 	if answer.Skipped {
-		return part{text: notSpecified, state: SentenceNotSpecified, source: source, about: &about}
+		words := Text{FR: notSpecifiedFR[question.Agreement], EN: notSpecified.EN}
+		return part{text: words, state: SentenceNotSpecified, source: source, about: &about, agreement: question.Agreement}
 	}
 	return part{text: toCompleteText, state: SentenceToComplete, source: source, about: &about}
+}
+
+// skippedWords says which answer is missing from a sentence that says other things too:
+// "voie d'abord non précisée" after "par voie" repeats no word. When the gender of the
+// label is not known, it stands in brackets.
+func (piece part) skippedWords(before Text) Text {
+	if piece.agreement == "" {
+		return Text{FR: "(" + piece.about.FR + " : " + piece.text.FR + ")", EN: "(" + piece.about.EN + ": " + piece.text.EN + ")"}
+	}
+	name := func(before, label string) string {
+		if strings.TrimSpace(before) == "" {
+			return label
+		}
+		said, first := strings.Fields(before), strings.Fields(label)
+		if len(first) > 1 && strings.EqualFold(said[len(said)-1], first[0]) {
+			return strings.Join(first[1:], " ")
+		}
+		letters := []rune(label)
+		if len(letters) > 1 && !unicode.IsUpper(letters[1]) { // not an abbreviation
+			letters[0] = unicode.ToLower(letters[0])
+		}
+		return string(letters)
+	}
+	return Text{FR: name(before.FR, piece.about.FR) + " " + piece.text.FR, EN: name(before.EN, piece.about.EN) + " " + piece.text.EN}
+}
+
+// once drops from the sentence of an element the remarks the report has already said.
+func (r *renderer) once(fact Fact) Fact {
+	sentence := fact.Sentence.Filled()
+	for _, remark := range fact.OncePerReport {
+		shorter := Text{FR: strings.TrimSuffix(sentence.FR, " "+remark.FR), EN: strings.TrimSuffix(sentence.EN, " "+remark.EN)}
+		if r.remarked[remark] && shorter.FR != sentence.FR && shorter.EN != sentence.EN {
+			sentence = shorter
+		}
+		r.remarked[remark] = true
+	}
+	fact.Sentence = &sentence
+	return fact
 }
 
 // missingValue names an element nobody gave a value for, and why.
@@ -471,7 +520,7 @@ func (r *renderer) element(section Section, id string) part {
 	fact := r.facts[id]
 	source := factSource(id, fact)
 	if fact.assessed() {
-		label, text := fact.words()
+		label, text := r.once(fact).words()
 		return part{label: label, text: text, state: SentenceWritten, source: source,
 			cautions: fact.Cautions, predicted: fact.predicted()}
 	}
@@ -564,6 +613,9 @@ func join(line []part) (Sentence, bool) {
 	}
 	for _, piece := range line {
 		text := piece.text
+		if piece.about != nil && piece.state == SentenceNotSpecified && len(line) > 1 {
+			text = piece.skippedWords(sentence.Text)
+		}
 		if piece.label != nil && len(line) > 1 {
 			text = Text{FR: piece.label.FR + " : " + text.FR, EN: piece.label.EN + ": " + text.EN}
 		}

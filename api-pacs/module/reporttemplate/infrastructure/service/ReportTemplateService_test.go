@@ -34,6 +34,7 @@ type studyService struct {
 	status   int
 	study    string
 	newerRun string
+	answer   string // in place of the whole answer
 }
 
 func (stub *studyService) start(t *testing.T) *StudyServiceElements {
@@ -61,6 +62,9 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 		answer := strings.Replace(string(facts), `"studyInstanceUID": "1.2.3"`, `"studyInstanceUID": "`+stub.study+`"`, 1)
 		if stub.newerRun != "" {
 			answer = strings.ReplaceAll(answer, `"newerRun": null`, `"newerRun": `+stub.newerRun)
+		}
+		if stub.answer != "" {
+			answer = stub.answer
 		}
 		_, _ = io.WriteString(w, answer)
 	}))
@@ -470,6 +474,26 @@ func TestAValueOfAVersionTheRoleMayNotSeeIsNotShown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, entity.SentenceNotAssessed, report.Sections[1].Sentences[1].State)
 	require.Contains(t, report.Sections[1].Sentences[1].Text.FR, "non évalué")
+}
+
+// A concept without a value has no source to check: neither its reason nor its skipped sources name a version.
+func TestAConceptWithoutAValueDoesNotNameAVersion(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[{"id":"syntax_band","concept":"syntax_band","label":{"fr":"Catégorie","en":"Band"},
+		"state":"not_assessed","source":null,"sentence":{"fr":"Catégorie : non évalué (DeepCORO-SYNTAX 6.0.0 n'est pas décrit pour les rapports).","en":"Band: not assessed (DeepCORO-SYNTAX 6.0.0 is not described for reports)."},
+		"reason":{"code":"version_not_declared","fr":"DeepCORO-SYNTAX 6.0.0 n'est pas décrit pour les rapports","en":"DeepCORO-SYNTAX 6.0.0 is not described for reports"},
+		"skipped":[{"id":"deepcoro-syntax.band","code":"version_not_declared","fr":"DeepCORO-SYNTAX 6.0.0 n'est pas décrit pour les rapports","en":"x"}]}]}`
+	raw, err := fixture.Resolve(ctx, limited("DeepCORO-SYNTAX"), study, []string{"syntax_band"})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "6.0.0")
+	require.Contains(t, string(raw), "aucune source n'a de valeur")
+	report, err := fixture.Render(ctx, limited("DeepCORO-SYNTAX"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, "non évalué", report.Sections[2].Sentences[1].Text.FR)
+	whole, err := fixture.Resolve(ctx, member("u1"), study, []string{"syntax_band"})
+	require.NoError(t, err)
+	require.Contains(t, string(whole), "6.0.0", "a role without a limit is told")
 }
 
 // That a run of a version hidden from the role exists, and how it ended, is not for that role.
