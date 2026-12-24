@@ -20,7 +20,11 @@
     "fr": "Tronc commun : pas de maladie significative.",
     "en": "Left main: no significant disease."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "pas de maladie significative",
+    "en": "no significant disease"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -28,9 +32,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -46,10 +52,14 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "IVA : IVA moyenne sévère ~90 % ; atteinte légère ailleurs.",
-    "en": "LAD: mid LAD severe ~90%; mild disease elsewhere."
+    "fr": "IVA : IVA moyenne sévère ~85 % ; atteinte légère ailleurs.",
+    "en": "LAD: mid LAD severe ~85%; mild disease elsewhere."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "moyenne sévère ~85 % ; atteinte légère ailleurs",
+    "en": "mid severe ~85%; mild disease elsewhere"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -57,9 +67,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -78,7 +90,11 @@
     "fr": "Cx : pas de maladie significative.",
     "en": "LCx: no significant disease."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "pas de maladie significative",
+    "en": "no significant disease"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -86,9 +102,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -107,7 +125,11 @@
     "fr": "CD : atteinte légère, sans sténose significative.",
     "en": "RCA: mild disease, no significant stenosis."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "atteinte légère, sans sténose significative",
+    "en": "mild disease, no significant stenosis"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -115,9 +137,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -133,10 +157,11 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "Dominance : droite (classificateur d'angiographie, 7 injections sur 8).",
-    "en": "Dominance: right (angiogram classifier, 7 of 8 runs)."
+    "fr": "Dominance : droite.",
+    "en": "Dominance: right."
    },
-   "sentenceBy": "model",
+   "shortText": null,
+   "sentenceBy": "registry",
    "reason": null,
    "details": {
     "rightVotes": 7,
@@ -148,9 +173,14 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": {
+     "en": "angiogram classifier, 7 of 8 runs",
+     "fr": "classificateur d'angiographie, 7 injections sur 8"
+    },
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -169,6 +199,7 @@
     "fr": "Physiologie prédite de l'IVA (FFR/iFR) : non évalué (aucune valeur dans le résultat).",
     "en": "LAD predicted physiology (FFR/iFR): not assessed (the result holds no value)."
    },
+   "shortText": null,
    "sentenceBy": null,
    "reason": {
     "code": "value_missing",
@@ -181,9 +212,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -202,6 +235,7 @@
     "fr": "Occlusion (100 %) : aucun signalement de l'IA (ne l'exclut pas).",
     "en": "Occlusion (100%): not flagged by AI (does not exclude it)."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {},
@@ -215,9 +249,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -236,6 +272,7 @@
     "fr": "FEVG estimée par IA à l'angiographie : ~55 %.",
     "en": "LVEF estimated by AI from the angiogram: ~55%."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {},
@@ -246,7 +283,9 @@
     "modelName": "CathEF-CLIP",
     "modelVersion": "1.0.6",
     "jobId": "invented-CathEF-CLIP",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,
@@ -293,6 +332,7 @@
     "fr": "Maladie coronarienne d'un vaisseau (IVA).",
     "en": "Single-vessel coronary artery disease (LAD)."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {
@@ -308,9 +348,11 @@
    "origin": "rule",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,
@@ -321,8 +363,8 @@
     "deepcoro-jepa.vessel.rca"
    ],
    "rule": {
-    "fr": "Vaisseau atteint : au moins un segment sévère (70 % ou plus ; tronc commun 50 % ou plus) ou occlus, branches comprises, parmi IVA, Cx et CD. Un tronc commun atteint compte comme IVA et Cx, et il est toujours nommé.",
-    "en": "Diseased vessel: at least one segment severe (70% or more; left main 50% or more) or occluded, branches included, among LAD, LCx and RCA. A diseased left main counts as LAD and LCx, and is always named."
+    "fr": "Vaisseau atteint : au moins un segment sévère ou critique (70 % ou plus ; tronc commun 50 % ou plus) ou occlus, branches comprises, parmi IVA, Cx et CD. Un tronc commun atteint compte comme IVA et Cx, et il est toujours nommé.",
+    "en": "Diseased vessel: at least one segment severe or critical (70% or more; left main 50% or more) or occluded, branches included, among LAD, LCx and RCA. A diseased left main counts as LAD and LCx, and is always named."
    }
   },
   {
@@ -336,9 +378,10 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "Score SYNTAX estimé : faible (1 à 22).",
-    "en": "Estimated SYNTAX score: low (1-22)."
+    "fr": "Score SYNTAX estimé (gauche + droite) : faible (1 à 22). Cette somme n'a pas été évaluée par rapport au score de référence.",
+    "en": "Estimated SYNTAX score (left + right): low (1-22). This sum has not been evaluated against the reference score."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {
@@ -349,9 +392,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-SYNTAX",
-    "modelVersion": "6.0.6",
+    "modelVersion": "6.0.7",
     "jobId": "invented-DeepCORO-SYNTAX",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,

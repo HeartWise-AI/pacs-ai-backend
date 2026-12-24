@@ -6140,6 +6140,32 @@
                           "completedAt": {
                             "type": "string"
                           },
+                          "provenance": {
+                            "$ref": "#/components/schemas/ReportText"
+                          },
+                          "newerRun": {
+                            "type": "object",
+                            "description": "A later run of the model that gave no result: the value is of the run before it.",
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "failed",
+                                  "running",
+                                  "not_finished"
+                                ]
+                              },
+                              "startedAt": {
+                                "type": "string"
+                              },
+                              "completedAt": {
+                                "type": "string"
+                              },
+                              "modelVersion": {
+                                "type": "string"
+                              }
+                            }
+                          },
                           "rule": {
                             "$ref": "#/components/schemas/ReportText"
                           },

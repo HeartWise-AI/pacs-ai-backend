@@ -15,7 +15,10 @@ type Fact struct {
 	Label    *Text  `json:"label"`
 	State    string `json:"state"`
 	Sentence *Text  `json:"sentence"`
-	Reason   *struct {
+	// ShortText is the sentence of a vessel line without the name of the vessel, to
+	// print beside that name; nil for every other element.
+	ShortText *Text `json:"shortText"`
+	Reason    *struct {
 		Code string `json:"code"`
 		Text
 	} `json:"reason"`
@@ -34,6 +37,19 @@ type FactSource struct {
 	ModelVersion string `json:"modelVersion"`
 	JobID        string `json:"jobId"`
 	CompletedAt  string `json:"completedAt"`
+	// Provenance is how the model got the value, when it says so.
+	Provenance *Text     `json:"provenance"`
+	NewerRun   *NewerRun `json:"newerRun"`
+}
+
+// NewerRun is a later run of the same model that gave no result: the value shown is
+// that of the run before it.
+type NewerRun struct {
+	// Status is failed, running or not_finished.
+	Status       string `json:"status"`
+	StartedAt    string `json:"startedAt,omitempty"`
+	CompletedAt  string `json:"completedAt,omitempty"`
+	ModelVersion string `json:"modelVersion,omitempty"`
 }
 
 func (fact Fact) assessed() bool { return fact.State == ElementAssessed && fact.Sentence != nil }
@@ -66,15 +82,17 @@ var sourceRank = map[string]int{SourceModel: 0, SourceMeasured: 1, SourceRule: 2
 
 // Source is where a sentence, or a part of it, comes from.
 type Source struct {
-	Kind         string   `json:"kind"`
-	Element      string   `json:"element,omitempty"`
-	ModelName    string   `json:"modelName,omitempty"`
-	ModelVersion string   `json:"modelVersion,omitempty"`
-	JobID        string   `json:"jobId,omitempty"`
-	CompletedAt  string   `json:"completedAt,omitempty"`
-	Rule         *Text    `json:"rule,omitempty"`
-	DerivedFrom  []string `json:"derivedFrom,omitempty"`
-	Question     string   `json:"question,omitempty"`
+	Kind         string    `json:"kind"`
+	Element      string    `json:"element,omitempty"`
+	ModelName    string    `json:"modelName,omitempty"`
+	ModelVersion string    `json:"modelVersion,omitempty"`
+	JobID        string    `json:"jobId,omitempty"`
+	CompletedAt  string    `json:"completedAt,omitempty"`
+	Provenance   *Text     `json:"provenance,omitempty"`
+	NewerRun     *NewerRun `json:"newerRun,omitempty"`
+	Rule         *Text     `json:"rule,omitempty"`
+	DerivedFrom  []string  `json:"derivedFrom,omitempty"`
+	Question     string    `json:"question,omitempty"`
 }
 
 // Sentence states.
@@ -453,7 +471,7 @@ func (r *renderer) element(section Section, id string) part {
 	fact := r.facts[id]
 	source := factSource(id, fact)
 	if fact.assessed() {
-		label, text := splitLabel(fact.Sentence.Filled())
+		label, text := fact.words()
 		return part{label: label, text: text, state: SentenceWritten, source: source,
 			cautions: fact.Cautions, predicted: fact.predicted()}
 	}
@@ -478,7 +496,7 @@ func (r *renderer) element(section Section, id string) part {
 	}
 	text := notAssessedText
 	if fact.Sentence != nil { // the registry's sentence already says it, with the reason
-		if itsLabel, itsText := splitLabel(fact.Sentence.Filled()); itsLabel != nil {
+		if itsLabel, itsText := fact.words(); itsLabel != nil {
 			label, text = *itsLabel, itsText
 		}
 	}
@@ -499,8 +517,19 @@ func factSource(id string, fact Fact) Source {
 	if fact.Source != nil {
 		source.ModelName, source.ModelVersion = fact.Source.ModelName, fact.Source.ModelVersion
 		source.JobID, source.CompletedAt = fact.Source.JobID, fact.Source.CompletedAt
+		source.Provenance, source.NewerRun = fact.Source.Provenance, fact.Source.NewerRun
 	}
 	return source
+}
+
+// words are the label and the text of the element's sentence. The registry's short text
+// is the text when there is one; without a label beside it, it would not say of which vessel.
+func (fact Fact) words() (*Text, Text) {
+	label, text := splitLabel(fact.Sentence.Filled())
+	if short := fact.ShortText; label != nil && short != nil && short.FR != "" && short.EN != "" {
+		text = *short
+	}
+	return label, text
 }
 
 // splitLabel separates "IVA : ..." into its label and the rest, for the layout.
