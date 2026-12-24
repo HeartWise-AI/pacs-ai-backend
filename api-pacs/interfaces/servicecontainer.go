@@ -1157,11 +1157,12 @@ func registerHandlers() {
 
 	// init docker sdk
 	dockerSDK, err = docker.NewClient(dockerTypes.Config{
-		Username:           os.Getenv("DOCKER_USERNAME"),
-		Password:           os.Getenv("DOCKER_PASSWORD"),
-		Network:            os.Getenv("DOCKER_NETWORK"),
-		GPUDefaultUUID:     os.Getenv("MODEL_GPU_DEFAULT_UUID"),
-		GPUAssignmentsJSON: os.Getenv("MODEL_GPU_ASSIGNMENTS"),
+		Username:            os.Getenv("DOCKER_USERNAME"),
+		Password:            os.Getenv("DOCKER_PASSWORD"),
+		Network:             os.Getenv("DOCKER_NETWORK"),
+		GPUDefaultUUID:      os.Getenv("MODEL_GPU_DEFAULT_UUID"),
+		GPUAssignmentsJSON:  os.Getenv("MODEL_GPU_ASSIGNMENTS"),
+		ModelMemoryLimitGiB: os.Getenv("MODEL_CONTAINER_MEMORY_LIMIT_GIB"),
 	})
 	if err != nil {
 		log.Fatalf("[SERVER] cannot initialize docker: %v", err)

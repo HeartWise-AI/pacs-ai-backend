@@ -16,7 +16,7 @@ import (
 
 const (
 	modelContainerMemoryMin int64 = 4 * 1024 * 1024 * 1024
-	modelContainerMemoryMax int64 = 16 * 1024 * 1024 * 1024
+	modelContainerMemoryMax int64 = 64 * 1024 * 1024 * 1024
 )
 
 func assertFiniteContainerMemory(t *testing.T, host *container.HostConfig) {

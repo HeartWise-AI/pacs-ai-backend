@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,11 +29,6 @@ import (
 const (
 	dockerHubDomain        = "docker.io"
 	dockerHubServerAddress = "https://index.docker.io/v1/"
-
-	// modelContainerMemoryLimit caps a model container's host memory, so one
-	// request cannot exhaust the host and the other services on it. Docker
-	// applies no cgroup limit when Memory is 0.
-	modelContainerMemoryLimit int64 = 16 << 30
 )
 
 // ModelControlTokenEnv holds the credential a model's lifecycle routes require.
@@ -110,6 +106,9 @@ type DockerSDK struct {
 	Network        string
 	GPUDefaultUUID string
 	GPUAssignments map[string]string
+	// ModelMemoryLimit is the host memory limit of a model container in bytes.
+	// Zero selects the default.
+	ModelMemoryLimit int64
 }
 
 // NewClient creates a new docker client instance
@@ -123,6 +122,11 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	if err != nil {
 		return nil, err
 	}
+	memoryLimit, err := parseModelMemoryLimit(config.ModelMemoryLimitGiB)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("[docker] host memory limit of a model container: %d GiB", memoryLimit>>30)
 	// docker registry credentials
 	authConfig := registry.AuthConfig{
 		Username:      config.Username,
@@ -137,11 +141,12 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	authStr := base64.URLEncoding.EncodeToString(encodedJSON)
 
 	return &DockerSDK{
-		Client:         client,
-		AuthStr:        authStr,
-		Network:        config.Network,
-		GPUDefaultUUID: config.GPUDefaultUUID,
-		GPUAssignments: assignments,
+		Client:           client,
+		AuthStr:          authStr,
+		Network:          config.Network,
+		GPUDefaultUUID:   config.GPUDefaultUUID,
+		GPUAssignments:   assignments,
+		ModelMemoryLimit: memoryLimit,
 	}, nil
 }
 
@@ -150,9 +155,12 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	gpuUUID := d.gpuForContainer(config.Name)
 	// define container config
 	containerConfig := &container.Config{
-		Image:  config.Image,
-		Env:    withModelControlToken(config.Envs),
-		Labels: map[string]string{gpuPlacementNameLabel: config.Name},
+		Image: config.Image,
+		Env:   withModelControlToken(config.Envs),
+		Labels: map[string]string{
+			gpuPlacementNameLabel: config.Name,
+			memoryLimitLabel:      strconv.FormatInt(d.modelMemoryLimit(), 10),
+		},
 		ExposedPorts: network.PortSet{
 			network.MustParsePort("80/tcp"): struct{}{}, // expose port 80 (nginx)
 		},
@@ -162,9 +170,7 @@ func (d *DockerSDK) CreateContainer(ctx context.Context, config types.CreateCont
 	hostConfig := &container.HostConfig{
 		ShmSize: 2 * 1024 * 1024 * 1024, // 2GB in bytes
 	}
-	hostConfig.Memory = modelContainerMemoryLimit
-	// Swap is capped at the same value so the limit cannot spill into swap.
-	hostConfig.MemorySwap = modelContainerMemoryLimit
+	setMemoryLimit(hostConfig, d.modelMemoryLimit())
 
 	// try to use NVIDIA runtime if available
 	isNvidiaSupported, err := d.checkNvidiaRuntime(ctx)
@@ -309,12 +315,8 @@ func (d *DockerSDK) candidateContainerConfigs(
 		}
 		hostConfig = &copied
 	}
-	// Containers created before the limit existed run without one; a candidate
-	// replacing them must not inherit that.
-	if hostConfig.Memory <= 0 || hostConfig.Memory > modelContainerMemoryLimit {
-		hostConfig.Memory = modelContainerMemoryLimit
-	}
-	hostConfig.MemorySwap = hostConfig.Memory
+	memoryLimit, memoryLabel := d.candidateMemoryLimit(active)
+	setMemoryLimit(hostConfig, memoryLimit)
 
 	// Apply the registration's stable placement policy across repeated upgrades.
 	// With no configured policy, preserve its existing devices.
@@ -326,6 +328,7 @@ func (d *DockerSDK) candidateContainerConfigs(
 		containerConfig.Labels = map[string]string{}
 	}
 	containerConfig.Labels[gpuPlacementNameLabel] = activeName
+	containerConfig.Labels[memoryLimitLabel] = memoryLabel
 	uuid := config.GPUUUID
 	if uuid == "" {
 		uuid = d.gpuForContainer(activeName)
