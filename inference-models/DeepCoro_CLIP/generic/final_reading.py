@@ -55,7 +55,9 @@ not one of the `lines`, so it does not count as a vessel or in the worst colour.
 
 Rules fr8 (2.2.12) write the same reading as fr7. They change the words around it: a flagged lesion below the limit is named in
 the legend, the hover texts, the segment detail, the method and the diagnosis by the word of its % and "flagged by the model, to
-verify" (`flagged_words`), where fr7 still said "possible significant lesion".
+verify" (`flagged_words`), where fr7 still said "possible significant lesion". French gender: in the reading the words agree with
+the segment, the subject of the sentence ("tronc commun léger ~25 % (signalé …)"); everywhere else they qualify the stenosis and
+are feminine for every segment ("Légère (signalée …)"). A flagged lesion without a % reads "flagged by the model, to verify".
 
 Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
 never deployed, are not accepted: no stored result has them.
@@ -117,13 +119,15 @@ WORDS = {
 TAGS = {"calcif": ("calcified", ("calcifiée", "calcifiées", "calcifié")), "thrombus": ("thrombus", ("thrombus",) * 3)}
 FLAGGED = ("flagged by the model, to verify", ("signalée par le modèle, à vérifier", "signalées par le modèle, à vérifier",
                                                "signalé par le modèle, à vérifier"))  # fr7, a possible lesion
+WORDS["flagged"] = FLAGGED  # fr8, a possible lesion without a usable %
 # table category of each phrase key (EN · FR), also for the mild and normal segments the final reading leaves out
 CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critique"),
             "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
             "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "mild_named": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
-            "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
+            "possible": ("Possible lesion", "Lésion possible"), "flagged": ("Flagged", "Signalée"),
+            "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
 # a lesion call named in the vessel line (`calls`)
 CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
          "calcif": ("calcification flag", "calcification signalée")}
@@ -229,13 +233,18 @@ def band(v: dict, segment: str) -> str:
     return "green" if not v["display_pct"] and v.get("display_state") != "possible" else "yellow"
 
 
-def category(v: dict, segment: str) -> tuple[str, str]:
-    return CATEGORY[phrase_key(v, segment)]
+def flag_key(key: str, flag_words: bool) -> str:
+    """fr8 (`flag_words`): the phrase of a possible lesion without a usable % is "flagged"."""
+    return "flagged" if flag_words and key == "possible" else key
+
+
+def category(v: dict, segment: str, flag_words: bool = False) -> tuple[str, str]:
+    return CATEGORY[flag_key(phrase_key(v, segment), flag_words)]
 
 
 def _value(v: dict, key: str, segment: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
-    if key in ("occluded", "possible"):
+    if key in ("occluded", "possible", "flagged"):
         return "", ""
     n = rounded_pct(v, segment)
     return f" ~{n}%", f" ~{n} %"
@@ -257,10 +266,11 @@ def _tags(v: dict, key: str, fr_form: int) -> tuple[str, str]:
 
 def flagged_words(v: dict, segment: str) -> tuple[str, str]:
     """fr8, a possible lesion outside the reading: ("mild to moderate (flagged by the model, to verify)", "légère à modérée
-    (signalée par le modèle, à vérifier)")."""
-    fr_form = 2 if segment in MASCULINE else 0
+    (signalée par le modèle, à vérifier)"), feminine for every segment; the flag alone without a usable %."""
+    if v["display_pct"] is None:
+        return FLAGGED[0], FLAGGED[1][0]
     en, french = WORDS[phrase_key(v, segment)]
-    return f"{en} ({FLAGGED[0]})", f"{french[fr_form]} ({FLAGGED[1][fr_form]})"
+    return f"{en} ({FLAGGED[0]})", f"{french[0]} ({FLAGGED[1][0]})"
 
 
 def _item(names: list, v: dict, key: str) -> tuple[str, str]:
@@ -284,14 +294,16 @@ def calls_text(segs: dict, names: list) -> tuple[str, str]:
             " ; ".join(f"{fr} : {', '.join(NAME_FR[g] for g in gs)}" for (_, fr), gs in hit if gs))
 
 
-def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False) -> tuple[str, str, str]:
-    """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read."""
+def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False,
+                flag_words: bool = False) -> tuple[str, str, str]:
+    """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read;
+    `flag_words`: see `flag_key`."""
     present = [g for g in (*main, *branches) if g in segs]
     if not present:
         if any(g in not_imaged for g in (*main, *branches)):
             return "not imaged", "non imagé" if masculine else "non imagée", "grey"
         return "not shown", "non affiché" if masculine else "non affichée", "grey"
-    keys = {g: phrase_key(segs[g], g) for g in present}
+    keys = {g: flag_key(phrase_key(segs[g], g), flag_words) for g in present}
     listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal", "not_flagged")]
     mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
@@ -439,7 +451,8 @@ def final_reading(preds: dict, rules: str = RULES) -> dict:
             branches = (*branches, *DOMINANT_BRANCHES)
         elif left and key == "rca":
             branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
-        en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main")
+        en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main",
+                                     flag_words=rules in FLAG_WORDS_RULES)
         if key == "lad" and rules not in ("fr1", *PHYSIOLOGY_RULES) and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
             en, fr, colour = f"{phys[0]}; {en}", f"{phys[1]} ; {fr}", "red"
         lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})

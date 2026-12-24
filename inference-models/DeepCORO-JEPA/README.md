@@ -60,6 +60,9 @@ significant lesion" elsewhere. Final reading rules fr8 write the same reading as
 | Method details | The significant flag …; is a possible significant lesion | The model flag (output significant) …; keeps the word of its % and reads "flagged by the model, to verify" |
 | Diagnosis | Possible significant lesion (flagged, shown below 70%, left main 45%): Mid LCx (47%, …) | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) |
 
+- **French gender:** in the final reading the words agree with the segment, the subject of the sentence ("tronc commun léger ~25 %
+  (signalé par le modèle, à vérifier)"). Everywhere else they qualify the stenosis and are feminine for every segment, left main and
+  ramus included ("Légère (signalée par le modèle, à vérifier)"; "signalée, affichée sous 70 %").
 - **Kept on purpose:** `P(significant)` · `P(significative)`, the name of the output `prob_significant` (a reported stenosis of 70% or
   more, left main 50%), and "no significant disease" / "mild disease, no significant stenosis" on a vessel without a named lesion.
 - **Stored fields do not change:** `display_state` stays `possible`, and `display_severity`, percentages, probabilities, flags and the

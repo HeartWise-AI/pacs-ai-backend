@@ -190,7 +190,7 @@ FLAG_RULE_BEFORE_FR8 = ("The significant flag", "Le signalement significatif", "
                         "est une lésion significative possible")
 FLAG_RULE = ("The model flag (output significant)", "Le signalement du modèle (sortie significant)",
              "keeps the word of its % and reads “flagged by the model, to verify”",
-             "garde le mot de son % avec la mention « signalé par le modèle, à vérifier »")
+             "garde le mot de son % avec la mention « signalée par le modèle, à vérifier »")
 
 
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:

@@ -200,7 +200,7 @@ def surfaces(html: str, g: str, lang: str) -> dict:
     row = re.search(rf'<tr title="[^"]*"><td>{re.escape(name)}(.*?)</td><td class="num">([^<]*)</td>'
                     r'<td class="cat"><span class="cat-chip ([^"]*)">([^<]*)<', html)
     detail = re.search(rf'<span class="sname">{re.escape(name)}(?:<span.*?)?</span><span class="pct ([^"]*)" title="([^";]*?) ?;', html)
-    tip = re.search(r"(?:shown|affiché) (.*?)(?: \(([^)]*)\)|, ([^(;]*) \((?:flagged by the model, to verify|signalée? par le modèle, à vérifier)\)) ?;", clean(label.group(2)))
+    tip = re.search(r"(?:shown|affiché) (.*?)(?: \(([^)]*)\)|, ([^(;]*) \((?:flagged by the model, to verify|signalée par le modèle, à vérifier)\)) ?;", clean(label.group(2)))
     return {"label_colour": label.group(1), "label": clean(label.group(3)), "tip": clean(label.group(2)), "tip_pct": tip.group(1),
             "tip_word": tip.group(2) or tip.group(3), "chips": row.group(1), "number": clean(row.group(2)), "colour": row.group(3), "word": row.group(4),
             "detail_colour": detail.group(1), "detail_word": detail.group(2)}
@@ -232,10 +232,9 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
                 "moderate": ("Moderate", "Modérée"), "critical": ("Critical", "Critique"), "occluded": ("Occluded", "Occlus"),
                 "severe": ("Severe", "Sévère")}[severity][code]
         assert got["word"] == word, (where, got)
-        named = lambda text: text.lower().replace("léger ", "légère ").replace("modéré ", "modérée ") if flagged else text
         flag_text = " (signalée par le modèle, à vérifier)" if code else f" ({FLAG_EN})"
-        assert named(got["tip_word"] + " ").strip() == (word.lower() if flagged else word), (where, got)
-        assert named(got["detail_word"]).replace("(signalé ", "(signalée ") == (word.lower() + flag_text if flagged else word), (where, got)
+        assert got["tip_word"] == (word.lower() if flagged else word), (where, got)
+        assert got["detail_word"] == (word + flag_text if flagged else word), (where, got)
         assert got["tip_pct"] == ("normal" if severity == "normal" else f"{pct}{sp}%"), (where, got)  # the exact %
         number = "0" if severity == "normal" else "100" if pct == 100 else f"~{fr.rounded_pct(v, g)}"
         assert got["number"] == f"{number}{sp}%", (where, got)
@@ -243,7 +242,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
         assert got["colour"].split()[0] == band and f"band-{band}" in got["label_colour"] and vessel["band"] == band, (where, got)
         assert ("possible" in got["colour"]) == ("possible" in got["label_colour"]) == flagged, (where, got)
         assert ((">Signalée<" if code else ">Flagged<") in got["chips"]) == flagged, (where, got)
-        assert ((f" (signalé, affiché sous {start} %" if code else f" (flagged, shown below {start}%") in got["tip"]) == flagged, (where, got)
+        assert ((f" (signalée, affichée sous {start} %" if code else f" (flagged, shown below {start}%") in got["tip"]) == flagged, (where, got)
         assert ("; severe)" in got["tip"] or " ; sévère)" in got["tip"]) == (band == "red"), (where, got)
         if g == "left_main":  # the calibrated probability is that of a stenosis of 50% or more: its label does not follow the new limit
             assert ("probabilité ≥50 % :" if code else "chance ≥50%:") in html and "≥45 % :" not in html and "chance ≥45%" not in html, where

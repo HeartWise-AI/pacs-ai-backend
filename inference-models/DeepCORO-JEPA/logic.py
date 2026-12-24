@@ -758,12 +758,13 @@ class CustomPredictionService(BasePredictionService):
             chance = lambda g: (f", chance ≥{display_calibration.anchor_pct(g, version)}% "
                                 f"{segs[g]['p_severe_calibrated'] * 100:.0f}%" if segs[g].get("p_severe_calibrated") is not None else "")
             if reading["rules"] in FLAG_WORDS_RULES:
-                word = lambda g: f"{WORDS[phrase_key(segs[g], g)][0]}, "
+                shown_pct = lambda g: ("no % shown" if segs[g]["display_pct"] is None else
+                                       f"{WORDS[phrase_key(segs[g], g)][0]}, {pct(g)}")
                 text += f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
             else:
-                word = lambda g: ""
+                shown_pct = pct
                 text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
-            text += ", ".join(f"{SEGMENT_NAMES[g]} ({word(g)}{pct(g)}{chance(g)})" for g in possible) + "."
+            text += ", ".join(f"{SEGMENT_NAMES[g]} ({shown_pct(g)}{chance(g)})" for g in possible) + "."
         stent = [g for g, v in segs.items() if v.get("possible_stent")]
         if stent:
             text += " Possible stent (grade may be unreliable): " + ", ".join(SEGMENT_NAMES[g] for g in stent) + "."

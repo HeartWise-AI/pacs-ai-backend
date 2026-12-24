@@ -393,9 +393,12 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
     lesions = [(k, shown(v[k + "_prob"], lesion_cut(v, cuts, k), 2)) for k in LESION_NAMES
                if k + "_prob" in v and lesion_cut(v, cuts, k) is not None]
     if lang == "fr":
-        flagged = "signalé" if v["significant"] else "non signalé"
+        flag = "signalée" if flag_words else "signalé"  # fr8: the stenosis is flagged, not the segment
+        flagged = flag if v["significant"] else f"non {flag}"
         call = (f" ({'signalé' if is_flagged(v) else 'non signalé'})" if states is None else
-                f" (signalé, affiché sous {state_from(v, g)} %" + ("" if named else " : lésion significative possible")
+                (f" ({fr.FLAGGED[1][0]}" if named and v["display_pct"] is None else
+                 f" (signalée, affichée sous {state_from(v, g)} %" if named else
+                 f" (signalé, affiché sous {state_from(v, g)} % : lésion significative possible")
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
         shown_as = (f"{pct_text(v, lang)}, " if v.get("display_pct") is None else
@@ -409,7 +412,8 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + "".join(f" ; P({LESION_NAMES_FR[k]}) {dec(lang, x)}" for k, x in lesions)
                 + (f" ; sans flux antérograde sur le schéma ({no_flow})" if no_flow else ""))
     call = (f" ({'flagged' if is_flagged(v) else 'not flagged'})" if states is None else
-            (f" (flagged, shown below {state_from(v, g)}%" if named else
+            (f" ({fr.FLAGGED[0]}" if named and v["display_pct"] is None else
+             f" (flagged, shown below {state_from(v, g)}%" if named else
              f" (flagged but shown below {state_from(v, g)}%: possible significant lesion") + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
@@ -497,7 +501,7 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         tags = lesion_tags(v, lang)
         state = (states or {}).get(g)
         line1 = (f"{brief[g]} {percent(lang, '100')} ({say(lang, 'occluded', 'occlus')})" if v.get("occluded") else
-                 brief[g] + (" · possible" if state == "possible" else "") if pct is None else
+                 brief[g] + ((" · " + say(lang, "flagged", "signalée") if flag_words else " · possible") if state == "possible" else "") if pct is None else
                  f"{brief[g]} {pct_label(v, g) if pct_label else percent(lang, str(pct))}"
                  if not fr.reads_normal(v) else f"{brief[g]} normal")
         line2 = (dec(lang, f"P {shown(v['prob_significant'], v['prob_threshold'], 3)} > {v['prob_threshold']:.3f}")
@@ -727,7 +731,7 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: 
                      percent(lang, "100" if is_occluded(v) else str(pct)))
             rows.append(f'<tr title="{escape(row_tip(v, g, cuts, lang, flag_words))}"><td>{seg_name(g, lang)}{chips}</td><td class="num">{value}</td>'
                         f'<td class="cat"><span class="cat-chip {fr.band(v, g)}{" possible" if possible else ""}">'
-                        f'{escape(both(lang, *fr.category(v, g)))}</span></td></tr>')
+                        f'{escape(both(lang, *fr.category(v, g, flag_words)))}</span></td></tr>')
         tables.append(f'<table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th>'
                       f'<th>{both(lang, "Category", "Catégorie")}</th></tr></thead><tbody>{"".join(rows)}</tbody></table>')
     return f'<div class="tables">{"".join(tables)}</div>'

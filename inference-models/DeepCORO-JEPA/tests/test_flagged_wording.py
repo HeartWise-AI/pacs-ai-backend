@@ -21,8 +21,9 @@ from test_reading_bands import study
 FIXTURES = Path(__file__).parent / "fixtures"
 # segment, shown %, words in English and French
 FLAGGED = [
-    ("left_main", 25, "mild (flagged by the model, to verify)", "léger (signalé par le modèle, à vérifier)"),
-    ("left_main", 44, "mild to moderate (flagged by the model, to verify)", "léger à modéré (signalé par le modèle, à vérifier)"),
+    ("left_main", 25, "mild (flagged by the model, to verify)", "légère (signalée par le modèle, à vérifier)"),
+    ("left_main", 44, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
+    ("bx", 47, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
     ("mid_lcx", 0, "mild (flagged by the model, to verify)", "légère (signalée par le modèle, à vérifier)"),
     ("mid_lcx", 47, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
     ("mid_lcx", 66, "moderate (flagged by the model, to verify)", "modérée (signalée par le modèle, à vérifier)"),
@@ -74,7 +75,7 @@ def test_the_hover_texts_and_the_detail_row(g, pct, en, french, lang):
                        r'<span class="possible-note">([^<]*)</span>', html, re.S)
     if lang == "fr":
         assert label.startswith(f"{name} : affiché {pct} %, {words} ; estimation du modèle")
-        assert f" (signalé, affiché sous {limit} % ; probabilité ≥" in label
+        assert f" (signalée, affichée sous {limit} % ; probabilité ≥" in label
     else:
         assert label.startswith(f"{name}: shown {pct}%, {words}; model estimate")
         assert f" (flagged, shown below {limit}%; chance ≥" in label
@@ -82,6 +83,56 @@ def test_the_hover_texts_and_the_detail_row(g, pct, en, french, lang):
     assert clean(detail.group(1)).startswith(upper(words))
     note = clean(detail.group(2))
     assert note.startswith(f"{upper(en)} · {upper(french)} · chance" if lang is None else f"{upper(words)} · ")
+
+
+@pytest.mark.parametrize("g, pct, line", [
+    ("left_main", 25, "tronc commun léger ~25 % (signalé par le modèle, à vérifier)"),
+    ("bx", 47, "ramus léger à modéré ~45 % (signalé par le modèle, à vérifier)"),
+    ("mid_lcx", 47, "Cx moyenne légère à modérée ~45 % (signalée par le modèle, à vérifier)")])
+def test_french_gender(g, pct, line):
+    """In the final reading the words agree with the segment, the subject of the sentence. Everywhere else they qualify the
+    stenosis and are feminine, for every segment."""
+    preds = study({g: (pct, "possible"), "prox_rca": (21, "not_flagged"), "mid_lad": (75, "severe")})
+    assert line in preds["final_reading"]["fr"]
+    html = clean(page(preds, "fr").split('id="final-reading"')[1].split("</section>", 1)[1])
+    method = html.index("Comment le % affiché")
+    text = html[:method] + html[html.index("Par segment : P(significative)"):]
+    assert re.findall(r"\b(?:léger|modéré|signalé|affiché sous)\b", text) == []
+    name = re.escape(SEGMENT_NAMES_FR[g])
+    row = re.search(rf"<td>{name}<span[^>]*>Signalée</span></td>.*?</tr>", html).group(0)
+    assert f">{'Légère' if pct < 30 else 'Légère à modérée'}</span>" in row
+    assert "(non signalée ; non sévère)" in text and "(signalée ; sévère)" in text
+
+
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_a_flagged_lesion_without_a_percentage_never_reads_the_old_phrase(lang):
+    """Not stored by this model (the check refuses it); a model of the shared drawing can have one."""
+    preds = study({"mid_lcx": (47, "possible")})
+    v = preds["segments"]["mid_lcx"]
+    v["display_pct"] = None
+    v.pop("display_severity"), v.pop("display_category")
+    preds["final_reading"] = fr.final_reading(preds, rules="fr8")
+    assert "LCx: mid LCx flagged by the model, to verify." in preds["final_reading"]["en"]
+    assert "Cx : Cx moyenne signalée par le modèle, à vérifier." in preds["final_reading"]["fr"]
+    html = clean(page(preds, lang))
+    for old in ("ossible significant", "significative possible", "ossible lesion", "ésion possible", "· possible"):
+        assert old not in html, old
+    assert "None" not in html
+    if lang != "en":
+        assert "ignalée par le modèle, à vérifier" in html
+    diagnosis = SERVICE.diagnosis_text(preds)
+    assert "Mid LCx (no % shown, chance" in diagnosis and "ossible significant" not in diagnosis
+    old = fr.final_reading(preds, rules="fr3")
+    assert "mid LCx possible significant lesion" in old["en"] and "lésion significative possible" in old["fr"]
+
+
+def test_the_model_facts_use_the_words_of_the_report():
+    root = Path(__file__).resolve().parents[1]
+    facts = json.loads((root / "data/model_facts.json").read_text(encoding="utf-8"))["en"]
+    facts.pop("Changelogs")  # history
+    text = json.dumps(facts, ensure_ascii=False)
+    assert "ossible significant lesion" not in text and "significative possible" not in text
+    assert "Flagged by the model, to verify · Signalée par le modèle, à vérifier" in text
 
 
 @pytest.mark.parametrize("g, pct, en, french", FLAGGED)
@@ -99,7 +150,7 @@ def test_the_diagnosis(g, pct, en, french):
             "Model flag (output significant): sensitivity / specificity", "Model flag (output significant): PPV / NPV",
             "P(significant) is the probability of a reported stenosis ≥70% (left main ≥50%)")),
     ("fr", ("Le signalement du modèle (sortie significant) a son propre seuil",
-            "Un segment signalé mais affiché sous 70 % (tronc commun 45 %) garde le mot de son % avec la mention « signalé par le modèle, à vérifier »",
+            "Un segment signalé mais affiché sous 70 % (tronc commun 45 %) garde le mot de son % avec la mention « signalée par le modèle, à vérifier »",
             "Signalement du modèle (sortie significant) : sensibilité / spécificité", "Signalement du modèle (sortie significant) : VPP / VPN",
             "P(significative) est la probabilité d'une sténose rapportée ≥70 % (tronc commun ≥50 %)"))])
 def test_the_method_details(lang, texts):
