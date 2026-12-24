@@ -28,6 +28,7 @@
       "Before_using_this_model": "Validated on MHI data only (AUC 0.911, MAE 5.98, Pearson r 0.685). Not validated for clinical use outside MHI."
     },
     "Warnings_and_limitations": {
+      "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI.",
       "Image_Quality": "Requires diagnostic-quality left coronary angiograms.",
       "Number_of_videos": "Uses up to 4 videos per study; extra videos are ignored.",
       "Confidence_Scores": "Reduced-EF threshold defaults to 0.5 on sigmoid probability and is tracked in class_mapping.json."

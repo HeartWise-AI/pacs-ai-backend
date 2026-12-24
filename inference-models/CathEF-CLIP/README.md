@@ -87,3 +87,9 @@ is refused with 422 (`INVALID_RESULT`); a body over 64 KB is refused with 413.
 - 1.0.2: includes `POST /inference/render-report` and `capabilities.renderReport` in model-info
   (no image of 1.0.2 was published before this was added). The endpoint does not change the
   model, weights, preprocessing, predictions or live report.
+
+## License
+
+Copyright (c) 2024-2026 HeartWise-AI. The code of this folder and the model weights are licensed under
+[CC BY-NC 4.0](../../LICENSES/CC-BY-NC-4.0.txt): non-commercial use with attribution. Commercial use requires written
+permission from HeartWise-AI. How to attribute, earlier versions and third-party parts: [NOTICE.md](../../NOTICE.md).

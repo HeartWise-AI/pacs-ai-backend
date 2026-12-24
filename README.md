@@ -463,6 +463,14 @@ AI coding agents: the same guidance is available machine-readable at
 [`.claude/skills/pacs-ai-model-mapping/SKILL.md`](.claude/skills/pacs-ai-model-mapping/SKILL.md) (Claude Code)
 and summarized in [`AGENTS.md`](AGENTS.md) (Codex/others).
 
+## License
+
+- HeartWise's own models (folders listed in [NOTICE.md](NOTICE.md)) and the Markdown files in `docs/`: Copyright (c)
+  2024-2026 HeartWise-AI, [CC BY-NC 4.0](LICENSES/CC-BY-NC-4.0.txt). Others may use them non-commercially with
+  attribution; commercial use requires written permission from HeartWise-AI (<hello@heartwise.ai>).
+- Models of other authors keep their authors' terms, listed in [NOTICE.md](NOTICE.md).
+- Everything else, including `api-pacs`: [GNU GPL v3](LICENSE).
+
 ## Support
 
 Maintained with ❤️ by [Nuxify](https://nuxify.tech) and [HeartWise AI](https://heartwise.ai)

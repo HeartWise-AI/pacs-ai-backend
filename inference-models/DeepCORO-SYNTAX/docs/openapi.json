@@ -427,6 +427,9 @@
                         "Not_intended_use": "Autonomous scoring, treatment decisions without Heart Team review, grafted anatomy, or any use where a fully specified SYNTAX score is required.",
                         "Directions": "Submit a complete diagnostic study: the model does not check that both coronary arteries were filmed, and if one was not, its score and the total are not reliable. The category is that of the total shown; the four-class severity the network predicts separately (severityHead) can differ from it."
                       },
+                      "Other_information": {
+                        "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI."
+                      },
                       "Warnings": {
                         "Reference_standard": "The reference is a MODIFIED SYNTAX score (16-segment, segment-based), not a core-laboratory SYNTAX score. It covers 16 of 25 segments, never records severe tortuosity, and captures none of the five total-occlusion sub-modifiers. All omissions are one-directional: the score is biased downward, most in occlusive and multivessel disease.",
                         "Validation_status": "No fully external validation. Both development cohorts contributed training data; the second-institution result is held-out internal performance. Manuscript under peer review (EuroIntervention EIJ-D-26-00383).",
