@@ -106,6 +106,7 @@ func TestErrorsSayWhatToChange(t *testing.T) {
 		"taken":        {&repository.DotPhraseTakenError{Name: entity.Text{FR: "Coro"}}, 409, apiError.ReportDotPhraseTaken, `{"usedBy":{"fr":"Coro","en":"Coro"}}`},
 		"taken, whose": {&repository.DotPhraseTakenError{}, 409, apiError.ReportDotPhraseTaken, `{}`},
 		"unknown":      {&service.UnknownElementError{Element: "x"}, 422, apiError.ReportElementUnknown, `{"element":"x"}`},
+		"limit":        {errors.New(apiError.ReportTemplateLimit), 409, apiError.ReportTemplateLimit, `{"limit":200}`},
 		"changed":      {errors.New(apiError.ReportTemplateChanged), 409, apiError.ReportTemplateChanged, `{}`},
 		"registry":     {errors.New(apiError.ReportElementsUnavailable), 503, apiError.ReportElementsUnavailable, `{}`},
 		"audit":        {errors.New(apiError.ReportTemplateAuditUnavailable), 503, apiError.ReportTemplateAuditUnavailable, `{}`},

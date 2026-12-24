@@ -81,7 +81,10 @@ type Source struct {
 const (
 	SentenceWritten     = "written"
 	SentenceNotAssessed = "not_assessed"
-	SentenceToComplete  = "to_complete"
+	// SentenceToComplete holds a question nobody answered or skipped: the report cannot be confirmed.
+	SentenceToComplete = "to_complete"
+	// SentenceNotSpecified holds only questions the user chose to skip.
+	SentenceNotSpecified = "not_specified"
 )
 
 // Sentence is one line of the report.
@@ -107,7 +110,8 @@ type ReportSection struct {
 	Sentences []Sentence `json:"sentences"`
 }
 
-// Omitted is a line the template left out because nobody gave its value.
+// Omitted is what the report left out for lack of a value or of a decision. Element
+// is the id of an element, of a question or of a section.
 type Omitted struct {
 	Element string `json:"element"`
 	Label   Text   `json:"label"`
@@ -142,6 +146,9 @@ type Report struct {
 var (
 	notAssessedText = Text{FR: "non évalué", EN: "not assessed"}
 	toCompleteText  = Text{FR: "à préciser", EN: "to be specified"}
+	notSpecified    = Text{FR: "non précisé", EN: "not specified"}
+	noAnswer        = Text{FR: "sans réponse", EN: "no answer"}
+	ownWords        = Text{FR: "réponse libre, condition non vérifiable", EN: "free-text answer, the condition cannot be checked"}
 	noResultReason  = Text{FR: "aucune réponse du registre des éléments", EN: "no answer from the element registry"}
 )
 
@@ -217,6 +224,9 @@ func (content Content) Render(facts []Fact, answers map[string]Answer) Report {
 			used[section.ShowIf.Question] = true
 		}
 		if !r.holds(section.ShowIf) {
+			if why := r.undecided(section.ShowIf); why != nil {
+				r.omit(section.ID, section.Title.Filled(), *why)
+			}
 			continue
 		}
 		visible = append(visible, section)
@@ -263,6 +273,40 @@ func (r *renderer) holds(condition *Condition) bool {
 	return false
 }
 
+// undecided says why a condition that does not hold was never decided: its question was
+// skipped, not answered or answered in the user's own words, or its value is missing.
+// nil when it was decided.
+func (r *renderer) undecided(condition *Condition) *Text {
+	if condition == nil {
+		return nil
+	}
+	about := func(label, why Text) *Text {
+		return &Text{FR: label.FR + " : " + why.FR, EN: label.EN + ": " + why.EN}
+	}
+	if condition.Element != "" {
+		fact := r.facts[condition.Element]
+		if condition.Is != ElementAssessed || fact.assessed() {
+			return nil
+		}
+		label, _ := missingValue(condition.Element, fact)
+		return about(label, notAssessedText)
+	}
+	question := r.questions[condition.Question]
+	if !r.holds(question.OnlyIf) {
+		return r.undecided(question.OnlyIf)
+	}
+	answer, given := r.answers[question.ID]
+	switch label := question.Label.Filled(); {
+	case !given:
+		return about(label, noAnswer)
+	case answer.Skipped:
+		return about(label, notSpecified)
+	case answer.Option == "":
+		return about(label, ownWords)
+	}
+	return nil
+}
+
 // part is one item of a line, in words.
 type part struct {
 	label     *Text
@@ -272,17 +316,25 @@ type part struct {
 	cautions  []Text
 	predicted bool
 	ownWords  bool
+	// missing is set for a value nobody gave in a section that leaves them out.
+	missing *Omitted
+}
+
+func (piece part) isText() bool { return piece.source.Kind == SourceText }
+
+func (piece part) hasWords() bool {
+	return strings.Trim(piece.text.FR+piece.text.EN, " ,;.:()-") != ""
 }
 
 func (r *renderer) section(section Section) ReportSection {
 	filled := ReportSection{ID: section.ID, Title: section.Title.Filled(), Sentences: []Sentence{}}
-	line, leftOut := []part{}, false
+	line := []part{}
 	flush := func() {
-		if sentence, ok := join(line); ok && !leftOut {
+		if sentence, ok := join(r.leaveOut(line)); ok {
 			sentence.ID = section.ID + "." + strconv.Itoa(len(filled.Sentences)+1)
 			filled.Sentences = append(filled.Sentences, sentence)
 		}
-		line, leftOut = []part{}, false
+		line = []part{}
 	}
 	for _, item := range section.Content {
 		switch item.Type {
@@ -293,30 +345,75 @@ func (r *renderer) section(section Section) ReportSection {
 		case ItemQuestion:
 			question := r.questions[item.Question]
 			if !r.holds(question.OnlyIf) {
+				if why := r.undecided(question.OnlyIf); why != nil {
+					r.omit(question.ID, question.Label.Filled(), *why)
+				}
 				continue
 			}
 			answered := r.answer(question.ID, Source{Kind: SourceQuestion, Question: question.ID})
-			if answered.state == SentenceToComplete && section.IfNoResult == NoResultOmit && r.answers[question.ID].Skipped {
-				leftOut = true
-				r.omit(question.ID, question.Label.Filled(), toCompleteText)
+			if answered.state == SentenceNotSpecified && section.IfNoResult == NoResultOmit {
+				answered.missing = &Omitted{Element: question.ID, Label: question.Label.Filled(), Reason: notSpecified}
 			}
 			line = append(line, answered)
 		case ItemElement:
-			value, shown := r.element(section, item.Element)
-			switch {
-			case !shown:
-				leftOut = true
-			case value.predicted:
-				flush()
+			value := r.element(section, item.Element)
+			if !value.predicted || value.missing != nil {
 				line = append(line, value)
-				flush()
-			default:
-				line = append(line, value)
+				continue
 			}
+			// Alone on its line, with the words that introduce it.
+			from := len(line)
+			for from > 0 && line[from-1].isText() {
+				from--
+			}
+			introduced := append(append([]part{}, line[from:]...), value)
+			line = line[:from]
+			flush()
+			line = introduced
+			flush()
 		}
 	}
 	flush()
 	return filled
+}
+
+// leaveOut drops the values nobody gave from a line of a section that leaves them
+// out, and lists them. What was found on the same line always stays: the line goes
+// only when nothing on it has a value. Between the user's own words a gap would read
+// as a blank, so there the missing value is said in its place.
+func (r *renderer) leaveOut(line []part) []part {
+	missing, found, words := false, false, false
+	for _, piece := range line {
+		missing = missing || piece.missing != nil
+		found = found || (piece.missing == nil && !piece.isText())
+		words = words || (piece.isText() && piece.hasWords())
+	}
+	if !missing || (found && words) {
+		return line
+	}
+	kept, dropNext := []part{}, false
+	for _, piece := range line {
+		if piece.missing != nil {
+			r.report.Omitted = append(r.report.Omitted, *piece.missing)
+			// Its separator goes with it: the one before, else the one after.
+			if len(kept) > 0 && kept[len(kept)-1].isText() {
+				kept = kept[:len(kept)-1]
+			} else {
+				dropNext = true
+			}
+			continue
+		}
+		if dropNext && piece.isText() {
+			dropNext = false
+			continue
+		}
+		dropNext = false
+		kept = append(kept, piece)
+	}
+	if !found {
+		return nil
+	}
+	return kept
 }
 
 func (r *renderer) omit(id string, label, reason Text) {
@@ -331,29 +428,37 @@ func (r *renderer) answer(id string, source Source) part {
 	if own := strings.Join(strings.Fields(answer.Text), " "); own != "" {
 		return part{text: Text{FR: own, EN: own}, state: SentenceWritten, source: source, ownWords: true}
 	}
+	if answer.Skipped {
+		return part{text: notSpecified, state: SentenceNotSpecified, source: source}
+	}
 	return part{text: toCompleteText, state: SentenceToComplete, source: source}
 }
 
-func (r *renderer) element(section Section, id string) (part, bool) {
-	fact, known := r.facts[id]
+// missingValue names an element nobody gave a value for, and why.
+func missingValue(id string, fact Fact) (label, reason Text) {
+	label, reason = Text{FR: "Élément retiré (" + id + ")", EN: "Removed element (" + id + ")"}, noResultReason
+	if fact.Label != nil {
+		label = fact.Label.Filled()
+	}
+	if fact.Reason != nil {
+		reason = fact.Reason.Text.Filled()
+	}
+	return label, reason
+}
+
+func (r *renderer) element(section Section, id string) part {
+	fact := r.facts[id]
 	source := factSource(id, fact)
 	if fact.assessed() {
 		label, text := splitLabel(fact.Sentence.Filled())
 		return part{label: label, text: text, state: SentenceWritten, source: source,
-			cautions: fact.Cautions, predicted: fact.predicted()}, true
+			cautions: fact.Cautions, predicted: fact.predicted()}
 	}
-	label := Text{FR: "Élément retiré (" + id + ")", EN: "Removed element (" + id + ")"}
-	if fact.Label != nil {
-		label = fact.Label.Filled()
-	}
-	reason := noResultReason
-	if known && fact.Reason != nil {
-		reason = fact.Reason.Text.Filled()
-	}
+	label, reason := missingValue(id, fact)
+	var missing *Omitted
 	switch section.IfNoResult {
 	case NoResultOmit:
-		r.omit(id, label, reason)
-		return part{}, false
+		missing = &Omitted{Element: id, Label: label, Reason: reason}
 	case NoResultAsk:
 		questionID := ElementQuestionPrefix + id
 		answer, answered := r.answers[questionID]
@@ -365,7 +470,7 @@ func (r *renderer) element(section Section, id string) (part, bool) {
 		if answered && !answer.Skipped {
 			value := r.answer(questionID, Source{Kind: SourceQuestion, Question: questionID, Element: id})
 			value.label = &label
-			return value, true
+			return value
 		}
 	}
 	text := notAssessedText
@@ -374,7 +479,7 @@ func (r *renderer) element(section Section, id string) (part, bool) {
 			label, text = *itsLabel, itsText
 		}
 	}
-	return part{label: &label, text: text, state: SentenceNotAssessed, source: source, predicted: fact.predicted()}, true
+	return part{label: &label, text: text, state: SentenceNotAssessed, source: source, predicted: fact.predicted(), missing: missing}
 }
 
 func factSource(id string, fact Fact) Source {
@@ -418,7 +523,8 @@ func join(line []part) (Sentence, bool) {
 	if len(line) == 0 {
 		return Sentence{}, false
 	}
-	sentence := Sentence{State: SentenceWritten, Source: line[0].source, Sources: []Source{}, Predicted: line[0].predicted}
+	sentence := Sentence{State: SentenceWritten, Source: line[0].source, Sources: []Source{}}
+	written := false
 	if len(line) == 1 {
 		sentence.Label = line[0].label
 	}
@@ -437,11 +543,16 @@ func join(line []part) (Sentence, bool) {
 		if piece.state != SentenceWritten && sentence.State != SentenceToComplete {
 			sentence.State = piece.state
 		}
+		written = written || (piece.state == SentenceWritten && !piece.isText())
+		sentence.Predicted = sentence.Predicted || piece.predicted
 		sentence.Cautions = append(sentence.Cautions, piece.cautions...)
 		sentence.Untranslated = sentence.Untranslated || piece.ownWords
 	}
+	if written && sentence.State != SentenceToComplete {
+		sentence.State = SentenceWritten // the finding of a line is not drawn as a missing value
+	}
 	// A comma before a question that was not asked is left hanging: drop it.
-	sentence.Text = Text{FR: strings.Trim(sentence.Text.FR, " ,"), EN: strings.Trim(sentence.Text.EN, " ,")}
+	sentence.Text = Text{FR: strings.Trim(sentence.Text.FR, " ,;"), EN: strings.Trim(sentence.Text.EN, " ,;")}
 	return sentence, true
 }
 
@@ -455,7 +566,7 @@ func trimmed(line []part) []part {
 			continue
 		}
 		kept = append(kept, piece)
-		words = words || strings.Trim(piece.text.FR+piece.text.EN, " ,;.:()-") != ""
+		words = words || piece.hasWords()
 	}
 	if !words {
 		return nil

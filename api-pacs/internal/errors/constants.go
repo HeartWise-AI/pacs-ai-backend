@@ -161,6 +161,8 @@ const (
 	ReportTemplateInvalid string = "REPORT_TEMPLATE_INVALID"
 	// ReportDotPhraseTaken refuses a dot phrase another of the user's templates, a shared one or a built-in one has.
 	ReportDotPhraseTaken string = "REPORT_DOT_PHRASE_TAKEN"
+	// ReportTemplateLimit refuses one more template to a user who has the most allowed.
+	ReportTemplateLimit string = "REPORT_TEMPLATE_LIMIT"
 	// ReportTemplateChanged refuses to save over a version the user has not seen.
 	ReportTemplateChanged string = "REPORT_TEMPLATE_CHANGED"
 	// ReportElementUnknown refuses to add an element the registry does not have.

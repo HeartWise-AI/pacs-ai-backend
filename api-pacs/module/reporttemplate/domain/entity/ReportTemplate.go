@@ -47,16 +47,18 @@ const (
 
 // Limits of a template.
 const (
-	MaxSections       = 30
-	MaxItems          = 80
-	MaxQuestions      = 30
-	MaxOptions        = 12
-	MaxNameLength     = 120
-	MaxTitleLength    = 80
-	MaxTextLength     = 600
-	MaxLabelLength    = 200
-	MaxElements       = 200 // the limit of the study-service resolve route
-	MaxStoredVersions = 20
+	MaxSections    = 30
+	MaxItems       = 80
+	MaxQuestions   = 30
+	MaxOptions     = 12
+	MaxNameLength  = 120
+	MaxTitleLength = 80
+	MaxTextLength  = 600
+	MaxLabelLength = 200
+	MaxElements    = 200 // the limit of the study-service resolve route
+	// MaxTemplatesPerUser bounds what one user keeps in one workspace.
+	MaxTemplatesPerUser = 200
+	MaxStoredVersions   = 20
 )
 
 // Enabled reports whether REPORT_TEMPLATES_ENABLED turns the feature on. Off by

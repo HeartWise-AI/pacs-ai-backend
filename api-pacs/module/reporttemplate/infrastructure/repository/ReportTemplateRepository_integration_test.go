@@ -229,3 +229,33 @@ func TestAChangeAndItsEventAreKeptTogether(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, count("medlog_outbox"))
 }
+
+// A user has a limit, and their own templates come first: those of others never push them out.
+func TestAUserHasALimitAndSeesTheirOwnTemplates(t *testing.T) {
+	ctx := context.Background()
+	repository, db := newRepository(t)
+	fill := func(owner string, shared bool, count int) {
+		_, err := db.Exec(`INSERT INTO report_templates (tenant_id, owner_id, name_fr, dot_phrase, shared, content)
+			SELECT 't1', $1::text, 'x', '.' || $1::text || '-' || n, $2, '{}' FROM generate_series(1, $3) n`, owner, shared, count)
+		require.NoError(t, err)
+	}
+	for member := 1; member <= 15; member++ {
+		fill(fmt.Sprintf("a%d", member), true, 199)
+	}
+	_, err := repository.Create(ctx, "t1", Row{OwnerID: "z", NameFR: "x", DotPhrase: ".zz", Languages: "fr,en", Content: []byte(`{}`)}, logged("t1", "z", medlog.TemplateCreated))
+	require.NoError(t, err)
+	rows, err := repository.List(ctx, "t1", "z")
+	require.NoError(t, err)
+	require.Equal(t, ".zz", rows[0].DotPhrase)
+	require.Equal(t, "fr,en", rows[0].Languages)
+	require.Empty(t, rows[0].Content, "a list does not read the content")
+	require.Greater(t, len(rows), 500)
+
+	fill("full", false, 199)
+	_, err = repository.Create(ctx, "t1", row("full", ".last"), logged("t1", "full", medlog.TemplateCreated))
+	require.NoError(t, err, "the 200th")
+	_, err = repository.Create(ctx, "t1", row("full", ".more"), logged("t1", "full", medlog.TemplateCreated))
+	require.EqualError(t, err, "REPORT_TEMPLATE_LIMIT")
+	_, err = repository.Create(ctx, "t2", row("full", ".more"), logged("t2", "full", medlog.TemplateCreated))
+	require.NoError(t, err, "each workspace is counted apart")
+}

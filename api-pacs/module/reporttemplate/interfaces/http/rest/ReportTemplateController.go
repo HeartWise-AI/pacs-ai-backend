@@ -193,6 +193,9 @@ func writeError(w http.ResponseWriter, err error) {
 			status, message = http.StatusForbidden, "Your role does not allow this."
 		case apiError.MissingRecord:
 			status, message = http.StatusNotFound, "Not found."
+		case apiError.ReportTemplateLimit:
+			status, message = http.StatusConflict, "You have the most report templates a user can have. Delete one first."
+			data = map[string]int{"limit": entity.MaxTemplatesPerUser}
 		case apiError.ReportTemplateChanged:
 			status, message = http.StatusConflict, "The template was saved elsewhere since you opened it."
 		case apiError.AccessUnavailable:

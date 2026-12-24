@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS report_templates (
     exam_type varchar(32) NOT NULL DEFAULT '',
     shared boolean NOT NULL DEFAULT false,
     version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    -- The languages every text of content is written in, for the list: 'fr,en'.
+    languages varchar(8) NOT NULL DEFAULT '',
     content jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),

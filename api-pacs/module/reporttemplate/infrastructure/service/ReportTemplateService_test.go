@@ -445,3 +445,25 @@ func TestListHasTheBuiltInTemplatesWithoutContent(t *testing.T) {
 	require.Nil(t, templates[0].Content)
 	require.False(t, templates[0].CanEdit)
 }
+
+// The registry may answer from a run of another version than the configured one.
+func TestAValueOfAVersionTheRoleMayNotSeeIsNotShown(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	fixture.Results = results{check: func(name, version string) error {
+		if name == "DeepCORO-JEPA" && version != "2.2.9" { // the stored run is a 2.2.8
+			return errors.New(apiError.ForbiddenAccess)
+		}
+		return nil
+	}}
+	raw, err := fixture.Resolve(ctx, limited("DeepCORO-JEPA"), study, []string{"deepcoro-jepa.vessel.lad"})
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "IVA proximale")
+	require.NotContains(t, string(raw), "2.2.8")
+	require.NotContains(t, string(raw), "alternatives", "they carry the source of other runs")
+	require.Contains(t, string(raw), "deepcoro-jepa.vessel.lad")
+	report, err := fixture.Render(ctx, limited("DeepCORO-JEPA"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, entity.SentenceNotAssessed, report.Sections[1].Sentences[1].State)
+	require.Contains(t, report.Sections[1].Sentences[1].Text.FR, "non évalué")
+}

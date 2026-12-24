@@ -156,7 +156,7 @@
             "$ref": "#/components/responses/WorklistForbidden"
           },
           "409": {
-            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it"
+            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
             "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
@@ -504,7 +504,7 @@
             "description": "Not found, or not readable by the user"
           },
           "409": {
-            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it"
+            "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
             "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
@@ -6102,7 +6102,8 @@
                         "enum": [
                           "written",
                           "not_assessed",
-                          "to_complete"
+                          "to_complete",
+                          "not_specified"
                         ]
                       },
                       "predicted": {

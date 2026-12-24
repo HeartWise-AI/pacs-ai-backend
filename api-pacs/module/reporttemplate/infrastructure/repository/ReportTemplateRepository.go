@@ -24,14 +24,17 @@ type ReportTemplateRepository struct {
 
 // Row is one stored template.
 type Row struct {
-	ID        string    `db:"id"`
-	OwnerID   string    `db:"owner_id"`
-	NameFR    string    `db:"name_fr"`
-	NameEN    string    `db:"name_en"`
-	DotPhrase string    `db:"dot_phrase"`
-	ExamType  string    `db:"exam_type"`
-	Shared    bool      `db:"shared"`
-	Version   int       `db:"version"`
+	ID        string `db:"id"`
+	OwnerID   string `db:"owner_id"`
+	NameFR    string `db:"name_fr"`
+	NameEN    string `db:"name_en"`
+	DotPhrase string `db:"dot_phrase"`
+	ExamType  string `db:"exam_type"`
+	Shared    bool   `db:"shared"`
+	Version   int    `db:"version"`
+	// Languages holds the codes of the languages the template is written in: "fr,en".
+	Languages string `db:"languages"`
+	// Content is empty in a list.
 	Content   []byte    `db:"content"`
 	CreatedAt time.Time `db:"created_at"`
 	UpdatedAt time.Time `db:"updated_at"`
@@ -56,20 +59,25 @@ type DotPhraseTakenError struct{ Name entity.Text }
 
 func (*DotPhraseTakenError) Error() string { return apiError.ReportDotPhraseTaken }
 
-// MaxListed bounds the templates of a list.
-const MaxListed = 500
-
-const columns = `CAST(id AS text) AS id, owner_id, name_fr, name_en, dot_phrase, exam_type, shared, version, content, created_at, updated_at`
+// MaxListed bounds the templates of a list. The user's own come first and are at
+// most entity.MaxTemplatesPerUser, so those of others never push them out.
+const MaxListed = 5000
 
 const (
-	listSQL = `SELECT ` + columns + ` FROM report_templates
-		WHERE tenant_id = $1 AND (owner_id = $2 OR shared) ORDER BY dot_phrase, id LIMIT $3`
-	getSQL = `SELECT ` + columns + ` FROM report_templates
+	listed  = `CAST(id AS text) AS id, owner_id, name_fr, name_en, dot_phrase, exam_type, shared, version, languages, created_at, updated_at`
+	columns = listed + `, content`
+)
+
+const (
+	listSQL = `SELECT ` + listed + ` FROM report_templates
+		WHERE tenant_id = $1 AND (owner_id = $2 OR shared) ORDER BY (owner_id = $2) DESC, dot_phrase, id LIMIT $3`
+	countSQL = `SELECT count(*) FROM report_templates WHERE tenant_id = $1 AND owner_id = $2`
+	getSQL   = `SELECT ` + columns + ` FROM report_templates
 		WHERE tenant_id = $1 AND (owner_id = $2 OR shared) AND id = CAST($3 AS uuid)`
-	insertSQL = `INSERT INTO report_templates (tenant_id, owner_id, name_fr, name_en, dot_phrase, exam_type, content)
-		VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb)) RETURNING ` + columns
+	insertSQL = `INSERT INTO report_templates (tenant_id, owner_id, name_fr, name_en, dot_phrase, exam_type, content, languages)
+		VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS jsonb), $8) RETURNING ` + columns
 	updateSQL = `UPDATE report_templates
-		SET name_fr = $4, name_en = $5, dot_phrase = $6, exam_type = $7, content = CAST($8 AS jsonb), version = version + 1, updated_at = now()
+		SET name_fr = $4, name_en = $5, dot_phrase = $6, exam_type = $7, content = CAST($8 AS jsonb), languages = $9, version = version + 1, updated_at = now()
 		WHERE tenant_id = $1 AND owner_id = $2 AND id = CAST($3 AS uuid) RETURNING ` + columns
 	shareSQL = `UPDATE report_templates SET shared = $3, updated_at = now()
 		WHERE tenant_id = $1 AND id = CAST($2 AS uuid) RETURNING ` + columns
@@ -164,6 +172,9 @@ func (repository *ReportTemplateRepository) List(ctx context.Context, tenantID, 
 	err := repository.read(func(tx *sqlx.Tx) error {
 		return tx.SelectContext(ctx, &rows, listSQL, tenantID, userID, MaxListed)
 	})
+	if len(rows) == MaxListed {
+		log.Printf("[report templates] the list of tenant %s is cut at %d templates", tenantID, MaxListed)
+	}
 	return rows, err
 }
 
@@ -178,11 +189,18 @@ func (repository *ReportTemplateRepository) Get(ctx context.Context, tenantID, u
 func (repository *ReportTemplateRepository) Create(ctx context.Context, tenantID string, data Row, audit Audit) (Row, error) {
 	var row Row
 	err := repository.change(ctx, audit, tenantID, func(tx *sqlx.Tx) (string, int, error) {
+		var owned int
+		if err := tx.GetContext(ctx, &owned, countSQL, tenantID, data.OwnerID); err != nil {
+			return "", 0, databaseError(err)
+		}
+		if owned >= entity.MaxTemplatesPerUser {
+			return "", 0, errors.New(apiError.ReportTemplateLimit)
+		}
 		if err := requirePhraseFree(ctx, tx, tenantID, data.OwnerID, data.DotPhrase, false, ""); err != nil {
 			return "", 0, err
 		}
 		if err := tx.GetContext(ctx, &row, insertSQL, tenantID, data.OwnerID, data.NameFR, data.NameEN,
-			data.DotPhrase, data.ExamType, string(data.Content)); err != nil {
+			data.DotPhrase, data.ExamType, string(data.Content), data.Languages); err != nil {
 			return "", 0, databaseError(err)
 		}
 		return row.ID, row.Version, keepVersion(ctx, tx, row)
@@ -208,7 +226,7 @@ func (repository *ReportTemplateRepository) Update(ctx context.Context, tenantID
 			}
 		}
 		if err := tx.GetContext(ctx, &row, updateSQL, tenantID, data.OwnerID, data.ID, data.NameFR, data.NameEN,
-			data.DotPhrase, data.ExamType, string(data.Content)); err != nil {
+			data.DotPhrase, data.ExamType, string(data.Content), data.Languages); err != nil {
 			return "", 0, databaseError(err)
 		}
 		return row.ID, row.Version, keepVersion(ctx, tx, row)

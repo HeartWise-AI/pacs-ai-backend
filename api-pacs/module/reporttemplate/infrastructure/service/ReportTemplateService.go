@@ -123,20 +123,23 @@ func (service *ReportTemplateService) audit(actor Actor, action string) reposito
 }
 
 func view(actor Actor, row repository.Row, full bool) (entity.Template, error) {
-	content, err := entity.DecodeContent(row.Content)
-	if err != nil {
-		return entity.Template{}, errors.New(apiError.DatabaseError)
-	}
 	mine := row.OwnerID == actor.UserID
 	template := entity.Template{
 		ID: row.ID, Origin: entity.OriginWorkspace, Name: entity.Text{FR: row.NameFR, EN: row.NameEN}, DotPhrase: row.DotPhrase,
-		ExamType: row.ExamType, Shared: row.Shared, Version: row.Version, Languages: entity.Languages(content),
+		ExamType: row.ExamType, Shared: row.Shared, Version: row.Version, Languages: []string{},
 		CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(), CanEdit: mine, CanUnshare: row.Shared && (mine || actor.CanManage),
 	}
 	if mine {
 		template.Origin = entity.OriginMine
 	}
+	if row.Languages != "" {
+		template.Languages = strings.Split(row.Languages, ",")
+	}
 	if full {
+		content, err := entity.DecodeContent(row.Content)
+		if err != nil {
+			return entity.Template{}, errors.New(apiError.DatabaseError)
+		}
 		template.Content = &content
 	}
 	return template, nil
@@ -232,6 +235,7 @@ func (service *ReportTemplateService) checked(ctx context.Context, actor Actor, 
 		return row, err
 	}
 	row.NameFR, row.NameEN = name.FR, name.EN
+	row.Languages = strings.Join(entity.Languages(draft.Content), ",")
 	row.Content, err = json.Marshal(draft.Content)
 	return row, err
 }
@@ -501,7 +505,47 @@ func (service *ReportTemplateService) Resolve(ctx context.Context, actor Actor, 
 		}
 		models = names
 	}
-	return service.Elements.Resolve(ctx, actor.TenantID, studyInstanceUID, ids, models)
+	raw, err := service.Elements.Resolve(ctx, actor.TenantID, studyInstanceUID, ids, models)
+	if err != nil || visible == nil {
+		return raw, err
+	}
+	return withoutRefusedRuns(raw, visible)
+}
+
+// withoutRefusedRuns takes out the values read from a run the user may not see: the
+// request names models, and the run may be of another version than the configured one.
+func withoutRefusedRuns(raw json.RawMessage, visible func(name, version string) bool) (json.RawMessage, error) {
+	type source struct {
+		Origin string `json:"origin"`
+		Source *struct {
+			ModelName    string `json:"modelName"`
+			ModelVersion string `json:"modelVersion"`
+		} `json:"source"`
+	}
+	var whole map[string]json.RawMessage
+	var elements []map[string]json.RawMessage
+	if json.Unmarshal(raw, &whole) != nil || json.Unmarshal(whole["elements"], &elements) != nil {
+		return nil, errors.New(apiError.ReportElementsUnavailable)
+	}
+	for index, element := range elements {
+		var from source
+		if full, err := json.Marshal(element); err != nil || json.Unmarshal(full, &from) != nil {
+			return nil, errors.New(apiError.ReportElementsUnavailable)
+		}
+		// The other values of a concept carry a source each, without their origin.
+		delete(element, "alternatives")
+		if from.Source == nil || from.Origin == entity.SourceMeasured || visible(from.Source.ModelName, from.Source.ModelVersion) {
+			continue
+		}
+		elements[index] = map[string]json.RawMessage{"id": element["id"], "label": element["label"], "concept": element["concept"],
+			"state": json.RawMessage(`"not_assessed"`), "origin": json.RawMessage(`null`), "source": json.RawMessage(`null`),
+			"reason": json.RawMessage(`{"code":"model_not_available","fr":"cette version du modèle n'est pas accessible à votre rôle","en":"this model version is not available to your role"}`)}
+	}
+	var err error
+	if whole["elements"], err = json.Marshal(elements); err != nil {
+		return nil, errors.New(apiError.ReportElementsUnavailable)
+	}
+	return json.Marshal(whole)
 }
 
 // Render fills a template for one study with the user's answers so far. Nothing
