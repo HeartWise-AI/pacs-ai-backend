@@ -92,11 +92,11 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr3" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr5" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
     assert "LAD: mid LAD " in reading["en"] and "D2 mild to moderate ~20%" in reading["en"]
-    for text in (reading["en"], reading["fr"]):
+    for text in (x[lang] for x in reading["lines"] for lang in ("en", "fr")):  # the physiology statement gives one
         assert "P " not in text and "P(" not in text and "chance" not in text and "probabilit" not in text and "≥" not in text
     # the chat keys are unchanged
     s = preds["segments"]["D2"]
@@ -172,6 +172,8 @@ def test_fr3_gives_the_values_and_the_probability_abnormal():
 def test_a_stored_fr1_reading_still_validates():
     preds = _result(prob={"mid_lad": 0.9})
     stored = json.loads(json.dumps(preds))
+    for v in stored["segments"].values():
+        v.pop("display_severity", None)  # 2.2.9
     stored["final_reading"] = fr.final_reading(stored, rules="fr1")
     assert predictions_of({"predictions": stored})["final_reading"]["rules"] == "fr1"
     stored["final_reading"]["rules"] = "fr9"
@@ -260,8 +262,8 @@ def test_an_abnormal_ffr_is_drawn_on_the_schema_and_a_normal_one_is_not():
 
 
 def test_fr3_rounds_every_shown_stenosis_to_the_nearest_10():
-    assert [fr.rounded_text(seg(p)) for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
-    assert fr.rounded_text(seg(100, "severe", occluded=True)) == "100%"
+    assert [fr.rounded_text(seg(p), "mid_rca") for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
+    assert fr.rounded_text(seg(100, "severe", occluded=True), "mid_rca") == "100%"
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     html = SERVICE.report_html(predictions_of({"predictions": preds}))
     schema = html.split('<svg class="schema"')[1].split("</svg>")[0]

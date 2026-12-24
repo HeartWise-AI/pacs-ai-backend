@@ -44,7 +44,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import final_reading
+from final_reading import PHYSIOLOGY_RULES, final_reading, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -77,6 +77,8 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
+# 2.2.9: below ~50% mild, ~50-65% moderate, from 70% severe (left main from 50%); predicted FFR/iFR on its own line
+FINAL_READING_RULES = "fr5"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -347,10 +349,13 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def add_final_reading(preds: dict, enabled: Optional[bool] = None) -> None:
-        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance."""
+        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance; 2.2.9 also
+        writes the word of each displayed segment, `display_severity`."""
         enabled = CustomPredictionService.final_reading_enabled() if enabled is None else enabled
         if preds.get("severe_chance_calibration") and enabled:
-            preds["final_reading"] = final_reading(preds)
+            preds["segments"].update(with_severity({g: v for g, v in preds["segments"].items() if "display_pct" in v},
+                                                   FINAL_READING_RULES))
+            preds["final_reading"] = final_reading(preds, rules=FINAL_READING_RULES)
 
     @staticmethod
     def side_masking_enabled() -> bool:
@@ -738,7 +743,7 @@ class CustomPredictionService(BasePredictionService):
         hidden = HIDDEN_SEGMENTS | set(preds.get("unsupported_segments") or ()) | not_assessed(preds)
         segs = {g: v for g, v in preds["segments"].items() if g not in hidden}
         reading = preds["final_reading"]
-        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in reading["lines"])
+        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in printed_lines(reading))
         pct = lambda g: ("100% (occluded" + (", CTO)" if segs[g].get("occlusion_tag") == "CTO" else ")")
                          if segs[g].get("display_category") == "occluded" else f"{segs[g]['display_pct']}%")
         severe = [g for g, v in segs.items() if v.get("display_state") == "severe"]
@@ -758,7 +763,7 @@ class CustomPredictionService(BasePredictionService):
             text += (f" Not imaged ({NOT_ASSESSED_REASON[check['not_assessed_side']]}): "
                      + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS) + ".")
         p = preds.get("lad_physiology")
-        if p and p.get("assessed") is not False:
+        if p and p.get("assessed") is not False and reading["rules"] not in PHYSIOLOGY_RULES:  # from fr5 a line of the reading
             call = lambda k: "abnormal" if p[f"{k}_abnormal"] else "normal"
             text += f" LAD FFR predicted {call('ffr')}, iFR predicted {call('ifr')}."
         for name, label in LESION_NAMES.items() if "lesion_thresholds" in preds else ():
