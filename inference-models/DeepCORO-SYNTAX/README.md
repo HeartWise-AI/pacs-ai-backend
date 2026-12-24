@@ -11,16 +11,28 @@ service is derived from.
 
 | Head | Type | Meaning |
 |---|---|---|
-| `syntax` | regression | Global modified SYNTAX score, points |
+| `syntax` | regression | Global modified SYNTAX score, points. Since 6.0.7 not the total shown, see below |
 | `syntax_left` / `syntax_right` | regression | Territory scores, points |
 | `syntax_category` | 4-class | zero / 1-22 / 23-32 / >=33 |
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
+
+**The total shown is left + right** (since 6.0.7). The three regression heads are trained separately, so the `syntax` head
+is not the sum of the other two. `predictions.syntax` (value and category) is `syntax_left + syntax_right`, each clamped at
+zero, summed unrounded and rounded once to one decimal. When the two rounded territories miss that total by 0.1, one of
+them moves by 0.1, so the printed numbers always add up. `predictions.totalSource.modelHeads` keeps the three unrounded
+head values. The >=23 screening call is positive when the `syntax` head **or** the sum reaches the threshold: the threshold
+was selected on the head, and a sum of 23 or more must not read as below it.
 
 The operating threshold for SYNTAX >=23 on the continuous head is **16.98** (`16.979706`),
 selected once on the merged validation partition and held fixed for both held-out cohorts — it
 is not tuned on test data. It lives in `models/class_mapping.json`.
 
 ## Performance
+
+These figures are for the `syntax` head. **The sum of the territories has not been evaluated**: the published test results
+hold no territory metrics and no per-study predictions. In the reference scorer (`scoring/score_syntax_v4.py`, last lines of
+`score_label`) the global score is right + left + the number of segments with diffuse disease, so the sum leaves those points
+out and can be expected to read lower than the reference in diffuse disease.
 
 | | CardioSYNTAX (n=369) | MHI held-out (n=127) |
 |---|---|---|
@@ -134,12 +146,17 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version, or 6.0.0 to 6.0.4, writes for those numbers (an edited recommendation, a result
+text are not what this model version, or 6.0.0 to 6.0.6, writes for those numbers (an edited recommendation, a result
 of another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
 64 KB is refused with 413.
 
 ## Changelog
 
+- 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
+  the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
+  ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new
+  results. Weights and threshold do not; the screening call now also counts the sum. Results stored by 6.0.0 to 6.0.6 keep
+  their total and the page 6.0.6 drew for them, byte for byte. Versions before 6.0.7 refuse results stored by 6.0.7.
 - 6.0.6: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.
 - 6.0.5: the summary paragraph (`modelRecommendations`, and the paragraph under the badge) states the category of the
   score ("In the low category.") and no longer mentions the operating threshold. It used to say "Above the

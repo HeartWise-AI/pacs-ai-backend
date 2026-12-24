@@ -208,7 +208,7 @@ BELOW_THRESHOLD = "Below the screening threshold for a score of 23 or more"
     (61.2, "High (>=33)", AT_THRESHOLD, "#c0392b"),
 ])
 def test_badge_is_the_category_of_the_score(service, score, band, screening, color):
-    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])  # the category is that of left + right
     stored = _live_json(service, preds)
     assert stored["predictions"]["syntax"]["band"] == band
     for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
@@ -236,7 +236,7 @@ def _paragraph(html: str) -> str:
 
 @pytest.mark.parametrize("score, en, fr", SUMMARIES)
 def test_summary_says_only_the_category(service, score, en, fr):
-    preds = cases._preds(score, 10.0, 5.0, cases.SEVERITY[0])
+    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])  # the category is that of left + right
     recommendations = service._recommendations(preds)
     assert recommendations["en"].split("</strong> ")[1].startswith(en)
     assert recommendations["fr"].split("</strong> ")[1].startswith(fr)
@@ -259,7 +259,7 @@ def test_a_result_stored_with_the_wording_before_6_0_5_gets_the_current_paragrap
 
 def test_the_wording_before_6_0_5_is_accepted_only_as_it_was_written(service):
     low, above = STORED_OLD_WORDING[1], STORED_OLD_WORDING[2]
-    current = _live_json(service, cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]))["modelRecommendations"]
+    current = service._recommendations(cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]), own_total=True)
     for recommendations in (
         {**above["modelRecommendations"], "en": above["modelRecommendations"]["en"] + SCRIPT},
         {**above["modelRecommendations"], "fr": above["modelRecommendations"]["fr"] + SCRIPT},

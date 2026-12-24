@@ -5,7 +5,7 @@ import re
 import tempfile
 import uuid
 from io import BytesIO
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import cv2 as cv
 import numpy as np
@@ -102,6 +102,30 @@ def french_text(text: str) -> str:
     return re.sub(r"(\d)%", "\\1\u00a0%", text)
 
 
+class Scores(NamedTuple):
+    """The numbers a report shows, and the two unrounded ones its calls are made on."""
+    total: float      # one decimal
+    left: float       # one decimal
+    right: float      # one decimal
+    category: float   # the unrounded total: gives the category
+    screening: float  # compared with the screening threshold
+
+
+def rounded_sum(left: float, right: float) -> tuple[float, float, float]:
+    """left + right, left and right, to one decimal, so that the three printed numbers add up.
+
+    The sum is rounded once, from the unrounded values. When the two rounded territories miss it by 0.1, the one whose
+    rounding lost the most in that direction moves by 0.1 (largest remainder)."""
+    total, a, b = round(left + right, 1), round(left, 1), round(right, 1)
+    gap = round(total - a - b, 1)
+    if gap:
+        if (left - a) * gap >= (right - b) * gap:
+            a = round(a + gap, 1)
+        else:
+            b = round(b + gap, 1)
+    return total, a, b
+
+
 class CustomPredictionService(BasePredictionService):
     DEFAULT_DATASET_MEAN = [110.4954833984375, 110.4954833984375, 110.4954833984375]
     DEFAULT_DATASET_STD = [37.805782318115234, 37.805782318115234, 37.805782318115234]
@@ -188,22 +212,34 @@ class CustomPredictionService(BasePredictionService):
             return 2, "Intermediate (23-32)"
         return 3, "High (>=33)"
 
-    def _format_predictions(self, preds: dict[str, object]) -> dict[str, object]:
+    @staticmethod
+    def _scores(preds: dict[str, object], own_total: bool = False) -> Scores:
+        """The total is left + right. The network also predicts a total of its own (head `syntax`), which is not the sum
+        of the two territories: up to 6.0.6 it was the total shown, and `own_total` gives the numbers of those versions.
+
+        The screening threshold was selected on the network's own total. That total still counts for it, and so does the
+        sum, so that a score of 23 or more is never "below the threshold for a score of 23 or more"."""
+        own, left, right = (float(preds.get(head, 0.0)) for head in ("syntax", "syntax_left", "syntax_right"))
+        if own_total:
+            return Scores(round(own, 1), round(left, 1), round(right, 1), own, own)
+        return Scores(*rounded_sum(left, right), left + right, max(left + right, own))
+
+    def _format_predictions(self, preds: dict[str, object], own_total: bool = False) -> dict[str, object]:
         cm = CustomPredictionService._class_mapping
         threshold = cm["syntax_category"]["threshold_binary_ge23"]
         labels = cm["syntax_category"]["labels"]
 
-        glob = float(preds.get("syntax", 0.0))
-        band_idx, band_label = self._band(glob)
+        scores = self._scores(preds, own_total)
+        band_idx, band_label = self._band(scores.category)
         cat_probs = preds.get("syntax_category") or []
         head_idx = preds.get("syntax_category_argmax")
 
-        return {
-            "syntax": {"value": round(glob, 1), "unit": "points",
+        formatted = {
+            "syntax": {"value": scores.total, "unit": "points",
                        "band": band_label, "bandIndex": band_idx},
             "territory": {
-                "left": round(float(preds.get("syntax_left", 0.0)), 1),
-                "right": round(float(preds.get("syntax_right", 0.0)), 1),
+                "left": scores.left,
+                "right": scores.right,
                 "unit": "points",
             },
             "severityHead": {
@@ -212,37 +248,53 @@ class CustomPredictionService(BasePredictionService):
                                   for i, p in enumerate(cat_probs)} if cat_probs else {},
             },
             "intermediateToHigh": {
-                # the operating threshold is on the CONTINUOUS head and was selected once
-                # on the validation partition; it is not tuned on test data
-                "positive": bool(glob >= threshold),
+                # the operating threshold was selected once, on the network's own total and on
+                # the validation partition; it is not tuned on test data
+                "positive": bool(scores.screening >= threshold),
                 "threshold": threshold,
                 "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory.",
             },
         }
+        if not own_total:
+            formatted["totalSource"] = {
+                "method": "left + right",
+                "note": self.TOTAL_NOTE,
+                # what the network gave, unrounded: a stored result is drawn again from these numbers
+                "modelHeads": {head: float(preds.get(head, 0.0)) for head in self.SCORE_HEADS},
+            }
+        return formatted
 
-    def _diagnosis_text(self, preds: dict[str, object]) -> str:
-        glob = round(float(preds.get("syntax", 0.0)), 1)
-        _, band = self._band(float(preds.get("syntax", 0.0)))
-        left = round(float(preds.get("syntax_left", 0.0)), 1)
-        right = round(float(preds.get("syntax_right", 0.0)), 1)
-        return (f"DeepCORO-SYNTAX: modified SYNTAX = {glob} points ({band}) "
-                f"| left {left}, right {right}")
+    SCORE_HEADS = ("syntax", "syntax_left", "syntax_right")
+    TOTAL_NOTE = ("The total and its category are the sum of the two territory scores. modelHeads.syntax is the total "
+                  "the network predicts separately: it is not shown, and counts only for the screening threshold.")
+
+    def _diagnosis_text(self, preds: dict[str, object], own_total: bool = False) -> str:
+        scores = self._scores(preds, own_total)
+        _, band = self._band(scores.category)
+        head = f"DeepCORO-SYNTAX: modified SYNTAX = {scores.total} points ({band}) | "
+        if own_total:
+            return f"{head}left {scores.left}, right {scores.right}"
+        return f"{head}total = left {scores.left} + right {scores.right}"
 
     # The categories of _band, as the summary paragraph words them.
     CATEGORY_EN = ("zero", "low", "intermediate", "high")
     CATEGORY_FR = ("zéro", "faible", "intermédiaire", "élevée")
 
-    def _recommendations(self, preds: dict[str, object]) -> dict[str, object]:
+    def _recommendations(self, preds: dict[str, object], own_total: bool = False) -> dict[str, object]:
         """The paragraph under the badge: the category of the score, then how to use the estimate."""
-        glob = float(preds.get("syntax", 0.0))
+        scores = self._scores(preds, own_total)
         threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
-        band_idx, band = self._band(glob)
-        head_en = (f"<strong>Estimated modified SYNTAX {glob:.1f} points ({band}).</strong> "
+        band_idx, band = self._band(scores.category)
+        # The viewer cuts a paragraph after 400 characters without tags; the longest French one has 398.
+        title_en, title_fr = (
+            ("Estimated modified SYNTAX", "Score SYNTAX modifié estimé à") if own_total else
+            ("Estimated modified SYNTAX = left + right =", "SYNTAX modifié = gauche + droite ="))
+        head_en = (f"<strong>{title_en} {scores.total:.1f} points ({band}).</strong> "
                    f"In the {self.CATEGORY_EN[band_idx]} category. ")
-        head_fr = (f"<strong>Score SYNTAX modifié estimé à {glob:.1f} points ({band}).</strong> "
+        head_fr = (f"<strong>{title_fr} {scores.total:.1f} points ({band}).</strong> "
                    f"Dans la catégorie {self.CATEGORY_FR[band_idx]}. ")
 
-        if glob >= threshold:
+        if scores.screening >= threshold:
             return {
                 "en": (
                     f"{head_en}Confirm the score against the images before it informs any decision, and refer to "
@@ -327,24 +379,29 @@ class CustomPredictionService(BasePredictionService):
  de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours
  d'évaluation par les pairs ; aucune autorisation réglementaire."""
 
-    def _render_html(self, preds: dict[str, object], recs: dict[str, object], lang: str | None = None) -> str:
+    def _render_html(self, preds: dict[str, object], recs: dict[str, object], lang: str | None = None,
+                     own_total: bool = False) -> str:
         say = lambda en, fr: fr if lang == "fr" else en
         cm = CustomPredictionService._class_mapping
         threshold = cm["syntax_category"]["threshold_binary_ge23"]
-        glob = round(float(preds.get("syntax", 0.0)), 1)
-        left = round(float(preds.get("syntax_left", 0.0)), 1)
-        right = round(float(preds.get("syntax_right", 0.0)), 1)
-        band_idx, band = self._band(float(preds.get("syntax", 0.0)))
+        scores = self._scores(preds, own_total)
+        band_idx, band = self._band(scores.category)
         band = say(band, self.BAND_FR[band_idx])
-        flagged = float(preds.get("syntax", 0.0)) >= threshold
+        flagged = scores.screening >= threshold
         # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
         # above it and still be in the low category: it gets its own line and never names a category.
         badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
         screening = say(f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
                         f"{'Au niveau ou au-dessus du' if flagged else 'Sous le'} seuil de dépistage d'un score de 23 ou plus")
+        if flagged and scores.category < threshold:
+            screening += say(" (on the model's separate total)", " (sur le total distinct du modèle)")
         text = say(recs.get("en", ""), french_text(recs.get("fr", "")))
         points = lambda x: say(f"{x}", french_text(f"{x}"))
         warning = say(self.WARNING_EN, self.WARNING_FR)
+        # Not on the page of a result of 6.0.6 or before: its total is not the sum.
+        addition = "" if own_total else f"""
+ <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right", "Total = gauche + droite")}: \
+{points(scores.left)} + {points(scores.right)} = {points(scores.total)}</div>"""
 
         html = f"""<!DOCTYPE html>
 <html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>
@@ -368,13 +425,13 @@ class CustomPredictionService(BasePredictionService):
  <div class=\"subtitle\">{say("Modified SYNTAX score (16-segment) estimated from the whole angiographic study",
                             "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")}</div>
  <div class=\"metric\">
-   <div><div class=\"val\">{points(glob)}</div><div class=\"lbl\">{say("Modified SYNTAX, points", "SYNTAX modifié, points")}</div></div>
+   <div><div class=\"val\">{points(scores.total)}</div><div class=\"lbl\">{say("Modified SYNTAX, points", "SYNTAX modifié, points")}</div></div>
    <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening}</div></div>
  </div>
  <div class=\"terr\">
-   <div><div class=\"v\">{points(left)}</div><div class=\"lbl\">{say("Left territory", "Territoire gauche")}</div></div>
-   <div><div class=\"v\">{points(right)}</div><div class=\"lbl\">{say("Right territory", "Territoire droit")}</div></div>
- </div>
+   <div><div class=\"v\">{points(scores.left)}</div><div class=\"lbl\">{say("Left territory", "Territoire gauche")}</div></div>
+   <div><div class=\"v\">{points(scores.right)}</div><div class=\"lbl\">{say("Right territory", "Territoire droit")}</div></div>
+ </div>{addition}
  <div class=\"rec\">{text}</div>
  <div class=\"warn\">{warning}</div>
 </div></body></html>"""
@@ -392,8 +449,9 @@ class CustomPredictionService(BasePredictionService):
         whose JSON output, regenerated by the code that serves predict, is the stored result; the report is
         rendered from that output. A result this model would not have written raises ResultError.
 
-        A result stored by 6.0.0 to 6.0.4 carries their recommendation text; it is recognised by that exact text and
-        drawn with the current paragraph, written from the score."""
+        A result stored by 6.0.6 or before has no `totalSource`: its total is the network's own, and its page is the one
+        6.0.6 drew for it. A result stored by 6.0.0 to 6.0.4 carries their recommendation text; it is recognised by that
+        exact text and drawn with the paragraph of 6.0.5, written from the score."""
         result = unwrap(result)
         if not result["predictions"]:
             if difference(NO_VIDEO_RESULT, result) is not None:
@@ -405,19 +463,21 @@ class CustomPredictionService(BasePredictionService):
                 CustomPredictionService._class_mapping = json.load(fp)
 
         service = cls()
+        own_total = "totalSource" not in result["predictions"]
         first, beyond_predictions = None, None
         for preds in service._stored_candidates(result["predictions"]):
-            current = service._recommendations(preds)
+            current = service._recommendations(preds, own_total)
+            texts = [current, service._recommendations_before_6_0_5(preds)] if own_total else [current]
             wheres = [
                 difference(JsonPredictionResponse(
-                    diagnosis=service._diagnosis_text(preds),
-                    predictions=service._format_predictions(preds),
+                    diagnosis=service._diagnosis_text(preds, own_total),
+                    predictions=service._format_predictions(preds, own_total),
                     modelRecommendations=recommendations,
                 ).model_dump(), result)
-                for recommendations in (current, service._recommendations_before_6_0_5(preds))
+                for recommendations in texts
             ]
             if None in wheres:
-                return service._render_html(preds, current, lang)
+                return service._render_html(preds, current, lang, own_total)
             where = wheres[0]
             first = first or where
             if not where.startswith("predictions"):
@@ -428,22 +488,16 @@ class CustomPredictionService(BasePredictionService):
     STORED_SCORE_MAX = 1000.0
 
     def _stored_candidates(self, predictions: dict):
-        """Raw outputs that round to the stored scores. Only the global score is tried on both sides of its
+        """Raw outputs that give the stored scores. Since 6.0.7 the result holds the scores of the network unrounded:
+        there is one candidate. Before, the scores are stored rounded, and the global one is tried on both sides of its
         stored value: the band and the >=23 flag read it unrounded. The severity head is taken as stored."""
         labels = CustomPredictionService._class_mapping["syntax_category"]["labels"]
-        score = number(member(member(predictions, "syntax", "predictions"), "value", "predictions.syntax"),
-                       "predictions.syntax.value", 0.0, self.STORED_SCORE_MAX, 1)
-        territory = member(predictions, "territory", "predictions")
-        left = number(member(territory, "left", "predictions.territory"), "predictions.territory.left",
-                      0.0, self.STORED_SCORE_MAX, 1)
-        right = number(member(territory, "right", "predictions.territory"), "predictions.territory.right",
-                       0.0, self.STORED_SCORE_MAX, 1)
         head = member(predictions, "severityHead", "predictions")
         stored_class = member(head, "class", "predictions.severityHead")
         stored_probabilities = member(head, "probabilities", "predictions.severityHead")
         if not isinstance(stored_probabilities, dict):
             fail("predictions.severityHead.probabilities", "must be an object")
-        base: dict[str, object] = {"syntax_left": left, "syntax_right": right}
+        base: dict[str, object] = {}
         if stored_probabilities:
             base["syntax_category"] = [
                 number(member(stored_probabilities, label, "predictions.severityHead.probabilities"),
@@ -454,8 +508,23 @@ class CustomPredictionService(BasePredictionService):
             if not isinstance(stored_class, str) or stored_class not in labels:
                 fail("predictions.severityHead.class", f"must be one of {', '.join(labels)}")
             base["syntax_category_argmax"] = labels.index(stored_class)
+        if "totalSource" in predictions:
+            heads = member(member(predictions, "totalSource", "predictions"), "modelHeads", "predictions.totalSource")
+            yield {**base, **{
+                name: number(member(heads, name, "predictions.totalSource.modelHeads"),
+                             f"predictions.totalSource.modelHeads.{name}", 0.0, self.STORED_SCORE_MAX, None)
+                for name in self.SCORE_HEADS
+            }}
+            return
+        score = number(member(member(predictions, "syntax", "predictions"), "value", "predictions.syntax"),
+                       "predictions.syntax.value", 0.0, self.STORED_SCORE_MAX, 1)
+        territory = member(predictions, "territory", "predictions")
+        left = number(member(territory, "left", "predictions.territory"), "predictions.territory.left",
+                      0.0, self.STORED_SCORE_MAX, 1)
+        right = number(member(territory, "right", "predictions.territory"), "predictions.territory.right",
+                       0.0, self.STORED_SCORE_MAX, 1)
         for candidate in nudged(score, 1, 0.0, self.STORED_SCORE_MAX):
-            yield {**base, "syntax": candidate}
+            yield {**base, "syntax_left": left, "syntax_right": right, "syntax": candidate}
 
     # -- handlers --------------------------------------------------------
 
