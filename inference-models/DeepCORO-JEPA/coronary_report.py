@@ -714,7 +714,7 @@ def final_box(reading: dict, lang: str | None = None) -> str:
     """`reading["notes"]`, when a model has some: {"en": [text], "fr": [text]} printed under the lines."""
     def block(code: str, title: str) -> str:
         rows = "".join(f'<dt><i class="dot {x["band"] or "none"}"></i>{escape(x["label_" + code])}</dt>'
-                       f'<dd>{escape(x[code])}.</dd>' for x in reading["lines"])
+                       f'<dd>{escape(x[code])}.</dd>' for x in fr.printed_lines(reading))
         heading = f'<p class="fr-lang">{title}</p>' if lang is None else ""
         notes = "".join(f'<p class="note-line">{escape(n)}</p>' for n in (reading.get("notes") or {}).get(code, ()))
         return f'<div lang="{code}">{heading}<dl>{rows}</dl>{notes}</div>'

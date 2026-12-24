@@ -92,11 +92,11 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr4" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr5" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
     assert "LAD: mid LAD " in reading["en"] and "D2 mild to moderate ~20%" in reading["en"]
-    for text in (reading["en"], reading["fr"]):
+    for text in (x[lang] for x in reading["lines"] for lang in ("en", "fr")):  # the physiology statement gives one
         assert "P " not in text and "P(" not in text and "chance" not in text and "probabilit" not in text and "≥" not in text
     # the chat keys are unchanged
     s = preds["segments"]["D2"]

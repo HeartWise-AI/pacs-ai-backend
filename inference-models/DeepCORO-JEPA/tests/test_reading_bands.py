@@ -1,8 +1,9 @@
-"""DeepCORO-JEPA 2.2.9 (display only): final reading rules fr4.
+"""DeepCORO-JEPA 2.2.9 (display only): final reading rules fr4, kept by fr5.
 
 The word of a stenosis follows the number the reader sees: ~10-40% mild, ~50-65% moderate, from 70% severe (left main
-from 50%). A segment that is not severe never shows "~70%" (left main "~50%"). The flags, the states, the shown %, the
-FFR/iFR phrase and the wording of a possible significant lesion are those of fr3. Stored results keep their text.
+from 50%). A segment that is not severe never shows "~70%" (left main "~50%"). The flags, the states, the shown % and
+the wording of a possible significant lesion are those of fr3. The FFR/iFR line of fr5 is in test_physiology_line.py.
+Stored results keep their text.
 """
 from __future__ import annotations
 
@@ -99,7 +100,7 @@ def test_possible_severe_and_occluded_lesions_read_as_in_fr3(v, g):
 
 def test_a_result_of_2_2_9():
     preds = shown({"left_main": 47, "prox_rca": 30, "mid_rca": 47, "dist_rca": 68})
-    assert preds["final_reading"]["rules"] == "fr4"
+    assert preds["final_reading"]["rules"] == "fr5"
     segs = preds["segments"]
     assert [segs[g]["display_severity"] for g in ("left_main", "prox_rca", "mid_rca", "dist_rca")] == [
         "mild", "mild", "moderate", "moderate"]
@@ -120,7 +121,7 @@ def test_a_result_of_2_2_9():
         assert f"~65{sp}%</text>" in schema and f"~70{sp}%" not in schema
         body = html.split("</style>")[1]
         assert "30-49" not in body and "30–49" not in body and "50-69" not in body and "ntermédiaire" not in body
-        assert "fr4" in body
+        assert "fr5" in body
     assert "ntermediate" not in SERVICE.report_html(preds, "en")
     tip = segment_tip("mid_rca", segs["mid_rca"], {}, None, None)
     assert "shown 47% (Moderate (~50-65%))" in tip

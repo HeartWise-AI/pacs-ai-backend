@@ -20,7 +20,7 @@ and per displayed segment `display_state` (severe / possible / not_flagged, chec
 display and the significant flag) and `p_severe_calibrated` (a probability).
 2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
 final_reading.py builds from the checked segments, side check and dominance.
-2.2.9 (rules fr4) adds `display_severity` to each displayed segment, checked in the same way.
+2.2.9 (rules fr5) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way.
 """
 from __future__ import annotations
 

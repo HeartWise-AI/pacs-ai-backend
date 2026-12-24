@@ -38,6 +38,13 @@ A segment that is not severe never shows the first severe number: 65-69 reads "~
 segment shown from 30% is still named with its % ("mild ~40%"), below 30% it is summed up as before. The phrases of
 severe, occluded and possible segments and of the FFR/iFR are those of fr3.
 
+Rules fr5 (DeepCORO-JEPA 2.2.9; fr4 was never released) take the predicted FFR/iFR off the LAD line, whose words and
+colour are now those of the stenoses only, like the other vessels. It becomes a statement of its own, `physiology`
+(see `physiology_statement`), printed after the vessel lines, amber when abnormal: "Predicted physiology (LAD): predicted
+FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD; probability abnormal ~70% and ~90%)". It is abnormal when either index
+is, as before; it is also given when it is not abnormal, and left out without FFR/iFR outputs or without a left run. It is
+not one of the `lines`, so it does not count as a vessel or in the worst colour.
+
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
 distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
 and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), grey (no %
@@ -52,8 +59,10 @@ from __future__ import annotations
 import math
 
 RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
-KNOWN_RULES = ("fr1", "fr2", "fr3", "fr4")  # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr4: 2.2.9
-SEVERITY_RULES = ("fr4",)  # rules under which each displayed segment has a `display_severity`
+# fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr4: stenosis bands; fr5: 2.2.9, FFR/iFR on its own line
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr4", "fr5")
+PHYSIOLOGY_RULES = ("fr5",)  # rules under which the predicted FFR/iFR is a statement of its own
+SEVERITY_RULES = ("fr4", "fr5")  # rules under which each displayed segment has a `display_severity`
 BANDS = ("green", "grey", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
@@ -296,6 +305,44 @@ def physiology_phrase(phys: dict | None, rules: str = RULES) -> tuple[str, str] 
             f"sévère selon {fr}" + (f" ({inner_fr})" if inner_fr else ""))
 
 
+def physiology_statement(phys: dict | None) -> dict | None:
+    """fr5: {"label_en", "label_fr", "call": "abnormal" / "not_abnormal", "band": "yellow" / "", "values": {"ffr", "ifr":
+    {"value", "abnormal", "abnormal_prob"}}, "text": {"en", "fr"}}; None without outputs or when not assessed. The call is
+    abnormal when either index is (`ffr_abnormal`, `ifr_abnormal`: probability above its threshold, not the value)."""
+    if not phys or phys.get("assessed") is False:
+        return None
+    values = {k: {"value": phys[k], "abnormal": phys[f"{k}_abnormal"], "abnormal_prob": phys[f"{k}_abnormal_prob"]}
+              for k in ("ffr", "ifr")}
+    ffr, ifr = values["ffr"], values["ifr"]
+    names_en = [f"FFR {ffr['value']:.2f}", f"iFR {ifr['value']:.2f}"]
+    names_fr = [f"FFR prédite {ffr['value']:.2f}".replace(".", ","), f"iFR prédite {ifr['value']:.2f}".replace(".", ",")]
+    if ffr["abnormal"] == ifr["abnormal"]:
+        no_en, no_fr = ("", "") if ffr["abnormal"] else ("not ", "non ")
+        en, fr = f"{' and '.join(names_en)} {no_en}abnormal", f"{' et '.join(names_fr)} {no_fr}anormales"
+    else:
+        en = ", ".join(f"{n} {'' if v['abnormal'] else 'not '}abnormal" for n, v in zip(names_en, (ffr, ifr)))
+        fr = ", ".join(f"{n} {'' if v['abnormal'] else 'non '}anormale" for n, v in zip(names_fr, (ffr, ifr)))
+    ten = [int(math.floor(v["abnormal_prob"] * 10 + 0.5)) * 10 for v in (ffr, ifr)]  # nearest 10%, never "~0%"
+    region = tuple(phys.get("region") or ())
+    inner_en = [REGION_EN.get(region), "probability abnormal " + " and ".join(f"~{p}%" if p else "<5%" for p in ten)]
+    inner_fr = [REGION_FR.get(region), "probabilité anormale " + " et ".join(f"~{p} %" if p else "<5 %" for p in ten)]
+    abnormal = ffr["abnormal"] or ifr["abnormal"]
+    return {"label_en": "Predicted physiology (LAD)", "label_fr": "Physiologie prédite (IVA)",
+            "call": "abnormal" if abnormal else "not_abnormal", "band": "yellow" if abnormal else "", "values": values,
+            "text": {"en": f"predicted {en} ({'; '.join(x for x in inner_en if x)})",
+                     "fr": f"{fr} ({' ; '.join(x for x in inner_fr if x)})"}}
+
+
+def printed_lines(reading: dict) -> list[dict]:
+    """The lines to print: the stored `lines`, with the physiology statement (fr5) after the vessels."""
+    lines, phys = list(reading["lines"]), reading.get("physiology")
+    if phys:
+        at = next((i for i, x in enumerate(lines) if x["vessel"] == "dominance"), len(lines))
+        lines.insert(at, {"vessel": "physiology", "label_en": phys["label_en"], "label_fr": phys["label_fr"],
+                          **phys["text"], "band": phys["band"]})
+    return lines
+
+
 def dominance_line(dom: dict | None) -> tuple[str, str]:
     if not dom:
         return "not provided (schema drawn right dominant)", "non fournie (schéma en dominance droite)"
@@ -310,7 +357,7 @@ def dominance_line(dom: dict | None) -> tuple[str, str]:
 
 def final_reading(preds: dict, rules: str = RULES) -> dict:
     """{"rules", "lines": [{"vessel", "label_en", "label_fr", "en", "fr", "band"}], "en", "fr"} for a result with
-    display states (2.2.3 fields). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
+    display states (2.2.3 fields), and from fr5 "physiology" when there is one (`physiology_statement`). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
     hidden = {"lvp"} | set(preds.get("unsupported_segments") or ())
     raw = preds["segments"]
     not_imaged = {g for g, v in raw.items() if v.get("assessed") is False}
@@ -325,12 +372,15 @@ def final_reading(preds: dict, rules: str = RULES) -> dict:
         elif left and key == "rca":
             branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
         en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main")
-        if key == "lad" and rules != "fr1" and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
+        if key == "lad" and rules not in ("fr1", *PHYSIOLOGY_RULES) and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
             en, fr, colour = f"{phys[0]}; {en}", f"{phys[1]} ; {fr}", "red"
         lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})
     d_en, d_fr = dominance_line(dom)
     lines.append({"vessel": "dominance", "label_en": "Dominance", "label_fr": "Dominance", "en": d_en, "fr": d_fr,
                   "band": ""})
-    return {"rules": rules, "lines": lines,
-            "en": "\n".join(f"{x['label_en']}: {x['en']}." for x in lines),
-            "fr": "\n".join(f"{x['label_fr']} : {x['fr']}." for x in lines)}
+    reading = {"rules": rules, "lines": lines}
+    if rules in PHYSIOLOGY_RULES and (statement := physiology_statement(preds.get("lad_physiology"))):
+        reading["physiology"] = statement
+    printed = printed_lines(reading)
+    return {**reading, "en": "\n".join(f"{x['label_en']}: {x['en']}." for x in printed),
+            "fr": "\n".join(f"{x['label_fr']} : {x['fr']}." for x in printed)}

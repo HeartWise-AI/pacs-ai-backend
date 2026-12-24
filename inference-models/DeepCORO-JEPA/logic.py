@@ -44,7 +44,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import final_reading, with_severity
+from final_reading import final_reading, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -77,7 +77,8 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
-FINAL_READING_RULES = "fr4"  # 2.2.9: below ~50% mild, ~50-65% moderate, from 70% severe (left main from 50%)
+# 2.2.9: below ~50% mild, ~50-65% moderate, from 70% severe (left main from 50%); predicted FFR/iFR on its own line
+FINAL_READING_RULES = "fr5"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -742,7 +743,7 @@ class CustomPredictionService(BasePredictionService):
         hidden = HIDDEN_SEGMENTS | set(preds.get("unsupported_segments") or ()) | not_assessed(preds)
         segs = {g: v for g, v in preds["segments"].items() if g not in hidden}
         reading = preds["final_reading"]
-        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in reading["lines"])
+        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in printed_lines(reading))
         pct = lambda g: ("100% (occluded" + (", CTO)" if segs[g].get("occlusion_tag") == "CTO" else ")")
                          if segs[g].get("display_category") == "occluded" else f"{segs[g]['display_pct']}%")
         severe = [g for g, v in segs.items() if v.get("display_state") == "severe"]

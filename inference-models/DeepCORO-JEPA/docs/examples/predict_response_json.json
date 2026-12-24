@@ -497,7 +497,7 @@
         "reason": "view labels not provided"
       },
       "final_reading": {
-        "rules": "fr4",
+        "rules": "fr5",
         "lines": [
           {
             "vessel": "left_main",
@@ -540,11 +540,33 @@
             "band": ""
           }
         ],
-        "en": "Left main: no significant disease.\nLAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%.\nLCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%.\nRCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere.\nDominance: not provided (schema drawn right dominant).",
-        "fr": "Tronc commun : pas de maladie significative.\nIVA : IVA distale légère à modérée ~20 % ; D1 modérée à sévère ~40 %, D2 légère à modérée ~30 %.\nCx : Cx proximale occluse (CTO), puis Cx moyenne occluse (CTO) ; OM1 légère à modérée ~20 %, OM2 modérée à sévère ~30 %.\nCD : IVP sévère ~80 %, RVG sévère ~70 % ; atteinte légère ailleurs.\nDominance : non fournie (schéma en dominance droite)."
+        "physiology": {
+          "label_en": "Predicted physiology (LAD)",
+          "label_fr": "Physiologie prédite (IVA)",
+          "call": "not_abnormal",
+          "band": "",
+          "values": {
+            "ffr": {
+              "value": 0.857,
+              "abnormal": false,
+              "abnormal_prob": 0.16132
+            },
+            "ifr": {
+              "value": 0.94,
+              "abnormal": false,
+              "abnormal_prob": 0.224055
+            }
+          },
+          "text": {
+            "en": "predicted FFR 0.86 and iFR 0.94 not abnormal (prox and mid LAD; probability abnormal ~20% and ~20%)",
+            "fr": "FFR prédite 0,86 et iFR prédite 0,94 non anormales (IVA proximale et moyenne ; probabilité anormale ~20 % et ~20 %)"
+          }
+        },
+        "en": "Left main: no significant disease.\nLAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%.\nLCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%.\nRCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere.\nPredicted physiology (LAD): predicted FFR 0.86 and iFR 0.94 not abnormal (prox and mid LAD; probability abnormal ~20% and ~20%).\nDominance: not provided (schema drawn right dominant).",
+        "fr": "Tronc commun : pas de maladie significative.\nIVA : IVA distale légère à modérée ~20 % ; D1 modérée à sévère ~40 %, D2 légère à modérée ~30 %.\nCx : Cx proximale occluse (CTO), puis Cx moyenne occluse (CTO) ; OM1 légère à modérée ~20 %, OM2 modérée à sévère ~30 %.\nCD : IVP sévère ~80 %, RVG sévère ~70 % ; atteinte légère ailleurs.\nPhysiologie prédite (IVA) : FFR prédite 0,86 et iFR prédite 0,94 non anormales (IVA proximale et moyenne ; probabilité anormale ~20 % et ~20 %).\nDominance : non fournie (schéma en dominance droite)."
       }
     },
-    "diagnosis": "Final reading: Left main: no significant disease. LAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%. LCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%. RCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere. Dominance: not provided (schema drawn right dominant). Severe (≥70%, left main ≥50%, or occluded): PDA 81%, Posterolateral 72%, Proximal LCx 100% (occluded, CTO), Mid LCx 100% (occluded, CTO). Possible significant lesion (flagged, shown below 70%, left main 50%): Distal LAD (20%, chance ≥70% 9%), First diagonal (37%, chance ≥70% 17%), Second diagonal (29%, chance ≥70% 18%), First obtuse marginal (20%, chance ≥70% 7%), Second obtuse marginal (31%, chance ≥70% 18%). Possible stent (grade may be unreliable): Mid LAD. LAD FFR predicted normal, iFR predicted normal. Calcification flag: none. Thrombus flag: none. Chronic total occlusion flag: Proximal LCx, Mid LCx.",
+    "diagnosis": "Final reading: Left main: no significant disease. LAD: dist LAD mild to moderate ~20%; D1 moderate to severe ~40%, D2 mild to moderate ~30%. LCx: prox LCx occluded (CTO), then mid LCx occluded (CTO); OM1 mild to moderate ~20%, OM2 moderate to severe ~30%. RCA: PDA severe ~80%, PL severe ~70%; mild disease elsewhere. Predicted physiology (LAD): predicted FFR 0.86 and iFR 0.94 not abnormal (prox and mid LAD; probability abnormal ~20% and ~20%). Dominance: not provided (schema drawn right dominant). Severe (≥70%, left main ≥50%, or occluded): PDA 81%, Posterolateral 72%, Proximal LCx 100% (occluded, CTO), Mid LCx 100% (occluded, CTO). Possible significant lesion (flagged, shown below 70%, left main 50%): Distal LAD (20%, chance ≥70% 9%), First diagonal (37%, chance ≥70% 17%), Second diagonal (29%, chance ≥70% 18%), First obtuse marginal (20%, chance ≥70% 7%), Second obtuse marginal (31%, chance ≥70% 18%). Possible stent (grade may be unreliable): Mid LAD. LAD FFR predicted normal, iFR predicted normal. Calcification flag: none. Thrombus flag: none. Chronic total occlusion flag: Proximal LCx, Mid LCx.",
     "modelRecommendations": {
       "en": "Research model, not for clinical decisions. Check every reading on the angiogram. Predicted FFR/iFR does not replace invasive measurement. Calcification, thrombus and CTO flags miss many of these findings. Post-PCI runs are read less reliably.",
       "fr": "Modèle de recherche, ne pas utiliser pour la décision clinique. Vérifier chaque lecture sur l'angiographie. La FFR/iFR prédite ne remplace pas la mesure invasive. Les signalements de calcification, de thrombus et d'OTC manquent beaucoup de ces lésions. Les injections post-ICP sont lues de façon moins fiable.",

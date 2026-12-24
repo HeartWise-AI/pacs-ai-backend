@@ -50,7 +50,7 @@ The served weights are the ones exported from the checkpoint of that training ru
 **What 2.2.9 changes against 2.2.8:** words only (asked for by the principal investigator, 2026-12-23). Same weights,
 thresholds, probabilities, flags, states and shown percentages.
 
-- **Bands** (final reading rules fr4) of a segment that is not flagged. The word follows the number the reader sees, the
+- **Bands** (final reading rules fr5) of a segment that is not flagged. The word follows the number the reader sees, the
   shown % rounded to the nearest 10:
 
   | Word | Reads | `display_pct` | Up to 2.2.8 |
@@ -63,11 +63,25 @@ thresholds, probabilities, flags, states and shown percentages.
   30% is still named ("mid RCA mild ~40%"), below 30% it stays "mild disease elsewhere".
 - `segments.<segment>.display_severity` holds the word. `display_category` keeps its bins of 1.4.0, because the chat and
   the viewer choose which lesions they list with them.
-- Unchanged: severe, critical, left main "significant", occluded, the possible significant lesion ("moderate to severe"
-  from 30%, "mild to moderate" below) and the LAD FFR/iFR phrase.
+- **Predicted FFR/iFR has its own line.** It opened the LAD line with "severe by predicted FFR …" and made it red, even
+  with no severe LAD segment. The LAD line now gives the stenoses only, in words and colour, like the LCx and RCA lines.
+  After the vessel lines: "Predicted physiology (LAD): predicted FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD;
+  probability abnormal ~70% and ~90%)" · "Physiologie prédite (IVA) : FFR prédite 0,76 et iFR prédite 0,82 anormales
+  (…)".
+  - The call is the one of 2.2.8: abnormal when either index is, i.e. its probability is above its threshold. The
+    predicted value does not decide, so a value on the normal side of its cut-off can be called abnormal.
+  - The line is also there when the result is "not abnormal", and names both indices when their calls disagree. No line
+    without FFR/iFR outputs or without a left run.
+  - **The headline follows the angiographic reading.** Abnormal physiology with no severe segment still reads "No severe
+    segment"; its line is amber, never red, and no segment, vessel line or colour changes. On the schema the halo, its tag
+    and its legend are those of 2.2.8; only the hover text has the new wording.
+  - Stored in `final_reading.physiology`. It is not one of the `final_reading.lines`, so code that counts vessels or takes
+    the worst colour does not see it. `final_reading.en` and `.fr` and the diagnosis include it.
+- Unchanged: severe, critical, left main "significant", occluded and the possible significant lesion ("moderate to
+  severe" from 30%, "mild to moderate" below).
 - Results stored by 2.2.8 or earlier keep their text and render byte for byte as before
-  (`tests/test_reading_bands.py`). The stored text of new results differs from 2.2.8, so 2.2.9 does not declare
-  `provenance.sameOutputsAs`.
+  (`tests/test_reading_bands.py`), with the FFR/iFR phrase on the LAD line. The stored text of new
+  results differs from 2.2.8, so 2.2.9 does not declare `provenance.sameOutputsAs`.
 
 **What 2.2.4 changes against 2.2.3:** display and wording only (asked for by the principal investigator, 2026-11-30:
 "way too much text and data"). Same weights, thresholds, probabilities, flags, shown percentages and states.
@@ -448,7 +462,7 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `stenosis_pct`: estimated % diameter stenosis (the model estimate, pulled toward the mean).
     - `display_pct`, `display_category` (1.4.0 on): the % the report shows and its category (`normal`, `mild` < 30,
       `moderate` 30-49, `intermediate` 50-69, `severe` ≥ 70, `occluded` for a CTO flag). See "Displayed stenosis".
-    - `display_severity` (2.2.9 on, `final_reading.rules` fr4): the word the report gives the shown % (`normal`, `mild`,
+    - `display_severity` (2.2.9 on, `final_reading.rules` fr5): the word the report gives the shown % (`normal`, `mild`,
       `moderate`, `severe`, `occluded`).
     - `prob_significant`: probability that the report calls the segment significant.
     - `prob_threshold`: the decision threshold of that segment.
@@ -472,6 +486,11 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `ffr_abnormal_prob`: P(FFR ≤ 0.80); `ifr_abnormal_prob`: P(iFR ≤ 0.89).
     - `ffr_abnormal_threshold`, `ifr_abnormal_threshold`, and the calls `ffr_abnormal`, `ifr_abnormal`.
     - `operating_point`: which pressure thresholds were used.
+  - `final_reading` (2.2.4 on): `rules`, `lines` (four vessels, then the dominance: `vessel`, `label_en`, `label_fr`, `en`,
+    `fr`, `band`), and the whole text in `en` and `fr`.
+    - `physiology` (2.2.9 on, rules fr5; absent without FFR/iFR outputs or without a left run): `call` (`abnormal` when
+      either index is, else `not_abnormal`), `values.ffr` and `values.ifr` (`value`, `abnormal`, `abnormal_prob`), `text`
+      (`en`, `fr`), `label_en`, `label_fr` and `band` (`yellow` when abnormal, else empty).
   - `model_dominance` (2.0.0 on): `dominance_left_prob` (P(left-dominant circulation)), `dominance_left_threshold`,
     `dominance_left_pred` (`true` when the probability is strictly above the threshold, i.e. left dominant;
     `inference.py` writes the same call as 0/1), `operating_point` (`balanced`) and `label_source`.

@@ -119,9 +119,20 @@ disease.""", """Non signalé, 30–49 % se lit modérée et 50–69 % intermédi
 signalés sous 30 % sont résumés comme atteinte légère.""")
 
 
+# From fr5 the predicted FFR/iFR is a line of its own: (EN, FR)
+PHYSIOLOGY_WORDS = ("""<li>The predicted LAD FFR/iFR has its own line, amber when the model calls either one abnormal (its
+probability is above its threshold; the predicted value does not decide). It does not change the LAD line, its colour or the
+severity of a segment.</li>
+""", """<li>La FFR/iFR prédite de l'IVA a sa propre ligne, ambre quand le modèle juge l'une des deux anormale (sa
+probabilité dépasse son seuil ; la valeur prédite ne décide pas). Elle ne change ni la ligne de l'IVA, ni sa couleur, ni la
+sévérité d'un segment.</li>
+""")
+
+
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
     words_en, words_fr = WORDS_FR4 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR4
+    phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
                            for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -139,7 +150,7 @@ est signalée.</li>
 <li>Lecture finale ({escape(rules)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. Les pourcentages
 sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une lésion possible se lit légère à modérée
 (&lt;30 %) ou modérée à sévère (≥30 %). {words_fr}</li>
-<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
+{phys_fr}<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
 </ul></div>"""
     return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
 <li>The model estimate runs toward the mean, so it is rescaled for display ({escape(t['version'])}): below
@@ -154,7 +165,7 @@ set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li
 <li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. Percentages are rounded
 to the nearest 10. Severe ≥90% reads critical. A possible lesion reads mild to moderate (&lt;30%) or moderate to
 severe (≥30%). {words_en}</li>
-<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
+{phys_en}<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
 </ul></div>"""
 
 
@@ -286,7 +297,11 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
               and (phys["ffr_abnormal"] or phys["ifr_abnormal"]) else ())
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
-    phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
+    if rules in fr.PHYSIOLOGY_RULES:
+        statement = preds["final_reading"].get("physiology")
+        phys_call = (statement["text"]["en"], statement["text"]["fr"]) if statement and statement["call"] == "abnormal" else None
+    else:
+        phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
     round_pct = rules not in ("fr1", "fr2")  # 2.2.6: labels and table to the nearest 10
     physiology = None
     if phys_call and phys.get("region"):
