@@ -81,7 +81,7 @@ CATEGORY_LABELS = {"normal": "Normal", "mild": "Mild (<30%)", "moderate": "30-49
                    "severe": "≥70%", "occluded": "Occluded"}
 CATEGORY_LABELS_FR = {"normal": "Normal", "mild": "Légère (<30 %)", "moderate": "30-49 %", "intermediate": "50-69 %",
                       "severe": "≥70 %", "occluded": "Occlus"}
-# colour of the % in the segment detail, by `display_severity` (final reading rules fr6)
+# colour of the % in the segment detail, by `display_severity` (final reading rules fr7)
 SEVERITY_COLOUR = {"normal": "sev-none", "mild": "sev-none", "mild_to_moderate": "sev-low", "moderate": "sev-mid",
                    "severe": "sev-high", "critical": "sev-high", "occluded": "sev-high"}
 
@@ -165,8 +165,14 @@ def lesion_value(v: dict, cuts: dict, k: str, lang: str | None = None) -> str:
 
 
 def severe_from(g: str | None) -> int:
-    """The % from which a segment is severe: 70, left main 50."""
+    """The % that P(significant) and its calibrated chance refer to: 70, left main 50. Also the % from which a segment is
+    severe, except the left main of a result with a `display_severity` (see `state_from`)."""
     return 50 if g == "left_main" else 70
+
+
+def state_from(v: dict, g: str) -> int:
+    """The % from which this segment is severe rather than possible: `severe_from`, or 45 for the left main from rules fr7."""
+    return fr.LEFT_MAIN_SEVERE_FROM if g == "left_main" and "display_severity" in v else severe_from(g)
 
 
 def category(pct: float, occluded: bool = False) -> str:
@@ -262,7 +268,7 @@ def category_label(v: dict, g: str, lang: str | None = None) -> str:
 
 
 def severity(pct: float, word: str | None = None) -> str:
-    """Text colour of a %. `word`: the `display_severity`, so that a left main from 50% has the colour of severe."""
+    """Text colour of a %. `word`: the `display_severity`, so that a severe left main has the colour of severe."""
     if word:
         return SEVERITY_COLOUR[word]
     return "sev-high" if pct >= 70 else "sev-mid" if pct >= 50 else "sev-low" if pct >= 30 else "sev-none"
@@ -379,7 +385,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
     if lang == "fr":
         flagged = "signalé" if v["significant"] else "non signalé"
         call = (f" ({'signalé' if is_flagged(v) else 'non signalé'})" if states is None else
-                f" (signalé, affiché sous {severe_from(g)} % : lésion significative possible"
+                f" (signalé, affiché sous {state_from(v, g)} % : lésion significative possible"
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
         shown_as = (f"{pct_text(v, lang)}, " if v.get("display_pct") is None else
@@ -393,7 +399,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + "".join(f" ; P({LESION_NAMES_FR[k]}) {dec(lang, x)}" for k, x in lesions)
                 + (f" ; sans flux antérograde sur le schéma ({no_flow})" if no_flow else ""))
     call = (f" ({'flagged' if is_flagged(v) else 'not flagged'})" if states is None else
-            f" (flagged but shown below {severe_from(g)}%: possible significant lesion" + (f"; {chance[0]}" if chance[0] else "") + ")"
+            f" (flagged but shown below {state_from(v, g)}%: possible significant lesion" + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
     shown_as = (f"{pct_text(v)}, " if v.get("display_pct") is None else
@@ -978,15 +984,16 @@ TABLE_TAG_FR = {"calcif": "Calcifié", "thrombus": "Thrombus", "cto": "CTO signa
 
 
 def band_legend(lang: str | None = None, grey: tuple[str, str] | None = None,
-                red: tuple[str, str] | None = None, yellow: tuple[str, str] | None = None) -> str:
+                red: tuple[str, str] | None = None, yellow: tuple[str, str] | None = None,
+                possible: tuple[str, str] | None = None) -> str:
     """The legend of the severity colours. `grey`: (EN, FR) of a model that has no green, only segments without a % and
-    not flagged; `red`, `yellow`: (EN, FR) of a report for which they mean something else."""
+    not flagged; `red`, `yellow`, `possible`: (EN, FR) of a report for which they mean something else."""
     swatch = lambda cls, text: f'<span><i class="sw band-{cls}"></i>{text}</span>'
     return ((f'<span><i class="sw lbl"></i>{both(lang, *grey)}</span>' if grey else
              swatch("green", both(lang, "No CAD (0%)", "Pas de maladie" if lang is None else "Pas de maladie (0 %)")))
             + swatch("yellow", both(lang, *(yellow or ("1–69%", "Non sévère" if lang is None else "1–69 %, non sévère"))))
-            + swatch("possible", both(lang, "Possible significant lesion: flagged, shown below 70%",
-                                      "Lésion significative possible" + (" : signalée, affichée sous 70 %" if lang else "")))
+            + swatch("possible", both(lang, *(possible or ("Possible significant lesion: flagged, shown below 70%",
+                                      "Lésion significative possible" + (" : signalée, affichée sous 70 %" if lang else "")))))
             + swatch("red", both(lang, *(red or ("Severe: ≥70% (left main ≥50%) or occluded",
                                            "Sévère ou occlus" if lang is None else
                                            "Sévère : ≥70 % (tronc commun ≥50 %) ou occlus")))))
