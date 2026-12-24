@@ -44,7 +44,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import final_reading
+from final_reading import final_reading, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -77,6 +77,7 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
+FINAL_READING_RULES = "fr4"  # 2.2.9: below ~50% mild, ~50-65% moderate, from 70% severe (left main from 50%)
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -347,10 +348,13 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def add_final_reading(preds: dict, enabled: Optional[bool] = None) -> None:
-        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance."""
+        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance; 2.2.9 also
+        writes the word of each displayed segment, `display_severity`."""
         enabled = CustomPredictionService.final_reading_enabled() if enabled is None else enabled
         if preds.get("severe_chance_calibration") and enabled:
-            preds["final_reading"] = final_reading(preds)
+            preds["segments"].update(with_severity({g: v for g, v in preds["segments"].items() if "display_pct" in v},
+                                                   FINAL_READING_RULES))
+            preds["final_reading"] = final_reading(preds, rules=FINAL_READING_RULES)
 
     @staticmethod
     def side_masking_enabled() -> bool:

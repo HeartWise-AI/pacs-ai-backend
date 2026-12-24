@@ -92,7 +92,7 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr3" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr4" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
     assert "LAD: mid LAD " in reading["en"] and "D2 mild to moderate ~20%" in reading["en"]
@@ -172,6 +172,8 @@ def test_fr3_gives_the_values_and_the_probability_abnormal():
 def test_a_stored_fr1_reading_still_validates():
     preds = _result(prob={"mid_lad": 0.9})
     stored = json.loads(json.dumps(preds))
+    for v in stored["segments"].values():
+        v.pop("display_severity", None)  # 2.2.9
     stored["final_reading"] = fr.final_reading(stored, rules="fr1")
     assert predictions_of({"predictions": stored})["final_reading"]["rules"] == "fr1"
     stored["final_reading"]["rules"] = "fr9"

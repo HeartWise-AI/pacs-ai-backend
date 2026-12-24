@@ -25,6 +25,19 @@ is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD;
 probability abnormal ~70% and ~90%)", probabilities to the nearest 10%; the schema labels and the segment table also show each % rounded to the nearest 10 ("~70%").
 Results stored with fr1 or fr2 keep their text.
 
+Rules fr4 (DeepCORO-JEPA 2.2.9) change the words of a segment that is not flagged, so that the word follows the number
+the reader sees (`rounded`). Each displayed segment carries `display_severity` (see `severity`):
+
+    normal      shown 0%
+    mild        shown "~10%" to "~40%": display_pct 1-44, left main 1-49
+    moderate    shown "~50%" to "~65%": display_pct 45-69; not for the left main
+    severe      display_state severe: display_pct >= 70, left main >= 50 (unchanged)
+    occluded    shown 100% occluded (unchanged)
+
+A segment that is not severe never shows the first severe number: 65-69 reads "~65%", left main 45-49 "~45%". A mild
+segment shown from 30% is still named with its % ("mild ~40%"), below 30% it is summed up as before. The phrases of
+severe, occluded and possible segments and of the FFR/iFR are those of fr3.
+
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
 distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
 and no "chance ≥70%" is printed here. `band` gives the colour of a segment: green (shown 0%, not flagged), grey (no %
@@ -38,8 +51,9 @@ from __future__ import annotations
 
 import math
 
-RULES = "fr3"  # version of these rules, stored with the text
-KNOWN_RULES = ("fr1", "fr2", "fr3")  # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values
+RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr4")  # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr4: 2.2.9
+SEVERITY_RULES = ("fr4",)  # rules under which each displayed segment has a `display_severity`
 BANDS = ("green", "grey", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
@@ -67,6 +81,7 @@ WORDS = {
     "severe": ("severe", ("sévère", "sévères", "sévère")),
     "moderate_severe": ("moderate to severe", ("modérée à sévère", "modérées à sévères", "modéré à sévère")),
     "mild_moderate": ("mild to moderate", ("légère à modérée", "légères à modérées", "léger à modéré")),
+    "mild_named": ("mild", ("légère", "légères", "léger")),
     "moderate": ("moderate", ("modérée", "modérées", "modéré")),
     "intermediate": ("intermediate", ("intermédiaire", "intermédiaires", "intermédiaire")),
     "possible": ("possible significant lesion", ("lésion significative possible", "lésions significatives possibles",
@@ -78,7 +93,7 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
             "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
-            "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
+            "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "mild_named": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
             "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
 # a lesion call named in the vessel line (`calls`)
 CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
@@ -91,8 +106,11 @@ def rounded(pct: float) -> int:
 
 
 def rounded_pct(v: dict) -> int:
-    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70."""
+    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70. From fr4 a segment
+    that is not severe stays under the number its severe starts at: 65, and 45 for the left main (mild up to 49%)."""
     n = rounded(int(v["display_pct"]))
+    if v.get("display_severity") in ("mild", "moderate"):
+        return min(n, 45 if v["display_severity"] == "mild" else 65)
     return 65 if v.get("below_severe") and v.get("display_state") != "severe" and n >= 70 else n
 
 
@@ -108,6 +126,26 @@ def is_occluded(v: dict) -> bool:
     return v.get("display_category") == "occluded"
 
 
+def severity(v: dict, segment: str) -> str | None:
+    """`display_severity` of a displayed segment (fr4, see the module table); None without a usable %."""
+    if is_occluded(v):
+        return "occluded"
+    if v.get("display_state") == "severe":
+        return "severe"
+    if v["display_pct"] is None:
+        return None
+    pct = int(v["display_pct"])
+    return "normal" if pct == 0 else "moderate" if rounded(pct) >= 50 and segment != "left_main" else "mild"
+
+
+def with_severity(segments: dict, rules: str) -> dict:
+    """The displayed segments with the `display_severity` of `rules`; without it for rules that have none."""
+    out = {g: {k: x for k, x in v.items() if k != "display_severity"} for g, v in segments.items()}
+    if rules in SEVERITY_RULES:
+        out = {g: {**v, "display_severity": word} if (word := severity(v, g)) else v for g, v in out.items()}
+    return out
+
+
 def phrase_key(v: dict, segment: str) -> str:
     """The phrase of a displayed segment (see the module table); "mild", "normal" and "not_flagged" are not listed."""
     state = v.get("display_state")
@@ -120,6 +158,8 @@ def phrase_key(v: dict, segment: str) -> str:
         return "critical" if pct >= 90 else "significant" if segment == "left_main" and pct < 70 else "severe"
     if state == "possible":
         return "moderate_severe" if pct >= 30 else "mild_moderate"
+    if "display_severity" in v and pct >= 30:  # fr4
+        return "mild_named" if v["display_severity"] == "mild" else "moderate"
     return "normal" if pct == 0 else "mild" if pct < 30 else "moderate" if pct < 50 else "intermediate"
 
 
@@ -275,6 +315,7 @@ def final_reading(preds: dict, rules: str = RULES) -> dict:
     raw = preds["segments"]
     not_imaged = {g for g, v in raw.items() if v.get("assessed") is False}
     segs = {g: v for g, v in raw.items() if g not in hidden and g not in not_imaged and "display_pct" in v}
+    segs = with_severity(segs, rules)
     dom = preds.get("coronary_dominance")
     left = bool(dom and dom.get("call") == "left")
     lines = []

@@ -107,8 +107,21 @@ def _knots(version: str) -> str:
     return ", ".join(f"{x:g}→{y:g}" for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
 
 
+# The words of an unflagged segment in the final reading, by rules: (EN, FR)
+WORDS_FR4 = ("""A segment that is not flagged reads mild when it is shown below ~50% and moderate at ~50–65% (exact shown %
+45–69); severe starts at 70%, left main at 50% (below that the left main reads mild). A segment that is not severe shows at
+most ~65%, left main ~45%. Unflagged segments below 30% are summed up as mild disease.""",
+             """Un segment non signalé se lit léger s'il est affiché sous ~50 % et modéré à ~50–65 % (% affiché exact
+de 45 à 69) ; sévère commence à 70 %, tronc commun à 50 % (en dessous, le tronc commun se lit léger). Un segment non sévère
+affiche au plus ~65 %, tronc commun ~45 %. Les segments non signalés sous 30 % sont résumés comme atteinte légère.""")
+WORDS_BEFORE_FR4 = ("""Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
+disease.""", """Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
+signalés sous 30 % sont résumés comme atteinte légère.""")
+
+
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
+    words_en, words_fr = WORDS_FR4 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR4
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
                            for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -125,8 +138,7 @@ sur la validation v19 ({escape(chance_version)} ; erreur de calibration de 0,002
 est signalée.</li>
 <li>Lecture finale ({escape(rules)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. Les pourcentages
 sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une lésion possible se lit légère à modérée
-(&lt;30 %) ou modérée à sévère (≥30 %). Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
-signalés sous 30 % sont résumés comme atteinte légère.</li>
+(&lt;30 %) ou modérée à sévère (≥30 %). {words_fr}</li>
 <li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
 </ul></div>"""
     return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
@@ -141,8 +153,7 @@ set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li
 <li>P(occluded) above its threshold (main vessels) shows 100% (occluded), tagged CTO when the CTO flag is set.</li>
 <li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. Percentages are rounded
 to the nearest 10. Severe ≥90% reads critical. A possible lesion reads mild to moderate (&lt;30%) or moderate to
-severe (≥30%). Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
-disease.</li>
+severe (≥30%). {words_en}</li>
 <li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
 </ul></div>"""
 

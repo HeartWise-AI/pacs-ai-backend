@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapport coronarien DeepCORO-JEPA</title>
+<style>
+/* Layout: header + verdict strip, then the coronary schema beside a narrow side column, then per-vessel detail. */
+:root{
+  --paper:#f7f6f4; --card:#ffffff; --ink:#1d1f24; --muted:#636872; --line:#dcdad6;
+  --vessel:#7a1712; --vessel-edge:#3b0907; --plaque:#e8a521; --label:#e4e2df; --label-ink:#1d1f24;
+  --flag:#1c3fae; --flag-ink:#ffffff; --thrombus:#5a2a8c; --ok:#1f7a4d; --warn:#b4570a; --bad:#b3261e;
+  --sev-low:#8a6d1f; --sev-mid:#b4570a; --sev-high:#b3261e; --bar:#cfd3da;
+  --noflow:#747983; --noflow-edge:#3f434b; --calc:#c9ccd2; --calc-edge:#70757f; --calc-plate:#ffffff;
+  --thr-edge:#ffffff; --thr-shine:#b79be0;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --font-cond:"Arial Narrow","Roboto Condensed","Helvetica Neue",Arial,sans-serif;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  color-scheme:dark; --paper:#15161a; --card:#1e2026; --ink:#ebecef; --muted:#9aa0aa; --line:#33363e;
+  --vessel:#a3281f; --vessel-edge:#d0574c; --label:#2e3139; --label-ink:#ebecef; --flag:#3d63d8; --thrombus:#b48ce8;
+  --ok:#4cc38a; --warn:#f0a14a; --bad:#ff7b72; --sev-low:#d9b44a; --sev-mid:#f0a14a; --sev-high:#ff7b72; --bar:#3a3e47;
+  --noflow:#676d79; --noflow-edge:#a2a7b1; --calc:#8a8f9a; --calc-edge:#d5d8de; --calc-plate:#f4f5f7;
+  --thr-edge:#15161a; --thr-shine:#eadcff;}}
+:root[data-theme="dark"]{
+  color-scheme:dark; --paper:#15161a; --card:#1e2026; --ink:#ebecef; --muted:#9aa0aa; --line:#33363e;
+  --vessel:#a3281f; --vessel-edge:#d0574c; --label:#2e3139; --label-ink:#ebecef; --flag:#3d63d8; --thrombus:#b48ce8;
+  --ok:#4cc38a; --warn:#f0a14a; --bad:#ff7b72; --sev-low:#d9b44a; --sev-mid:#f0a14a; --sev-high:#ff7b72; --bar:#3a3e47;
+  --noflow:#676d79; --noflow-edge:#a2a7b1; --calc:#8a8f9a; --calc-edge:#d5d8de; --calc-plate:#f4f5f7;
+  --thr-edge:#15161a; --thr-shine:#eadcff;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 var(--font);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto;padding-block:24px 40px;display:grid;gap:20px}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px;
+  border-bottom:2px solid var(--ink);padding-bottom:10px}
+.eyebrow{font:600 11px/1 var(--font);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+h1{margin:6px 0 0;font:700 24px/1.15 var(--font);letter-spacing:-.01em;text-wrap:balance}
+h2{margin:0 0 12px;font:700 13px/1.2 var(--font);letter-spacing:.12em;text-transform:uppercase}
+h3{margin:0 0 6px;font:600 12px/1.2 var(--font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.meta{display:flex;flex-wrap:wrap;gap:6px 18px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+.meta b{color:var(--ink);font-weight:600}
+.research{border:1px solid var(--bad);color:var(--bad);border-radius:3px;padding:2px 7px;font-weight:600;font-size:11.5px;
+  letter-spacing:.06em;text-transform:uppercase}
+.verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.vcell{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:12px 14px;display:grid;gap:4px;align-content:start}
+.vcell .k{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.vcell .v{font-size:15px;font-weight:600}
+.vcell.alert{border-left:4px solid var(--flag)}
+.vcell.warnc{border-left:4px solid var(--warn)}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}
+@media (max-width:900px){.main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:16px}
+.schema-card{padding:16px 16px 8px}
+.schema-title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;
+  border-bottom:1px solid var(--ink);padding-bottom:6px;margin-bottom:8px}
+.schema-title h2{margin:0;font-variant:small-caps;letter-spacing:.08em;text-transform:none;font-size:16px}
+.scroll{overflow-x:auto}
+.schema{display:block;width:100%;min-width:640px;height:auto}
+.vessel{fill:none;stroke:var(--vessel);stroke-linecap:round;stroke-linejoin:round;
+  paint-order:stroke;filter:drop-shadow(0 0 .6px var(--vessel-edge))}
+.plaque{fill:none;stroke:var(--plaque);stroke-linecap:butt}
+.lumen{fill:none;stroke:var(--vessel);stroke-linecap:butt}
+.cto-mark{stroke:var(--ink);stroke-linecap:round}
+.vessel.noflow{stroke:var(--noflow);filter:drop-shadow(0 0 .6px var(--noflow-edge))}
+.lumen.noflow{stroke:var(--noflow)}
+.calc path{fill:none;stroke-linecap:butt}
+.calc-edge{stroke:var(--calc-edge)}
+.calc-band{stroke:var(--calc)}
+.calc-plate{fill:var(--calc-plate);stroke:var(--calc-edge);stroke-width:1}
+.thr-edge{fill:var(--thr-edge);stroke:var(--thr-edge);stroke-width:3.4}
+.thr-lobe{fill:var(--thrombus)}
+.thr-shine{fill:var(--thr-shine)}
+.leader{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
+.pin{fill:var(--card);stroke:var(--muted);stroke-width:1.2}
+.lbl rect{fill:var(--label);stroke:none}
+.lbl text{fill:var(--label-ink);font-family:var(--font-cond)}
+.lbl .t1{font-size:14px;font-weight:700}
+.lbl .t2{font-size:12px}
+.lbl.flag rect{fill:var(--flag)}
+.lbl.flag text{fill:var(--flag-ink)}
+.lbl.tagged rect{stroke:var(--warn);stroke-width:1.5}
+.ostium{fill:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted);padding:6px 2px 4px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:18px;height:12px;border-radius:2px}
+.sw.flag{background:var(--flag)} .sw.lbl{background:var(--label)} .sw.plq{background:linear-gradient(var(--plaque) 0 30%,var(--vessel) 30% 70%,var(--plaque) 70%)}
+.sw-cartoon{display:inline-block;flex:none;overflow:visible}
+.side{display:grid;gap:16px}
+.phys-row{display:grid;gap:5px;padding-block:10px;border-top:1px solid var(--line)}
+.phys-row:first-of-type{border-top:0;padding-top:0}
+.phys-head{display:flex;justify-content:space-between;align-items:center}
+.phys-name{font-weight:700}
+.phys-value{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.phys-value .muted{font-size:12px;font-weight:400;margin-left:6px}
+.call{font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid}
+.call.ok{color:var(--ok)} .call.bad{color:var(--bad)}
+.muted{color:var(--muted)} .small{font-size:12px;margin:0}
+.bar{position:relative;display:block;height:6px;background:var(--bar);border-radius:3px;overflow:visible}
+.bar .fill{position:absolute;inset:0 auto 0 0;background:var(--muted);border-radius:3px}
+.bar.hit .fill{background:var(--flag)}
+.bar .cut{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink);transform:translateX(-1px)}
+.thresholds dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0;font-variant-numeric:tabular-nums}
+.thresholds dt{color:var(--muted)} .thresholds dd{margin:0;font-weight:600}
+.details{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px}
+.vessel-group ul{list-style:none;margin:0;padding:0}
+.seg{display:grid;grid-template-columns:minmax(0,1fr) 48px 140px;grid-template-areas:"n p b" "l l l";gap:2px 12px;
+  align-items:center;padding:8px 6px;border-top:1px solid var(--line)}
+.seg.is-flag{background:color-mix(in srgb,var(--flag) 9%,transparent);box-shadow:inset 3px 0 0 var(--flag)}
+.sname{grid-area:n;font-weight:600;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pct{grid-area:p;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+.pcol{grid-area:b;display:grid;gap:3px}
+.pnum{font-size:11.5px;font-variant-numeric:tabular-nums}
+.lesions{grid-area:l;font-size:11.5px;font-variant-numeric:tabular-nums}
+.sev-none{color:var(--muted)} .pct .normal{color:var(--ok)} .sev-low{color:var(--sev-low)} .sev-mid{color:var(--sev-mid)} .sev-high{color:var(--sev-high)}
+.chip{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:1px 6px;border-radius:3px}
+.chip.warn{background:var(--warn);color:#fff}
+.addendum{display:grid;gap:14px}
+.addendum h2{margin:0}
+.steps{margin:0;padding-left:1.3em;display:grid;gap:8px;max-width:95ch}
+.addendum-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px 24px}
+.addendum-grid p{margin:0}
+.addendum dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 8px;font-variant-numeric:tabular-nums}
+.addendum dt{color:var(--muted)} .addendum dd{margin:0;font-weight:600;text-align:right}
+.explain{display:grid;gap:10px}
+.explain h2{margin:0}
+.xgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+.xcard{margin:0;display:grid;gap:8px;align-content:start;border-top:1px solid var(--line);padding-top:10px}
+.xcard h3{margin:0;color:var(--ink);font-size:13px;display:flex;gap:10px;align-items:baseline}
+.ximgs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ximgs img{width:100%;height:auto;border-radius:3px;background:#000}
+.disclaimer{font-size:12.5px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px;max-width:80ch}
+
+:root{--region:#fbe4e2;--region-ink:#b3261e}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--region:#3a1d1c;--region-ink:#ff7b72}}
+:root[data-theme="dark"]{--region:#3a1d1c;--region-ink:#ff7b72}
+.chip.occ{background:var(--bad);color:#fff}
+.chip.region{background:var(--region-ink);color:#fff}
+.seg.is-region{background:var(--region);box-shadow:inset 3px 0 0 var(--region-ink)}
+.seg.not-assessed .sname{color:var(--muted);font-weight:500}
+.pct.notimaged{color:var(--muted);font-weight:600;font-size:12px;grid-column:2 / span 2;grid-row:1;text-align:right}
+.vessel.notimaged{stroke:var(--line);filter:none}
+.notimaged-tag{fill:var(--muted);font-size:13px;font-weight:600;letter-spacing:.04em}
+.sw.notimaged{background:var(--line)}
+.side-share{font-variant-numeric:tabular-nums}
+.side-share.warn{color:var(--warn);font-weight:600}
+.xcard.none .ximgs{display:none}
+.stent-note{color:var(--warn)}
+.region-call{font-weight:600}
+.seg{grid-template-columns:minmax(0,1fr) auto minmax(110px,140px)}
+.seg .pct{white-space:nowrap}
+
+:root{--possible:#b86e00;--possible-bg:#fff4df}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--possible:#f0a14a;--possible-bg:#3a2a12}}
+:root[data-theme="dark"]{--possible:#f0a14a;--possible-bg:#3a2a12}
+.lbl.possible rect{fill:var(--possible-bg);stroke:var(--possible);stroke-width:2.4}
+.lbl.possible text{fill:var(--label-ink)}
+.lbl.possible .t1{fill:var(--possible)}
+.sw.possible{flex:none;background:var(--possible-bg);box-shadow:inset 0 0 0 2px var(--possible)}
+.seg.is-possible{background:color-mix(in srgb,var(--possible) 10%,transparent);box-shadow:inset 3px 0 0 var(--possible)}
+.bar.possible .fill{background:var(--possible)}
+.possible-note{color:var(--possible);font-weight:600}
+.vcell.possiblec{border-left:4px solid var(--possible)}
+
+:root{--g-bg:#d3efe2;--g-ink:#0b5a40;--g-edge:#1a8a62;--y-bg:#ffe08a;--y-ink:#3b2c00;--y-edge:#9a7000;
+  --r-bg:#b3261e;--r-ink:#ffffff;--r-edge:#7a1912;--grey-bg:#e7e6e3}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--g-bg:#123d2e;--g-ink:#9fe3c4;--g-edge:#4cc38a;
+  --y-bg:#463707;--y-ink:#ffe28a;--y-edge:#e0b000;--r-bg:#c4362c;--r-ink:#ffffff;--r-edge:#ff8a80;--grey-bg:#2e3139}}
+:root[data-theme="dark"]{--g-bg:#123d2e;--g-ink:#9fe3c4;--g-edge:#4cc38a;--y-bg:#463707;--y-ink:#ffe28a;--y-edge:#e0b000;
+  --r-bg:#c4362c;--r-ink:#ffffff;--r-edge:#ff8a80;--grey-bg:#2e3139}
+.wrap>*{min-width:0}
+.final{display:grid;gap:14px}
+.final h2{margin:0}
+.fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:20px 28px}
+.fr-grid dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:0;font-size:15px;line-height:1.4}
+.fr-grid dt{font-weight:700;display:flex;align-items:baseline;gap:7px;white-space:nowrap}
+.fr-grid dd{margin:0}
+.dot{display:inline-block;flex:none;width:11px;height:11px;border-radius:50%;border:1.5px solid transparent;transform:translateY(1px)}
+.dot.green{background:var(--g-bg);border-color:var(--g-edge)} .dot.yellow{background:var(--y-bg);border-color:var(--y-edge)}
+.dot.red{background:var(--r-bg);border-color:var(--r-edge)} .dot.grey{background:var(--grey-bg);border-color:var(--line)}
+.dot.none{visibility:hidden}
+.fr-lang{font:600 12px/1 var(--font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);
+  margin:0 0 10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.lbl.band-green rect{fill:var(--g-bg);stroke:var(--g-edge);stroke-width:1.5}
+.lbl.band-green text{fill:var(--g-ink)}
+.lbl.band-yellow rect{fill:var(--y-bg);stroke:var(--y-edge);stroke-width:1.5}
+.lbl.band-yellow text,.lbl.band-yellow .t1{fill:var(--y-ink)}
+.lbl.band-yellow.possible rect{fill:var(--y-bg);stroke:var(--y-edge);stroke-width:2.4;stroke-dasharray:6 3}
+.lbl.band-red rect{fill:var(--r-bg);stroke:var(--r-edge);stroke-width:1.5}
+.lbl.band-red text{fill:var(--r-ink)}
+.sw.band-green{background:var(--g-bg);box-shadow:inset 0 0 0 1.5px var(--g-edge)}
+.sw.band-yellow{background:var(--y-bg);box-shadow:inset 0 0 0 1.5px var(--y-edge)}
+.sw.band-possible{background:var(--y-bg);outline:2px dashed var(--y-edge);outline-offset:-2px}
+.sw.band-red{background:var(--r-bg);box-shadow:inset 0 0 0 1.5px var(--r-edge)}
+.ctable{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.ctable th{text-align:left;font:600 11px/1.2 var(--font);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  padding:6px 8px;border-bottom:1px solid var(--ink)}
+.ctable td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+.ctable tr.vrow td{font-weight:700;padding-top:12px;border-bottom:1px solid var(--line);background:none}
+.ctable td.num{text-align:right;font-weight:700;width:5.5em}
+.ctable td.cat{width:1%;white-space:nowrap}
+.ctable .muted{font-weight:400}
+.cat-chip{display:inline-block;padding:1px 8px;border-radius:3px;font-size:12.5px;font-weight:600;border:1.5px solid transparent}
+.cat-chip.green{background:var(--g-bg);color:var(--g-ink);border-color:var(--g-edge)}
+.cat-chip.yellow{background:var(--y-bg);color:var(--y-ink);border-color:var(--y-edge)}
+.cat-chip.yellow.possible{border-style:dashed}
+.cat-chip.red{background:var(--r-bg);color:var(--r-ink);border-color:var(--r-edge)}
+.cat-chip.grey{background:var(--grey-bg);color:var(--muted);border-color:var(--line)}
+.ctable .chip{margin-left:6px}
+.tables{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:0 28px;align-items:start}
+@media (max-width:560px){.ctable td.cat{white-space:normal;width:auto}.ctable td,.ctable th{padding:5px 4px}}
+.note-line{margin:10px 0 0;font-size:13px}
+details.method{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 16px}
+details.method>summary{cursor:pointer;padding:14px 0;font:700 13px/1.2 var(--font);letter-spacing:.12em;text-transform:uppercase}
+details.method[open]>summary{border-bottom:1px solid var(--line);margin-bottom:14px}
+.method-body{display:grid;gap:18px;padding-bottom:16px}
+.method-body .details{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr))}
+.scroll:focus-visible,summary:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+@media (max-width:440px){
+  .wrap{gap:14px;padding-block:16px 24px}
+  .card,details.method{padding-inline:12px}
+  .fr-grid dl{grid-template-columns:1fr;gap:2px}
+  .fr-grid dt:not(:first-child){margin-top:8px}
+  .fr-grid dd{padding-left:18px}
+  .method-body .seg{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n p" "b b" "l l";row-gap:6px}
+  .method-body .pct.notimaged{grid-column:2}
+  .mgrid dl{grid-template-columns:1fr;gap:2px}
+  .mgrid dd{text-align:left;margin-bottom:6px}
+}
+.method-body .card{border:0;padding:0}
+.method-body p{margin:0;max-width:100ch}
+.method-body ul{margin:0;padding-left:1.2em;display:grid;gap:4px;max-width:100ch}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px 24px}
+.mgrid dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:0 0 6px;font-variant-numeric:tabular-nums}
+.mgrid dt{color:var(--muted)} .mgrid dd{margin:0;font-weight:600;text-align:right}
+.method-body .seg.is-flag{background:color-mix(in srgb,var(--r-bg) 10%,transparent);box-shadow:inset 3px 0 0 var(--r-bg)}
+.method-body .seg.is-possible{background:color-mix(in srgb,var(--y-bg) 30%,transparent);box-shadow:inset 3px 0 0 var(--y-edge)}
+.method-body .bar.hit .fill{background:var(--r-bg)} .method-body .bar.possible .fill{background:var(--y-edge)}
+.method-body .possible-note{color:var(--ink);font-weight:600}
+.phys-halo{fill:none;stroke:var(--r-bg);stroke-opacity:.22;stroke-linecap:round}
+.phys-tag rect{fill:var(--card);stroke:var(--r-bg);stroke-width:2;stroke-dasharray:6 3}
+.phys-tag text{fill:var(--r-bg);font:700 13px/1 var(--font)}
+.sw.phys{background:color-mix(in srgb,var(--r-bg) 22%,transparent);outline:2px dashed var(--r-bg);outline-offset:-2px}
+</style></head><body>
+<div class="wrap">
+<header>
+  <div><div class="eyebrow">Lecture de la coronarographie par IA</div>
+  <h1>DeepCORO-JEPA v19-cal2</h1></div>
+  <div class="meta"><span><b>4</b> injections lues</span><span class="research">Recherche uniquement</span></div>
+</header>
+<section class="card final" id="final-reading"><h2>Lecture finale</h2><div class="fr-grid"><div lang="fr"><dl><dt><i class="dot green"></i>Tronc commun</dt><dd>pas de maladie significative.</dd><dt><i class="dot red"></i>IVA</dt><dd>sévère selon la FFR prédite 0,74 et l&#x27;iFR prédite 0,85 (IVA proximale et moyenne ; probabilité anormale ~70 % et ~90 %) ; IVA proximale critique ~90 % (calcifiée), puis IVA moyenne sévère ~80 % ; D1 modérée à sévère ~30 % (thrombus).</dd><dt><i class="dot yellow"></i>Cx</dt><dd>atteinte légère, sans sténose significative.</dd><dt><i class="dot red"></i>CD</dt><dd>CD moyenne sévère ~90 %, puis CD distale occluse (CTO) ; atteinte légère ailleurs.</dd><dt><i class="dot none"></i>Dominance</dt><dd>droite (classificateur d&#x27;angiographie, 4 injections sur 5).</dd></dl></div></div></section>
+<section class="card schema-card">
+  <div class="schema-title"><h2>Schéma coronaire</h2><span class="muted small">Dominance droite. Survoler une étiquette pour les détails.</span></div>
+  <div class="scroll" role="region" aria-label="Schéma coronaire" tabindex="0"><svg class="schema" viewBox="0 0 1040 720" role="img" aria-label="Schéma coronaire en dominance droite avec la sténose estimée de chaque segment ; segments calcifiés sur une bande grise avec plaques de calcium, vaisseaux en aval d'une occlusion en gris, symbole de caillot sur les segments signalés pour un thrombus"><text x="300" y="80" class="ostium" text-anchor="middle">Ostium CD</text><text x="420" y="80" class="ostium" text-anchor="middle">Ostium TC</text><g class="calc-bands"><path class="phys-halo" d="M500,102 C580,112 640,132 700,172" stroke-width="41"><title>Sévère selon la FFR prédite 0,74 et l&#x27;iFR prédite 0,85 (IVA proximale et moyenne ; probabilité anormale ~70 % et ~90 %). Prédite, ne remplace pas la mesure invasive.</title></path><path class="phys-halo" d="M700,172 C770,222 820,292 850,382" stroke-width="38"><title>Sévère selon la FFR prédite 0,74 et l&#x27;iFR prédite 0,85 (IVA proximale et moyenne ; probabilité anormale ~70 % et ~90 %). Prédite, ne remplace pas la mesure invasive.</title></path><g class="calc"><title>IVA proximale : calcification signalée</title><path class="calc-edge" d="M500,102 C580,112 640,132 700,172" stroke-width="38"/><path class="calc-band" d="M500,102 C580,112 640,132 700,172" stroke-width="34"/></g></g><g class="vessels"><path class="vessel" d="M128,300 C180,330 230,370 262,402" stroke-width="6"/><path class="vessel noflow" d="M300,566 C330,585 350,600 372,612" stroke-width="4"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel noflow" d="M440,566 C468,585 488,600 505,612" stroke-width="4"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel" d="M300,92 C220,94 160,162 130,252" stroke-width="17"/><path class="vessel" d="M130,252 C110,322 105,392 115,452" stroke-width="15"/><path class="vessel" d="M115,452 C120.0,482.0 131.25,504.5 150.25,520.125" stroke-width="13"></path><path class="vessel noflow" d="M150.25,520.125 C169.25,535.75 196.0,544.5 232,547" stroke-width="13"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel noflow" d="M232,547 C332,612 472,642 622,647" stroke-width="9"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel noflow" d="M232,547 C292,562 342,567 392,567" stroke-width="9"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel noflow" d="M392,567 C432,567 472,562 512,552" stroke-width="7"><title>Sans flux antérograde sur le schéma : en aval de l'occlusion (CD distale)</title></path><path class="vessel" d="M420,92 C450,94 475,97 500,102" stroke-width="17"/><path class="vessel" d="M500,102 C580,112 640,132 700,172" stroke-width="15"/><path class="vessel" d="M700,172 C770,222 820,292 850,382" stroke-width="12"/><path class="vessel" d="M850,382 C880,472 880,562 850,642" stroke-width="9"/><path class="vessel" d="M652,138 C720,160 790,190 850,237" stroke-width="9"/><path class="vessel" d="M790,262 C840,282 890,312 925,355" stroke-width="8"/><path class="vessel" d="M506,108 C570,162 630,222 680,282" stroke-width="9"/><path class="vessel" d="M500,102 C495,172 490,222 478,272" stroke-width="14"/><path class="vessel" d="M478,272 C468,342 455,402 440,442" stroke-width="12"/><path class="vessel" d="M440,442 C425,477 405,502 380,517" stroke-width="9"/><path class="vessel" d="M486,200 C540,240 580,290 600,352" stroke-width="8"/><path class="vessel" d="M466,352 C505,387 530,422 545,472" stroke-width="7"/></g><g><g class="calc-plates"><rect class="calc-plate" x="-3.5" y="-2.7" width="7" height="5.4" rx="2.4" transform="translate(520.2 95.7) rotate(9)"/><rect class="calc-plate" x="-7.5" y="-2.7" width="15" height="5.4" rx="2.4" transform="translate(546.2 118.5) rotate(11)"/><rect class="calc-plate" x="-4.5" y="-2.7" width="9" height="5.4" rx="2.4" transform="translate(585.2 128.1) rotate(16)"/><rect class="calc-plate" x="-8.5" y="-2.7" width="17" height="5.4" rx="2.4" transform="translate(616.4 119.4) rotate(20)"/><rect class="calc-plate" x="-4.0" y="-2.7" width="8" height="5.4" rx="2.4" transform="translate(654.2 155.5) rotate(27)"/><rect class="calc-plate" x="-6.5" y="-2.7" width="13" height="5.4" rx="2.4" transform="translate(686.6 152.9) rotate(31)"/></g><path class="plaque" d="M300,92 C220,94 160,162 130,252" stroke-width="20" stroke-dasharray="44.8 497.8" stroke-dashoffset="-102.1"/><path class="lumen" d="M300,92 C220,94 160,162 130,252" stroke-width="12.8" stroke-dasharray="44.8 497.8" stroke-dashoffset="-102.1"/><path class="plaque" d="M130,252 C110,322 105,392 115,452" stroke-width="18" stroke-dasharray="36.4 404.3" stroke-dashoffset="-82.9"/><path class="lumen" d="M130,252 C110,322 105,392 115,452" stroke-width="1.6" stroke-dasharray="36.4 404.3" stroke-dashoffset="-82.9"/><line class="cto-mark" x1="158.8" y1="509.7" x2="141.7" y2="530.6" stroke-width="5"/><path class="plaque" d="M500,102 C580,112 640,132 700,172" stroke-width="18" stroke-dasharray="38.5 428.0" stroke-dashoffset="-87.7"/><path class="lumen" d="M500,102 C580,112 640,132 700,172" stroke-width="1.2" stroke-dasharray="38.5 428.0" stroke-dashoffset="-87.7"/><path class="plaque" d="M700,172 C770,222 820,292 850,382" stroke-width="15" stroke-dasharray="47.3 525.1" stroke-dashoffset="-107.6"/><path class="lumen" d="M700,172 C770,222 820,292 850,382" stroke-width="2.8" stroke-dasharray="47.3 525.1" stroke-dashoffset="-107.6"/><path class="plaque" d="M652,138 C720,160 790,190 850,237" stroke-width="12" stroke-dasharray="40.1 445.1" stroke-dashoffset="-91.2"/><path class="lumen" d="M652,138 C720,160 790,190 850,237" stroke-width="6.0" stroke-dasharray="40.1 445.1" stroke-dashoffset="-91.2"/><path class="plaque" d="M500,102 C495,172 490,222 478,272" stroke-width="17" stroke-dasharray="30.9 343.2" stroke-dashoffset="-70.4"/><path class="lumen" d="M500,102 C495,172 490,222 478,272" stroke-width="11.1" stroke-dasharray="30.9 343.2" stroke-dashoffset="-70.4"/><g class="thrombus" transform="translate(789.7 196.8) rotate(30)"><title>Première diagonale : thrombus signalé</title><circle class="thr-edge" cx="-12.4" cy="1.0" r="5.8"/><circle class="thr-edge" cx="-5.0" cy="-2.1" r="7.7"/><circle class="thr-edge" cx="2.9" cy="1.6" r="8.0"/><circle class="thr-edge" cx="9.8" cy="-1.3" r="6.4"/><circle class="thr-edge" cx="14.9" cy="1.4" r="4.2"/><circle class="thr-lobe" cx="-12.4" cy="1.0" r="5.8"/><circle class="thr-lobe" cx="-5.0" cy="-2.1" r="7.7"/><circle class="thr-lobe" cx="2.9" cy="1.6" r="8.0"/><circle class="thr-lobe" cx="9.8" cy="-1.3" r="6.4"/><circle class="thr-lobe" cx="14.9" cy="1.4" r="4.2"/><circle class="thr-shine" cx="-5.6" cy="-4.4" r="1.8"/><circle class="thr-shine" cx="4.0" cy="-1.6" r="1.4"/></g></g><g><line class="leader" x1="139" y1="139" x2="196" y2="139"/><circle class="pin" cx="196" cy="139" r="3.4"/><line class="leader" x1="138" y1="418" x2="111" y2="356"/><circle class="pin" cx="111" cy="356" r="3.4"/><line class="leader" x1="150" y1="560" x2="150" y2="520"/><circle class="pin" cx="150" cy="520" r="3.4"/><line class="leader" x1="408" y1="668" x2="408" y2="620"/><circle class="pin" cx="408" cy="620" r="3.4"/><line class="leader" x1="290" y1="600" x2="316" y2="563"/><circle class="pin" cx="316" cy="563" r="3.4"/><line class="leader" x1="462" y1="59" x2="462" y2="96"/><circle class="pin" cx="462" cy="96" r="3.4"/><line class="leader" x1="608" y1="86" x2="608" y2="126"/><circle class="pin" cx="608" cy="126" r="3.4"/><line class="leader" x1="880" y1="392" x2="790" y2="262"/><circle class="pin" cx="790" cy="262" r="3.4"/><line class="leader" x1="900" y1="540" x2="872" y2="516"/><circle class="pin" cx="872" cy="516" r="3.4"/><line class="leader" x1="754" y1="138" x2="754" y2="178"/><circle class="pin" cx="754" cy="178" r="3.4"/><line class="leader" x1="900" y1="251" x2="863" y2="300"/><circle class="pin" cx="863" cy="300" r="3.4"/><line class="leader" x1="700" y1="290" x2="598" y2="193"/><circle class="pin" cx="598" cy="193" r="3.4"/><line class="leader" x1="477" y1="194" x2="492" y2="194"/><circle class="pin" cx="492" cy="194" r="3.4"/><line class="leader" x1="453" y1="368" x2="461" y2="368"/><circle class="pin" cx="461" cy="368" r="3.4"/><line class="leader" x1="386" y1="487" x2="414" y2="487"/><circle class="pin" cx="414" cy="487" r="3.4"/><line class="leader" x1="612" y1="345" x2="556" y2="268"/><circle class="pin" cx="556" cy="268" r="3.4"/><line class="leader" x1="568" y1="470" x2="514" y2="406"/><circle class="pin" cx="514" cy="406" r="3.4"/></g><g><g class="lbl band-yellow"><title>CD proximale : affiché 25 % (Légère (&lt;30 %)) ; estimation du modèle 18,0 %, P(significative) 0,010, seuil 0,1714 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="22" y="120" width="117" height="29" rx="3"/><text x="31" y="141" class="t1">CD prox ~30 %</text></g><g class="lbl band-red"><title>CD moyenne : affiché 89 % (≥70 %) ; stent possible (degré peu fiable après ICP), estimation du modèle 80,0 %, P(significative) 0,900, seuil 0,1382 (signalé ; sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="138" y="418" width="116" height="46" rx="3"/><text x="147" y="439" class="t1">CD moy ~90 %</text><text x="147" y="456" class="t2">Stent possible</text></g><g class="lbl band-red"><title>CD distale : affiché 100 % (Occlus) ; occlus (P(occlusion) au-dessus de son seuil d&#x27;affichage, CTO), estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0393 (non signalé ; sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,90</title><rect x="14" y="560" width="185" height="46" rx="3"/><text x="23" y="581" class="t1">CD dist 100 % (occlus)</text><text x="23" y="598" class="t2">CTO</text></g><g class="lbl band-green"><title>IVP : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0349 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; sans flux antérograde sur le schéma (en aval de l&#x27;occlusion (CD distale))</title><rect x="330" y="668" width="94" height="29" rx="3"/><text x="339" y="689" class="t1">IVP normal</text></g><g class="lbl band-green"><title>RVG (postérolatérale) : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0250 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; sans flux antérograde sur le schéma (en aval de l&#x27;occlusion (CD distale))</title><rect x="196" y="600" width="94" height="29" rx="3"/><text x="205" y="621" class="t1">RVG normal</text></g><g class="lbl band-green"><title>Tronc commun : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,020, seuil 0,0624 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="360" y="30" width="162" height="29" rx="3"/><text x="369" y="51" class="t1">Tronc commun normal</text></g><g class="lbl band-red"><title>IVA proximale : affiché 92 % (≥70 %) ; estimation du modèle 85,0 %, P(significative) 0,950, seuil 0,1343 (signalé ; sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="560" y="40" width="124" height="46" rx="3"/><text x="569" y="61" class="t1">IVA prox ~90 %</text><text x="569" y="78" class="t2">Calcifié</text></g><g class="lbl band-red"><title>IVA moyenne : affiché 77 % (≥70 %) ; estimation du modèle 40,0 %, P(significative) 0,500, seuil 0,2026 (signalé ; sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="880" y="392" width="117" height="29" rx="3"/><text x="889" y="413" class="t1">IVA moy ~80 %</text></g><g class="lbl band-green"><title>IVA distale : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0411 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="900" y="540" width="132" height="29" rx="3"/><text x="909" y="561" class="t1">IVA dist normal</text></g><g class="lbl band-yellow possible"><title>Première diagonale : affiché 33 % (30-49 %) ; estimation du modèle 25,0 %, P(significative) 0,400, seuil 0,1106 (signalé, affiché sous 70 % : lésion significative possible ; probabilité ≥70 % : 42 %) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="748" y="92" width="79" height="46" rx="3"/><text x="757" y="113" class="t1">D1 ~30 %</text><text x="757" y="130" class="t2">Thrombus</text></g><g class="lbl band-green"><title>Deuxième diagonale : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0786 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="900" y="222" width="86" height="29" rx="3"/><text x="909" y="243" class="t1">D2 normal</text></g><g class="lbl band-green"><title>Ramus (bissectrice) : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0282 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="700" y="290" width="109" height="29" rx="3"/><text x="709" y="311" class="t1">Ramus normal</text></g><g class="lbl band-yellow"><title>Cx proximale : affiché 21 % (Légère (&lt;30 %)) ; estimation du modèle 12,0 %, P(significative) 0,010, seuil 0,1238 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="360" y="170" width="117" height="29" rx="3"/><text x="369" y="191" class="t1">Cx prox ~20 %</text></g><g class="lbl band-green"><title>Cx moyenne : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0450 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="336" y="340" width="117" height="29" rx="3"/><text x="345" y="361" class="t1">Cx moy normal</text></g><g class="lbl band-green"><title>Cx distale : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0187 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="262" y="470" width="124" height="29" rx="3"/><text x="271" y="491" class="t1">Cx dist normal</text></g><g class="lbl band-green"><title>Première marginale : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0579 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="612" y="345" width="94" height="29" rx="3"/><text x="621" y="366" class="t1">OM1 normal</text></g><g class="lbl band-green"><title>Deuxième marginale : affiché normal (Normal) ; estimation du modèle 5,0 %, P(significative) 0,010, seuil 0,0522 (non signalé ; non sévère) ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00</title><rect x="568" y="470" width="94" height="29" rx="3"/><text x="577" y="491" class="t1">OM2 normal</text></g><g class="phys-tag"><title>Sévère selon la FFR prédite 0,74 et l&#x27;iFR prédite 0,85 (IVA proximale et moyenne ; probabilité anormale ~70 % et ~90 %). Prédite, ne remplace pas la mesure invasive.</title><rect x="780" y="158" width="159" height="44" rx="3"/><text x="789" y="176">FFR 0,74 · iFR 0,85</text><text x="789" y="193">anormale (prédite)</text></g></g></svg></div>
+  <div class="legend"><span><i class="sw band-green"></i>Pas de maladie (0 %)</span><span><i class="sw band-yellow"></i>1–69 %, non sévère</span><span><i class="sw band-possible"></i>Lésion significative possible : signalée, affichée sous 70 %</span><span><i class="sw band-red"></i>Sévère : ≥70 % (tronc commun ≥50 %) ou occlus</span><span><svg class="sw-cartoon" viewBox="0 0 42 18" width="42" height="18" aria-hidden="true"><path class="key vessel" d="M4,9 L17,9" stroke-width="7" style="stroke-linecap:round"/><path class="key vessel noflow" d="M21,9 L38,9" stroke-width="7" style="stroke-linecap:round"/><line class="key cto-mark" x1="19" y1="2" x2="19" y2="16" stroke-width="3.2"/></svg>Occlusion : sans flux en aval (gris)</span><span><svg class="sw-cartoon" viewBox="0 0 42 18" width="42" height="18" aria-hidden="true"><path class="calc-edge" d="M1,9 L41,9" stroke-width="17"/><path class="calc-band" d="M2,9 L40,9" stroke-width="15"/><path class="key vessel" d="M0,9 L42,9" stroke-width="7" style="stroke-linecap:butt"/><rect class="calc-plate" x="5" y="2.6" width="11" height="3.8" rx="1.7"/><rect class="calc-plate" x="29" y="2.6" width="6" height="3.8" rx="1.7"/><rect class="calc-plate" x="16" y="11.6" width="12" height="3.8" rx="1.7"/></svg>Calcification</span><span><svg class="sw-cartoon" viewBox="0 0 42 18" width="42" height="18" aria-hidden="true"><path class="key vessel" d="M4,9 L38,9" stroke-width="7" style="stroke-linecap:round"/><g class="key thrombus" transform="translate(20.5 9.0) rotate(0)"><circle class="thr-edge" cx="-8.1" cy="0.6" r="3.7"/><circle class="thr-edge" cx="-3.2" cy="-1.4" r="5.0"/><circle class="thr-edge" cx="1.9" cy="1.0" r="5.2"/><circle class="thr-edge" cx="6.3" cy="-0.8" r="4.2"/><circle class="thr-edge" cx="9.7" cy="0.9" r="2.7"/><circle class="thr-lobe" cx="-8.1" cy="0.6" r="3.7"/><circle class="thr-lobe" cx="-3.2" cy="-1.4" r="5.0"/><circle class="thr-lobe" cx="1.9" cy="1.0" r="5.2"/><circle class="thr-lobe" cx="6.3" cy="-0.8" r="4.2"/><circle class="thr-lobe" cx="9.7" cy="0.9" r="2.7"/><circle class="thr-shine" cx="-3.6" cy="-2.9" r="1.1"/><circle class="thr-shine" cx="2.6" cy="-1.0" r="0.9"/></g></svg>Thrombus</span><span><i class="sw phys"></i>FFR/iFR prédite anormale</span></div>
+</section>
+<section class="card"><h2>Segments</h2><div class="tables"><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">Tronc commun</td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,020, seuil 0,0624 ; probabilité ≥50 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Tronc commun</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">IVA</td></tr><tr title="Estimation du modèle 85,0 % ; P(significative) 0,950, seuil 0,1343 ; probabilité ≥70 % : 92 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>IVA proximale<span class="chip warn">Calcifié</span><span class="chip warn">Région FFR/iFR</span></td><td class="num">~90 %</td><td class="cat"><span class="cat-chip red">Critique</span></td></tr><tr title="Estimation du modèle 40,0 % ; P(significative) 0,500, seuil 0,2026 ; probabilité ≥70 % : 52 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>IVA moyenne<span class="chip warn">Région FFR/iFR</span></td><td class="num">~80 %</td><td class="cat"><span class="cat-chip red">Sévère</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0411 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>IVA distale</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 25,0 % ; P(significative) 0,400, seuil 0,1106 ; probabilité ≥70 % : 42 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Première diagonale<span class="chip warn">Thrombus</span></td><td class="num">~30 %</td><td class="cat"><span class="cat-chip yellow possible">Modérée à sévère</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0786 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Deuxième diagonale</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">Cx</td></tr><tr title="Estimation du modèle 12,0 % ; P(significative) 0,010, seuil 0,1238 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Cx proximale</td><td class="num">~20 %</td><td class="cat"><span class="cat-chip yellow">Légère</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0450 ; probabilité ≥70 % : 3 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Cx moyenne</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0187 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Cx distale</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0579 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Première marginale</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0522 ; probabilité ≥70 % : 2 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Deuxième marginale</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0282 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>Ramus (bissectrice)</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr></tbody></table><table class="ctable"><thead><tr><th>Segment</th><th style="text-align:right">%</th><th>Catégorie</th></tr></thead><tbody><tr class="vrow"><td colspan="3">CD</td></tr><tr title="Estimation du modèle 18,0 % ; P(significative) 0,010, seuil 0,1714 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>CD proximale</td><td class="num">~30 %</td><td class="cat"><span class="cat-chip yellow">Légère</span></td></tr><tr title="Estimation du modèle 80,0 % ; P(significative) 0,900, seuil 0,1382 ; probabilité ≥70 % : 87 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>CD moyenne<span class="chip warn">Stent possible</span></td><td class="num">~90 %</td><td class="cat"><span class="cat-chip red">Sévère</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0393 ; probabilité ≥70 % : 3 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,90 ; P(occlusion) 0,80"><td>CD distale<span class="chip warn">CTO</span></td><td class="num">100 %</td><td class="cat"><span class="cat-chip red">Occlus</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0349 ; probabilité ≥70 % : 2 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>IVP</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr><tr title="Estimation du modèle 5,0 % ; P(significative) 0,010, seuil 0,0250 ; probabilité ≥70 % : 1 % ; P(calcification) 0,00 ; P(thrombus) 0,00 ; P(occlusion chronique) 0,00 ; P(occlusion) 0,01"><td>RVG (postérolatérale)</td><td class="num">0 %</td><td class="cat"><span class="cat-chip green">Normal</span></td></tr></tbody></table></div>
+<p class="note-line">FFR / iFR IVA prédites : anormale / anormale</p><p class="note-line">Stent possible : CD moyenne. Le degré peut être peu fiable après ICP.</p></section>
+<section class="card explain"><h2>Où le modèle a regardé</h2><p class="muted small">Recadrage ayant le plus de poids pour chaque segment signalé ; clair = plus d'attention. L'attention montre où le segment a été lu, pas la lésion.</p><div class="xgrid"><figure class="xcard none"><h3>IVA moyenne <span>~80 %</span></h3><p class="muted small">Aucun recadrage : le masque du segment était trop petit dans toutes les injections.</p></figure><figure class="xcard"><h3>IVA proximale <span>~90 %</span></h3><p class="muted small">Images non conservées avec ce résultat.</p><figcaption class="muted small">Série 7 · Coronaire droite, image 4/16. Poids du recadrage : 40 %. <span class="side-share warn">⚠ 60 % de l'attention porte sur des injections de l'autre côté coronaire.</span></figcaption></figure></div></section>
+<p class="disclaimer">Modèle de recherche, ne pas utiliser pour la décision clinique. Vérifier chaque lecture sur l&#x27;angiographie. La FFR/iFR prédite ne remplace pas la mesure invasive. Les signalements de calcification, de thrombus et de CTO manquent beaucoup de ces lésions. Les injections post-ICP sont lues de façon moins fiable.</p>
+<details class="method" id="method"><summary>Détails de la méthode</summary><div class="method-body">
+<div class="mgrid"><div><h3>FFR / iFR de l'IVA</h3><dl><dt>FFR (estimation 0,74)</dt><dd>anormale · P(≤ 0,80) 0,71 / 0,4396</dd><dt>iFR (estimation 0,85)</dt><dd>anormale · P(≤ 0,89) 0,88 / 0,6141</dd></dl><p class="muted small">Point de fonctionnement équilibré. Se rapporte à l'IVA proximale et moyenne, où la pression a été mesurée dans les données d'entraînement ; ne localise pas la lésion coupable. AUROC test environ 0,71. Ne remplace pas la FFR/iFR invasive.</p></div><div><h3>Seuils</h3><dl><dt>Signalement : calcification</dt><dd>P &gt; 0,2225</dd><dt>Signalement : thrombus</dt><dd>P &gt; 0,0851</dd><dt>Signalement : occlusion chronique</dt><dd>P &gt; 0,1570</dd><dt>100 % (occlus)</dt><dd>P &gt; 0,50</dd><dt>Stent possible</dt><dd>P &gt; 0,0891</dd></dl><p class="muted small">Signalements de lésion : point de fonctionnement specificity_99, peu de fausses alertes, beaucoup de lésions manquées.</p><p class="muted small">Dominance : classificateur d'angiographie, 1 gauche / 4 droite sur 5 injections.</p></div></div>
+<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
+<li>L'estimation du modèle tend vers la moyenne ; elle est donc remise à l'échelle pour l'affichage
+(cal2) : sous 10,5 %, 0 % est affiché ; au-dessus, selon 10,5→20 ; 23,5→30 ; 33,5→50 ; 42,5→70 ; 100→100.</li>
+<li>Un segment affiche ≥70 % (tronc commun ≥50 %) seulement quand P(significative) dépasse son seuil d'affichage sévère,
+fixé sur la validation pour qu'au moins la moitié de ces affichages aient une sténose rapportée ≥70 %. D2, OM1, la Cx
+distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69 % au plus (tronc commun 49 %).</li>
+<li>Le signalement significatif a son propre seuil (VPP 0,26 sur la validation). Un segment signalé mais affiché sous 70 %
+(tronc commun 50 %) est une lésion significative possible. Sa probabilité ≥70 % est P(significative) calibrée par segment
+sur la validation v19 (cir1 ; erreur de calibration de 0,002 à 0,015 selon le segment).</li>
+<li>P(occlusion) au-dessus de son seuil (vaisseaux principaux) affiche 100 % (occlus), avec l'étiquette CTO quand la CTO
+est signalée.</li>
+<li>Lecture finale (fr3) : règles fixes sur le % affiché et l'état, sans modèle de langage. Les pourcentages
+sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une lésion possible se lit légère à modérée
+(&lt;30 %) ou modérée à sévère (≥30 %). Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
+signalés sous 30 % sont résumés comme atteinte légère.</li>
+<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
+</ul></div>
+<div><h3>Par segment : P(significative) et seuil</h3><p class="muted small" style="margin-bottom:8px">Barre à
+l'échelle racine carrée ; le trait est le seuil de validation du segment. Significative : ≥70 % (tronc commun ≥50 %).</p>
+<div class="details"><section class="vessel-group"><h3>Coronaire droite</h3><ul><li class="seg"><span class="sname">CD proximale</span><span class="pct sev-none" title="Légère (&lt;30 %) ; estimation du modèle 18,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">25 %</span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:41.4%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,1714</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg is-flag"><span class="sname">CD moyenne<span class="chip warn">Stent possible</span></span><span class="pct sev-high" title="≥70 % ; estimation du modèle 80,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">89 %</span><span class="pcol"><span class="bar hit"><span class="fill" style="width:94.9%"></span><span class="cut" style="left:37.2%"></span></span><span class="pnum">P 0,900<span class="muted"> / 0,1382</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00 · <span class="stent-note">stent possible : degré peu fiable après ICP</span></span></li><li class="seg is-flag"><span class="sname">CD distale<span class="chip occ">Occlus · CTO</span></span><span class="pct sev-high" title="Occlus ; estimation du modèle 5,0 % ; P(occlusion) 0,80 ; P(stent) 0,01">100 %</span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:19.8%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0393</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,90</span></li><li class="seg"><span class="sname">IVP</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:18.7%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0349</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">RVG (postérolatérale)</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:15.8%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0250</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li></ul></section><section class="vessel-group"><h3>Tronc commun et IVA</h3><ul><li class="seg"><span class="sname">Tronc commun</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:14.1%"></span><span class="cut" style="left:25.0%"></span></span><span class="pnum">P 0,020<span class="muted"> / 0,0624</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg is-flag is-region"><span class="sname">IVA proximale<span class="chip warn">Calcifié</span><span class="chip region">Région FFR/iFR</span></span><span class="pct sev-high" title="≥70 % ; estimation du modèle 85,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">92 %</span><span class="pcol"><span class="bar hit"><span class="fill" style="width:97.5%"></span><span class="cut" style="left:36.6%"></span></span><span class="pnum">P 0,950<span class="muted"> / 0,1343</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg is-flag is-region"><span class="sname">IVA moyenne<span class="chip region">Région FFR/iFR</span></span><span class="pct sev-high" title="≥70 % ; estimation du modèle 40,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">77 %</span><span class="pcol"><span class="bar hit"><span class="fill" style="width:70.7%"></span><span class="cut" style="left:45.0%"></span></span><span class="pnum">P 0,500<span class="muted"> / 0,2026</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">IVA distale</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:20.3%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0411</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg is-possible"><span class="sname">Première diagonale<span class="chip warn">Thrombus</span></span><span class="pct sev-low" title="30-49 % ; estimation du modèle 25,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">33 %</span><span class="pcol"><span class="bar hit possible"><span class="fill" style="width:63.2%"></span><span class="cut" style="left:33.3%"></span></span><span class="pnum">P 0,400<span class="muted"> / 0,1106</span></span></span><span class="lesions muted"><span class="possible-note">Lésion significative possible · probabilité ≥70 % : 42 %</span> · Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Deuxième diagonale</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:28.0%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0786</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Ramus (bissectrice)</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:16.8%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0282</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li></ul></section><section class="vessel-group"><h3>Circonflexe</h3><ul><li class="seg"><span class="sname">Cx proximale</span><span class="pct sev-none" title="Légère (&lt;30 %) ; estimation du modèle 12,0 % ; P(occlusion) 0,01 ; P(stent) 0,01">21 %</span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:35.2%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,1238</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Cx moyenne</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:21.2%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0450</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Cx distale</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:13.7%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0187</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Première marginale</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:24.1%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0579</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li><li class="seg"><span class="sname">Deuxième marginale</span><span class="pct sev-none" title="Normal ; estimation du modèle 5,0 % ; P(occlusion) 0,01 ; P(stent) 0,01"><span class="normal">0 %</span></span><span class="pcol"><span class="bar"><span class="fill" style="width:10.0%"></span><span class="cut" style="left:22.8%"></span></span><span class="pnum">P 0,010<span class="muted"> / 0,0522</span></span></span><span class="lesions muted">Calcification 0,00 · Thrombus 0,00 · CTO 0,00</span></li></ul></section></div></div>
+<div><h3>Comment la lecture est faite</h3><ol class="steps">
+<li><b>Entrée.</b> Jusqu'à 12 injections diagnostiques des coronaires gauche et droite (sans ICP, stent ni
+ventriculographie), 16 images chacune, une image sur deux, centrées sur l'opacification maximale.</li>
+<li><b>Passe 1.</b> Un encodeur vidéo EchoJEPA ViT-L lit chaque injection à 224 px et prédit 26 masques de segments
+SYNTAX sur chaque image. Les masques sont regroupés en 18 segments du rapport.</li>
+<li><b>Masquage.</b> Chaque segment est lu à partir des pixels de son propre masque.</li>
+<li><b>Passe 2.</b> Jusqu'à 4 recadrages par segment (320 px) suivent le segment d'une image à l'autre et sont lus par
+le même encodeur.</li>
+<li><b>Sorties.</b> Une agrégation par attention sur les injections et les recadrages donne, par segment, le % de
+sténose, P(significative), les probabilités de calcification, de thrombus et de CTO, P(occlusion) et P(stent). D'autres
+sorties donnent la FFR/iFR de l'IVA, les probabilités de lésion pour l'examen et une estimation de la dominance.</li>
+</ol></div>
+<div class="mgrid"><div><h3>Performance sur l'ensemble test (ICM, 3 194 examens)</h3><dl>
+<dt>Sténose, AUROC macro (17 segments)</dt><dd>0,879</dd>
+<dt>Signalement significatif : sensibilité / spécificité</dt><dd>0,78 / 0,80</dd>
+<dt>Signalement significatif : VPP / VPN</dt><dd>0,25 / 0,98</dd>
+<dt>100 % (occlus), vaisseaux principaux : sensibilité / spécificité</dt><dd>0,34 / 0,997</dd>
+<dt>100 % (occlus) : VPP</dt><dd>0,63</dd>
+<dt>FFR/iFR de l'IVA, AUROC</dt><dd>0,71</dd>
+<dt>Signalements de calcification / CTO : sensibilité</dt><dd>0,19 / 0,36</dd>
+<dt>Signalements de calcification / CTO : VPP</dt><dd>0,26 / 0,19</dd>
+<dt>Signalement de thrombus : sensibilité / VPP</dt><dd>0,38 / 0,42</dd>
+<dt>Stent possible (validation post-ICP) : sensibilité / VPP</dt><dd>0,44 / 0,49</dd>
+</dl><p class="muted small">Parmi les segments affichés 100 % (occlus) sur l'ensemble test, 63 % étaient rapportés à
+100 %, 14 % à 90–95 % et 20 % sous 70 %. Les segments distaux et les branches concordent moins avec le rapport. Les
+seuils ont été fixés sur la validation de l'ICM et n'ont pas été évalués dans un autre centre.</p></div><div><h3>Limites</h3><ul class="small">
+<li>Les marques sont placées au milieu de chaque segment. Le modèle repère le segment, pas la lésion à l'intérieur : sur
+un ensemble externe (ARCADE), son pic d'attention tombait dans la boîte de lésion de l'expert 53 % du temps.</li>
+<li>La branche ventriculaire gauche postérieure n'a pas de cible d'entraînement et n'est pas affichée.</li>
+<li>Sans injection d'un côté coronaire, ce côté est rapporté comme non imagé : le modèle ne peut pas lire un vaisseau
+absent de l'écran.</li>
+<li>L'étiquette CTO / aiguë d'une occlusion est peu fiable.</li>
+<li>Le chercheur principal a autorisé le modèle v19 sur un critère post hoc (détection des occlusions) ; la règle
+d'autorisation préenregistrée n'était pas atteinte.</li>
+</ul></div></div>
+<p class="muted small">Sources : README du conteneur DeepCORO-JEPA, fiche du modèle et dossier de diffusion de la v19.</p>
+</div></details>
+</div></body></html>

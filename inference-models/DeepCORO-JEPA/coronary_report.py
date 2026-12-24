@@ -81,6 +81,11 @@ CATEGORY_LABELS = {"normal": "Normal", "mild": "Mild (<30%)", "moderate": "30-49
                    "severe": "≥70%", "occluded": "Occluded"}
 CATEGORY_LABELS_FR = {"normal": "Normal", "mild": "Légère (<30 %)", "moderate": "30-49 %", "intermediate": "50-69 %",
                       "severe": "≥70 %", "occluded": "Occlus"}
+# `display_severity` (final reading rules fr4): the word of the number shown, rounded to the nearest 10
+SEVERITY_LABELS = {"normal": "Normal", "mild": "Mild (below ~50%)", "moderate": "Moderate (~50-65%)", "severe": "Severe",
+                   "occluded": "Occluded"}
+SEVERITY_LABELS_FR = {"normal": "Normal", "mild": "Légère (moins de ~50 %)", "moderate": "Modérée (~50-65 %)",
+                      "severe": "Sévère", "occluded": "Occlus"}
 
 # Schema geometry (viewBox 0 0 1040 720): cubic Bezier per segment, vessel width, label box top-left.
 GEOMETRY = {
@@ -250,7 +255,17 @@ def chance_text(v: dict, a: int) -> tuple[str, str]:
     return f"chance ≥{a}%: {en}", f"probabilité ≥{a} % : {fr}"
 
 
-def severity(pct: float) -> str:
+def category_label(v: dict, lang: str | None = None) -> str:
+    """The hover word of the shown %: its `display_severity` when the result has one, else its `display_category`."""
+    if "display_severity" in v:
+        return (SEVERITY_LABELS_FR if lang == "fr" else SEVERITY_LABELS)[v["display_severity"]]
+    return (CATEGORY_LABELS_FR if lang == "fr" else CATEGORY_LABELS)[display_category(v)]
+
+
+def severity(pct: float, word: str | None = None) -> str:
+    """Text colour of a %. `word`: the `display_severity`, so that 45-49% has the colour of moderate."""
+    if word == "moderate":
+        return "sev-mid"
     return "sev-high" if pct >= 70 else "sev-mid" if pct >= 50 else "sev-low" if pct >= 30 else "sev-none"
 
 
@@ -369,7 +384,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
         shown_as = (f"{pct_text(v, lang)}, " if v.get("display_pct") is None else
-                    f"affiché {pct_text(v, lang)} ({CATEGORY_LABELS_FR[display_category(v)]}) ; "
+                    f"affiché {pct_text(v, lang)} ({category_label(v, lang)}) ; "
                     + ("occlus (P(occlusion) au-dessus de son seuil d'affichage, " + occlusion_tag(v, lang) + "), " if v.get("occluded")
                        else "occlus (CTO signalée), " if is_occluded(v) else "")
                     + ("stent possible (degré peu fiable après ICP), " if v.get("possible_stent") else "")
@@ -383,7 +398,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
     shown_as = (f"{pct_text(v)}, " if v.get("display_pct") is None else
-                f"shown {pct_text(v)} ({CATEGORY_LABELS[display_category(v)]}); "
+                f"shown {pct_text(v)} ({category_label(v)}); "
                 + ("occluded (P(occluded) above its display threshold, " + (v.get("occlusion_tag") or "") + "), " if v.get("occluded")
                    else "occluded (CTO flag), " if is_occluded(v) else "")
                 + ("possible stent (grade may be unreliable after PCI), " if v.get("possible_stent") else "")
@@ -576,7 +591,6 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
     marked blue, possible rows amber with the state and its chance ≥70%."""
     out = []
     not_assessed = not_assessed or {}
-    labels = CATEGORY_LABELS_FR if lang == "fr" else CATEGORY_LABELS
     for vessel_en, vessel_fr, keys in VESSELS:
         rows = []
         for g in keys:
@@ -597,7 +611,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
             shown_pct = ("–" if pct is None else percent(lang, str(pct)) if pct else
                          f'<span class="normal">{percent(lang, "0")}</span>')
             title = escape(pct_text(v, lang) if pct is None else
-                           f"{labels[display_category(v)]}{say(lang, '; model estimate', ' ; estimation du modèle')} "
+                           f"{category_label(v, lang)}{say(lang, '; model estimate', ' ; estimation du modèle')} "
                            f"{percent(lang, format(v['stenosis_pct'], '.1f'))}"
                            + (say(lang, "; P(occluded) ", " ; P(occlusion) ") + dec(lang, f"{v['occluded_prob']:.2f}") if "occluded_prob" in v else "")
                            + (say(lang, "; P(stent) ", " ; P(stent) ") + dec(lang, f"{v['stent_prob']:.2f}") if "stent_prob" in v else ""))
@@ -626,7 +640,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
             rows.append(
                 f'<li class="seg{mark}{" is-region" if g in region else ""}">'
                 f'<span class="sname">{seg_name(g, lang)}{tags}</span>'
-                f'<span class="pct {severity(pct or 0)}" title="{title}">{shown_pct}{model}</span>'
+                f'<span class="pct {severity(pct or 0, v.get("display_severity"))}" title="{title}">{shown_pct}{model}</span>'
                 f'<span class="pcol">{prob_bar(v["prob_significant"], v["prob_threshold"], v["significant"], state == "possible")}'
                 f'<span class="pnum">P {dec(lang, p)}'
                 f'<span class="muted"> / {dec(lang, cut)}</span></span></span>'

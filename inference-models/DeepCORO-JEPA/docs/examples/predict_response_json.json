@@ -27,7 +27,8 @@
           "display_pct": 25,
           "display_category": "mild",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0192
+          "p_severe_calibrated": 0.0192,
+          "display_severity": "mild"
         },
         "mid_rca": {
           "stenosis_pct": 10.8,
@@ -49,7 +50,8 @@
           "display_pct": 20,
           "display_category": "mild",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0102
+          "p_severe_calibrated": 0.0102,
+          "display_severity": "mild"
         },
         "dist_rca": {
           "stenosis_pct": 7.4,
@@ -71,7 +73,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0055
+          "p_severe_calibrated": 0.0055,
+          "display_severity": "normal"
         },
         "pda": {
           "stenosis_pct": 54.2,
@@ -93,7 +96,8 @@
           "display_pct": 81,
           "display_category": "severe",
           "display_state": "severe",
-          "p_severe_calibrated": 0.4947
+          "p_severe_calibrated": 0.4947,
+          "display_severity": "severe"
         },
         "posterolateral": {
           "stenosis_pct": 42.0,
@@ -115,7 +119,8 @@
           "display_pct": 72,
           "display_category": "severe",
           "display_state": "severe",
-          "p_severe_calibrated": 0.4064
+          "p_severe_calibrated": 0.4064,
+          "display_severity": "severe"
         },
         "left_main": {
           "stenosis_pct": 2.8,
@@ -137,7 +142,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0022
+          "p_severe_calibrated": 0.0022,
+          "display_severity": "normal"
         },
         "prox_lad": {
           "stenosis_pct": 4.0,
@@ -159,7 +165,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.001
+          "p_severe_calibrated": 0.001,
+          "display_severity": "normal"
         },
         "mid_lad": {
           "stenosis_pct": 7.8,
@@ -181,7 +188,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0164
+          "p_severe_calibrated": 0.0164,
+          "display_severity": "normal"
         },
         "dist_lad": {
           "stenosis_pct": 11.1,
@@ -203,7 +211,8 @@
           "display_pct": 20,
           "display_category": "mild",
           "display_state": "possible",
-          "p_severe_calibrated": 0.0907
+          "p_severe_calibrated": 0.0907,
+          "display_severity": "mild"
         },
         "D1": {
           "stenosis_pct": 27.4,
@@ -225,7 +234,8 @@
           "display_pct": 37,
           "display_category": "moderate",
           "display_state": "possible",
-          "p_severe_calibrated": 0.1724
+          "p_severe_calibrated": 0.1724,
+          "display_severity": "mild"
         },
         "D2": {
           "stenosis_pct": 23.0,
@@ -247,7 +257,8 @@
           "display_pct": 29,
           "display_category": "mild",
           "display_state": "possible",
-          "p_severe_calibrated": 0.1775
+          "p_severe_calibrated": 0.1775,
+          "display_severity": "mild"
         },
         "prox_lcx": {
           "stenosis_pct": 39.2,
@@ -269,7 +280,8 @@
           "display_pct": 100,
           "display_category": "occluded",
           "display_state": "severe",
-          "p_severe_calibrated": 0.3361
+          "p_severe_calibrated": 0.3361,
+          "display_severity": "occluded"
         },
         "mid_lcx": {
           "stenosis_pct": 55.8,
@@ -291,7 +303,8 @@
           "display_pct": 100,
           "display_category": "occluded",
           "display_state": "severe",
-          "p_severe_calibrated": 0.6392
+          "p_severe_calibrated": 0.6392,
+          "display_severity": "occluded"
         },
         "dist_lcx": {
           "stenosis_pct": 5.6,
@@ -313,7 +326,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0172
+          "p_severe_calibrated": 0.0172,
+          "display_severity": "normal"
         },
         "om1": {
           "stenosis_pct": 7.7,
@@ -335,7 +349,8 @@
           "display_pct": 20,
           "display_category": "mild",
           "display_state": "possible",
-          "p_severe_calibrated": 0.0707
+          "p_severe_calibrated": 0.0707,
+          "display_severity": "mild"
         },
         "om2": {
           "stenosis_pct": 24.1,
@@ -357,7 +372,8 @@
           "display_pct": 31,
           "display_category": "moderate",
           "display_state": "possible",
-          "p_severe_calibrated": 0.1825
+          "p_severe_calibrated": 0.1825,
+          "display_severity": "mild"
         },
         "bx": {
           "stenosis_pct": 3.1,
@@ -379,7 +395,8 @@
           "display_pct": 0,
           "display_category": "normal",
           "display_state": "not_flagged",
-          "p_severe_calibrated": 0.0101
+          "p_severe_calibrated": 0.0101,
+          "display_severity": "normal"
         },
         "lvp": {
           "stenosis_pct": 0.4,
@@ -480,7 +497,7 @@
         "reason": "view labels not provided"
       },
       "final_reading": {
-        "rules": "fr3",
+        "rules": "fr4",
         "lines": [
           {
             "vessel": "left_main",

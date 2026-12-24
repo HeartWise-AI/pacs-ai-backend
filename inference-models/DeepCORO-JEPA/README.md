@@ -47,6 +47,28 @@ The encoder runs **at most twice per study**:
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
 
+**What 2.2.9 changes against 2.2.8:** words only (asked for by the principal investigator, 2026-12-23). Same weights,
+thresholds, probabilities, flags, states and shown percentages.
+
+- **Bands** (final reading rules fr4) of a segment that is not flagged. The word follows the number the reader sees, the
+  shown % rounded to the nearest 10:
+
+  | Word | Reads | `display_pct` | Up to 2.2.8 |
+  |---|---|---|---|
+  | mild · légère | ~10% to ~40% | 1-44 (left main 1-49, at most "~45%") | mild below 30, moderate 30-49 |
+  | moderate · modérée | ~50% to ~65% | 45-69 | moderate up to 49, intermediate 50-69 |
+  | severe · sévère | from ~70%, left main from ~50% | ≥ 70, left main ≥ 50 | the same |
+
+  A segment that is not severe never shows "~70%" (left main "~50%"): 65-69% reads "~65%". A mild segment shown from
+  30% is still named ("mid RCA mild ~40%"), below 30% it stays "mild disease elsewhere".
+- `segments.<segment>.display_severity` holds the word. `display_category` keeps its bins of 1.4.0, because the chat and
+  the viewer choose which lesions they list with them.
+- Unchanged: severe, critical, left main "significant", occluded, the possible significant lesion ("moderate to severe"
+  from 30%, "mild to moderate" below) and the LAD FFR/iFR phrase.
+- Results stored by 2.2.8 or earlier keep their text and render byte for byte as before
+  (`tests/test_reading_bands.py`). The stored text of new results differs from 2.2.8, so 2.2.9 does not declare
+  `provenance.sameOutputsAs`.
+
 **What 2.2.4 changes against 2.2.3:** display and wording only (asked for by the principal investigator, 2026-11-30:
 "way too much text and data"). Same weights, thresholds, probabilities, flags, shown percentages and states.
 
@@ -353,7 +375,7 @@ so a stored result renders with its pictures; 1.2.0 results render with a note i
 
 `?language=en` or `?language=fr` (2.2.8) gives the report of a 2.2.4 or later result in that language only. Without it the
 report is in English and French, as before. An older result has no French page and keeps its own page whatever
-the language. The French page says CTO; the stored French text of 2.2.4 to 2.2.8 says OTC and is not changed. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
+the language. The French page says CTO; the stored French text of 2.2.4 to 2.2.9 says OTC and is not changed. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
 `DeepCoro_CLIP/generic` after a change (`scripts/tests/test_coronary_report_copies.py`).
 
 **What 1.2.0 changes against 1.1.1:** same weights, thresholds and JSON values. The HTML report
@@ -426,6 +448,8 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `stenosis_pct`: estimated % diameter stenosis (the model estimate, pulled toward the mean).
     - `display_pct`, `display_category` (1.4.0 on): the % the report shows and its category (`normal`, `mild` < 30,
       `moderate` 30-49, `intermediate` 50-69, `severe` ≥ 70, `occluded` for a CTO flag). See "Displayed stenosis".
+    - `display_severity` (2.2.9 on, `final_reading.rules` fr4): the word the report gives the shown % (`normal`, `mild`,
+      `moderate`, `severe`, `occluded`).
     - `prob_significant`: probability that the report calls the segment significant.
     - `prob_threshold`: the decision threshold of that segment.
     - `significant`: `true` when `prob_significant` is strictly above `prob_threshold`.
