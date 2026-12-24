@@ -76,6 +76,15 @@ def test_measured_values_alone_are_named_alone():
     _surfaces(report)
 
 
+@pytest.mark.parametrize("measured", [None, _sr(), _sr(LVOT)])
+def test_nothing_evaluated_is_not_assessed(measured):
+    report = er.build_report("PanEcho", {}, measured, None)
+    assert report["noAbnormality"] is False and report["conclusionSources"] == {"measured": False, "ai": False}
+    assert report["noAbnormalityText"] == {"en": "Not assessed: this report could not interpret any result",
+                                           "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"}
+    _surfaces(report)
+
+
 def test_an_sr_document_without_a_value_is_ai_only():
     pydicom = pytest.importorskip("pydicom")
     ds = pydicom.dataset.Dataset()
@@ -96,7 +105,7 @@ def test_an_ai_finding_without_a_graded_measurement_never_mentions_one(measured)
     assert er.conclusion_lines(report, "fr") == [
         "Ventricule gauche — Anomalie de la cinétique segmentaire (estimation IA)"]
     assert "mesuré" not in conclusion and "measured" not in conclusion
-    assert report["noAbnormalityText"] == AI_ONLY  # stored even when it is not shown
+    assert report["noAbnormalityText"] is None  # no "no abnormality" beside a finding
     assert all(section["notes"] == [] for section in report["sections"])
 
 
@@ -120,8 +129,8 @@ SKIPPED = {"predictions": {"skipReason": "NO_VIDEO_CLIPS"}}
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et l'étude n'a pas de valeurs mesurées"),
     (_sr(NO_VALUE), "Not assessed: the AI model did not run (no usable video clips) and the study has no measured values",
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et l'étude n'a pas de valeurs mesurées"),
-    (_sr(LVOT), "Not assessed: the AI model did not run (no usable video clips) and no measured value has a cut-off in this report",
-     "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et aucune valeur mesurée n'a de seuil dans ce rapport"),
+    (_sr(LVOT), "Not assessed: the AI model did not run (no usable video clips) and no measured value was graded in this report",
+     "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et aucune valeur mesurée n'a été classée dans ce rapport"),
     (_sr(TAPSE), "No significant abnormality in the measured values; the AI model did not run (no usable video clips)",
      "Aucune anomalie significative dans les valeurs mesurées ; le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable)"),
 ])
@@ -148,6 +157,7 @@ def test_findings_and_values_are_those_of_1_3_0():
     wording = {"noAbnormalityText", "conclusionSources", "thresholdsVersion"}
     for case in STORED:
         new = json.loads(json.dumps(er.build_report("PanEcho", case["result"], case["measured"], case["sex"])))
+        assert case["structuredReport"]["noAbnormality"] is new["noAbnormality"]
         for key in set(new) | set(case["structuredReport"]):
             assert key in wording or new[key] == case["structuredReport"][key], (case["name"], key)
 

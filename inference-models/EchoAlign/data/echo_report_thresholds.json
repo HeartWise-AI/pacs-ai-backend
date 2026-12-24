@@ -1963,13 +1963,17 @@
       "en": "No significant abnormality detected (measured)",
       "fr": "Aucune anomalie significative détectée (mesures)"
     },
+    "notAssessed": {
+      "en": "Not assessed: this report could not interpret any result",
+      "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"
+    },
     "aiNotRun": {
       "en": "Not assessed: the AI model did not run ({reason}) and the study has no measured values",
       "fr": "Non évalué : le modèle IA n'a pas été exécuté ({reason}) et l'étude n'a pas de valeurs mesurées"
     },
-    "aiNotRunNoCutoff": {
-      "en": "Not assessed: the AI model did not run ({reason}) and no measured value has a cut-off in this report",
-      "fr": "Non évalué : le modèle IA n'a pas été exécuté ({reason}) et aucune valeur mesurée n'a de seuil dans ce rapport"
+    "aiNotRunNotGraded": {
+      "en": "Not assessed: the AI model did not run ({reason}) and no measured value was graded in this report",
+      "fr": "Non évalué : le modèle IA n'a pas été exécuté ({reason}) et aucune valeur mesurée n'a été classée dans ce rapport"
     },
     "aiNotRunMeasured": {
       "en": "No significant abnormality in the measured values; the AI model did not run ({reason})",

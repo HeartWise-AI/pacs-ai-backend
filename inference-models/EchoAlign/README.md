@@ -52,9 +52,12 @@ CardioAgent):
   severe) 60 %)": the grade comes from the expected grade, so its own probability can be below that of a worse one.
 - Without a finding (0.1.11): "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
-  `structuredReport.conclusionSources` holds the same two facts.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed: "Not assessed: this report
+  could not interpret any result", and `noAbnormality` is false. `noAbnormalityText` is null beside a finding.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
-  that time, byte for byte.
+  that time, byte for byte. A newer result without `measured` in the body is drawn from its stored
+  `structuredReport`: the page of the prediction, with its measured values and the patient sex.
+- An SR sent with a transesophageal study no longer turns `TEE_NOT_SUPPORTED` into `NO_VIDEO_CLIPS` (0.1.11).
 - `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
   (`measured` and `sex` optional).
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and

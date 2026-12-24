@@ -57,7 +57,8 @@ def test_request_sr_gives_measured_values_routed_by_finding_site():
 
 def test_no_abnormality_and_versioned_thresholds():
     report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {}}}, None, None)
-    assert echo_report.conclusion_lines(report, "fr") == ["Aucune anomalie significative détectée (IA seule)"]
+    assert echo_report.conclusion_lines(report, "fr") == ["Non évalué : ce rapport n'a pu interpréter aucun résultat"]
+    assert report["noAbnormality"] is False
     cfg = json.load(open("data/echo_report_thresholds.json", encoding="utf-8"))
     assert cfg["version"] == report["thresholdsVersion"] and "ase2015" in cfg["references"]
 

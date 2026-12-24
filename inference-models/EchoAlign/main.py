@@ -11,6 +11,7 @@ import base64
 
 from fastapi.concurrency import run_in_threadpool
 
+from utils import echo_report
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse, 
@@ -205,12 +206,24 @@ async def _bounded_body(request: Request, limit: int):
     return bytes(body) if seen <= limit else None
 
 
-def _stored_before_conclusion_sources(result) -> bool:
-    """True for a result of 0.1.10 or earlier: its report keeps the wording it was stored with."""
-    if "structuredReport" not in result:
-        return True
-    report = result["structuredReport"]
-    return isinstance(report, dict) and "conclusionSources" not in report
+def _is_text(value) -> bool:
+    return isinstance(value, dict) and all(isinstance(value.get(lang), str) for lang in ("en", "fr"))
+
+
+def _stored_report(result):
+    """The structured report stored with a result, or None for 0.1.10 and earlier (no ``conclusionSources``), whose
+    page is built again with the wording of that time."""
+    report = result.get("structuredReport")
+    if not isinstance(report, dict) or "conclusionSources" not in report:
+        return None
+    sources, conclusion = report["conclusionSources"], report.get("conclusion")
+    if (report.get("schema") != echo_report.SCHEMA or not isinstance(report.get("sections"), list)
+            or not isinstance(sources, dict) or not all(isinstance(sources.get(k), bool) for k in ("measured", "ai"))
+            or not isinstance(conclusion, list)
+            or not all(isinstance(item, dict) and _is_text(item.get("line")) for item in conclusion)
+            or not (conclusion or _is_text(report.get("noAbnormalityText")))):
+        raise ResultError("result.structuredReport is damaged")
+    return report
 
 
 def _render_stored_result(payload) -> str:
@@ -225,8 +238,13 @@ def _render_stored_result(payload) -> str:
     if not isinstance(predictions, dict) or not isinstance(predictions.get("keyHeads"), dict) \
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
-    return CustomPredictionService.render_html(predictions, measured, payload.get("sex"),
-                                               earlier_wording=_stored_before_conclusion_sources(result))
+    stored = _stored_report(result)
+    if stored is None:
+        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=True)
+    if measured is None:
+        # The page of the prediction: its SR values and the patient sex are only in the stored report.
+        return CustomPredictionService.render_html(predictions, report=stored)
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or stored.get("sex"))
 
 
 @app.post("/inference/render-report")

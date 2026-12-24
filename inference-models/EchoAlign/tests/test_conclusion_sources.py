@@ -68,12 +68,124 @@ def test_an_ai_finding_without_a_measurement_mentions_none(monkeypatch):
     assert "mesur" not in conclusion.lower() and "measure" not in conclusion.lower()
 
 
-def test_a_new_result_drawn_without_its_measurements_does_not_claim_them(monkeypatch):
-    """api-pacs sends the stored result only, without the SR values the prediction had."""
-    payload = _case("normal, measured values that have a cut-off")
-    data, _ = _predict(monkeypatch, payload["result"]["predictions"], payload["measured"], "M")
-    page = _drawn({"result": data})
-    assert AI_ONLY["fr"] in page and BOTH["fr"] not in page
+def _sr(summary, grading=None):
+    return {"schema": "echo-sr-measurements/1", "measurements": [], "summary": summary, "asGrading": grading}
+
+
+SEVERE_AS = _sr({"avVmax": {"value": 4.5, "unit": "m/s"}}, {"grade": "severe", "label": "Severe AS (measured)",
+                                                           "labelFr": "Sténose aortique sévère (mesurée)", "basis": []})
+LOW_EF = _sr({"lvef": {"value": 32.0, "unit": "%"}})
+AVA_ONLY = {**_sr({"ava": {"value": 0.7, "unit": "cm2"}}), "measurements": [
+    {"site": "Aortic Valve", "measurement": "Cardiovascular Orifice Area", "value": 0.7, "unit": "cm2"}]}
+
+
+@pytest.mark.parametrize("sex", [None, "male", "female"])
+@pytest.mark.parametrize("measured,line", [
+    (None, None), (SEVERE_AS, "Valve aortique — Sténose aortique sévère (mesuré: Vmax 4,50 m/s)"),
+    (LOW_EF, "(mesuré: FEVG 32 %)"), (AVA_ONLY, None)], ids=["no SR", "severe AS", "low LVEF", "AVA alone"])
+@pytest.mark.parametrize("predicted", ["normal", "AI finding", "not run"])
+def test_a_new_result_is_redrawn_as_the_page_of_its_prediction(monkeypatch, predicted, measured, line, sex):
+    """api-pacs sends the stored result only: the SR values and the sex are in its structuredReport."""
+    data, page = _predict(monkeypatch, _case(f"{predicted}, no measurement")["result"]["predictions"], measured, sex)
+    assert _drawn({"result": data}) == page
+    if line:
+        assert line in page and "Aucune anomalie" not in page
+
+
+def test_measured_values_sent_with_the_result_are_drawn_with_the_stored_sex(monkeypatch):
+    data, _ = _predict(monkeypatch, _case("normal, no measurement")["result"]["predictions"], None, "female")
+    page = _drawn({"result": data, "measured": SEVERE_AS})
+    assert "Sténose aortique sévère (mesuré: Vmax 4,50 m/s)" in page and "Patient sex unknown" not in page
+
+
+def _without(key):
+    return lambda report: report.pop(key)
+
+
+@pytest.mark.parametrize("damage", [
+    _without("sections"), _without("conclusion"), _without("noAbnormalityText"),
+    lambda r: r.update(conclusionSources=None), lambda r: r.update(schema="other"),
+    lambda r: r.update(noAbnormalityText={"en": "x"}), lambda r: r.update(conclusion=[{"line": {"en": "x"}}]),
+])
+def test_a_damaged_stored_report_is_refused(monkeypatch, damage):
+    import main
+    data, _ = _predict(monkeypatch, _case("normal, no measurement")["result"]["predictions"])
+    damage(data["structuredReport"])
+    with pytest.raises(main.ResultError):
+        _drawn({"result": data})
+
+
+def test_an_earlier_result_whose_report_had_failed_is_drawn_as_before():
+    case = next(c for c in STORED if c["name"] == "normal, stored before the structured report")
+    payload = copy.deepcopy(case["payload"])
+    payload["result"]["structuredReport"] = None
+    assert _drawn(payload) == case["html"]
+
+
+NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result",
+                "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"}
+
+
+def test_a_report_that_cannot_be_built_is_not_a_normal_one(monkeypatch):
+    from utils import echo_report
+    build = echo_report.ai_findings
+
+    def broken(family, result, *args):
+        if (result.get("predictions") or {}).get("allHeads"):
+            raise ValueError("broken")
+        return build(family, result, *args)
+
+    monkeypatch.setattr(echo_report, "ai_findings", broken)
+    data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"])
+    report = data["structuredReport"]
+    assert report["noAbnormality"] is False and report["noAbnormalityText"] == NOT_ASSESSED
+    assert NOT_ASSESSED["en"] in page and "IA seule" not in page and "No significant" not in page
+    assert _drawn({"result": data}) == page
+
+
+def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatch):
+    from utils import echo_report
+    real = echo_report.measured_findings
+
+    def broken(measured, *args):
+        if measured is not None:
+            raise ValueError("broken")
+        return real(measured, *args)
+
+    monkeypatch.setattr(echo_report, "measured_findings", broken)
+    data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"], LOW_EF)
+    line = "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
+    assert [i["line"]["fr"] for i in data["structuredReport"]["conclusion"]] == [line] and line in page
+
+
+@pytest.mark.parametrize("instances,code", [
+    (["tee"], "TEE_NOT_SUPPORTED"), (["tee", "sr"], "TEE_NOT_SUPPORTED"), (["sr", "tee"], "TEE_NOT_SUPPORTED"),
+    (["sr"], "NO_VIDEO_CLIPS"), (["tee", "still"], "NO_VIDEO_CLIPS")])
+def test_an_sr_does_not_change_why_a_study_is_skipped(monkeypatch, instances, code):
+    import logic
+    from pydicom.dataset import Dataset
+
+    def dataset(kind):
+        ds = Dataset()
+        ds.Modality = "SR" if kind == "sr" else "US"
+        if kind != "sr":
+            ds.Rows, ds.NumberOfFrames = 8, 1 if kind == "still" else 20
+        if kind == "tee":
+            ds.StudyDescription = "ETO"
+        return ds
+
+    service = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
+    monkeypatch.setitem(logic.CustomPredictionService.models, logic.MODEL_KEY, None)
+    monkeypatch.setattr(logic.CustomPredictionService, "default_selection", "multiframe", raising=False)
+    monkeypatch.setattr(service, "_iter_instances", lambda request: [("1", k, k.encode()) for k in instances], raising=False)
+    monkeypatch.setattr(logic, "read_dicom", lambda data, stop_before_pixels: dataset(data.read().decode()))
+
+    class Request:
+        additionalMetadata = None
+
+    result = service._run_inference(Request())
+    assert result["skipReason"] == code
+    assert len(service._request_sr_datasets) == instances.count("sr")
 
 
 def test_the_shared_report_files_are_those_of_panecho():

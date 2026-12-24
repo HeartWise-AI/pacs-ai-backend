@@ -21,7 +21,8 @@ Rules:
 - Conclusion order: structures in echo order; within a structure measured lines, then AI lines.
 - The conclusion names only the sources that contributed to it (``conclusionSources``): "measured" when at least one
   measured value was compared with a cut-off (``measuredRules``), "ai" when the model ran and at least one AI rule was
-  evaluated. A measured value without a cut-off is shown in its section and does not count.
+  evaluated. A measured value without a cut-off is shown in its section and does not count. When neither
+  contributed, nothing was assessed and the report says so.
 """
 
 from __future__ import annotations
@@ -755,8 +756,9 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
         "sections": sections,
         "conclusion": conclusion,
         # A model that skipped the study assessed nothing: its silence is not a normal finding.
-        "noAbnormality": not conclusion and skip is None,
-        "noAbnormalityText": _no_abnormality_text(skip, sources, has_measured, cfg),
+        "noAbnormality": not conclusion and skip is None and any(sources.values()),
+        # None beside a finding: "no abnormality" must not be read there.
+        "noAbnormalityText": None if conclusion else _no_abnormality_text(skip, sources, has_measured, cfg),
         "conclusionSources": sources,
         "aiSkipped": skip,
     }
@@ -782,13 +784,13 @@ def _no_abnormality_text(skip: Optional[Mapping[str, Any]], sources: Mapping[str
     """The sentence of a conclusion without a finding. It never names a source that did not contribute."""
     strings = cfg["strings"]
     if skip is None:
-        if not sources["measured"]:
-            return strings["noAbnormalityAiOnly"]
-        return strings["noAbnormality" if sources["ai"] else "noAbnormalityMeasuredOnly"]
+        if sources["measured"]:
+            return strings["noAbnormality" if sources["ai"] else "noAbnormalityMeasuredOnly"]
+        return strings["noAbnormalityAiOnly" if sources["ai"] else "notAssessed"]
     if sources["measured"]:
         key = "aiNotRunMeasured"
     else:
-        key = "aiNotRunNoCutoff" if has_measured else "aiNotRun"
+        key = "aiNotRunNotGraded" if has_measured else "aiNotRun"
     return _with_reason(strings[key], skip)
 
 
@@ -804,7 +806,7 @@ def _with_earlier_wording(report: Dict[str, Any], measured: Any, cfg: Mapping[st
     if skip is not None:
         text = _with_reason(strings["aiNotRunMeasured" if has_measured else "aiNotRun"], skip)
     earlier = {**report, "thresholdsVersion": cfg["earlierWording"]["version"], "hasMeasured": has_measured,
-               "noAbnormalityText": text}
+               "noAbnormality": not report["conclusion"] and skip is None, "noAbnormalityText": text}
     del earlier["conclusionSources"]
     return earlier
 

@@ -175,7 +175,8 @@ def test_aortic_valve_subsection_starts_with_the_measured_grade_and_carries_the_
 def test_empty_sections_are_omitted():
     report = er.build_report("PanEcho", {"predictions": {}, "diagnosis": "{}"}, None, None, CFG)
     assert report["sections"] == []
-    assert report["noAbnormality"] is True
+    assert report["noAbnormality"] is False
+    assert er.conclusion_lines(report, "en") == ["Not assessed: this report could not interpret any result"]
 
 
 # ----------------------------------------------------------------- conclusion
