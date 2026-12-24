@@ -60,7 +60,8 @@ own words; value missing) is listed in `omitted` with the reason. Another choice
   that cannot be decided is left out. `"all"` is sent only for a user who may see every model. A client cannot name models.
   A value read from a run of a version the role may not see is taken out of the answer, and a newer run of such a
   version is not told.
-- Study: one the user may not read answers 404. An answer of study-service for another study is refused.
+- Study: the rule of the stored results. The private upload of another user answers 404; an exam of another tenant reads as
+  one without results. An answer of study-service for another study is refused.
 - The words are those of the registry. The label ("IVA") is separated from the rest for the layout, and the last full
   stop is dropped. The text of a vessel line is the registry's `shortText`, which does not repeat the name in the label;
   without one it is the sentence.
