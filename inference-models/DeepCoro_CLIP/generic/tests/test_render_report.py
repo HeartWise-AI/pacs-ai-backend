@@ -261,7 +261,7 @@ def test_a_stored_result_renders_the_html_mode_report(client, monkeypatch):
     response = post(client, answers["JSON"])
     assert html_of(response) == base64.b64decode(answers["HTML"]["htmlBase64"]).decode("utf-8")
     import main
-    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.0"
+    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.1"
 
 
 def test_a_result_reordered_by_the_database_is_accepted(client):
