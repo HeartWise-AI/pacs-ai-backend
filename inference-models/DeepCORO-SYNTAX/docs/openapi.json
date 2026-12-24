@@ -135,7 +135,7 @@
                     },
                     "totalSource": {
                       "method": "left + right",
-                      "note": "The total and its category are the sum of the two territory scores. modelHeads.syntax is the total the network predicts separately: it is not shown, and counts only for the screening threshold.",
+                      "note": "The total and its category are the sum of the two territory scores. modelHeads.syntax is the total the network predicts separately: it counts only for the screening threshold, and is shown only when it alone reaches it. The sum has not been evaluated against the reference score.",
                       "modelHeads": {
                         "syntax": 25.71,
                         "syntax_left": 22.18,
@@ -143,10 +143,10 @@
                       }
                     }
                   },
-                  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 24.8 points (Intermediate (23-32)) | total = left 22.2 + right 2.6",
+                  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 24.8 points (Intermediate (23-32)) | total = left 22.2 + right 2.6 | Screening for a score of 23 or more: positive (cut-off 16.98)",
                   "modelRecommendations": {
-                    "en": "<strong>Estimated modified SYNTAX = left + right = 24.8 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
-                    "fr": "<strong>SYNTAX modifié = gauche + droite = 24.8 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+                    "en": "<strong>Estimated modified SYNTAX = left + right = 24.8 points (Intermediate (23-32)).</strong> In the intermediate category. Screening for a score of 23 or more: positive (cut-off 16.98). Confirm the score against the images before any decision, and refer to the Heart Team if confirmed. Triage aid: modest positive predictive value, biased downward in occlusive and multivessel disease.",
+                    "fr": "<strong>SYNTAX modifié = gauche + droite = 24.8 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Dépistage d'un score de 23 ou plus : positif (seuil : 16,98). Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque. Aide au triage : valeur prédictive positive modeste, score sous-estimé si maladie occlusive ou pluritronculaire.",
                     "presentable": null
                   }
                 }

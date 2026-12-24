@@ -22,11 +22,14 @@ zero, summed unrounded and rounded once to one decimal. When the two rounded ter
 them moves by 0.1, so the printed numbers always add up. The category is read from that rounded total, the number shown: a
 sum of 22.94 is 22.9 and low, 22.96 is 23.0 and intermediate. `predictions.totalSource.modelHeads` keeps the three unrounded
 head values. The >=23 screening call is positive when the `syntax` head **or** the unrounded sum reaches the threshold: the
-threshold was selected on the head, and a total of 23 or more must not read as below it.
+threshold was selected on the head, and a total of 23 or more must not read as below it. Each text that gives the call gives
+the cut-off, and the reason when the total shown does not explain it: the cut-off is below 23, only the separate total
+reaches it (that value is then shown), or the sum was under it before rounding.
 
 A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
-one was, the other score has no basis and neither has the total. The report says this under the sum.
+one was, the other score has no basis and neither has the total. The report says this under the sum, and that the sum has not
+been evaluated against the reference score.
 
 The operating threshold for SYNTAX >=23 on the continuous head is **16.98** (`16.979706`),
 selected once on the merged validation partition and held fixed for both held-out cohorts — it
@@ -160,7 +163,8 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
   the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
   ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new
-  results. Weights and threshold do not; the screening call now also counts the sum. The category is read from the total as
+  results. Weights and threshold do not; the screening call now also counts the sum, and is written as "Screening for a
+  score of 23 or more: positive (cut-off 16.98, ...)" with its reason. The category is read from the total as
   shown, so 23.0 is never "low" (it could be up to 6.0.6). A missing or non-finite score fails the prediction. Results stored by 6.0.0 to 6.0.6 keep
   their total and the page 6.0.6 drew for them, byte for byte. Versions before 6.0.7 refuse results stored by 6.0.7.
 - 6.0.6: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.

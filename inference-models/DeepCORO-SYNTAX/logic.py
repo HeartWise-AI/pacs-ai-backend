@@ -279,12 +279,34 @@ class CustomPredictionService(BasePredictionService):
 
     SCORE_HEADS = ("syntax", "syntax_left", "syntax_right")
     TOTAL_NOTE = ("The total and its category are the sum of the two territory scores. modelHeads.syntax is the total "
-                  "the network predicts separately: it is not shown, and counts only for the screening threshold.")
+                  "the network predicts separately: it counts only for the screening threshold, and is shown only when it "
+                  "alone reaches it. The sum has not been evaluated against the reference score.")
+    NOT_EVALUATED_EN = "This sum has not been evaluated against the reference score."
+    NOT_EVALUATED_FR = "Cette somme n'a pas été évaluée par rapport au score de référence."
     # The network gives both scores whatever was sent, and nothing in the request says which arteries were filmed.
     BOTH_SIDES_EN = ("The model does not check that both coronary arteries were filmed. If one was not, its score is not "
                      "based on images of it, and the total is not reliable.")
     BOTH_SIDES_FR = ("Le modèle ne vérifie pas que les deux artères coronaires ont été filmées. Si l'une ne l'a pas été, "
                      "son score ne repose pas sur ses images et le total n'est pas fiable.")
+
+    @staticmethod
+    def _screening_sentence(scores: Scores, lang: str | None = None) -> str:
+        """The screening call of a result since 6.0.7, with the reason whenever the total shown does not give it: the
+        threshold is below 23, the network's separate total may reach it alone, and 17.0 may be 16.96 before rounding."""
+        threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
+        positive = scores.screening >= threshold
+        en, fr = f"cut-off {threshold:.2f}", f"seuil : {threshold:.2f}"
+        if positive and scores.unrounded < threshold:
+            en = f"model's separate total {scores.screening:.1f}, {en}"
+            fr = f"total distinct du modèle : {scores.screening:.1f} ; {fr}"
+        elif positive and scores.total < 23.0:
+            en, fr = f"{en}, set below 23 on the validation set", f"{fr}, fixé sous 23 sur l'ensemble de validation"
+        elif not positive and scores.total >= threshold:
+            exact = math.floor(scores.unrounded * 100) / 100  # not rounded up to the threshold
+            en, fr = f"sum before rounding {exact:.2f}, {en}", f"somme avant arrondi : {exact:.2f} ; {fr}"
+        if lang == "fr":
+            return french_text(f"Dépistage d'un score de 23 ou plus : {'positif' if positive else 'négatif'} ({fr})")
+        return f"Screening for a score of 23 or more: {'positive' if positive else 'negative'} ({en})"
 
     def _diagnosis_text(self, preds: dict[str, object], own_total: bool = False) -> str:
         scores = self._scores(preds, own_total)
@@ -292,7 +314,7 @@ class CustomPredictionService(BasePredictionService):
         head = f"DeepCORO-SYNTAX: modified SYNTAX = {scores.total} points ({band}) | "
         if own_total:
             return f"{head}left {scores.left}, right {scores.right}"
-        return f"{head}total = left {scores.left} + right {scores.right}"
+        return f"{head}total = left {scores.left} + right {scores.right} | {self._screening_sentence(scores)}"
 
     # The categories of _band, as the summary paragraph words them.
     CATEGORY_EN = ("zero", "low", "intermediate", "high")
@@ -303,7 +325,7 @@ class CustomPredictionService(BasePredictionService):
         scores = self._scores(preds, own_total)
         threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
         band_idx, band = self._band(scores.category)
-        # The viewer cuts a paragraph after 400 characters without tags; the longest French one has 398.
+        # The viewer cuts a paragraph after 400 characters without tags.
         title_en, title_fr = (
             ("Estimated modified SYNTAX", "Score SYNTAX modifié estimé à") if own_total else
             ("Estimated modified SYNTAX = left + right =", "SYNTAX modifié = gauche + droite ="))
@@ -312,6 +334,35 @@ class CustomPredictionService(BasePredictionService):
         head_fr = (f"<strong>{title_fr} {scores.total:.1f} points ({band}).</strong> "
                    f"Dans la catégorie {self.CATEGORY_FR[band_idx]}. ")
 
+        if not own_total:
+            head_en += f"{self._screening_sentence(scores)}. "
+            head_fr += f"{self._screening_sentence(scores, 'fr')}. "
+            if scores.screening >= threshold:
+                return {
+                    "en": (
+                        f"{head_en}Confirm the score against the images before any decision, and refer to the Heart Team "
+                        "if confirmed. Triage aid: modest positive predictive value, biased downward in occlusive and "
+                        "multivessel disease."
+                    ),
+                    "fr": (
+                        f"{head_fr}Confirmer sur les images avant toute décision ; si confirmé, référer à "
+                        "l'équipe cardiaque. Aide au triage : valeur prédictive positive modeste, score sous-estimé si "
+                        "maladie occlusive ou pluritronculaire."
+                    ),
+                }
+            return {
+                "en": (
+                    f"{head_en}The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the "
+                    "two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline "
+                    "result deserves a closer look."
+                ),
+                "fr": (
+                    f"{head_fr}L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans "
+                    "les deux cohortes de test. Confirmer sur les images ; score sous-estimé : un résultat limite mérite "
+                    "un examen attentif."
+                ),
+            }
+        # Up to 6.0.6: a stored result is recognised by this exact text.
         if scores.screening >= threshold:
             return {
                 "en": (
@@ -409,10 +460,11 @@ class CustomPredictionService(BasePredictionService):
         # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
         # above it and still be in the low category: it gets its own line and never names a category.
         badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
-        screening = say(f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
-                        f"{'Au niveau ou au-dessus du' if flagged else 'Sous le'} seuil de dépistage d'un score de 23 ou plus")
-        if flagged and scores.unrounded < threshold:
-            screening += say(" (on the model's separate total)", " (sur le total distinct du modèle)")
+        screening = self._screening_sentence(scores, lang)
+        if own_total:  # the line 6.0.6 drew
+            screening = say(
+                f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
+                f"{'Au niveau ou au-dessus du' if flagged else 'Sous le'} seuil de dépistage d'un score de 23 ou plus")
         text = say(recs.get("en", ""), french_text(recs.get("fr", "")))
         points = lambda x: say(f"{x}", french_text(f"{x}"))
         warning = say(self.WARNING_EN, self.WARNING_FR)
@@ -420,7 +472,8 @@ class CustomPredictionService(BasePredictionService):
         addition = "" if own_total else f"""
  <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right:", "Total = gauche + droite :")} \
 {points(scores.left)} + {points(scores.right)} = {points(scores.total)}\
-<br><span style="font-size:13px;">{say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
+<br><span style="font-size:13px;">{say(self.NOT_EVALUATED_EN, self.NOT_EVALUATED_FR)} \
+{say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
 
         html = f"""<!DOCTYPE html>
 <html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>
