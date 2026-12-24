@@ -234,13 +234,11 @@ def _paragraph(html: str) -> str:
 def test_summary_says_only_the_category(service, score, en, fr):
     preds = cases._preds(score, score, 0.0, cases.SEVERITY[0])
     recommendations = service._recommendations(preds)
-    category_en, category_fr = en.split(". ")[0], fr.split(". ")[0]
-    if score == 20.0:  # shown as 26.7
-        category_en, category_fr = "In the intermediate category", "Dans la catégorie intermédiaire"
-    if score == 27.0:  # shown as 33.3
-        category_en, category_fr = "In the high category", "Dans la catégorie élevée"
-    assert recommendations["en"].split("</strong> ")[1].startswith(f"{category_en}. Screening for a score of 23 or more: ")
-    assert recommendations["fr"].split("</strong> ")[1].startswith(f"{category_fr}. Dépistage d'un score de 23 ou plus : ")
+    # the category is in the title, and is not repeated
+    raised = "" if score in (0.2, 10.0, 40.0) else "A screening value, not an estimate. "
+    raised_fr = "" if score in (0.2, 10.0, 40.0) else "Valeur de dépistage, et non une estimation. "
+    assert recommendations["en"].split("</strong> ")[1].startswith(f"{raised}Screening for a score of 23 or more: ")
+    assert recommendations["fr"].split("</strong> ")[1].startswith(f"{raised_fr}Dépistage d'un score de 23 ou plus : ")
     before = service._recommendations(cases._preds(score, 0.0, 0.0, cases.SEVERITY[0]), form="own")  # up to 6.0.6
     assert before["en"].split("</strong> ")[1].startswith(en) and before["fr"].split("</strong> ")[1].startswith(fr)
     assert "threshold" not in recommendations["en"] and "seuil" not in before["fr"]

@@ -348,9 +348,7 @@ class CustomPredictionService(BasePredictionService):
         positive = scores.positive
         en, fr = f"cut-off {threshold:.2f}", f"seuil {threshold:.2f}"
         if form == RECALIBRATED:
-            shown = f"{scores.screening:.1f}"
-            if not positive and float(shown) >= threshold:
-                shown = f"{math.floor(scores.screening * 100) / 100:.2f}"  # not rounded up to the cut-off
+            shown = CustomPredictionService._sum_text(scores)
             en = f"left + right before rescaling {shown}, {en}"
             fr = f"gauche + droite avant recalibrage : {shown} ; {fr}"
         elif positive and scores.unrounded < threshold:
@@ -372,8 +370,40 @@ class CustomPredictionService(BasePredictionService):
         if form == OWN:
             return f"{head}left {scores.left}, right {scores.right}"
         screening = self._screening_sentence(scores, form=form)
-        total = "total" if form == SUM else "rescaled total"
-        return f"{head}{total} = left {scores.left} + right {scores.right} | {screening}"
+        if form == SUM:
+            return f"{head}total = left {scores.left} + right {scores.right} | {screening}"
+        raised = "a screening value, not an estimate | " if self._raised(scores) else ""
+        return f"{head}rescaled total = left {scores.left} + right {scores.right} | {raised}{screening}"
+
+    @staticmethod
+    def _raised(scores: Scores) -> bool:
+        """Whether the total shown is so far from left + right that the report must say that it is not an estimate."""
+        return abs(scores.total - scores.unrounded) >= 0.5
+
+    @staticmethod
+    def _sum_text(scores: Scores) -> str:
+        """Left + right before rescaling, to one decimal; a sum under a cut-off is not rounded up to it."""
+        shown = f"{scores.unrounded:.1f}"
+        if not scores.positive and float(shown) >= CustomPredictionService._screening_threshold():
+            shown = f"{math.floor(scores.unrounded * 100) / 100:.2f}"
+        return shown
+
+    @staticmethod
+    def _wrong_share(band_idx: int, lang: str | None = None) -> str:
+        """How often a result shown in this category (2 or 3) had a reference score below it, on the test set."""
+        test_set = CustomPredictionService._class_mapping["syntax_category"]["score_recalibration"]["testSet"]
+        if band_idx == 2:
+            group, below, limit = test_set["shown23To32"], "referenceBelow23", 23
+            en, fr = "shown as 23 to 32", "affichés de 23 à 32"
+        else:
+            group, below, limit = test_set["shown33OrMore"], "referenceBelow33", 33
+            en, fr = "shown as 33 or more", "affichés à 33 ou plus"
+        tenths = round(10 * group[below] / group["results"])
+        if lang == "fr":
+            share = "la moitié des résultats" if tenths == 5 else f"{tenths} résultats sur 10"
+            return f"Dans le test, {share} {fr} avaient une référence sous {limit}."
+        share = "half of the" if tenths == 5 else f"{tenths} of 10"
+        return f"On the test set, {share} results {en} had a reference score below {limit}."
 
     # The categories of _band, as the summary paragraph words them.
     CATEGORY_EN = ("zero", "low", "intermediate", "high")
@@ -385,31 +415,38 @@ class CustomPredictionService(BasePredictionService):
         threshold = self._screening_threshold(form)
         band_idx, band = self._band(scores.category)
         # The viewer cuts a paragraph after 400 characters without tags.
+        if form == RECALIBRATED:
+            head_en = f"<strong>Modified SYNTAX, rescaled: {scores.total:.1f} points ({band}).</strong> "
+            head_fr = f"<strong>SYNTAX modifié recalibré : {scores.total:.1f} points ({band}).</strong> "
+            if self._raised(scores):
+                head_en += "A screening value, not an estimate. "
+                head_fr += "Valeur de dépistage, et non une estimation. "
+            head_en += f"{self._screening_sentence(scores)}. "
+            head_fr += f"{self._screening_sentence(scores, 'fr')}. "
+            if scores.positive:
+                return {
+                    "en": (f"{head_en}Confirm against the images before any decision; if confirmed, refer to the Heart Team. "
+                           f"{self._wrong_share(band_idx)}"),
+                    "fr": (f"{head_fr}Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe "
+                           f"cardiaque. {self._wrong_share(band_idx, 'fr')}"),
+                }
+            return {
+                "en": (f"{head_en}The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the "
+                       "two held-out cohorts. Confirm against the images; a result just under 23 deserves a closer look."),
+                "fr": (f"{head_fr}Utile pour l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes "
+                       "de test. Confirmer sur les images ; un résultat juste sous 23 mérite un examen attentif."),
+            }
         title_en, title_fr = (
             ("Estimated modified SYNTAX", "Score SYNTAX modifié estimé à") if form == OWN else
-            ("Estimated modified SYNTAX = left + right =", "SYNTAX modifié = gauche + droite =") if form == SUM else
-            ("Estimated modified SYNTAX, rescaled:", "SYNTAX modifié recalibré :"))
+            ("Estimated modified SYNTAX = left + right =", "SYNTAX modifié = gauche + droite ="))
         head_en = (f"<strong>{title_en} {scores.total:.1f} points ({band}).</strong> "
                    f"In the {self.CATEGORY_EN[band_idx]} category. ")
         head_fr = (f"<strong>{title_fr} {scores.total:.1f} points ({band}).</strong> "
                    f"Dans la catégorie {self.CATEGORY_FR[band_idx]}. ")
 
-        if form != OWN:
+        if form == SUM:
             head_en += f"{self._screening_sentence(scores, form=form)}. "
             head_fr += f"{self._screening_sentence(scores, 'fr', form)}. "
-            if form == RECALIBRATED and scores.positive:
-                return {
-                    "en": (
-                        f"{head_en}Confirm the score against the images before any decision, and refer to the Heart Team "
-                        "if confirmed. Triage aid: on the test set, half of the results of 23 or more had a reference "
-                        "score below 23."
-                    ),
-                    "fr": (
-                        f"{head_fr}Confirmer sur les images avant toute décision ; si confirmé, référer à "
-                        "l'équipe cardiaque. Aide au triage : dans l'ensemble de test, la moitié des résultats de 23 ou "
-                        "plus avaient une référence sous 23."
-                    ),
-                }
             if scores.positive:
                 return {
                     "en": (
@@ -508,16 +545,24 @@ class CustomPredictionService(BasePredictionService):
         }
 
     @staticmethod
-    def _recalibration_sentence(lang: str | None = None) -> str:
-        """How the total shown is made, and what that costs."""
+    def _recalibration_sentence(scores: Scores, lang: str | None = None) -> str:
+        """What the total shown is, how it is made, and what that costs."""
         (low, _), (cut, _), (high, _), (top, _) = \
             CustomPredictionService._class_mapping["syntax_category"]["score_recalibration"]["points"]
+        raised = ""
+        if CustomPredictionService._raised(scores):
+            estimate = CustomPredictionService._sum_text(scores)
+            raised = (
+                f"{scores.total} est une valeur de dépistage, et non un SYNTAX estimé à {scores.total:g} : l'estimation du "
+                f"modèle est {estimate}. " if lang == "fr" else
+                f"{scores.total} is a screening value, not an estimated SYNTAX of {scores.total:g}: the model's own estimate "
+                f"is {estimate}. ")
         if lang == "fr":
             return french_text(
-                f"Score recalibré pour que les seuils de dépistage de 23 et de 33 ({cut:.2f} et {high:.2f}) tombent sur 23 et 33 : "
+                f"{raised}Score recalibré pour que les seuils de dépistage de 23 et de 33 ({cut:.2f} et {high:.2f}) tombent sur 23 et 33 : "
                 f"entre {low:g} et {top:g}, il est plus élevé que l'estimation du modèle. Le seuil de 33 est incertain : il "
                 "repose sur 18 examens.")
-        return (f"Score rescaled so that the screening cut-offs for 23 and 33 ({cut:.2f} and {high:.2f}) fall on 23 and 33: between "
+        return (f"{raised}Score rescaled so that the screening cut-offs for 23 and 33 ({cut:.2f} and {high:.2f}) fall on 23 and 33: between "
                 f"{low:g} and {top:g} it is higher than the model's estimate. The cut-off for 33 is uncertain: it rests on 18 "
                 "studies.")
 
@@ -562,11 +607,18 @@ class CustomPredictionService(BasePredictionService):
 {points(scores.left)} + {points(scores.right)} = {points(scores.total)}""")
             note = say(self.NOT_EVALUATED_EN, self.NOT_EVALUATED_FR)
             if form == RECALIBRATED:
-                note = self._recalibration_sentence(lang)
+                note = self._recalibration_sentence(scores, lang)
             addition = f"""
  <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{line}\
 <br><span style="font-size:13px;">{note} \
 {say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
+
+        subtitle = say("Modified SYNTAX score (16-segment) estimated from the whole angiographic study",
+                       "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")
+        if form == RECALIBRATED:
+            subtitle = say("Modified SYNTAX score (16-segment) from the whole angiographic study, rescaled for screening",
+                           "Score SYNTAX modifié (16 segments) d'après l'examen angiographique complet, recalibré pour le "
+                           "dépistage")
 
         html = f"""<!DOCTYPE html>
 <html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>
@@ -587,8 +639,7 @@ class CustomPredictionService(BasePredictionService):
 </style></head>
 <body><div class=\"card\">
  <h1>DeepCORO-SYNTAX</h1>
- <div class=\"subtitle\">{say("Modified SYNTAX score (16-segment) estimated from the whole angiographic study",
-                            "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")}</div>
+ <div class=\"subtitle\">{subtitle}</div>
  <div class=\"metric\">
    <div><div class=\"val\">{points(scores.total)}</div><div class=\"lbl\">{say("Modified SYNTAX, points", "SYNTAX modifié, points")}</div></div>
    <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening}</div></div>

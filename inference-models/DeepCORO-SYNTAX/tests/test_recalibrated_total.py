@@ -131,19 +131,94 @@ def test_every_surface(service):
     screening = "Screening for a score of 23 or more: positive (left + right before rescaling 18.0, cut-off 16.18)"
     depistage = "Dépistage d'un score de 23 ou plus : positif (gauche + droite avant recalibrage : 18,0 ; seuil 16,18)"
     assert stored["diagnosis"] == ("DeepCORO-SYNTAX: modified SYNTAX = 24.8 points (Intermediate (23-32)) | "
-                                   f"rescaled total = left 13.8 + right 11.0 | {screening}")
+                                   f"rescaled total = left 13.8 + right 11.0 | a screening value, not an estimate | {screening}")
     assert screening in stored["modelRecommendations"]["en"] and depistage in stored["modelRecommendations"]["fr"]
     english, french = (CustomPredictionService.report_html(stored, lang) for lang in ("en", "fr"))
     assert f">{screening}</div>" in english and f">{depistage}</div>" in french
     assert "Total = left + right: 13.8 + 11.0 = 24.8<" in english
     assert "Total = gauche + droite : 13,8 + 11,0 = 24,8<" in french
-    assert "Score rescaled so that the screening cut-offs for 23 and 33 (16.18 and 26.38) fall on 23 and 33" in english
-    assert "Score recalibré pour que les seuils de dépistage de 23 et de 33 (16,18 et 26,38) tombent sur 23 et 33" in french
+    assert ("24.8 is a screening value, not an estimated SYNTAX of 24.8: the model's own estimate is 18.0. Score rescaled so that "
+            "the screening cut-offs for 23 and 33 (16.18 and 26.38) fall on 23 and 33: between 10 and 40 it is higher than the "
+            "model's estimate. The cut-off for 33 is uncertain: it rests on 18 studies.") in english
+    assert ("24,8 est une valeur de dépistage, et non un SYNTAX estimé à 24,8 : l'estimation du modèle est 18,0. Score recalibré "
+            "pour que les seuils de dépistage de 23 et de 33 (16,18 et 26,38) tombent sur 23 et 33 : entre 10 et 40, il est plus "
+            "élevé que l'estimation du modèle. Le seuil de 33 est incertain : il repose sur 18 examens.") in french
     assert "has not been evaluated" not in english and "n'a pas été évaluée" not in french
 
 
+INTERMEDIATE = ("On the test set, 7 of 10 results shown as 23 to 32 had a reference score below 23.",
+                "Dans le test, 7 résultats sur 10 affichés de 23 à 32 avaient une référence sous 23.")
+HIGH_SHARE = ("On the test set, half of the results shown as 33 or more had a reference score below 33.",
+              "Dans le test, la moitié des résultats affichés à 33 ou plus avaient une référence sous 33.")
+
+
+@pytest.mark.parametrize("raw, said, unsaid", [(CUT, INTERMEDIATE, HIGH_SHARE), (26.37, INTERMEDIATE, HIGH_SHARE),
+                                               (HIGH, HIGH_SHARE, INTERMEDIATE), (45.0, HIGH_SHARE, INTERMEDIATE)])
+def test_each_category_gives_its_own_share_of_wrong_results(service, raw, said, unsaid):
+    stored = _stored(service, cases._preds(0.0, raw, 0.0, cases.SEVERITY[0]))
+    for lang, yes, no in zip(("en", "fr"), said, unsaid):
+        page = CustomPredictionService.report_html(stored, lang)
+        assert yes in stored["modelRecommendations"][lang] and yes in page
+        assert no not in page and "23 or more had" not in page and "23 ou plus avaient" not in page
+
+
+@pytest.mark.parametrize("raw, shown, estimate", [
+    (16.13, "22.9", "16.1"), (16.17, "22.9", "16.17"), (16.179, "22.9", "16.17"), (16.2, "23.0", "16.2"), (26.4, "33.0", "26.4"), (38.0, "39.0", "38.0"),
+    (0.0, "0.0", None), (10.0, "10.0", None), (10.4, "10.8", None), (39.5, "39.7", None), (45.0, "45.0", None)])
+def test_a_raised_number_is_called_a_screening_value(service, raw, shown, estimate):
+    """From 0.5 point above the sum, wherever the number is read without the page too."""
+    stored = _stored(service, cases._preds(0.0, raw, 0.0, cases.SEVERITY[0]))
+    assert stored["predictions"]["syntax"]["value"] == float(shown)
+    english, french = (CustomPredictionService.report_html(stored, lang) for lang in ("en", "fr"))
+    recommendations = stored["modelRecommendations"]
+    raised = estimate is not None
+    for text in (recommendations["en"], stored["diagnosis"], english):
+        assert ("screening value, not an estimate" in text) is raised
+    for text in (recommendations["fr"], french):
+        assert ("aleur de dépistage, et non une estimation" in text) is raised
+    if raised:
+        number = shown.removesuffix(".0")
+        assert (f"{shown} is a screening value, not an estimated SYNTAX of {number}: the model's own estimate is "
+                f"{estimate}.") in english
+        assert (f"{shown} est une valeur de dépistage, et non un SYNTAX estimé à {number} : l'estimation du modèle est "
+                f"{estimate}.").replace(".", ",").removesuffix(",") + "." in french
+    else:
+        assert "own estimate" not in english and "SYNTAX estimé à" not in french
+
+
+def test_the_rescaled_number_is_not_titled_an_estimate(service):
+    stored = _stored(service, cases._preds(0.0, 12.0, 4.2, cases.SEVERITY[0]))
+    assert stored["modelRecommendations"]["en"].startswith("<strong>Modified SYNTAX, rescaled: 23.0 points (")
+    assert stored["modelRecommendations"]["fr"].startswith("<strong>SYNTAX modifié recalibré : 23.0 points (")
+    english, french = (CustomPredictionService.report_html(stored, lang) for lang in ("en", "fr"))
+    assert "Estimated modified" not in english and "score (16-segment) estimated" not in english
+    assert "(16 segments) estimé" not in french
+
+
+@pytest.mark.parametrize("raw", [0.0, 5.0, 16.17])
+def test_the_negative_text_does_not_say_that_the_number_shown_is_too_low(service, raw):
+    recommendations = service._recommendations(cases._preds(0.0, raw, 0.0, cases.SEVERITY[0]))
+    assert recommendations["en"].endswith("Confirm against the images; a result just under 23 deserves a closer look.")
+    assert recommendations["fr"].endswith("Confirmer sur les images ; un résultat juste sous 23 mérite un examen attentif.")
+    assert "biased downward" not in recommendations["en"] and "sous-estimé" not in recommendations["fr"]
+
+
+def test_the_stated_performance_is_that_of_the_constants():
+    """One block (models/class_mapping.json) gives the figures of the report, the model facts and the README."""
+    figures = cases.CLASS_MAPPING["syntax_category"]["score_recalibration"]["testSet"]
+    middle, high = figures["shown23To32"], figures["shown33OrMore"]
+    assert (middle["results"], middle["referenceBelow23"]) == (59, 42)
+    assert (high["results"], high["referenceBelow33"], high["referenceBelow23"]) == (37, 19, 7)
+    facts = json.loads((ROOT / "data" / "model_facts.json").read_text(encoding="utf-8"))["en"]["Warnings"]["Performance"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for text in (facts, readme):
+        assert f"{middle['referenceBelow23']} of {middle['results']}" in text
+        assert f"{high['referenceBelow33']} of {high['results']}" in text
+        assert str(figures["maeShown"]) in text and str(figures["maeBeforeRescaling"]) in text
+
+
 def test_the_summary_fits_the_400_characters_the_viewer_shows(service):
-    for total in (0.0, 0.3, 9.9, 16.0, 16.179, CUT, 18.0, 22.9, HIGH, 28.0, 60.0, 140.0):
+    for total in (0.0, 0.3, 9.9, 10.6, 16.0, 16.179, CUT, 18.0, 22.9, 26.379, HIGH, 28.0, 39.0, 60.0, 140.0):
         for text in service._recommendations(cases._preds(1.0, total, 0.0, cases.SEVERITY[0])).values():
             assert len(re.sub(r"</?strong>", "", text)) <= 400, text
 

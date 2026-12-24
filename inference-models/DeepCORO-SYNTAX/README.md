@@ -52,7 +52,8 @@ the merged validation partition. It is used only to draw results stored by 6.0.0
 
 ## Performance
 
-The scale costs accuracy. On the test partition (n=496), which was not used to choose it:
+The scale costs accuracy. On the test partition (n=496), which was not used to choose its points; the design (the sum, and a
+cut-off for 33) was chosen after the test results of the variants had been seen:
 
 | Test, both cohorts | Left + right of the network | Total shown |
 |---|---|---|
@@ -62,6 +63,19 @@ The scale costs accuracy. On the test partition (n=496), which was not used to c
 | >=23 shown: reference is >=23 | 0.73 | 0.49 (47/96) |
 | >=33 shown: sensitivity, specificity | 0.45, 1.00 | 0.82 (0.64-0.96), 0.96 (0.94-0.98) |
 | >=33 shown: reference is >=33 | 0.83 (10/12) | 0.49 (18/37) |
+| Left, right territory MAE | 3.18, 1.20 | 3.69, 1.16 |
+
+The two flagged categories differ. **Of the results shown as 23 to 32, 42 of 59 (71%) had a reference below 23** and 17 of 59
+(29%) one of 23 or more. Of those shown as 33 or more, 19 of 37 had a reference below 33, 7 of them below 23. The report gives
+the share of its own category. These counts are in `models/class_mapping.json` (`score_recalibration.testSet`), and a test
+ties the report, the model facts and this page to them.
+
+Between 10 and 40 the total shown is a screening value, not an estimated SYNTAX score. When it is 0.5 point or more from
+left + right, the report says so and gives the model's own estimate.
+
+In the reference scorer (`scoring/score_syntax_v4.py`, last lines of `score_label`) the global score is right + left + the
+number of segments with diffuse disease. Left + right leaves those points out: 47 of 127 MHI test studies have some, 0.7 point
+on average.
 
 By cohort, MAE of the total shown is 3.60 (3.12-4.13) for CardioSYNTAX and 5.41 (4.47-6.47) for MHI.
 
@@ -189,7 +203,8 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
   33, unchanged up to 10 and from 40; left and right are multiplied by one factor so that they add up to it. The report could
   show "Low (1-22)" beside a positive screen; the number, the category and the screen now always agree. **Scores and
   categories change** for new results: a total between 10 and 40 is higher than the model's estimate. The screen is now on
-  left + right and no longer on the separate total. The weights do not change. The report and `predictions.totalSource` give
+  left + right and no longer on the separate total. Where zero and low differ from earlier versions, it is because left + right
+  replaces the separate total, not because of the scale. The weights do not change. The report and `predictions.totalSource` give
   the scale. Results stored by 6.0.0 to 6.0.7 keep their numbers and their page, byte for byte. Versions before 6.0.8 refuse
   results stored by 6.0.8.
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of

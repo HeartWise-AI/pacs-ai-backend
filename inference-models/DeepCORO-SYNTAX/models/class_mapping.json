@@ -54,7 +54,14 @@
           40.0
         ]
       ],
-      "note": "Scale of the total shown: (syntax_left + syntax_right, score shown), straight lines between the points, unchanged below the first and above the last. All chosen on the validation partition (n=340). 16.18: the sum flags as many studies (72) as the continuous head at 16.98, with the same sensitivity (36/43) and specificity (261/297). 26.38: highest Matthews correlation for a reference of 33 or more (13/18, 310/322); it rests on 18 studies, bootstrap 95% interval 21.5 to 32.5. 10: any value from 8 to 14 gave the same error. 40: just above the highest validation sum (37.1); any value from 35 to 100 gave the same error."
+      "note": "Scale of the total shown: (syntax_left + syntax_right, score shown), straight lines between the points, unchanged below the first and above the last. All chosen on the validation partition (n=340). 16.18: the sum flags as many studies (72) as the continuous head at 16.98, with the same sensitivity (36/43) and specificity (261/297). 26.38: highest Matthews correlation for a reference of 33 or more (13/18, 310/322); it rests on 18 studies, bootstrap 95% interval 21.5 to 32.5. 10: any value from 8 to 14 gave the same error. 40: just above the highest validation sum (37.1); any value from 35 to 100 gave the same error.",
+      "testSet": {
+        "note": "Merged held-out test set (n=496), used for reporting only. The report, the model facts and the README give these figures.",
+        "maeShown": 4.06,
+        "maeBeforeRescaling": 3.54,
+        "shown23To32": {"results": 59, "referenceBelow23": 42},
+        "shown33OrMore": {"results": 37, "referenceBelow33": 19, "referenceBelow23": 7}
+      }
     }
   },
   "syntax_left_category": {
