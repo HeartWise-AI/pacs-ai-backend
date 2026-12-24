@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "PACS AI backend"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "CC0-1.0"
+license = { file = "LICENSE" }
 
 [tool.ruff]
 line-length = 98

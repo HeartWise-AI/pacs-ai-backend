@@ -984,3 +984,12 @@ The tests cover:
 - that the OpenAPI examples match `data/`;
 - that the example response in `docs/examples/` is the one in the OpenAPI file, carries the v15 thresholds and
   display values, agrees with its own thresholds, and that its diagnosis and report are what this code writes.
+
+## License
+
+Copyright (c) 2024-2026 HeartWise-AI. The code of this folder and the model weights are licensed under
+[CC BY-NC 4.0](../../LICENSES/CC-BY-NC-4.0.txt): non-commercial use with attribution. Commercial use requires written
+permission from HeartWise-AI. How to attribute, earlier versions and third-party parts: [NOTICE.md](../../NOTICE.md).
+
+`models/deepcoro_model/echojepa_src/` is EchoJEPA code (Meta Platforms, Inc.) and stays under the MIT License in that
+folder.

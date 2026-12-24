@@ -602,6 +602,7 @@
                         "Before_using_this_model": "Validated on MHI Labelbox-annotated data only (105 held-out studies, 2026-09-21 refresh). Within-artery AUROC for J-CTO score ≥ 3: LAD 0.75 (95% CI 0.55-0.93, n=37), RCA 0.74 (95% CI 0.62-0.85, n=73), LCx 0.56 (95% CI 0.24-0.86, n=20 — not reliable). CTO artery localisation AUROC: LAD 0.86, RCA 0.92, LCx 0.79. Not validated for clinical use outside MHI. Do not treat the predicted score as classic Morino J-CTO (0–5)."
                       },
                       "Warnings_and_limitations": {
+                        "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI.",
                         "Image_Quality": "Requires diagnostic-quality coronary angiograms that visualise the occluded segment.",
                         "Number_of_videos": "Uses up to 10 videos per study, ordered by SeriesTime; extra videos are ignored. Padded slots are masked out of the pooling.",
                         "View_inference": "Angiographic view class is derived from DICOM PositionerPrimaryAngle/PositionerSecondaryAngle; when angles are missing a padding view embedding is used.",

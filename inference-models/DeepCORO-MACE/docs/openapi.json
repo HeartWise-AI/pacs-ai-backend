@@ -477,6 +477,7 @@
                         "Not_intended_use": "Diagnosis, autonomous risk stratification, or changing monitoring, treatment, revascularization, or discharge decisions."
                       },
                       "Warnings_and_limitations": {
+                        "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI.",
                         "Research_only": "No regulatory clearance. The model and the 0.5 display thresholds are not validated for clinical decision-making.",
                         "Calibration": "Displayed sigmoid values are not established as calibrated absolute risks. A score above 0.5 is only an uncalibrated research flag.",
                         "Primary_outputs": "Composite MACE, urgent revascularization, non-fatal myocardial infarction, and complete coronary occlusion are emphasized in the report.",
@@ -498,6 +499,7 @@
                         "Version": "1.0.6"
                       },
                       "Avertissements": {
+                        "Licence": "CC BY-NC 4.0 (SPDX : CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Utilisation non commerciale avec attribution; toute utilisation commerciale exige une autorisation écrite de HeartWise-AI.",
                         "Recherche_uniquement": "Aucune autorisation réglementaire. Le modèle et les seuils d'affichage de 0,5 ne sont pas validés pour la prise de décision clinique.",
                         "Interprétation": "Les valeurs sigmoid affichées ne sont pas des risques absolus étalonnés. Elles ne doivent pas modifier la surveillance, le traitement, la revascularisation ou le congé.",
                         "Sorties_exploratoires": "Le décès cardiovasculaire ne comptait que quatre événements dans la cohorte de test. Cette sortie et les autres composantes à faible nombre d'événements doivent être considérées comme exploratoires."

@@ -62,6 +62,7 @@
       "Before_using_this_model": "Send every multi-frame run of the study in one request: PCI and post-PCI status depend on run order."
     },
     "Warnings_and_limitations": {
+      "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI. The bundled EchoJEPA encoder code stays under the MIT License.",
       "Training_labels": "Most training labels came from another model, not from human readers. Agreement with those labels is not accuracy.",
       "Unreviewed_stented_runs": "About 1,960 PCI runs that the previous production model called stented are kept as diagnostic by this model. No human has checked them.",
       "Old_stents": "stent_probability learned the previous model's calls and fires on old stents. Do not use it to detect PCI.",
