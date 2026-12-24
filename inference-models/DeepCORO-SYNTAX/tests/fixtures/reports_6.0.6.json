@@ -1,0 +1,278 @@
+{
+ "about": "Synthetic results as 6.0.6 stores them (the last one as 6.0.4 does) and the pages the 6.0.6 code draws for them, in English and French. Written before 6.0.7 changed the total to left + right.",
+ "cases": [
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 2.8 points (Low (1-22)) | left 1.4, right 0.9",
+    "predictions": {
+     "syntax": {
+      "value": 2.8,
+      "unit": "points",
+      "band": "Low (1-22)",
+      "bandIndex": 1
+     },
+     "territory": {
+      "left": 1.4,
+      "right": 0.9,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "0",
+      "probabilities": {
+       "0": 1.0,
+       "1-22": 0.0,
+       "23-32": 0.0,
+       ">=33": 0.0
+      }
+     },
+     "intermediateToHigh": {
+      "positive": false,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 2.8 points (Low (1-22)).</strong> In the low category. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 2.8 points (Low (1-22)).</strong> Dans la catégorie faible. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">2.8</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Low (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">Below the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">1.4</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">0.9</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 2.8 points (Low (1-22)).</strong> In the low category. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">2,8</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Faible (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">Sous le seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">1,4</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">0,9</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 2,8 points (faible (1-22)).</strong> Dans la catégorie faible. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 0.2 points (Zero) | left 0.3, right 0.4",
+    "predictions": {
+     "syntax": {
+      "value": 0.2,
+      "unit": "points",
+      "band": "Zero",
+      "bandIndex": 0
+     },
+     "territory": {
+      "left": 0.3,
+      "right": 0.4,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "0",
+      "probabilities": {
+       "0": 1.0,
+       "1-22": 0.0,
+       "23-32": 0.0,
+       ">=33": 0.0
+      }
+     },
+     "intermediateToHigh": {
+      "positive": false,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 0.2 points (Zero).</strong> In the zero category. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 0.2 points (Zero).</strong> Dans la catégorie zéro. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">0.2</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Zero</span><div style=\"margin-top:8px;color:#6c757d;\">Below the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">0.3</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">0.4</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 0.2 points (Zero).</strong> In the zero category. The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; the score is biased downward, so a borderline result deserves a closer look.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#27ae60;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">0,2</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Nul</span><div style=\"margin-top:8px;color:#6c757d;\">Sous le seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">0,3</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">0,4</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 0,2 points (nul).</strong> Dans la catégorie zéro. L'utilité du modèle ici est l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; le score étant sous-estimé, un résultat limite mérite un examen attentif.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 18.3 points (Low (1-22)) | left 12.1, right 4.0",
+    "predictions": {
+     "syntax": {
+      "value": 18.3,
+      "unit": "points",
+      "band": "Low (1-22)",
+      "bandIndex": 1
+     },
+     "territory": {
+      "left": 12.1,
+      "right": 4.0,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "23-32",
+      "probabilities": {
+       "0": 0.0,
+       "1-22": 0.25,
+       "23-32": 0.568,
+       ">=33": 0.182
+      }
+     },
+     "intermediateToHigh": {
+      "positive": true,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 18.3 points (Low (1-22)).</strong> In the low category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 18.3 points (Low (1-22)).</strong> Dans la catégorie faible. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e67e22;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">18.3</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Low (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">At or above the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">12.1</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">4.0</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 18.3 points (Low (1-22)).</strong> In the low category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e67e22;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">18,3</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Faible (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">Au niveau ou au-dessus du seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">12,1</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">4,0</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 18,3 points (faible (1-22)).</strong> Dans la catégorie faible. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 27.4 points (Intermediate (23-32)) | left 19.9, right 2.2",
+    "predictions": {
+     "syntax": {
+      "value": 27.4,
+      "unit": "points",
+      "band": "Intermediate (23-32)",
+      "bandIndex": 2
+     },
+     "territory": {
+      "left": 19.9,
+      "right": 2.2,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "23-32",
+      "probabilities": {
+       "0": 0.0,
+       "1-22": 0.25,
+       "23-32": 0.568,
+       ">=33": 0.182
+      }
+     },
+     "intermediateToHigh": {
+      "positive": true,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 27.4 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 27.4 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">27.4</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Intermediate (23-32)</span><div style=\"margin-top:8px;color:#6c757d;\">At or above the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">19.9</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">2.2</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 27.4 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">27,4</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Intermédiaire (23-32)</span><div style=\"margin-top:8px;color:#6c757d;\">Au niveau ou au-dessus du seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">19,9</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">2,2</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 27,4 points (intermédiaire (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 33.0 points (Intermediate (23-32)) | left 30.0, right 8.0",
+    "predictions": {
+     "syntax": {
+      "value": 33.0,
+      "unit": "points",
+      "band": "Intermediate (23-32)",
+      "bandIndex": 2
+     },
+     "territory": {
+      "left": 30.0,
+      "right": 8.0,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "23-32",
+      "probabilities": {
+       "0": 0.0,
+       "1-22": 0.25,
+       "23-32": 0.568,
+       ">=33": 0.182
+      }
+     },
+     "intermediateToHigh": {
+      "positive": true,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 33.0 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 33.0 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">33.0</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Intermediate (23-32)</span><div style=\"margin-top:8px;color:#6c757d;\">At or above the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">30.0</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">8.0</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 33.0 points (Intermediate (23-32)).</strong> In the intermediate category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">33,0</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Intermédiaire (23-32)</span><div style=\"margin-top:8px;color:#6c757d;\">Au niveau ou au-dessus du seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">30,0</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">8,0</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 33,0 points (intermédiaire (23-32)).</strong> Dans la catégorie intermédiaire. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 41.2 points (High (>=33)) | left 20.6, right 11.3",
+    "predictions": {
+     "syntax": {
+      "value": 41.2,
+      "unit": "points",
+      "band": "High (>=33)",
+      "bandIndex": 3
+     },
+     "territory": {
+      "left": 20.6,
+      "right": 11.3,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "23-32",
+      "probabilities": {
+       "0": 0.0,
+       "1-22": 0.25,
+       "23-32": 0.568,
+       ">=33": 0.182
+      }
+     },
+     "intermediateToHigh": {
+      "positive": true,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 41.2 points (High (>=33)).</strong> In the high category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 41.2 points (High (>=33)).</strong> Dans la catégorie élevée. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">41.2</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">High (>=33)</span><div style=\"margin-top:8px;color:#6c757d;\">At or above the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">20.6</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">11.3</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 41.2 points (High (>=33)).</strong> In the high category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#c0392b;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">41,2</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Élevé (≥33)</span><div style=\"margin-top:8px;color:#6c757d;\">Au niveau ou au-dessus du seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">20,6</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">11,3</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 41,2 points (élevé (≥33)).</strong> Dans la catégorie élevée. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  },
+  {
+   "result": {
+    "predictions": {
+     "syntax": {
+      "value": 20.0,
+      "unit": "points",
+      "band": "Low (1-22)",
+      "bandIndex": 1
+     },
+     "territory": {
+      "left": 14.0,
+      "right": 6.0,
+      "unit": "points"
+     },
+     "severityHead": {
+      "class": "1-22",
+      "probabilities": {
+       "0": 0.1,
+       "1-22": 0.4,
+       "23-32": 0.3,
+       ">=33": 0.2
+      }
+     },
+     "intermediateToHigh": {
+      "positive": true,
+      "threshold": 16.979706,
+      "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+     }
+    },
+    "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 20.0 points (Low (1-22)) | left 14.0, right 6.0",
+    "modelRecommendations": {
+     "en": "<strong>Estimated modified SYNTAX 20.0 points (Low (1-22)).</strong> Above the intermediate-to-high operating threshold. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.",
+     "fr": "<strong>Score SYNTAX modifié estimé à 20.0 points (Low (1-22)).</strong> Au-dessus du seuil intermédiaire-à-élevé. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+     "presentable": null
+    }
+   },
+   "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>DeepCORO-SYNTAX Report</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e67e22;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Modified SYNTAX score (16-segment) estimated from the whole angiographic study</div>\n <div class=\"metric\">\n   <div><div class=\"val\">20.0</div><div class=\"lbl\">Modified SYNTAX, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Low (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">At or above the screening threshold for a score of 23 or more</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">14.0</div><div class=\"lbl\">Left territory</div></div>\n   <div><div class=\"v\">6.0</div><div class=\"lbl\">Right territory</div></div>\n </div>\n <div class=\"rec\"><strong>Estimated modified SYNTAX 20.0 points (Low (1-22)).</strong> In the low category. Confirm the score against the images before it informs any decision, and refer to the Heart Team for PCI-versus-CABG discussion if confirmed. This estimate is a triage aid: its positive predictive value is modest, and it is biased downward in occlusive and multivessel disease.</div>\n <div class=\"warn\"><strong>Research use only — not for clinical decision-making.</strong>\n The reference standard is a <em>modified</em> 16-segment SYNTAX score, not a core-laboratory\n score: it omits severe tortuosity and the total-occlusion sub-modifiers, so it is biased\n downward, most in occlusive and multivessel disease. The model does not localise the points it\n assigns. Manuscript under peer review; no regulatory clearance.</div>\n</div></body></html>",
+   "htmlFr": "<!DOCTYPE html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><title>Rapport DeepCORO-SYNTAX</title>\n<style>\n body{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#2c3e50;padding:24px;}\n .card{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 6px rgba(0,0,0,0.1);}\n h1{margin:0 0 8px;font-size:22px;}\n .subtitle{color:#7f8c8d;margin-bottom:18px;}\n .metric{display:flex;gap:24px;align-items:center;padding:20px;background:#f1f3f5;border-radius:8px;margin-bottom:14px;}\n .metric .val{font-size:48px;font-weight:700;color:#2c3e50;}\n .metric .lbl{font-size:14px;color:#6c757d;text-transform:uppercase;letter-spacing:1px;}\n .terr{display:flex;gap:16px;margin-bottom:18px;}\n .terr div{flex:1;background:#f1f3f5;border-radius:8px;padding:14px;text-align:center;}\n .terr .v{font-size:24px;font-weight:600;}\n .badge{display:inline-block;padding:6px 14px;border-radius:20px;color:#fff;font-weight:600;font-size:13px;background:#e67e22;}\n .rec{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-bottom:14px;}\n .warn{background:#fff4e5;border-left:4px solid #e67e22;padding:12px 16px;border-radius:6px;font-size:13px;color:#7a4a12;}\n</style></head>\n<body><div class=\"card\">\n <h1>DeepCORO-SYNTAX</h1>\n <div class=\"subtitle\">Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet</div>\n <div class=\"metric\">\n   <div><div class=\"val\">20,0</div><div class=\"lbl\">SYNTAX modifié, points</div></div>\n   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">Faible (1-22)</span><div style=\"margin-top:8px;color:#6c757d;\">Au niveau ou au-dessus du seuil de dépistage d'un score de 23 ou plus</div></div>\n </div>\n <div class=\"terr\">\n   <div><div class=\"v\">14,0</div><div class=\"lbl\">Territoire gauche</div></div>\n   <div><div class=\"v\">6,0</div><div class=\"lbl\">Territoire droit</div></div>\n </div>\n <div class=\"rec\"><strong>Score SYNTAX modifié estimé à 20,0 points (faible (1-22)).</strong> Dans la catégorie faible. Confirmer le score sur les images avant toute décision et référer à l'équipe cardiaque pour la discussion ICP-versus-PAC si confirmé. Cette estimation est une aide au triage : sa valeur prédictive positive est modeste et le score est sous-estimé en cas de maladie occlusive ou pluritronculaire.</div>\n <div class=\"warn\"><strong>Recherche uniquement — ne pas utiliser pour la décision clinique.</strong>\n L'étalon de référence est un score SYNTAX <em>modifié</em> à 16 segments, et non un score de laboratoire central : il\n omet la tortuosité sévère et les sous-modificateurs d'occlusion totale ; il est donc biaisé vers le bas, surtout en cas\n de maladie occlusive ou pluritronculaire. Le modèle ne localise pas les points qu'il attribue. Manuscrit en cours\n d'évaluation par les pairs ; aucune autorisation réglementaire.</div>\n</div></body></html>"
+  }
+ ]
+}
