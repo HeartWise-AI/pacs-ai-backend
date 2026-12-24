@@ -128,12 +128,10 @@ signalés sous 30 % sont résumés comme atteinte légère.""")
 
 
 def legend_fr6(lang: str | None) -> dict:
-    """The words of the colours under rules fr6, (EN, FR). The colours are those of the rules before."""
-    if lang is None:
-        return {"yellow": ("1–69%: mild, mild to moderate, moderate", "Légère à modérée"),
-                "red": ("Severe ≥70% (left main ≥50%), critical ≥90% or occluded", "Sévère, critique ou occlus")}
-    return {"yellow": ("1–69%: mild, mild to moderate, moderate", "1–69 % : légère, légère à modérée, modérée"),
-            "red": ("Severe ≥70% (left main ≥50%), critical ≥90% or occluded",
+    """The words of the colours under rules fr6, (EN, FR). The colours are those of the rules before. Yellow covers
+    three bands, so its label is not the name of one."""
+    return {"yellow": ("Not severe: 1–69% (left main 1–49%)", "Non sévère : 1–69 % (tronc commun 1–49 %)"),
+            "red": ("Severe ≥70% (left main ≥50%), critical ≥90% or occluded", "Sévère, critique ou occlus" if lang is None else
                     "Sévère ≥70 % (tronc commun ≥50 %), critique ≥90 % ou occlus")}
 
 

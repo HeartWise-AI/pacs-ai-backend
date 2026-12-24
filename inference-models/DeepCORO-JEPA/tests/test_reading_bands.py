@@ -264,9 +264,24 @@ def test_the_words_of_the_rules_before_are_gone_from_the_report():
             assert old not in body, (lang, old)
         assert "fr6" in body
         legend = body.split('<div class="legend">')[1].split("</div>")[0]
-        assert ("critique" if lang == "fr" else "critical") in legend and ("légère à modérée" if lang == "fr" else "mild to moderate") in legend
+        assert ("critique" if lang == "fr" else "critical") in legend
         rules = "90–99 % critique" if lang == "fr" else "90–99% critical"
         assert rules in body
+
+
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_legend_names_the_yellow_range_without_the_name_of_a_band(lang):
+    """One colour covers 1-69%, so its label must not be the name of one of the bands ("Légère à modérée" is 30-49%). The
+    page has one legend, under the schema."""
+    html = SERVICE.report_html(study({"mid_rca": (65, "not_flagged"), "left_main": (49, "not_flagged")}), lang)
+    assert html.count('<div class="legend">') == 1
+    label = re.search(r'<i class="sw band-yellow"></i>([^<]*)</span>', html).group(1)
+    en, french = "Not severe: 1–69% (left main 1–49%)", "Non sévère : 1–69 % (tronc commun 1–49 %)"
+    assert label == {None: f"{en} · {french}", "en": en, "fr": french}[lang]
+    for words in fr.WORDS.values():
+        for band in (words[0], *words[1]):
+            if band not in ("severe", "sévère"):
+                assert band not in label.lower(), band
 
 
 # -- the stored fields ------------------------------------------------------------
