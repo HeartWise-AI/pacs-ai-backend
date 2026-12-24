@@ -26,6 +26,7 @@ From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): e
 that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
 stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
 From container 2.2.11 the state of the left main is severe from 45%; `p_severe_calibrated` still refers to 50%.
+From container 2.2.12 a "possible" segment is called "flagged by the model, to verify", with the word of its %.
 Display only. Research use only.
 """
 import base64
@@ -45,7 +46,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import PHYSIOLOGY_RULES, final_reading, left_main_severe_from, printed_lines, with_severity
+from final_reading import FLAG_WORDS_RULES, PHYSIOLOGY_RULES, WORDS, final_reading, left_main_severe_from, phrase_key, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -79,8 +80,8 @@ SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unkn
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
 # 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45); a flag on
-# possible lesions; predicted FFR/iFR on its own line
-FINAL_READING_RULES = "fr7"
+# possible lesions; predicted FFR/iFR on its own line. 2.2.12: the same reading, and the flag has the same words everywhere
+FINAL_READING_RULES = "fr8"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -756,8 +757,13 @@ class CustomPredictionService(BasePredictionService):
         if possible:
             chance = lambda g: (f", chance ≥{display_calibration.anchor_pct(g, version)}% "
                                 f"{segs[g]['p_severe_calibrated'] * 100:.0f}%" if segs[g].get("p_severe_calibrated") is not None else "")
-            text += (f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
-                     + ", ".join(f"{SEGMENT_NAMES[g]} ({pct(g)}{chance(g)})" for g in possible) + ".")
+            if reading["rules"] in FLAG_WORDS_RULES:
+                word = lambda g: f"{WORDS[phrase_key(segs[g], g)][0]}, "
+                text += f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
+            else:
+                word = lambda g: ""
+                text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
+            text += ", ".join(f"{SEGMENT_NAMES[g]} ({word(g)}{pct(g)}{chance(g)})" for g in possible) + "."
         stent = [g for g, v in segs.items() if v.get("possible_stent")]
         if stent:
             text += " Possible stent (grade may be unreliable): " + ", ".join(SEGMENT_NAMES[g] for g in stent) + "."

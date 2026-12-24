@@ -53,6 +53,10 @@ FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD; probability abnormal ~70% and 
 is, as before; it is also given when it is not abnormal, and left out without FFR/iFR outputs or without a left run. It is
 not one of the `lines`, so it does not count as a vessel or in the worst colour.
 
+Rules fr8 (2.2.12) write the same reading as fr7. They change the words around it: a flagged lesion below the limit is named in
+the legend, the hover texts, the segment detail, the method and the diagnosis by the word of its % and "flagged by the model, to
+verify" (`flagged_words`), where fr7 still said "possible significant lesion".
+
 Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
 never deployed, are not accepted: no stored result has them.
 
@@ -71,10 +75,11 @@ import math
 
 RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
 # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr7: 2.2.11, stenosis scale, left main severe from 45%,
-# FFR/iFR on its own line
-KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7")
-PHYSIOLOGY_RULES = ("fr7",)  # rules under which the predicted FFR/iFR is a statement of its own
-SEVERITY_RULES = ("fr7",)  # rules under which each displayed segment has a `display_severity`
+# FFR/iFR on its own line; fr8: 2.2.12, same reading, no "possible significant lesion" around it
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7", "fr8")
+PHYSIOLOGY_RULES = ("fr7", "fr8")  # rules under which the predicted FFR/iFR is a statement of its own
+SEVERITY_RULES = ("fr7", "fr8")  # rules under which each displayed segment has a `display_severity`
+FLAG_WORDS_RULES = ("fr8",)  # rules under which every text names a possible lesion by `flagged_words`
 LEFT_MAIN_SEVERE_FROM = 45  # %, under SEVERITY_RULES; 50 before
 BANDS = ("green", "grey", "yellow", "red")
 
@@ -248,6 +253,14 @@ def _tags(v: dict, key: str, fr_form: int) -> tuple[str, str]:
     if "display_severity" in v and v.get("display_state") == "possible":  # fr7
         en.append(FLAGGED[0]), fr.append(FLAGGED[1][fr_form])
     return f" ({'; '.join(en)})" if en else "", f" ({' ; '.join(fr)})" if fr else ""
+
+
+def flagged_words(v: dict, segment: str) -> tuple[str, str]:
+    """fr8, a possible lesion outside the reading: ("mild to moderate (flagged by the model, to verify)", "légère à modérée
+    (signalée par le modèle, à vérifier)")."""
+    fr_form = 2 if segment in MASCULINE else 0
+    en, french = WORDS[phrase_key(v, segment)]
+    return f"{en} ({FLAGGED[0]})", f"{french[fr_form]} ({FLAGGED[1][fr_form]})"
 
 
 def _item(names: list, v: dict, key: str) -> tuple[str, str]:
