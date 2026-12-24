@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -145,6 +146,13 @@ func (controller *OrchestratorController) CreateMessage(w http.ResponseWriter, r
 			httpCode = http.StatusBadGateway
 			errorMsg = "The chat service could not answer. Please try again."
 			errorCode = orchestratorService.ErrChatUpstream.Error()
+		case errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled):
+			// The client left (page reloaded or closed) and nobody reads this answer. Not a
+			// server error: logged as 503 client_gone=true, like the other routes. The chat
+			// backend finishes the turn, and the viewer reads the answer from the history.
+			httpCode = http.StatusServiceUnavailable
+			errorMsg = "The request was cancelled by the client."
+			errorCode = "chat_client_gone"
 		default:
 			log.Printf("orchestrator chat: request failed: %v", err)
 			httpCode = http.StatusInternalServerError
