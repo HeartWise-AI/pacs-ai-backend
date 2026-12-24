@@ -78,6 +78,11 @@ func TestASkippedQuestionIsNotAnOpenOne(t *testing.T) {
 		}
 	}
 	require.Equal(t, "not_specified", skipped.Sections[3].Sentences[0].State)
+	// Alone on its line, it says what was not specified.
+	require.Equal(t, "Recommandation", skipped.Sections[3].Sentences[0].Label.FR)
+	require.Equal(t, "Recommendation", open.Sections[3].Sentences[0].Label.EN)
+	answered := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"treatment": {Option: "medical"}})
+	require.Nil(t, answered.Sections[3].Sentences[0].Label)
 }
 
 // A section that depends on something nobody decided is said to be left out.

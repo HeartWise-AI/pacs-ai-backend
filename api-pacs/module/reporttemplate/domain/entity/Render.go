@@ -316,6 +316,8 @@ type part struct {
 	cautions  []Text
 	predicted bool
 	ownWords  bool
+	// about names the question of an answer nobody gave, for a line that says nothing else.
+	about *Text
 	// missing is set for a value nobody gave in a section that leaves them out.
 	missing *Omitted
 }
@@ -421,17 +423,18 @@ func (r *renderer) omit(id string, label, reason Text) {
 }
 
 func (r *renderer) answer(id string, source Source) part {
-	answer := r.answers[id]
-	if option := r.questions[id].option(answer.Option); option != nil {
+	answer, question := r.answers[id], r.questions[id]
+	if option := question.option(answer.Option); option != nil {
 		return part{text: option.Label.Filled(), state: SentenceWritten, source: source}
 	}
 	if own := strings.Join(strings.Fields(answer.Text), " "); own != "" {
 		return part{text: Text{FR: own, EN: own}, state: SentenceWritten, source: source, ownWords: true}
 	}
+	about := question.Label.Filled()
 	if answer.Skipped {
-		return part{text: notSpecified, state: SentenceNotSpecified, source: source}
+		return part{text: notSpecified, state: SentenceNotSpecified, source: source, about: &about}
 	}
-	return part{text: toCompleteText, state: SentenceToComplete, source: source}
+	return part{text: toCompleteText, state: SentenceToComplete, source: source, about: &about}
 }
 
 // missingValue names an element nobody gave a value for, and why.
@@ -526,7 +529,9 @@ func join(line []part) (Sentence, bool) {
 	sentence := Sentence{State: SentenceWritten, Source: line[0].source, Sources: []Source{}}
 	written := false
 	if len(line) == 1 {
-		sentence.Label = line[0].label
+		if sentence.Label = line[0].label; sentence.Label == nil {
+			sentence.Label = line[0].about
+		}
 	}
 	for _, piece := range line {
 		text := piece.text
