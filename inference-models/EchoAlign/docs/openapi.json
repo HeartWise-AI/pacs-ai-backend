@@ -172,7 +172,7 @@
           "Inference"
         ],
         "summary": "Render a stored prediction report",
-        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, unless measured is given. The example holds synthetic values passed through the predict code of this model.",
+        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, or from reportNotAssessed (text, aiFlagged, complete) when the report could not be built, unless measured is given. The example holds synthetic values passed through the predict code of this model.",
         "requestBody": {
           "required": true,
           "content": {
@@ -683,6 +683,7 @@
                     },
                     "aiSkipped": null
                   },
+                  "reportNotAssessed": null,
                   "modelRecommendations": {
                     "en": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
                     "fr": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",

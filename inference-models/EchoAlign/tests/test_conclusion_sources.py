@@ -126,21 +126,69 @@ NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result"
                 "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"}
 
 
-def test_a_report_that_cannot_be_built_is_not_a_normal_one(monkeypatch):
+def _finding():
+    predictions = _case("AI finding, no measurement")["result"]["predictions"]
+    predictions["allHeads"]["aortic_regurgitation_grade"] = {
+        "type": "ordinal", "grade": "severe", "probabilities": {"normal": 0.1, "moderate": 0.2, "severe": 0.7}}
+    return predictions
+
+
+def _raise(*args, **kwargs):
+    raise ValueError("broken")
+
+
+FLAGGED = [("RV systolic dysfunction", "Dysfonction systolique VD"),
+           ("Severe aortic regurgitation", "Insuffisance aortique sévère")]
+
+
+@pytest.mark.parametrize("measured", [None, LOW_EF], ids=["no SR", "SR"])
+@pytest.mark.parametrize("broken,complete", [
+    ("build_conclusion", True), ("ai_rows", True), ("ai_findings", False), ("load_config", False)])
+def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, complete, measured):
     from utils import echo_report
-    build = echo_report.ai_findings
-
-    def broken(family, result, *args):
-        if (result.get("predictions") or {}).get("allHeads"):
-            raise ValueError("broken")
-        return build(family, result, *args)
-
-    monkeypatch.setattr(echo_report, "ai_findings", broken)
-    data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"])
-    report = data["structuredReport"]
-    assert report["noAbnormality"] is False and report["noAbnormalityText"] == NOT_ASSESSED
-    assert NOT_ASSESSED["en"] in page and "IA seule" not in page and "No significant" not in page
+    monkeypatch.setattr(echo_report, broken, _raise)
+    data, page = _predict(monkeypatch, _finding(), measured, "female")
+    # Null, as before 0.1.11: a reader that does not know the new field finds no report, not an empty one.
+    assert data["structuredReport"] is None
+    failed = data["reportNotAssessed"]
+    assert failed["text"] == NOT_ASSESSED and failed["complete"] is complete
+    assert page.index(NOT_ASSESSED["en"]) < page.index("Flagged by the AI") < page.index("Signalé par l'IA".replace("'", "&#x27;"))
+    names = FLAGGED if broken != "load_config" else [("rv systolic dysfunction",) * 2, ("aortic regurgitation grade: severe",) * 2]
+    for k, (en, fr) in enumerate(names):
+        assert en in failed["aiFlagged"][k]["en"] and fr in failed["aiFlagged"][k]["fr"]
+        assert en in page and fr in page
+    assert len(failed["aiFlagged"]) == 2
+    assert ("may be incomplete" in page and "peut être incomplète" in page) is not complete
+    assert "No significant" not in page and "Aucune anomalie" not in page
+    monkeypatch.undo()  # the report code works again: the page stays the one of the prediction
     assert _drawn({"result": data}) == page
+
+
+def test_results_that_no_rule_reads_store_no_report(monkeypatch):
+    predictions = {**_finding(), "allHeads": {}}
+    data, page = _predict(monkeypatch, predictions)
+    assert data["structuredReport"] is None and data["reportNotAssessed"]["text"] == NOT_ASSESSED
+    assert NOT_ASSESSED["fr"].replace("'", "&#x27;") in page and "Flagged by the AI" not in page
+
+
+@pytest.mark.parametrize("name", ["normal, no measurement", "AI finding, no measurement", "not run, no measurement"])
+def test_a_report_that_works_has_no_not_assessed_field(monkeypatch, name):
+    data, _ = _predict(monkeypatch, _case(name)["result"]["predictions"])
+    assert data["structuredReport"]["conclusionSources"] and data["reportNotAssessed"] is None
+
+
+@pytest.mark.parametrize("value", [None, {}, "x", {"text": NOT_ASSESSED, "aiFlagged": [{"en": "x"}], "complete": True}])
+def test_a_new_result_that_lost_its_report_is_refused(monkeypatch, value):
+    import main
+    data, _ = _predict(monkeypatch, _finding())
+    with pytest.raises(main.ResultError):
+        _drawn({"result": {**data, "structuredReport": None, "reportNotAssessed": value}})
+
+
+def test_the_predict_response_keeps_the_not_assessed_field():
+    from utils.http_utils import JsonPredictionResponse
+    body = JsonPredictionResponse(predictions={}, reportNotAssessed={"complete": True}, modelRecommendations=None).model_dump()
+    assert body["reportNotAssessed"] == {"complete": True} and body["structuredReport"] is None
 
 
 def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatch):

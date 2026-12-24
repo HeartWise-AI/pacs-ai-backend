@@ -811,6 +811,79 @@ def _with_earlier_wording(report: Dict[str, Any], measured: Any, cfg: Mapping[st
     return earlier
 
 
+def assessed(report: Mapping[str, Any]) -> bool:
+    """False when no source contributed although the model ran: such a report is not stored as one."""
+    return bool(report["aiSkipped"]) or any(report["conclusionSources"].values())
+
+
+def _raw_flag(rule: Mapping[str, Any], family: str, result: Mapping[str, Any]) -> Optional[Mapping[str, str]]:
+    """The text of a positive AI result, read without the report code (labels and grades only)."""
+    if family == MODEL_ECHOALIGN:
+        head = _echoalign_heads(result).get(rule["key"]) or {}
+        if rule["kind"] == "classification":
+            return rule["text"] if head.get("called") is True else None
+        return (rule.get("positive") or {}).get(head.get("grade")) if rule["kind"] == "ordinal" else None
+    called = _parse_diagnoses(result.get("diagnosis")).get(rule["key"], "")
+    if rule["kind"] == "binary":
+        return rule["text"] if called == rule["positiveLabel"] else None
+    if rule["kind"] == "asCalibrated":
+        return next((rule["text"][label] for label in rule["positiveLabels"] if called.startswith(label + " (MHI-calibrated")), None)
+    return (rule.get("positive") or {}).get(called) if rule["kind"] == "multiclass" else None
+
+
+def _flagged_by_ai(model: str, result: Mapping[str, Any], sex: Optional[str]) -> Tuple[List[Dict[str, str]], bool]:
+    """(the positive AI results as text, whether all of them could be read). One rule at a time: an error in one does
+    not lose the others."""
+    family = model_family(model) or model
+    flagged: List[Dict[str, str]] = []
+    try:
+        cfg = load_config()
+        rules = cfg["aiRules"][family]
+        structures = {s["id"]: s for s in cfg["structures"]}
+    except Exception:
+        # No thresholds file: the calls of the model under their own names (EchoAlign; PanEcho has labels only).
+        for key, head in (_echoalign_heads(result) if family == MODEL_ECHOALIGN else {}).items():
+            name = str(key).replace("_", " ")
+            if isinstance(head, Mapping) and head.get("called") is True:
+                flagged.append({"en": name, "fr": name})
+            elif isinstance(head, Mapping) and head.get("type") == "ordinal" and str(head.get("grade")) not in (
+                    "normal", "none", "trace", "0"):
+                flagged.append({lang: f"{name}: {_pretty_class(str(head.get('grade')))}" for lang in ("en", "fr")})
+        return flagged, False
+    complete, concepts = True, set()
+    for rule in rules:
+        text = None
+        try:
+            found = ai_findings(family, result, sex, {**cfg, "aiRules": {family: [rule]}})
+            text = next(({lang: _ai_text(f, cfg, lang) for lang in ("en", "fr")} for f in found if f["positive"]), None)
+        except Exception:
+            complete = False
+            try:
+                text = _raw_flag(rule, family, result)
+            except Exception:
+                pass
+        if text and rule["concept"] not in concepts:  # one line per finding, as in the conclusion
+            concepts.add(rule["concept"])
+            place = structures[rule["structure"]]
+            flagged.append({lang: f"{place[lang]} — {text[lang]}" for lang in ("en", "fr")})
+    return flagged, complete
+
+
+NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result",
+                "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"}
+
+
+def not_assessed(model: str, result: Mapping[str, Any], sex: Any = None) -> Dict[str, Any]:
+    """What is stored and drawn in place of a report that could not be built. Never raises, needs no other part of
+    the report code, and lists what the AI flagged."""
+    try:
+        flagged, complete = _flagged_by_ai(model, result, normalize_sex(sex))
+    except Exception as e:
+        print(f"AI findings not read: {type(e).__name__}: {e}")
+        flagged, complete = [], False
+    return {"text": dict(NOT_ASSESSED), "aiFlagged": flagged, "complete": complete}
+
+
 def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:
     lines = [item["line"][lang] for item in report.get("conclusion", [])]
     return lines or [report["noAbnormalityText"][lang]]

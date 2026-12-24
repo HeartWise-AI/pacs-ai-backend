@@ -52,8 +52,10 @@ CardioAgent):
   severe) 60 %)": the grade comes from the expected grade, so its own probability can be below that of a worse one.
 - Without a finding (0.1.11): "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
-  `structuredReport.conclusionSources` holds the same two facts. When neither contributed: "Not assessed: this report
-  could not interpret any result", and `noAbnormality` is false. `noAbnormalityText` is null beside a finding.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed, or
+  the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this report could
+  not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete`; the HTML page shows the same.
+  `noAbnormalityText` is null beside a finding.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time, byte for byte. A newer result without `measured` in the body is drawn from its stored
   `structuredReport`: the page of the prediction, with its measured values and the patient sex.

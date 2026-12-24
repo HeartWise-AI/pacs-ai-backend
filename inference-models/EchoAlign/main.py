@@ -211,11 +211,19 @@ def _is_text(value) -> bool:
 
 
 def _stored_report(result):
-    """The structured report stored with a result, or None for 0.1.10 and earlier (no ``conclusionSources``), whose
-    page is built again with the wording of that time."""
+    """What render_html draws as stored: the structured report or, when it could not be built, what took its place.
+    None for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with
+    the wording of that time."""
     report = result.get("structuredReport")
     if not isinstance(report, dict) or "conclusionSources" not in report:
-        return None
+        if "reportNotAssessed" not in result:
+            return None
+        failed = result["reportNotAssessed"]
+        if (report is not None or not isinstance(failed, dict) or not _is_text(failed.get("text"))
+                or not isinstance(failed.get("complete"), bool) or not isinstance(failed.get("aiFlagged"), list)
+                or not all(_is_text(item) for item in failed["aiFlagged"])):
+            raise ResultError("result has neither a structuredReport nor a reportNotAssessed that can be drawn")
+        return {"not_assessed": failed}
     sources, conclusion = report["conclusionSources"], report.get("conclusion")
     if (report.get("schema") != echo_report.SCHEMA or not isinstance(report.get("sections"), list)
             or not isinstance(sources, dict) or not all(isinstance(sources.get(k), bool) for k in ("measured", "ai"))
@@ -223,7 +231,7 @@ def _stored_report(result):
             or not all(isinstance(item, dict) and _is_text(item.get("line")) for item in conclusion)
             or not (conclusion or _is_text(report.get("noAbnormalityText")))):
         raise ResultError("result.structuredReport is damaged")
-    return report
+    return {"report": report}
 
 
 def _render_stored_result(payload) -> str:
@@ -243,8 +251,8 @@ def _render_stored_result(payload) -> str:
         return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=True)
     if measured is None:
         # The page of the prediction: its SR values and the patient sex are only in the stored report.
-        return CustomPredictionService.render_html(predictions, report=stored)
-    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or stored.get("sex"))
+        return CustomPredictionService.render_html(predictions, **stored)
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or (stored.get("report") or {}).get("sex"))
 
 
 @app.post("/inference/render-report")

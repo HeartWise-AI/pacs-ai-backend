@@ -80,6 +80,7 @@ def test_measured_values_alone_are_named_alone():
 def test_nothing_evaluated_is_not_assessed(measured):
     report = er.build_report("PanEcho", {}, measured, None)
     assert report["noAbnormality"] is False and report["conclusionSources"] == {"measured": False, "ai": False}
+    assert er.assessed(report) is False and er.NOT_ASSESSED == er.load_config()["strings"]["notAssessed"]
     assert report["noAbnormalityText"] == {"en": "Not assessed: this report could not interpret any result",
                                            "fr": "Non évalué : ce rapport n'a pu interpréter aucun résultat"}
     _surfaces(report)
