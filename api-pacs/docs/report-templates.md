@@ -1,0 +1,55 @@
+# Report templates
+
+A user types a dot phrase (`.coro`) in the viewer chat, answers a few questions, and gets a short report filled from
+the stored results. This is the server part: templates, access to the element registry of study-service, and filling.
+No language model takes part. Nothing is written to the exam.
+
+## Switches
+
+| Variable | Service | Default |
+|---|---|---|
+| `REPORT_TEMPLATES_ENABLED` | api-pacs | `false`: the routes answer 404 and the permissions are not in the catalog |
+| `REPORT_ELEMENTS_ENABLED` | study-service (cardio-agent) | `false`: api-pacs answers 503 `REPORT_ELEMENTS_UNAVAILABLE` |
+
+`STUDY_SERVICE_BASE_URL` and `STUDY_SERVICE_OPERATOR_TOKEN` are those of the stored results. Migration 000032 must run
+before the switch is turned on.
+
+## Who may do what
+
+| Permission | Held by | Allows |
+|---|---|---|
+| `report_templates.use` | every account | use templates; create, edit and delete one's own |
+| `report_templates.share` | every account | share one's own with the workspace |
+| `report_templates.manage` | OWNER, ADMIN, custom roles that grant it | stop the sharing of anybody's template |
+
+Only the owner edits a template. Built-in templates (`BuiltIn.go`) are read-only; anybody may duplicate them. A template
+of another workspace, or a private one of another member, answers 404.
+
+## Dot phrases
+
+A dot phrase names one template for a user, among their own, those of the workspace and the built-in ones. A second one
+is refused with 409 `REPORT_DOT_PHRASE_TAKEN`. Sharing is refused too when another member has the phrase in a private
+template; the answer then does not say whose.
+
+## Content
+
+Sections in order. The content of a section is a list of items: `text`, `element` (an id of the registry), `question`,
+and `break`, which starts a new line. Section options: `showIf`, a condition on an answer or on whether an element has a
+value; `ifNoResult`, what to do with a value nobody gave: write "non évalué" (`not_assessed`), leave the line out
+(`omit`, listed in `omitted`), or ask the user (`ask`).
+
+Element ids must exist when they are added. One that the registry drops later stays in the template and reads "non
+évalué". Texts with a full date, a health insurance number or a number of six digits or more are refused. This check
+does not find names. The last 20 versions are kept. Changes are logged in MedLog (`report-template`), without the text.
+
+## Filling
+
+`POST /v1/report-templates/{id}/render` with the study and the answers so far returns every sentence in French and
+English with its source, and the questions still to ask (`pending`). The viewer calls it again with the answers.
+
+- Models: api-pacs sends study-service the list of models the role may see, by the rule of the stored results. A model
+  that cannot be decided is left out. `"all"` is sent only for a user who may see every model. A client cannot name models.
+- Study: one the user may not read answers 404. An answer of study-service for another study is refused.
+- The words are those of the registry. The label ("IVA") is separated from the rest for the layout, and the last full
+  stop is dropped.
+- Predicted FFR/iFR is always alone on its line, marked `predicted`.

@@ -68,6 +68,9 @@ import (
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 	orthancREST "api-pacs/module/orthanc/interfaces/http/rest"
+	reportTemplateRepository "api-pacs/module/reporttemplate/infrastructure/repository"
+	reportTemplateService "api-pacs/module/reporttemplate/infrastructure/service"
+	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
 	tenantRepository "api-pacs/module/tenant/infrastructure/repository"
 	tenantService "api-pacs/module/tenant/infrastructure/service"
 	tenantREST "api-pacs/module/tenant/interfaces/http/rest"
@@ -92,6 +95,7 @@ type ServiceContainerInterface interface {
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
 	RegisterResearchCohortController(predictions inferenceREST.InferencePredictionsController) *inferenceREST.ResearchCohortController
+	RegisterReportTemplateController() *reportTemplateREST.ReportTemplateController
 	RegisterLeadRESTCommandController() leadREST.LeadCommandController
 	RegisterOrchestratorRESTController() orchestratorREST.OrchestratorController
 	RegisterOrthancRESTCommandController() orthancREST.OrthancCommandController
@@ -452,6 +456,25 @@ func (k *kernel) RegisterResearchCohortController(predictions inferenceREST.Infe
 		service.Log = recorder
 	}
 	return &inferenceREST.ResearchCohortController{ResearchCohortServiceInterface: service}
+}
+
+// RegisterReportTemplateController wires the report templates. Elements are read
+// from study-service like stored results; model and study access are decided by
+// the stored-results service.
+func (k *kernel) RegisterReportTemplateController() *reportTemplateREST.ReportTemplateController {
+	service := &reportTemplateService.ReportTemplateService{
+		Repository: &reportTemplateRepository.ReportTemplateRepository{PostgresSQLDBHandlerInterface: postgresqlDBHanddler},
+		Elements: &reportTemplateService.StudyServiceElements{
+			BaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
+			OperatorToken: os.Getenv("STUDY_SERVICE_OPERATOR_TOKEN"),
+			Client:        &http.Client{Timeout: 10 * time.Second},
+		},
+		Results: k.inferenceQueryServiceContainer(),
+	}
+	if recorder, ok := predictionsExportLog().(*medlog.Recorder); ok && recorder != nil {
+		service.Audit = recorder
+	}
+	return &reportTemplateREST.ReportTemplateController{Templates: service}
 }
 
 // predictionsExportLog logs JSON Lines exports in MedLog; nil (export

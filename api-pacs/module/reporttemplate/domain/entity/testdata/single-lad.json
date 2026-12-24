@@ -1,0 +1,363 @@
+{
+ "case": {
+  "fr": "Un vaisseau, IVA (ICP)",
+  "en": "Single vessel, LAD (PCI)"
+ },
+ "invented": true,
+ "studyInstanceUID": "1.2.3",
+ "elements": [
+  {
+   "id": "deepcoro-jepa.vessel.left-main",
+   "label": {
+    "fr": "Tronc commun",
+    "en": "Left main"
+   },
+   "kind": "sentence",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Tronc commun : pas de maladie significative.",
+    "en": "Left main: no significant disease."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [],
+   "concept": "coronary_left_main",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.vessel.lad",
+   "label": {
+    "fr": "IVA",
+    "en": "LAD"
+   },
+   "kind": "sentence",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "IVA : IVA moyenne sévère ~90 % ; atteinte légère ailleurs.",
+    "en": "LAD: mid LAD severe ~90%; mild disease elsewhere."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [],
+   "concept": "coronary_lad",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.vessel.lcx",
+   "label": {
+    "fr": "Cx",
+    "en": "LCx"
+   },
+   "kind": "sentence",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Cx : pas de maladie significative.",
+    "en": "LCx: no significant disease."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [],
+   "concept": "coronary_lcx",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.vessel.rca",
+   "label": {
+    "fr": "CD",
+    "en": "RCA"
+   },
+   "kind": "sentence",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "CD : atteinte légère, sans sténose significative.",
+    "en": "RCA: mild disease, no significant stenosis."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [],
+   "concept": "coronary_rca",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.dominance",
+   "label": {
+    "fr": "Dominance",
+    "en": "Dominance"
+   },
+   "kind": "category",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Dominance : droite (classificateur d'angiographie, 7 injections sur 8).",
+    "en": "Dominance: right (angiogram classifier, 7 of 8 runs)."
+   },
+   "sentenceBy": "model",
+   "reason": null,
+   "details": {
+    "rightVotes": 7,
+    "leftVotes": 1,
+    "runs": 8
+   },
+   "cautions": [],
+   "concept": null,
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.lad.physiology",
+   "label": {
+    "fr": "Physiologie prédite de l'IVA (FFR/iFR)",
+    "en": "LAD predicted physiology (FFR/iFR)"
+   },
+   "kind": "category",
+   "unit": null,
+   "state": "not_assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Physiologie prédite de l'IVA (FFR/iFR) : non évalué (aucune valeur dans le résultat).",
+    "en": "LAD predicted physiology (FFR/iFR): not assessed (the result holds no value)."
+   },
+   "sentenceBy": null,
+   "reason": {
+    "code": "value_missing",
+    "fr": "aucune valeur dans le résultat",
+    "en": "the result holds no value"
+   },
+   "details": {},
+   "cautions": [],
+   "concept": "coronary_lad_physiology",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "deepcoro-jepa.occluded-segments",
+   "label": {
+    "fr": "Segments occlus (100 %)",
+    "en": "Occluded segments (100%)"
+   },
+   "kind": "table",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Occlusion (100 %) : aucun signalement de l'IA (ne l'exclut pas).",
+    "en": "Occlusion (100%): not flagged by AI (does not exclude it)."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [
+    {
+     "fr": "Deux occlusions sur trois ne sont pas signalées par ce modèle.",
+     "en": "This model does not flag two occlusions out of three."
+    }
+   ],
+   "concept": null,
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true
+  },
+  {
+   "id": "lvef",
+   "label": {
+    "fr": "FEVG estimée à l'angiographie",
+    "en": "LVEF estimated from the angiogram"
+   },
+   "kind": "number",
+   "unit": "%",
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "FEVG estimée par IA à l'angiographie : ~55 %.",
+    "en": "LVEF estimated by AI from the angiogram: ~55%."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {},
+   "cautions": [],
+   "concept": "lvef",
+   "origin": "model",
+   "source": {
+    "modelName": "CathEF-CLIP",
+    "modelVersion": "1.0.6",
+    "jobId": "invented-CathEF-CLIP",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true,
+   "resolvedFrom": "cathef-clip.lvef",
+   "skipped": [
+    {
+     "id": "echo-sr.lvef",
+     "code": "no_result",
+     "fr": "aucun résultat de echo-sr-measurements pour cet examen",
+     "en": "no echo-sr-measurements result for this exam"
+    },
+    {
+     "id": "echo-calibrated.lvef",
+     "code": "not_in_study_service",
+     "fr": "lecture calibrée calculée par l'agent, non enregistrée dans study-service",
+     "en": "calibrated read computed by the chat agent, not stored in study-service"
+    },
+    {
+     "id": "panecho.lvef",
+     "code": "no_result",
+     "fr": "aucun résultat de PanEcho pour cet examen",
+     "en": "no PanEcho result for this exam"
+    },
+    {
+     "id": "echoalign.lvef",
+     "code": "no_result",
+     "fr": "aucun résultat de EchoAlign pour cet examen",
+     "en": "no EchoAlign result for this exam"
+    }
+   ],
+   "alternatives": []
+  },
+  {
+   "id": "diseased_vessel_count",
+   "label": {
+    "fr": "Nombre de vaisseaux atteints",
+    "en": "Number of diseased vessels"
+   },
+   "kind": "number",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Maladie coronarienne d'un vaisseau (IVA).",
+    "en": "Single-vessel coronary artery disease (LAD)."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {
+    "vessels": [
+     "lad"
+    ],
+    "leftMain": false,
+    "leftMainCounting": "lad_and_lcx",
+    "possibleNotCounted": []
+   },
+   "cautions": [],
+   "concept": "diseased_vessel_count",
+   "origin": "rule",
+   "source": {
+    "modelName": "DeepCORO-JEPA",
+    "modelVersion": "2.2.8",
+    "jobId": "invented-DeepCORO-JEPA",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true,
+   "derivedFrom": [
+    "deepcoro-jepa.vessel.left-main",
+    "deepcoro-jepa.vessel.lad",
+    "deepcoro-jepa.vessel.lcx",
+    "deepcoro-jepa.vessel.rca"
+   ],
+   "rule": {
+    "fr": "Vaisseau atteint : au moins un segment sévère (70 % ou plus ; tronc commun 50 % ou plus) ou occlus, branches comprises, parmi IVA, Cx et CD. Un tronc commun atteint compte comme IVA et Cx, et il est toujours nommé.",
+    "en": "Diseased vessel: at least one segment severe (70% or more; left main 50% or more) or occluded, branches included, among LAD, LCx and RCA. A diseased left main counts as LAD and LCx, and is always named."
+   }
+  },
+  {
+   "id": "syntax_band",
+   "label": {
+    "fr": "Catégorie du score SYNTAX",
+    "en": "SYNTAX score band"
+   },
+   "kind": "category",
+   "unit": null,
+   "state": "assessed",
+   "value": null,
+   "sentence": {
+    "fr": "Score SYNTAX estimé : faible (1 à 22).",
+    "en": "Estimated SYNTAX score: low (1-22)."
+   },
+   "sentenceBy": "registry",
+   "reason": null,
+   "details": {
+    "score": 9.4
+   },
+   "cautions": [],
+   "concept": "syntax_band",
+   "origin": "model",
+   "source": {
+    "modelName": "DeepCORO-SYNTAX",
+    "modelVersion": "6.0.6",
+    "jobId": "invented-DeepCORO-SYNTAX",
+    "completedAt": null
+   },
+   "evidence": "not stated",
+   "research": true,
+   "resolvedFrom": "deepcoro-syntax.band",
+   "skipped": [],
+   "alternatives": []
+  }
+ ]
+}
