@@ -59,11 +59,11 @@ def test_all_six_heads_are_postprocessed_and_reports_use_syntax(service):
             assert preds[f"{name}_argmax"] == 2
     assert preds["syntax_left"] == 0.0
     formatted = service._format_predictions(preds)
-    assert formatted["syntax"]["value"] == 27.7  # 24.5 rescaled
+    assert formatted["syntax"]["value"] == 7.5  # left + right, unchanged up to 10
     assert formatted["totalSource"]["modelHeads"] == {"syntax": 24.5, "syntax_left": 0.0, "syntax_right": 7.5}
-    assert formatted["territory"] == {"left": 0.0, "right": 27.7, "unit": "points"}
+    assert formatted["territory"] == {"left": 0.0, "right": 7.5, "unit": "points"}
     assert formatted["severityHead"]["class"] == "23-32"
-    assert formatted["intermediateToHigh"]["positive"] is True
+    assert formatted["intermediateToHigh"]["positive"] is False
     html = service._render_html(preds, service._recommendations(preds))
     assert "DeepCORO-SYNTAX" in html
     assert "LVEF" not in html

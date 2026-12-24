@@ -34,7 +34,7 @@
       ">=33"
     ],
     "threshold_binary_ge23": 16.979706,
-    "threshold_note": "Operating threshold for SYNTAX>=23 on the CONTINUOUS head. Selected once on the merged validation partition and held fixed for both held-out cohorts.",
+    "threshold_note": "Operating threshold for SYNTAX>=23 on the CONTINUOUS head (syntax). Selected once on the merged validation partition and held fixed for both held-out cohorts. Used for results stored up to 6.0.7; since 6.0.8 the screen is on left + right, see score_recalibration.",
     "score_recalibration": {
       "points": [
         [
@@ -42,15 +42,19 @@
           10.0
         ],
         [
-          16.979706,
+          16.18,
           23.0
         ],
         [
-          33.0,
+          26.38,
           33.0
+        ],
+        [
+          40.0,
+          40.0
         ]
       ],
-      "note": "Scale of the total shown: (score of the continuous head, score shown), straight lines between the points, unchanged below the first and above the last. The middle point is threshold_binary_ge23, so a total is shown as 23 or more exactly when the screen is positive. The first point was chosen on the validation partition (n=340), where any value from 8 to 14 gave the same error; no cut-off for 33 or more was validated, so 33 stays 33."
+      "note": "Scale of the total shown: (syntax_left + syntax_right, score shown), straight lines between the points, unchanged below the first and above the last. All chosen on the validation partition (n=340). 16.18: the sum flags as many studies (72) as the continuous head at 16.98, with the same sensitivity (36/43) and specificity (261/297). 26.38: highest Matthews correlation for a reference of 33 or more (13/18, 310/322); it rests on 18 studies, bootstrap 95% interval 21.5 to 32.5. 10: any value from 8 to 14 gave the same error. 40: just above the highest validation sum (37.1); any value from 35 to 100 gave the same error."
     }
   },
   "syntax_left_category": {

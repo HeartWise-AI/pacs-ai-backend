@@ -2,20 +2,20 @@
   "en": {
     "Summary": {
       "Name": "DeepCORO-SYNTAX",
-      "Description": "DeepCORO-CLIP based estimator of a modified SYNTAX score from a complete multi-view coronary angiography study. The total shown is the network's own total, rescaled so that its screening cut-off is 23.",
+      "Description": "DeepCORO-CLIP based estimator of a modified SYNTAX score from a complete multi-view coronary angiography study. The total shown is left + right, rescaled so that its screening cut-offs for 23 and 33 fall on 23 and 33.",
       "Developed_by": "HeartWise.AI / Montreal Heart Institute",
       "Development_period": "2025-2026",
       "Version": "6.0.8 (CardioSYNTAX v3, 16-segment reference standard)"
     },
     "Mechanism": {
       "Outcome": "Modified SYNTAX score (continuous) and four-class severity",
-      "Output": "syntax: points, the network's total rescaled, with its category (zero / 1-22 / 23-32 / >=33); territory left / right: points, multiplied by one factor so that they add up to the total; totalSource: the unrounded scores of the network and the points of the scale; severityHead: four-class severity",
+      "Output": "syntax: points, left + right rescaled, with its category (zero / 1-22 / 23-32 / >=33); territory left / right: points, multiplied by one factor so that they add up to the total; totalSource: the unrounded scores of the network, their sum and the points of the scale; severityHead: four-class severity",
       "Target_population": "Adults undergoing diagnostic coronary angiography. Not validated in grafted anatomy; prior-CABG studies were excluded from development.",
       "Input_data_source": "Diagnostic coronary angiogram, up to 10 projections per study",
       "Input_data_type": "dicom",
       "Model_type": "Deep Learning (MViT encoder + multiple-instance linear probing)",
       "Supported_DICOM_modalities": "XA",
-      "Score_scale": "Total shown = the network's total x, unchanged up to 10 and from 33; 10 to 16.98 becomes 10 to 23, that is 10 + (x - 10) * 13 / 6.98; 16.98 to 33 becomes 23 to 33, that is 23 + (x - 16.98) * 10 / 16.02 (cut-off 16.979706). A total is shown as 23 or more exactly when the screen for 23 or more is positive."
+      "Score_scale": "Total shown, from s = left + right of the network: s up to 10; 10 + (s - 10) * 13 / 6.18 up to 16.18, shown as 23; 23 + (s - 16.18) * 10 / 10.2 up to 26.38, shown as 33; 33 + (s - 26.38) * 7 / 13.62 up to 40; s from 40. The screen for 23 or more is positive exactly when 23 or more is shown. All points were chosen on the validation set (n=340). The cut-off of 26.38 rests on 18 studies with a reference of 33 or more (bootstrap 95% interval 21.5 to 32.5)."
     },
     "Model_Components": {
       "Model": {
@@ -31,9 +31,9 @@
     "Warnings": {
       "Reference_standard": "The reference is a MODIFIED SYNTAX score (16-segment, segment-based), not a core-laboratory SYNTAX score. It covers 16 of 25 segments, never records severe tortuosity, and captures none of the five total-occlusion sub-modifiers. All omissions are one-directional: the score is biased downward, most in occlusive and multivessel disease.",
       "Validation_status": "No fully external validation. Both development cohorts contributed training data; the second-institution result is held-out internal performance. Manuscript under peer review (EuroIntervention EIJ-D-26-00383).",
-      "Known_bias": "Proportional underestimation persists in complex anatomy. The rescaled total shown does not remove it: +1.3 points for reference scores 1-22, -2.2 for 23-32 and -9.0 for >=33 (test, n=496). Before rescaling, across both held-out cohorts, v6 MAE was 7.4 points with -4.6-point bias for reference scores 23-32 and 10.9 points with -10.2-point bias for reference scores >=33.",
+      "Known_bias": "Total shown, on the test set (n=496): it reads 1.4 points above the reference for reference scores 1-22, and 0.3 below for 23-32 and 6.7 below for >=33. Between 10 and 40 it is higher than the network's estimate (5.5 to 6.8 points at 15 to 27).",
       "Explainability": "No segment-level attribution. Attention weights indicate which projections were used, not which anatomic structures.",
-      "Performance": "Total shown (rescaled), on the test set, which was not used to choose the scale: n=496: MAE 3.87 points (3.44-4.32), bias 0.50 (-0.05-1.05), ICC 0.84 (0.81-0.87); for a reference of 23 or more, sensitivity 0.89 (0.79-0.96), specificity 0.89 (0.86-0.92), positive predictive value 0.49, negative 0.99. CardioSYNTAX n=369: MAE 3.45 (2.98-3.93). MHI n=127: MAE 5.09 (4.20-6.08). Rescaling makes the number agree with the screen but takes it further from the reference: the network's total before rescaling has MAE 3.53 (n=496): CardioSYNTAX n=369: MAE 3.21 (2.77-3.64), bias -0.35 (-0.87-0.17), rho 0.76 (0.71-0.81), ICC 0.86 (0.82-0.89), AUROC >=23 0.97 (0.95-0.99). MHI n=127: MAE 4.47 (3.67-5.30), bias -0.57 (-1.68-0.58), rho 0.81 (0.71-0.88), ICC 0.79 (0.71-0.86), AUROC >=23 0.89 (0.79-0.97). Single training seed; prospective and external validation remain outstanding."
+      "Performance": "Total shown (rescaled), on the test set, which was not used to choose the scale. n=496: MAE 4.06 points (3.62-4.53), bias 0.80 (0.25-1.36), ICC 0.84 (0.80-0.87). Reference of 23 or more: sensitivity 0.89 (0.80-0.96), specificity 0.89 (0.86-0.92); when 23 or more is shown, the reference is 23 or more in 49% (47 of 96). Reference of 33 or more: sensitivity 0.82 (0.64-0.96, 18 of 22), specificity 0.96 (0.94-0.98); when 33 or more is shown, the reference is 33 or more in 49% (18 of 37). CardioSYNTAX n=369: MAE 3.60 (3.12-4.13), sensitivity and specificity for 23 or more 0.91 and 0.93. MHI n=127: MAE 5.41 (4.47-6.47), 0.83 and 0.77; when 23 or more is shown, the reference is 23 or more in 38% (15 of 40). Rescaling takes the number further from the reference: left + right before rescaling has MAE 3.54. Single training seed; prospective and external validation remain outstanding."
     }
   },
   "automaticRunLabels": [

@@ -111,6 +111,7 @@ class Scores(NamedTuple):
     category: float   # gives the category: the total shown (unrounded up to 6.0.6)
     unrounded: float  # the total before rounding
     screening: float  # compared with the screening threshold, unrounded
+    positive: bool    # the screening call; since 6.0.8 it is read from the total shown, as the category is
 
 
 def rounded_sum(left: float, right: float) -> tuple[float, float, float]:
@@ -129,7 +130,7 @@ def rounded_sum(left: float, right: float) -> tuple[float, float, float]:
 
 
 def recalibrated(score: float, points: list) -> float:
-    """The network's total on the scale the report shows: straight lines between the given points (from, to), and the
+    """A score on the scale the report shows: straight lines between the given points (from, to), and the
     score itself below the first and above the last."""
     if score <= points[0][0] or score >= points[-1][0]:
         return score
@@ -151,7 +152,7 @@ def split_total(total: float, left: float, right: float) -> tuple[float, float]:
 # How the total shown was made. A stored result is drawn again the way its version drew it.
 OWN = "own"                    # up to 6.0.6: the network's own total
 SUM = "sum"                    # 6.0.7: left + right
-RECALIBRATED = "recalibrated"  # since 6.0.8: the network's own total, rescaled so that its screening cut-off is 23
+RECALIBRATED = "recalibrated"  # since 6.0.8: left + right, rescaled so that its cut-offs for 23 and 33 are 23 and 33
 
 
 class CustomPredictionService(BasePredictionService):
@@ -245,33 +246,45 @@ class CustomPredictionService(BasePredictionService):
         """The numbers a report shows. The network gives three scores that are trained separately: a total (head `syntax`)
         and the two territories, which do not add up to it.
 
-        The total shown is the network's own, rescaled (`recalibrated`) so that its validated screening cut-off is 23. The
-        number, its category and the screening call are then one and the same decision. The category is read from the
-        number as it is shown, to one decimal, and a total under the cut-off is never shown above 22.9. The territories are
-        rescaled with it, by one factor. `form` gives the numbers of earlier versions.
+        The total shown is left + right, rescaled (`recalibrated`) so that its screening cut-offs for 23 and 33 fall on 23
+        and 33. The number, its category and the screening call are then one and the same decision: the category is read from
+        the number as it is shown, to one decimal, and a sum under a cut-off is never rounded up to it. The territories are
+        rescaled with it, by one factor. The network's separate total decides nothing. `form` gives the numbers of earlier
+        versions.
 
         A head that is missing or not finite raises ValueError: the prediction fails. Counted as 0, a missing side would
         give all the points to the other, and NaN would be in the highest category."""
         if form == OWN:
             own, left, right = (float(preds.get(head, 0.0)) for head in CustomPredictionService.SCORE_HEADS)
-            return Scores(round(own, 1), round(left, 1), round(right, 1), own, own, own)
+            return Scores(round(own, 1), round(left, 1), round(right, 1), own, own, own,
+                          own >= CustomPredictionService._screening_threshold(OWN))
         for head in CustomPredictionService.SCORE_HEADS:
             if preds.get(head) is None or not math.isfinite(preds[head]):
                 raise ValueError(f"The network gave no usable {head} score")
         own, left, right = (float(preds[head]) for head in CustomPredictionService.SCORE_HEADS)
         if form == SUM:
             total, shown_left, shown_right = rounded_sum(left, right)
-            return Scores(total, shown_left, shown_right, total, left + right, max(left + right, own))
-        category = CustomPredictionService._class_mapping["syntax_category"]
-        rescaled = recalibrated(own, category["score_recalibration"]["points"])
+            screening = max(left + right, own)
+            return Scores(total, shown_left, shown_right, total, left + right, screening,
+                          screening >= CustomPredictionService._screening_threshold(SUM))
+        points = CustomPredictionService._class_mapping["syntax_category"]["score_recalibration"]["points"]
+        rescaled = recalibrated(left + right, points)
         total = round(rescaled, 1)
-        if own < category["threshold_binary_ge23"]:
-            total = min(total, 22.9)
-        return Scores(total, *split_total(total, left, right), total, rescaled, own)
+        for cut, shown in points[1:3]:
+            if left + right < cut:
+                total = min(total, round(shown - 0.1, 1))
+        return Scores(total, *split_total(total, left, right), total, left + right, left + right,
+                      total >= points[1][1])
+
+    @staticmethod
+    def _screening_threshold(form: str = RECALIBRATED) -> float:
+        """The cut-off of the screen for 23 or more: on left + right since 6.0.8, on the network's separate total before."""
+        category = CustomPredictionService._class_mapping["syntax_category"]
+        return category["score_recalibration"]["points"][1][0] if form == RECALIBRATED else category["threshold_binary_ge23"]
 
     def _format_predictions(self, preds: dict[str, object], form: str = RECALIBRATED) -> dict[str, object]:
         cm = CustomPredictionService._class_mapping
-        threshold = cm["syntax_category"]["threshold_binary_ge23"]
+        threshold = self._screening_threshold(form)
         labels = cm["syntax_category"]["labels"]
 
         scores = self._scores(preds, form)
@@ -293,27 +306,27 @@ class CustomPredictionService(BasePredictionService):
                                   for i, p in enumerate(cat_probs)} if cat_probs else {},
             },
             "intermediateToHigh": {
-                # the operating threshold was selected once, on the network's own total and on
-                # the validation partition; it is not tuned on test data
-                "positive": bool(scores.screening >= threshold),
+                # selected on the validation partition, not tuned on test data: on left + right since 6.0.8, on the
+                # network's own total before
+                "positive": scores.positive,
                 "threshold": threshold,
                 "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory.",
             },
         }
         if form != OWN:
             source = {"method": "left + right", "note": self.TOTAL_NOTE} if form == SUM else {
-                "method": "recalibrated total", "note": self.RECALIBRATED_NOTE,
+                "method": "recalibrated left + right", "note": self.RECALIBRATED_NOTE, "rawSum": scores.unrounded,
                 "points": [list(point) for point in cm["syntax_category"]["score_recalibration"]["points"]]}
             # what the network gave, unrounded: a stored result is drawn again from these numbers
             formatted["totalSource"] = {**source, "modelHeads": {head: float(preds[head]) for head in self.SCORE_HEADS}}
         return formatted
 
     SCORE_HEADS = ("syntax", "syntax_left", "syntax_right")
-    RECALIBRATED_NOTE = ("The total is modelHeads.syntax, the total the network predicts, on a scale where its screening "
-                         "cut-off is 23: straight lines between the points (from, to), unchanged below the first and above "
-                         "the last. The two territory scores are multiplied by one factor so that they add up to it.")
-    NOT_DIVIDED_EN = "The model gave no points to either territory: the total is not divided."
-    NOT_DIVIDED_FR = "Le modèle n'a donné aucun point à l'un ou l'autre territoire : le total n'est pas réparti."
+    RECALIBRATED_NOTE = ("The total is rawSum, the sum of the two territory scores of the network, on a scale where its screening "
+                         "cut-offs for 23 and 33 fall on 23 and 33: straight lines between the points (from, to), unchanged "
+                         "below the first and above the last. Left and right are multiplied by one factor so that they add up "
+                         "to it. The screen is on the same sum. modelHeads.syntax, the total the network predicts "
+                         "separately, decides nothing.")
     # 6.0.7
     TOTAL_NOTE = ("The total and its category are the sum of the two territory scores. modelHeads.syntax is the total "
                   "the network predicts separately: it counts only for the screening threshold, and is shown only when it "
@@ -328,17 +341,18 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def _screening_sentence(scores: Scores, lang: str | None = None, form: str = RECALIBRATED) -> str:
-        """The screening call, with the network's total and the cut-off it is compared with. 6.0.7 gave a reason whenever
+        """The screening call, with the sum before rescaling and the cut-off it is compared with. 6.0.7 gave a reason whenever
         the total it showed did not give the call: the threshold is below 23, the network's separate total may reach it
         alone, and 17.0 may be 16.96 before rounding."""
-        threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
-        positive = scores.screening >= threshold
+        threshold = CustomPredictionService._screening_threshold(form)
+        positive = scores.positive
         en, fr = f"cut-off {threshold:.2f}", f"seuil {threshold:.2f}"
         if form == RECALIBRATED:
             shown = f"{scores.screening:.1f}"
             if not positive and float(shown) >= threshold:
                 shown = f"{math.floor(scores.screening * 100) / 100:.2f}"  # not rounded up to the cut-off
-            en, fr = f"model's total {shown}, {en}", f"total du modèle : {shown} ; {fr}"
+            en = f"left + right before rescaling {shown}, {en}"
+            fr = f"gauche + droite avant recalibrage : {shown} ; {fr}"
         elif positive and scores.unrounded < threshold:
             en = f"model's separate total {scores.screening:.1f}, {en}"
             fr = f"total distinct du modèle : {scores.screening:.1f} ; {fr}"
@@ -358,8 +372,6 @@ class CustomPredictionService(BasePredictionService):
         if form == OWN:
             return f"{head}left {scores.left}, right {scores.right}"
         screening = self._screening_sentence(scores, form=form)
-        if form == RECALIBRATED and scores.total != round(scores.left + scores.right, 1):
-            return f"{head}rescaled total | {screening}"
         total = "total" if form == SUM else "rescaled total"
         return f"{head}{total} = left {scores.left} + right {scores.right} | {screening}"
 
@@ -370,13 +382,13 @@ class CustomPredictionService(BasePredictionService):
     def _recommendations(self, preds: dict[str, object], form: str = RECALIBRATED) -> dict[str, object]:
         """The paragraph under the badge: the category of the score, then how to use the estimate."""
         scores = self._scores(preds, form)
-        threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
+        threshold = self._screening_threshold(form)
         band_idx, band = self._band(scores.category)
         # The viewer cuts a paragraph after 400 characters without tags.
         title_en, title_fr = (
             ("Estimated modified SYNTAX", "Score SYNTAX modifié estimé à") if form == OWN else
             ("Estimated modified SYNTAX = left + right =", "SYNTAX modifié = gauche + droite =") if form == SUM else
-            ("Estimated modified SYNTAX, rescaled:", "SYNTAX modifié estimé, recalibré :"))
+            ("Estimated modified SYNTAX, rescaled:", "SYNTAX modifié recalibré :"))
         head_en = (f"<strong>{title_en} {scores.total:.1f} points ({band}).</strong> "
                    f"In the {self.CATEGORY_EN[band_idx]} category. ")
         head_fr = (f"<strong>{title_fr} {scores.total:.1f} points ({band}).</strong> "
@@ -385,7 +397,7 @@ class CustomPredictionService(BasePredictionService):
         if form != OWN:
             head_en += f"{self._screening_sentence(scores, form=form)}. "
             head_fr += f"{self._screening_sentence(scores, 'fr', form)}. "
-            if form == RECALIBRATED and scores.screening >= threshold:
+            if form == RECALIBRATED and scores.positive:
                 return {
                     "en": (
                         f"{head_en}Confirm the score against the images before any decision, and refer to the Heart Team "
@@ -395,10 +407,10 @@ class CustomPredictionService(BasePredictionService):
                     "fr": (
                         f"{head_fr}Confirmer sur les images avant toute décision ; si confirmé, référer à "
                         "l'équipe cardiaque. Aide au triage : dans l'ensemble de test, la moitié des résultats de 23 ou "
-                        "plus avaient un score de référence sous 23."
+                        "plus avaient une référence sous 23."
                     ),
                 }
-            if scores.screening >= threshold:
+            if scores.positive:
                 return {
                     "en": (
                         f"{head_en}Confirm the score against the images before any decision, and refer to the Heart Team "
@@ -424,7 +436,7 @@ class CustomPredictionService(BasePredictionService):
                 ),
             }
         # Up to 6.0.6: a stored result is recognised by this exact text.
-        if scores.screening >= threshold:
+        if scores.positive:
             return {
                 "en": (
                     f"{head_en}Confirm the score against the images before it informs any decision, and refer to "
@@ -497,17 +509,17 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def _recalibration_sentence(lang: str | None = None) -> str:
-        """How the total shown is made from the network's, and what that costs."""
-        (low, _), (cut, shown), (high, _) = \
+        """How the total shown is made, and what that costs."""
+        (low, _), (cut, _), (high, _), (top, _) = \
             CustomPredictionService._class_mapping["syntax_category"]["score_recalibration"]["points"]
         if lang == "fr":
             return french_text(
-                f"Score recalibré : le total du modèle est inchangé jusqu'à {low:g} et à partir de {high:g}, et son seuil de "
-                f"dépistage de {cut:.2f} est affiché comme {shown:g}, avec des droites entre ces points. Entre {low:g} et "
-                f"{high:g}, le score affiché est donc plus élevé que l'estimation du modèle.")
-        return (f"Rescaled score: the model's total is unchanged up to {low:g} and from {high:g}, and its screening cut-off of "
-                f"{cut:.2f} is shown as {shown:g}, with straight lines between. Between {low:g} and {high:g} the score shown is "
-                "therefore higher than the model's estimate.")
+                f"Score recalibré pour que les seuils de dépistage de 23 et de 33 ({cut:.2f} et {high:.2f}) tombent sur 23 et 33 : "
+                f"entre {low:g} et {top:g}, il est plus élevé que l'estimation du modèle. Le seuil de 33 est incertain : il "
+                "repose sur 18 examens.")
+        return (f"Score rescaled so that the screening cut-offs for 23 and 33 ({cut:.2f} and {high:.2f}) fall on 23 and 33: between "
+                f"{low:g} and {top:g} it is higher than the model's estimate. The cut-off for 33 is uncertain: it rests on 18 "
+                "studies.")
 
     # -- HTML report -----------------------------------------------------
 
@@ -527,11 +539,11 @@ class CustomPredictionService(BasePredictionService):
                      form: str = RECALIBRATED) -> str:
         say = lambda en, fr: fr if lang == "fr" else en
         cm = CustomPredictionService._class_mapping
-        threshold = cm["syntax_category"]["threshold_binary_ge23"]
+        threshold = self._screening_threshold(form)
         scores = self._scores(preds, form)
         band_idx, band = self._band(scores.category)
         band = say(band, self.BAND_FR[band_idx])
-        flagged = scores.screening >= threshold
+        flagged = scores.positive
         # The badge is the category of the score. The screening threshold is below 23 points, so a score can be
         # above it and still be in the low category: it gets its own line and never names a category.
         badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
@@ -551,8 +563,6 @@ class CustomPredictionService(BasePredictionService):
             note = say(self.NOT_EVALUATED_EN, self.NOT_EVALUATED_FR)
             if form == RECALIBRATED:
                 note = self._recalibration_sentence(lang)
-                if scores.total != round(scores.left + scores.right, 1):
-                    line = say(self.NOT_DIVIDED_EN, self.NOT_DIVIDED_FR)
             addition = f"""
  <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{line}\
 <br><span style="font-size:13px;">{note} \

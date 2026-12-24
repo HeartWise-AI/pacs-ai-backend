@@ -193,18 +193,18 @@ BANDS = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")
 
 
 @pytest.mark.parametrize("score, shown, band, screening, color", [
-    (0.0, 0.0, "Zero", "negative (model's total 0.0, cut-off 16.98)", "#27ae60"),
-    (0.44, 0.4, "Zero", "negative (model's total 0.4, cut-off 16.98)", "#27ae60"),
-    (0.49, 0.5, "Low (1-22)", "negative (model's total 0.5, cut-off 16.98)", "#27ae60"),  # that of the number shown
-    (cases.THRESHOLD - 1e-6, 22.9, "Low (1-22)", "negative (model's total 16.97, cut-off 16.98)", "#27ae60"),
-    (cases.THRESHOLD, 23.0, "Intermediate (23-32)", "positive (model's total 17.0, cut-off 16.98)", "#c0392b"),
-    (22.9, 26.7, "Intermediate (23-32)", "positive (model's total 22.9, cut-off 16.98)", "#c0392b"),
-    (32.8, 32.9, "Intermediate (23-32)", "positive (model's total 32.8, cut-off 16.98)", "#c0392b"),
-    (33.0, 33.0, "High (>=33)", "positive (model's total 33.0, cut-off 16.98)", "#c0392b"),
-    (61.2, 61.2, "High (>=33)", "positive (model's total 61.2, cut-off 16.98)", "#c0392b"),
+    (0.0, 0.0, "Zero", "negative (left + right before rescaling 0.0, cut-off 16.18)", "#27ae60"),
+    (0.44, 0.4, "Zero", "negative (left + right before rescaling 0.4, cut-off 16.18)", "#27ae60"),
+    (0.49, 0.5, "Low (1-22)", "negative (left + right before rescaling 0.5, cut-off 16.18)", "#27ae60"),
+    (16.18 - 1e-6, 22.9, "Low (1-22)", "negative (left + right before rescaling 16.17, cut-off 16.18)", "#27ae60"),
+    (16.18, 23.0, "Intermediate (23-32)", "positive (left + right before rescaling 16.2, cut-off 16.18)", "#c0392b"),
+    (20.0, 26.7, "Intermediate (23-32)", "positive (left + right before rescaling 20.0, cut-off 16.18)", "#c0392b"),
+    (26.38 - 1e-6, 32.9, "Intermediate (23-32)", "positive (left + right before rescaling 26.4, cut-off 16.18)", "#c0392b"),
+    (26.38, 33.0, "High (>=33)", "positive (left + right before rescaling 26.4, cut-off 16.18)", "#c0392b"),
+    (61.2, 61.2, "High (>=33)", "positive (left + right before rescaling 61.2, cut-off 16.18)", "#c0392b"),
 ])
 def test_badge_is_the_category_of_the_score(service, score, shown, band, screening, color):
-    preds = cases._preds(score, 3.0, 1.0, cases.SEVERITY[0])
+    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])
     stored = _live_json(service, preds)
     assert stored["predictions"]["syntax"]["band"] == band and stored["predictions"]["syntax"]["value"] == shown
     for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
@@ -235,8 +235,10 @@ def test_summary_says_only_the_category(service, score, en, fr):
     preds = cases._preds(score, score, 0.0, cases.SEVERITY[0])
     recommendations = service._recommendations(preds)
     category_en, category_fr = en.split(". ")[0], fr.split(". ")[0]
-    if score == 20.0:  # at or above the cut-off: shown as 24.9
+    if score == 20.0:  # shown as 26.7
         category_en, category_fr = "In the intermediate category", "Dans la catégorie intermédiaire"
+    if score == 27.0:  # shown as 33.3
+        category_en, category_fr = "In the high category", "Dans la catégorie élevée"
     assert recommendations["en"].split("</strong> ")[1].startswith(f"{category_en}. Screening for a score of 23 or more: ")
     assert recommendations["fr"].split("</strong> ")[1].startswith(f"{category_fr}. Dépistage d'un score de 23 ou plus : ")
     before = service._recommendations(cases._preds(score, 0.0, 0.0, cases.SEVERITY[0]), form="own")  # up to 6.0.6

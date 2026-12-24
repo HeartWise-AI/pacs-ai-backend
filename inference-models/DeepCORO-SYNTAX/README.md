@@ -11,56 +11,61 @@ service is derived from.
 
 | Head | Type | Meaning |
 |---|---|---|
-| `syntax` | regression | Global modified SYNTAX score, points. Rescaled for the total shown, see below |
+| `syntax` | regression | Global modified SYNTAX score, points. Not shown since 6.0.7, see below |
 | `syntax_left` / `syntax_right` | regression | Territory scores, points |
 | `syntax_category` | 4-class | zero / 1-22 / 23-32 / >=33 |
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
 
-**The total shown is the network's total, rescaled** (since 6.0.8) so that its screening cut-off is 23. The scale is in
-`models/class_mapping.json` (`score_recalibration.points`), straight lines between three points:
+**The total shown is left + right, rescaled** (since 6.0.8) so that its screening cut-offs for 23 and 33 fall on 23 and 33.
+The scale is in `models/class_mapping.json` (`score_recalibration.points`), straight lines between four points:
 
-| Network's total `x` | Total shown |
+| `s` = left + right of the network | Total shown |
 |---|---|
-| up to 10 | `x` |
-| 10 to 16.98 | 10 to 23: `10 + (x - 10) * 13 / 6.979706` |
-| 16.98 to 33 | 23 to 33: `23 + (x - 16.979706) * 10 / 16.020294` |
-| 33 or more | `x` |
+| up to 10 | `s` |
+| 10 to 16.18 | 10 to 23: `10 + (s - 10) * 13 / 6.18` |
+| 16.18 to 26.38 | 23 to 33: `23 + (s - 16.18) * 10 / 10.2` |
+| 26.38 to 40 | 33 to 40: `33 + (s - 26.38) * 7 / 13.62` |
+| 40 or more | `s` |
 
-It never decreases and never lowers a score. The number, its category and the >=23 screening call are therefore one decision:
-23 or more is shown exactly when the screen is positive (a total just under the cut-off is shown as 22.9, never rounded up to
-23.0). The category is read from the number shown. The screening call is that of 6.0.6: the territories do not count for it.
-`syntax_left` and `syntax_right` are multiplied by one factor per study so that the printed numbers add up to the total; when
-both are 0 the total is not divided, and the report says so. `predictions.totalSource.modelHeads` keeps the three unrounded
-head values.
+It never decreases and never lowers a score. The number, its category and the >=23 screening call are one decision: the
+category and the call are read from the rounded number shown, and a sum under a cut-off is shown as 22.9 or 32.9 at most,
+never rounded up to 23.0 or 33.0. `syntax_left` and `syntax_right` are multiplied by one factor per study so that the
+printed numbers add up to the total. `predictions.totalSource` keeps the three unrounded head values, their raw sum and the
+scale. The `syntax` head decides nothing any more: the screen, which was on it up to 6.0.7, is on the sum.
 
-6.0.7 showed the sum of the two territories. The screen was still decided on the network's total, so no scale of the sum can
-follow it.
+All points were chosen on the validation partition (n=340):
+
+- **16.18 for 23**: the sum then flags as many studies (72) as the `syntax` head at its cut-off of 16.98, with the same
+  sensitivity (36/43) and specificity (261/297). It is the middle of the gap between the 72nd and 73rd highest sums.
+- **26.38 for 33**: the cut-off with the highest Matthews correlation for a reference of 33 or more (13/18, 310/322). **It
+  rests on 18 studies**; the bootstrap 95% interval is 21.5 to 32.5.
+- **10**: any value from 8 to 14 gave the same error.
+- **40**, where the score is again the network's own: just above the highest validation sum (37.1). The data do not settle
+  the upper end: any value from 35 to 100 gave the same error. This one adds the least to the highest scores.
 
 A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
 one was, the report cannot be relied on, and says this under the sum.
 
-The operating threshold for SYNTAX >=23 on the continuous head is **16.98** (`16.979706`),
-selected once on the merged validation partition and held fixed for both held-out cohorts — it
-is not tuned on test data. It lives in `models/class_mapping.json`.
+The threshold of the `syntax` head for SYNTAX >=23, **16.98** (`16.979706`, `threshold_binary_ge23`), was selected once on
+the merged validation partition. It is used only to draw results stored by 6.0.0 to 6.0.7.
 
 ## Performance
 
-The scale costs accuracy. Its lower point was chosen on the validation partition (n=340); on the test partition (n=496),
-which was used only to report:
+The scale costs accuracy. On the test partition (n=496), which was not used to choose it:
 
-| Test, both cohorts | Network's total | Total shown |
+| Test, both cohorts | Left + right of the network | Total shown |
 |---|---|---|
-| MAE (points) | 3.53 | 3.87 (95% CI 3.44-4.32) |
-| Bias, reference 0 / 1-22 / 23-32 / >=33 | +1.0 / -0.2 / -4.6 / -10.2 | +1.0 / +1.3 / -2.2 / -9.0 |
-| Sensitivity, specificity of "23 or more" shown | 0.70, 0.97 | 0.89, 0.89 (those of the screen) |
-| Reference is 23 or more when 23 or more is shown | 0.74 | 0.49 |
+| MAE (points) | 3.54 | 4.06 (95% CI 3.62-4.53) |
+| Bias, reference 0 / 1-22 / 23-32 / >=33 | +1.0 / -0.6 / -5.1 / -10.7 | +1.0 / +1.4 / -0.3 / -6.7 |
+| >=23 shown: sensitivity, specificity | 0.66, 0.97 | 0.89 (0.80-0.96), 0.89 (0.86-0.92) |
+| >=23 shown: reference is >=23 | 0.73 | 0.49 (47/96) |
+| >=33 shown: sensitivity, specificity | 0.45, 1.00 | 0.82 (0.64-0.96), 0.96 (0.94-0.98) |
+| >=33 shown: reference is >=33 | 0.83 (10/12) | 0.49 (18/37) |
 
-The network's total is not too low for a given prediction: totals of 17 to 23 have a mean reference of 18.7 and one in four
-is 23 or more (validation and test, n=72). The cut-off is below 23 to miss fewer of them. No cut-off for 33 or more was
-validated, so 33 stays 33.
+By cohort, MAE of the total shown is 3.60 (3.12-4.13) for CardioSYNTAX and 5.41 (4.47-6.47) for MHI.
 
-The figures below are for the network's total, before the scale.
+The figures below are for the `syntax` head, which is no longer shown.
 
 | | CardioSYNTAX (n=369) | MHI held-out (n=127) |
 |---|---|---|
@@ -180,12 +185,13 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 
 ## Changelog
 
-- 6.0.8: the total is the network's own total again, rescaled so that the screening cut-off of 16.98 is 23 (unchanged up to 10
-  and from 33), and the two territories are multiplied by one factor so that they add up to it. The report could show
-  "Low (1-22)" beside a positive screen; the number, the category and the screen now always agree. **Scores and categories
-  change** for new results: a total between 10 and 33 is higher than the model's estimate. Weights, threshold and the
-  screening call of 6.0.6 do not change. The report and `predictions.totalSource` give the scale. Results stored by 6.0.0 to
-  6.0.7 keep their numbers and their page, byte for byte. Versions before 6.0.8 refuse results stored by 6.0.8.
+- 6.0.8: the total is left + right, rescaled so that its screening cut-offs for 23 and 33 (16.18 and 26.38) fall on 23 and
+  33, unchanged up to 10 and from 40; left and right are multiplied by one factor so that they add up to it. The report could
+  show "Low (1-22)" beside a positive screen; the number, the category and the screen now always agree. **Scores and
+  categories change** for new results: a total between 10 and 40 is higher than the model's estimate. The screen is now on
+  left + right and no longer on the separate total. The weights do not change. The report and `predictions.totalSource` give
+  the scale. Results stored by 6.0.0 to 6.0.7 keep their numbers and their page, byte for byte. Versions before 6.0.8 refuse
+  results stored by 6.0.8.
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
   the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
   ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new
