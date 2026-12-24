@@ -34,7 +34,24 @@
       ">=33"
     ],
     "threshold_binary_ge23": 16.979706,
-    "threshold_note": "Operating threshold for SYNTAX>=23 on the CONTINUOUS head. Selected once on the merged validation partition and held fixed for both held-out cohorts."
+    "threshold_note": "Operating threshold for SYNTAX>=23 on the CONTINUOUS head. Selected once on the merged validation partition and held fixed for both held-out cohorts.",
+    "score_recalibration": {
+      "points": [
+        [
+          10.0,
+          10.0
+        ],
+        [
+          16.979706,
+          23.0
+        ],
+        [
+          33.0,
+          33.0
+        ]
+      ],
+      "note": "Scale of the total shown: (score of the continuous head, score shown), straight lines between the points, unchanged below the first and above the last. The middle point is threshold_binary_ge23, so a total is shown as 23 or more exactly when the screen is positive. The first point was chosen on the validation partition (n=340), where any value from 8 to 14 gave the same error; no cut-off for 33 or more was validated, so 33 stays 33."
+    }
   },
   "syntax_left_category": {
     "head_dim": 4,

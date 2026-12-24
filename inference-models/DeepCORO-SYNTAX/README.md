@@ -11,25 +11,34 @@ service is derived from.
 
 | Head | Type | Meaning |
 |---|---|---|
-| `syntax` | regression | Global modified SYNTAX score, points. Since 6.0.7 not the total shown, see below |
+| `syntax` | regression | Global modified SYNTAX score, points. Rescaled for the total shown, see below |
 | `syntax_left` / `syntax_right` | regression | Territory scores, points |
 | `syntax_category` | 4-class | zero / 1-22 / 23-32 / >=33 |
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
 
-**The total shown is left + right** (since 6.0.7). The three regression heads are trained separately, so the `syntax` head
-is not the sum of the other two. `predictions.syntax` (value and category) is `syntax_left + syntax_right`, each clamped at
-zero, summed unrounded and rounded once to one decimal. When the two rounded territories miss that total by 0.1, one of
-them moves by 0.1, so the printed numbers always add up. The category is read from that rounded total, the number shown: a
-sum of 22.94 is 22.9 and low, 22.96 is 23.0 and intermediate. `predictions.totalSource.modelHeads` keeps the three unrounded
-head values. The >=23 screening call is positive when the `syntax` head **or** the unrounded sum reaches the threshold: the
-threshold was selected on the head, and a total of 23 or more must not read as below it. Each text that gives the call gives
-the cut-off, and the reason when the total shown does not explain it: the cut-off is below 23, only the separate total
-reaches it (that value is then shown), or the sum was under it before rounding.
+**The total shown is the network's total, rescaled** (since 6.0.8) so that its screening cut-off is 23. The scale is in
+`models/class_mapping.json` (`score_recalibration.points`), straight lines between three points:
+
+| Network's total `x` | Total shown |
+|---|---|
+| up to 10 | `x` |
+| 10 to 16.98 | 10 to 23: `10 + (x - 10) * 13 / 6.979706` |
+| 16.98 to 33 | 23 to 33: `23 + (x - 16.979706) * 10 / 16.020294` |
+| 33 or more | `x` |
+
+It never decreases and never lowers a score. The number, its category and the >=23 screening call are therefore one decision:
+23 or more is shown exactly when the screen is positive (a total just under the cut-off is shown as 22.9, never rounded up to
+23.0). The category is read from the number shown. The screening call is that of 6.0.6: the territories do not count for it.
+`syntax_left` and `syntax_right` are multiplied by one factor per study so that the printed numbers add up to the total; when
+both are 0 the total is not divided, and the report says so. `predictions.totalSource.modelHeads` keeps the three unrounded
+head values.
+
+6.0.7 showed the sum of the two territories. The screen was still decided on the network's total, so no scale of the sum can
+follow it.
 
 A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
-one was, the other score has no basis and neither has the total. The report says this under the sum, and that the sum has not
-been evaluated against the reference score.
+one was, the report cannot be relied on, and says this under the sum.
 
 The operating threshold for SYNTAX >=23 on the continuous head is **16.98** (`16.979706`),
 selected once on the merged validation partition and held fixed for both held-out cohorts — it
@@ -37,10 +46,21 @@ is not tuned on test data. It lives in `models/class_mapping.json`.
 
 ## Performance
 
-These figures are for the `syntax` head. **The sum of the territories has not been evaluated**: the published test results
-hold no territory metrics and no per-study predictions. In the reference scorer (`scoring/score_syntax_v4.py`, last lines of
-`score_label`) the global score is right + left + the number of segments with diffuse disease, so the sum leaves those points
-out and can be expected to read lower than the reference in diffuse disease.
+The scale costs accuracy. Its lower point was chosen on the validation partition (n=340); on the test partition (n=496),
+which was used only to report:
+
+| Test, both cohorts | Network's total | Total shown |
+|---|---|---|
+| MAE (points) | 3.53 | 3.87 (95% CI 3.44-4.32) |
+| Bias, reference 0 / 1-22 / 23-32 / >=33 | +1.0 / -0.2 / -4.6 / -10.2 | +1.0 / +1.3 / -2.2 / -9.0 |
+| Sensitivity, specificity of "23 or more" shown | 0.70, 0.97 | 0.89, 0.89 (those of the screen) |
+| Reference is 23 or more when 23 or more is shown | 0.74 | 0.49 |
+
+The network's total is not too low for a given prediction: totals of 17 to 23 have a mean reference of 18.7 and one in four
+is 23 or more (validation and test, n=72). The cut-off is below 23 to miss fewer of them. No cut-off for 33 or more was
+validated, so 33 stays 33.
+
+The figures below are for the network's total, before the scale.
 
 | | CardioSYNTAX (n=369) | MHI held-out (n=127) |
 |---|---|---|
@@ -154,12 +174,18 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version, or 6.0.0 to 6.0.6, writes for those numbers (an edited recommendation, a result
+text are not what this model version, or 6.0.0 to 6.0.7, writes for those numbers (an edited recommendation, a result
 of another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
 64 KB is refused with 413.
 
 ## Changelog
 
+- 6.0.8: the total is the network's own total again, rescaled so that the screening cut-off of 16.98 is 23 (unchanged up to 10
+  and from 33), and the two territories are multiplied by one factor so that they add up to it. The report could show
+  "Low (1-22)" beside a positive screen; the number, the category and the screen now always agree. **Scores and categories
+  change** for new results: a total between 10 and 33 is higher than the model's estimate. Weights, threshold and the
+  screening call of 6.0.6 do not change. The report and `predictions.totalSource` give the scale. Results stored by 6.0.0 to
+  6.0.7 keep their numbers and their page, byte for byte. Versions before 6.0.8 refuse results stored by 6.0.8.
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
   the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
   ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new
