@@ -418,7 +418,7 @@ class CustomPredictionService(BasePredictionService):
         warning = say(self.WARNING_EN, self.WARNING_FR)
         # Not on the page of a result of 6.0.6 or before: its total is not the sum.
         addition = "" if own_total else f"""
- <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right", "Total = gauche + droite")}: \
+ <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right:", "Total = gauche + droite :")} \
 {points(scores.left)} + {points(scores.right)} = {points(scores.total)}\
 <br><span style="font-size:13px;">{say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
 

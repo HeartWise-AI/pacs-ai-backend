@@ -53,7 +53,7 @@ def test_the_reported_case_adds_up(service):
     assert "= gauche + droite = 2.3 points" in stored["modelRecommendations"]["fr"]
     english, french = (CustomPredictionService.report_html(stored, lang) for lang in ("en", "fr"))
     assert "Total = left + right: 1.4 + 0.9 = 2.3<" in english
-    assert "Total = gauche + droite: 1,4 + 0,9 = 2,3<" in french
+    assert "Total = gauche + droite : 1,4 + 0,9 = 2,3<" in french
     assert "2.8" not in english and "2,8" not in french
 
 
