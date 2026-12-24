@@ -47,27 +47,39 @@ The encoder runs **at most twice per study**:
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
 
-**What 2.2.9 changes against 2.2.8:** words only (asked for by the principal investigator, 2026-12-23). Same weights,
-thresholds, probabilities, flags, states and shown percentages.
+**What 2.2.10 changes against 2.2.8:** words and drawing only (owner decision, 2026-12-24). Same weights (same
+`weightsSha256`), thresholds, probabilities, flags, states and shown percentages. 2.2.9 was merged but never deployed; 2.2.10
+replaces its bands and keeps its FFR/iFR line.
 
-- **Bands** (final reading rules fr5) of a segment that is not flagged. The word follows the number the reader sees, the
-  shown % rounded to the nearest 10:
+- **One scale** (final reading rules fr6), on the exact `display_pct`:
 
-  | Word | Reads | `display_pct` | Up to 2.2.8 |
+  | `display_pct` | Word | `display_severity` | Up to 2.2.8 (not flagged) |
   |---|---|---|---|
-  | mild · légère | ~10% to ~40% | 1-44 (left main 1-49, at most "~45%") | mild below 30, moderate 30-49 |
-  | moderate · modérée | ~50% to ~65% | 45-69 | moderate up to 49, intermediate 50-69 |
-  | severe · sévère | from ~70%, left main from ~50% | ≥ 70, left main ≥ 50 | the same |
+  | 0 | normal | `normal` | the same |
+  | 1-29 | mild · légère | `mild` | mild |
+  | 30-49 | mild to moderate · légère à modérée | `mild_to_moderate` | moderate |
+  | 50-69 | moderate · modérée | `moderate` | intermediate |
+  | 70-89 | severe · sévère | `severe` | severe |
+  | 90-99 | critical · critique | `critical` | critical |
+  | 100, occluded | occluded · occluse | `occluded` | the same |
 
-  A segment that is not severe never shows "~70%" (left main "~50%"): 65-69% reads "~65%". A mild segment shown from
-  30% is still named ("mid RCA mild ~40%"), below 30% it stays "mild disease elsewhere".
-- **45-49% reads "moderate ~50%"** (owner decision, 2026-12-24): the band follows the number displayed, not the exact %. The
-  exact % stays in the hover text and the segment detail. The left main is mild there ("~45%"), its severe starts at 50%.
-- `segments.<segment>.display_severity` holds the word. A flagged lesion shown below 70% (left main 50%) is `possible`: its
-  words ("moderate to severe" from 30%, "mild to moderate" below) are the same in the final reading, the table, the hover
-  text and the segment detail. `display_category` keeps its bins of 1.4.0, because other programs read it: the chat chooses
-  the lesions it lists with it and also prints it, so until it reads `display_severity` it says "moderate" at 30-49% and
-  "intermediate" at 50-69%, where the report says mild and moderate.
+  **Left main:** below 50% as above; 50-89% significant · significatif (`severe`; it read severe from 70%); 90-99%
+  critical (`critical`).
+- **The printed number never crosses a limit.** It is the nearest 10 (half up, at least 10), or the multiple of 5 below the
+  next limit when the nearest 10 would reach that limit: 28% reads "~25%", 47% "~45%", 68% "~65%", 88% "~85%", 99% "~95%".
+  For the left main 70% is not a limit, so 68% reads "significant ~70%". The hover text and the segment detail give the exact %.
+- **Low end, as before:** 0% reads normal; 1-9% reads "~10%"; segments below 30% that are not flagged are summed up as "mild
+  disease elsewhere" and are not named.
+- **A lesion the model flags but shows below 70%** (left main 50%) follows the same scale and keeps a flag: "mid LCx mild to
+  moderate ~40% (flagged by the model, to verify)" · "(signalée par le modèle, à vérifier)". It read "moderate to severe" from 30%
+  and "mild to moderate" below. It is always named, amber with a dashed border, with a "Flagged" chip in the table, and in
+  the "Possible significant lesion" list of the diagnosis. Shown 0%, it reads "mild ~10%", never normal.
+- **Colours** are those of 2.2.8: yellow (amber) for 1-69%, red for severe, critical, occluded and the left main from 50%.
+  "Critical" has the red of severe and its own word. In the segment detail the % itself is grey (mild), dark yellow (mild
+  to moderate), amber (moderate) or red.
+- **Stored fields.** `display_severity` holds the word of every displayed segment, flagged or not; `display_state`
+  `possible` is the mark of a flagged lesion. `display_pct` stays the exact %, `display_category` keeps its bins of 1.4.0
+  (moderate 30-49, intermediate 50-69) for older readers.
 - **Predicted FFR/iFR has its own line.** It opened the LAD line with "severe by predicted FFR …" and made it red, even
   with no severe LAD segment. The LAD line now gives the stenoses only, in words and colour, like the LCx and RCA lines.
   After the vessel lines: "Predicted physiology (LAD): predicted FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD;
@@ -86,15 +98,14 @@ thresholds, probabilities, flags, states and shown percentages.
     under the segment table.
   - Stored in `final_reading.physiology`. It is not one of the `final_reading.lines`, so code that counts vessels or takes
     the worst colour does not see it. `final_reading.en` and `.fr` and the diagnosis include it.
-- Unchanged: severe, critical, left main "significant", occluded and the possible significant lesion ("moderate to
-  severe" from 30%, "mild to moderate" below).
 - Results stored by 2.2.8 or earlier keep their text and render byte for byte as before
   (`tests/test_reading_bands.py`), with the FFR/iFR phrase on the LAD line. The stored text of new
-  results differs from 2.2.8, so 2.2.9 does not declare `provenance.sameOutputsAs`.
-- **Rollback to 2.2.8.** 2.2.8 does not know rules fr5: its `/inference/render-report` answers 422 `INVALID_RESULT` to a
-  result stored by 2.2.9, so the viewer cannot draw that report. The stored result is not changed or lost, and its text can
+  results differs from 2.2.8, so 2.2.10 does not declare `provenance.sameOutputsAs`.
+- Results with the rules of 2.2.9 (fr5) are refused, as those of fr4 are: 2.2.9 was never deployed, so none is stored.
+- **Rollback to 2.2.8.** 2.2.8 does not know rules fr6: its `/inference/render-report` answers 422 `INVALID_RESULT` to a
+  result stored by 2.2.10, so the viewer cannot draw that report. The stored result is not changed or lost, and its text can
   still be read. Nothing has to be migrated: run those studies again with 2.2.8 if their report is needed, or go back to
-  2.2.9, which draws the results of both. Results stored by 2.2.8 or earlier are not affected.
+  2.2.10, which draws the results of both. Results stored by 2.2.8 or earlier are not affected.
 
 **What 2.2.4 changes against 2.2.3:** display and wording only (asked for by the principal investigator, 2026-11-30:
 "way too much text and data"). Same weights, thresholds, probabilities, flags, shown percentages and states.
@@ -402,7 +413,7 @@ so a stored result renders with its pictures; 1.2.0 results render with a note i
 
 `?language=en` or `?language=fr` (2.2.8) gives the report of a 2.2.4 or later result in that language only. Without it the
 report is in English and French, as before. An older result has no French page and keeps its own page whatever
-the language. The French page says CTO; the stored French text of 2.2.4 to 2.2.9 says OTC and is not changed. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
+the language. The French page says CTO; the stored French text of 2.2.4 and later says OTC and is not changed. The drawing is in `coronary_report.py` and `final_reading.py`; copy both to
 `DeepCoro_CLIP/generic` after a change (`scripts/tests/test_coronary_report_copies.py`).
 
 **What 1.2.0 changes against 1.1.1:** same weights, thresholds and JSON values. The HTML report
@@ -475,8 +486,9 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `stenosis_pct`: estimated % diameter stenosis (the model estimate, pulled toward the mean).
     - `display_pct`, `display_category` (1.4.0 on): the % the report shows and its category (`normal`, `mild` < 30,
       `moderate` 30-49, `intermediate` 50-69, `severe` ≥ 70, `occluded` for a CTO flag). See "Displayed stenosis".
-    - `display_severity` (2.2.9 on, `final_reading.rules` fr5): the word the report gives the shown % (`normal`, `mild`,
-      `moderate`, `severe`, `occluded`), or `possible` for a possible significant lesion (`display_state` `possible`).
+    - `display_severity` (2.2.10 on, `final_reading.rules` fr6): the word of the exact `display_pct` (`normal`, `mild`,
+      `mild_to_moderate`, `moderate`, `severe`, `critical`, `occluded`). A flagged lesion shown below 70% (left main 50%) has
+      its band here and `display_state` `possible`.
     - `prob_significant`: probability that the report calls the segment significant.
     - `prob_threshold`: the decision threshold of that segment.
     - `significant`: `true` when `prob_significant` is strictly above `prob_threshold`.
@@ -501,7 +513,7 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `operating_point`: which pressure thresholds were used.
   - `final_reading` (2.2.4 on): `rules`, `lines` (four vessels, then the dominance: `vessel`, `label_en`, `label_fr`, `en`,
     `fr`, `band`), and the whole text in `en` and `fr`.
-    - `physiology` (2.2.9 on, rules fr5; absent without FFR/iFR outputs or without a left run): `call` (`abnormal` when
+    - `physiology` (2.2.10 on, rules fr6; absent without FFR/iFR outputs or without a left run): `call` (`abnormal` when
       either index is, else `not_abnormal`), `values.ffr` and `values.ifr` (`value`, `abnormal`, `abnormal_prob`), `text`
       (`en`, `fr`), `label_en`, `label_fr` and `band` (`yellow` when abnormal, else empty).
   - `model_dominance` (2.0.0 on): `dominance_left_prob` (P(left-dominant circulation)), `dominance_left_threshold`,

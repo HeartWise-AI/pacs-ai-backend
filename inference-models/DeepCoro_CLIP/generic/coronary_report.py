@@ -81,12 +81,9 @@ CATEGORY_LABELS = {"normal": "Normal", "mild": "Mild (<30%)", "moderate": "30-49
                    "severe": "≥70%", "occluded": "Occluded"}
 CATEGORY_LABELS_FR = {"normal": "Normal", "mild": "Légère (<30 %)", "moderate": "30-49 %", "intermediate": "50-69 %",
                       "severe": "≥70 %", "occluded": "Occlus"}
-# `display_severity` (final reading rules fr5): the word of the number shown, rounded to the nearest 10. A possible lesion
-# has the words of the final reading instead (`category_label`)
-SEVERITY_LABELS = {"normal": "Normal", "mild": "Mild (below ~50%)", "moderate": "Moderate (~50-65%)", "severe": "Severe",
-                   "occluded": "Occluded"}
-SEVERITY_LABELS_FR = {"normal": "Normal", "mild": "Légère (moins de ~50 %)", "moderate": "Modérée (~50-65 %)",
-                      "severe": "Sévère", "occluded": "Occlus"}
+# colour of the % in the segment detail, by `display_severity` (final reading rules fr6)
+SEVERITY_COLOUR = {"normal": "sev-none", "mild": "sev-none", "mild_to_moderate": "sev-low", "moderate": "sev-mid",
+                   "severe": "sev-high", "critical": "sev-high", "occluded": "sev-high"}
 
 # Schema geometry (viewBox 0 0 1040 720): cubic Bezier per segment, vessel width, label box top-left.
 GEOMETRY = {
@@ -257,19 +254,17 @@ def chance_text(v: dict, a: int) -> tuple[str, str]:
 
 
 def category_label(v: dict, g: str, lang: str | None = None) -> str:
-    """The hover word of the shown %: its `display_severity` when the result has one (for a possible lesion the words of the
-    final reading, "Moderate to severe"), else its `display_category`."""
-    if v.get("display_severity") == "possible":
-        return fr.category(v, g)[lang == "fr"]
+    """The hover word of the shown %: the word of the final reading when the result has a `display_severity`, else its
+    `display_category`."""
     if "display_severity" in v:
-        return (SEVERITY_LABELS_FR if lang == "fr" else SEVERITY_LABELS)[v["display_severity"]]
+        return fr.category(v, g)[lang == "fr"]
     return (CATEGORY_LABELS_FR if lang == "fr" else CATEGORY_LABELS)[display_category(v)]
 
 
 def severity(pct: float, word: str | None = None) -> str:
-    """Text colour of a %. `word`: the `display_severity`, so that 45-49% has the colour of moderate."""
-    if word == "moderate":
-        return "sev-mid"
+    """Text colour of a %. `word`: the `display_severity`, so that a left main from 50% has the colour of severe."""
+    if word:
+        return SEVERITY_COLOUR[word]
     return "sev-high" if pct >= 70 else "sev-mid" if pct >= 50 else "sev-low" if pct >= 30 else "sev-none"
 
 
@@ -279,7 +274,7 @@ def pct_text(v: dict, lang: str | None = None) -> str:
     if pct is None:
         estimate = percent(lang, format(v["stenosis_pct"], ".1f"))
         return say(lang, f"no % shown (model estimate {estimate})", f"aucun % affiché (estimation du modèle {estimate})")
-    return "normal" if pct == 0 and v.get("display_severity") != "possible" else percent(lang, str(pct))
+    return "normal" if fr.reads_normal(v) else percent(lang, str(pct))
 
 
 def occlusion_tag(v: dict, lang: str | None = None) -> str:
@@ -486,7 +481,7 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         line1 = (f"{brief[g]} {percent(lang, '100')} ({say(lang, 'occluded', 'occlus')})" if v.get("occluded") else
                  brief[g] + (" · possible" if state == "possible" else "") if pct is None else
                  f"{brief[g]} {pct_label(v, g) if pct_label else percent(lang, str(pct))}"
-                 if pct or v.get("display_severity") == "possible" else f"{brief[g]} normal")
+                 if not fr.reads_normal(v) else f"{brief[g]} normal")
         line2 = (dec(lang, f"P {shown(v['prob_significant'], v['prob_threshold'], 3)} > {v['prob_threshold']:.3f}")
                  if v["significant"] and state != "possible" else "")
         chance = chance_text(v, severe_from(g)) if state == "possible" else ("", "")
@@ -613,7 +608,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
             pct = displayed_pct(v)
             model = (f'<span class="muted small"> est. {percent(lang, format(v["stenosis_pct"], ".0f"))}</span>'
                      if pct is None or is_occluded(v) and not v.get("occluded") else "")
-            shown_pct = ("–" if pct is None else percent(lang, str(pct)) if pct or v.get("display_severity") == "possible" else
+            shown_pct = ("–" if pct is None else percent(lang, str(pct)) if not fr.reads_normal(v) else
                          f'<span class="normal">{percent(lang, "0")}</span>')
             title = escape(pct_text(v, lang) if pct is None else
                            f"{category_label(v, g, lang)}{say(lang, '; model estimate', ' ; estimation du modèle')} "
@@ -699,7 +694,8 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: 
                 continue
             possible = v.get("display_state") == "possible"
             pct = displayed_pct(v)
-            tags = [("CTO" if v.get("occlusion_tag") == "CTO" else say(lang, "Acute/other", "Aiguë/autre")) if v.get("occluded") else None,
+            tags = [say(lang, "Flagged", "Signalée") if possible and "display_severity" in v else None,
+                    ("CTO" if v.get("occlusion_tag") == "CTO" else say(lang, "Acute/other", "Aiguë/autre")) if v.get("occluded") else None,
                     *(TABLE_TAG_FR[k] if lang == "fr" else TABLE_TAG[k] for k in LESION_NAMES
                       if v.get(k) and not (k == "cto" and is_occluded(v))),
                     say(lang, "Possible stent", "Stent possible") if v.get("possible_stent") else None,
@@ -982,13 +978,13 @@ TABLE_TAG_FR = {"calcif": "Calcifié", "thrombus": "Thrombus", "cto": "CTO signa
 
 
 def band_legend(lang: str | None = None, grey: tuple[str, str] | None = None,
-                red: tuple[str, str] | None = None) -> str:
+                red: tuple[str, str] | None = None, yellow: tuple[str, str] | None = None) -> str:
     """The legend of the severity colours. `grey`: (EN, FR) of a model that has no green, only segments without a % and
-    not flagged; `red`: (EN, FR) of a model for which it means something else."""
+    not flagged; `red`, `yellow`: (EN, FR) of a report for which they mean something else."""
     swatch = lambda cls, text: f'<span><i class="sw band-{cls}"></i>{text}</span>'
     return ((f'<span><i class="sw lbl"></i>{both(lang, *grey)}</span>' if grey else
              swatch("green", both(lang, "No CAD (0%)", "Pas de maladie" if lang is None else "Pas de maladie (0 %)")))
-            + swatch("yellow", both(lang, "1–69%", "Non sévère" if lang is None else "1–69 %, non sévère"))
+            + swatch("yellow", both(lang, *(yellow or ("1–69%", "Non sévère" if lang is None else "1–69 %, non sévère"))))
             + swatch("possible", both(lang, "Possible significant lesion: flagged, shown below 70%",
                                       "Lésion significative possible" + (" : signalée, affichée sous 70 %" if lang else "")))
             + swatch("red", both(lang, *(red or ("Severe: ≥70% (left main ≥50%) or occluded",

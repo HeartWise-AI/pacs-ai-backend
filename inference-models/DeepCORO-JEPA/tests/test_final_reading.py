@@ -92,10 +92,10 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr5" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr6" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
-    assert "LAD: mid LAD " in reading["en"] and "D2 mild to moderate ~20%" in reading["en"]
+    assert "LAD: mid LAD " in reading["en"] and "D2 mild ~20% (flagged by the model, to verify)" in reading["en"]
     for text in (x[lang] for x in reading["lines"] for lang in ("en", "fr")):  # the physiology statement gives one
         assert "P " not in text and "P(" not in text and "chance" not in text and "probabilit" not in text and "≥" not in text
     # the chat keys are unchanged
@@ -173,7 +173,7 @@ def test_a_stored_fr1_reading_still_validates():
     preds = _result(prob={"mid_lad": 0.9})
     stored = json.loads(json.dumps(preds))
     for v in stored["segments"].values():
-        v.pop("display_severity", None)  # 2.2.9
+        v.pop("display_severity", None)  # 2.2.10
     stored["final_reading"] = fr.final_reading(stored, rules="fr1")
     assert predictions_of({"predictions": stored})["final_reading"]["rules"] == "fr1"
     stored["final_reading"]["rules"] = "fr9"
@@ -206,7 +206,7 @@ def test_the_compact_report():
     assert "chance ≥70%" in html  # still in the hover text and the collapsed section
     head = html.split("<details")[0]
     assert "P(significant)" not in head.split("<svg")[0] and "Possible significant lesion" in head
-    assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild to moderate · Légère à modérée" in head
+    assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild · Légère" in head and ">Flagged</span>" in head
     assert SERVICE.diagnosis_text(preds).startswith("Final reading: Left main: no significant disease.")
     assert SERVICE.recommendations(preds)["en"].startswith("Research model, not for clinical decisions.")
 
@@ -265,6 +265,9 @@ def test_fr3_rounds_every_shown_stenosis_to_the_nearest_10():
     assert [fr.rounded_text(seg(p), "mid_rca") for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
     assert fr.rounded_text(seg(100, "severe", occluded=True), "mid_rca") == "100%"
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
+    for v in preds["segments"].values():
+        v.pop("display_severity", None)  # 2.2.10
+    preds["final_reading"] = fr.final_reading(preds, rules="fr3")
     html = SERVICE.report_html(predictions_of({"predictions": preds}))
     schema = html.split('<svg class="schema"')[1].split("</svg>")[0]
     table = html.split('<table class="ctable">')[1].split("</table>")[0]
