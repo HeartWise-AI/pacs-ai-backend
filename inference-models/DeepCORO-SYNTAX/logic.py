@@ -295,7 +295,7 @@ class CustomPredictionService(BasePredictionService):
         threshold is below 23, the network's separate total may reach it alone, and 17.0 may be 16.96 before rounding."""
         threshold = CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
         positive = scores.screening >= threshold
-        en, fr = f"cut-off {threshold:.2f}", f"seuil : {threshold:.2f}"
+        en, fr = f"cut-off {threshold:.2f}", f"seuil {threshold:.2f}"
         if positive and scores.unrounded < threshold:
             en = f"model's separate total {scores.screening:.1f}, {en}"
             fr = f"total distinct du modèle : {scores.screening:.1f} ; {fr}"

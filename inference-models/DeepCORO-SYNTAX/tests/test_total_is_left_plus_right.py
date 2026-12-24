@@ -148,21 +148,21 @@ def test_the_page_says_that_a_side_may_not_have_been_filmed(service):
         CustomPredictionService.report_html(stored, "fr")
 
 
-EXPLAINED = ("cut-off 16.98, set below 23 on the validation set", "seuil : 16,98, fixé sous 23 sur l'ensemble de validation")
+EXPLAINED = ("cut-off 16.98, set below 23 on the validation set", "seuil 16,98, fixé sous 23 sur l'ensemble de validation")
 # network's total, left, right, total shown, positive, the reason in brackets in English and in French
 SCREENING = [
-    (18.2, 9.0, 7.5, 16.5, True, "model's separate total 18.2, cut-off 16.98", "total distinct du modèle : 18,2 ; seuil : 16,98"),
-    (30.0, 0.2, 0.1, 0.3, True, "model's separate total 30.0, cut-off 16.98", "total distinct du modèle : 30,0 ; seuil : 16,98"),
-    (20.0, 16.96, 0.0, 17.0, True, "model's separate total 20.0, cut-off 16.98", "total distinct du modèle : 20,0 ; seuil : 16,98"),
+    (18.2, 9.0, 7.5, 16.5, True, "model's separate total 18.2, cut-off 16.98", "total distinct du modèle : 18,2 ; seuil 16,98"),
+    (30.0, 0.2, 0.1, 0.3, True, "model's separate total 30.0, cut-off 16.98", "total distinct du modèle : 30,0 ; seuil 16,98"),
+    (20.0, 16.96, 0.0, 17.0, True, "model's separate total 20.0, cut-off 16.98", "total distinct du modèle : 20,0 ; seuil 16,98"),
     (5.0, 20.0, 2.0, 22.0, True, *EXPLAINED),
     (20.0, 10.0, 8.0, 18.0, True, *EXPLAINED),
-    (10.0, 20.0, 5.0, 25.0, True, "cut-off 16.98", "seuil : 16,98"),  # nothing to explain beside 23 or more
-    (10.0, 30.0, 10.0, 40.0, True, "cut-off 16.98", "seuil : 16,98"),
-    (10.0, 6.0, 4.0, 10.0, False, "cut-off 16.98", "seuil : 16,98"),
-    (0.0, 0.0, 0.0, 0.0, False, "cut-off 16.98", "seuil : 16,98"),
+    (10.0, 20.0, 5.0, 25.0, True, "cut-off 16.98", "seuil 16,98"),  # nothing to explain beside 23 or more
+    (10.0, 30.0, 10.0, 40.0, True, "cut-off 16.98", "seuil 16,98"),
+    (10.0, 6.0, 4.0, 10.0, False, "cut-off 16.98", "seuil 16,98"),
+    (0.0, 0.0, 0.0, 0.0, False, "cut-off 16.98", "seuil 16,98"),
     # shown as 17.0, and negative
-    (10.0, 16.96, 0.0, 17.0, False, "sum before rounding 16.96, cut-off 16.98", "somme avant arrondi : 16,96 ; seuil : 16,98"),
-    (10.0, 16.979, 0.0, 17.0, False, "sum before rounding 16.97, cut-off 16.98", "somme avant arrondi : 16,97 ; seuil : 16,98"),
+    (10.0, 16.96, 0.0, 17.0, False, "sum before rounding 16.96, cut-off 16.98", "somme avant arrondi : 16,96 ; seuil 16,98"),
+    (10.0, 16.979, 0.0, 17.0, False, "sum before rounding 16.97, cut-off 16.98", "somme avant arrondi : 16,97 ; seuil 16,98"),
 ]
 
 

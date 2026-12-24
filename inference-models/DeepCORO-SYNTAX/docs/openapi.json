@@ -146,7 +146,7 @@
                   "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 24.8 points (Intermediate (23-32)) | total = left 22.2 + right 2.6 | Screening for a score of 23 or more: positive (cut-off 16.98)",
                   "modelRecommendations": {
                     "en": "<strong>Estimated modified SYNTAX = left + right = 24.8 points (Intermediate (23-32)).</strong> In the intermediate category. Screening for a score of 23 or more: positive (cut-off 16.98). Confirm the score against the images before any decision, and refer to the Heart Team if confirmed. Triage aid: modest positive predictive value, biased downward in occlusive and multivessel disease.",
-                    "fr": "<strong>SYNTAX modifié = gauche + droite = 24.8 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Dépistage d'un score de 23 ou plus : positif (seuil : 16,98). Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque. Aide au triage : valeur prédictive positive modeste, score sous-estimé si maladie occlusive ou pluritronculaire.",
+                    "fr": "<strong>SYNTAX modifié = gauche + droite = 24.8 points (Intermediate (23-32)).</strong> Dans la catégorie intermédiaire. Dépistage d'un score de 23 ou plus : positif (seuil 16,98). Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque. Aide au triage : valeur prédictive positive modeste, score sous-estimé si maladie occlusive ou pluritronculaire.",
                     "presentable": null
                   }
                 }
