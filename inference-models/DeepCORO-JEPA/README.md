@@ -61,6 +61,8 @@ thresholds, probabilities, flags, states and shown percentages.
 
   A segment that is not severe never shows "~70%" (left main "~50%"): 65-69% reads "~65%". A mild segment shown from
   30% is still named ("mid RCA mild ~40%"), below 30% it stays "mild disease elsewhere".
+- **45-49% reads "moderate ~50%"** (owner decision, 2026-12-24): the band follows the number displayed, not the exact %. The
+  exact % stays in the hover text and the segment detail. The left main is mild there ("~45%"), its severe starts at 50%.
 - `segments.<segment>.display_severity` holds the word. A flagged lesion shown below 70% (left main 50%) is `possible`: its
   words ("moderate to severe" from 30%, "mild to moderate" below) are the same in the final reading, the table, the hover
   text and the segment detail. `display_category` keeps its bins of 1.4.0, because other programs read it: the chat chooses
@@ -77,9 +79,9 @@ thresholds, probabilities, flags, states and shown percentages.
     without FFR/iFR outputs or without a left run.
   - **The headline follows the angiographic reading.** Abnormal physiology with no severe segment still reads "No severe
     segment"; its line is amber, never red, and no segment, vessel line or colour changes. The marks on the
-    LAD are those of 2.2.8 and still red: the halo, its tag and its legend on the schema, the region chip and the two rows
-    in the segment detail. Only the hover text has the new wording. To draw them amber from fr5, set
-    `PHYSIOLOGY_AMBER_RULES` in `report_compact.py` to `fr.PHYSIOLOGY_RULES`.
+    LAD are amber too (owner decision, 2026-12-24), because red means severe or occluded: the halo, its tag and its legend
+    on the schema, the region chip and the two rows in the segment detail. Results stored with earlier rules keep them red
+    (`PHYSIOLOGY_AMBER_RULES` in `report_compact.py`).
   - The call is said once: the diagnosis no longer adds "LAD FFR predicted normal" and the report no longer has the note
     under the segment table.
   - Stored in `final_reading.physiology`. It is not one of the `final_reading.lines`, so code that counts vessels or takes

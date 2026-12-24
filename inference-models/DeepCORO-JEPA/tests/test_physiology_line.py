@@ -271,7 +271,8 @@ def test_the_call_is_said_once_and_in_the_same_words(phys):
 @pytest.mark.parametrize("amber", [False, True])
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 def test_the_marks_on_the_lad_can_be_switched_to_amber(monkeypatch, amber, lang):
-    """The owner has not decided the colour: report_compact.PHYSIOLOGY_AMBER_RULES is the one line to change."""
+    """report_compact.PHYSIOLOGY_AMBER_RULES decides the colour; amber from fr5 is the owner's decision (2026-12-24)."""
+    assert report_compact.PHYSIOLOGY_AMBER_RULES == fr.PHYSIOLOGY_RULES == ("fr5",)
     monkeypatch.setattr(report_compact, "PHYSIOLOGY_AMBER_RULES", fr.PHYSIOLOGY_RULES if amber else ())
     preds = predictions_of({"predictions": result({"mid_lad": (42, "not_flagged")})})
     html = SERVICE.report_html(preds, lang)

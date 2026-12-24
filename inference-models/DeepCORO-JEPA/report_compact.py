@@ -120,9 +120,9 @@ signalés sous 30 % sont résumés comme atteinte légère.""")
 
 
 # Colour of the marks of an abnormal predicted FFR/iFR on the LAD (schema halo, tag and legend; region chip and rows of the
-# segment detail). Red, as before, until the owner decides. To draw them amber from fr5, set this to fr.PHYSIOLOGY_RULES;
-# results stored with earlier rules stay red.
-PHYSIOLOGY_AMBER_RULES = ()
+# segment detail): amber under these rules, like the physiology line, because red means severe or occluded (owner decision,
+# 2026-12-24). Results stored with earlier rules stay red.
+PHYSIOLOGY_AMBER_RULES = fr.PHYSIOLOGY_RULES
 PHYSIOLOGY_AMBER_CSS = """
 .phys-halo{stroke:var(--y-edge);stroke-opacity:.35}
 .phys-tag rect{stroke:var(--y-edge)}
