@@ -35,6 +35,7 @@ func assertFiniteContainerMemory(t *testing.T, host *container.HostConfig) {
 func TestCreateContainerSetsAFiniteMemoryLimit(t *testing.T) {
 	var created struct {
 		HostConfig *container.HostConfig `json:"HostConfig"`
+		Labels     map[string]string     `json:"Labels"`
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -63,7 +64,7 @@ func TestCreateContainerSetsAFiniteMemoryLimit(t *testing.T) {
 	}
 	defer api.Close()
 
-	id, err := (&DockerSDK{Client: api, Network: "pacs-net"}).CreateContainer(context.Background(), dockertypes.CreateContainer{
+	id, err := (&DockerSDK{Client: api, Network: "pacs-net", ModelMemoryLimit: 32 * gib}).CreateContainer(context.Background(), dockertypes.CreateContainer{
 		Name:  "deepcoro-cto",
 		Image: "heartwise/deepcoro-cto:2.0.6",
 	})
@@ -74,6 +75,13 @@ func TestCreateContainerSetsAFiniteMemoryLimit(t *testing.T) {
 		t.Fatalf("container id = %q", id)
 	}
 	assertFiniteContainerMemory(t, created.HostConfig)
+	if created.HostConfig.Memory != 32*gib {
+		t.Errorf("memory = %d, want the configured 32 GiB", created.HostConfig.Memory)
+	}
+	// With another label the next switch would take this limit for an operator's.
+	if label := created.Labels[memoryLimitLabel]; label != "34359738368" {
+		t.Errorf("label = %q, want the limit in bytes", label)
+	}
 }
 
 func TestCandidateContainerDoesNotKeepAnUnlimitedMemoryLimit(t *testing.T) {

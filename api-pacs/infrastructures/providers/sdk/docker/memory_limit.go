@@ -1,12 +1,15 @@
 package docker
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 // A model container has a host memory limit, so one request cannot exhaust the
@@ -56,22 +59,61 @@ func setMemoryLimit(host *container.HostConfig, limit int64) {
 
 // candidateMemoryLimit returns the limit of a container that replaces `active`,
 // and its label: the configured limit, unless an operator gave the active
-// container another one, higher or lower.
+// container another one, higher or lower. A limit equal to the configured one
+// is never an operator's, so docker update to that value gives a container
+// back to the setting.
 func (d *DockerSDK) candidateMemoryLimit(active container.InspectResponse) (int64, string) {
 	configured := d.modelMemoryLimit()
-	if active.HostConfig == nil || active.HostConfig.Memory <= 0 {
-		return configured, strconv.FormatInt(configured, 10)
+	var current int64
+	if active.HostConfig != nil {
+		current = active.HostConfig.Memory
 	}
-	current, label := active.HostConfig.Memory, ""
+	label := ""
 	if active.Config != nil {
 		label = active.Config.Labels[memoryLimitLabel]
 	}
-	if label == strconv.FormatInt(current, 10) || (label == "" && current == formerModelMemoryLimit) {
-		return configured, strconv.FormatInt(configured, 10)
+
+	limit, newLabel, rule := configured, strconv.FormatInt(configured, 10), ""
+	switch {
+	case current <= 0:
+		rule = "configured value, the active container has none"
+	case current == configured:
+		rule = "configured value, same as the active container"
+	case label == "" && current == formerModelMemoryLimit:
+		rule = "configured value, replaces the former default of 16 GiB"
+	case label == strconv.FormatInt(current, 10):
+		rule = fmt.Sprintf("configured value, replaces %.1f GiB chosen by api-pacs", inGiB(current))
+	default:
+		limit, newLabel = current, operatorMemoryLimit
+		rule = fmt.Sprintf("kept, set by an operator (configured: %.1f GiB)", inGiB(configured))
 	}
-	if current != configured {
-		log.Printf("[docker] %s keeps the memory limit an operator set: %.1f GiB (configured: %d GiB)",
-			strings.TrimPrefix(active.Name, "/"), float64(current)/(1<<30), configured>>30)
+	log.Printf("[docker] candidate for %s: memory limit %.1f GiB: %s", strings.TrimPrefix(active.Name, "/"), inGiB(limit), rule)
+	return limit, newLabel
+}
+
+func inGiB(bytes int64) float64 { return float64(bytes) / (1 << 30) }
+
+// memoryLimitWarning returns why `limit` does not protect a host with this much
+// RAM, or nothing. Zero is an unknown amount.
+func memoryLimitWarning(limit, hostTotal int64) string {
+	if hostTotal <= 0 || limit <= hostTotal/2 {
+		return ""
 	}
-	return current, operatorMemoryLimit
+	return fmt.Sprintf("a model container may use %.0f GiB, more than half of the %.0f GiB of this host: one model can take it down. Set MODEL_CONTAINER_MEMORY_LIMIT_GIB to at most %d",
+		inGiB(limit), inGiB(hostTotal), hostTotal/2>>30)
+}
+
+// checkMemoryLimitAgainstHost only logs: a daemon that does not answer must not
+// keep api-pacs from starting.
+func (d *DockerSDK) checkMemoryLimitAgainstHost(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	info, err := d.Client.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		log.Printf("[docker] WARNING: cannot compare the memory limit with the RAM of this host: %v", err)
+		return
+	}
+	if warning := memoryLimitWarning(d.modelMemoryLimit(), info.Info.MemTotal); warning != "" {
+		log.Printf("[docker] WARNING: %s", warning)
+	}
 }

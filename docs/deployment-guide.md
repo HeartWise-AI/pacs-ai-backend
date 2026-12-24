@@ -1087,7 +1087,7 @@ docker compose images > pacs-ai-versions.txt
 | `INFERENCE_USER_RESERVATION_TTL_SECONDS` | optional | `7200` | Recovery TTL for an active reservation that never receives a terminal outcome |
 | `INFERENCE_USER_QUOTA_TENANT_OVERRIDES_JSON` | optional | empty | JSON object keyed by tenant ID; supports `windowSeconds`, `allowance`, `maxConcurrentExecutions`, `maxQueuedExecutions`, and `reservationTtlSeconds` |
 | **Model containers** | | | |
-| `MODEL_CONTAINER_MEMORY_LIMIT_GIB` | optional; set it on a host with less than 128 GB of RAM | `64` | Host memory (not GPU memory) one model container may use, in whole GiB from 4 to 1024. See [Memory limit of model containers](#memory-limit-of-model-containers) |
+| `MODEL_CONTAINER_MEMORY_LIMIT_GIB` | optional; set it on a host with 128 GB of RAM or less | `64` | Host memory (not GPU memory) one model container may use, in whole GiB from 4 to 1024. See [Memory limit of model containers](#memory-limit-of-model-containers) |
 | **Request and input safety** | | | |
 | `API_MAX_REQUEST_BODY_BYTES` | optional | `16777216` | Hard body limit for regular `/v1` API requests |
 | `INFERENCE_PREDICT_MAX_REQUEST_BODY_BYTES` | optional | `1048576` | Stricter JSON body limit for direct model predictions |
@@ -1126,21 +1126,33 @@ uses the socket peer address. Throttled requests return
 #### Memory limit of model containers
 
 Set `MODEL_CONTAINER_MEMORY_LIMIT_GIB` in `api-pacs/.env` and recreate api-pacs. A container that passes its limit is
-killed, so one model cannot take the host down. Stay at or under half of the host's RAM: the limit is per container, and
-several models can run at once. The log line at start, `[docker] host memory limit of a model container: N GiB`, shows the
-value in use; api-pacs does not start with an invalid one.
+killed, so one model cannot take the host down. Stay at or under half of the host's RAM: 24 on a host with 64 GB, 48 with
+128 GB. The limit is per container, and several models can run at once.
 
-The limit is applied when api-pacs creates a model container: a registration, a switch to another version, or a move to
-another GPU. It does not change a running container. For that, without a restart:
+At start api-pacs logs `[docker] host memory limit of a model container: N GiB`, and a `WARNING` when N is over half of the
+host's RAM. It does not start with an invalid value.
+
+api-pacs applies the limit when it creates a model container: a registration, a switch to another version, or a move to
+another GPU. A running container is not changed, nor one recreated by other means (a script, `docker run`). At a switch or
+a move the log names the rule that applied:
+
+| Limit of the active container | Limit of the new one |
+|---|---|
+| none | the setting |
+| equal to the setting | the setting |
+| chosen by api-pacs (label `ai.heartwise.pacs.memory-limit`) | the setting |
+| 16 GiB without that label: the fixed limit of earlier versions | the setting |
+| anything else: set by an operator | kept, higher or lower |
+
+To bring a running container to the setting without a restart, give it that value. It keeps following the setting:
 
 ```bash
 docker update --memory 64g --memory-swap 64g <container>
 ```
 
-`docker update` is also how one model gets a limit of its own. A switch or a move keeps it, higher or lower than the
-configured value, and the log says so. Everything else follows the configured value at the next switch: a container
-without a limit, one with a limit api-pacs chose (label `ai.heartwise.pacs.memory-limit`), and one without that label at
-16 GiB, the fixed limit of earlier versions.
+To give one model a limit of its own, use another value than the setting. To end that, update the container to the setting;
+later switches follow it again. Swap is always made equal to memory, also for a limit that is kept. When the container
+itself is gone, its own limit is gone with it: the model gets the setting, and the update must be repeated.
 
 To see whether a container reached its limit (`true` also when only a process inside was killed):
 

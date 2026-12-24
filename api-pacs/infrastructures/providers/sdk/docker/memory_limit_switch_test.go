@@ -1,6 +1,10 @@
 package docker
 
 import (
+	"bytes"
+	"log"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
@@ -57,5 +61,46 @@ func TestOperatorMemoryLimitSurvivesEverySwitch(t *testing.T) {
 			}
 			labels = next.Labels
 		}
+	}
+}
+
+// The guide raises a running container with docker update to the configured
+// value. That is not a limit of its own: it follows a later change, also when
+// an earlier switch took it for an operator's.
+func TestLimitEqualToTheSettingFollowsLaterChanges(t *testing.T) {
+	for _, labels := range []map[string]string{nil, {memoryLimitLabel: operatorMemoryLimit}} {
+		config, host := switchMemory(&DockerSDK{ModelMemoryLimit: 64 * gib}, 64*gib, labels, false)
+		if host.Memory != 64*gib {
+			t.Fatalf("limit = %d GiB, want 64", host.Memory/gib)
+		}
+		for _, limit := range []int64{32 * gib, 128 * gib} {
+			if _, next := switchMemory(&DockerSDK{ModelMemoryLimit: limit}, 64*gib, config.Labels, false); next.Memory != limit {
+				t.Errorf("labels %v: limit = %d GiB after the setting changed to %d", labels, next.Memory/gib, limit/gib)
+			}
+		}
+	}
+}
+
+func TestEverySwitchLogsWhichRuleChoseTheLimit(t *testing.T) {
+	for name, test := range map[string]struct {
+		memory int64
+		labels map[string]string
+		want   string
+	}{
+		"none":     {0, nil, "memory limit 64.0 GiB: configured value, the active container has none"},
+		"former":   {16 * gib, nil, "memory limit 64.0 GiB: configured value, replaces the former default of 16 GiB"},
+		"same":     {64 * gib, nil, "memory limit 64.0 GiB: configured value, same as the active container"},
+		"api-pacs": {32 * gib, map[string]string{memoryLimitLabel: "34359738368"}, "memory limit 64.0 GiB: configured value, replaces 32.0 GiB chosen by api-pacs"},
+		"operator": {48 * gib, nil, "memory limit 48.0 GiB: kept, set by an operator (configured: 64.0 GiB)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+			switchMemory(&DockerSDK{}, test.memory, test.labels, false)
+			if !strings.Contains(logged.String(), "[docker] candidate for model: "+test.want+"\n") {
+				t.Fatalf("log = %q, want %q", logged.String(), test.want)
+			}
+		})
 	}
 }

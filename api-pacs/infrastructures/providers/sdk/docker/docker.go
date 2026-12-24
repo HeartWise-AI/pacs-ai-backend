@@ -140,14 +140,16 @@ func NewClient(config types.Config) (*DockerSDK, error) {
 	}
 	authStr := base64.URLEncoding.EncodeToString(encodedJSON)
 
-	return &DockerSDK{
+	sdk := &DockerSDK{
 		Client:           client,
 		AuthStr:          authStr,
 		Network:          config.Network,
 		GPUDefaultUUID:   config.GPUDefaultUUID,
 		GPUAssignments:   assignments,
 		ModelMemoryLimit: memoryLimit,
-	}, nil
+	}
+	sdk.checkMemoryLimitAgainstHost(context.Background())
+	return sdk, nil
 }
 
 // CreateContainer creates a new container

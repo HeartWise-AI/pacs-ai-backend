@@ -3,6 +3,8 @@ package docker
 import (
 	"bytes"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -42,5 +44,61 @@ func TestSwitchFollowsAChangedSetting(t *testing.T) {
 		if next.Memory != limit || next.MemorySwap != limit {
 			t.Errorf("limit = %d GiB, swap = %d GiB, want %d GiB", next.Memory/gib, next.MemorySwap/gib, limit/gib)
 		}
+	}
+}
+
+func TestMemoryLimitOverHalfOfTheHostIsAWarning(t *testing.T) {
+	for _, test := range []struct {
+		limit, host int64
+		warn        bool
+	}{
+		{64 * gib, 62 * gib, true}, // the documented minimum host, setting left out
+		{32 * gib, 64*gib - 1, true},
+		{32 * gib, 64 * gib, false},
+		{64 * gib, 502 * gib, false},
+		{64 * gib, 0, false}, // unknown
+	} {
+		warning := memoryLimitWarning(test.limit, test.host)
+		if (warning != "") != test.warn {
+			t.Errorf("limit %d GiB on a host with %d GiB: warning = %q", test.limit/gib, test.host/gib, warning)
+		}
+		if test.warn && !strings.Contains(warning, "MODEL_CONTAINER_MEMORY_LIMIT_GIB") {
+			t.Errorf("the warning must name the setting: %q", warning)
+		}
+	}
+}
+
+// The RAM is the Docker daemon's. A daemon that does not answer never keeps
+// api-pacs from starting.
+func TestNewClientChecksTheLimitAgainstTheHost(t *testing.T) {
+	for name, test := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"small host": {http.StatusOK, `{"MemTotal":66571993088}`, "more than half of the 62 GiB of this host"},
+		"large host": {http.StatusOK, `{"MemTotal":539021541376}`, ""},
+		"no answer":  {http.StatusInternalServerError, `{"message":"down"}`, "cannot compare"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/info") {
+					w.WriteHeader(test.status)
+					_, _ = w.Write([]byte(test.body))
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(server.URL, "http://"))
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+			if _, err := NewClient(dockertypes.Config{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(logged.String(), "WARNING"); got != (test.want != "") || !strings.Contains(logged.String(), test.want) {
+				t.Fatalf("log = %q, want %q", logged.String(), test.want)
+			}
+		})
 	}
 }
