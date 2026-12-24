@@ -332,10 +332,11 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def structured_report(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None,
-                          sex: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                          sex: Optional[str] = None, earlier_wording: bool = False) -> Optional[Dict[str, Any]]:
         """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent)."""
         try:
-            report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result}, measured, sex)
+            report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result}, measured, sex,
+                                              earlier_wording=earlier_wording)
             for section in report["sections"]:
                 if section.get("asScreening"):
                     section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
@@ -345,9 +346,11 @@ class CustomPredictionService(BasePredictionService):
             return None
 
     @staticmethod
-    def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None) -> str:
-        report = CustomPredictionService.structured_report(result, measured, sex) or echo_report.build_report(
-            echo_report.MODEL_ECHOALIGN, {"predictions": {}}, None, None)
+    def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None,
+                    earlier_wording: bool = False) -> str:
+        report = CustomPredictionService.structured_report(
+            result, measured, sex, earlier_wording) or echo_report.build_report(
+            echo_report.MODEL_ECHOALIGN, {"predictions": {}}, None, None, earlier_wording=earlier_wording)
         extra = ATTRIBUTION
         if result.get("skipReason"):
             extra = f"{result.get('skipMessage') or 'Not run'}. {ATTRIBUTION}"

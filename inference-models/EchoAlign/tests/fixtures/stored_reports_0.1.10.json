@@ -1,0 +1,981 @@
+[
+ {
+  "name": "normal, no measurement",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "not called",
+         "probability": 0.01,
+         "threshold": 0.1,
+         "flagged": false
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [],
+     "noAbnormality": true,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>RV systolic function</td><td class=\"num\">not called (P 1 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "normal, stored before the structured report",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {}
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>RV systolic function</td><td class=\"num\">not called (P 1 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "normal, measured values that have a cut-off",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "not called",
+         "probability": 0.01,
+         "threshold": 0.1,
+         "flagged": false
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [],
+     "noAbnormality": true,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   },
+   "measured": {
+    "schema": "echo-sr-measurements/1",
+    "measurements": [
+     {
+      "site": "Left Ventricle",
+      "measurement": "Left Ventricular Ejection Fraction",
+      "value": 61.0,
+      "unit": "%"
+     },
+     {
+      "site": "Tricuspid Valve",
+      "measurement": "Tricuspid Annular Plane Systolic Excursion (TAPSE)",
+      "value": 2.2,
+      "unit": "cm"
+     }
+    ],
+    "summary": {
+     "lvef": {
+      "value": 61.0,
+      "unit": "%"
+     },
+     "tapse": {
+      "value": 2.2,
+      "unit": "cm"
+     }
+    },
+    "asGrading": null
+   },
+   "sex": "M"
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">Measured values come from the sonographer&#x27;s DICOM SR, graded by guideline cut-offs (not a physician interpretation). AI estimates come from the 2D clips; ± is the mean absolute error against measured values at MHI.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Left Ventricular Ejection Fraction</td><td class=\"num\">61 %</td></tr></table></div><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Tricuspid Annular Plane Systolic Excursion (TAPSE)</td><td class=\"num\">2.20 cm</td></tr></table></div><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>RV systolic function</td><td class=\"num\">not called (P 1 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "normal, a measured value without a cut-off",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "not called",
+         "probability": 0.01,
+         "threshold": 0.1,
+         "flagged": false
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [],
+     "noAbnormality": true,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   },
+   "measured": {
+    "schema": "echo-sr-measurements/1",
+    "measurements": [
+     {
+      "site": "Left Ventricle Outflow Tract",
+      "measurement": "Cardiovascular Orifice Diameter",
+      "value": 2.1,
+      "unit": "cm"
+     }
+    ],
+    "summary": {
+     "lvotDiameter": {
+      "value": 2.1,
+      "unit": "cm"
+     }
+    },
+    "asGrading": null
+   },
+   "sex": "F"
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">Measured values come from the sonographer&#x27;s DICOM SR, graded by guideline cut-offs (not a physician interpretation). AI estimates come from the 2D clips; ± is the mean absolute error against measured values at MHI.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Left Ventricle Outflow Tract cardiovascular Orifice Diameter</td><td class=\"num\">2.10 cm</td></tr></table></div><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>RV systolic function</td><td class=\"num\">not called (P 1 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "normal, SR without a value",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.01,
+       "threshold": 0.1,
+       "called": false
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "not called",
+         "probability": 0.01,
+         "threshold": 0.1,
+         "flagged": false
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [],
+     "noAbnormality": true,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   },
+   "measured": {
+    "schema": "echo-sr-measurements/1",
+    "measurements": [],
+    "summary": {},
+    "asGrading": null
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>RV systolic function</td><td class=\"num\">not called (P 1 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "AI finding, no measurement",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.9,
+       "threshold": 0.1,
+       "called": true
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.9,
+       "threshold": 0.1,
+       "called": true
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "called",
+         "probability": 0.9,
+         "threshold": 0.1,
+         "flagged": true
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [
+      {
+       "structure": "rv",
+       "concept": "rvSystolic",
+       "source": "ai",
+       "text": {
+        "en": "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)",
+        "fr": "Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
+       },
+       "probability": 0.9,
+       "structureLabel": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "line": {
+        "en": "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)",
+        "fr": "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
+       }
+      }
+     ],
+     "noAbnormality": false,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr class=\"flag\"><td>RV systolic function</td><td class=\"num\">called (P 90 %, threshold 10 %)</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)</li></ul>\n<ul lang=\"fr\"><li>Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "AI finding, normal measured values",
+  "payload": {
+   "result": {
+    "predictions": {
+     "allHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.9,
+       "threshold": 0.1,
+       "called": true
+      }
+     },
+     "keyHeads": {
+      "ejection_fraction": {
+       "type": "regression",
+       "value": 62.4,
+       "unit": "%"
+      },
+      "rv_systolic_dysfunction": {
+       "type": "classification",
+       "probability": 0.9,
+       "threshold": 0.1,
+       "called": true
+      }
+     },
+     "clipsUsed": 12,
+     "instanceSelection": "multiframe",
+     "summary": {
+      "aorticStenosis": {
+       "grade": "normal",
+       "severeProbability": 0.01,
+       "moderateOrSevereProbability": 0.02,
+       "avPeakVelocity": 1.3,
+       "meanGradient": 4.0
+      },
+      "ejectionFraction": 62.4
+     }
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [
+      {
+       "id": "lv",
+       "title": {
+        "en": "Left ventricle",
+        "fr": "Ventricule gauche"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "ejection_fraction",
+         "section": "lv",
+         "label": {
+          "en": "LV ejection fraction",
+          "fr": "Fraction d'éjection VG"
+         },
+         "value": 62.4,
+         "unit": "%",
+         "band": 9.5,
+         "display": "62.4 %",
+         "flagged": false
+        }
+       ],
+       "notes": []
+      },
+      {
+       "id": "rv",
+       "title": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "group": null,
+       "measured": [],
+       "ai": [
+        {
+         "key": "rv_systolic_dysfunction",
+         "section": "rv",
+         "label": {
+          "en": "RV systolic function",
+          "fr": "Fonction systolique VD"
+         },
+         "display": "called",
+         "probability": 0.9,
+         "threshold": 0.1,
+         "flagged": true
+        }
+       ],
+       "notes": []
+      }
+     ],
+     "conclusion": [
+      {
+       "structure": "rv",
+       "concept": "rvSystolic",
+       "source": "ai",
+       "text": {
+        "en": "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)",
+        "fr": "Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
+       },
+       "probability": 0.9,
+       "structureLabel": {
+        "en": "Right ventricle",
+        "fr": "Ventricule droit"
+       },
+       "line": {
+        "en": "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)",
+        "fr": "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
+       }
+      }
+     ],
+     "noAbnormality": false,
+     "noAbnormalityText": {
+      "en": "No significant abnormality detected (measured + AI)",
+      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+     },
+     "aiSkipped": null
+    }
+   },
+   "measured": {
+    "schema": "echo-sr-measurements/1",
+    "measurements": [
+     {
+      "site": "Left Ventricle",
+      "measurement": "Left Ventricular Ejection Fraction",
+      "value": 61.0,
+      "unit": "%"
+     },
+     {
+      "site": "Tricuspid Valve",
+      "measurement": "Tricuspid Annular Plane Systolic Excursion (TAPSE)",
+      "value": 2.2,
+      "unit": "cm"
+     }
+    ],
+    "summary": {
+     "lvef": {
+      "value": 61.0,
+      "unit": "%"
+     },
+     "tapse": {
+      "value": 2.2,
+      "unit": "cm"
+     }
+    },
+    "asGrading": null
+   },
+   "sex": "M"
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">Measured values come from the sonographer&#x27;s DICOM SR, graded by guideline cut-offs (not a physician interpretation). AI estimates come from the 2D clips; ± is the mean absolute error against measured values at MHI.</p><p class=\"small\">EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Left Ventricular Ejection Fraction</td><td class=\"num\">61 %</td></tr></table></div><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr><td>LV ejection fraction</td><td class=\"num\">62.4 % ± 9.5 %</td></tr></table></div></section><section class=\"section\" id=\"section-rv\"><h2>Right ventricle · <span lang=\"fr\">Ventricule droit</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Tricuspid Annular Plane Systolic Excursion (TAPSE)</td><td class=\"num\">2.20 cm</td></tr></table></div><div class=\"block ai\"><div class=\"block-title\">AI estimate · <span lang=\"fr\">Estimation IA</span></div><table><tr class=\"flag\"><td>RV systolic function</td><td class=\"num\">called (P 90 %, threshold 10 %)</td></tr></table></div><div class=\"note discordant\">AI estimate flags it (RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)) but the measured values are normal (TAPSE 2.2 cm): discordant, the measured values prevail<br><span lang=\"fr\">l&#x27;estimation IA le signale (Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)) mais les valeurs mesurées sont normales (TAPSE 2,2 cm) : discordant, les mesures prévalent</span></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality detected (measured + AI)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative détectée (mesures + IA)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "not run, no measurement",
+  "payload": {
+   "result": {
+    "predictions": {
+     "attribution": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
+     "license": "CC BY-NC 4.0",
+     "skipReason": "TEE_NOT_SUPPORTED",
+     "skipMessage": "Not run: transesophageal echo (TEE) is not supported",
+     "instanceSelection": "multiframe",
+     "clipsUsed": 0,
+     "skipped": {},
+     "summary": {},
+     "keyHeads": {},
+     "allHeads": {},
+     "zeroShotScores": {},
+     "perClip": [],
+     "seconds": 0.0
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [],
+     "conclusion": [],
+     "noAbnormality": false,
+     "noAbnormalityText": {
+      "en": "Not assessed: the AI model did not run (transesophageal echo is not supported) and the study has no measured values",
+      "fr": "Non évalué : le modèle IA n'a pas été exécuté (l'ETO n'est pas prise en charge) et l'étude n'a pas de valeurs mesurées"
+     },
+     "aiSkipped": {
+      "code": "TEE_NOT_SUPPORTED",
+      "reason": {
+       "en": "transesophageal echo is not supported",
+       "fr": "l'ETO n'est pas prise en charge"
+      }
+     }
+    }
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">No echo SR measurements were available to this report: AI estimates only (± is the mean absolute error against measured values at MHI). The viewer and CardioAgent show the measured SR values next to these estimates.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">Not run: transesophageal echo (TEE) is not supported. EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>Not assessed: the AI model did not run (transesophageal echo is not supported) and the study has no measured values</li></ul>\n<ul lang=\"fr\"><li>Non évalué : le modèle IA n&#x27;a pas été exécuté (l&#x27;ETO n&#x27;est pas prise en charge) et l&#x27;étude n&#x27;a pas de valeurs mesurées</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ },
+ {
+  "name": "not run, a measured value without a cut-off",
+  "payload": {
+   "result": {
+    "predictions": {
+     "attribution": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
+     "license": "CC BY-NC 4.0",
+     "skipReason": "TEE_NOT_SUPPORTED",
+     "skipMessage": "Not run: transesophageal echo (TEE) is not supported",
+     "instanceSelection": "multiframe",
+     "clipsUsed": 0,
+     "skipped": {},
+     "summary": {},
+     "keyHeads": {},
+     "allHeads": {},
+     "zeroShotScores": {},
+     "perClip": [],
+     "seconds": 0.0
+    },
+    "diagnosis": "x",
+    "modelRecommendations": {},
+    "structuredReport": {
+     "schema": "echo-structured-report/1",
+     "thresholdsVersion": "2026-12-22.1",
+     "model": "EchoAlign",
+     "sex": null,
+     "sexUnknown": true,
+     "hasMeasured": false,
+     "sections": [],
+     "conclusion": [],
+     "noAbnormality": false,
+     "noAbnormalityText": {
+      "en": "Not assessed: the AI model did not run (transesophageal echo is not supported) and the study has no measured values",
+      "fr": "Non évalué : le modèle IA n'a pas été exécuté (l'ETO n'est pas prise en charge) et l'étude n'a pas de valeurs mesurées"
+     },
+     "aiSkipped": {
+      "code": "TEE_NOT_SUPPORTED",
+      "reason": {
+       "en": "transesophageal echo is not supported",
+       "fr": "l'ETO n'est pas prise en charge"
+      }
+     }
+    }
+   },
+   "measured": {
+    "schema": "echo-sr-measurements/1",
+    "measurements": [
+     {
+      "site": "Left Ventricle Outflow Tract",
+      "measurement": "Cardiovascular Orifice Diameter",
+      "value": 2.1,
+      "unit": "cm"
+     }
+    ],
+    "summary": {
+     "lvotDiameter": {
+      "value": 2.1,
+      "unit": "cm"
+     }
+    },
+    "asGrading": null
+   }
+  },
+  "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Echocardiography report</title>\n<style>\n  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }\n  .report { max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }\n  .research-banner { background: #b00020; color: #fff; font-weight: 700; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; }\n  h1 { color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }\n  h2 { color: #2c6fbb; font-size: 20px; margin: 0 0 10px 0; }\n  h2.group { margin: 22px 0 0 0; }\n  h3 { color: #2c6fbb; font-size: 17px; margin: 0 0 8px 0; }\n  .section { border: 1px solid #e9ecef; border-radius: 8px; padding: 14px 16px; margin: 14px 0; }\n  .block { margin: 8px 0; }\n  .block-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #5a6b7b; margin-bottom: 4px; }\n  .block.measured .block-title { color: #1f7a4d; }\n  table { width: 100%; border-collapse: collapse; font-size: 14px; }\n  td { padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }\n  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }\n  tr.flag td { background: #fff4e5; font-weight: 600; }\n  .grade { background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }\n  .grade.severe { background: #fdecea; border-left-color: #c0392b; }\n  .note { font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }\n  .note.discordant { background: #f3e8ff; border-left-color: #7e57c2; }\n  .small { font-size: 12px; color: #5a6b7b; }\n  .conclusion { border: 2px solid #2c6fbb; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }\n  .conclusion ul { margin: 6px 0 12px 18px; padding: 0; }\n</style>\n</head>\n<body>\n<div class=\"report\">\n\n<h1>Echocardiography report — EchoAlign</h1>\n<p class=\"small\">Measured values come from the sonographer&#x27;s DICOM SR, graded by guideline cut-offs (not a physician interpretation). AI estimates come from the 2D clips; ± is the mean absolute error against measured values at MHI.</p><p class=\"small\">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p><p class=\"small\">Not run: transesophageal echo (TEE) is not supported. EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.</p>\n<section class=\"section\" id=\"section-lv\"><h2>Left ventricle · <span lang=\"fr\">Ventricule gauche</span></h2><div class=\"block measured\"><div class=\"block-title\">Measured (SR) · <span lang=\"fr\">Mesuré (SR)</span></div><table><tr><td>Left Ventricle Outflow Tract cardiovascular Orifice Diameter</td><td class=\"num\">2.10 cm</td></tr></table></div></section>\n<section class=\"conclusion\" id=\"conclusion\">\n<h2>Conclusion / Relevant findings · <span lang=\"fr\">Conclusion / Résultats pertinents</span></h2>\n<ul><li>No significant abnormality in the measured values; the AI model did not run (transesophageal echo is not supported)</li></ul>\n<ul lang=\"fr\"><li>Aucune anomalie significative dans les valeurs mesurées ; le modèle IA n&#x27;a pas été exécuté (l&#x27;ETO n&#x27;est pas prise en charge)</li></ul>\n<p class=\"small\">Thresholds 2026-12-22.1: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>\n</section>\n</div>\n</body>\n</html>\n"
+ }
+]

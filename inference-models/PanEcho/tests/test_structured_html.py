@@ -116,8 +116,8 @@ def test_html_report_is_structured_with_the_conclusion_last():
 def test_html_report_without_measured_values_says_so_and_still_concludes():
     html = HTMLParser.generate_detection_results({"report": er.build_report("PanEcho", panecho_result(), None, None)})
     assert "No echo SR measurements were available" in html
-    assert "No significant abnormality detected (measured + AI)" in html
-    assert "Aucune anomalie significative détectée (mesures + IA)" in html
+    assert "No significant abnormality detected (AI only)" in html
+    assert "Aucune anomalie significative détectée (IA seule)" in html
 
 
 def _heads():

@@ -19,6 +19,9 @@ Rules:
   Measured positive and AI negative: the measured line notes the discordance. Measured normal and
   AI positive: no conclusion line; the section carries a discordance note.
 - Conclusion order: structures in echo order; within a structure measured lines, then AI lines.
+- The conclusion names only the sources that contributed to it (``conclusionSources``): "measured" when at least one
+  measured value was compared with a cut-off (``measuredRules``), "ai" when the model ran and at least one AI rule was
+  evaluated. A measured value without a cut-off is shown in its section and does not count.
 """
 
 from __future__ import annotations
@@ -702,8 +705,11 @@ def _measured_rows(measured: Optional[Mapping[str, Any]], cfg: Mapping[str, Any]
 
 
 def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], measured: Optional[Mapping[str, Any]] = None,
-                 sex: Any = None, cfg: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """The structured report (JSON) for one echo AI result and the study's measured SR values."""
+                 sex: Any = None, cfg: Optional[Mapping[str, Any]] = None, earlier_wording: bool = False) -> Dict[str, Any]:
+    """The structured report (JSON) for one echo AI result and the study's measured SR values.
+
+    ``earlier_wording``: draw a result stored before ``conclusionSources`` existed as the releases of that time did.
+    """
     cfg = cfg or load_config()
     sex_norm = normalize_sex(sex)
     family = model_family(model) or (model or "")
@@ -736,20 +742,25 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
                 entry["asScreening"] = screening
         if entry["measured"] or entry["ai"] or entry["notes"] or entry.get("measuredGrade") or entry.get("asScreening"):
             sections.append(entry)
-    return {
+    sources = {"measured": bool(m_findings), "ai": skip is None and bool(a_findings)}
+    has_measured = bool(m_findings or m_rows or any(s.get("measuredGrade") for s in sections))
+    report = {
         "schema": SCHEMA,
         "thresholdsVersion": cfg["version"],
         "model": family or None,
         "sex": sex_norm,
         "sexUnknown": sex_norm is None,
-        "hasMeasured": isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary")),
+        # A measured value is shown or graded; an SR without a usable value is no measurement.
+        "hasMeasured": has_measured,
         "sections": sections,
         "conclusion": conclusion,
         # A model that skipped the study assessed nothing: its silence is not a normal finding.
         "noAbnormality": not conclusion and skip is None,
-        "noAbnormalityText": _no_abnormality_text(skip, measured, cfg),
+        "noAbnormalityText": _no_abnormality_text(skip, sources, has_measured, cfg),
+        "conclusionSources": sources,
         "aiSkipped": skip,
     }
+    return _with_earlier_wording(report, measured, cfg) if earlier_wording else report
 
 
 def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
@@ -766,12 +777,36 @@ def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]
     return {"code": str(code), "reason": {"en": reason["en"], "fr": reason["fr"]}}
 
 
-def _no_abnormality_text(skip: Optional[Mapping[str, Any]], measured: Any, cfg: Mapping[str, Any]) -> Dict[str, str]:
+def _no_abnormality_text(skip: Optional[Mapping[str, Any]], sources: Mapping[str, bool], has_measured: bool,
+                         cfg: Mapping[str, Any]) -> Dict[str, str]:
+    """The sentence of a conclusion without a finding. It never names a source that did not contribute."""
+    strings = cfg["strings"]
     if skip is None:
-        return cfg["strings"]["noAbnormality"]
-    has_measured = isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary"))
-    text = cfg["strings"]["aiNotRunMeasured" if has_measured else "aiNotRun"]
+        if not sources["measured"]:
+            return strings["noAbnormalityAiOnly"]
+        return strings["noAbnormality" if sources["ai"] else "noAbnormalityMeasuredOnly"]
+    if sources["measured"]:
+        key = "aiNotRunMeasured"
+    else:
+        key = "aiNotRunNoCutoff" if has_measured else "aiNotRun"
+    return _with_reason(strings[key], skip)
+
+
+def _with_reason(text: Mapping[str, str], skip: Mapping[str, Any]) -> Dict[str, str]:
     return {lang: text[lang].replace("{reason}", skip["reason"][lang]) for lang in ("en", "fr")}
+
+
+def _with_earlier_wording(report: Dict[str, Any], measured: Any, cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """The report as thresholds ``earlierWording.version`` and before worded it: "(measured + AI)" in every case."""
+    strings, skip = cfg["strings"], report["aiSkipped"]
+    has_measured = isinstance(measured, Mapping) and bool(measured.get("measurements") or measured.get("summary"))
+    text = strings["noAbnormality"]
+    if skip is not None:
+        text = _with_reason(strings["aiNotRunMeasured" if has_measured else "aiNotRun"], skip)
+    earlier = {**report, "thresholdsVersion": cfg["earlierWording"]["version"], "hasMeasured": has_measured,
+               "noAbnormalityText": text}
+    del earlier["conclusionSources"]
+    return earlier
 
 
 def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:

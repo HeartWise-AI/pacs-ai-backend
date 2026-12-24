@@ -205,6 +205,14 @@ async def _bounded_body(request: Request, limit: int):
     return bytes(body) if seen <= limit else None
 
 
+def _stored_before_conclusion_sources(result) -> bool:
+    """True for a result of 0.1.10 or earlier: its report keeps the wording it was stored with."""
+    if "structuredReport" not in result:
+        return True
+    report = result["structuredReport"]
+    return isinstance(report, dict) and "conclusionSources" not in report
+
+
 def _render_stored_result(payload) -> str:
     if not isinstance(payload, dict) or "result" not in payload or not set(payload) <= {"result", "measured", "sex"}:
         raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>, '
@@ -217,7 +225,8 @@ def _render_stored_result(payload) -> str:
     if not isinstance(predictions, dict) or not isinstance(predictions.get("keyHeads"), dict) \
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
-    return CustomPredictionService.render_html(predictions, measured, payload.get("sex"))
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex"),
+                                               earlier_wording=_stored_before_conclusion_sources(result))
 
 
 @app.post("/inference/render-report")
