@@ -1,4 +1,4 @@
-"""DeepCORO-JEPA 2.2.9 (display only): final reading rules fr4, kept by fr5.
+"""DeepCORO-JEPA 2.2.9 (display only): the stenosis bands of final reading rules fr5.
 
 The word of a stenosis follows the number the reader sees: ~10-40% mild, ~50-65% moderate, from 70% severe (left main
 from 50%). A segment that is not severe never shows "~70%" (left main "~50%"). The flags, the states, the shown % and
@@ -17,13 +17,13 @@ import final_reading as fr
 from coronary_report import category, segment_tip
 from logic import CustomPredictionService
 from report_input import ResultError, predictions_of
-from test_final_reading import DOM, PHYS, SERVICE, _result, seg
+from test_final_reading import DOM, SERVICE, _result, seg
 from test_possible_state import _preds
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def line(g, v, vessel, rules="fr4", **more):
+def line(g, v, vessel, rules="fr5", **more):
     reading = fr.final_reading({"segments": {g: v}, **more}, rules=rules)
     return next(x for x in reading["lines"] if x["vessel"] == vessel)
 
@@ -79,13 +79,13 @@ def test_every_percentage_agrees_with_its_word():
         for pct in range(1, 100):
             v = seg(pct, "severe" if pct >= a else "not_flagged")
             v["display_severity"] = fr.severity(v, g)
-            n = fr.rounded_pct(v)
+            n = fr.rounded_pct(v, g)
             assert v["display_severity"] == ("severe" if n >= a else "moderate" if n >= 50 else "mild"), (g, pct, n)
             assert abs(n - pct) <= 9
 
 
 def test_mild_disease_below_30_is_still_summed_up():
-    got = fr.final_reading({"segments": {"prox_rca": seg(29), "mid_rca": seg(42), "dist_rca": seg(0)}}, rules="fr4")["lines"][3]
+    got = fr.final_reading({"segments": {"prox_rca": seg(29), "mid_rca": seg(42), "dist_rca": seg(0)}}, rules="fr5")["lines"][3]
     assert got["en"] == "mid RCA mild ~40%; mild disease elsewhere" and got["fr"] == "CD moyenne légère ~40 % ; atteinte légère ailleurs"
     assert line("mid_rca", seg(29), "rca")["en"] == "mild disease, no significant stenosis"
 
@@ -94,8 +94,8 @@ def test_mild_disease_below_30_is_still_summed_up():
                                   (seg(100, "severe", occluded=True, occlusion_tag="CTO", calcif=True), "mid_lcx"),
                                   (seg(75, "severe", thrombus=True), "mid_rca"), (seg(0), "mid_rca")])
 def test_possible_severe_and_occluded_lesions_read_as_in_fr3(v, g):
-    preds = {"segments": {g: v}, "lad_physiology": PHYS}
-    assert fr.final_reading(preds, rules="fr4")["lines"] == fr.final_reading(preds, rules="fr3")["lines"]
+    preds = {"segments": {g: v}}
+    assert fr.final_reading(preds, rules="fr5")["lines"] == fr.final_reading(preds, rules="fr3")["lines"]
 
 
 def test_a_result_of_2_2_9():
@@ -141,6 +141,65 @@ def test_the_stored_severity_is_checked():
     old["final_reading"] = fr.final_reading(old, rules="fr3")
     with pytest.raises(ResultError, match="display_severity"):
         predictions_of({"predictions": old})  # not a field of an fr3 result
+
+
+def test_an_unreleased_or_unknown_rules_name_is_refused():
+    """fr4 existed on the branch of 2.2.9 only."""
+    preds = shown({"mid_rca": 47})
+    preds["final_reading"]["rules"] = "fr4"
+    with pytest.raises(ResultError, match="final_reading.rules"):
+        predictions_of({"predictions": preds})
+
+
+def test_the_stored_severity_is_checked_without_a_final_reading():
+    preds = shown({"mid_rca": 47})
+    del preds["final_reading"]
+    assert predictions_of({"predictions": json.loads(json.dumps(preds))})
+    for word in ("critical", "mild", None):
+        bad = json.loads(json.dumps(preds))
+        bad["segments"]["mid_rca"]["display_severity"] = word
+        with pytest.raises(ResultError, match="mid_rca.display_severity"):
+            predictions_of({"predictions": bad})
+
+
+# (segment, shown %, EN and FR phrase of the reading, EN and FR category, number in the table)
+POSSIBLE = [
+    ("mid_lcx", 42, "mid LCx moderate to severe ~40%", "Cx moyenne modérée à sévère ~40 %", "~40"),
+    ("mid_lcx", 23, "mid LCx mild to moderate ~20%", "Cx moyenne légère à modérée ~20 %", "~20"),
+    ("mid_lcx", 67, "mid LCx moderate to severe ~65%", "Cx moyenne modérée à sévère ~65 %", "~65"),
+    ("left_main", 47, "left main moderate to severe ~45%", "tronc commun modéré à sévère ~45 %", "~45"),
+    ("D1", 0, "D1 mild to moderate ~10%", "D1 légère à modérée ~10 %", "~10"),
+]
+
+
+@pytest.mark.parametrize("g, pct, en, fr_text, number", POSSIBLE)
+def test_a_possible_lesion_is_the_same_on_every_surface(g, pct, en, fr_text, number):
+    """The hover text and the stored word said "mild" (or "normal") of a lesion the reading calls moderate to severe."""
+    preds = _preds(prob={g: 0.0001})
+    v = preds["segments"][g]
+    v.update({"display_pct": pct, "display_category": category(pct), "display_state": "possible", "significant": True})
+    preds["coronary_dominance"] = dict(DOM)
+    CustomPredictionService.add_final_reading(preds, enabled=True)
+    preds = predictions_of({"predictions": json.loads(json.dumps(preds))})
+    v = preds["segments"][g]
+    assert v["display_severity"] == "possible"
+    assert en in preds["final_reading"]["en"] and fr_text in preds["final_reading"]["fr"]
+    word = {"en": fr.category(v, g)[0], "fr": fr.category(v, g)[1]}
+    assert word["en"].lower() in en
+    from coronary_report import SEGMENT_NAMES, SEGMENT_NAMES_FR
+    for lang, name in (("en", SEGMENT_NAMES[g]), ("fr", SEGMENT_NAMES_FR[g])):
+        sp = "\u00a0" if lang == "fr" else ""
+        html = SERVICE.report_html(preds, lang)
+        schema = html.split('<svg class="schema"')[1].split("</svg>")[0]
+        label = re.search(rf"<title>{re.escape(name)}(?: :|:) ([^<]*)</title><rect[^>]*/><text[^>]*>([^<]*)", schema)
+        tip, text = label.group(1), label.group(2)
+        assert f"{pct}{sp}% ({word[lang]})" in tip, tip
+        assert text.endswith(f"{number}{sp}%"), text
+        row = re.search(rf'<tr title="[^"]*"><td>{re.escape(name)}</td><td class="num">([^<]*)</td><td class="cat"><span[^>]*>([^<]*)<', html)
+        assert row.groups() == (f"{number}{sp}%", word[lang])
+        detail = re.search(rf'<span class="sname">{re.escape(name)}</span><span class="pct [^"]*" title="([^";]*?) ?;', html)
+        assert detail.group(1) == word[lang]
+        assert "Mild (" not in tip and "Légère (" not in tip and "ormal" not in tip
 
 
 def test_no_number_of_the_model_changes():

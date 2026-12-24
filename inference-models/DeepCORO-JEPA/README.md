@@ -61,8 +61,11 @@ thresholds, probabilities, flags, states and shown percentages.
 
   A segment that is not severe never shows "~70%" (left main "~50%"): 65-69% reads "~65%". A mild segment shown from
   30% is still named ("mid RCA mild ~40%"), below 30% it stays "mild disease elsewhere".
-- `segments.<segment>.display_severity` holds the word. `display_category` keeps its bins of 1.4.0, because the chat and
-  the viewer choose which lesions they list with them.
+- `segments.<segment>.display_severity` holds the word. A flagged lesion shown below 70% (left main 50%) is `possible`: its
+  words ("moderate to severe" from 30%, "mild to moderate" below) are the same in the final reading, the table, the hover
+  text and the segment detail. `display_category` keeps its bins of 1.4.0, because other programs read it: the chat chooses
+  the lesions it lists with it and also prints it, so until it reads `display_severity` it says "moderate" at 30-49% and
+  "intermediate" at 50-69%, where the report says mild and moderate.
 - **Predicted FFR/iFR has its own line.** It opened the LAD line with "severe by predicted FFR …" and made it red, even
   with no severe LAD segment. The LAD line now gives the stenoses only, in words and colour, like the LCx and RCA lines.
   After the vessel lines: "Predicted physiology (LAD): predicted FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD;
@@ -73,8 +76,12 @@ thresholds, probabilities, flags, states and shown percentages.
   - The line is also there when the result is "not abnormal", and names both indices when their calls disagree. No line
     without FFR/iFR outputs or without a left run.
   - **The headline follows the angiographic reading.** Abnormal physiology with no severe segment still reads "No severe
-    segment"; its line is amber, never red, and no segment, vessel line or colour changes. On the schema the halo, its tag
-    and its legend are those of 2.2.8; only the hover text has the new wording.
+    segment"; its line is amber, never red, and no segment, vessel line or colour changes. The marks on the
+    LAD are those of 2.2.8 and still red: the halo, its tag and its legend on the schema, the region chip and the two rows
+    in the segment detail. Only the hover text has the new wording. To draw them amber from fr5, set
+    `PHYSIOLOGY_AMBER_RULES` in `report_compact.py` to `fr.PHYSIOLOGY_RULES`.
+  - The call is said once: the diagnosis no longer adds "LAD FFR predicted normal" and the report no longer has the note
+    under the segment table.
   - Stored in `final_reading.physiology`. It is not one of the `final_reading.lines`, so code that counts vessels or takes
     the worst colour does not see it. `final_reading.en` and `.fr` and the diagnosis include it.
 - Unchanged: severe, critical, left main "significant", occluded and the possible significant lesion ("moderate to
@@ -82,6 +89,10 @@ thresholds, probabilities, flags, states and shown percentages.
 - Results stored by 2.2.8 or earlier keep their text and render byte for byte as before
   (`tests/test_reading_bands.py`), with the FFR/iFR phrase on the LAD line. The stored text of new
   results differs from 2.2.8, so 2.2.9 does not declare `provenance.sameOutputsAs`.
+- **Rollback to 2.2.8.** 2.2.8 does not know rules fr5: its `/inference/render-report` answers 422 `INVALID_RESULT` to a
+  result stored by 2.2.9, so the viewer cannot draw that report. The stored result is not changed or lost, and its text can
+  still be read. Nothing has to be migrated: run those studies again with 2.2.8 if their report is needed, or go back to
+  2.2.9, which draws the results of both. Results stored by 2.2.8 or earlier are not affected.
 
 **What 2.2.4 changes against 2.2.3:** display and wording only (asked for by the principal investigator, 2026-11-30:
 "way too much text and data"). Same weights, thresholds, probabilities, flags, shown percentages and states.
@@ -463,7 +474,7 @@ There is no `VideoMILWrapper` and no zero-video padding.
     - `display_pct`, `display_category` (1.4.0 on): the % the report shows and its category (`normal`, `mild` < 30,
       `moderate` 30-49, `intermediate` 50-69, `severe` ≥ 70, `occluded` for a CTO flag). See "Displayed stenosis".
     - `display_severity` (2.2.9 on, `final_reading.rules` fr5): the word the report gives the shown % (`normal`, `mild`,
-      `moderate`, `severe`, `occluded`).
+      `moderate`, `severe`, `occluded`), or `possible` for a possible significant lesion (`display_state` `possible`).
     - `prob_significant`: probability that the report calls the segment significant.
     - `prob_threshold`: the decision threshold of that segment.
     - `significant`: `true` when `prob_significant` is strictly above `prob_threshold`.

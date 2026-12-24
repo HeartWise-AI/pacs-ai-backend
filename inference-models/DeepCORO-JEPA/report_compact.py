@@ -108,16 +108,29 @@ def _knots(version: str) -> str:
 
 
 # The words of an unflagged segment in the final reading, by rules: (EN, FR)
-WORDS_FR4 = ("""A segment that is not flagged reads mild when it is shown below ~50% and moderate at ~50–65% (exact shown %
+WORDS_FR5 = ("""A segment that is not flagged reads mild when it is shown below ~50% and moderate at ~50–65% (exact shown %
 45–69); severe starts at 70%, left main at 50% (below that the left main reads mild). A segment that is not severe shows at
 most ~65%, left main ~45%. Unflagged segments below 30% are summed up as mild disease.""",
              """Un segment non signalé se lit léger s'il est affiché sous ~50 % et modéré à ~50–65 % (% affiché exact
 de 45 à 69) ; sévère commence à 70 %, tronc commun à 50 % (en dessous, le tronc commun se lit léger). Un segment non sévère
 affiche au plus ~65 %, tronc commun ~45 %. Les segments non signalés sous 30 % sont résumés comme atteinte légère.""")
-WORDS_BEFORE_FR4 = ("""Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
+WORDS_BEFORE_FR5 = ("""Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
 disease.""", """Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
 signalés sous 30 % sont résumés comme atteinte légère.""")
 
+
+# Colour of the marks of an abnormal predicted FFR/iFR on the LAD (schema halo, tag and legend; region chip and rows of the
+# segment detail). Red, as before, until the owner decides. To draw them amber from fr5, set this to fr.PHYSIOLOGY_RULES;
+# results stored with earlier rules stay red.
+PHYSIOLOGY_AMBER_RULES = ()
+PHYSIOLOGY_AMBER_CSS = """
+.phys-halo{stroke:var(--y-edge);stroke-opacity:.35}
+.phys-tag rect{stroke:var(--y-edge)}
+.phys-tag text{fill:var(--y-ink)}
+.sw.phys{background:color-mix(in srgb,var(--y-edge) 35%,transparent);outline-color:var(--y-edge)}
+.chip.region{background:var(--y-bg);color:var(--y-ink);box-shadow:inset 0 0 0 1px var(--y-edge)}
+.seg.is-region{background:color-mix(in srgb,var(--y-bg) 30%,transparent);box-shadow:inset 3px 0 0 var(--y-edge)}
+"""
 
 # From fr5 the predicted FFR/iFR is a line of its own: (EN, FR)
 PHYSIOLOGY_WORDS = ("""<li>The predicted LAD FFR/iFR has its own line, amber when the model calls either one abnormal (its
@@ -131,7 +144,7 @@ sévérité d'un segment.</li>
 
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
-    words_en, words_fr = WORDS_FR4 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR4
+    words_en, words_fr = WORDS_FR5 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR5
     phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
@@ -181,14 +194,15 @@ def point_text(point: str, lang: str | None) -> str:
     return "équilibré" if lang == "fr" and point == "balanced" else point
 
 
-def phys_block(p: dict | None, lang: str | None = None) -> str:
+def phys_block(p: dict | None, lang: str | None = None, not_abnormal: tuple[str, str] = ("normal", "normale")) -> str:
+    """`not_abnormal`: (EN, FR) words of a call that is not abnormal; from fr5 those of the physiology line."""
     if not p:
         return ""
     title = say(lang, "LAD FFR / iFR", "FFR / iFR de l'IVA")
     if p.get("assessed") is False:
         return (f'<div><h3>{title}</h3><p class="small muted">{say(lang, "Not assessed:", "Non évaluée :")} '
                 f'{escape(reason_text(p.get("not_assessed_reason", ""), lang))}.</p></div>')
-    call = lambda k: say(lang, "abnormal", "anormale") if p[f"{k}_abnormal"] else say(lang, "normal", "normale")
+    call = lambda k: say(lang, "abnormal", "anormale") if p[f"{k}_abnormal"] else say(lang, *not_abnormal)
     rows = "".join(
         f"<dt>{name} ({say(lang, 'estimate', 'estimation')} {dec(lang, format(p[k], '.2f'))})</dt><dd>{call(k)} · "
         f"P(≤ {dec(lang, cut)}) {dec(lang, shown(p[f'{k}_abnormal_prob'], p[f'{k}_abnormal_threshold'], 2))} / "
@@ -246,7 +260,7 @@ def explain_compact(items: list[dict], segs: dict, round_pct: bool = False, lang
     for it in items:
         g = it["segment"]
         v = segs.get(g)
-        value = (fr.rounded_text(v, lang) if round_pct else percent(lang, "100" if is_occluded(v) else str(displayed_pct(v)))) if v else ""
+        value = (fr.rounded_text(v, g, lang) if round_pct else percent(lang, "100" if is_occluded(v) else str(displayed_pct(v)))) if v else ""
         name = escape(seg_name(g, lang))
         head = f"<h3>{name}" + (f" <span>{value}</span>" if v else "") + "</h3>"
         share = it.get("opposite_side_attention")
@@ -297,7 +311,8 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
               and (phys["ffr_abnormal"] or phys["ifr_abnormal"]) else ())
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
-    if rules in fr.PHYSIOLOGY_RULES:
+    own_line = rules in fr.PHYSIOLOGY_RULES
+    if own_line:
         statement = preds["final_reading"].get("physiology")
         phys_call = (statement["text"]["en"], statement["text"]["fr"]) if statement and statement["call"] == "abnormal" else None
     else:
@@ -322,7 +337,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
               + (f'<span><i class="sw phys"></i>{both(lang, "Predicted FFR/iFR abnormal", "FFR/iFR prédite anormale")}</span>'
                  if physiology else ""))
     notes = []
-    if phys and phys.get("assessed") is not False:
+    if phys and phys.get("assessed") is not False and not own_line:  # from fr5 the final reading says it
         calls = lambda word: " / ".join(word if phys[f"{k}_abnormal"] else word.replace("abnormal", "normal").replace("anormale", "normale")
                                         for k in ("ffr", "ifr"))
         notes.append(both(lang, f"LAD FFR / iFR (predicted): {calls('abnormal')}", f"FFR / iFR IVA prédites : {calls('anormale')}"))
@@ -334,10 +349,10 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
              + ("" if dom else say(lang, " (not provided)", " (non fournie)")))
     schema = schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states,
                         band_of=bands, physiology=physiology, lang=lang,
-                        pct_label=(lambda v: fr.rounded_text(v, lang)) if round_pct else None)
+                        pct_label=(lambda v, g: fr.rounded_text(v, g, lang)) if round_pct else None)
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
-    method = f"""<div class="mgrid">{phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
+    method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
 {display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang)}
 <div>{say(lang, PER_SEGMENT, PER_SEGMENT_FR)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang)}</div></div>
@@ -348,4 +363,5 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
     return report_page("DeepCORO-JEPA", header, preds["final_reading"], schema, drawn, legend,
                        compact_table(preds, segs, off, region, round_pct, lang), notes, recommendation, method, lang,
                        counted=f"<span><b>{n}</b> {runs}</span>",
-                       explain=explain_compact(preds.get("explainability") or [], segs, round_pct, lang))
+                       explain=explain_compact(preds.get("explainability") or [], segs, round_pct, lang),
+                       css=PHYSIOLOGY_AMBER_CSS if region and rules in PHYSIOLOGY_AMBER_RULES else "")

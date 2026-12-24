@@ -262,8 +262,8 @@ def test_an_abnormal_ffr_is_drawn_on_the_schema_and_a_normal_one_is_not():
 
 
 def test_fr3_rounds_every_shown_stenosis_to_the_nearest_10():
-    assert [fr.rounded_text(seg(p)) for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
-    assert fr.rounded_text(seg(100, "severe", occluded=True)) == "100%"
+    assert [fr.rounded_text(seg(p), "mid_rca") for p in (0, 4, 22, 65, 78, 93)] == ["0%", "~10%", "~20%", "~70%", "~80%", "~90%"]
+    assert fr.rounded_text(seg(100, "severe", occluded=True), "mid_rca") == "100%"
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     html = SERVICE.report_html(predictions_of({"predictions": preds}))
     schema = html.split('<svg class="schema"')[1].split("</svg>")[0]

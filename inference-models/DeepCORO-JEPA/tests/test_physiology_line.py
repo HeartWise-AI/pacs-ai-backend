@@ -13,10 +13,11 @@ from html import unescape
 import pytest
 
 import final_reading as fr
+import report_compact
 from coronary_report import category
 from logic import FINAL_READING_RULES, CustomPredictionService
 from report_input import ResultError, predictions_of
-from test_final_reading import DOM, PHYS, SERVICE, seg
+from test_final_reading import DOM, FIXTURES, PHYS, SERVICE, seg
 from test_possible_state import _preds
 
 ABNORMAL = {**PHYS, "ffr_abnormal_prob": 0.721743, "ifr_abnormal_prob": 0.935347}
@@ -225,13 +226,61 @@ def test_the_stored_statement_is_checked():
         with pytest.raises(ResultError, match="predictions.final_reading"):
             predictions_of({"predictions": bad})
     old = json.loads(json.dumps(preds))  # not a field of the rules before
-    old["final_reading"] = {**fr.final_reading(old, rules="fr4"), "physiology": preds["final_reading"]["physiology"]}
+    for v in old["segments"].values():
+        v.pop("display_severity", None)
+    old["final_reading"] = {**fr.final_reading(old, rules="fr3"), "physiology": preds["final_reading"]["physiology"]}
     with pytest.raises(ResultError, match="predictions.final_reading"):
         predictions_of({"predictions": old})
 
 
-@pytest.mark.parametrize("rules", ["fr2", "fr3", "fr4"])
+@pytest.mark.parametrize("rules", ["fr2", "fr3"])
 def test_the_rules_before_keep_the_phrase_on_the_lad_line(rules):
     got = reading({"mid_lad": seg(78, "severe")}, ABNORMAL, rules)
     assert "physiology" not in got
     assert got["lines"][1]["en"].startswith("severe by predicted FFR") and got["lines"][1]["band"] == "red"
+
+
+# -- after the review of 2.2.9 ------------------------------------------------
+
+@pytest.mark.parametrize("k, en, fr_text", [
+    ("ffr", "predicted FFR 0.76 abnormal (prox and mid LAD; probability abnormal ~70%)",
+     "FFR prédite 0,76 anormale (IVA proximale et moyenne ; probabilité anormale ~70 %)"),
+    ("ifr", "predicted iFR 0.82 abnormal (prox and mid LAD; probability abnormal ~90%)",
+     "iFR prédite 0,82 anormale (IVA proximale et moyenne ; probabilité anormale ~90 %)")])
+def test_a_result_with_one_index_prints_that_index(k, en, fr_text):
+    phys = {x: y for x, y in ABNORMAL.items() if x.startswith(k) or x.startswith("region")}
+    got = reading({"mid_lad": seg(42)}, phys)["physiology"]
+    assert got["text"] == {"en": en, "fr": fr_text} and got["call"] == "abnormal" and list(got["values"]) == [k]
+    assert "physiology" not in reading({"mid_lad": seg(42)}, {"region": ["prox_lad", "mid_lad"]})
+    del phys[f"{k}_abnormal_prob"]
+    assert reading({}, phys)["physiology"]["text"]["en"].endswith(" abnormal (prox and mid LAD)")
+
+
+@pytest.mark.parametrize("phys", [ABNORMAL, NORMAL])
+def test_the_call_is_said_once_and_in_the_same_words(phys):
+    """2.2.9 said "not abnormal" on the line, then "predicted normal" in the diagnosis and "normal / normal" in the report."""
+    preds = predictions_of({"predictions": result({"mid_lad": (42, "not_flagged")}, phys)})
+    diagnosis = SERVICE.diagnosis_text(preds)
+    assert "LAD FFR predicted" not in diagnosis and diagnosis.count("iFR") == 1
+    english, french = visible(SERVICE.report_html(preds, "en")), visible(SERVICE.report_html(preds, "fr"))
+    assert "LAD FFR / iFR (predicted)" not in english and "FFR / iFR IVA prédites" not in french
+    not_abnormal = phys is NORMAL
+    assert ("not abnormal · P(≤ 0.80)" in english) == ("non anormale · P(≤ 0,80)" in french) == not_abnormal
+
+
+@pytest.mark.parametrize("amber", [False, True])
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_marks_on_the_lad_can_be_switched_to_amber(monkeypatch, amber, lang):
+    """The owner has not decided the colour: report_compact.PHYSIOLOGY_AMBER_RULES is the one line to change."""
+    monkeypatch.setattr(report_compact, "PHYSIOLOGY_AMBER_RULES", fr.PHYSIOLOGY_RULES if amber else ())
+    preds = predictions_of({"predictions": result({"mid_lad": (42, "not_flagged")})})
+    html = SERVICE.report_html(preds, lang)
+    assert (report_compact.PHYSIOLOGY_AMBER_CSS in html) == amber
+    for mark in (".phys-halo", ".phys-tag rect", ".phys-tag text", ".sw.phys", ".chip.region", ".seg.is-region"):
+        assert mark + "{" in report_compact.PHYSIOLOGY_AMBER_CSS
+    assert "--r-" not in report_compact.PHYSIOLOGY_AMBER_CSS
+    assert report_compact.PHYSIOLOGY_AMBER_CSS not in SERVICE.report_html(
+        predictions_of({"predictions": result({}, NORMAL)}), lang)  # nothing is marked
+    stored = json.loads((FIXTURES / "stored_v19_2.2.8_response.json").read_text(encoding="utf-8"))
+    page = (FIXTURES / f"stored_v19_2.2.8_report{'_' + lang if lang else ''}.html").read_text(encoding="utf-8")
+    assert SERVICE.report_html(predictions_of(stored), lang) + "\n" == page

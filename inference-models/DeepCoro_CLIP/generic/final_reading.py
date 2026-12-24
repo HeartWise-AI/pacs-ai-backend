@@ -25,22 +25,22 @@ is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD;
 probability abnormal ~70% and ~90%)", probabilities to the nearest 10%; the schema labels and the segment table also show each % rounded to the nearest 10 ("~70%").
 Results stored with fr1 or fr2 keep their text.
 
-Rules fr4 (DeepCORO-JEPA 2.2.9) change the words of a segment that is not flagged, so that the word follows the number
-the reader sees (`rounded`). Each displayed segment carries `display_severity` (see `severity`):
+Rules fr5 (DeepCORO-JEPA 2.2.9; fr4 was never released and is not accepted) change the words of a segment that is not
+flagged, so that the word follows the number the reader sees (`rounded`). Each displayed segment carries `display_severity` (see `severity`):
 
     normal      shown 0%
     mild        shown "~10%" to "~40%": display_pct 1-44, left main 1-49
     moderate    shown "~50%" to "~65%": display_pct 45-69; not for the left main
+    possible    display_state possible, whatever the %: the report words it as before (mild to moderate / moderate to severe)
     severe      display_state severe: display_pct >= 70, left main >= 50 (unchanged)
     occluded    shown 100% occluded (unchanged)
 
 A segment that is not severe never shows the first severe number: 65-69 reads "~65%", left main 45-49 "~45%". A mild
 segment shown from 30% is still named with its % ("mild ~40%"), below 30% it is summed up as before. The phrases of
-severe, occluded and possible segments and of the FFR/iFR are those of fr3.
+severe, occluded and possible segments are those of fr3.
 
-Rules fr5 (DeepCORO-JEPA 2.2.9; fr4 was never released) take the predicted FFR/iFR off the LAD line, whose words and
-colour are now those of the stenoses only, like the other vessels. It becomes a statement of its own, `physiology`
-(see `physiology_statement`), printed after the vessel lines, amber when abnormal: "Predicted physiology (LAD): predicted
+Rules fr5 also take the predicted FFR/iFR off the LAD line, whose words and colour are now those of the stenoses only, like
+the other vessels. It becomes a statement of its own, `physiology` (see `physiology_statement`), printed after the vessel lines, amber when abnormal: "Predicted physiology (LAD): predicted
 FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD; probability abnormal ~70% and ~90%)". It is abnormal when either index
 is, as before; it is also given when it is not abnormal, and left out without FFR/iFR outputs or without a left run. It is
 not one of the `lines`, so it does not count as a vessel or in the worst colour.
@@ -59,10 +59,10 @@ from __future__ import annotations
 import math
 
 RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
-# fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr4: stenosis bands; fr5: 2.2.9, FFR/iFR on its own line
-KNOWN_RULES = ("fr1", "fr2", "fr3", "fr4", "fr5")
+# fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr5: 2.2.9, stenosis bands, FFR/iFR on its own line
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr5")
 PHYSIOLOGY_RULES = ("fr5",)  # rules under which the predicted FFR/iFR is a statement of its own
-SEVERITY_RULES = ("fr4", "fr5")  # rules under which each displayed segment has a `display_severity`
+SEVERITY_RULES = ("fr5",)  # rules under which each displayed segment has a `display_severity`
 BANDS = ("green", "grey", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
@@ -114,20 +114,20 @@ def rounded(pct: float) -> int:
     return min(max(int(math.floor(pct / 10 + 0.5)) * 10, 10), 90)
 
 
-def rounded_pct(v: dict) -> int:
-    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70. From fr4 a segment
-    that is not severe stays under the number its severe starts at: 65, and 45 for the left main (mild up to 49%)."""
+def rounded_pct(v: dict, segment: str) -> int:
+    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70. From fr5 a segment
+    that is not severe stays under the number its severe starts at: 65, left main 45."""
     n = rounded(int(v["display_pct"]))
-    if v.get("display_severity") in ("mild", "moderate"):
-        return min(n, 45 if v["display_severity"] == "mild" else 65)
+    if v.get("display_severity") in ("mild", "moderate", "possible"):
+        return min(n, 45 if segment == "left_main" else 65)
     return 65 if v.get("below_severe") and v.get("display_state") != "severe" and n >= 70 else n
 
 
-def rounded_text(v: dict, lang: str | None = None) -> str:
+def rounded_text(v: dict, segment: str, lang: str | None = None) -> str:
     """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
-    "100%" when occluded, "0%" when shown 0%."""
+    "100%" when occluded, "0%" when shown 0% (from fr5 "~10%" for a possible lesion, as in the reading)."""
     pct = int(v["display_pct"])
-    text = "100" if is_occluded(v) else f"~{rounded_pct(v)}" if pct else "0"
+    text = "100" if is_occluded(v) else f"~{rounded_pct(v, segment)}" if pct or v.get("display_severity") == "possible" else "0"
     return f"{text}\u00a0%" if lang == "fr" else f"{text}%"
 
 
@@ -136,11 +136,13 @@ def is_occluded(v: dict) -> bool:
 
 
 def severity(v: dict, segment: str) -> str | None:
-    """`display_severity` of a displayed segment (fr4, see the module table); None without a usable %."""
+    """`display_severity` of a displayed segment (fr5, see the module table); None without a usable % unless severe or possible."""
     if is_occluded(v):
         return "occluded"
     if v.get("display_state") == "severe":
         return "severe"
+    if v.get("display_state") == "possible":
+        return "possible"
     if v["display_pct"] is None:
         return None
     pct = int(v["display_pct"])
@@ -167,7 +169,7 @@ def phrase_key(v: dict, segment: str) -> str:
         return "critical" if pct >= 90 else "significant" if segment == "left_main" and pct < 70 else "severe"
     if state == "possible":
         return "moderate_severe" if pct >= 30 else "mild_moderate"
-    if "display_severity" in v and pct >= 30:  # fr4
+    if "display_severity" in v and pct >= 30:  # fr5
         return "mild_named" if v["display_severity"] == "mild" else "moderate"
     return "normal" if pct == 0 else "mild" if pct < 30 else "moderate" if pct < 50 else "intermediate"
 
@@ -186,11 +188,11 @@ def category(v: dict, segment: str) -> tuple[str, str]:
     return CATEGORY[phrase_key(v, segment)]
 
 
-def _value(v: dict, key: str) -> tuple[str, str]:
+def _value(v: dict, key: str, segment: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
     if key in ("occluded", "possible"):
         return "", ""
-    n = rounded_pct(v)
+    n = rounded_pct(v, segment)
     return f" ~{n}%", f" ~{n} %"
 
 
@@ -208,14 +210,14 @@ def _item(names: list, v: dict, key: str) -> tuple[str, str]:
     """One listed item: "D1, D2 mild to moderate ~20%" / "D1, D2 légères à modérées ~20 %"."""
     fr_form = 1 if len(names) > 1 else 2 if names[0] in MASCULINE else 0
     w_en, w_fr = WORDS[key][0], WORDS[key][1][fr_form]
-    n_en, n_fr = _value(v, key)
+    n_en, n_fr = _value(v, key, names[0])
     t_en, t_fr = _tags(v, key, fr_form)
     return (f"{', '.join(NAME_EN[g] for g in names)} {w_en}{n_en}" + (f" ({', '.join(t_en)})" if t_en else ""),
             f"{', '.join(NAME_FR[g] for g in names)} {w_fr}{n_fr}" + (f" ({', '.join(t_fr)})" if t_fr else ""))
 
 
-def _signature(v: dict, key: str) -> tuple:
-    return key, _value(v, key), _tags(v, key, 1)
+def _signature(v: dict, key: str, segment: str) -> tuple:
+    return key, _value(v, key, segment), _tags(v, key, 1)
 
 
 def calls_text(segs: dict, names: list) -> tuple[str, str]:
@@ -237,7 +239,7 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
     mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
     for g in listed(branches):
-        same = next((grp for grp in groups if _signature(segs[grp[0]], keys[grp[0]]) == _signature(segs[g], keys[g])), None)
+        same = next((grp for grp in groups if _signature(segs[grp[0]], keys[grp[0]], grp[0]) == _signature(segs[g], keys[g], g)), None)
         same.append(g) if same else groups.append([g])
     side = [_item(grp, segs[grp[0]], keys[grp[0]]) for grp in groups]
     mild = any(keys[g] == "mild" for g in present)
@@ -305,32 +307,41 @@ def physiology_phrase(phys: dict | None, rules: str = RULES) -> tuple[str, str] 
             f"sévère selon {fr}" + (f" ({inner_fr})" if inner_fr else ""))
 
 
+NAME_INDEX = {"ffr": "FFR", "ifr": "iFR"}
+
+
 def physiology_statement(phys: dict | None) -> dict | None:
     """fr5: {"label_en", "label_fr", "call": "abnormal" / "not_abnormal", "band": "yellow" / "", "values": {"ffr", "ifr":
-    {"value", "abnormal", "abnormal_prob"}}, "text": {"en", "fr"}}; None without outputs or when not assessed. The call is
+    {"value", "abnormal", "abnormal_prob"}}, "text": {"en", "fr"}}; None without outputs or when not assessed. Only the
+    indices the result has. The call is
     abnormal when either index is (`ffr_abnormal`, `ifr_abnormal`: probability above its threshold, not the value)."""
     if not phys or phys.get("assessed") is False:
         return None
-    values = {k: {"value": phys[k], "abnormal": phys[f"{k}_abnormal"], "abnormal_prob": phys[f"{k}_abnormal_prob"]}
-              for k in ("ffr", "ifr")}
-    ffr, ifr = values["ffr"], values["ifr"]
-    names_en = [f"FFR {ffr['value']:.2f}", f"iFR {ifr['value']:.2f}"]
-    names_fr = [f"FFR prédite {ffr['value']:.2f}".replace(".", ","), f"iFR prédite {ifr['value']:.2f}".replace(".", ",")]
-    if ffr["abnormal"] == ifr["abnormal"]:
-        no_en, no_fr = ("", "") if ffr["abnormal"] else ("not ", "non ")
-        en, fr = f"{' and '.join(names_en)} {no_en}abnormal", f"{' et '.join(names_fr)} {no_fr}anormales"
+    values = {k: {"value": phys[k], "abnormal": phys[f"{k}_abnormal"], "abnormal_prob": phys.get(f"{k}_abnormal_prob")}
+              for k in ("ffr", "ifr") if phys.get(k) is not None and phys.get(f"{k}_abnormal") is not None}
+    if not values:
+        return None
+    calls = [v["abnormal"] for v in values.values()]
+    names_en = [f"{NAME_INDEX[k]} {v['value']:.2f}" for k, v in values.items()]
+    names_fr = [f"{NAME_INDEX[k]} prédite {v['value']:.2f}".replace(".", ",") for k, v in values.items()]
+    if len(set(calls)) == 1:
+        no_en, no_fr, s = "" if calls[0] else "not ", "" if calls[0] else "non ", "s" if len(calls) > 1 else ""
+        en, fr = f"{' and '.join(names_en)} {no_en}abnormal", f"{' et '.join(names_fr)} {no_fr}anormale{s}"
     else:
-        en = ", ".join(f"{n} {'' if v['abnormal'] else 'not '}abnormal" for n, v in zip(names_en, (ffr, ifr)))
-        fr = ", ".join(f"{n} {'' if v['abnormal'] else 'non '}anormale" for n, v in zip(names_fr, (ffr, ifr)))
-    ten = [int(math.floor(v["abnormal_prob"] * 10 + 0.5)) * 10 for v in (ffr, ifr)]  # nearest 10%, never "~0%"
+        en = ", ".join(f"{n} {'' if hit else 'not '}abnormal" for n, hit in zip(names_en, calls))
+        fr = ", ".join(f"{n} {'' if hit else 'non '}anormale" for n, hit in zip(names_fr, calls))
     region = tuple(phys.get("region") or ())
-    inner_en = [REGION_EN.get(region), "probability abnormal " + " and ".join(f"~{p}%" if p else "<5%" for p in ten)]
-    inner_fr = [REGION_FR.get(region), "probabilité anormale " + " et ".join(f"~{p} %" if p else "<5 %" for p in ten)]
-    abnormal = ffr["abnormal"] or ifr["abnormal"]
+    inner_en, inner_fr = [REGION_EN.get(region)], [REGION_FR.get(region)]
+    probs = [v["abnormal_prob"] for v in values.values()]
+    if None not in probs:
+        ten = [int(math.floor(p * 10 + 0.5)) * 10 for p in probs]  # nearest 10%, never "~0%"
+        inner_en.append("probability abnormal " + " and ".join(f"~{p}%" if p else "<5%" for p in ten))
+        inner_fr.append("probabilité anormale " + " et ".join(f"~{p} %" if p else "<5 %" for p in ten))
+    abnormal = any(calls)
+    bracket = lambda parts, sep: f" ({sep.join(x for x in parts if x)})" if any(parts) else ""
     return {"label_en": "Predicted physiology (LAD)", "label_fr": "Physiologie prédite (IVA)",
             "call": "abnormal" if abnormal else "not_abnormal", "band": "yellow" if abnormal else "", "values": values,
-            "text": {"en": f"predicted {en} ({'; '.join(x for x in inner_en if x)})",
-                     "fr": f"{fr} ({' ; '.join(x for x in inner_fr if x)})"}}
+            "text": {"en": f"predicted {en}{bracket(inner_en, '; ')}", "fr": f"{fr}{bracket(inner_fr, ' ; ')}"}}
 
 
 def printed_lines(reading: dict) -> list[dict]:

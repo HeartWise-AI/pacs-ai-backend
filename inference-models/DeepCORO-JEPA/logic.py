@@ -44,7 +44,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import final_reading, printed_lines, with_severity
+from final_reading import PHYSIOLOGY_RULES, final_reading, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -763,7 +763,7 @@ class CustomPredictionService(BasePredictionService):
             text += (f" Not imaged ({NOT_ASSESSED_REASON[check['not_assessed_side']]}): "
                      + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS) + ".")
         p = preds.get("lad_physiology")
-        if p and p.get("assessed") is not False:
+        if p and p.get("assessed") is not False and reading["rules"] not in PHYSIOLOGY_RULES:  # from fr5 a line of the reading
             call = lambda k: "abnormal" if p[f"{k}_abnormal"] else "normal"
             text += f" LAD FFR predicted {call('ffr')}, iFR predicted {call('ifr')}."
         for name, label in LESION_NAMES.items() if "lesion_thresholds" in preds else ():
