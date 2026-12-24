@@ -514,12 +514,16 @@ func (service *ReportTemplateService) Resolve(ctx context.Context, actor Actor, 
 
 // withoutRefusedRuns takes out the values read from a run the user may not see: the
 // request names models, and the run may be of another version than the configured one.
+// A newer run of a version hidden from the user is not told either.
 func withoutRefusedRuns(raw json.RawMessage, visible func(name, version string) bool) (json.RawMessage, error) {
 	type source struct {
 		Origin string `json:"origin"`
 		Source *struct {
 			ModelName    string `json:"modelName"`
 			ModelVersion string `json:"modelVersion"`
+			NewerRun     *struct {
+				ModelVersion string `json:"modelVersion"`
+			} `json:"newerRun"`
 		} `json:"source"`
 	}
 	var whole map[string]json.RawMessage
@@ -534,7 +538,22 @@ func withoutRefusedRuns(raw json.RawMessage, visible func(name, version string) 
 		}
 		// The other values of a concept carry a source each, without their origin.
 		delete(element, "alternatives")
-		if from.Source == nil || from.Origin == entity.SourceMeasured || visible(from.Source.ModelName, from.Source.ModelVersion) {
+		if from.Source == nil || from.Origin == entity.SourceMeasured {
+			continue
+		}
+		if visible(from.Source.ModelName, from.Source.ModelVersion) {
+			if newer := from.Source.NewerRun; newer != nil && !visible(from.Source.ModelName, newer.ModelVersion) {
+				var run map[string]json.RawMessage
+				if json.Unmarshal(element["source"], &run) != nil {
+					return nil, errors.New(apiError.ReportElementsUnavailable)
+				}
+				run["newerRun"] = json.RawMessage(`null`)
+				encoded, err := json.Marshal(run)
+				if err != nil {
+					return nil, errors.New(apiError.ReportElementsUnavailable)
+				}
+				element["source"] = encoded
+			}
 			continue
 		}
 		elements[index] = map[string]json.RawMessage{"id": element["id"], "label": element["label"], "concept": element["concept"],

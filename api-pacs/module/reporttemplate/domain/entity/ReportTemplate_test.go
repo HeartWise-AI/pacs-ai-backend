@@ -153,26 +153,29 @@ func TestCoroReportInFrenchAndEnglish(t *testing.T) {
 # Procédure
 [question] Coronarographie par voie radiale droite, sans complication
 # Résultats
-[model] Tronc commun | tronc commun significatif ~50 %
-[model] IVA | IVA proximale sévère ~80 %, puis IVA moyenne légère ~40 %
-[model] Cx | Cx moyenne sévère ~80 % ; OM1 légère ~40 %
-[model] CD | CD moyenne critique ~90 % ; atteinte légère ailleurs
-[model] Dominance | droite (classificateur d'angiographie, 7 injections sur 8)
+[model] Tronc commun | significatif ~50 %
+[model] IVA | proximale sévère ~80 %, puis moyenne légère à modérée ~40 %
+[model] Cx | moyenne sévère ~80 % ; OM1 légère à modérée ~40 %
+[model] CD | moyenne critique ~90 % ; atteinte légère ailleurs
+[model] Dominance | droite
 [model] Physiologie prédite (IVA) | FFR prédite 0,71 et iFR prédite 0,84 anormales (IVA proximale et moyenne ; probabilité anormale ~90 % et ~90 %)
 # Conclusion
 [rule] Maladie coronarienne de 3 vaisseaux avec atteinte du tronc commun
-[model] Score SYNTAX estimé | élevé (≥ 33)
+[model] Score SYNTAX estimé (gauche + droite) | élevé (≥ 33). Cette somme n'a pas été évaluée par rapport au score de référence
 # Recommandation
 [question] Pontage (PAC), à discuter en Heart Team
 [question] AAS seul en attendant`), plain(report, false))
 	english := plain(report, true)
 	require.Contains(t, english, "[question] Coronary angiography, right radial, no complications")
-	require.Contains(t, english, "[model] LAD | prox LAD severe ~80%, then mid LAD mild ~40%")
+	require.Contains(t, english, "[model] LAD | prox severe ~80%, then mid mild to moderate ~40%")
 	require.Contains(t, english, "[rule] Three-vessel coronary artery disease with left main involvement")
 
 	lad := report.Sections[1].Sentences[1].Source
 	require.Equal(t, "DeepCORO-JEPA", lad.ModelName)
-	require.Equal(t, "2.2.8", lad.ModelVersion)
+	require.Equal(t, "2.2.10", lad.ModelVersion)
+	require.Nil(t, lad.Provenance)
+	dominance := report.Sections[1].Sentences[4].Source
+	require.Equal(t, &Text{FR: "classificateur d'angiographie, 7 injections sur 8", EN: "angiogram classifier, 7 of 8 runs"}, dominance.Provenance)
 	require.NotNil(t, report.Sections[2].Sentences[0].Source.Rule, "a computed sentence states its rule")
 }
 
@@ -187,6 +190,47 @@ func TestPredictedPhysiologyHasItsOwnLineAndNeverReadsSevere(t *testing.T) {
 	require.False(t, sentences[2].Predicted)
 	require.NotRegexp(t, `(?i)sévère|severe`, sentences[1].Text.FR+sentences[1].Text.EN)
 	require.NotEmpty(t, sentences[1].Cautions)
+}
+
+// The short text replaces the words beside the label, never the label: the name of the vessel is always said once.
+func TestTheShortTextIsPrintedBesideTheLabel(t *testing.T) {
+	flagged := Fact{ID: "lcx", Label: &Text{FR: "Cx", EN: "LCx"}, State: ElementAssessed, Origin: "model",
+		Sentence:  &Text{FR: "Cx : Cx moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier).", EN: "LCx: mid LCx mild to moderate ~40% (flagged by the model, to verify)."},
+		ShortText: &Text{FR: "moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier)", EN: "mid mild to moderate ~40% (flagged by the model, to verify)"}}
+	one := func(fact Fact, items ...Item) Sentence {
+		return oneLine(NoResultNotAssessed, append([]Item{item("lcx")}, items...)...).Render([]Fact{fact}, nil).Sections[0].Sentences[0]
+	}
+	line := one(flagged)
+	require.Equal(t, &Text{FR: "Cx", EN: "LCx"}, line.Label)
+	require.Equal(t, *flagged.ShortText, line.Text)
+	require.Equal(t, "Cx : moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier), sans calcification",
+		one(flagged, said(", sans calcification", ", no calcification")).Text.FR, "in a longer line the label comes first")
+
+	half := flagged
+	half.ShortText = &Text{FR: "moyenne légère à modérée ~40 %"}
+	require.Contains(t, one(half).Text.EN, "mid LCx mild to moderate", "without both languages, the sentence")
+	unnamed := flagged
+	unnamed.Sentence = &Text{FR: "Cx moyenne légère.", EN: "Mid LCx mild."}
+	require.Equal(t, "Cx moyenne légère", one(unnamed).Text.FR, "no label in the sentence: the short text would not say which vessel")
+
+	missing := flagged
+	missing.State, missing.ShortText = ElementNotAssessed, &Text{FR: "non évalué (côté gauche non filmé)", EN: "not assessed (left side not imaged)"}
+	missing.Sentence = &Text{FR: "Cx : non évalué (côté gauche non filmé).", EN: "LCx: not assessed (left side not imaged)."}
+	require.Equal(t, "non évalué (côté gauche non filmé)", one(missing).Text.FR)
+}
+
+func TestANewerRunWithoutResultIsPassedOn(t *testing.T) {
+	var resolved struct{ Elements []Fact }
+	require.NoError(t, json.Unmarshal([]byte(`{"elements":[{"id":"lad","state":"assessed","origin":"model","sentence":{"fr":"IVA : a.","en":"LAD: a."},
+		"source":{"modelName":"M","modelVersion":"1.0.0","completedAt":"2026-12-20T10:00:00-05:00","provenance":null,
+		"newerRun":{"status":"failed","startedAt":"2026-12-24T09:58:00-05:00","completedAt":null,"modelVersion":null}}}]}`), &resolved))
+	source := oneLine(NoResultNotAssessed, item("lad")).Render(resolved.Elements, nil).Sections[0].Sentences[0].Source
+	require.Equal(t, "2026-12-20T10:00:00-05:00", source.CompletedAt)
+	require.Equal(t, &NewerRun{Status: "failed", StartedAt: "2026-12-24T09:58:00-05:00"}, source.NewerRun)
+	raw, err := json.Marshal(source)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"newerRun":{"status":"failed","startedAt":"2026-12-24T09:58:00-05:00"}`)
+	require.NotContains(t, string(raw), "provenance")
 }
 
 func TestUnansweredQuestionsArePendingAndSaidInTheDraft(t *testing.T) {

@@ -33,6 +33,7 @@ type studyService struct {
 	headers  []http.Header
 	status   int
 	study    string
+	newerRun string
 }
 
 func (stub *studyService) start(t *testing.T) *StudyServiceElements {
@@ -58,6 +59,9 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 		body["path"] = r.URL.Path
 		stub.resolved = append(stub.resolved, body)
 		answer := strings.Replace(string(facts), `"studyInstanceUID": "1.2.3"`, `"studyInstanceUID": "`+stub.study+`"`, 1)
+		if stub.newerRun != "" {
+			answer = strings.ReplaceAll(answer, `"newerRun": null`, `"newerRun": `+stub.newerRun)
+		}
 		_, _ = io.WriteString(w, answer)
 	}))
 	t.Cleanup(server.Close)
@@ -451,7 +455,7 @@ func TestAValueOfAVersionTheRoleMayNotSeeIsNotShown(t *testing.T) {
 	ctx := context.Background()
 	fixture := newFixture(t)
 	fixture.Results = results{check: func(name, version string) error {
-		if name == "DeepCORO-JEPA" && version != "2.2.9" { // the stored run is a 2.2.8
+		if name == "DeepCORO-JEPA" && version != "2.2.9" { // the stored run is a 2.2.10
 			return errors.New(apiError.ForbiddenAccess)
 		}
 		return nil
@@ -459,11 +463,44 @@ func TestAValueOfAVersionTheRoleMayNotSeeIsNotShown(t *testing.T) {
 	raw, err := fixture.Resolve(ctx, limited("DeepCORO-JEPA"), study, []string{"deepcoro-jepa.vessel.lad"})
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "IVA proximale")
-	require.NotContains(t, string(raw), "2.2.8")
+	require.NotContains(t, string(raw), "2.2.10")
 	require.NotContains(t, string(raw), "alternatives", "they carry the source of other runs")
 	require.Contains(t, string(raw), "deepcoro-jepa.vessel.lad")
 	report, err := fixture.Render(ctx, limited("DeepCORO-JEPA"), "builtin-coro", study, nil)
 	require.NoError(t, err)
 	require.Equal(t, entity.SentenceNotAssessed, report.Sections[1].Sentences[1].State)
 	require.Contains(t, report.Sections[1].Sentences[1].Text.FR, "non évalué")
+}
+
+// That a run of a version hidden from the role exists, and how it ended, is not for that role.
+func TestANewerRunOfAVersionTheRoleMayNotSeeIsNotSaid(t *testing.T) {
+	ctx := context.Background()
+	fixture := newFixture(t)
+	fixture.stub.newerRun = `{"status":"failed","startedAt":"2026-12-24T09:58:00-05:00","completedAt":null,"modelVersion":"2.3.0"}`
+	newerRun := func(actor Actor) (string, *entity.NewerRun) {
+		raw, err := fixture.Resolve(ctx, actor, study, []string{"deepcoro-jepa.vessel.lad"})
+		require.NoError(t, err)
+		report, err := fixture.Render(ctx, actor, "builtin-coro", study, nil)
+		require.NoError(t, err)
+		lad := report.Sections[1].Sentences[1]
+		require.Contains(t, lad.Text.FR, "proximale sévère", "the value itself stays")
+		require.Equal(t, "2.2.10", lad.Source.ModelVersion)
+		return string(raw), lad.Source.NewerRun
+	}
+	_, shown := newerRun(member("u1"))
+	require.Equal(t, "failed", shown.Status)
+	_, shown = newerRun(limited("DeepCORO-JEPA"))
+	require.Equal(t, "2.3.0", shown.ModelVersion)
+
+	fixture.Results = results{check: func(_, version string) error {
+		if version == "2.3.0" {
+			return errors.New(apiError.ForbiddenAccess)
+		}
+		return nil
+	}}
+	raw, hidden := newerRun(limited("DeepCORO-JEPA"))
+	require.Nil(t, hidden)
+	require.NotContains(t, raw, "2.3.0")
+	require.NotContains(t, raw, "2026-12-24")
+	require.Contains(t, raw, "classificateur d'angiographie", "the rest of the source is untouched")
 }

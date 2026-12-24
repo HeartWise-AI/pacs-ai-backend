@@ -20,7 +20,11 @@
     "fr": "Tronc commun : tronc commun significatif ~50 %.",
     "en": "Left main: left main significant ~50%."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "significatif ~50 %",
+    "en": "significant ~50%"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -28,9 +32,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -46,10 +52,14 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "IVA : IVA proximale sévère ~80 %, puis IVA moyenne légère ~40 %.",
-    "en": "LAD: prox LAD severe ~80%, then mid LAD mild ~40%."
+    "fr": "IVA : IVA proximale sévère ~80 %, puis IVA moyenne légère à modérée ~40 %.",
+    "en": "LAD: prox LAD severe ~80%, then mid LAD mild to moderate ~40%."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "proximale sévère ~80 %, puis moyenne légère à modérée ~40 %",
+    "en": "prox severe ~80%, then mid mild to moderate ~40%"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -57,9 +67,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -75,10 +87,14 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "Cx : Cx moyenne sévère ~80 % ; OM1 légère ~40 %.",
-    "en": "LCx: mid LCx severe ~80%; OM1 mild ~40%."
+    "fr": "Cx : Cx moyenne sévère ~80 % ; OM1 légère à modérée ~40 %.",
+    "en": "LCx: mid LCx severe ~80%; OM1 mild to moderate ~40%."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "moyenne sévère ~80 % ; OM1 légère à modérée ~40 %",
+    "en": "mid severe ~80%; OM1 mild to moderate ~40%"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -86,9 +102,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -107,7 +125,11 @@
     "fr": "CD : CD moyenne critique ~90 % ; atteinte légère ailleurs.",
     "en": "RCA: mid RCA critical ~90%; mild disease elsewhere."
    },
-   "sentenceBy": "registry",
+   "shortText": {
+    "fr": "moyenne critique ~90 % ; atteinte légère ailleurs",
+    "en": "mid critical ~90%; mild disease elsewhere"
+   },
+   "sentenceBy": "model",
    "reason": null,
    "details": {},
    "cautions": [],
@@ -115,9 +137,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -133,10 +157,11 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "Dominance : droite (classificateur d'angiographie, 7 injections sur 8).",
-    "en": "Dominance: right (angiogram classifier, 7 of 8 runs)."
+    "fr": "Dominance : droite.",
+    "en": "Dominance: right."
    },
-   "sentenceBy": "model",
+   "shortText": null,
+   "sentenceBy": "registry",
    "reason": null,
    "details": {
     "rightVotes": 7,
@@ -148,9 +173,14 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": {
+     "en": "angiogram classifier, 7 of 8 runs",
+     "fr": "classificateur d'angiographie, 7 injections sur 8"
+    },
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -169,7 +199,8 @@
     "fr": "Physiologie prédite (IVA) : FFR prédite 0,71 et iFR prédite 0,84 anormales (IVA proximale et moyenne ; probabilité anormale ~90 % et ~90 %).",
     "en": "Predicted physiology (LAD): predicted FFR 0.71 and iFR 0.84 abnormal (prox and mid LAD; probability abnormal ~90% and ~90%)."
    },
-   "sentenceBy": "registry",
+   "shortText": null,
+   "sentenceBy": "model",
    "reason": null,
    "details": {
     "ffr": {
@@ -193,9 +224,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -214,6 +247,7 @@
     "fr": "Occlusion (100 %) : aucun signalement de l'IA (ne l'exclut pas).",
     "en": "Occlusion (100%): not flagged by AI (does not exclude it)."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {},
@@ -227,9 +261,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true
@@ -248,6 +284,7 @@
     "fr": "FEVG estimée par IA à l'angiographie : ~40 %.",
     "en": "LVEF estimated by AI from the angiogram: ~40%."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {},
@@ -258,7 +295,9 @@
     "modelName": "CathEF-CLIP",
     "modelVersion": "1.0.6",
     "jobId": "invented-CathEF-CLIP",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,
@@ -305,6 +344,7 @@
     "fr": "Maladie coronarienne de 3 vaisseaux avec atteinte du tronc commun.",
     "en": "Three-vessel coronary artery disease with left main involvement."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {
@@ -322,9 +362,11 @@
    "origin": "rule",
    "source": {
     "modelName": "DeepCORO-JEPA",
-    "modelVersion": "2.2.8",
+    "modelVersion": "2.2.10",
     "jobId": "invented-DeepCORO-JEPA",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,
@@ -335,8 +377,8 @@
     "deepcoro-jepa.vessel.rca"
    ],
    "rule": {
-    "fr": "Vaisseau atteint : au moins un segment sévère (70 % ou plus ; tronc commun 50 % ou plus) ou occlus, branches comprises, parmi IVA, Cx et CD. Un tronc commun atteint compte comme IVA et Cx, et il est toujours nommé.",
-    "en": "Diseased vessel: at least one segment severe (70% or more; left main 50% or more) or occluded, branches included, among LAD, LCx and RCA. A diseased left main counts as LAD and LCx, and is always named."
+    "fr": "Vaisseau atteint : au moins un segment sévère ou critique (70 % ou plus ; tronc commun 50 % ou plus) ou occlus, branches comprises, parmi IVA, Cx et CD. Un tronc commun atteint compte comme IVA et Cx, et il est toujours nommé.",
+    "en": "Diseased vessel: at least one segment severe or critical (70% or more; left main 50% or more) or occluded, branches included, among LAD, LCx and RCA. A diseased left main counts as LAD and LCx, and is always named."
    }
   },
   {
@@ -350,9 +392,10 @@
    "state": "assessed",
    "value": null,
    "sentence": {
-    "fr": "Score SYNTAX estimé : élevé (≥ 33).",
-    "en": "Estimated SYNTAX score: high (≥ 33)."
+    "fr": "Score SYNTAX estimé (gauche + droite) : élevé (≥ 33). Cette somme n'a pas été évaluée par rapport au score de référence.",
+    "en": "Estimated SYNTAX score (left + right): high (≥ 33). This sum has not been evaluated against the reference score."
    },
+   "shortText": null,
    "sentenceBy": "registry",
    "reason": null,
    "details": {
@@ -363,9 +406,11 @@
    "origin": "model",
    "source": {
     "modelName": "DeepCORO-SYNTAX",
-    "modelVersion": "6.0.6",
+    "modelVersion": "6.0.7",
     "jobId": "invented-DeepCORO-SYNTAX",
-    "completedAt": null
+    "completedAt": null,
+    "provenance": null,
+    "newerRun": null
    },
    "evidence": "not stated",
    "research": true,
