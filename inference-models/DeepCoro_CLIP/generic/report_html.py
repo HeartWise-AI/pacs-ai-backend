@@ -206,7 +206,7 @@ def render_report(predictions: dict, class_mapping: dict, lang: str | None = Non
     drawn = {g: {**v, **dict.fromkeys(LESION_NAMES, False), "calls": [k for k in LESION_NAMES if v[k]]} for g, v in segs.items()}
     states = {g: v["display_state"] for g, v in segs.items()}
     schema = schema_svg(drawn, {}, states=states, band_of={g: fr.band(v, g) for g, v in drawn.items()},
-                        pct_label=lambda v: fr.rounded_text(v, lang), lang=lang)
+                        pct_label=lambda v, g: fr.rounded_text(v, g, lang), lang=lang)
     legend = band_legend(lang, grey=("Stenosis not flagged (not a normal finding)",
                                      "Sténose non signalée" + (" (pas un résultat normal)" if lang else "")),
                          red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))

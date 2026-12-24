@@ -83,6 +83,9 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 
 ## Changelog
 
+- 1.2.1: nginx waits 300 seconds for a prediction, as long as api-pacs and study-service do, instead of the default 60. A
+  large study that took longer was answered 504 while the model was still computing. No change to weights,
+  preprocessing, predictions, thresholds or reports.
 - 1.2.0: new report, drawn like the DeepCORO-JEPA report, and `/inference/render-report` for stored results
   (`capabilities.renderReport`). HTML-mode predict returns the same report instead of the previous page. JSON output,
   weights, preprocessing, thresholds and calls are unchanged, and results stored by 1.1.1 and later can be rendered.

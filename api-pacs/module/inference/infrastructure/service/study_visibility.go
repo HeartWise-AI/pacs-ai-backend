@@ -51,6 +51,12 @@ func (service *InferenceQueryService) studyVisible(ctx context.Context, tenantID
 	return studyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID)
 }
 
+// RequireStudyVisible answers MissingRecord for a study whose results the user
+// of ctx may not read. Used by the report templates.
+func (service *InferenceQueryService) RequireStudyVisible(ctx context.Context, tenantID, studyInstanceUID string) error {
+	return service.requireStudyVisible(ctx, tenantID, studyInstanceUID)
+}
+
 func (service *InferenceQueryService) requireStudyVisible(ctx context.Context, tenantID, studyInstanceUID string) error {
 	return requireStudyResultsVisible(ctx, service.ResultVisibility, tenantID, studyInstanceUID)
 }

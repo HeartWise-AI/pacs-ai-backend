@@ -21,3 +21,7 @@ To run the docker image locally for debugging with the pacs network, run the fol
 ```
 docker run -it --network pacs-net --gpus all --entrypoint /bin/bash cacoool/cied-ai:1.0
 ```
+
+## Changelog
+
+- Unreleased (after 1.0.0): nginx waits 300 seconds for a prediction, as long as api-pacs does, instead of the default 60.

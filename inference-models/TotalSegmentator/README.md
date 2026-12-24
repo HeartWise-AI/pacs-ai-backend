@@ -16,3 +16,7 @@ To run the docker image locally for debugging with the pacs network, run the fol
 ```sh
 docker run -it --network pacs-net --gpus all --shm-size 2g --entrypoint /bin/bash cacoool/pacs-ai-segmentation:1.0.0
 ```
+
+## Changelog
+
+- Unreleased (after 2.9.3): nginx waits 300 seconds for a prediction, as long as api-pacs does, instead of the default 60.

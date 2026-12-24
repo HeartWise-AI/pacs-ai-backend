@@ -72,6 +72,9 @@ another model version with other thresholds) is refused with 422 (`INVALID_RESUL
 
 ## Changelog
 
+- 1.0.6: nginx waits 300 seconds for a prediction, as long as api-pacs and study-service do, instead of the default 60. A
+  large study that took longer was answered 504 while the model was still computing. No change to weights,
+  preprocessing, predictions, thresholds or reports.
 - 1.0.5: `/inference/render-report` takes an optional `language` query parameter: `fr` gives the report in French; `en`, any other value or none gives the English report as before. The French report says "possible" where the stored French text says "probable", like the English one. HTML-mode predict and the JSON output are unchanged. No change to weights, thresholds or calls.
 - 1.0.4: release-only patch bump so the existing 1.0.3 Docker tag is not overwritten and this artifact can be published through the protected catalog-ingestion pipeline. No change to weights, preprocessing, predictions, thresholds or reports.
 - 1.0.3: security patch: PyTorch 2.13.0 (CUDA 12.6 build), torchvision 0.28.0, closing the open Dependabot

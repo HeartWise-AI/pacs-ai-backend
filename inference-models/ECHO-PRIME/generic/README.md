@@ -16,3 +16,7 @@ python3 scripts/release-model.py inference-models/ECHO-PRIME/generic \
 Official images are published only after merge through the protected `Publish inference model
 image` workflow. The immutable semantic-version tag and registry digest identify the deployed
 artifact; `latest` is optional and non-authoritative.
+
+## Changelog
+
+- Unreleased (after 1.2.4): nginx waits 300 seconds for a prediction, as long as api-pacs does, instead of the default 60.

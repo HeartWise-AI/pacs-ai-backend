@@ -46,8 +46,8 @@ def member(x, key: str, path: str):
     return x[key]
 
 
-def number(x, path: str, lo: float, hi: float, decimals: int) -> float:
-    """A stored number: finite, not a boolean, within [lo, hi], with at most `decimals` decimals."""
+def number(x, path: str, lo: float, hi: float, decimals: int | None) -> float:
+    """A stored number: finite, not a boolean, within [lo, hi], with at most `decimals` decimals (None: any)."""
     if isinstance(x, bool) or not isinstance(x, (int, float)):
         fail(path, "must be a finite number")
     try:
@@ -58,7 +58,7 @@ def number(x, path: str, lo: float, hi: float, decimals: int) -> float:
         fail(path, "must be a finite number")
     if not lo <= value <= hi:
         fail(path, f"must be within [{lo}, {hi}]")
-    if round(value, decimals) != value:
+    if decimals is not None and round(value, decimals) != value:
         fail(path, f"must have at most {decimals} decimal(s)")
     return value
 

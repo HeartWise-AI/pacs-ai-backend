@@ -59,7 +59,8 @@ def test_all_six_heads_are_postprocessed_and_reports_use_syntax(service):
             assert preds[f"{name}_argmax"] == 2
     assert preds["syntax_left"] == 0.0
     formatted = service._format_predictions(preds)
-    assert formatted["syntax"]["value"] == 24.5
+    assert formatted["syntax"]["value"] == 7.5  # left + right
+    assert formatted["totalSource"]["modelHeads"] == {"syntax": 24.5, "syntax_left": 0.0, "syntax_right": 7.5}
     assert formatted["territory"] == {"left": 0.0, "right": 7.5, "unit": "points"}
     assert formatted["severityHead"]["class"] == "23-32"
     assert formatted["intermediateToHigh"]["positive"] is True
@@ -70,7 +71,7 @@ def test_all_six_heads_are_postprocessed_and_reports_use_syntax(service):
 
 
 def test_negative_recommendation_uses_v6_rule_out_performance(service):
-    recommendations = service._recommendations({"syntax": 0.0})
+    recommendations = service._recommendations({"syntax": 0.0, "syntax_left": 0.0, "syntax_right": 0.0})
 
     assert "0.99 and 0.97" in recommendations["en"]
     assert "0,99 et 0,97" in recommendations["fr"]

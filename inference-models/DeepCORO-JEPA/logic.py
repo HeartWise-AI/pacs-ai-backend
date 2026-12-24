@@ -25,6 +25,7 @@ From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): e
 `display_state` ("severe": shown >= 70%, left main >= 50%, or occluded; "possible": flagged significant but shown below
 that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
 stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
+From container 2.2.11 the state of the left main is severe from 45%; `p_severe_calibrated` still refers to 50%.
 Display only. Research use only.
 """
 import base64
@@ -44,7 +45,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import final_reading
+from final_reading import PHYSIOLOGY_RULES, final_reading, left_main_severe_from, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -77,6 +78,9 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
+# 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45); a flag on
+# possible lesions; predicted FFR/iFR on its own line
+FINAL_READING_RULES = "fr7"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -347,10 +351,13 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def add_final_reading(preds: dict, enabled: Optional[bool] = None) -> None:
-        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance."""
+        """2.2.4: `final_reading` from the stored display fields, after the side check and the dominance; 2.2.11 also
+        writes the word of each displayed segment, `display_severity`, and the state severe of a left main from 45%."""
         enabled = CustomPredictionService.final_reading_enabled() if enabled is None else enabled
         if preds.get("severe_chance_calibration") and enabled:
-            preds["final_reading"] = final_reading(preds)
+            preds["segments"].update(with_severity({g: v for g, v in preds["segments"].items() if "display_pct" in v},
+                                                   FINAL_READING_RULES))
+            preds["final_reading"] = final_reading(preds, rules=FINAL_READING_RULES)
 
     @staticmethod
     def side_masking_enabled() -> bool:
@@ -738,17 +745,18 @@ class CustomPredictionService(BasePredictionService):
         hidden = HIDDEN_SEGMENTS | set(preds.get("unsupported_segments") or ()) | not_assessed(preds)
         segs = {g: v for g, v in preds["segments"].items() if g not in hidden}
         reading = preds["final_reading"]
-        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in reading["lines"])
+        text = "Final reading: " + " ".join(f"{x['label_en']}: {x['en']}." for x in printed_lines(reading))
         pct = lambda g: ("100% (occluded" + (", CTO)" if segs[g].get("occlusion_tag") == "CTO" else ")")
                          if segs[g].get("display_category") == "occluded" else f"{segs[g]['display_pct']}%")
         severe = [g for g, v in segs.items() if v.get("display_state") == "severe"]
         possible = [g for g, v in segs.items() if v.get("display_state") == "possible"]
-        text += (" Severe (≥70%, left main ≥50%, or occluded): "
+        left_main = left_main_severe_from(reading["rules"])
+        text += (f" Severe (≥70%, left main ≥{left_main}%, or occluded): "
                  + ", ".join(f"{SEGMENT_NAMES[g]} {pct(g)}" for g in severe) + "." if severe else " No severe segment.")
         if possible:
             chance = lambda g: (f", chance ≥{display_calibration.anchor_pct(g, version)}% "
                                 f"{segs[g]['p_severe_calibrated'] * 100:.0f}%" if segs[g].get("p_severe_calibrated") is not None else "")
-            text += (" Possible significant lesion (flagged, shown below 70%, left main 50%): "
+            text += (f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
                      + ", ".join(f"{SEGMENT_NAMES[g]} ({pct(g)}{chance(g)})" for g in possible) + ".")
         stent = [g for g, v in segs.items() if v.get("possible_stent")]
         if stent:
@@ -758,7 +766,7 @@ class CustomPredictionService(BasePredictionService):
             text += (f" Not imaged ({NOT_ASSESSED_REASON[check['not_assessed_side']]}): "
                      + ", ".join(SEGMENT_NAMES[g] for g in check["not_assessed_segments"] if g not in HIDDEN_SEGMENTS) + ".")
         p = preds.get("lad_physiology")
-        if p and p.get("assessed") is not False:
+        if p and p.get("assessed") is not False and reading["rules"] not in PHYSIOLOGY_RULES:  # from fr7 a line of the reading
             call = lambda k: "abnormal" if p[f"{k}_abnormal"] else "normal"
             text += f" LAD FFR predicted {call('ffr')}, iFR predicted {call('ifr')}."
         for name, label in LESION_NAMES.items() if "lesion_thresholds" in preds else ():

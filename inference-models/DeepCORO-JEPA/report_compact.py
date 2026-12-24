@@ -107,8 +107,71 @@ def _knots(version: str) -> str:
     return ", ".join(f"{x:g}→{y:g}" for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
 
 
+# The words of a segment in the final reading, by rules: (EN, FR)
+WORDS_FR7 = ("""The word follows the exact shown %: below 30% mild, 30–49% mild to moderate, 50–69% moderate, 70–89% severe,
+90–99% critical, 100% occluded; the left main reads severe at 45–89%. The % printed next to it is
+rounded to the nearest 10, or to the 5 below when that would reach the next word (47% reads ~45%, but severe ~50% for the left main). A flagged segment shown below
+70% (left main 45%) keeps its word and is marked as flagged, to verify. Unflagged segments below 30% are summed up as mild
+disease.""",
+             """Le mot suit le % affiché exact : sous 30 % légère, 30–49 % légère à modérée, 50–69 % modérée, 70–89 %
+sévère, 90–99 % critique, 100 % occluse ; le tronc commun se lit sévère à 45–89 %.
+Le % imprimé à côté est arrondi à la dizaine, ou au multiple de 5 inférieur si la dizaine atteint le mot suivant (47 % se lit
+~45 %, mais sévère ~50 % pour le tronc commun). Un segment signalé affiché sous 70 % (tronc commun 45 %) garde son mot, avec la mention signalée, à vérifier. Les
+segments non signalés sous 30 % sont résumés comme atteinte légère.""")
+WORDS_BEFORE_FR7 = ("""Percentages are rounded
+to the nearest 10. Severe ≥90% reads critical. A possible lesion reads mild to moderate (&lt;30%) or moderate to
+severe (≥30%). Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
+disease.""", """Les pourcentages
+sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une lésion possible se lit légère à modérée
+(&lt;30 %) ou modérée à sévère (≥30 %). Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
+signalés sous 30 % sont résumés comme atteinte légère.""")
+
+
+def legend_fr7(lang: str | None) -> dict:
+    """The words of the colours under rules fr7, (EN, FR). Yellow covers
+    three bands, so its label is not the name of one."""
+    return {"yellow": ("Not severe: 1–69% (left main 1–44%)", "Non sévère : 1–69 % (tronc commun 1–44 %)"),
+            "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Sévère, critique ou occlus" if lang is None else
+                    "Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occlus"),
+            "possible": ("Possible significant lesion: flagged, shown below 70% (left main 45%)", "Lésion significative possible"
+                         + (" : signalée, affichée sous 70 % (tronc commun 45 %)" if lang else ""))}
+
+
+# Colour of the marks of an abnormal predicted FFR/iFR on the LAD (schema halo, tag and legend; region chip and rows of the
+# segment detail): amber under these rules, like the physiology line, because red means severe or occluded (owner decision,
+# 2026-12-24). Results stored with earlier rules stay red.
+PHYSIOLOGY_AMBER_RULES = fr.PHYSIOLOGY_RULES
+PHYSIOLOGY_AMBER_CSS = """
+.phys-halo{stroke:var(--y-edge);stroke-opacity:.35}
+.phys-tag rect{stroke:var(--y-edge)}
+.phys-tag text{fill:var(--y-ink)}
+.sw.phys{background:color-mix(in srgb,var(--y-edge) 35%,transparent);outline-color:var(--y-edge)}
+.chip.region{background:var(--y-bg);color:var(--y-ink);box-shadow:inset 0 0 0 1px var(--y-edge)}
+.seg.is-region{background:color-mix(in srgb,var(--y-bg) 30%,transparent);box-shadow:inset 3px 0 0 var(--y-edge)}
+"""
+
+# From fr7, after the severe display threshold: (EN, FR)
+LEFT_MAIN_WORDS = (""" The left main is counted as severe from 45%, by a rule of the reading: at 45–49% P(significant) is not
+above that threshold. Its P(significant) and its calibrated chance still refer to a stenosis ≥50%.""",
+                   """ Le tronc commun compte comme sévère dès 45 %, par une règle de lecture : à 45–49 %, P(significative) ne
+dépasse pas ce seuil. Sa P(significative) et sa probabilité calibrée se rapportent toujours à une sténose ≥50 %.""")
+
+# From fr7 the predicted FFR/iFR is a line of its own: (EN, FR)
+PHYSIOLOGY_WORDS = ("""<li>The predicted LAD FFR/iFR has its own line, amber when the model calls either one abnormal (its
+probability is above its threshold; the predicted value does not decide). It does not change the LAD line, its colour or the
+severity of a segment.</li>
+""", """<li>La FFR/iFR prédite de l'IVA a sa propre ligne, ambre quand le modèle juge l'une des deux anormale (sa
+probabilité dépasse son seuil ; la valeur prédite ne décide pas). Elle ne change ni la ligne de l'IVA, ni sa couleur, ni la
+sévérité d'un segment.</li>
+""")
+
+
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
+    words_en, words_fr = WORDS_FR7 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR7
+    left_main = fr.left_main_severe_from(rules)
+    cap_en, cap_fr = LEFT_MAIN_WORDS if rules in fr.SEVERITY_RULES else ("", "")
+    phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
                            for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -117,33 +180,27 @@ def display_rules(version: str, chance_version: str, rules: str, lang: str | Non
 ({escape(t['version'])}) : sous {dec(lang, format(t['zero_below_pct'], 'g'))} %, 0 % est affiché ; au-dessus, selon {escape(knots)}.</li>
 <li>Un segment affiche ≥70 % (tronc commun ≥50 %) seulement quand P(significative) dépasse son seuil d'affichage sévère,
 fixé sur la validation pour qu'au moins la moitié de ces affichages aient une sténose rapportée ≥70 %. D2, OM1, la Cx
-distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69 % au plus (tronc commun 49 %).</li>
+distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69 % au plus (tronc commun 49 %).{cap_fr}</li>
 <li>Le signalement significatif a son propre seuil (VPP 0,26 sur la validation). Un segment signalé mais affiché sous 70 %
-(tronc commun 50 %) est une lésion significative possible. Sa probabilité ≥70 % est P(significative) calibrée par segment
+(tronc commun {left_main} %) est une lésion significative possible. Sa probabilité ≥70 % est P(significative) calibrée par segment
 sur la validation v19 ({escape(chance_version)} ; erreur de calibration de 0,002 à 0,015 selon le segment).</li>
 <li>P(occlusion) au-dessus de son seuil (vaisseaux principaux) affiche 100 % (occlus), avec l'étiquette CTO quand la CTO
 est signalée.</li>
-<li>Lecture finale ({escape(rules)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. Les pourcentages
-sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une lésion possible se lit légère à modérée
-(&lt;30 %) ou modérée à sévère (≥30 %). Non signalé, 30–49 % se lit modérée et 50–69 % intermédiaire ; les segments non
-signalés sous 30 % sont résumés comme atteinte légère.</li>
-<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
+<li>Lecture finale ({escape(rules)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. {words_fr}</li>
+{phys_fr}<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
 </ul></div>"""
     return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
 <li>The model estimate runs toward the mean, so it is rescaled for display ({escape(t['version'])}): below
 {t['zero_below_pct']:g}% it shows 0%; above, through {escape(_knots(version))}.</li>
 <li>A segment shows ≥70% (left main ≥50%) only when P(significant) is above its severe display threshold, set on
 validation so that at least half of those displays had a reported stenosis ≥70%. D2, OM1, distal LCx and ramus never
-show ≥70%. Otherwise the shown % stays at most 69% (left main 49%).</li>
+show ≥70%. Otherwise the shown % stays at most 69% (left main 49%).{cap_en}</li>
 <li>The significant flag has its own threshold (PPV 0.26 on validation). A flagged segment shown below 70% (left main
-50%) is a possible significant lesion. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
+{left_main}%) is a possible significant lesion. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
 set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li>
 <li>P(occluded) above its threshold (main vessels) shows 100% (occluded), tagged CTO when the CTO flag is set.</li>
-<li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. Percentages are rounded
-to the nearest 10. Severe ≥90% reads critical. A possible lesion reads mild to moderate (&lt;30%) or moderate to
-severe (≥30%). Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
-disease.</li>
-<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
+<li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. {words_en}</li>
+{phys_en}<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
 </ul></div>"""
 
 
@@ -159,14 +216,15 @@ def point_text(point: str, lang: str | None) -> str:
     return "équilibré" if lang == "fr" and point == "balanced" else point
 
 
-def phys_block(p: dict | None, lang: str | None = None) -> str:
+def phys_block(p: dict | None, lang: str | None = None, not_abnormal: tuple[str, str] = ("normal", "normale")) -> str:
+    """`not_abnormal`: (EN, FR) words of a call that is not abnormal; from fr7 those of the physiology line."""
     if not p:
         return ""
     title = say(lang, "LAD FFR / iFR", "FFR / iFR de l'IVA")
     if p.get("assessed") is False:
         return (f'<div><h3>{title}</h3><p class="small muted">{say(lang, "Not assessed:", "Non évaluée :")} '
                 f'{escape(reason_text(p.get("not_assessed_reason", ""), lang))}.</p></div>')
-    call = lambda k: say(lang, "abnormal", "anormale") if p[f"{k}_abnormal"] else say(lang, "normal", "normale")
+    call = lambda k: say(lang, "abnormal", "anormale") if p[f"{k}_abnormal"] else say(lang, *not_abnormal)
     rows = "".join(
         f"<dt>{name} ({say(lang, 'estimate', 'estimation')} {dec(lang, format(p[k], '.2f'))})</dt><dd>{call(k)} · "
         f"P(≤ {dec(lang, cut)}) {dec(lang, shown(p[f'{k}_abnormal_prob'], p[f'{k}_abnormal_threshold'], 2))} / "
@@ -224,7 +282,7 @@ def explain_compact(items: list[dict], segs: dict, round_pct: bool = False, lang
     for it in items:
         g = it["segment"]
         v = segs.get(g)
-        value = (fr.rounded_text(v, lang) if round_pct else percent(lang, "100" if is_occluded(v) else str(displayed_pct(v)))) if v else ""
+        value = (fr.rounded_text(v, g, lang) if round_pct else percent(lang, "100" if is_occluded(v) else str(displayed_pct(v)))) if v else ""
         name = escape(seg_name(g, lang))
         head = f"<h3>{name}" + (f" <span>{value}</span>" if v else "") + "</h3>"
         share = it.get("opposite_side_attention")
@@ -275,7 +333,12 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
               and (phys["ffr_abnormal"] or phys["ifr_abnormal"]) else ())
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
-    phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
+    own_line = rules in fr.PHYSIOLOGY_RULES
+    if own_line:
+        statement = preds["final_reading"].get("physiology")
+        phys_call = (statement["text"]["en"], statement["text"]["fr"]) if statement and statement["call"] == "abnormal" else None
+    else:
+        phys_call = fr.physiology_phrase(phys, rules) if rules != "fr1" else None
     round_pct = rules not in ("fr1", "fr2")  # 2.2.6: labels and table to the nearest 10
     physiology = None
     if phys_call and phys.get("region"):
@@ -288,7 +351,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
                       "title": f"{both(lang, *titles)}. "
                                + say(lang, "Predicted, does not replace invasive measurement.",
                                      "Prédite, ne remplace pas la mesure invasive.")}
-    legend = (band_legend(lang)
+    legend = (band_legend(lang, **(legend_fr7(lang) if rules in fr.SEVERITY_RULES else {}))
               + (f'<span><i class="sw notimaged"></i>{both(lang, *NOT_IMAGED_TEXT)}</span>' if off and side in SIDE_LABEL else "")
               + f'<span>{legend_cartoon("cto")}'
               + both(lang, "Occlusion: no flow beyond (grey)", "Occlusion" if lang is None else "Occlusion : sans flux en aval (gris)")
@@ -296,7 +359,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
               + (f'<span><i class="sw phys"></i>{both(lang, "Predicted FFR/iFR abnormal", "FFR/iFR prédite anormale")}</span>'
                  if physiology else ""))
     notes = []
-    if phys and phys.get("assessed") is not False:
+    if phys and phys.get("assessed") is not False and not own_line:  # from fr7 the final reading says it
         calls = lambda word: " / ".join(word if phys[f"{k}_abnormal"] else word.replace("abnormal", "normal").replace("anormale", "normale")
                                         for k in ("ffr", "ifr"))
         notes.append(both(lang, f"LAD FFR / iFR (predicted): {calls('abnormal')}", f"FFR / iFR IVA prédites : {calls('anormale')}"))
@@ -308,10 +371,10 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
              + ("" if dom else say(lang, " (not provided)", " (non fournie)")))
     schema = schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states,
                         band_of=bands, physiology=physiology, lang=lang,
-                        pct_label=(lambda v: fr.rounded_text(v, lang)) if round_pct else None)
+                        pct_label=(lambda v, g: fr.rounded_text(v, g, lang)) if round_pct else None)
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
-    method = f"""<div class="mgrid">{phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
+    method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
 {display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang)}
 <div>{say(lang, PER_SEGMENT, PER_SEGMENT_FR)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang)}</div></div>
@@ -322,4 +385,5 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
     return report_page("DeepCORO-JEPA", header, preds["final_reading"], schema, drawn, legend,
                        compact_table(preds, segs, off, region, round_pct, lang), notes, recommendation, method, lang,
                        counted=f"<span><b>{n}</b> {runs}</span>",
-                       explain=explain_compact(preds.get("explainability") or [], segs, round_pct, lang))
+                       explain=explain_compact(preds.get("explainability") or [], segs, round_pct, lang),
+                       css=PHYSIOLOGY_AMBER_CSS if region and rules in PHYSIOLOGY_AMBER_RULES else "")

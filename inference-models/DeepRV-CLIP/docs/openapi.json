@@ -832,7 +832,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "1.0.5"
+            "example": "1.0.6"
           }
         }
       }
