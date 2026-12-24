@@ -416,7 +416,7 @@ def test_every_segment_and_finding_of_the_class_mapping_is_known():
         CustomPredictionService.report_html(None)
 
 
-# DeepCORO-JEPA 2.2.10 changed its words (rules fr6) in the shared final_reading.py. This report stays on fr3.
+# DeepCORO-JEPA 2.2.10 and 2.2.11 changed its words (rules fr7) in the shared final_reading.py. This report stays on fr3.
 @pytest.mark.parametrize("estimate, factor, number, words, french", [
     (28.0, 2.0, "~30%", "mild to moderate ~30%", "légère à modérée ~30 %"),
     (30.0, 0.4, "~30%", "moderate ~30%", "modérée ~30 %"), (47.0, 0.4, "~50%", "moderate ~50%", "modérée ~50 %"),
@@ -431,3 +431,14 @@ def test_the_scale_of_deepcoro_jepa_2_2_10_does_not_reach_this_report(estimate, 
     assert f'<td class="num">{number}</td>' in table_row(html, "Mid LAD")
     assert ">Flagged<" not in html and "flagged by the model" not in html and "display_severity" not in json.dumps(result)
     assert "1–69%</span>" in html and "</i>Severe: flagged and ≥70%</span>" in html and "(fr3)" in html
+
+
+@pytest.mark.parametrize("factor, words, chip", [(0.4, "no stenosis flagged", "grey"), (2.0, "left main possible significant lesion", "yellow possible")])
+def test_the_left_main_of_this_report_does_not_follow_the_45_of_deepcoro_jepa(factor, words, chip):
+    """DeepCORO-JEPA 2.2.11 counts a left main from 45% as severe, in its own final reading (fr7). This report shows no % for the
+    left main; its call and the 50% of the shared drawing are those of before."""
+    from coronary_report import severe_from
+    assert severe_from("left_main") == 50
+    html = CustomPredictionService.report_html(stored(left_main_stenosis=47.0, left_main_stenosis_binary=factor), "en")
+    assert f"{words}." in reading(html) and f'cat-chip {chip}"' in table_row(html, "Left main")
+    assert "left main ≥45%" not in html and "left main 45%" not in html and "(fr3)" in html

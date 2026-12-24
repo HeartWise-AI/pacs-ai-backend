@@ -20,7 +20,8 @@ and per displayed segment `display_state` (severe / possible / not_flagged, chec
 display and the significant flag) and `p_severe_calibrated` (a probability).
 2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
 final_reading.py builds from the checked segments, side check and dominance.
-2.2.10 (rules fr6) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way.
+2.2.11 (rules fr7) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way; the
+`display_state` of the left main is severe from 45% under these rules.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import re
 from coronary_report import CATEGORY_LABELS, LESION_NAMES, SEGMENT_NAMES, category
 from display_calibration import (DISPLAY_STATES, anchor_pct, anchored, calibrations, chance_version, display_state,
                                  severe_table_version, shown_occluded, shown_severe)
-from final_reading import KNOWN_RULES, SEVERITY_RULES, final_reading, with_severity
+from final_reading import KNOWN_RULES, final_reading, with_severity
 
 OCCLUSION_TAGS = ("", "CTO", "acute/other")
 SIDES = ("left", "right")
@@ -99,7 +100,8 @@ def _jpeg(x, path: str) -> str:
     return x
 
 
-def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool = False, states: bool = False) -> None:
+def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool = False, states: bool = False,
+              rules: str = "none") -> None:
     """`anchor`: the result was drawn with the cal2 rule, so a flagged segment shows A to 99 (A = 70, left main 50) and
     a segment that is not flagged shows below A, unless it is shown occluded."""
     _dict(segs, "predictions.segments")
@@ -138,7 +140,8 @@ def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool =
                 _fail(p, "display_state and p_severe_calibrated only on a displayed segment")
             if v.get("display_state") not in DISPLAY_STATES:
                 _fail(f"{p}.display_state", f"must be one of {DISPLAY_STATES}")
-            if v["display_state"] != display_state(v, g, model_version):
+            state = {**v, "display_state": display_state(v, g, model_version)}
+            if v["display_state"] != with_severity({g: state}, rules)[g]["display_state"]:
                 _fail(f"{p}.display_state", "does not match display_pct and the significant flag")
             if "p_severe_calibrated" in v:
                 _prob(v["p_severe_calibrated"], f"{p}.p_severe_calibrated")
@@ -161,16 +164,20 @@ def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool =
                 _text(v.get("not_assessed_reason"), f"{p}.not_assessed_reason", 64)
 
 
-def _display_severity(preds: dict) -> None:
-    """2.2.10: the word of each displayed segment follows its shown %. Rules before fr6 have none. Without a
-    final reading, the words are optional but all of them must be right."""
-    segs, reading = preds["segments"], preds.get("final_reading")
-    if reading is None:
-        rules = SEVERITY_RULES[-1] if any("display_severity" in v for v in segs.values()) else "none"
-    else:
-        rules = _dict(reading, "predictions.final_reading").get("rules")
-        if rules not in KNOWN_RULES:
-            _fail("predictions.final_reading.rules", f"must be one of {', '.join(KNOWN_RULES)}")
+def _rules(preds: dict) -> str:
+    """The rules of the final reading; "none" without one."""
+    if preds.get("final_reading") is None:
+        return "none"
+    rules = _dict(preds["final_reading"], "predictions.final_reading").get("rules")
+    if rules not in KNOWN_RULES:
+        _fail("predictions.final_reading.rules", f"must be one of {', '.join(KNOWN_RULES)}")
+    return rules
+
+
+def _display_severity(preds: dict, rules: str) -> None:
+    """2.2.11: the word of each displayed segment follows its shown %. Rules before fr7, and a result without a final
+    reading (which says the rules), have none."""
+    segs = preds["segments"]
     expected = with_severity({g: v for g, v in segs.items() if "display_pct" in v}, rules)
     for g, v in segs.items():
         if v.get("display_severity") != expected.get(g, {}).get("display_severity"):
@@ -351,7 +358,8 @@ def predictions_of(result) -> dict:
     states = preds.get("severe_chance_calibration") is not None  # 2.2.3
     if states and (not anchor or preds["severe_chance_calibration"] != chance_version(version)):
         _fail("predictions.severe_chance_calibration", f"must be {chance_version(version)} with display calibration cal2")
-    _segments(preds.get("segments"), cuts or {}, version, anchor, states)
+    rules = _rules(preds)
+    _segments(preds.get("segments"), cuts or {}, version, anchor, states, rules)
     if preds.get("lad_physiology") is not None:
         _physiology(preds["lad_physiology"])
     if preds.get("unsupported_segments") is not None:
@@ -373,7 +381,7 @@ def predictions_of(result) -> dict:
         _explainability(preds["explainability"], preds["segments"])
     if preds.get("final_reading") is not None and not states:
         _fail("predictions.final_reading", "needs predictions.severe_chance_calibration")
-    _display_severity(preds)
+    _display_severity(preds, rules)
     if preds.get("final_reading") is not None:  # 2.2.4
         reading = _dict(preds["final_reading"], "predictions.final_reading")
         if reading != final_reading(preds, rules=reading["rules"]):
