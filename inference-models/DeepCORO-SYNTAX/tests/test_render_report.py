@@ -196,7 +196,8 @@ BELOW_THRESHOLD = "Below the screening threshold for a score of 23 or more"
 
 @pytest.mark.parametrize("score, band, screening, color", [
     (0.0, "Zero", BELOW_THRESHOLD, "#27ae60"),
-    (0.49, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.44, "Zero", BELOW_THRESHOLD, "#27ae60"),
+    (0.49, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),  # shown as 0.5, and the category is that of the number shown
     (0.5, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
     (cases.THRESHOLD - 1e-6, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
     (cases.THRESHOLD, "Low (1-22)", AT_THRESHOLD, "#e67e22"),  # was badged "Intermediate-to-high (>=23)"

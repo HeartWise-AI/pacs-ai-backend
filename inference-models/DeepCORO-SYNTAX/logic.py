@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import re
 import tempfile
@@ -103,12 +104,13 @@ def french_text(text: str) -> str:
 
 
 class Scores(NamedTuple):
-    """The numbers a report shows, and the two unrounded ones its calls are made on."""
+    """The numbers a report shows, and those its calls are made on."""
     total: float      # one decimal
     left: float       # one decimal
     right: float      # one decimal
-    category: float   # the unrounded total: gives the category
-    screening: float  # compared with the screening threshold
+    category: float   # gives the category: the total shown (unrounded up to 6.0.6)
+    unrounded: float  # the total before rounding
+    screening: float  # compared with the screening threshold, unrounded
 
 
 def rounded_sum(left: float, right: float) -> tuple[float, float, float]:
@@ -217,12 +219,23 @@ class CustomPredictionService(BasePredictionService):
         """The total is left + right. The network also predicts a total of its own (head `syntax`), which is not the sum
         of the two territories: up to 6.0.6 it was the total shown, and `own_total` gives the numbers of those versions.
 
+        The category is read from the total as it is shown, to one decimal: a sum of 22.96 is 23.0 and intermediate. Up to
+        6.0.6 it was read from the unrounded total, and 23.0 could be low.
+
         The screening threshold was selected on the network's own total. That total still counts for it, and so does the
-        sum, so that a score of 23 or more is never "below the threshold for a score of 23 or more"."""
-        own, left, right = (float(preds.get(head, 0.0)) for head in ("syntax", "syntax_left", "syntax_right"))
+        unrounded sum, so that a score of 23 or more is never "below the threshold for a score of 23 or more".
+
+        A head that is missing or not finite raises ValueError: the prediction fails. Counted as 0, a missing side would
+        make the total that of the other side alone, and NaN would be in the highest category."""
         if own_total:
-            return Scores(round(own, 1), round(left, 1), round(right, 1), own, own)
-        return Scores(*rounded_sum(left, right), left + right, max(left + right, own))
+            own, left, right = (float(preds.get(head, 0.0)) for head in CustomPredictionService.SCORE_HEADS)
+            return Scores(round(own, 1), round(left, 1), round(right, 1), own, own, own)
+        for head in CustomPredictionService.SCORE_HEADS:
+            if preds.get(head) is None or not math.isfinite(preds[head]):
+                raise ValueError(f"The network gave no usable {head} score")
+        own, left, right = (float(preds[head]) for head in CustomPredictionService.SCORE_HEADS)
+        total, shown_left, shown_right = rounded_sum(left, right)
+        return Scores(total, shown_left, shown_right, total, left + right, max(left + right, own))
 
     def _format_predictions(self, preds: dict[str, object], own_total: bool = False) -> dict[str, object]:
         cm = CustomPredictionService._class_mapping
@@ -260,13 +273,18 @@ class CustomPredictionService(BasePredictionService):
                 "method": "left + right",
                 "note": self.TOTAL_NOTE,
                 # what the network gave, unrounded: a stored result is drawn again from these numbers
-                "modelHeads": {head: float(preds.get(head, 0.0)) for head in self.SCORE_HEADS},
+                "modelHeads": {head: float(preds[head]) for head in self.SCORE_HEADS},
             }
         return formatted
 
     SCORE_HEADS = ("syntax", "syntax_left", "syntax_right")
     TOTAL_NOTE = ("The total and its category are the sum of the two territory scores. modelHeads.syntax is the total "
                   "the network predicts separately: it is not shown, and counts only for the screening threshold.")
+    # The network gives both scores whatever was sent, and nothing in the request says which arteries were filmed.
+    BOTH_SIDES_EN = ("The model does not check that both coronary arteries were filmed. If one was not, its score is not "
+                     "based on images of it, and the total is not reliable.")
+    BOTH_SIDES_FR = ("Le modèle ne vérifie pas que les deux artères coronaires ont été filmées. Si l'une ne l'a pas été, "
+                     "son score ne repose pas sur ses images et le total n'est pas fiable.")
 
     def _diagnosis_text(self, preds: dict[str, object], own_total: bool = False) -> str:
         scores = self._scores(preds, own_total)
@@ -393,7 +411,7 @@ class CustomPredictionService(BasePredictionService):
         badge_color = "#c0392b" if band_idx >= 2 else "#e67e22" if flagged else "#27ae60"
         screening = say(f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
                         f"{'Au niveau ou au-dessus du' if flagged else 'Sous le'} seuil de dépistage d'un score de 23 ou plus")
-        if flagged and scores.category < threshold:
+        if flagged and scores.unrounded < threshold:
             screening += say(" (on the model's separate total)", " (sur le total distinct du modèle)")
         text = say(recs.get("en", ""), french_text(recs.get("fr", "")))
         points = lambda x: say(f"{x}", french_text(f"{x}"))
@@ -401,7 +419,8 @@ class CustomPredictionService(BasePredictionService):
         # Not on the page of a result of 6.0.6 or before: its total is not the sum.
         addition = "" if own_total else f"""
  <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right", "Total = gauche + droite")}: \
-{points(scores.left)} + {points(scores.right)} = {points(scores.total)}</div>"""
+{points(scores.left)} + {points(scores.right)} = {points(scores.total)}\
+<br><span style="font-size:13px;">{say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
 
         html = f"""<!DOCTYPE html>
 <html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>

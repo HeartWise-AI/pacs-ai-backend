@@ -71,7 +71,7 @@ def test_all_six_heads_are_postprocessed_and_reports_use_syntax(service):
 
 
 def test_negative_recommendation_uses_v6_rule_out_performance(service):
-    recommendations = service._recommendations({"syntax": 0.0})
+    recommendations = service._recommendations({"syntax": 0.0, "syntax_left": 0.0, "syntax_right": 0.0})
 
     assert "0.99 and 0.97" in recommendations["en"]
     assert "0,99 et 0,97" in recommendations["fr"]

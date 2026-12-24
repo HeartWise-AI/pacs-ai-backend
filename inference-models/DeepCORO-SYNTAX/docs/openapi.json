@@ -425,7 +425,7 @@
                       "Uses_and_directions": {
                         "Intended_use": "Triage and consistency aid. A clinician confirms the output against the images. It is a rule-out aid for intermediate-to-high complexity (>=23), not a confirmatory test.",
                         "Not_intended_use": "Autonomous scoring, treatment decisions without Heart Team review, grafted anatomy, or any use where a fully specified SYNTAX score is required.",
-                        "Directions": "Submit a complete diagnostic study. Read the severity band alongside the continuous score; the two can disagree near a cut-point."
+                        "Directions": "Submit a complete diagnostic study: the model does not check that both coronary arteries were filmed, and if one was not, its score and the total are not reliable. The category is that of the total shown; the four-class severity the network predicts separately (severityHead) can differ from it."
                       },
                       "Warnings": {
                         "Reference_standard": "The reference is a MODIFIED SYNTAX score (16-segment, segment-based), not a core-laboratory SYNTAX score. It covers 16 of 25 segments, never records severe tortuosity, and captures none of the five total-occlusion sub-modifiers. All omissions are one-directional: the score is biased downward, most in occlusive and multivessel disease.",

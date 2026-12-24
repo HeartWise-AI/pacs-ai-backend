@@ -80,10 +80,78 @@ def test_the_category_is_that_of_the_sum(service):
         assert f'<span class="badge">{band}</span>' in service._render_html(preds, service._recommendations(preds))
 
 
+# raw left, raw right (raw sum), total shown, category
+# 22.95 is just below its half-tenth in binary, 32.95 just above.
+CUTS = [(20.0, 2.94, 22.9, 1), (20.0, 2.95, 22.9, 1), (20.0, 2.951, 23.0, 2), (20.0, 2.96, 23.0, 2), (20.0, 2.999, 23.0, 2),
+        (20.0, 3.0, 23.0, 2), (20.0, 2.6, 22.6, 1), (30.0, 2.94, 32.9, 2), (30.0, 2.95, 33.0, 3), (30.0, 2.96, 33.0, 3), (30.0, 3.0, 33.0, 3),
+        (0.3, 0.14, 0.4, 0), (0.3, 0.16, 0.5, 1)]
+
+
+@pytest.mark.parametrize("left, right, total, index", CUTS)
+def test_the_category_is_that_of_the_total_shown(service, left, right, total, index):
+    """Every place that names a category names the one of the number printed beside it."""
+    stored = _stored(service, cases._preds(5.0, left, right, cases.SEVERITY[0]))
+    band = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")[index]
+    assert stored["predictions"]["syntax"] == {"value": total, "unit": "points", "band": band, "bandIndex": index}
+    assert f"= {total} points ({band})" in stored["diagnosis"]
+    for lang in ("en", "fr"):
+        assert f"= {total} points ({band}).</strong>" in stored["modelRecommendations"][lang]
+    assert f"In the {service.CATEGORY_EN[index]} category." in stored["modelRecommendations"]["en"]
+    assert f"Dans la catégorie {service.CATEGORY_FR[index]}." in stored["modelRecommendations"]["fr"]
+    english, french = (CustomPredictionService.report_html(stored, lang) for lang in ("en", "fr"))
+    assert f'<span class="badge">{band}</span>' in english and f'<div class="val">{total}</div>' in english
+    assert f'<span class="badge">{service.BAND_FR[index]}</span>' in french
+    assert _printed(french)[0] == Decimal(str(total))
+
+
+def test_the_total_and_its_category_never_disagree(service):
+    """Sums on both sides of each half-tenth around the cuts."""
+    for cut in (0.5, 16.98, 23.0, 33.0):
+        for step in range(-200, 201):
+            right = cut + step / 1000.0 - cut / 2
+            values = service._format_predictions(cases._preds(0.0, cut / 2, right, cases.SEVERITY[0]))
+            shown = values["syntax"]["value"]
+            assert values["syntax"]["bandIndex"] == sum(shown >= limit for limit in (0.5, 23.0, 33.0)), (cut, step)
+            assert values["intermediateToHigh"]["positive"] is (cut / 2 + right >= cases.THRESHOLD), (cut, step)
+
+
+@pytest.mark.parametrize("head", ["syntax", "syntax_left", "syntax_right"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), None])
+def test_a_missing_or_non_finite_score_gives_no_report(service, head, value):
+    """A side without a score must not count as 0: the total would be one side. NaN used to read "High (>=33)"."""
+    preds = cases._preds(20.0, 10.0, 5.0, cases.SEVERITY[0])
+    if value is None:
+        del preds[head]
+    else:
+        preds[head] = value
+    recommendations = service._recommendations(cases._preds(20.0, 10.0, 5.0, cases.SEVERITY[0]))
+    for write in (service._format_predictions, service._diagnosis_text, service._recommendations,
+                  lambda p: service._render_html(p, recommendations)):
+        with pytest.raises(ValueError, match=head):
+            write(preds)
+
+
+def test_negative_heads_count_as_zero(service):
+    import torch
+    preds = service._postprocess({"syntax": torch.tensor([[-2.0]]), "syntax_left": torch.tensor([[-1.5]]),
+                                  "syntax_right": torch.tensor([[7.5]])})
+    values = service._format_predictions(preds)
+    assert values["syntax"]["value"] == 7.5 and values["territory"] == {"left": 0.0, "right": 7.5, "unit": "points"}
+
+
+def test_the_page_says_that_a_side_may_not_have_been_filmed(service):
+    """The network gives both scores whatever was filmed, and the service does not know which arteries were."""
+    stored = _stored(service, cases._preds(2.8, 1.4, 0.9, cases.SEVERITY[1]))
+    assert "does not check that both coronary arteries were filmed" in CustomPredictionService.report_html(stored)
+    assert "ne vérifie pas que les deux artères coronaires ont été filmées" in \
+        CustomPredictionService.report_html(stored, "fr")
+
+
 def test_screening_counts_the_separate_total_and_the_sum(service):
     """The threshold was selected on the separate total: a positive one is never lost. And the page never says "below"
     for a sum of 23 or more."""
     for own, left, positive, separate in ((20.0, 10.0, True, True), (10.0, 25.0, True, False), (20.0, 20.0, True, False),
+                                          (20.0, 16.96, True, True), (10.0, 16.96, False, False),
                                           (10.0, 10.0, False, False)):
         preds = cases._preds(own, left, 0.0, cases.SEVERITY[0])
         recommendations = service._recommendations(preds)
