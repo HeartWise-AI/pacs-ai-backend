@@ -5,6 +5,7 @@ import base64
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -245,6 +246,19 @@ def test_the_shared_report_files_are_those_of_panecho():
         assert len(digests) == 1, name
 
 
-def test_the_text_changes_so_no_earlier_release_vouches_for_this_one():
+def test_the_stored_thresholds_version_changes_so_no_earlier_release_vouches_for_this_one():
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
     assert "sameOutputsAs" not in info["provenance"]
+
+
+def test_the_facts_name_the_thresholds_file_that_is_shipped():
+    """A new thresholds file is stored in every result, so it comes with a new model version and its own changelog."""
+    shipped = json.loads((ROOT / "data/echo_report_thresholds.json").read_text(encoding="utf-8"))["version"]
+    version = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))["version"]
+    facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
+    for lang in ("en", "fr"):
+        changelogs = facts[lang]["Changelogs"]
+        assert re.findall(r"20\d\d-\d\d-\d\d\.\d+", changelogs[version]) == [shipped], lang
+        # No earlier release named it: a version is one build with one thresholds file.
+        assert [v for v, text in changelogs.items() if shipped in text] == [version], lang
+    assert f"version **{shipped}**" in (ROOT / "README.md").read_text(encoding="utf-8")

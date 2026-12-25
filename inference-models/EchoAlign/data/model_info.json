@@ -4,7 +4,7 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Echocardiogram",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "license": "CC BY-NC 4.0",
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",

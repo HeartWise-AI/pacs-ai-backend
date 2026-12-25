@@ -66,6 +66,9 @@ CardioAgent):
   too-large studies are successful results with `skipReason`.
 
 Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+0.1.12 ships this version of the file; predictions, cut-offs, calls and every report line are as in 0.1.11. Only
+`structuredReport.thresholdsVersion` and the foot of the page differ. No `sameOutputsAs`: its check compares the whole
+JSON result and that field is in it.
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|

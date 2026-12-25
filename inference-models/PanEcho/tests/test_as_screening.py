@@ -107,7 +107,7 @@ def test_html_report_shows_screening_section_outside_the_findings():
     assert ">Aortic valve stenosis<" not in html
 
 
-def test_model_facts_and_manifest_are_1_3_1_with_the_1_1_x_changelogs():
+def test_model_facts_and_manifest_are_the_same_release_with_the_1_1_x_changelogs():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
 
