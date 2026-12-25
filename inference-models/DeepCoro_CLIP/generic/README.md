@@ -68,14 +68,17 @@ result gets the same page, which says so. A failed forward pass now answers 500 
 directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copies.py` fails when they differ.
 `report_html.py` holds what is specific to this model:
 
-- the % is shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the other segments the
+- the % is shown only for five segments: proximal and mid RCA, proximal and mid LAD and proximal LCx. For the other segments the
   estimate usually stays near 0% even when the segment is flagged (381 results stored at MHI), so they show only whether
   they are flagged. An estimate below 5% is not shown either; an estimate that is not shown is in the hover text and the
   method details;
-- flagged and 70% or more is severe; every other flagged segment keeps the word of its % and reads "flagged by the model, to
+- the shown %, the word, the colour and the state come from the estimate as it is printed, with one decimal: 69.96 is printed 70.0% and
+  reads severe. 1.2.2 took the whole part of the unrounded number, so that it read moderate next to "70.0%";
+- flagged and **shown** at 70% or more is severe, in red; every other flagged segment keeps the word of its % and reads "flagged by the model, to
   verify" ("mild to moderate ~45% (flagged by the model, to verify)"), or the flag alone when it has no %, as the left main
-  always does. The words are those of DeepCORO-JEPA 2.2.12 (final reading rules fr8);
-- a flagged estimate of 100% (the output is clamped to 0-100) reads occluded and is drawn so. DeepCORO-JEPA decides an occlusion by
+  always does, whatever its estimate. The words are those of DeepCORO-JEPA 2.2.12 (final reading rules fr8);
+- a flagged stenosis **shown** at 100%, so on these five segments only, reads occluded and is drawn so (the output is clamped to
+  0-100). On the others an estimate of 100% is in the hover text only. DeepCORO-JEPA decides an occlusion by
   its occlusion output; this model has none, so the estimate decides, by the owner's scale and as cardio-agent words the same
   result. The CTO flag does not make a segment occluded; it is named on its own;
 - a segment that is not flagged is grey, "stenosis not flagged", never green or "normal": the result does not record which
@@ -87,10 +90,28 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 
 The JSON result names these rules in `final_reading` (`{"rules": "fr8"}`, absent from an answer without a reading). A result
 without it was stored by 1.2.1 or earlier and is drawn with fr3, byte for byte as 1.2.1 drew it. A 1.2.1 container answers 422
-to a result stored by 1.2.2 (unknown key): after a rollback, run those studies again.
+to a result stored by 1.2.2 or later (unknown key): after a rollback to 1.2.1, run those studies again. 1.2.2 and 1.2.3 store the same
+result and open each other's.
+
+## Container log
+
+The log has counts, shapes, the labels of the run filter and the type and place of an error (`utils/private_log.py`), never a DICOM
+value, a UID or a part of the request. `tests/test_private_logs.py` runs every path with invented identifiers and looks for them in the
+output. Runs are numbered in the order received by the filter, then in time order among the runs it kept.
 
 ## Changelog
 
+- 1.2.3: the JSON result, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page and the log change.
+  - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.
+  - The shown %, word, colour and state follow the estimate as printed, with one decimal. They change only within 0.05 below a whole
+    number, on the five segments with a %. A flagged 69.96 read "moderate ~65% (flagged by the model, to verify)" in yellow next to
+    "70.0%"; it reads "severe ~70%" in red. A flagged 99.96 reads occluded instead of "critical ~95%".
+  - The notes, legend and method details say which % decides: the one shown. "(occluded)" · "(occluse)" is on the schema label, and
+    the tag of the segment detail is "Occluded" · "Occluse". An estimate printed next to a segment without a % has one decimal
+    ("est. 85.0%", "est. 85%" before).
+  - French page: "sténose affichée 48 %" and "Occluse" ("affiché 48 %" and "Occlus" before).
+  - A result stored by 1.2.2 is redrawn with these corrections. One stored by 1.2.1 or earlier renders as before, except that the label
+    "Tronc commun · possible" of the French page no longer covers the start of the next label.
 - 1.2.2: words of the report only (owner's rule, 2026-12-24): final reading rules fr8, those of DeepCORO-JEPA 2.2.12. The word
   follows the shown %: below 30% mild, 30-49% mild to moderate, 50-69% moderate, 70-89% severe, 90-99% critical, 100% occluded. "Possible
   significant lesion" / "Lésion significative possible" is gone: a segment flagged but shown below 70% reads its word and

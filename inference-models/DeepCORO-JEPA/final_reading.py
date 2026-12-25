@@ -57,7 +57,9 @@ Rules fr8 (2.2.12) write the same reading as fr7. They change the words around i
 the legend, the hover texts, the segment detail, the method and the diagnosis by the word of its % and "flagged by the model, to
 verify" (`flagged_words`), where fr7 still said "possible significant lesion". French gender: in the reading the words agree with
 the segment, the subject of the sentence ("tronc commun léger ~25 % (signalé …)"); everywhere else they qualify the stenosis and
-are feminine for every segment ("Légère (signalée …)"). A flagged lesion without a % reads "flagged by the model, to verify".
+are feminine for every segment ("Légère (signalée …)", "Occluse", "sténose affichée 47 %"); only the label "Normal" and the
+finding tags ("Calcifié") do not change. A flagged lesion without a % reads "flagged by the model, to verify". Up to 2.2.12 the
+page of an fr8 result still had "Occlus" and "affiché": the page changed in 2.2.13, not the stored text.
 
 Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
 never deployed, are not accepted: no stored result has them.
@@ -239,7 +241,9 @@ def flag_key(key: str, flag_words: bool) -> str:
 
 
 def category(v: dict, segment: str, flag_words: bool = False) -> tuple[str, str]:
-    return CATEGORY[flag_key(phrase_key(v, segment), flag_words)]
+    """The label of the phrase (EN, FR); fr8 (`flag_words`): "Occluse", feminine like the other labels."""
+    key = flag_key(phrase_key(v, segment), flag_words)
+    return ("Occluded", "Occluse") if flag_words and key == "occluded" else CATEGORY[key]
 
 
 def _value(v: dict, key: str, segment: str) -> tuple[str, str]:

@@ -5,6 +5,7 @@ import base64
 from typing import Any
 
 from utils.http_utils import HTTPResponse, PredictRequest
+from utils.private_log import error_kind
 
 
 class BasePredictionService:
@@ -193,7 +194,7 @@ class BasePredictionService:
 
             return outputs
         except Exception as e:
-            print(f"Error during inference: {str(e)}")
+            print(f"Error during inference: {error_kind(e)}")
             raise
 
     def _handle_unsupported_output(self):

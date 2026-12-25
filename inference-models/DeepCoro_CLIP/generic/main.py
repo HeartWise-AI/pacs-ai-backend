@@ -26,6 +26,7 @@ from utils.model_lifecycle import (
     install_model_lifecycle_routes,
     records_model_activity,
 )
+from utils.private_log import error_kind
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 
 root_path = os.getcwd()
@@ -205,7 +206,7 @@ async def render_report(request: Request, language: str | None = None):
         return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
                             message=f"Cannot render this result: {e}").to_response()
     except Exception as e:  # a shape the checks let through but the renderer cannot draw
-        print(f"render-report failed: {e!r}")
+        print(f"render-report failed: {error_kind(e)}")
         return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
                             message=f"Cannot render this result: {type(e).__name__}").to_response()
     return HTTPResponse(
