@@ -11,36 +11,78 @@ service is derived from.
 
 | Head | Type | Meaning |
 |---|---|---|
-| `syntax` | regression | Global modified SYNTAX score, points. Since 6.0.7 not the total shown, see below |
+| `syntax` | regression | Global modified SYNTAX score, points. Not shown since 6.0.7, see below |
 | `syntax_left` / `syntax_right` | regression | Territory scores, points |
 | `syntax_category` | 4-class | zero / 1-22 / 23-32 / >=33 |
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
 
-**The total shown is left + right** (since 6.0.7). The three regression heads are trained separately, so the `syntax` head
-is not the sum of the other two. `predictions.syntax` (value and category) is `syntax_left + syntax_right`, each clamped at
-zero, summed unrounded and rounded once to one decimal. When the two rounded territories miss that total by 0.1, one of
-them moves by 0.1, so the printed numbers always add up. The category is read from that rounded total, the number shown: a
-sum of 22.94 is 22.9 and low, 22.96 is 23.0 and intermediate. `predictions.totalSource.modelHeads` keeps the three unrounded
-head values. The >=23 screening call is positive when the `syntax` head **or** the unrounded sum reaches the threshold: the
-threshold was selected on the head, and a total of 23 or more must not read as below it. Each text that gives the call gives
-the cut-off, and the reason when the total shown does not explain it: the cut-off is below 23, only the separate total
-reaches it (that value is then shown), or the sum was under it before rounding.
+**The number is left + right, and the word beside it is a screening call** (since 6.1.0). `predictions.syntax.value` is
+`syntax_left + syntax_right`, each clamped at zero, summed unrounded and rounded once to one decimal; when the two rounded
+territories miss that total by 0.1, one of them moves by 0.1. It is the model's estimate, and it underestimates high scores.
+The report therefore does not print the usual category of the number ("Low (1-22)" beside 17.2 hides a positive screen). It
+prints a call read from the **unrounded** sum, with the model's own cut-offs:
+
+| Left + right | `predictions.screening.call` | English | French |
+|---|---|---|---|
+| below 16.18 | `negative` | negative for SYNTAX ≥ 23 | négatif pour un SYNTAX ≥ 23 |
+| 16.18 to below 26.38 | `intermediate_or_higher` | flagged for SYNTAX ≥ 23, to verify | signalé pour SYNTAX ≥ 23, à vérifier |
+| 26.38 or more | `high` | flagged for SYNTAX ≥ 33, to verify | signalé pour SYNTAX ≥ 33, à vérifier |
+
+- `predictions.syntax.band` holds the call in words since 6.1.0 ("Zero", "Negative for SYNTAX ≥ 23", "Flagged for SYNTAX ≥ 23, to
+  verify", "Flagged for SYNTAX ≥ 33, to verify"): readers written earlier print it beside the number, and "Low (1-22)" there would
+  hide a positive screen. `bandIndex` goes with it: 0 zero, 1 negative, 2 flagged for 23, 3 flagged for 33. Before 6.1.0 both
+  were the category of the number.
+- `predictions.syntax.numberCategory` and `numberCategoryIndex` hold the usual category (0.5, 23, 33) of the number shown.
+  **Do not show it as the result.** `bandIndex` is never below it.
+- The diagnosis, the summary and the page give how often such a result was wrong on the test set.
+- `predictions.intermediateToHigh.positive` is true exactly when the call is not `negative`; its `threshold` is 16.18.
+- `predictions.totalSource.method` is `left + right`, as in 6.0.7; `screening` tells the two versions apart. `modelHeads` keeps
+  the three unrounded head values. The `syntax` head decides nothing any more.
+- When rounding hides the side of a cut-off (16.17 is shown as 16.2), the report gives the number before rounding.
+
+Both cut-offs were chosen on the validation partition (n=340); they are in `models/class_mapping.json`
+(`screening_left_plus_right`):
+
+- **16.18 for 23**: the sum then flags as many studies (72) as the `syntax` head at its cut-off of 16.98, with the same
+  sensitivity (36/43) and specificity (261/297). It is the middle of the gap between the 72nd and 73rd highest sums.
+- **26.38 for 33**: the cut-off with the highest Matthews correlation for a reference of 33 or more (13/18, 310/322). **It
+  was set on only 18 validation studies** with a reference of 33 or more; the bootstrap 95% interval is 21.5 to 32.5.
 
 A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
-one was, the other score has no basis and neither has the total. The report says this under the sum, and that the sum has not
-been evaluated against the reference score.
+one was, the report cannot be relied on, and says this under the sum.
 
-The operating threshold for SYNTAX >=23 on the continuous head is **16.98** (`16.979706`),
-selected once on the merged validation partition and held fixed for both held-out cohorts — it
-is not tuned on test data. It lives in `models/class_mapping.json`.
+The threshold of the `syntax` head for SYNTAX >=23, **16.98** (`16.979706`, `threshold_binary_ge23`), was selected once on
+the merged validation partition. It is used only to draw results stored by 6.0.0 to 6.0.7.
 
 ## Performance
 
-These figures are for the `syntax` head. **The sum of the territories has not been evaluated**: the published test results
-hold no territory metrics and no per-study predictions. In the reference scorer (`scoring/score_syntax_v4.py`, last lines of
-`score_label`) the global score is right + left + the number of segments with diffuse disease, so the sum leaves those points
-out and can be expected to read lower than the reference in diffuse disease.
+Left + right on the test partition (n=496), which was not used to choose the cut-offs. The decision to have a cut-off for 33,
+and to put both on the sum, was taken after test results had been seen.
+
+| Number shown | Both cohorts | CardioSYNTAX (n=369) | MHI (n=127) |
+|---|---|---|---|
+| MAE (points) | 3.54 | 3.20 | 4.52 |
+| Bias (points) | -0.63 | -0.49 | -1.03 |
+| Bias, reference 0 / 1-22 / 23-32 / >=33 | +1.0 / -0.6 / -5.1 / -10.7 | +1.0 / -0.9 / -4.7 / -10.3 | +0.5 / 0.0 / -5.9 / -11.7 |
+
+| Screening call, both cohorts | SYNTAX ≥ 23, from 16.18 | SYNTAX ≥ 33, from 26.38 |
+|---|---|---|
+| Sensitivity | 0.89 (47/53; 95% CI 0.80-0.96) | 0.82 (18/22; 0.64-0.96) |
+| Specificity | 0.89 (394/443; 0.86-0.92; MHI 84/109) | 0.96 (455/474; 0.94-0.98) |
+| Negative predictive value | 0.98 (394/400) | 0.99 (455/459) |
+| Positive predictive value | 0.49 (47/96; MHI 15/40) | 0.49 (18/37; MHI 5/10) |
+
+**Between the two cut-offs, only 17 of 59 results (29%) had a reference of 23 or more** (MHI: 7 of 30): the 0.49 includes the results above
+26.38. Of those 37, 7 had a reference below 23. The report gives the 17 of 59, and a test ties the report, the model facts and
+this page to the counts of `models/class_mapping.json`. Another derives all of them from the predictions when `SYNTAX_PREDICTIONS_DIR`
+names the folder that holds them (they are not in the repository).
+
+In the reference scorer (`scoring/score_syntax_v4.py`, last lines of `score_label`) the global score is right + left + the
+number of segments with diffuse disease. Left + right leaves those points out: 47 of 127 MHI test studies have some, 0.7 point
+on average.
+
+The figures below are for the `syntax` head, which is no longer shown.
 
 | | CardioSYNTAX (n=369) | MHI held-out (n=127) |
 |---|---|---|
@@ -124,8 +166,8 @@ checkpoint:
   SYNTAX is a whole-study score: dropping the right coronary acquisitions would remove the evidence
   for the right-territory head.
 - Study assembly uses `num_videos` from `models/config.json` (**10**, not CathEF's 4).
-- HTML and JSON output report the continuous score, both territory scores, the severity band and
-  the >=23 decision, with the rule-out framing and the modified-reference-standard caveat on the
+- HTML and JSON output report the continuous score, both territory scores, the screening
+  call with its cut-off, with the rule-out framing and the modified-reference-standard caveat on the
   report itself.
 
 Two configuration values were wrong when this was first drafted and are worth recording, because
@@ -154,12 +196,20 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version, or 6.0.0 to 6.0.6, writes for those numbers (an edited recommendation, a result
+text are not what this model version, or 6.0.0 to 6.0.7, writes for those numbers (an edited recommendation, a result
 of another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
 64 KB is refused with 413.
 
 ## Changelog
 
+- 6.1.0: the word beside the number is a screening call on left + right (negative for SYNTAX ≥ 23; flagged for ≥ 23 from
+  16.18; flagged for ≥ 33 from 26.38; to verify), no longer the usual category of the number: the report could show "Low (1-22)"
+  beside a positive screen. New `predictions.screening` (`call`, `cutoffs`, `basis`). **`syntax.band` and `bandIndex` change
+  meaning**: they hold the call. The usual category is in the new `syntax.numberCategory` and `numberCategoryIndex`. The number
+  is still left + right. The screen is now on left + right only (16.18), no longer also on the network's separate total (16.98).
+  The report gives the performance of each cut-off and says that the number underestimates high scores. The weights do not
+  change. Results stored by 6.0.0 to 6.0.7 keep their numbers and their page, byte for byte. Versions before 6.1.0 refuse
+  results stored by 6.1.0. There is no 6.0.8.
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
   the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
   ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new
