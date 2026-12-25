@@ -172,7 +172,7 @@
           "Inference"
         ],
         "summary": "Render a stored prediction report",
-        "description": "HTML report of a stored JSON-mode result, without loading the model. The example holds synthetic values passed through the predict code of this model.",
+        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, or from reportNotAssessed (text, aiFlagged, complete) when the report could not be built, unless measured is given. The example holds synthetic values passed through the predict code of this model.",
         "requestBody": {
           "required": true,
           "content": {
@@ -493,7 +493,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-22.1",
+                    "thresholdsVersion": "2026-12-24.1",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
@@ -676,12 +676,14 @@
                       }
                     ],
                     "noAbnormality": false,
-                    "noAbnormalityText": {
-                      "en": "No significant abnormality detected (measured + AI)",
-                      "fr": "Aucune anomalie significative détectée (mesures + IA)"
+                    "noAbnormalityText": null,
+                    "conclusionSources": {
+                      "measured": false,
+                      "ai": true
                     },
                     "aiSkipped": null
                   },
+                  "reportNotAssessed": null,
                   "modelRecommendations": {
                     "en": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",
                     "fr": "EchoAlign by Aly, Taratynova, Mecharbat, Sandler, Sokol, Penn, Maier-Hein, Saeed and Yaqub (MBZUAI BioMedIA, iCardio.ai, DKFZ), arXiv:2611.27517, github.com/BioMedIA-MBZUAI/EchoAlign. Weights CC BY-NC 4.0.",

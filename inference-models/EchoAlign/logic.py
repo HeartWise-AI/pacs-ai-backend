@@ -255,8 +255,8 @@ class CustomPredictionService(BasePredictionService):
                     self._request_sex = echo_report.normalize_sex(ds.PatientSex)
                 if is_sr_dataset(ds):
                     # Report-only input (0.1.6): the sonographer's measurements, never sent to the model.
+                    # Not a refused clip: a transesophageal study with an SR is still TEE_NOT_SUPPORTED.
                     self._request_sr_datasets.append(ds)
-                    skipped["non_image"] += 1
                     continue
                 reason = select_reason(ds, selection)
                 if reason:
@@ -332,28 +332,43 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def structured_report(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None,
-                          sex: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent)."""
-        try:
-            report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result}, measured, sex)
-            for section in report["sections"]:
-                if section.get("asScreening"):
-                    section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
-            return report
-        except Exception as e:  # presentation only: never fail the prediction
-            print(f"structured report failed: {type(e).__name__}: {e}")
-            return None
+                          sex: Optional[str] = None, earlier_wording: bool = False) -> Optional[Dict[str, Any]]:
+        """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent).
+
+        Presentation only: an error never fails the prediction. Measurements that cannot be read do not hide the
+        findings of the model. None when no report could be built: ``echo_report.not_assessed`` takes its place."""
+        attempts = [({"predictions": result}, measured)]
+        if earlier_wording:
+            attempts.append(({"predictions": {}}, None))  # what 0.1.10 drew when its report failed
+        elif measured is not None and not result.get("skipReason"):
+            attempts.append(({"predictions": result}, None))
+        for values, sr in attempts:
+            try:
+                report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, values, sr,
+                                                  sex if values["predictions"] else None, earlier_wording=earlier_wording)
+                for section in report["sections"]:
+                    if section.get("asScreening"):
+                        section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
+                if earlier_wording or echo_report.assessed(report):
+                    return report
+            except Exception as e:
+                print(f"structured report failed: {type(e).__name__}: {e}")
+        return None
 
     @staticmethod
-    def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None) -> str:
-        report = CustomPredictionService.structured_report(result, measured, sex) or echo_report.build_report(
-            echo_report.MODEL_ECHOALIGN, {"predictions": {}}, None, None)
+    def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None,
+                    earlier_wording: bool = False, report: Optional[Dict[str, Any]] = None,
+                    not_assessed: Optional[Dict[str, Any]] = None) -> str:
+        """The HTML page; ``report`` or ``not_assessed`` is what is stored with the result, drawn as it is."""
         extra = ATTRIBUTION
         if result.get("skipReason"):
             extra = f"{result.get('skipMessage') or 'Not run'}. {ATTRIBUTION}"
+        if report is None and not_assessed is None:
+            report = CustomPredictionService.structured_report(result, measured, sex, earlier_wording)
+            if report is None:
+                not_assessed = echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result}, sex)
         return HTMLParser.generate_detection_results({
-            "report": report, "modelLabel": "EchoAlign",
-            "extraNote": extra,
+            "report": report, "notAssessed": not_assessed, "modelLabel": "EchoAlign", "extraNote": extra,
         })
 
     def _request_measured(self) -> Optional[Dict[str, Any]]:
@@ -374,10 +389,14 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_json_output(self, request: PredictRequest):
         result = self._guarded_inference(request)
+        sex = getattr(self, "_request_sex", None)
+        report = self.structured_report(result, self._request_measured(), sex)
         return {
             "predictions": result,
-            "structuredReport": self.structured_report(result, self._request_measured(),
-                                                       getattr(self, "_request_sex", None)),
+            # Null when it could not be built: an empty report would read as "nothing flagged" to its readers.
+            "structuredReport": report,
+            "reportNotAssessed": None if report is not None else echo_report.not_assessed(
+                echo_report.MODEL_ECHOALIGN, {"predictions": result}, sex),
             "diagnosis": self.diagnosis(result),
             "modelRecommendations": {"en": ATTRIBUTION, "fr": ATTRIBUTION, "presentable": False},
         }

@@ -581,21 +581,38 @@ class CustomPredictionService(BasePredictionService):
 
     def structured_report(self, diagnosis_dict: Dict[str, str], predictions_serializable: Dict[str, Any],
                           binary: Dict[str, float]) -> Optional[Dict[str, Any]]:
-        try:
-            return echo_report.build_report(
-                echo_report.MODEL_PANECHO,
-                {
-                    "diagnosis": diagnosis_dict,
-                    "predictions": predictions_serializable,
-                    "binaryProbabilities": binary,
-                    "asScreening": aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
-                },
-                self._request_measured(),
-                getattr(self, "_request_sex", None),
-            )
-        except Exception as e:  # presentation only: never fail the prediction
-            print(f"structured report failed: {type(e).__name__}: {e}")
+        """The structured report. Measurements that cannot be read do not hide the findings of the model. None when no
+        report could be built (presentation only, never fails the prediction): see ``report_not_assessed``."""
+        measured = self._request_measured()
+        for sr in ([None] if measured is None else [measured, None]):
+            try:
+                report = echo_report.build_report(
+                    echo_report.MODEL_PANECHO,
+                    {
+                        "diagnosis": diagnosis_dict,
+                        "predictions": predictions_serializable,
+                        "binaryProbabilities": binary,
+                        "asScreening": aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+                    },
+                    sr,
+                    getattr(self, "_request_sex", None),
+                )
+                if echo_report.assessed(report):
+                    return report
+            except Exception as e:
+                print(f"structured report failed: {type(e).__name__}: {e}")
+        return None
+
+    def report_not_assessed(self, report: Optional[Dict[str, Any]], diagnosis_dict: Dict[str, str],
+                            predictions_serializable: Dict[str, Any], binary: Dict[str, float]) -> Optional[Dict[str, Any]]:
+        """What takes the place of a report that could not be built: "not assessed" and what the AI flagged."""
+        if report is not None:
             return None
+        return echo_report.not_assessed(
+            echo_report.MODEL_PANECHO,
+            {"diagnosis": diagnosis_dict, "predictions": predictions_serializable, "binaryProbabilities": binary},
+            getattr(self, "_request_sex", None),
+        )
 
     def _get_recommendations(self, diagnosis_dict: Dict[str, str], language: str) -> str:
         """Generate clinical recommendations based on echocardiographic findings.
@@ -1123,8 +1140,10 @@ class CustomPredictionService(BasePredictionService):
         
         # Prepare comprehensive data for HTML parser
         binary = self.binary_probabilities(probability)
+        report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
         html_data = {
-            'report': self.structured_report(diagnosis_dict, predictions_serializable, binary),
+            'report': report,
+            'notAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
             'modelLabel': 'PanEcho',
             'diagnosis': diagnosis,
             'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
@@ -1213,13 +1232,16 @@ class CustomPredictionService(BasePredictionService):
             recommendations_fr = "Error in _get_recommendations"
 
         binary = self.binary_probabilities(probability)
+        report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
         return {
             'diagnosis': json.dumps(diagnosis_dict),
             'predictions': predictions_serializable,
             'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
             # 1.1.4, presentation only: binary-head probabilities and the structured report.
             'binaryProbabilities': binary,
-            'structuredReport': self.structured_report(diagnosis_dict, predictions_serializable, binary),
+            # Null when it could not be built: an empty report would read as "nothing flagged" to its readers.
+            'structuredReport': report,
+            'reportNotAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
             'modelRecommendations': {
                 'en': recommendations_en,
                 'fr': recommendations_fr,
