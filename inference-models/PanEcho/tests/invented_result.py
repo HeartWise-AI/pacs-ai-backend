@@ -20,7 +20,8 @@ UNITS = {spec["description"]: spec.get("units", "") for spec in MAPPING.values()
 NORMAL_NUMBERS = {"Aortic valve peak velocity": 1.6, "Left ventricular (LV) ejection fraction": 61.0, "Tricuspid annular plane systolic excursion": 2.3,
                   "E/e' ratio": 7.8, "Tricuspid valve peak gradient": 21.0, "Transverse aortic root diameter": 3.4}
 ABNORMAL_NUMBERS = {"Aortic valve peak velocity": 1.6, "Left ventricular (LV) ejection fraction": 30.0, "Tricuspid annular plane systolic excursion": 1.1,
-                    "E/e' ratio": 18.0, "Tricuspid valve peak gradient": 60.0, "Transverse aortic root diameter": 5.4}
+                    "E/e' ratio": 18.0, "Tricuspid valve peak gradient": 60.0, "Transverse aortic root diameter": 5.4,
+                    "Right ventricular (RV) systolic pressure": 58.0}
 
 
 def outputs(normal=True):

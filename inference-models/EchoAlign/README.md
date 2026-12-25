@@ -72,6 +72,10 @@ CardioAgent):
   with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when the released
   grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
+- An RV systolic pressure of the AI at or above 46 mmHg (`rvsp`, `pa_pressure`), the lowest band that PanEcho `models/output_class_mapping.json`
+  calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
+  says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note (`aiHighlights.rvPressureBand`).
+  The text is in the new optional field `detail` (EN, FR) of the AI row. Results of earlier versions are drawn without it.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time, byte for byte. For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
@@ -86,9 +90,10 @@ CardioAgent):
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.3** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.4** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
-result that is read in full only `structuredReport.thresholdsVersion` and the foot of the page differ. No `sameOutputsAs`:
+result that is read in full and has no abnormal AI estimate outside the conclusion, only `structuredReport.thresholdsVersion`
+and the foot of the page differ. No `sameOutputsAs`:
 its check compares the whole JSON result and that field is in it.
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |

@@ -61,8 +61,12 @@ def _ai_table(rows: List[Mapping[str, Any]]) -> str:
             if row.get("threshold") is not None:
                 detail += f", threshold {_pct(row['threshold'])}"
             detail += ")"
+        text = _e(detail)
+        if row.get("detail"):
+            french = detail.replace(".", ",") if row.get("value") is not None else detail
+            text = f'{_e(detail + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(french + " ; " + row["detail"]["fr"])}</span>'
         flag = ' class="flag"' if row.get("flagged") else ""
-        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"num\">{_e(detail)}</td></tr>")
+        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"num\">{text}</td></tr>")
     return (
         '<div class="block ai"><div class="block-title">AI estimate · <span lang="fr">Estimation IA</span></div>'
         f'<table>{"".join(out)}</table></div>'

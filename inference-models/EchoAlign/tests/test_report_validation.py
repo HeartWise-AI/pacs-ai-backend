@@ -40,8 +40,9 @@ def page(payload):
         return "refused"
 
 
-def ai_is_normal(result, consistent_only=False):
-    """Whether the outputs are complete, equal to their copies and normal, calculated without the code of the report."""
+def ai_is_normal(result, consistent_only=False, earlier=False):
+    """Whether the outputs are complete, equal to their copies and normal, calculated without the code of the report.
+    ``earlier``: as a result of 0.1.10 is drawn, in which a high pressure is only a number."""
     try:
         heads = result["predictions"]["allHeads"]
         again = {}
@@ -73,7 +74,8 @@ def ai_is_normal(result, consistent_only=False):
                 all(again[key]["grade"] not in RULES[key]["positive"] for key in GRADES if key in RULES)
                 and again["aortic_stenosis_grade"]["grade"] in ("normal", "mild")
                 and not any(again[key]["called"] for key in RULES if RULES[key]["kind"] == "classification")
-                and 50 <= round(again["ejection_fraction"]["value"]) <= 100))
+                and 50 <= round(again["ejection_fraction"]["value"]) <= 100
+                and (earlier or all(round(again[key]["value"], 1) < 46 for key in ("rvsp", "pa_pressure")))))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
 
@@ -117,14 +119,14 @@ def draw_prediction(value):
 def test_property_one_damaged_field(draw):
     base, twin = without_report(answer()), without_report(answer(normal=False))
     # Up to 0.1.12 an output that the measured values overrule was a note in its section beside this sentence.
-    run("one field", every_damage(base, twin), draw, lambda value: ai_is_normal(value) or ai_is_normal(value, consistent_only=True)
+    run("one field", every_damage(base, twin), draw, lambda value: ai_is_normal(value, earlier=draw is not draw_prediction) or ai_is_normal(value, consistent_only=True)
         and "discordant, the measured values prevail" in draw(value))
 
 
 def test_property_two_or_three_damaged_fields():
     base, twin = without_report(answer()), without_report(answer(normal=False))
     run("two or three fields", some_damages(base, twin, 12000, 9261), draw_prediction, ai_is_normal)
-    run("two or three fields, 0.1.10", some_damages(base, twin, 4000, 9262), lambda value: page({"result": value}), ai_is_normal)
+    run("two or three fields, 0.1.10", some_damages(base, twin, 4000, 9262), lambda value: page({"result": value}), lambda value: ai_is_normal(value, earlier=True))
 
 
 def copies_of(key):
@@ -401,3 +403,54 @@ def test_the_thresholds_file_has_the_cuts_of_the_released_heads():
     heads = json.loads(path.read_text())
     for key, spec in specs.items():
         assert spec.get("cuts") == heads[key].get("cuts") and spec.get("threshold") == heads[key].get("threshold") and "boundary_thresholds" not in heads[key]
+
+
+# --------------------------------------------------------------- a pressure in the band that PanEcho calls moderate
+
+
+@pytest.mark.parametrize("key,name,nom", [("rvsp", "RV systolic pressure", "Pression systolique VD"),
+                                          ("pa_pressure", "Pulmonary artery pressure", "Pression artérielle pulmonaire")])
+def test_a_high_pressure_is_highlighted_and_is_not_a_finding(key, name, nom):
+    for value, marked in ((45.9, False), (45.96, True), (46.0, True), (56.7, True)):
+        heads = every_head(**{key: regression(key, value)})
+        report = report_of(heads)
+        row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == key)
+        assert report["conclusion"] == [] and row["flagged"] is marked and report["noAbnormality"] is not marked
+        assert row.get("detail") == ({"en": "at or above 46 mmHg", "fr": "46 mmHg ou plus"} if marked else None)
+        assert (report["noAbnormalityText"] == CFG["strings"]["abnormalNotRetained"]) is marked
+        stored = answer(heads=heads)
+        assert reassuring(page({"result": stored})) is not marked and page({"result": stored}) != "refused"
+    overruled = report_of(heads, measured_values())
+    notes = next(section["notes"] for section in overruled["sections"] if section["id"] == "rv")
+    assert f"({name} at or above 46 mmHg (AI estimate: 56.7 mmHg" in notes[0]["en"] and f"({nom} : 46 mmHg ou plus (" in notes[0]["fr"]
+    assert overruled["noAbnormalityText"] == CFG["strings"]["abnormalNotRetained"] and overruled["conclusion"] == []
+    stored = answer(measured_values(), heads)
+    assert "discordant, the measured values prevail" in page({"result": stored})
+
+
+def test_a_stored_report_without_its_highlight_is_refused():
+    stored = answer(heads=every_head(rvsp=regression("rvsp", 56.7)))
+    for section in stored["structuredReport"]["sections"]:
+        for row in section["ai"]:
+            row.pop("detail", None)
+            row["flagged"] = False
+    assert page({"result": stored}) == "refused"
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
+def test_a_high_pressure_in_an_earlier_result_is_drawn_as_it_was(version):
+    """0.1.10 (no report), 0.1.11 and 0.1.12: the row without a highlight, and the sentence of that time."""
+    for measured in (None, measured_values()):
+        stored = answer(measured, every_head(rvsp=regression("rvsp", 56.7)))
+        normal = answer(measured, every_head())["structuredReport"]
+        report = stored["structuredReport"]
+        report.update(thresholdsVersion=version, noAbnormality=True, noAbnormalityText=normal["noAbnormalityText"])
+        for section in report["sections"]:
+            section["notes"] = []
+            for row in section["ai"]:
+                row.pop("detail", None)
+                row["flagged"] = False
+        drawn = page({"result": stored})
+        assert reassuring(drawn) and "46 mmHg" not in drawn and '<tr class="flag">' not in drawn
+        drawn = page({"result": without_report(stored), **({"measured": measured} if measured else {})})
+        assert reassuring(drawn) and "46 mmHg" not in drawn and '<tr class="flag">' not in drawn

@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.3",
+  "version": "2026-12-25.4",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -2158,6 +2158,83 @@
         "threshold": 0.013872470270151021
       }
     ]
+  },
+  "aiHighlights": {
+    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. rvPressureBand and normalLessLikely highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding. The three rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
+    "rvPressureBand": {
+      "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. EchoAlign has no band of its own and uses the same. Compared as displayed.",
+      "min": 46,
+      "digits": 1,
+      "concept": "trGradient",
+      "structure": "rv",
+      "en": "at or above 46 mmHg",
+      "fr": "46 mmHg ou plus",
+      "outputs": {
+        "PanEcho": [
+          "Right ventricular (RV) systolic pressure"
+        ],
+        "EchoAlign": [
+          "rvsp",
+          "pa_pressure"
+        ]
+      }
+    },
+    "normalLessLikely": {
+      "comment": "PanEcho: the most probable class is the normal one and its probability is below this value, so the abnormal classes together are more likely.",
+      "below": 0.5,
+      "outputs": {
+        "LV size": {
+          "normal": "Normal",
+          "en": "mild, moderate or severe dilation",
+          "fr": "dilatation légère, modérée ou sévère"
+        },
+        "LV systolic function": {
+          "normal": "Normal|Hyperdynamic",
+          "en": "mildly, moderately or severely reduced",
+          "fr": "légèrement, modérément ou sévèrement réduite"
+        },
+        "RV size": {
+          "normal": "Normal",
+          "en": "mild, moderate or severe dilation",
+          "fr": "dilatation légère, modérée ou sévère"
+        },
+        "Left atrial (LA) size": {
+          "normal": "Normal",
+          "en": "mild, moderate or severe dilation",
+          "fr": "dilatation légère, modérée ou sévère"
+        }
+      }
+    },
+    "normalWithModerateOrSevere": {
+      "comment": "PanEcho: the normal class is called and moderate or severe alone reaches the probability of alsoNamed. Printed only: no highlight, and the conclusion does not change.",
+      "minProbability": 0.2,
+      "outputs": {
+        "LV size": {
+          "normal": "Normal",
+          "class": "Moderately|Severely Increased",
+          "en": "moderate or severe dilation",
+          "fr": "dilatation modérée ou sévère"
+        },
+        "LV systolic function": {
+          "normal": "Normal|Hyperdynamic",
+          "class": "Moderately|Severely Decreased",
+          "en": "moderately or severely reduced",
+          "fr": "modérément ou sévèrement réduite"
+        },
+        "RV size": {
+          "normal": "Normal",
+          "class": "Moderately|Severely Increased",
+          "en": "moderate or severe dilation",
+          "fr": "dilatation modérée ou sévère"
+        },
+        "Left atrial (LA) size": {
+          "normal": "Normal",
+          "class": "Moderately|Severely Dilated",
+          "en": "moderate or severe dilation",
+          "fr": "dilatation modérée ou sévère"
+        }
+      }
+    }
   },
   "earlierWording": {
     "comment": "Results stored up to this version of the file say noAbnormality (measured + AI) also when no measurement was read. They are drawn again with that wording and this version.",

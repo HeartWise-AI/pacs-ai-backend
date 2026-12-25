@@ -31,6 +31,8 @@ Rules:
   nothing of it is shown. Everything after this step uses only what it returned.
 - "No abnormality" also needs that no section shows an abnormal result: an AI result that the measured values overrule,
   or an EchoAlign stenosis grade that its classifier does not call, stays in its section and the conclusion points to it.
+- ``aiHighlights``: an RV systolic pressure in the band that the model calls moderate, and a normal class that is less likely
+  than the abnormal ones together, are no finding. Their row is highlighted and the exam is not called normal.
 - ``contradiction`` and ``checked_page`` are the last steps, on the finished report and page.
 """
 
@@ -1063,6 +1065,46 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
     return out
 
 
+def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """``aiHighlights`` by output: what its row says more (``detail``), and for a result that a normal exam does not have
+    the ``finding`` that a discordance note names. It is never a line of the conclusion."""
+    cfg = cfg or load_config()
+    family = model_family(model) or model
+    band, doubtful, worse = (cfg["aiHighlights"][name] for name in ("rvPressureBand", "normalLessLikely", "normalWithModerateOrSevere"))
+    shown = {spec["key"]: spec for spec in cfg["aiDisplay"].get(family, [])}
+    heads = _echoalign_heads(result) if family == MODEL_ECHOALIGN else {}
+    predictions, diagnoses, _binary, _screening = _panecho_parts(result) if family == MODEL_PANECHO else ({}, {}, {}, None)
+    out: Dict[str, Dict[str, Any]] = {}
+    for key in band["outputs"].get(family, []):
+        value = _finite((heads.get(key) or {}).get("value") if family == MODEL_ECHOALIGN else predictions.get(key))
+        if value is None or round(value, band["digits"]) < band["min"]:
+            continue
+        spec = shown[key]
+        out[key] = {"detail": {lang: band[lang] for lang in ("en", "fr")}, "finding": {
+            "key": key, "kind": "regression", "concept": band["concept"], "structure": band["structure"], "value": value,
+            "unit": spec["unit"], "digits": band["digits"], "band": spec.get("band"),
+            "text": {"en": f"{spec['en']} {band['en']}", "fr": f"{spec['fr']} : {band['fr']}"}}}
+    for rule in cfg["aiRules"].get(family) or []:
+        key, chances = rule["key"], predictions.get(rule["key"])
+        spec, other = doubtful["outputs"].get(key), worse["outputs"].get(key)
+        if spec is None or diagnoses.get(key) != spec["normal"] or not isinstance(chances, list) or len(chances) != len(rule["classes"]):
+            continue
+        by_class = dict(zip(rule["classes"], chances))
+        parts, finding = [], None
+        # Rounded so that a cut-off does not depend on the last bits of a softmax.
+        if round(by_class[spec["normal"]], 6) < doubtful["below"]:
+            chance = min(1.0, sum(p for name, p in by_class.items() if name != spec["normal"]))
+            parts.append((spec, chance))
+            finding = {"key": key, "kind": rule["kind"], "concept": rule["concept"], "structure": rule["structure"],
+                       "probability": chance, "text": {lang: spec[lang] for lang in ("en", "fr")}}
+        if round(by_class[other["class"]], 6) >= worse["minProbability"]:
+            parts.append((other, by_class[other["class"]]))
+        if parts:
+            out[key] = {"detail": {"en": "; ".join(f"{text['en']}: {format_percent(p)}" for text, p in parts),
+                                   "fr": " ; ".join(f"{text['fr']} : {format_percent(p)}" for text, p in parts)}, "finding": finding}
+    return out
+
+
 def _pretty_class(value: str) -> str:
     return value.replace("|", " / ").replace("_", " ")
 
@@ -1202,9 +1244,10 @@ def _ai_short(finding: Mapping[str, Any], lang: str, cfg: Mapping[str, Any]) -> 
     return _ai_text(finding, cfg, lang)
 
 
-def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], cfg: Optional[Mapping[str, Any]] = None
-                     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(conclusion items, section discordance notes)."""
+def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], cfg: Optional[Mapping[str, Any]] = None,
+                     highlights: Iterable[Mapping[str, Any]] = ()) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(conclusion items, section discordance notes). ``highlights``: the findings of ``ai_highlights``. They have no line
+    of their own: a normal measured value gives them a note, and an abnormal one is not discordant with them."""
     cfg = cfg or load_config()
     structures = {s["id"]: s for s in cfg["structures"]}
     order = {s["id"]: i for i, s in enumerate(cfg["structures"])}
@@ -1214,6 +1257,10 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     ai_by_concept: Dict[str, List[Dict[str, Any]]] = {}
     for finding in ai:
         ai_by_concept.setdefault(finding["concept"], []).append(finding)
+
+    highlighted: Dict[str, Mapping[str, Any]] = {}
+    for finding in highlights:
+        highlighted.setdefault(finding["concept"], finding)
 
     items: List[Dict[str, Any]] = []
     notes: List[Dict[str, Any]] = []
@@ -1226,6 +1273,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
         m = concepts_measured.get(concept, [])
         a = ai_by_concept.get(concept, [])
         ai_positive = next((f for f in a if f["positive"]), None)
+        ai_noted = ai_positive or highlighted.get(concept)
         m_positive = [f for f in m if f["positive"]]
         if m_positive:
             top = max(m_positive, key=lambda f: f["level"])
@@ -1235,16 +1283,16 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
                 body = top["label"][lang]
                 if values[lang]:
                     body += f" ({strings['measured'][lang]}: {values[lang]})"
-                if a and ai_positive is None:
+                if a and ai_noted is None:
                     body += f" ({strings['discordantAiNegative'][lang]})"
                 text[lang] = body
             items.append({"structure": top["structure"], "concept": concept, "source": "measured", "text": text,
-                          "level": top["level"], "discordant": bool(a and ai_positive is None), "ref": top.get("ref")})
-        elif m and ai_positive is not None:
+                          "level": top["level"], "discordant": bool(a and ai_noted is None), "ref": top.get("ref")})
+        elif m and ai_noted is not None:
             measured_values = {lang: "; ".join(f["values"][lang] for f in m if f["values"][lang]) for lang in ("en", "fr")}
-            note = {lang: strings["discordantMeasuredNormal"][lang].replace("{ai}", _ai_short(ai_positive, lang, cfg))
+            note = {lang: strings["discordantMeasuredNormal"][lang].replace("{ai}", _ai_short(ai_noted, lang, cfg))
                     .replace("{measured}", measured_values[lang]) for lang in ("en", "fr")}
-            notes.append({"structure": ai_positive["structure"], "section": structures[ai_positive["structure"]]["section"],
+            notes.append({"structure": ai_noted["structure"], "section": structures[ai_noted["structure"]]["section"],
                           "concept": concept, "text": note})
         elif not m and ai_positive is not None:
             items.append({"structure": ai_positive["structure"], "concept": concept, "source": "ai",
@@ -1311,7 +1359,7 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
     reading = read_inputs(family, result, measured, cfg)
     sex_norm = normalize_sex(sex)
     findings, rows = measured_findings(reading.measured, sex_norm, cfg), _measured_rows(reading.measured, cfg)
-    report = assemble(family, reading, findings, rows, sex_norm, cfg)
+    report = assemble(family, reading, findings, rows, sex_norm, cfg, highlight=not earlier_wording)
     if earlier_wording and assessed(report) and "incompleteText" not in report:
         earlier = _with_earlier_wording(assemble(family, reading, findings, rows, sex_norm, cfg, overruled_is_normal=True), measured, cfg)
         # Its sentence for a study that was not run speaks of "the measured values" also when none was graded.
@@ -1323,14 +1371,18 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
 
 
 def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_rows: Mapping[str, List[Dict[str, Any]]],
-             sex_norm: Optional[str], cfg: Mapping[str, Any], overruled_is_normal: bool = False) -> Dict[str, Any]:
-    """The report of what was read. ``overruled_is_normal``: as before thresholds 2026-12-25.3, an abnormal AI result that
+             sex_norm: Optional[str], cfg: Mapping[str, Any], overruled_is_normal: bool = False,
+             highlight: bool = True) -> Dict[str, Any]:
+    """The report of what was read. ``highlight``: with ``aiHighlights``, which a report of an earlier version does not
+    have. ``overruled_is_normal``: as before thresholds 2026-12-25.3, an abnormal AI result that
     the measured values overrule, or a stenosis grade that the classifier does not call, does not change the sentence."""
     result, measured, skip, ai_unread, measured_unread = reading
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
-    conclusion, notes = build_conclusion(m_findings, a_findings, cfg)
+    highlights = ai_highlights(family, result, cfg) if family and highlight and not overruled_is_normal else {}
+    marked = {key: item["finding"] for key, item in highlights.items() if item["finding"]}
+    conclusion, notes = build_conclusion(m_findings, a_findings, cfg, marked.values())
     a_rows = ai_rows(family, result, cfg) if family else []
-    positive_ai = {f["key"] for f in a_findings if f["positive"]}
+    positive_ai = {f["key"] for f in a_findings if f["positive"]} | set(marked)
     screening = as_screening(family, result, cfg) if family else None
     if screening and overruled_is_normal:
         screening.pop("flagged", None)
@@ -1339,7 +1391,9 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     sections = []
     for section in cfg["sections"]:
         sid = section["id"]
-        ai_section_rows = [dict(row, flagged=row["key"] in positive_ai) for row in a_rows if row["section"] == sid]
+        ai_section_rows = [dict(row, flagged=row["key"] in positive_ai,
+                                **({"detail": highlights[row["key"]]["detail"]} if row["key"] in highlights else {}))
+                           for row in a_rows if row["section"] == sid]
         entry: Dict[str, Any] = {
             "id": sid, "title": {"en": section["en"], "fr": section["fr"]}, "group": section.get("group"),
             "measured": m_rows.get(sid, []), "ai": ai_section_rows,

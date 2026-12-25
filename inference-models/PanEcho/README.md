@@ -98,10 +98,17 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when a result of
   1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
+- An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
+  calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
+  says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note (`aiHighlights.rvPressureBand`).
+- A normal class (LV size, LV systolic function, RV size, LA size) with a probability below 0.5 is treated the same way: its row
+  says "Normal; mild, moderate or severe dilation: 53 %" (`aiHighlights.normalLessLikely`). From 0.20, the probability of
+  moderate or severe alone is printed beside "Normal"; this does not highlight the row or change the conclusion
+  (`aiHighlights.normalWithModerateOrSevere`). The text is in the new optional field `detail` (EN, FR) of the AI row.
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.3** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.4** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|

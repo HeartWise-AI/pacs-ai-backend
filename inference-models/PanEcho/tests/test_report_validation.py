@@ -22,6 +22,10 @@ from utils import html_parser  # noqa: E402
 
 CFG = er.load_config()
 NOT_READ = "Not assessed: some AI results could not be read"
+RVSP = "Right ventricular (RV) systolic pressure"
+SIZES = ("LV size", "LV systolic function", "RV size", "Left atrial (LA) size")  # their third class is the normal one
+NOT_LISTED = {"en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and the notes of the sections",
+              "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les notes des sections"}
 
 
 def ai_is_normal(result):
@@ -59,7 +63,8 @@ def ai_is_normal(result):
                 and whole["asScreening"]["calibrated"]["label"] == er.NOT_SIGNIFICANT_AS and round(1 - binary["Bicuspid aortic valve"], 6) < 0.022
                 and 50 <= round(raw["Left ventricular (LV) ejection fraction"]) <= 100 and round(raw["Tricuspid annular plane systolic excursion"], 1) >= 1.7
                 and round(raw["E/e' ratio"], 1) <= 14 and round(raw["Tricuspid valve peak gradient"]) <= 35
-                and round(raw["Transverse aortic root diameter"], 1) < 4.0 and 0 <= abs(raw["Global longitudinal strain"]) <= 100)
+                and round(raw["Transverse aortic root diameter"], 1) < 4.0 and round(raw[RVSP], 1) < 46
+                and all(raw[key][2] >= 0.5 - 1e-6 for key in SIZES) and 0 <= abs(raw["Global longitudinal strain"]) <= 100)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
 
@@ -335,3 +340,112 @@ def test_the_thresholds_file_has_the_words_of_the_model():
             text = f"{value:.1f} {NUMBERS[key]['units']} ({service._interpret_regression_value(value, NUMBERS[key], None)})"
             assert er._says(text, value, words), (key, text)
             assert not er._says(text.replace("(", "(Un"), value, words), (key, text)
+
+
+# ------------------------------------------------- numbers that no rule reads and that a normal exam does not have
+
+
+def row_of(report, key):
+    return next(row for section in report["sections"] for row in section["ai"] if row["key"] == key)
+
+
+def test_the_pressure_band_is_the_one_of_the_model():
+    """The lowest band that the mapping of the model calls at least moderate."""
+    bands = NUMBERS[RVSP]["thresholds"]
+    rule = CFG["aiHighlights"]["rvPressureBand"]
+    assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
+    assert rule["outputs"] == {"PanEcho": [RVSP], "EchoAlign": ["rvsp", "pa_pressure"]}
+    assert CFG["version"] == "2026-12-25.4"
+
+
+@pytest.mark.parametrize("value,marked", [(33.0, False), (45.9, False), (45.94, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
+def test_a_high_pressure_is_highlighted_and_is_not_a_finding(value, marked):
+    """Compared as displayed, with one decimal."""
+    report = panecho(stored_result(**{RVSP: value}))
+    row = row_of(report, RVSP)
+    assert report["conclusion"] == [] and row["flagged"] is marked and report["noAbnormality"] is not marked
+    assert row.get("detail") == ({"en": "at or above 46 mmHg", "fr": "46 mmHg ou plus"} if marked else None)
+    assert (report["noAbnormalityText"] == NOT_LISTED) is marked and not any(section["notes"] for section in report["sections"])
+    assert reassuring(page(stored_result(**{RVSP: value}))) is not marked
+
+
+def test_a_normal_measured_gradient_overrules_the_pressure_and_an_abnormal_one_agrees_with_it():
+    result = stored_result(**{RVSP: 55.6})
+    report = panecho(result, measured_values())
+    notes = next(section["notes"] for section in report["sections"] if section["id"] == "rv")
+    assert report["conclusion"] == [] and report["noAbnormalityText"] == NOT_LISTED and row_of(report, RVSP)["flagged"] is True
+    assert len(notes) == 1 and notes[0]["en"].startswith("AI estimate flags it (RV systolic pressure at or above 46 mmHg (AI estimate: 55.6 mmHg ± 6.9)) "
+                                                         "but the measured values are normal (TR peak gradient")
+    assert notes[0]["fr"].startswith("l'estimation IA le signale (Pression systolique VD : 46 mmHg ou plus (estimation IA: 55,6 mmHg ± 6,9)) mais")
+    # With the finding of the AI gradient there is one note, the one of the finding.
+    both = panecho(stored_result(**{RVSP: 55.6, "Tricuspid valve peak gradient": 48.0}), measured_values())
+    assert [section["id"] for section in both["sections"] if section["notes"]] == ["tv"]
+    line = next(item for item in panecho(result, measured_values(**ABNORMAL))["conclusion"] if item["concept"] == "trGradient")
+    assert line["source"] == "measured" and line["discordant"] is False and "not flagged by the AI" not in line["text"]["en"]
+
+
+@pytest.mark.parametrize("key,en,fr,worse_en,worse_fr", [
+    ("LV size", "mild, moderate or severe dilation", "dilatation légère, modérée ou sévère", "moderate or severe dilation", "dilatation modérée ou sévère"),
+    ("RV size", "mild, moderate or severe dilation", "dilatation légère, modérée ou sévère", "moderate or severe dilation", "dilatation modérée ou sévère"),
+    ("Left atrial (LA) size", "mild, moderate or severe dilation", "dilatation légère, modérée ou sévère", "moderate or severe dilation", "dilatation modérée ou sévère"),
+    ("LV systolic function", "mildly, moderately or severely reduced", "légèrement, modérément ou sévèrement réduite", "moderately or severely reduced", "modérément ou sévèrement réduite")])
+def test_normal_that_is_less_likely_than_abnormal(key, en, fr, worse_en, worse_fr):
+    def drawn(chances):
+        report = panecho(stored_result(**{key: chances}))
+        return report, row_of(report, key)
+
+    report, row = drawn([0.306, 0.223, 0.471])
+    assert row["display"].startswith("Normal") and row["flagged"] is True and report["conclusion"] == []
+    assert row["detail"] == {"en": f"{en}: 53 %; {worse_en}: 22 %", "fr": f"{fr} : 53 % ; {worse_fr} : 22 %"}
+    assert report["noAbnormality"] is False and report["noAbnormalityText"] == NOT_LISTED
+    report, row = drawn([0.4, 0.15, 0.45])
+    assert row["flagged"] is True and row["detail"] == {"en": f"{en}: 55 %", "fr": f"{fr} : 55 %"} and report["noAbnormality"] is False
+    # Moderate or severe alone is named from 20 %, and does not change the conclusion.
+    report, row = drawn([0.05, 0.2, 0.75])
+    assert row["flagged"] is False and row["detail"] == {"en": f"{worse_en}: 20 %", "fr": f"{worse_fr} : 20 %"} and report["noAbnormality"] is True
+    for chances in ([0.3, 0.199, 0.501], [0.31, 0.19, 0.5]):
+        report, row = drawn(chances)
+        assert row["flagged"] is False and "detail" not in row and report["noAbnormality"] is True, chances
+
+
+def test_the_two_rules_of_the_normal_class_agree_with_the_rules_of_the_findings():
+    rules = CFG["aiHighlights"]
+    assert set(rules["normalLessLikely"]["outputs"]) == set(rules["normalWithModerateOrSevere"]["outputs"]) == set(SIZES)
+    assert rules["normalLessLikely"]["below"] == 0.5
+    for key in SIZES:
+        (mild, also), = RULES[key]["alsoNamed"].items()
+        spec = rules["normalWithModerateOrSevere"]["outputs"][key]
+        assert rules["normalWithModerateOrSevere"]["minProbability"] == also["minProbability"] and spec["class"] == also["class"]
+        assert rules["normalLessLikely"]["outputs"][key]["normal"] == spec["normal"] == RULES[key]["classes"][2] and spec["normal"] not in RULES[key]["positive"]
+
+
+def test_a_measured_value_overrules_a_doubtful_normal_class_or_agrees_with_it():
+    result = stored_result(**{"LV systolic function": [0.306, 0.223, 0.471]})
+    report = panecho(result, measured_values())
+    notes = [note["en"] for section in report["sections"] for note in section["notes"]]
+    assert len(notes) == 1 and "(mildly, moderately or severely reduced (AI estimate, 53 %))" in notes[0] and report["noAbnormalityText"] == NOT_LISTED
+    line = next(item for item in panecho(result, measured_values(**ABNORMAL))["conclusion"] if item["concept"] == "lvSystolic")
+    assert "not flagged by the AI" not in line["text"]["en"]
+
+
+def test_an_exam_with_a_high_pressure_and_a_doubtful_right_ventricle():
+    drawn = page(stored_result(**{RVSP: 55.6, "RV size": [0.306, 0.223, 0.471]}))
+    assert ('<tr class="flag"><td>RV systolic pressure</td><td class="num">55.6 mmHg ± 6.9 mmHg; at or above 46 mmHg'
+            '<br><span lang="fr">55,6 mmHg ± 6,9 mmHg ; 46 mmHg ou plus</span></td></tr>') in drawn
+    assert ('<tr class="flag"><td>RV size</td><td class="num">Normal; mild, moderate or severe dilation: 53 %; moderate or severe dilation: 22 %'
+            '<br><span lang="fr">Normal ; dilatation légère, modérée ou sévère : 53 % ; dilatation modérée ou sévère : 22 %</span></td></tr>') in drawn
+    assert not reassuring(drawn) and NOT_LISTED["en"] in drawn and NOT_LISTED["fr"] in drawn
+
+
+def test_property_the_numbers_around_the_pressure_band_and_the_normal_class():
+    """Every pressure from 40 to 52 mmHg, and every mixture of the classes in steps of 5 % beside three pressures."""
+    cases = []
+    for key in SIZES:
+        for mild in range(0, 21):
+            for worse in range(0, 21 - mild):
+                for pressure in (33.0, 45.9, 46.0):
+                    chances = [mild / 20, worse / 20, (20 - mild - worse) / 20]
+                    cases.append(([(key, chances, pressure)], stored_result(**{key: chances, RVSP: pressure})))
+    cases += [([(RVSP, value / 20)], stored_result(**{RVSP: value / 20})) for value in range(800, 1040)]
+    run("pressure and normal class", cases, page, ai_is_normal)
+    assert all(reassuring(page(value)) for _changes, value in cases if ai_is_normal(value))
