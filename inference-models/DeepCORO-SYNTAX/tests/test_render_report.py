@@ -189,7 +189,8 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
 
 # -- the badge is the screening call --------------------------------------------------------------------------------
 
-NEGATIVE, FROM_23, FROM_33 = "Screening negative for SYNTAX ≥ 23", "Consistent with SYNTAX ≥ 23", "Consistent with SYNTAX ≥ 33"
+NEGATIVE = "Screening negative for SYNTAX ≥ 23"
+FROM_23, FROM_33 = "Flagged for SYNTAX ≥ 23, to verify", "Flagged for SYNTAX ≥ 33, to verify"
 
 
 @pytest.mark.parametrize("score, badge, color", [

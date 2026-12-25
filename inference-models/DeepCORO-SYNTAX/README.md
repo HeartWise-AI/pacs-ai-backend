@@ -16,7 +16,7 @@ service is derived from.
 | `syntax_category` | 4-class | zero / 1-22 / 23-32 / >=33 |
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
 
-**The number is left + right, and the word beside it is a screening call** (since 6.0.8). `predictions.syntax.value` is
+**The number is left + right, and the word beside it is a screening call** (since 6.1.0). `predictions.syntax.value` is
 `syntax_left + syntax_right`, each clamped at zero, summed unrounded and rounded once to one decimal; when the two rounded
 territories miss that total by 0.1, one of them moves by 0.1. It is the model's estimate, and it underestimates high scores.
 The report therefore does not print the usual category of the number ("Low (1-22)" beside 17.2 hides a positive screen). It
@@ -25,11 +25,16 @@ prints a call read from the **unrounded** sum, with the model's own cut-offs:
 | Left + right | `predictions.screening.call` | English | French |
 |---|---|---|---|
 | below 16.18 | `negative` | negative for SYNTAX ≥ 23 | négatif pour un SYNTAX ≥ 23 |
-| 16.18 to below 26.38 | `intermediate_or_higher` | consistent with SYNTAX ≥ 23, to verify | compatible avec un SYNTAX ≥ 23, à vérifier |
-| 26.38 or more | `high` | consistent with SYNTAX ≥ 33, to verify | compatible avec un SYNTAX ≥ 33, à vérifier |
+| 16.18 to below 26.38 | `intermediate_or_higher` | flagged for SYNTAX ≥ 23, to verify | signalé pour SYNTAX ≥ 23, à vérifier |
+| 26.38 or more | `high` | flagged for SYNTAX ≥ 33, to verify | signalé pour SYNTAX ≥ 33, à vérifier |
 
-- `predictions.syntax.band` and `bandIndex` keep their meaning: the conventional category (0.5, 23, 33) of the number shown.
-  **Do not show them as the result**: from 16.18 to 22.9 the band is "Low (1-22)" and the screen is positive.
+- `predictions.syntax.band` holds the call in words since 6.1.0 ("Zero", "Negative for SYNTAX ≥ 23", "Flagged for SYNTAX ≥ 23, to
+  verify", "Flagged for SYNTAX ≥ 33, to verify"): readers written earlier print it beside the number, and "Low (1-22)" there would
+  hide a positive screen. `bandIndex` goes with it: 0 zero, 1 negative, 2 flagged for 23, 3 flagged for 33. Before 6.1.0 both
+  were the category of the number.
+- `predictions.syntax.numberCategory` and `numberCategoryIndex` hold the usual category (0.5, 23, 33) of the number shown.
+  **Do not show it as the result.** `bandIndex` is never below it.
+- The diagnosis, the summary and the page give how often such a result was wrong on the test set.
 - `predictions.intermediateToHigh.positive` is true exactly when the call is not `negative`; its `threshold` is 16.18.
 - `predictions.totalSource.method` is `left + right`, as in 6.0.7; `screening` tells the two versions apart. `modelHeads` keeps
   the three unrounded head values. The `syntax` head decides nothing any more.
@@ -41,7 +46,7 @@ Both cut-offs were chosen on the validation partition (n=340); they are in `mode
 - **16.18 for 23**: the sum then flags as many studies (72) as the `syntax` head at its cut-off of 16.98, with the same
   sensitivity (36/43) and specificity (261/297). It is the middle of the gap between the 72nd and 73rd highest sums.
 - **26.38 for 33**: the cut-off with the highest Matthews correlation for a reference of 33 or more (13/18, 310/322). **It
-  rests on 18 studies**; the bootstrap 95% interval is 21.5 to 32.5.
+  was set on only 18 validation studies** with a reference of 33 or more; the bootstrap 95% interval is 21.5 to 32.5.
 
 A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
@@ -64,13 +69,14 @@ and to put both on the sum, was taken after test results had been seen.
 | Screening call, both cohorts | SYNTAX ≥ 23, from 16.18 | SYNTAX ≥ 33, from 26.38 |
 |---|---|---|
 | Sensitivity | 0.89 (47/53; 95% CI 0.80-0.96) | 0.82 (18/22; 0.64-0.96) |
-| Specificity | 0.89 (394/443; 0.86-0.92) | 0.96 (455/474; 0.94-0.98) |
+| Specificity | 0.89 (394/443; 0.86-0.92; MHI 84/109) | 0.96 (455/474; 0.94-0.98) |
 | Negative predictive value | 0.98 (394/400) | 0.99 (455/459) |
-| Positive predictive value | 0.49 (47/96; MHI 15/40) | 0.49 (18/37) |
+| Positive predictive value | 0.49 (47/96; MHI 15/40) | 0.49 (18/37; MHI 5/10) |
 
-**Between the two cut-offs, only 17 of 59 results (29%) had a reference of 23 or more**: the 0.49 includes the results above
+**Between the two cut-offs, only 17 of 59 results (29%) had a reference of 23 or more** (MHI: 7 of 30): the 0.49 includes the results above
 26.38. Of those 37, 7 had a reference below 23. The report gives the 17 of 59, and a test ties the report, the model facts and
-this page to the counts of `models/class_mapping.json`.
+this page to the counts of `models/class_mapping.json`. Another derives all of them from the predictions when `SYNTAX_PREDICTIONS_DIR`
+names the folder that holds them (they are not in the repository).
 
 In the reference scorer (`scoring/score_syntax_v4.py`, last lines of `score_label`) the global score is right + left + the
 number of segments with diffuse disease. Left + right leaves those points out: 47 of 127 MHI test studies have some, 0.7 point
@@ -196,13 +202,14 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 
 ## Changelog
 
-- 6.0.8: the word beside the number is a screening call on left + right (negative for SYNTAX ≥ 23; consistent with ≥ 23 from
-  16.18; consistent with ≥ 33 from 26.38), no longer the usual category of the number: the report could show "Low (1-22)" beside
-  a positive screen. New `predictions.screening` (`call`, `cutoffs`, `basis`). The number is still left + right, and
-  `syntax.band` still its conventional category. The screen is now on left + right only (16.18), no longer also on the
-  network's separate total (16.98). The report gives the performance of each cut-off and says that the number underestimates
-  high scores. The weights do not change. Results stored by 6.0.0 to 6.0.7 keep their numbers and their page, byte for byte.
-  Versions before 6.0.8 refuse results stored by 6.0.8.
+- 6.1.0: the word beside the number is a screening call on left + right (negative for SYNTAX ≥ 23; flagged for ≥ 23 from
+  16.18; flagged for ≥ 33 from 26.38; to verify), no longer the usual category of the number: the report could show "Low (1-22)"
+  beside a positive screen. New `predictions.screening` (`call`, `cutoffs`, `basis`). **`syntax.band` and `bandIndex` change
+  meaning**: they hold the call. The usual category is in the new `syntax.numberCategory` and `numberCategoryIndex`. The number
+  is still left + right. The screen is now on left + right only (16.18), no longer also on the network's separate total (16.98).
+  The report gives the performance of each cut-off and says that the number underestimates high scores. The weights do not
+  change. Results stored by 6.0.0 to 6.0.7 keep their numbers and their page, byte for byte. Versions before 6.1.0 refuse
+  results stored by 6.1.0. There is no 6.0.8.
 - 6.0.7: the total is the sum of the two territory scores, and the category is that of the sum. It was a separate output of
   the network, so a report could show 1.4 and 0.9 with a total of 2.8. The report has a line "Total = left + right"
   ("Total = gauche + droite"), and the JSON a new `predictions.totalSource`. **Scores and categories change** for new

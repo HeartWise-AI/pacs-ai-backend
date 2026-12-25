@@ -111,8 +111,10 @@
                     "syntax": {
                       "value": 24.8,
                       "unit": "points",
-                      "band": "Intermediate (23-32)",
-                      "bandIndex": 2
+                      "band": "Flagged for SYNTAX ≥ 23, to verify",
+                      "bandIndex": 2,
+                      "numberCategory": "Intermediate (23-32)",
+                      "numberCategoryIndex": 2
                     },
                     "territory": {
                       "left": 22.2,
@@ -139,7 +141,7 @@
                         "intermediate_or_higher": 16.18,
                         "high": 26.38
                       },
-                      "basis": "left + right, before rounding. The network underestimates high scores, so the cut-offs, chosen on the validation set, are below 23 and 33. syntax.band is the conventional category of the number, not this call: do not show it as the result."
+                      "basis": "left + right, before rounding. The network underestimates high scores, so the cut-offs, chosen on the validation set, are below 23 and 33. syntax.band is this call in words; syntax.numberCategory is the conventional category of the number: do not show it as the result."
                     },
                     "totalSource": {
                       "method": "left + right",
@@ -151,10 +153,10 @@
                       }
                     }
                   },
-                  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 24.8 points | total = left 22.2 + right 2.6 | Screening: consistent with SYNTAX ≥ 23 (model cut-off 16.18) — to verify",
+                  "diagnosis": "DeepCORO-SYNTAX: modified SYNTAX = 24.8 points | total = left 22.2 + right 2.6 | Screening: flagged for SYNTAX ≥ 23 (model cut-off 16.18), to verify | On the test set, 7 of 10 such results had a reference score below 23.",
                   "modelRecommendations": {
-                    "en": "<strong>Estimated modified SYNTAX: 24.8 points. Screening: consistent with SYNTAX ≥ 23 (model cut-off 16.18) — to verify.</strong> The cut-off is below 23 because the model underestimates high scores. On the test set, 7 of 10 such results had a reference score below 23. Confirm against the images before any decision; if confirmed, refer to the Heart Team.",
-                    "fr": "<strong>Score SYNTAX modifié estimé : 24,8 points. Dépistage : compatible avec un SYNTAX ≥ 23 (seuil du modèle 16,18) — à vérifier.</strong> Le seuil est sous 23 car le modèle sous-estime les scores élevés. Dans le test, 7 résultats semblables sur 10 avaient une référence sous 23. Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque.",
+                    "en": "<strong>Estimated modified SYNTAX: 24.8 points. Screening: flagged for SYNTAX ≥ 23 (model cut-off 16.18), to verify.</strong> The cut-off is below 23 because the model underestimates high scores. On the test set, 7 of 10 such results had a reference score below 23. Confirm against the images before any decision; if confirmed, refer to the Heart Team.",
+                    "fr": "<strong>Score SYNTAX modifié estimé : 24,8 points. Dépistage : signalé pour SYNTAX ≥ 23 (seuil du modèle 16,18), à vérifier.</strong> Le seuil est sous 23 car le modèle sous-estime les scores élevés. Dans le test, 7 résultats semblables sur 10 avaient une référence sous 23. Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque.",
                     "presentable": null
                   }
                 }
@@ -271,7 +273,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "Angiogram",
-                    "version": "6.0.8",
+                    "version": "6.1.0",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -413,17 +415,17 @@
                         "Description": "DeepCORO-CLIP based estimator of a modified SYNTAX score from a complete multi-view coronary angiography study. The total shown is the sum of the left and right territory scores, with a screening call for SYNTAX >= 23 and >= 33.",
                         "Developed_by": "HeartWise.AI / Montreal Heart Institute",
                         "Development_period": "2025-2026",
-                        "Version": "6.0.8 (CardioSYNTAX v3, 16-segment reference standard)"
+                        "Version": "6.1.0 (CardioSYNTAX v3, 16-segment reference standard)"
                       },
                       "Mechanism": {
                         "Outcome": "Modified SYNTAX score (continuous) and four-class severity",
-                        "Output": "syntax: points, the sum of the two territory scores, with the conventional category of that number (zero / 1-22 / 23-32 / >=33); territory left / right: points; screening: the call (negative / intermediate_or_higher / high) with its cut-offs on left + right; totalSource: the unrounded scores of the network, with the total it predicts separately; severityHead: four-class severity",
+                        "Output": "syntax: points, the sum of the two territory scores, band and bandIndex: the screening call in words and its rank (0 zero, 1 negative, 2 flagged for >=23, 3 flagged for >=33); numberCategory and numberCategoryIndex: the conventional category of the number (zero / 1-22 / 23-32 / >=33); territory left / right: points; screening: the call (negative / intermediate_or_higher / high) with its cut-offs on left + right; totalSource: the unrounded scores of the network, with the total it predicts separately; severityHead: four-class severity",
                         "Target_population": "Adults undergoing diagnostic coronary angiography. Not validated in grafted anatomy; prior-CABG studies were excluded from development.",
                         "Input_data_source": "Diagnostic coronary angiogram, up to 10 projections per study",
                         "Input_data_type": "dicom",
                         "Model_type": "Deep Learning (MViT encoder + multiple-instance linear probing)",
                         "Supported_DICOM_modalities": "XA",
-                        "Screening": "The number is the model's estimate, which underestimates high scores. The word beside it is a screening call read from the unrounded left + right: below 16.18, negative for SYNTAX >= 23; from 16.18, consistent with SYNTAX >= 23, to verify; from 26.38, consistent with SYNTAX >= 33, to verify. The cut-offs were chosen on the validation set (n=340); 16.18 was chosen to match the earlier cut-off of 16.98 on the network's separate total. The cut-off of 26.38 rests on 18 studies with a reference of 33 or more (bootstrap 95% interval 21.5 to 32.5)."
+                        "Screening": "The number is the model's estimate, which underestimates high scores. The word beside it is a screening call read from the unrounded left + right: below 16.18, negative for SYNTAX >= 23; from 16.18, flagged for SYNTAX >= 23, to verify; from 26.38, flagged for SYNTAX >= 33, to verify. The cut-offs were chosen on the validation set (n=340); 16.18 was chosen to match the earlier cut-off of 16.98 on the network's separate total. The cut-off of 26.38 was set on only 18 validation studies with a reference of 33 or more (bootstrap 95% interval 21.5 to 32.5)."
                       },
                       "Model_Components": {
                         "Model": {
@@ -434,14 +436,14 @@
                       "Uses_and_directions": {
                         "Intended_use": "Triage and consistency aid. A clinician confirms the output against the images. It is a rule-out aid for intermediate-to-high complexity (>=23), not a confirmatory test.",
                         "Not_intended_use": "Autonomous scoring, treatment decisions without Heart Team review, grafted anatomy, or any use where a fully specified SYNTAX score is required.",
-                        "Directions": "Submit a complete diagnostic study: the model does not check that both coronary arteries were filmed, and if one was not, its score and the total are not reliable. Read the screening call, not the conventional category of the number: a score of 17 is in the 1-22 category and is still consistent with SYNTAX >= 23. The four-class severity the network predicts separately (severityHead) can differ from both."
+                        "Directions": "Submit a complete diagnostic study: the model does not check that both coronary arteries were filmed, and if one was not, its score and the total are not reliable. Read the screening call, not the conventional category of the number: a score of 17 is in the 1-22 category and is flagged for SYNTAX >= 23. The four-class severity the network predicts separately (severityHead) can differ from both."
                       },
                       "Warnings": {
                         "Reference_standard": "The reference is a MODIFIED SYNTAX score (16-segment, segment-based), not a core-laboratory SYNTAX score. It covers 16 of 25 segments, never records severe tortuosity, and captures none of the five total-occlusion sub-modifiers. All omissions are one-directional: the score is biased downward, most in occlusive and multivessel disease.",
                         "Validation_status": "No fully external validation. Both development cohorts contributed training data; the second-institution result is held-out internal performance. Manuscript under peer review (EuroIntervention EIJ-D-26-00383).",
                         "Known_bias": "Left + right underestimates high scores: on the test set (n=496), by 5.1 points on average for reference scores 23-32 and by 10.7 for >=33 (0.6 for 1-22; 1.0 above for 0). This is why the screening cut-offs are below 23 and 33. The reference adds points for diffuse disease that left + right leaves out (47 of 127 MHI test studies, 0.7 point on average).",
                         "Explainability": "No segment-level attribution. Attention weights indicate which projections were used, not which anatomic structures.",
-                        "Performance": "Left + right, on the test set (n=496): MAE 3.54 points, bias -0.63; CardioSYNTAX n=369: MAE 3.20; MHI n=127: MAE 4.52. Screening call for SYNTAX >= 23 (from 16.18): sensitivity 0.89 (47/53; 95% CI 0.80-0.96), specificity 0.89 (394/443; 0.86-0.92), negative predictive value 0.98 (394/400; 0.99 in CardioSYNTAX, 0.97 in MHI), positive predictive value 0.49 (47/96; MHI 15/40). Between the two cut-offs, only 17 of 59 results (29%) had a reference of 23 or more. Screening call for SYNTAX >= 33 (from 26.38): sensitivity 0.82 (18/22; 0.64-0.96), specificity 0.96 (455/474; 0.94-0.98), negative predictive value 0.99 (455/459), positive predictive value 0.49 (18/37); 7 of the 37 had a reference below 23. The cut-off for 33 rests on 18 studies. The test set was not used to choose the cut-offs; the decision to have a cut-off for 33, and to put both on the sum, was taken after test results had been seen. Single training seed; prospective and external validation remain outstanding."
+                        "Performance": "Left + right, on the test set (n=496): MAE 3.54 points, bias -0.63; CardioSYNTAX n=369: MAE 3.20; MHI n=127: MAE 4.52. Screening call for SYNTAX >= 23 (from 16.18): sensitivity 0.89 (47/53; 95% CI 0.80-0.96), specificity 0.89 (394/443; 0.86-0.92; MHI 84/109), negative predictive value 0.98 (394/400; 0.99 in CardioSYNTAX, 0.97 in MHI), positive predictive value 0.49 (47/96); in the MHI test studies alone 0.38 (15/40). Between the two cut-offs, only 17 of 59 results (29%) had a reference of 23 or more (MHI 7 of 30). Screening call for SYNTAX >= 33 (from 26.38): sensitivity 0.82 (18/22; 0.64-0.96), specificity 0.96 (455/474; 0.94-0.98), negative predictive value 0.99 (455/459), positive predictive value 0.49 (18/37; MHI 5/10); 7 of the 37 had a reference below 23. The cut-off for 33 was set on only 18 validation studies with a reference of 33 or more; the 22 are test studies. The test set was not used to choose the cut-offs; the decision to have a cut-off for 33, and to put both on the sum, was taken after test results had been seen. Single training seed; prospective and external validation remain outstanding."
                       }
                     },
                     "automaticRunLabels": [
@@ -913,7 +915,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "6.0.8"
+            "example": "6.1.0"
           }
         }
       }
