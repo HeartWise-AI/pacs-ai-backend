@@ -245,7 +245,7 @@ class CustomPredictionService(BasePredictionService):
         for key, value in outputs.items():
             v = value.detach().float().squeeze()
             if v.ndim == 0:                                   # regression head
-                result[key] = float(torch.clamp(v, min=0.0))
+                result[key] = float(torch.clamp(v, min=0.0)) + 0.0  # -0.0 becomes 0.0
             else:                                             # severity logits
                 probs = torch.softmax(v, dim=-1)
                 result[key] = [float(p) for p in probs]
@@ -374,7 +374,7 @@ class CustomPredictionService(BasePredictionService):
     SCREENING_BASIS = ("The model's own left + right (syntax.modelSum), before scaling and rounding. The cut-offs are on that scale "
                        "and were chosen on the validation set. syntax.value is the same sum scaled so that they fall at 23 and "
                        "33, so its category (syntax.band) always agrees with the call; under 0.5 the band is \"Zero\" and the "
-                       "call negative.")
+                       "call negative. \"Zero\" is the category of the number: it does not mean that there is no lesion.")
     SCREENING_BASIS_6_1_0 = ("left + right, before rounding. The network underestimates high scores, so the cut-offs, chosen on the "
                        "validation set, are below 23 and 33. syntax.band is this call in words; syntax.numberCategory is the "
                        "conventional category of the number: do not show it as the result.")
@@ -422,11 +422,9 @@ class CustomPredictionService(BasePredictionService):
         estimate = (f" Score estimé : {scores.total:.1f} (gauche {scores.left:.1f} + droite {scores.right:.1f})." if french else
                     f" Estimated score: {scores.total:.1f} (left {scores.left:.1f} + right {scores.right:.1f}).")
         call = CustomPredictionService._call(scores)
-        if CustomPredictionService._band(scores.category)[0] == 0:
-            under = "" if scores.total == 0 else " (moins de 0.5)" if french else " (under 0.5)"
-            text = (f"Score SYNTAX de 0{under} : aucune lésion comptée." if french else
-                    f"SYNTAX score 0{under}: no lesion counted.") + (estimate if scores.total else "")
-        elif call == NEGATIVE:
+        if scores.total == 0:  # the model estimates a score: it does not say that there is no lesion
+            estimate = " Score estimé : 0." if french else " Estimated score: 0."
+        if call == NEGATIVE:
             text = ("Score SYNTAX inférieur à 23." if french else "SYNTAX score under 23.") + estimate
         else:
             limit = 33 if call == HIGH else 23
@@ -457,7 +455,7 @@ class CustomPredictionService(BasePredictionService):
         scores = self._scores(preds, form)
         _, band = self._band(scores.category)
         if form == SCALED:
-            return f"DeepCORO-SYNTAX: {self._class_sentence(scores)} {self._wrong_share(self._call(scores), form)[0]}"
+            return f"DeepCORO-SYNTAX (modified SYNTAX score): {self._class_sentence(scores)} {self._wrong_share(self._call(scores), form)[0]}"
         if form == SCREENED:
             zero = " (Zero)" if band == "Zero" else ""
             return (f"DeepCORO-SYNTAX: modified SYNTAX = {scores.total} points{zero} | total = left {scores.left} + right "
@@ -487,10 +485,9 @@ class CustomPredictionService(BasePredictionService):
         tenths = round(10 * (results - right) / results)
         if form == SCALED:
             group, group_fr = ("of 33 or more", "de 33 ou plus") if call == HIGH else ("from 23 to 32", "de 23 à 32")
-            share, share_fr = ("half of the results", "la moitié des résultats") if tenths == 5 else \
-                (f"{tenths} of 10 results", f"{tenths} résultats sur 10")
+            share, share_fr = ("half of the results", "la moitié") if tenths == 5 else (f"{tenths} of 10 results", f"{tenths} sur 10")
             return (f"On the test set, {share} {group} had a reference score below {limit}.",
-                    f"Dans le test, {share_fr} {group_fr} avaient une référence sous {limit}.")
+                    f"Dans le test, parmi les résultats {group_fr}, {share_fr} avaient une référence sous {limit}.")
         share, share_fr = ("half", "la moitié des résultats semblables") if tenths == 5 else \
             (f"{tenths} of 10", f"{tenths} résultats semblables sur 10")
         such = "of such" if tenths == 5 else "such"
@@ -675,36 +672,41 @@ class CustomPredictionService(BasePredictionService):
                      for call in (INTERMEDIATE_OR_HIGHER, HIGH))
         (true, between), (mhi_true, mhi_between) = (group["betweenTheCutoffs"]["reference23OrMore"] for group in (test, mhi))
         if form == SCALED:
-            shown = test["shownScore"]["biasByReference"]
-            above_1, above_23, below_33 = shown["reference1To22"], shown["reference23To32"], -shown["reference33OrMore"]
+            shown, mhi_shown = test["shownScore"], mhi["shownScore"]
+            above, mhi_above = shown["biasByResult"], mhi_shown["biasByResult"]
             if lang == "fr":
                 return french_text(
-                    "Le score affiché est l'estimation du modèle, mise à l'échelle pour que les seuils de dépistage choisis sur "
-                    f"la courbe ROC ({cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} et {cutoffs[HIGH]:.2f}) tombent à 23 et à 33 ; la somme "
-                    "du modèle avant mise à l'échelle est conservée sous modelSum. Les seuils ont été choisis sur l'ensemble de "
-                    "validation ; la décision de les utiliser a été prise après avoir vu des résultats du test. Dans le test "
-                    f"({test['studies']} examens), le score affiché dépassait la référence de {above_1} points en moyenne pour une "
-                    f"référence de 1 à 22, et de {above_23} pour 23 à 32 ; il était inférieur de {below_33} pour 33 ou plus.<br>"
+                    "Le score affiché est l'estimation du modèle, mise à l'échelle pour que les seuils de dépistage du modèle "
+                    f"({cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} et {cutoffs[HIGH]:.2f}) tombent à 23 et à 33 ; la somme du modèle avant "
+                    "mise à l'échelle est conservée sous modelSum. Les deux seuils viennent de l'ensemble de validation : "
+                    f"{cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} a été apparié au seuil de dépistage précédent du modèle, et "
+                    f"{cutoffs[HIGH]:.2f} a la corrélation de Matthews la plus élevée, sur seulement {screening['highCutoffStudies']} "
+                    "examens avec une référence de 33 ou plus. La décision de les utiliser a été prise après avoir vu des "
+                    f"résultats du test.<br>Dans le test ({test['studies']} examens), l'erreur absolue moyenne du score affiché est "
+                    f"de {shown['mae']:.2f} points, contre {test['mae']:.2f} avant mise à l'échelle (ICM : {mhi_shown['mae']:.2f} "
+                    f"contre {mhi['mae']:.2f}). Les résultats affichés de 23 à 32 dépassaient la référence de {above['from23To32']} "
+                    f"points en moyenne (ICM : {mhi_above['from23To32']}), ceux de 33 ou plus de {above['from33']}, et ceux sous 23 "
+                    f"de {above['under23']}.<br>"
                     f"Score SYNTAX de 23 ou plus : sensibilité {low[0]}, valeur prédictive négative {low[1]}, valeur prédictive "
                     f"positive {low[2]}, et {low[3]} dans les seuls examens de test de l'ICM. Parmi les résultats de 23 à 32, "
                     f"seulement {true} sur {between} avaient une référence de 23 ou plus (ICM : {mhi_true} sur {mhi_between}).<br>"
                     f"Score SYNTAX de 33 ou plus : sensibilité {high[0]}, valeur prédictive négative {high[1]}, valeur prédictive "
-                    f"positive {high[2]}, et {high[3]} dans les seuls examens de test de l'ICM. Le seuil de 33 est incertain : il "
-                    f"a été fixé sur seulement {screening['highCutoffStudies']} examens de validation avec une référence de 33 ou "
-                    f"plus (les {test[HIGH]['sensitivity'][1]} sont des examens de test).")
-            return ("The score shown is the model's estimate, scaled so that the screening cut-offs chosen on the ROC curve "
+                    f"positive {high[2]}, et {high[3]} dans les seuls examens de test de l'ICM.")
+            return ("The score shown is the model's estimate, scaled so that the model's screening cut-offs "
                     f"({cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} and {cutoffs[HIGH]:.2f}) fall at 23 and 33; the model's unscaled sum is "
-                    "stored as modelSum. The cut-offs were chosen on the validation set; the decision to use them was taken after "
-                    f"test results had been seen. On the test set ({test['studies']} studies), the score shown was above the "
-                    f"reference by {above_1} points on average for a reference of 1 to 22, and by {above_23} for 23 to 32; it was "
-                    f"below it by {below_33} for 33 or more.<br>"
+                    f"stored as modelSum. Both cut-offs come from the validation set: {cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} was "
+                    f"matched to the model's earlier screening cut-off, and {cutoffs[HIGH]:.2f} has the highest Matthews "
+                    f"correlation, on only {screening['highCutoffStudies']} studies with a reference of 33 or more. The decision to "
+                    f"use them was taken after test results had been seen.<br>On the test set ({test['studies']} studies), the mean "
+                    f"absolute error of the score shown is {shown['mae']:.2f} points, against {test['mae']:.2f} before scaling (MHI: "
+                    f"{mhi_shown['mae']:.2f} against {mhi['mae']:.2f}). Results shown from 23 to 32 were {above['from23To32']} points "
+                    f"above the reference on average (MHI: {mhi_above['from23To32']}), those of 33 or more {above['from33']} above, "
+                    f"and those under 23 {above['under23']} above.<br>"
                     f"SYNTAX score 23 or more: sensitivity {low[0]}, negative predictive value {low[1]}, positive predictive value "
                     f"{low[2]}, and {low[3]} in the MHI test studies alone. Of the results from 23 to 32, only {true} of {between} "
                     f"had a reference of 23 or more (MHI: {mhi_true} of {mhi_between}).<br>"
                     f"SYNTAX score 33 or more: sensitivity {high[0]}, negative predictive value {high[1]}, positive predictive value "
-                    f"{high[2]}, and {high[3]} in the MHI test studies alone. The cut-off for 33 is uncertain: it was set on only "
-                    f"{screening['highCutoffStudies']} validation studies with a reference of 33 or more (the "
-                    f"{test[HIGH]['sensitivity'][1]} are test studies).")
+                    f"{high[2]}, and {high[3]} in the MHI test studies alone.")
         if lang == "fr":
             return french_text(
                 f"Le nombre est l'estimation du modèle, qui sous-estime les scores élevés : dans le test ({test['studies']} "

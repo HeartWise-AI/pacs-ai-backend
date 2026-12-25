@@ -133,6 +133,53 @@ class ReleaseModelTests(unittest.TestCase):
         self.assertEqual(DEEPCORO_SYNTAX_PATH / "Dockerfile", dockerfile)
         self.assertTrue(uses_secret)
 
+    def test_deepcoro_syntax_states_the_figures_of_its_test_set(self):
+        """Every figure of the test set in models/class_mapping.json, derived from the committed counts and sums over groups
+        of studies. The report, the model facts and the README are tied to that block by the tests of the model."""
+        mapping = json.loads((DEEPCORO_SYNTAX_PATH / "models" / "class_mapping.json").read_text(encoding="utf-8"))
+        stated = mapping["syntax_category"]["screening_left_plus_right"]["testSet"]
+        groups = json.loads((DEEPCORO_SYNTAX_PATH / "tests" / "fixtures" / "test_set_aggregate.json").read_text(encoding="utf-8"))["cohorts"]
+        self.assertEqual({"cardiosyntax", "mhi"}, set(groups))
+        self.assertEqual(set(groups), set(stated["cohorts"]))
+        for cohort in groups:
+            self.assert_figures(stated["cohorts"][cohort], [groups[cohort]], cohort)
+        self.assert_figures(stated, list(groups.values()), "both cohorts")
+        zero = stated["resultsUnderHalfAPoint"]
+        for name in ("results", "referenceAbove0"):
+            self.assertEqual(sum(group["resultsUnderHalfAPoint"][name] for group in groups.values()), zero[name])
+
+    def assert_figures(self, stated, groups, where):
+        references = ("reference0", "reference1To22", "reference23To32", "reference33OrMore")
+        results = ("under23", "from23To32", "from33")
+
+        def count(some_references, some_results):
+            return sum(group["studiesByReferenceAndResult"][a][b] for group in groups for a in some_references for b in some_results)
+
+        def close(total, among, figure, decimals, name):
+            # the sums are rounded to 0.1: within half a unit of the last decimal, and that rounding
+            self.assertAlmostEqual(total / among, figure, delta=0.5 * 10 ** -decimals + 0.06 * len(groups) * 4 / among, msg=f"{where}: {name}")
+
+        studies = count(references, results)
+        self.assertEqual(studies, stated["studies"], where)
+        for cut, sick, called in (("intermediate_or_higher", references[2:], results[1:]), ("high", references[3:], results[2:])):
+            well, clear = (tuple(x for x in names if x not in some) for names, some in ((references, sick), (results, called)))
+            self.assertEqual({
+                "sensitivity": [count(sick, called), count(sick, results)], "specificity": [count(well, clear), count(well, results)],
+                "npv": [count(well, clear), count(references, clear)], "ppv": [count(sick, called), count(references, called)],
+            }, stated[cut], f"{where}: {cut}")
+        self.assertEqual([count(references[2:], results[1:2]), count(references, results[1:2])],
+                         stated["betweenTheCutoffs"]["reference23OrMore"], where)
+        for scale, figures in (("modelSum", stated), ("shownScore", stated["shownScore"])):
+            errors = [sum(group["sumOfErrorsByReference"][name][scale] for group in groups) for name in references]
+            close(sum(group["sumOfAbsoluteErrors"][scale] for group in groups), studies, figures["mae"], 2, f"{scale} mae")
+            close(sum(errors), studies, figures["bias"], 2, f"{scale} bias")
+            if "biasByReference" in figures:
+                for name, error in zip(references, errors):
+                    close(error, count((name,), results), figures["biasByReference"][name], 1, f"{scale} {name}")
+        for name in results:
+            close(sum(group["sumOfErrorsByResult"][name]["shownScore"] for group in groups), count(references, (name,)),
+                  stated["shownScore"]["biasByResult"][name], 1, f"shown {name}")
+
     def test_every_provenance_aware_model_adopts_the_release_contract(self):
         provenance_models = []
         for manifest_path in sorted(

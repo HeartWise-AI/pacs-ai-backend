@@ -118,10 +118,9 @@ def test_the_printed_sides_add_up_to_the_printed_total(service):
 
 # left, right of the model, index of the band, sentence in English and in French
 CASES = [
-    (0.0, 0.0, 0, "SYNTAX score 0: no lesion counted.", "Score SYNTAX de 0 : aucune lésion comptée."),
-    # rounded to 0 by the usual limit of 0.5
-    (0.2, 0.1, 0, "SYNTAX score 0 (under 0.5): no lesion counted. Estimated score: 0.4 (left 0.3 + right 0.1).",
-     "Score SYNTAX de 0 (moins de 0,5) : aucune lésion comptée. Score estimé : 0,4 (gauche 0,3 + droite 0,1)."),
+    (0.0, 0.0, 0, "SYNTAX score under 23. Estimated score: 0.", "Score SYNTAX inférieur à 23. Score estimé : 0."),
+    (0.2, 0.1, 0, "SYNTAX score under 23. Estimated score: 0.4 (left 0.3 + right 0.1).",
+     "Score SYNTAX inférieur à 23. Score estimé : 0,4 (gauche 0,3 + droite 0,1)."),
     (0.36, 0.0, 1, "SYNTAX score under 23. Estimated score: 0.5 (left 0.5 + right 0.0).",
      "Score SYNTAX inférieur à 23. Score estimé : 0,5 (gauche 0,5 + droite 0,0)."),
     (9.0, 3.0, 1, "SYNTAX score under 23. Estimated score: 17.1 (left 12.8 + right 4.3).",
@@ -149,9 +148,9 @@ CONFIRM = ("Confirm against the images before any decision; if confirmed, refer 
 ERROR_RATES = (
     ("On the test set, 6 of 400 results under 23 had a reference score of 23 or more.", None),
     ("On the test set, 7 of 10 results from 23 to 32 had a reference score below 23.",
-     "Dans le test, 7 résultats sur 10 de 23 à 32 avaient une référence sous 23."),
+     "Dans le test, parmi les résultats de 23 à 32, 7 sur 10 avaient une référence sous 23."),
     ("On the test set, half of the results of 33 or more had a reference score below 33.",
-     "Dans le test, la moitié des résultats de 33 ou plus avaient une référence sous 33."),
+     "Dans le test, parmi les résultats de 33 ou plus, la moitié avaient une référence sous 33."),
 )
 
 
@@ -160,7 +159,7 @@ def test_every_surface_gives_the_class_then_the_score(service, left, right, inde
     stored = _stored(service, left, right)
     values, rate = stored["predictions"], ERROR_RATES[max(0, index - 1)]
     assert values["syntax"]["band"] == BANDS[index]
-    assert stored["diagnosis"] == f"DeepCORO-SYNTAX: {english} {rate[0]}"
+    assert stored["diagnosis"] == f"DeepCORO-SYNTAX (modified SYNTAX score): {english} {rate[0]}"
     endings = RULE_OUT if index < 2 else tuple(f"{share} {confirm}" for share, confirm in zip(rate, CONFIRM))
     recommendations = stored["modelRecommendations"]
     assert recommendations["en"] == f"<strong>{english}</strong> {endings[0]}"
@@ -179,8 +178,9 @@ def test_the_scale_of_the_model_stays_out_of_the_sentences(service, case):
     for text in (stored["diagnosis"], stored["modelRecommendations"]["en"], stored["modelRecommendations"]["fr"]):
         for number in ("16.18", "16,18", "26.38", "26,38"):
             assert number not in text
-    for page in _pages(stored):  # once each, in the method note
-        assert len(re.findall(r"16[.,]18", page)) == len(re.findall(r"26[.,]38", page)) == 1
+    for page in _pages(stored):  # only in the method note
+        before = page.split('<div class="sum"')[0]
+        assert not re.search(r"16[.,]18|26[.,]38", before) and re.search(r"16[.,]18 (and|et) 26[.,]38", page)
 
 
 def test_the_stored_fields(service):
@@ -209,29 +209,31 @@ def test_the_page_explains_the_number_and_the_class(service):
     english, french = (page.replace(".<br>", ". ") for page in _pages(_stored(service, 12.8, 4.4)))
     assert "Total = left + right: 17.9 + 6.1 = 24.0<" in english
     assert "Total = gauche + droite : 17,9 + 6,1 = 24,0<" in french
-    assert ("The score shown is the model's estimate, scaled so that the screening cut-offs chosen on the ROC curve (16.18 and "
-            "26.38) fall at 23 and 33; the model's unscaled sum is stored as modelSum. The cut-offs were chosen on the "
-            "validation set; the decision to use them was taken after test results had been seen. On the test set (496 studies), "
-            "the score shown was above the reference by 2.9 points on average for a reference of 1 to 22, and by 1.0 for 23 to 32; "
-            "it was below it by 4.1 for 33 or more. "
+    assert ("The score shown is the model's estimate, scaled so that the model's screening cut-offs (16.18 and 26.38) fall at 23 and "
+            "33; the model's unscaled sum is stored as modelSum. Both cut-offs come from the validation set: 16.18 was matched to "
+            "the model's earlier screening cut-off, and 26.38 has the highest Matthews correlation, on only 18 studies with a "
+            "reference of 33 or more. The decision to use them was taken after test results had been seen. "
+            "On the test set (496 studies), the mean absolute error of the score shown is 4.27 points, against 3.54 before scaling "
+            "(MHI: 5.56 against 4.52). Results shown from 23 to 32 were 7.9 points above the reference on average (MHI: 8.8), "
+            "those of 33 or more 4.9 above, and those under 23 0.6 above. "
             "SYNTAX score 23 or more: sensitivity 89% (47/53), negative predictive value 98% (394/400), positive predictive "
             "value 49% (47/96), and 38% (15/40) in the MHI test studies alone. Of the results from 23 to 32, only 17 of 59 had a "
             "reference of 23 or more (MHI: 7 of 30). "
             "SYNTAX score 33 or more: sensitivity 82% (18/22), negative predictive value 99% (455/459), positive predictive "
-            "value 49% (18/37), and 50% (5/10) in the MHI test studies alone. The cut-off for 33 is uncertain: it was set on only "
-            "18 validation studies with a reference of 33 or more (the 22 are test studies). ") in english
-    assert ("Le score affiché est l'estimation du modèle, mise à l'échelle pour que les seuils de dépistage choisis sur la courbe "
-            "ROC (16,18 et 26,38) tombent à 23 et à 33 ; la somme du modèle avant mise à l'échelle est conservée sous modelSum. "
-            "Les seuils ont été choisis sur l'ensemble de validation ; la décision de les utiliser a été prise après avoir vu des "
-            "résultats du test. Dans le test (496 examens), le score affiché dépassait la référence de 2,9 points en moyenne pour "
-            "une référence de 1 à 22, et de 1,0 pour 23 à 32 ; il était inférieur de 4,1 pour 33 ou plus. "
+            "value 49% (18/37), and 50% (5/10) in the MHI test studies alone. ") in english
+    assert ("Le score affiché est l'estimation du modèle, mise à l'échelle pour que les seuils de dépistage du modèle (16,18 et "
+            "26,38) tombent à 23 et à 33 ; la somme du modèle avant mise à l'échelle est conservée sous modelSum. Les deux seuils "
+            "viennent de l'ensemble de validation : 16,18 a été apparié au seuil de dépistage précédent du modèle, et 26,38 a la "
+            "corrélation de Matthews la plus élevée, sur seulement 18 examens avec une référence de 33 ou plus. La décision de "
+            "les utiliser a été prise après avoir vu des résultats du test. "
+            "Dans le test (496 examens), l'erreur absolue moyenne du score affiché est de 4,27 points, contre 3,54 avant mise à "
+            "l'échelle (ICM : 5,56 contre 4,52). Les résultats affichés de 23 à 32 dépassaient la référence de 7,9 points en "
+            "moyenne (ICM : 8,8), ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6. "
             "Score SYNTAX de 23 ou plus : sensibilité 89\u00a0% (47/53), valeur prédictive négative 98\u00a0% (394/400), valeur "
             "prédictive positive 49\u00a0% (47/96), et 38\u00a0% (15/40) dans les seuls examens de test de l'ICM. Parmi les "
             "résultats de 23 à 32, seulement 17 sur 59 avaient une référence de 23 ou plus (ICM : 7 sur 30). "
             "Score SYNTAX de 33 ou plus : sensibilité 82\u00a0% (18/22), valeur prédictive négative 99\u00a0% (455/459), valeur "
-            "prédictive positive 49\u00a0% (18/37), et 50\u00a0% (5/10) dans les seuls examens de test de l'ICM. Le seuil de 33 est "
-            "incertain : il a été fixé sur seulement 18 examens de validation avec une référence de 33 ou plus (les 22 sont des "
-            "examens de test). ") in french
+            "prédictive positive 49\u00a0% (18/37), et 50\u00a0% (5/10) dans les seuls examens de test de l'ICM. ") in french
 
 
 SCREENING = cases.CLASS_MAPPING["syntax_category"]["screening_left_plus_right"]
@@ -263,14 +265,48 @@ def test_the_stated_performance_is_that_of_the_constants():
         for value in test["shownScore"]["biasByReference"].values():
             assert str(abs(value)) in text, value
     for text in (json.dumps(facts), readme.split("## Changelog")[0], (ROOT / "docs" / "openapi.json").read_text(encoding="utf-8")):
-        assert "modelSum" in text and "ROC curve" in text
+        assert "modelSum" in text and "ROC curve" not in text and "Matthews" in text
 
 
 PREDICTIONS = os.environ.get("SYNTAX_PREDICTIONS_DIR")
+REFERENCE_GROUPS = (("reference0", 0, 0.5), ("reference1To22", 0.5, 23), ("reference23To32", 23, 33), ("reference33OrMore", 33, 1000))
+RESULT_GROUPS = (("under23", 0, 23), ("from23To32", 23, 33), ("from33", 33, 1000))
+
+
+def aggregate(folder):
+    """Per cohort: counts of studies by reference group and result shown, and sums of the errors over whole groups."""
+    cohorts = {}
+    with open(Path(folder) / "test.csv", encoding="utf-8") as fp:
+        for row in csv.DictReader(fp):
+            total = max(0.0, float(row["left"])) + max(0.0, float(row["right"]))
+            cohorts.setdefault(row["cohort"], []).append((total, scores_shown(total, 0.0, CUTOFFS)[0], float(row["ref"])))
+    out = {"about": "Merged held-out test set, counts and sums over groups of studies. No row is a study.", "cohorts": {}}
+    for name in sorted(cohorts):
+        found = cohorts[name]
+        counts = {ref: {res: sum(a <= r < b and c <= shown < d for _, shown, r in found) for res, c, d in RESULT_GROUPS}
+                  for ref, a, b in REFERENCE_GROUPS}
+        sums = lambda pick: {"modelSum": round(sum(t - r for t, s, r in found if pick(s, r)), 1),
+                             "shownScore": round(sum(s - r for t, s, r in found if pick(s, r)), 1)}
+        zero = [r for _, shown, r in found if shown < 0.5]
+        out["cohorts"][name] = {
+            "studiesByReferenceAndResult": counts,
+            "sumOfAbsoluteErrors": {"modelSum": round(sum(abs(round(t, 1) - r) for t, _, r in found), 1),
+                                    "shownScore": round(sum(abs(s - r) for _, s, r in found), 1)},
+            "sumOfErrorsByReference": {ref: sums(lambda s, r: a <= r < b) for ref, a, b in REFERENCE_GROUPS},
+            "sumOfErrorsByResult": {res: sums(lambda s, r: c <= s < d) for res, c, d in RESULT_GROUPS},
+            "resultsUnderHalfAPoint": {"results": len(zero), "referenceAbove0": sum(r > 0 for r in zero)}}
+    return out
 
 
 @pytest.mark.skipif(not PREDICTIONS, reason="SYNTAX_PREDICTIONS_DIR: folder with val.csv and test.csv "
                                             "(cohort, left, right, ref: the predictions of the checkpoint), not in the repository")
+def test_the_committed_aggregate_is_that_of_the_predictions():
+    """tests/fixtures/test_set_aggregate.json holds counts and sums over groups, never a study. scripts/tests/test_release_model.py
+    derives the stated figures from it in CI."""
+    assert json.loads((ROOT / "tests" / "fixtures" / "test_set_aggregate.json").read_text(encoding="utf-8")) == aggregate(PREDICTIONS)
+
+
+@pytest.mark.skipif(not PREDICTIONS, reason="SYNTAX_PREDICTIONS_DIR, as above")
 def test_the_constants_are_those_of_the_predictions():
     """Derives every figure of `screening_left_plus_right` again from the predictions of the served checkpoint."""
     def rows(name, cohort=None):
@@ -293,10 +329,15 @@ def test_the_constants_are_those_of_the_predictions():
     def shown(total):
         return scores_shown(total, 0.0, CUTOFFS)[0]
 
+    def by_result(found):
+        groups = (("under23", 0, 23), ("from23To32", 23, 33), ("from33", 33, 1000))
+        errors = {name: [shown(s) - r for s, r in found if low <= shown(s) < high] for name, low, high in groups}
+        return {name: round(sum(some) / len(some), 1) for name, some in errors.items()}
+
     def shown_score(found):
         errors = [shown(s) - r for s, r in found]
         return {"mae": round(sum(map(abs, errors)) / len(errors), 2), "bias": round(sum(errors) / len(errors), 2),
-                "biasByReference": by_reference(found, shown)}
+                "biasByReference": by_reference(found, shown), "biasByResult": by_result(found)}
 
     def figures(found):
         between = [r for s, r in found if CUT <= s < HIGH]
@@ -308,6 +349,9 @@ def test_the_constants_are_those_of_the_predictions():
 
     stated = copy.deepcopy(SCREENING["testSet"])
     stated.pop("note")
+    zero = [r for s, r in rows("test") if shown(s) < 0.5]
+    assert stated.pop("resultsUnderHalfAPoint") == {"results": len(zero), "referenceAbove0": sum(r > 0 for r in zero),
+                                                    "highestReference": max(zero)}
     test = rows("test")
     assert stated.pop("biasByReference") == by_reference(test, lambda total: total)
     assert stated.pop("cohorts") == {name: figures(rows("test", name)) for name in ("cardiosyntax", "mhi")}
@@ -376,6 +420,21 @@ def test_the_samples_of_the_contract_are_what_the_model_writes(service, name, ow
     stored = (ROOT / "tests" / "fixtures" / "reports_6.2.0" / f"{name}.json").read_bytes()
     assert json.dumps(result, ensure_ascii=False, indent=1).encode("utf-8") == stored
     assert CustomPredictionService.report_html(json.loads(stored)) == service._render_html(preds, service._recommendations(preds))
+
+
+def test_no_text_says_that_there_is_no_lesion(service):
+    """16 of the 146 test results shown under 0.5 had a reference above 0. "Zero" is the category of the number."""
+    for total in (0.0, 0.1, 0.3, 0.34):
+        stored = _stored(service, total)
+        for text in (json.dumps(stored, ensure_ascii=False), *_pages(stored)):
+            assert not re.search(r"no lesion[^\".]*counted|aucune lésion|SYNTAX score 0|SYNTAX de 0", text, re.I)
+
+
+def test_a_head_of_minus_zero_is_not_printed(service):
+    import torch
+    preds = service._postprocess({"syntax": torch.tensor([[-0.0]]), "syntax_left": torch.tensor([[-0.0]]),
+                                  "syntax_right": torch.tensor([[-0.0]]), "syntax_category": torch.zeros(1, 4)})
+    assert "-0" not in json.dumps(service._format_predictions(preds)) and "-0" not in service._diagnosis_text(preds)
 
 
 def test_a_result_is_not_read_as_one_of_another_version(service):

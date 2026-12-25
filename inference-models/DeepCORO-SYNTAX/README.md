@@ -17,8 +17,8 @@ service is derived from.
 | `syntax_left_category` / `syntax_right_category` | 4- and 3-class | Territory severity |
 
 **The screening call decides, and the score shown always agrees with it** (since 6.2.0). The call is read from the model's own
-sum, `syntax_left + syntax_right`, each clamped at zero, unrounded. The score shown is that sum `s` scaled so that the screening
-cut-offs chosen on the ROC curve fall at 23 and 33:
+sum, `syntax_left + syntax_right`, each clamped at zero, unrounded. The score shown is that sum `s` scaled so that the model's
+screening cut-offs, chosen on the validation set (below), fall at 23 and 33:
 
 | Model's sum `s` (`syntax.modelSum`) | Score shown (`syntax.value`) | `screening.call` | `syntax.band` (`bandIndex`) | French, on the page |
 |---|---|---|---|---|
@@ -35,6 +35,8 @@ cut-offs chosen on the ROC curve fall at 23 and 33:
   scale. **Never compare either with `syntax.value`.**
 - `syntax.numberCategory` and `numberCategoryIndex` give the category of the score shown in the words of 6.1.0 ("Low (1-22)"). It is
   the category of `band`.
+- "Zero" is the category of a score under 0.5. **It does not mean that there is no lesion**: 16 of the 146 such test results had a
+  reference above 0, up to 9.5 points. The sentence is that of every negative result, "SYNTAX score under 23. Estimated score: 0."
 - The diagnosis, the summary and the page give the class first, then the score, then how often such a result was wrong on the test set.
 - `predictions.totalSource.method` is `left + right, scaled to the screening cut-offs`. `modelHeads` keeps the three unrounded head
   values. The `syntax` head decides nothing.
@@ -64,6 +66,7 @@ and to put both on the sum, was taken after test results had been seen.
 | MAE (points) | 4.27 | 3.82 | 5.56 |
 | Bias (points) | +1.82 | +1.45 | +2.89 |
 | Bias, reference 0 / 1-22 / 23-32 / >=33 | +1.4 / +2.9 / +1.0 / -4.1 | +1.5 / +2.0 / +1.6 / -3.7 | +0.7 / +4.5 / +0.2 / -5.0 |
+| Bias by result shown: under 23 / 23-32 / >=33 | +0.6 / +7.9 / +4.9 | +0.7 / +6.9 / +4.8 | +0.6 / +8.8 / +5.2 |
 
 The scaling makes the number agree with the call. It does not make it more accurate: the model's own sum is closer to the reference.
 
@@ -83,8 +86,9 @@ The scaling makes the number agree with the call. It does not make it more accur
 **Of the results from 23 to 32, only 17 of 59 (29%) had a reference of 23 or more** (MHI: 7 of 30): the 0.49 includes the results of
 33 or more. Of those 37, 7 had a reference below 23. The report gives the 17 of 59, and a test ties the report, the model facts and
 this page to the counts of `models/class_mapping.json`. Another derives all of them from the predictions when `SYNTAX_PREDICTIONS_DIR`
-names the folder that holds them (they are not in the repository): run it before each release. CI checks that the figures of the two
-cohorts add up to those of the whole test set (`scripts/tests/test_release_model.py`).
+names the folder that holds them (they are not in the repository): run it before each release. CI derives the figures of
+`models/class_mapping.json`, for each cohort and for both, from `tests/fixtures/test_set_aggregate.json`: counts and sums over groups,
+no row per study (`scripts/tests/test_release_model.py`).
 
 In the reference scorer (`scoring/score_syntax_v4.py`, last lines of `score_label`) the global score is right + left + the
 number of segments with diffuse disease. Left + right leaves those points out: 47 of 127 MHI test studies have some, 0.7 point
@@ -215,7 +219,7 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
   `territory.left` and `territory.right` change meaning**: they are on the scale shown. New: `syntax.modelSum`, `territory.modelLeft`,
   `territory.modelRight`, the model's own values. `syntax.band` is the category of the score shown; `bandIndex` keeps its ranks. The
   report gives the class first ("SYNTAX score 23 or more (flagged by the model, to verify). Estimated score: 24.0 ..."). The call, its cut-offs,
-  their performance, the weights and the outputs of the network do not change. The score shown is further from the reference
+  their performance (16.18 was matched to the earlier cut-off of 16.98; 26.38 has the highest Matthews correlation, on 18 validation studies), the weights and the outputs of the network do not change. The score shown is further from the reference
   than the model's sum (MAE 4.27 against 3.54 points on the test set). Results stored by 6.0.0 to 6.1.0 keep their numbers and their
   page, byte for byte. Versions before 6.2.0 refuse results stored by 6.2.0.
 - 6.1.0: the word beside the number is a screening call on left + right (negative for SYNTAX ≥ 23; flagged for ≥ 23 from
