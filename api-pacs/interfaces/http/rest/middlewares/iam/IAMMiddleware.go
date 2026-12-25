@@ -220,6 +220,21 @@ func BearerToken(r *http.Request) string {
 // a session revoked while a request is in flight is not brought back. While Redis
 // cannot answer it refuses with 503, not 401: a 401 makes the viewer sign out.
 func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.Handler {
+	return middleware.sessionGuard(func(ctx context.Context, sessionToken string, session entity.TokenSession) error {
+		return middleware.IAMCommandServiceInterface.RefreshTokenSession(ctx, sessionToken, session)
+	}, next)
+}
+
+// TokenSessionRecheckGuard is TokenSessionAuthGuard without the slide: the same
+// sessions pass, under the same rule. A long-lived connection repeats it, and so
+// ends with the session but never keeps one alive.
+func (middleware *IAMMiddleware) TokenSessionRecheckGuard(next http.Handler) http.Handler {
+	return middleware.sessionGuard(func(ctx context.Context, sessionToken string, session entity.TokenSession) error {
+		return middleware.IAMQueryServiceInterface.CheckTokenSession(ctx, sessionToken, session)
+	}, next)
+}
+
+func (middleware *IAMMiddleware) sessionGuard(valid func(context.Context, string, entity.TokenSession) error, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessionToken := BearerToken(r)
 		if sessionToken == "" {
@@ -229,7 +244,7 @@ func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.H
 
 		tokenSession, err := middleware.IAMQueryServiceInterface.GetSessionToken(r.Context(), sessionToken)
 		if err == nil {
-			err = middleware.IAMCommandServiceInterface.RefreshTokenSession(r.Context(), sessionToken, tokenSession)
+			err = valid(r.Context(), sessionToken, tokenSession)
 		}
 		if err != nil {
 			writeSessionError(w, err)

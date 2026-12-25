@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/url"
 
+	"github.com/coder/websocket"
+
 	"api-pacs/module/orchestrator/infrastructure/service/types"
 )
 
@@ -15,6 +17,21 @@ type OrchestratorServiceInterface interface {
 
 	// CreateMessage creates a new message in a thread and gets a response with authentication from context
 	CreateMessage(ctx context.Context, request types.CreateMessageRequest) (types.CreateMessageResponse, error)
+
+	// StartChatTurn sends a question as a turn that runs without this request and is followed on the socket
+	StartChatTurn(ctx context.Context, request types.CreateMessageRequest) (types.ChatTurnReply, error)
+
+	// GetChatTurn returns the state of one turn
+	GetChatTurn(ctx context.Context, threadID, turnID string) (types.ChatTurnReply, error)
+
+	// CancelChatTurn stops one turn (Stop button)
+	CancelChatTurn(ctx context.Context, threadID, turnID string) (types.ChatTurnReply, error)
+
+	// CheckChatTurn returns nil when the signed-in user may read the conversation of the turn
+	CheckChatTurn(ctx context.Context, threadID, turnID string) error
+
+	// OpenChatStream opens the chat backend's event socket of one thread for the signed-in user
+	OpenChatStream(ctx context.Context, threadID string) (*websocket.Conn, error)
 
 	// UploadDicomPayload uploads a DICOM payload to a thread with authentication from context
 	UploadDicomPayload(ctx context.Context, request types.DicomPayloadRequest) (any, error)

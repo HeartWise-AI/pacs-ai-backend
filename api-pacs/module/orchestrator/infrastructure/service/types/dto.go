@@ -21,6 +21,8 @@ type CreateMessageRequest struct {
 	Metadata   map[string]interface{} `json:"metadata,omitempty"`
 	ImageData  string                 `json:"image_data,omitempty"`
 	ImageType  string                 `json:"image_type,omitempty"`
+	// TurnID is the client's id of a streamed turn; empty for a blocking question.
+	TurnID string `json:"turn_id,omitempty"`
 }
 
 // CreateMessageResponse represents a response from creating a message

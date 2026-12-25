@@ -186,6 +186,17 @@ func (service *OrchestratorService) CreateThread(ctx context.Context, request ty
 
 // CreateMessage creates a new message in a thread
 func (service *OrchestratorService) CreateMessage(ctx context.Context, request types.CreateMessageRequest) (types.CreateMessageResponse, error) {
+	resp, err := service.postChatMessage(ctx, request)
+	if err != nil {
+		return types.CreateMessageResponse{}, err
+	}
+	defer resp.Body.Close()
+	return service.readChatAnswer(request, resp)
+}
+
+// postChatMessage sends the question to the chat backend. With a TurnID the
+// chat backend answers at once and goes on without this request.
+func (service *OrchestratorService) postChatMessage(ctx context.Context, request types.CreateMessageRequest) (*http.Response, error) {
 	// Extract bearer token from context
 	bearerToken := service.extractBearerTokenFromContext(ctx)
 
@@ -207,6 +218,7 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 		TenantID       string `json:"tenant_id,omitempty"`
 		// Viewer context (open study: studyInstanceUID, modality, selectedSeries).
 		Metadata map[string]interface{} `json:"metadata,omitempty"`
+		TurnID   string                 `json:"turn_id,omitempty"`
 	}{
 		Message:        request.Content,
 		ConversationID: request.ThreadID,
@@ -217,11 +229,12 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 		APIBaseURL:     os.Getenv("API_BASE_URL"),
 		UserID:         userID,
 		TenantID:       tenantID,
+		TurnID:         request.TurnID,
 	}
 
 	requestBytes, err := json.Marshal(requestPayload)
 	if err != nil {
-		return types.CreateMessageResponse{}, err
+		return nil, err
 	}
 
 	// Forward the authenticated session in the standard header expected by the
@@ -233,18 +246,17 @@ func (service *OrchestratorService) CreateMessage(ctx context.Context, request t
 		bytes.NewBuffer(requestBytes),
 	)
 	if err != nil {
-		return types.CreateMessageResponse{}, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
-	resp, err := service.OrchestratorClient.Do(req)
-	if err != nil {
-		return types.CreateMessageResponse{}, err
-	}
-	defer resp.Body.Close()
+	return service.OrchestratorClient.Do(req)
+}
 
+// readChatAnswer reads the answer of a blocking question.
+func (service *OrchestratorService) readChatAnswer(request types.CreateMessageRequest, resp *http.Response) (types.CreateMessageResponse, error) {
 	// Check response status
 	if resp.StatusCode == http.StatusConflict {
 		// One answer at a time per thread: the previous one is still running.

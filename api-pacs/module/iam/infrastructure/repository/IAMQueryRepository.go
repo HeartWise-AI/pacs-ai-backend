@@ -46,3 +46,15 @@ func (repository *IAMQueryRepository) GetTokenSession(key string) (entity.TokenS
 
 	return session, nil
 }
+
+// CheckTokenSession is the validity rule of RefreshTokenSession without the
+// refresh: the session still exists, its epoch is current and its user is not
+// suspended. It writes nothing.
+func (repository *IAMQueryRepository) CheckTokenSession(sessionID string, session entity.TokenSession) (entity.SessionState, error) {
+	return sessionState(repository.RedisDBHandlerInterface.CheckIfCurrent(
+		sessionID,
+		userSessionEpochKey(session.TenantID, session.UserID),
+		userSuspensionKey(session.TenantID, session.UserID),
+		session.Epoch,
+	))
+}
