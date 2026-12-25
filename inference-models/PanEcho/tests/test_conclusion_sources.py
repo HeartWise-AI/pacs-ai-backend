@@ -117,7 +117,7 @@ def test_each_line_names_its_own_source_when_they_differ_by_structure():
     assert [(i["structure"], i["source"]) for i in report["conclusion"]] == [("lv", "ai"), ("rv", "measured")]
     left, right = er.conclusion_lines(report, "fr")
     assert "(estimation IA, 100 %)" in left and "mesuré" not in left
-    assert "(mesuré: TAPSE 1,4 cm)" in right
+    assert "(mesuré : TAPSE 1,4 cm)" in right
     assert report["conclusionSources"] == {"measured": True, "ai": True}
 
 
@@ -165,6 +165,8 @@ def test_findings_and_values_are_those_of_1_3_0():
     for case in STORED:
         old = case["structuredReport"]
         new = json.loads(json.dumps(er.build_report("PanEcho", case["result"], case["measured"], case["sex"])))
+        for section in new["sections"]:  # since 1.3.3 a measured row also stores the source of its measurement
+            section["measured"] = [{k: v for k, v in row.items() if k not in (*er.ROW_SOURCE, "bodySurfaceArea")} for row in section["measured"]]
         for key in set(new) | set(old):
             assert key in wording or new[key] == old[key], (case["name"], key)
         if new["hasMeasured"] is not old["hasMeasured"]:

@@ -13,7 +13,7 @@ import pytest
 
 from invented_heads import classification, diagnosis_of, ordinal, stored_predictions
 from logic import CustomPredictionService
-from report_mutations import measured_values, sr_result
+from report_mutations import as_earlier, measured_values, sr_result
 
 ROOT = Path(__file__).resolve().parents[1]
 STORED = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.10.json").read_text(encoding="utf-8"))
@@ -100,8 +100,8 @@ AVA_ONLY = sr_result([{"site": "Aortic Valve", "measurement": "Cardiovascular Or
 
 @pytest.mark.parametrize("sex", [None, "male", "female"])
 @pytest.mark.parametrize("measured,line", [
-    (None, None), (SEVERE_AS, "Valve aortique — Sténose aortique sévère (mesuré: Vmax 4,50 m/s)"),
-    (LOW_EF, "(mesuré: FEVG 32 %)"), (AVA_ONLY, None)], ids=["no SR", "severe AS", "low LVEF", "AVA alone"])
+    (None, None), (SEVERE_AS, "Valve aortique — Sténose aortique sévère (mesuré : Vmax 4,50 m/s)"),
+    (LOW_EF, "(mesuré : FEVG 32 %)"), (AVA_ONLY, None)], ids=["no SR", "severe AS", "low LVEF", "AVA alone"])
 @pytest.mark.parametrize("predicted", ["normal", "AI finding", "not run"])
 def test_a_new_result_is_redrawn_as_the_page_of_its_prediction(monkeypatch, predicted, measured, line, sex):
     """api-pacs sends the stored result only: the SR values and the sex are in its structuredReport."""
@@ -114,7 +114,7 @@ def test_a_new_result_is_redrawn_as_the_page_of_its_prediction(monkeypatch, pred
 def test_measured_values_sent_with_the_result_are_drawn_with_the_stored_sex(monkeypatch):
     data, _ = _predict(monkeypatch, _case("normal, no measurement")["result"]["predictions"], None, "female")
     page = _drawn({"result": data, "measured": SEVERE_AS})
-    assert "Sténose aortique sévère (mesuré: Vmax 4,50 m/s)" in page and "Patient sex unknown" not in page
+    assert "Sténose aortique sévère (mesuré : Vmax 4,50 m/s)" in page and "Patient sex unknown" not in page
 
 
 @pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
@@ -125,7 +125,7 @@ def test_pulmonary_hypertension_that_a_normal_gradient_overrules_opens_as_before
     from utils import echo_report
     assert report["noAbnormalityText"] == echo_report.load_config()["strings"]["abnormalNotRetained"]
     report.update(thresholdsVersion=version, noAbnormality=True, noAbnormalityText=BOTH)
-    page = _drawn({"result": {"predictions": predictions, "diagnosis": diagnosis_of(predictions), "structuredReport": report}})
+    page = _drawn({"result": as_earlier({"predictions": predictions, "diagnosis": diagnosis_of(predictions), "structuredReport": report}, version)})
     assert BOTH["en"] in page and "discordant, the measured values prevail" in page
     # The same as a result of 0.1.10, with its measurements.
     page = _drawn({"result": {"predictions": predictions, "diagnosis": diagnosis_of(predictions)}, "measured": measured_values()})
@@ -364,6 +364,19 @@ def test_a_study_refused_for_its_size_is_never_redrawn_as_normal(stored_by, meas
     page = _drawn({"result": data, "measured": measured})
     assert "Not assessed: the AI model did not run (study too large for this model)" in page
     assert not any(words in page for words in NORMAL_WORDS)
+
+
+def test_a_study_refused_for_its_size_by_an_earlier_version_keeps_its_rows():
+    """Its measured rows and their French texts are as 0.1.12 drew them; a new report has a row for an LVEF without a site."""
+    entry = {"measurement": "Left Ventricular Ejection Fraction", "site": "Unspecified", "code": "18043-0", "value": 30.0, "unit": "%",
+             "samples": 1, "rule": "single"}
+    measured = sr_result([entry])
+    data = _too_large()
+    del data["structuredReport"], data["reportNotAssessed"]
+    page = _drawn({"result": data, "measured": measured})
+    assert "(mesuré: FEVG 30 %)" in page and "Left Ventricular Ejection Fraction" not in page
+    new = CustomPredictionService.render_html(data["predictions"], measured)
+    assert "(mesuré : FEVG 30 %)" in new and "Left Ventricular Ejection Fraction" in new
 
 
 @pytest.mark.parametrize("instances,code", [

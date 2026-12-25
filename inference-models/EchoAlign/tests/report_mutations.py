@@ -3,13 +3,14 @@ it. Same file in PanEcho and EchoAlign."""
 
 import copy
 import itertools
+import json
 import math
 import random
 
 from utils import echo_sr
 
 MISSING = "<missing>"
-REASSURING = ("no significant abnormal", "no abnormal", "aucune anomalie")
+REASSURING = ("no significant abnormal", "no abnormal", "aucune anomalie", "pas d'anomalie")
 
 
 def reassuring(text):
@@ -95,6 +96,17 @@ def mixed(value, twin, fields):
             yield changes, damaged(value, *changes)
 
 
+def as_earlier(stored, version):
+    """A stored EchoAlign answer without a highlight as 0.1.11 or 0.1.12 wrote it: a measured row did not have the source of
+    its measurement, and the French texts had no space before the colon of a value."""
+    known = {"label", "labelFr", "site", "measurement", "value", "unit", "display", "derived"}
+    report = stored["structuredReport"]
+    sections = [{**section, "measured": [{key: part for key, part in row.items() if key in known} for row in section["measured"]]}
+                for section in report["sections"]]
+    stored = {**stored, "structuredReport": {**report, "thresholdsVersion": version, "sections": sections}}
+    return json.loads(json.dumps(stored, ensure_ascii=False).replace("estimation IA : ", "estimation IA: ").replace("(mesuré : ", "(mesuré: "))
+
+
 def leaves_agree(stored, rebuilt):
     """Whether every field of ``stored`` that ``rebuilt`` has is equal there (a copy that is absent says nothing)."""
     if isinstance(rebuilt, dict):
@@ -145,46 +157,112 @@ def measured_values(**changed):
     ])
 
 
-# The normal range of each measurement above, male, and the unit it is in.
-_NORMAL = {
-    "left ventricle internal end diastolic dimension": ("cm", lambda x: x <= 5.8), "interventricular septum diastolic thickness": ("cm", lambda x: x <= 1.0),
-    "peak tissue velocity": ("cm/s", lambda x: x >= 9.5), "inferior vena cava diameter": ("cm", lambda x: x <= 2.1),
-    "ascending aortic diameter": ("cm", lambda x: x < 4.0),
+CW, JET = {"mode": "Doppler Continuous Wave"}, {"mode": "Doppler Continuous Wave", "flowDirection": "Regurgitant Flow"}
+LVOT, TISSUE = "Left Ventricle Outflow Tract", "Peak Tissue Velocity"
+# Every measured value that the report uses, as the SR has it, and the lowest and highest value that can be true. Written
+# here again so that the tests do not take them from the file they test.
+BOUNDS = {
+    "lvef": ("Left Ventricle", "Left Ventricular Ejection Fraction", "%", {}, 1, 100),
+    "gls": ("Left Ventricle", "Global Peak Longitudinal Strain", "%", {}, 0.1, 50),
+    "lvidd": ("Left Ventricle", "Left Ventricle Internal End Diastolic Dimension", "cm", {}, 1, 15),
+    "lvedv": ("Left Ventricle", "Left Ventricular End Diastolic Volume", "ml", {}, 10, 1500),
+    "ivsd": ("Left Ventricle", "Interventricular Septum Diastolic Thickness", "cm", {}, 0.2, 6),
+    "lvpwd": ("Left Ventricle", "Left Ventricle Posterior Wall Diastolic Thickness", "cm", {}, 0.2, 6),
+    "wmsi": ("Left Ventricle", "LV Wall Motion Score Index", "", {}, 0.5, 5),
+    "lvotPeakGradient": (LVOT, "Peak Gradient", "mmHg", {}, 0.1, 400),
+    "lvotDiameter": (LVOT, "Cardiovascular Orifice Diameter", "cm", {}, 0.5, 5),
+    "lvotVti": (LVOT, "Velocity Time Integral", "cm", {}, 1, 150),
+    "lvotVmax": (LVOT, "Peak Velocity", "m/s", {}, 0.05, 12),
+    "eOverEPrime": ("Mitral Valve", "E Velocity to Average Annulus E Velocity", "", {}, 0.5, 150),
+    "ePrimeSeptal": ("Medial Mitral Annulus", TISSUE, "cm/s", {}, 0.3, 60),
+    "ePrimeLateral": ("Lateral Mitral Annulus", TISSUE, "cm/s", {}, 0.3, 60),
+    "mvE": ("Mitral Valve", "Mitral Valve E-Wave Peak Velocity", "m/s", {}, 0.05, 6),
+    "mvA": ("Mitral Valve", "Mitral Valve A-Wave Peak Velocity", "m/s", {}, 0.05, 6),
+    "mvEA": ("Mitral Valve", "Mitral Valve E to A Ratio", "", {}, 0.05, 30),
+    "mvMeanGradient": ("Mitral Valve", "Mean Gradient", "mmHg", {}, 0.1, 100),
+    "tapse": ("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", "cm", {}, 0.1, 6),
+    "rvSPrime": ("Right Ventricle", TISSUE, "cm/s", {"cardiacPhase": "Systole"}, 0.5, 60),
+    "rvBasal": ("Right Ventricle", "Right Ventricular Base Minor Axis Diastolic Dimension", "cm", {}, 0.5, 15),
+    "laVolume": ("Left Atrium", "Left Atrium Systolic Volume", "ml", {}, 2, 3000),
+    "laviReported": ("Left Atrium", "Left Atrial End Systolic Volume Index", "ml/m2", {}, 1, 1500),
+    "raArea": ("Right Atrium", "Right Atrium Systolic Area", "cm2", {}, 1, 300),
+    "ivc": ("Vena Cava", "Inferior Vena Cava Diameter", "cm", {}, 0.1, 6),
+    "avVmax": ("Aortic Valve", "Peak Velocity", "m/s", CW, 0.1, 12),
+    "avMeanGradient": ("Aortic Valve", "Mean Gradient", "mmHg", CW, 0.1, 250),
+    "avPeakGradient": ("Aortic Valve", "Peak Gradient", "mmHg", CW, 0.1, 400),
+    "avVti": ("Aortic Valve", "Velocity Time Integral", "cm", CW, 1, 300),
+    "ava": ("Aortic Valve", "Cardiovascular Orifice Area", "cm2", {}, 0.05, 15),
+    "avaVti": ("Aortic Valve", "Cardiovascular Orifice Area", "cm2", {"method": "Continuity Equation by Velocity Time Integral"}, 0.05, 15),
+    "avaVmax": ("Aortic Valve", "Cardiovascular Orifice Area", "cm2", {"method": "Continuity Equation by Peak Velocity"}, 0.05, 15),
+    "avaPlanimetry": ("Aortic Valve", "Cardiovascular Orifice Area", "cm2", {"method": "Planimetry"}, 0.05, 15),
+    "avPht": ("Aortic Valve", "Pressure Half-Time", "ms", {"flowDirection": "Regurgitant Flow"}, 10, 5000),
+    "trPeakGradient": ("Tricuspid Valve", "Peak Gradient", "mmHg", JET, 0.5, 250),
+    "trVmax": ("Tricuspid Valve", "Peak Velocity", "m/s", JET, 0.1, 8),
+    "pvPeakGradient": ("Pulmonic Valve", "Peak Gradient", "mmHg", {}, 0.1, 300),
+    "aorticRoot": ("Aortic Root", "Aortic Root Diameter", "cm", {}, 0.5, 20),
+    "ascendingAorta": ("Aorta", "Ascending Aortic Diameter", "cm", {}, 0.5, 20),
+    "bsa": ("Patient", "Body Surface Area", "cm2", {}, 3000, 50000),
 }
 
 
-def sr_is_normal(measured):
-    """Whether the measurements, read by echo_sr.py itself, are complete, agree with everything stored beside them, and are
-    normal. A measurement that is absent or has another name is another complete SR: nothing in it says otherwise."""
+def with_measurement(key, value, base=None):
+    """The normal SR in which this measurement has this value, alone of its kind."""
+    site, name, unit, more, _low, _high = BOUNDS[key]
+    entry = {"site": site, "measurement": name, "code": "00000-0", **more, "value": value, "unit": unit, "samples": 1, "rule": "mean"}
+    others = [e for e in (base or measured_values())["measurements"] if (e["site"], e["measurement"]) != (site, name)]
+    return sr_result([*others, entry])
+
+
+# Quantities that only the models estimate.
+AI_BOUNDS = {"lvids": (0.5, 15), "lvesv": (2, 1500), "lvsv": (2, 500), "rvsp": (1, 250), "paPressure": (1, 250), "laDimension": (0.5, 20), "raLength": (0.5, 25)}
+
+
+def possible(quantity, value):
+    low, high = AI_BOUNDS.get(quantity) or BOUNDS[quantity][-2:]
+    return low <= value <= high
+
+
+# What a number of ``measured_values`` can be changed to without a finding: its site, its unit, the lowest and the highest
+# value. A list to compare with and no rule: a number that is not in it has to change the page.
+UNCHANGED = {
+    "body surface area": ("patient", "cm2", 3000, 50000), "left ventricle internal end diastolic dimension": ("left ventricle", "cm", 1, 5.84),
+    "interventricular septum diastolic thickness": ("left ventricle", "cm", 0.2, 1.04), "left ventricular ejection fraction": (None, "%", 49.5, 100),
+    "e velocity to average annulus e velocity": ("mitral valve", "", 0.5, 14.04), "tricuspid annular plane systolic excursion (tapse)": ("tricuspid valve", "cm", 1.65, 6),
+    "peak tissue velocity": ("right ventricle", "cm/s", 9.45, 60), "left atrium systolic volume": ("left atrium", "ml", 2, 3000),
+    "inferior vena cava diameter": ("vena cava", "cm", 0.1, 2.14), "peak gradient": ("tricuspid valve", "mmHg", 0.5, 35.49),
+    "peak velocity": ("aortic valve", "m/s", 0.1, 2.594), "mean gradient": ("aortic valve", "mmHg", 0.1, 19.99),
+    "cardiovascular orifice area": ("aortic valve", "cm2", 1.0, 15), "cardiovascular orifice diameter": ("left ventricle outflow tract", "cm", 0.5, 5),
+    "ascending aortic diameter": ("aorta", "cm", 0.5, 3.94),
+}
+
+
+def still_the_normal_sr(measured):
+    """Whether the damage changed nothing that the report reads, or gave another complete SR without a finding: everything
+    stored beside the measurements is what echo_sr.py gives for them, and each number is in ``UNCHANGED``. A measurement
+    that is absent, or has a name or a site that the report does not know, says nothing."""
     try:
-        entries = measured["measurements"]
-        if not entries or not all(isinstance(e["value"], (int, float)) and not isinstance(e["value"], bool) and math.isfinite(e["value"])
-                                  and isinstance(e["measurement"], str) and e["measurement"] and isinstance(e["site"], str) for e in entries):
+        entries = [{**e, "unit": e.get("unit") or ""} for e in measured["measurements"]]  # without a unit: "" or nothing
+        for e in entries:
+            if (isinstance(e["value"], bool) or not isinstance(e["value"], (int, float)) or not math.isfinite(e["value"])
+                    or not all(isinstance(e[key], str) and e[key] or key == "unit" and e[key] == "" for key in ("measurement", "site", "unit"))):
+                return False
+            site, unit, low, high = UNCHANGED.get(e["measurement"].casefold(), (None, None, None, None))
+            if unit is None or site not in (None, e["site"].casefold()) or site == "right ventricle" and e.get("cardiacPhase") not in (None, "Systole"):
+                continue
+            if e["unit"] != unit or not low <= e["value"] <= high:
+                return False
+        if not entries:
             return False
-        entries = [{**e, "unit": e.get("unit") or ""} for e in entries]  # a number without a unit has "" or nothing
-        if any(not isinstance(e["unit"], str) for e in entries):
+        value = {e["measurement"].casefold(): e["value"] for e in entries if UNCHANGED.get(e["measurement"].casefold(), " ")[0] == e["site"].casefold()}
+        volume, area = value.get("left atrium systolic volume"), value.get("body surface area")
+        if None not in (volume, area) and not 0.1 <= volume / area * 1e4 < 34.5:
             return False
         whole = sr_result(entries)
         for part in ("derivedFrom", "guideline", "note"):  # texts that no page shows
             (whole["asGrading"] or {}).pop(part, None)
-        summary, grading = whole["summary"], whole["asGrading"]
-        units = {key: {**item, "unit": item.get("unit") or "" if item.get("unit") in (None, "") else item["unit"]} for key, item in measured["summary"].items()}
-        measured = {**measured, "summary": units}
-        same = (measured["schema"] == whole["schema"] and leaves_agree(measured["summary"], summary) and set(measured["summary"]) == set(summary)
-                and (leaves_agree(measured["asGrading"], grading) if grading else measured.get("asGrading") is None)
+        summary = {key: {**item, "unit": item.get("unit") or "" if item.get("unit") in (None, "") else item["unit"]} for key, item in measured["summary"].items()}
+        return (measured["schema"] == whole["schema"] and set(summary) == set(whole["summary"]) and leaves_agree(summary, whole["summary"])
+                and (leaves_agree(measured["asGrading"], whole["asGrading"]) if whole["asGrading"] else measured.get("asGrading") is None)
                 and leaves_agree(measured.get("diagnosis", {}), whole["diagnosis"]))
-        value = {key: item["value"] for key, item in summary.items()}
-        volumes = [e["value"] for e in entries if e["measurement"].casefold() == "left atrium systolic volume" and e["site"].casefold() == "left atrium"]
-        areas = [e["value"] / 1e4 for e in entries if e["measurement"].casefold() == "body surface area" and e["site"].casefold() == "patient"]
-        normal = (50 <= value.get("lvef", 60) <= 100 and value.get("tapse", 2) >= 1.65 and value.get("eOverEPrime", 8) < 14.05
-                  and value.get("trPeakGradient", 20) < 35.5 and (grading or {}).get("grade") in (None, "none", "none_or_mild")
-                  and not (grading or {}).get("discordant")
-                  and not (volumes and areas and areas[0] > 0 and volumes[0] / areas[0] >= 34.5))
-        for e in entries:
-            unit, fine = _NORMAL.get(e["measurement"].casefold(), (None, None))
-            normal = normal and (fine is None or e["unit"] == unit and (fine(round(e["value"], 1)) or e["site"].casefold() not in (
-                "left ventricle", "right ventricle", "vena cava", "inferior vena cava", "aorta", "ascending aorta")
-                or e.get("cardiacPhase") not in (None, "Systole")))
-        return bool(same and normal)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return False

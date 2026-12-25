@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.4",
+  "version": "2026-12-25.5",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -221,7 +221,12 @@
     "ignoredSites": [
       "patient",
       "unspecified"
-    ]
+    ],
+    "withoutSite": {
+      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.5; before, they had no row).",
+      "lvef": "lv",
+      "laviReported": "atria"
+    }
   },
   "metrics": {
     "comment": "How each graded value is read from the echo-sr-measurements result: a summary key, or measurements matched by site and exact measurement name (case-insensitive). 'antegrade' drops regurgitant-flow entries. 'prefer' picks the first entry whose method contains the word. scale multiplies the value.",
@@ -579,6 +584,392 @@
       },
       "unit": "cm",
       "digits": 1
+    }
+  },
+  "plausibleRanges": {
+    "comment": "The lowest and highest value that each quantity can have in a patient, by a wide margin, in the unit of the report. A value outside is not read: it is left out, the report names it and never says 'no abnormality'. 'abs': the sign does not count. 'ai': which quantity an output of the model is. 'units': the largest magnitude of any other measurement of the SR, which is only shown.",
+    "quantities": {
+      "lvef": {
+        "min": 1,
+        "max": 100,
+        "unit": "%",
+        "en": "LVEF",
+        "fr": "FEVG"
+      },
+      "gls": {
+        "min": 0.1,
+        "max": 50,
+        "unit": "%",
+        "en": "GLS",
+        "fr": "SLG",
+        "abs": true
+      },
+      "lvidd": {
+        "min": 1,
+        "max": 15,
+        "unit": "cm",
+        "en": "LVIDd",
+        "fr": "DTDVG"
+      },
+      "lvids": {
+        "min": 0.5,
+        "max": 15,
+        "unit": "cm",
+        "en": "LVIDs",
+        "fr": "DTSVG"
+      },
+      "lvedv": {
+        "min": 10,
+        "max": 1500,
+        "unit": "mL",
+        "en": "LVEDV",
+        "fr": "VTDVG"
+      },
+      "lvesv": {
+        "min": 2,
+        "max": 1500,
+        "unit": "mL",
+        "en": "LVESV",
+        "fr": "VTSVG"
+      },
+      "lvsv": {
+        "min": 2,
+        "max": 500,
+        "unit": "mL",
+        "en": "LV stroke volume",
+        "fr": "volume d'éjection VG"
+      },
+      "ivsd": {
+        "min": 0.2,
+        "max": 6,
+        "unit": "cm",
+        "en": "IVSd",
+        "fr": "SIVd"
+      },
+      "lvpwd": {
+        "min": 0.2,
+        "max": 6,
+        "unit": "cm",
+        "en": "LVPWd",
+        "fr": "PPVGd"
+      },
+      "wmsi": {
+        "min": 0.5,
+        "max": 5,
+        "unit": "",
+        "en": "WMSI",
+        "fr": "IMS"
+      },
+      "lvotPeakGradient": {
+        "min": 0.1,
+        "max": 400,
+        "unit": "mmHg",
+        "en": "LVOT peak gradient",
+        "fr": "gradient maximal CCVG"
+      },
+      "lvotDiameter": {
+        "min": 0.5,
+        "max": 5,
+        "unit": "cm",
+        "en": "LVOT diameter",
+        "fr": "diamètre CCVG"
+      },
+      "lvotVti": {
+        "min": 1,
+        "max": 150,
+        "unit": "cm",
+        "en": "LVOT VTI",
+        "fr": "ITV CCVG"
+      },
+      "lvotVmax": {
+        "min": 0.05,
+        "max": 12,
+        "unit": "m/s",
+        "en": "LVOT Vmax",
+        "fr": "Vmax CCVG"
+      },
+      "eOverEPrime": {
+        "min": 0.5,
+        "max": 150,
+        "unit": "",
+        "en": "E/e'",
+        "fr": "E/e'"
+      },
+      "ePrimeSeptal": {
+        "min": 0.3,
+        "max": 60,
+        "unit": "cm/s",
+        "en": "septal e'",
+        "fr": "e' septal"
+      },
+      "ePrimeLateral": {
+        "min": 0.3,
+        "max": 60,
+        "unit": "cm/s",
+        "en": "lateral e'",
+        "fr": "e' latéral"
+      },
+      "mvE": {
+        "min": 0.05,
+        "max": 6,
+        "unit": "m/s",
+        "en": "mitral E",
+        "fr": "E mitral"
+      },
+      "mvA": {
+        "min": 0.05,
+        "max": 6,
+        "unit": "m/s",
+        "en": "mitral A",
+        "fr": "A mitral"
+      },
+      "mvEA": {
+        "min": 0.05,
+        "max": 30,
+        "unit": "",
+        "en": "mitral E/A",
+        "fr": "E/A mitral"
+      },
+      "mvMeanGradient": {
+        "min": 0.1,
+        "max": 100,
+        "unit": "mmHg",
+        "en": "MV mean gradient",
+        "fr": "gradient moyen mitral"
+      },
+      "tapse": {
+        "min": 0.1,
+        "max": 6,
+        "unit": "cm",
+        "en": "TAPSE",
+        "fr": "TAPSE"
+      },
+      "rvSPrime": {
+        "min": 0.5,
+        "max": 60,
+        "unit": "cm/s",
+        "en": "RV S'",
+        "fr": "S' VD"
+      },
+      "rvBasal": {
+        "min": 0.5,
+        "max": 15,
+        "unit": "cm",
+        "en": "RV basal diameter",
+        "fr": "diamètre basal VD"
+      },
+      "rvsp": {
+        "min": 1,
+        "max": 250,
+        "unit": "mmHg",
+        "en": "RV systolic pressure",
+        "fr": "pression systolique VD"
+      },
+      "paPressure": {
+        "min": 1,
+        "max": 250,
+        "unit": "mmHg",
+        "en": "pulmonary artery pressure",
+        "fr": "pression artérielle pulmonaire"
+      },
+      "laDimension": {
+        "min": 0.5,
+        "max": 20,
+        "unit": "cm",
+        "en": "LA dimension",
+        "fr": "diamètre OG"
+      },
+      "laVolume": {
+        "min": 2,
+        "max": 3000,
+        "unit": "mL",
+        "en": "LA volume",
+        "fr": "volume OG"
+      },
+      "laviReported": {
+        "min": 1,
+        "max": 1500,
+        "unit": "mL/m²",
+        "en": "LAVI",
+        "fr": "VOGi"
+      },
+      "raArea": {
+        "min": 1,
+        "max": 300,
+        "unit": "cm²",
+        "en": "RA area",
+        "fr": "surface OD"
+      },
+      "raLength": {
+        "min": 0.5,
+        "max": 25,
+        "unit": "cm",
+        "en": "RA length",
+        "fr": "longueur OD"
+      },
+      "ivc": {
+        "min": 0.1,
+        "max": 6,
+        "unit": "cm",
+        "en": "IVC",
+        "fr": "VCI"
+      },
+      "avVmax": {
+        "min": 0.1,
+        "max": 12,
+        "unit": "m/s",
+        "en": "AV Vmax",
+        "fr": "Vmax VA"
+      },
+      "avMeanGradient": {
+        "min": 0.1,
+        "max": 250,
+        "unit": "mmHg",
+        "en": "AV mean gradient",
+        "fr": "gradient moyen VA"
+      },
+      "avPeakGradient": {
+        "min": 0.1,
+        "max": 400,
+        "unit": "mmHg",
+        "en": "AV peak gradient",
+        "fr": "gradient maximal VA"
+      },
+      "avVti": {
+        "min": 1,
+        "max": 300,
+        "unit": "cm",
+        "en": "AV VTI",
+        "fr": "ITV VA"
+      },
+      "ava": {
+        "min": 0.05,
+        "max": 15,
+        "unit": "cm²",
+        "en": "AVA",
+        "fr": "SVA"
+      },
+      "avaVti": {
+        "min": 0.05,
+        "max": 15,
+        "unit": "cm²",
+        "en": "AVA (VTI)",
+        "fr": "SVA (ITV)"
+      },
+      "avaVmax": {
+        "min": 0.05,
+        "max": 15,
+        "unit": "cm²",
+        "en": "AVA (Vmax)",
+        "fr": "SVA (Vmax)"
+      },
+      "avaPlanimetry": {
+        "min": 0.05,
+        "max": 15,
+        "unit": "cm²",
+        "en": "AVA (planimetry)",
+        "fr": "SVA (planimétrie)"
+      },
+      "avPht": {
+        "min": 10,
+        "max": 5000,
+        "unit": "ms",
+        "en": "AR pressure half-time",
+        "fr": "PHT de l'IA"
+      },
+      "trPeakGradient": {
+        "min": 0.5,
+        "max": 250,
+        "unit": "mmHg",
+        "en": "TR peak gradient",
+        "fr": "gradient IT"
+      },
+      "trVmax": {
+        "min": 0.1,
+        "max": 8,
+        "unit": "m/s",
+        "en": "TR Vmax",
+        "fr": "Vmax IT"
+      },
+      "pvPeakGradient": {
+        "min": 0.1,
+        "max": 300,
+        "unit": "mmHg",
+        "en": "PV peak gradient",
+        "fr": "gradient maximal pulmonaire"
+      },
+      "aorticRoot": {
+        "min": 0.5,
+        "max": 20,
+        "unit": "cm",
+        "en": "Aortic root",
+        "fr": "racine aortique"
+      },
+      "ascendingAorta": {
+        "min": 0.5,
+        "max": 20,
+        "unit": "cm",
+        "en": "Ascending aorta",
+        "fr": "aorte ascendante"
+      },
+      "bsa": {
+        "min": 0.3,
+        "max": 5,
+        "unit": "m²",
+        "en": "BSA",
+        "fr": "SC"
+      }
+    },
+    "ai": {
+      "PanEcho": {
+        "LV internal diameter at diastole": "lvidd",
+        "LV internal diameter at systole": "lvids",
+        "LV end-diastolic volume": "lvedv",
+        "LV end-systolic volume": "lvesv",
+        "LV intraventricular septum thickness at diastole": "ivsd",
+        "LV posterior wall thickness at diastole": "lvpwd",
+        "Left ventricular (LV) ejection fraction": "lvef",
+        "Global longitudinal strain": "gls",
+        "LV stroke volume": "lvsv",
+        "E/e' ratio": "eOverEPrime",
+        "LV outflow tract diameter": "lvotDiameter",
+        "RV internal diameter at diastole": "rvBasal",
+        "Tricuspid annular plane systolic excursion": "tapse",
+        "RV systolic excursion velocity (RV S')": "rvSPrime",
+        "Right ventricular (RV) systolic pressure": "rvsp",
+        "LA internal diameter at systole": "laDimension",
+        "LA volume": "laVolume",
+        "RA major dimension": "raLength",
+        "Tricuspid valve peak gradient": "trPeakGradient",
+        "Transverse aortic root diameter": "aorticRoot",
+        "Aortic valve peak velocity": "avVmax",
+        "Aortic valve peak velocity (uncorrected)": "avVmax"
+      },
+      "EchoAlign": {
+        "ejection_fraction": "lvef",
+        "rvsp": "rvsp",
+        "pa_pressure": "paPressure",
+        "lavi": "laviReported",
+        "transaortic_mean_gradient": "avMeanGradient",
+        "transaortic_peak_gradient": "avPeakGradient",
+        "transaortic_peak_velocity": "avVmax",
+        "aortic_root_dimension": "aorticRoot"
+      }
+    },
+    "units": {
+      "m/s": 15,
+      "cm/s": 1500,
+      "mmHg": 500,
+      "%": 1000,
+      "mL": 5000,
+      "mL/m²": 5000,
+      "cm": 500,
+      "cm²": 100000,
+      "m²": 10,
+      "ms": 20000,
+      "1/min": 1000,
+      "L/min": 200,
+      "L/min/m²": 100
     }
   },
   "measuredRules": [
@@ -1412,7 +1803,8 @@
           "intercept": -2.7345750120622583,
           "min": 0.5,
           "max": 6.5
-        }
+        },
+        "vmaxNormalMax": 2.5
       },
       {
         "key": "Bicuspid aortic valve",
@@ -2160,13 +2552,14 @@
     ]
   },
   "aiHighlights": {
-    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. rvPressureBand and normalLessLikely highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding. The three rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
+    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. They highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. Both rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
     "rvPressureBand": {
-      "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. EchoAlign has no band of its own and uses the same. Compared as displayed.",
+      "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. EchoAlign has no band of its own and uses the same. Compared as displayed. Any one of the outputs in the band is enough; each row has its own value. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
       "min": 46,
       "digits": 1,
       "concept": "trGradient",
       "structure": "rv",
+      "noNoteWith": "ivc",
       "en": "at or above 46 mmHg",
       "fr": "46 mmHg ou plus",
       "outputs": {
@@ -2179,66 +2572,65 @@
         ]
       }
     },
-    "normalLessLikely": {
-      "comment": "PanEcho: the most probable class is the normal one and its probability is below this value, so the abnormal classes together are more likely.",
-      "below": 0.5,
+    "doubtfulNormal": {
+      "comment": "PanEcho: the most probable class is the normal one. minAbnormalPercent: the abnormal classes together, in percent as printed, from which the row is highlighted. minModerateOrSevere: the probability of moderate or severe alone from which the row names it (as alsoNamed); it is a part of the first, so it is never printed as half or more without the highlight.",
+      "minAbnormalPercent": 50,
+      "minModerateOrSevere": 0.2,
       "outputs": {
         "LV size": {
           "normal": "Normal",
           "en": "mild, moderate or severe dilation",
-          "fr": "dilatation légère, modérée ou sévère"
+          "fr": "dilatation légère, modérée ou sévère",
+          "moderateOrSevere": {
+            "class": "Moderately|Severely Increased",
+            "en": "moderate or severe dilation",
+            "fr": "dilatation modérée ou sévère"
+          }
         },
         "LV systolic function": {
           "normal": "Normal|Hyperdynamic",
+          "normalFr": "Normal / Hyperdynamique",
           "en": "mildly, moderately or severely reduced",
-          "fr": "légèrement, modérément ou sévèrement réduite"
+          "fr": "légèrement, modérément ou sévèrement réduite",
+          "moderateOrSevere": {
+            "class": "Moderately|Severely Decreased",
+            "en": "moderately or severely reduced",
+            "fr": "modérément ou sévèrement réduite"
+          }
         },
         "RV size": {
           "normal": "Normal",
           "en": "mild, moderate or severe dilation",
-          "fr": "dilatation légère, modérée ou sévère"
+          "fr": "dilatation légère, modérée ou sévère",
+          "moderateOrSevere": {
+            "class": "Moderately|Severely Increased",
+            "en": "moderate or severe dilation",
+            "fr": "dilatation modérée ou sévère"
+          }
         },
         "Left atrial (LA) size": {
           "normal": "Normal",
           "en": "mild, moderate or severe dilation",
-          "fr": "dilatation légère, modérée ou sévère"
-        }
-      }
-    },
-    "normalWithModerateOrSevere": {
-      "comment": "PanEcho: the normal class is called and moderate or severe alone reaches the probability of alsoNamed. Printed only: no highlight, and the conclusion does not change.",
-      "minProbability": 0.2,
-      "outputs": {
-        "LV size": {
-          "normal": "Normal",
-          "class": "Moderately|Severely Increased",
-          "en": "moderate or severe dilation",
-          "fr": "dilatation modérée ou sévère"
-        },
-        "LV systolic function": {
-          "normal": "Normal|Hyperdynamic",
-          "class": "Moderately|Severely Decreased",
-          "en": "moderately or severely reduced",
-          "fr": "modérément ou sévèrement réduite"
-        },
-        "RV size": {
-          "normal": "Normal",
-          "class": "Moderately|Severely Increased",
-          "en": "moderate or severe dilation",
-          "fr": "dilatation modérée ou sévère"
-        },
-        "Left atrial (LA) size": {
-          "normal": "Normal",
-          "class": "Moderately|Severely Dilated",
-          "en": "moderate or severe dilation",
-          "fr": "dilatation modérée ou sévère"
+          "fr": "dilatation légère, modérée ou sévère",
+          "moderateOrSevere": {
+            "class": "Moderately|Severely Dilated",
+            "en": "moderate or severe dilation",
+            "fr": "dilatation modérée ou sévère"
+          }
         }
       }
     }
   },
   "earlierWording": {
     "comment": "Results stored up to this version of the file say noAbnormality (measured + AI) also when no measurement was read. They are drawn again with that wording and this version.",
-    "version": "2026-12-22.1"
+    "version": "2026-12-22.1",
+    "strings": {
+      "comment": "Texts of the reports of EchoAlign 0.1.12 and earlier that differ from strings.",
+      "valueColon": {
+        "en": ": ",
+        "fr": ": "
+      }
+    }
   },
   "strings": {
     "measured": {
@@ -2344,15 +2736,23 @@
       "fr": "Les valeurs mesurées viennent du SR DICOM de l'échographiste ; classées selon les seuils des lignes directrices, pas une interprétation médicale."
     },
     "abnormalNotRetained": {
-      "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and the notes of the sections",
-      "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les notes des sections"
+      "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
+      "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"
     },
     "reassuring": [
       "no significant abnormal",
       "no abnormal",
       "aucune anomalie",
       "pas d'anomalie"
-    ]
+    ],
+    "impossible": {
+      "en": "impossible value left out: {values}",
+      "fr": "valeur impossible écartée : {values}"
+    },
+    "valueColon": {
+      "en": ": ",
+      "fr": " : "
+    }
   },
   "aiDisplay": {
     "comment": "Every AI output shown in the section bodies, in display order. band = mean absolute error against the MHI SR (PanEcho: panecho-calib, 392 studies, 1.1.x input; EchoAlign: 356-study benchmark / locked test), shown as ± band.",

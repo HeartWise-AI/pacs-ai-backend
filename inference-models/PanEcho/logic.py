@@ -37,7 +37,7 @@ from utils.as_calibration import (
     corrected_vmax,
     load_calibration,
 )
-from utils.html_parser import HTMLParser
+from utils.html_parser import HTMLParser, not_assessed_page
 from utils import echo_report
 from utils.echo_sr import build_result_from_datasets, is_sr_dataset
 from utils.http_utils import Config, PredictRequest
@@ -1147,30 +1147,28 @@ class CustomPredictionService(BasePredictionService):
             }
         
         # Prepare comprehensive data for HTML parser
-        binary = self.binary_probabilities(probability)
-        report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
-        html_data = {
-            'report': report,
-            'notAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
-            'modelLabel': 'PanEcho',
-            'diagnosis': diagnosis,
-            'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
-            'binaryProbabilities': binary,
-            'probability': predictions_serializable,
-            'recommendations': {
-                'en': recommendations_en,
-                'fr': recommendations_fr
-            }
-        }
-        
         try:
-            html_output = HTMLParser.generate_detection_results(html_data)
-            return {
-                'htmlBase64': base64.b64encode(html_output.encode('utf-8')).decode('utf-8')
-            }
-        except Exception as e:
-            print(f"Error in _handle_html_output: {str(e)}")
-            raise e
+            binary = self.binary_probabilities(probability)
+            report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
+            html_output = HTMLParser.page_or_not_assessed({
+                'report': report,
+                'notAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
+                'modelLabel': 'PanEcho',
+                'diagnosis': diagnosis,
+                'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+                'binaryProbabilities': binary,
+                'probability': predictions_serializable,
+                'recommendations': {
+                    'en': recommendations_en,
+                    'fr': recommendations_fr
+                }
+            })
+        except Exception as e:  # never an error in place of a page
+            print(f"Error in _handle_html_output: {type(e).__name__}: {e}")
+            html_output = not_assessed_page('PanEcho')
+        return {
+            'htmlBase64': base64.b64encode(html_output.encode('utf-8')).decode('utf-8')
+        }
 
     async def _handle_json_output(self, request: PredictRequest):
         self._start_timer()

@@ -63,10 +63,11 @@ def _ai_table(rows: List[Mapping[str, Any]]) -> str:
             detail += ")"
         text = _e(detail)
         if row.get("detail"):
-            french = detail.replace(".", ",") if row.get("value") is not None else detail
+            french = detail.replace(".", ",") if row.get("value") is not None else row.get("displayFr") or detail
             text = f'{_e(detail + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(french + " ; " + row["detail"]["fr"])}</span>'
         flag = ' class="flag"' if row.get("flagged") else ""
-        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"num\">{text}</td></tr>")
+        cell = "num wrap" if row.get("detail") else "num"
+        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"{cell}\">{text}</td></tr>")
     return (
         '<div class="block ai"><div class="block-title">AI estimate · <span lang="fr">Estimation IA</span></div>'
         f'<table>{"".join(out)}</table></div>'
@@ -165,6 +166,8 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
     )
     banner_html = f'<div class="research-banner" role="note">{_e(banner)}</div>' if banner else ""
     extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
+    # Only on a page that has such a row: the other pages stay as they were.
+    wrap = "  td.wrap { white-space: normal; }\n" if 'class="num wrap"' in "".join(sections_html) else ""
     page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -186,7 +189,7 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
   table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
   td {{ padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }}
   td.num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
-  tr.flag td {{ background: #fff4e5; font-weight: 600; }}
+{wrap}  tr.flag td {{ background: #fff4e5; font-weight: 600; }}
   .grade {{ background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }}
   .grade.severe {{ background: #fdecea; border-left-color: #c0392b; }}
   .note {{ font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }}
@@ -279,3 +282,19 @@ class HTMLParser:
             )
         return render_report(report, banner=results.get("banner"), model_label=results.get("modelLabel", ""),
                              extra_note=results.get("extraNote"))
+
+    @staticmethod
+    def page_or_not_assessed(results: Dict[str, Any]) -> str:
+        """The page of a prediction. When it cannot be drawn, or the last check refuses it: the page that says "not
+        assessed", never an error in place of a page."""
+        try:
+            return HTMLParser.generate_detection_results(results)
+        except Exception as e:
+            print(f"HTML report failed: {type(e).__name__}: {e}")
+            return not_assessed_page(results.get("modelLabel", ""), results.get("extraNote"))
+
+
+def not_assessed_page(model_label: str = "", extra_note: Optional[str] = None) -> str:
+    """The page that says only that nothing was assessed."""
+    extra = None if echo_report.reassures(extra_note) else extra_note
+    return render_not_assessed({"text": echo_report.NOT_ASSESSED, "aiFlagged": [], "complete": False}, model_label, extra)

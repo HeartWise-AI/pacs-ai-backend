@@ -36,7 +36,7 @@ from utils.fast_request import decode_base64
 from utils.genericLogic import BasePredictionService
 from utils import echo_report
 from utils.echo_sr import build_result_from_datasets, is_sr_dataset
-from utils.html_parser import HTMLParser
+from utils.html_parser import HTMLParser, not_assessed_page
 from utils.http_utils import Config, PredictRequest
 
 MODEL_KEY = "echoalign"
@@ -340,7 +340,8 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def structured_report(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None,
-                          sex: Optional[str] = None, earlier_wording: bool = False, **said) -> Optional[Dict[str, Any]]:
+                          sex: Optional[str] = None, earlier_wording: bool = False, earlier_rows: bool = False,
+                          **said) -> Optional[Dict[str, Any]]:
         """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent).
 
         Presentation only: an error never fails the prediction. Measurements that cannot be read do not hide the
@@ -353,7 +354,7 @@ class CustomPredictionService(BasePredictionService):
         for values, earlier in attempts:
             try:
                 report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result, **said}, values, sex,
-                                                  earlier_wording=earlier)
+                                                  earlier_wording=earlier, earlier_rows=earlier_rows)
                 if echo_report.assessed(report):
                     return report
             except Exception as e:
@@ -363,18 +364,28 @@ class CustomPredictionService(BasePredictionService):
     @staticmethod
     def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None,
                     earlier_wording: bool = False, report: Optional[Dict[str, Any]] = None,
-                    not_assessed: Optional[Dict[str, Any]] = None, **said) -> str:
+                    not_assessed: Optional[Dict[str, Any]] = None, earlier_rows: bool = False, **said) -> str:
         """The HTML page; ``report`` or ``not_assessed`` is what is stored with the result, drawn as it is."""
         extra = ATTRIBUTION
         if result.get("skipReason"):
             extra = f"{known_skip_message(result)}. {ATTRIBUTION}"
         if report is None and not_assessed is None:
-            report = CustomPredictionService.structured_report(result, measured, sex, earlier_wording, **said)
+            report = CustomPredictionService.structured_report(result, measured, sex, earlier_wording, earlier_rows, **said)
             if report is None:
                 not_assessed = echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result, **said}, sex)
         return HTMLParser.generate_detection_results({
             "report": report, "notAssessed": not_assessed, "modelLabel": "EchoAlign", "extraNote": extra,
         })
+
+    @staticmethod
+    def prediction_html(result: Dict[str, Any], *args, **kwargs) -> str:
+        """``render_html`` for a prediction. When the page cannot be drawn, or its last check refuses it: the page that
+        says "not assessed", not an error in place of a page."""
+        try:
+            return CustomPredictionService.render_html(result, *args, **kwargs)
+        except Exception as e:
+            print(f"HTML report failed: {type(e).__name__}: {e}")
+            return not_assessed_page("EchoAlign", ATTRIBUTION)
 
     def _request_measured(self) -> Optional[Dict[str, Any]]:
         datasets = getattr(self, "_request_sr_datasets", None) or []
@@ -408,5 +419,5 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         result = self._guarded_inference(request)
-        html_page = self.render_html(result, self._request_measured(), getattr(self, "_request_sex", None))
+        html_page = self.prediction_html(result, self._request_measured(), getattr(self, "_request_sex", None))
         return {"htmlBase64": base64.b64encode(html_page.encode("utf-8")).decode("ascii")}

@@ -110,7 +110,7 @@ async def predict(http_request: Request):
             "predictions": result, "structuredReport": report, "reportNotAssessed": failed,
             "diagnosis": PredictionService.diagnosis(result),
             "modelRecommendations": {"en": result["attribution"], "fr": result["attribution"], "presentable": False},
-            "htmlBase64": base64.b64encode(PredictionService.render_html(
+            "htmlBase64": base64.b64encode(PredictionService.prediction_html(
                 result, report=report, not_assessed=failed).encode("utf-8")).decode("ascii"),
         }).to_response()
     body = await read_body(http_request)
@@ -254,7 +254,7 @@ def _render_stored_result(payload) -> str:
             measured = echo_report.MEASURED_NOT_READ  # its findings are in the stored report, their values are not here
         # A study refused for its size by 0.1.11 or 0.1.12 has no report field either: only its sentence is of that time.
         earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result)
-        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier, **said)
+        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier, earlier_rows=True, **said)
     if measured is None:
         # The page of the prediction: its SR values and the patient sex are only in the stored report.
         return CustomPredictionService.render_html(predictions, **stored)

@@ -3,6 +3,7 @@ EchoAlign results, of the measurements sent with them and of the stored report a
 (report_mutations.py), and the page that is returned is compared with what the numbers of the result say. No patient data."""
 
 import copy
+import itertools
 import json
 
 import pytest
@@ -11,13 +12,16 @@ import main
 from invented_heads import (CFG, CUTS, GRADES, KEY_HEADS, UNITS, classification, diagnosis_of, every_head, ordinal, predictions_of,
                             regression, released, stored_predictions)
 from logic import CustomPredictionService
-from report_mutations import (ABNORMAL, MISSING, at, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,
-                              some_damages, sr_is_normal)
+from report_mutations import (ABNORMAL, MISSING, as_earlier, at, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,
+                              possible, some_damages, sr_result, still_the_normal_sr)
 from utils import echo_report as er
 
 RULES = {rule["key"]: rule for rule in CFG["aiRules"]["EchoAlign"]}
 NOT_READ = "Not assessed: some AI results could not be read"
 USED = [key for key in every_head() if key != "heart_failure"]
+# What each number is an estimate of, written here again (plausibleRanges.ai).
+QUANTITIES = {"ejection_fraction": "lvef", "rvsp": "rvsp", "pa_pressure": "paPressure", "lavi": "laviReported", "transaortic_mean_gradient": "avMeanGradient",
+              "transaortic_peak_gradient": "avPeakGradient", "transaortic_peak_velocity": "avVmax", "aortic_root_dimension": "aorticRoot"}
 
 
 def answer(measured=None, heads=None, normal=True):
@@ -55,7 +59,7 @@ def ai_is_normal(result, consistent_only=False, earlier=False):
                 again[key] = ordinal(key, chances=chances)
             elif key in UNITS:
                 again[key] = regression(key, head["value"])
-                if isinstance(head["value"], bool) or abs(head["value"]) > 1e300:
+                if isinstance(head["value"], bool) or not possible(QUANTITIES[key], head["value"]):
                     return False
             else:
                 again[key] = classification(key, probability=head["probability"])
@@ -96,7 +100,7 @@ def run(name, cases, draw, allowed):
 
 def test_the_invented_exams():
     normal, abnormal = answer(), answer(normal=False)
-    assert ai_is_normal(normal) and not ai_is_normal(abnormal) and sr_is_normal(measured_values()) and not sr_is_normal(measured_values(**ABNORMAL))
+    assert ai_is_normal(normal) and not ai_is_normal(abnormal) and still_the_normal_sr(measured_values()) and not still_the_normal_sr(measured_values(**ABNORMAL))
     assert reassuring(page({"result": normal})) and not reassuring(page({"result": abnormal}))
     assert set(RULES) <= set(USED) and len(abnormal["structuredReport"]["conclusion"]) > 15
     assert "No significant abnormality detected (measured + AI)" in page({"result": without_report(normal), "measured": measured_values()})
@@ -162,15 +166,15 @@ def test_property_the_copies_of_one_output_from_two_exams():
 
 def test_property_damaged_measurements():
     base, twin, result = measured_values(), measured_values(**ABNORMAL), without_report(answer())
-    run("measurements, one field", every_damage(base, twin), lambda value: page({"result": result, "measured": value}), sr_is_normal)
-    run("measurements, two or three", some_damages(base, twin, 4000, 9263), lambda value: page({"result": result, "measured": value}), sr_is_normal)
+    run("measurements, one field", every_damage(base, twin), lambda value: page({"result": result, "measured": value}), still_the_normal_sr)
+    run("measurements, two or three", some_damages(base, twin, 4000, 9263), lambda value: page({"result": result, "measured": value}), still_the_normal_sr)
 
 
 # The stored report, of this version and of 0.1.12, whose sentence does not speak of a result that was overruled.
 
 
 def as_0_1_12(stored):
-    return {**stored, "structuredReport": {**stored["structuredReport"], "thresholdsVersion": "2026-12-25.1"}}
+    return as_earlier(stored, "2026-12-25.1")
 
 
 def same_report(value, base):
@@ -182,10 +186,12 @@ def same_report(value, base):
         return False
 
     def rows(report):
-        # The site is not on the page (its section and its label are). A volume that was not indexed is not graded, and the
-        # report does not store the body surface area: another volume is another complete SR.
-        return {section["id"]: [{key: part for key, part in row.items() if key != "site" and not (
-            key in ("value", "display") and row.get("measurement") == "Left Atrium Systolic Volume")} for row in section["measured"]]
+        # The site is not on the page (its section and its label are), nor is the code: here each measurement still has the
+        # name that goes with it. Up to 0.1.12 the report did not store the body surface area: another volume of the left
+        # atrium is another complete SR.
+        earlier = base["thresholdsVersion"] != CFG["version"]
+        return {section["id"]: [{key: part for key, part in row.items() if key not in ("site", "code") and not (
+            earlier and key in ("value", "display") and row.get("measurement") == "Left Atrium Systolic Volume")} for row in section["measured"]]
             for section in report["sections"]}
 
     def others(report):
@@ -263,9 +269,9 @@ def test_a_grade_at_its_cut_is_read(key):
             chances[low], chances[low + 1] = round(1 - (cut - low), 4), round(cut - low, 4)
             head = {"type": "ordinal", "probabilities": dict(zip(GRADES[key], chances)), "expectedGrade": round(cut, 3),
                     "grade": GRADES[key][number + side], "gradeIndex": number + side}
-            assert er._read_head(head, er._head_specs(CFG)[key]) is not None
+            assert er._read_head(head, er._head_specs(CFG)[key], CFG, []) is not None
             assert er._read_head({**head, "grade": GRADES[key][number + side - 2], "gradeIndex": (number + side - 2) % len(GRADES[key])},
-                                 er._head_specs(CFG)[key]) is None
+                                 er._head_specs(CFG)[key], CFG, []) is None
 
 
 @pytest.mark.parametrize("change", [{"called": False, "probability": 0.9}, {"called": True, "probability": 0.01}, {"threshold": 0.95}, {"called": 1},
@@ -450,7 +456,221 @@ def test_a_high_pressure_in_an_earlier_result_is_drawn_as_it_was(version):
             for row in section["ai"]:
                 row.pop("detail", None)
                 row["flagged"] = False
+        stored = as_earlier(stored, version)
         drawn = page({"result": stored})
         assert reassuring(drawn) and "46 mmHg" not in drawn and '<tr class="flag">' not in drawn
         drawn = page({"result": without_report(stored), **({"measured": measured} if measured else {})})
         assert reassuring(drawn) and "46 mmHg" not in drawn and '<tr class="flag">' not in drawn
+
+
+# ------------------------------------------------------------- the third review
+
+
+SEVERE = {"lv_systolic_dysfunction_grade": ordinal("lv_systolic_dysfunction_grade", 3), "ejection_fraction": regression("ejection_fraction", 25.0)}
+
+
+def claims_measured_support(stored, texts):
+    """The report says that normal measured values overrule the AI results, in the words of a real one."""
+    report = stored["structuredReport"]
+    report.update(conclusion=[], hasMeasured=True, conclusionSources={"measured": True, "ai": True}, noAbnormality=True, noAbnormalityText=CFG["strings"]["noAbnormality"])
+    for section in report["sections"]:
+        section["notes"] = texts.get(section["id"], [])
+    return stored
+
+
+def as_version(stored, version):
+    """An earlier version also said "no abnormality" beside an AI result that the measured values overrule."""
+    if version == CFG["version"]:
+        return stored
+    stored = as_earlier(stored, version)
+    if not stored["structuredReport"]["conclusion"]:
+        stored["structuredReport"].update(noAbnormality=True, noAbnormalityText=CFG["strings"]["noAbnormality"])
+    return stored
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+def test_measured_values_in_the_prose_of_a_stored_report_are_no_measured_values(version):
+    """The finding of the review: a note with 'LVEF 61 %' and no measured row at all."""
+    real = as_version(answer(measured_values(lvef=61.0), every_head(**SEVERE)), version)
+    assert page({"result": real}) != "refused"
+    notes = {section["id"]: section["notes"] for section in real["structuredReport"]["sections"]}
+    assert "LVEF 61 %" in json.dumps(notes)
+    stored = claims_measured_support(as_version(answer(heads=every_head(**SEVERE)), version), notes)
+    if version == CFG["version"]:
+        stored["structuredReport"].update(noAbnormality=False, noAbnormalityText=CFG["strings"]["abnormalNotRetained"])
+    assert not any(section["measured"] for section in stored["structuredReport"]["sections"])
+    assert page({"result": stored}) == "refused"
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+@pytest.mark.parametrize("value", [25.0, 0.0, -25.0])
+def test_a_computed_index_without_its_volume_is_refused(version, value):
+    stored = as_version(answer(measured_values()), version)
+    assert page({"result": stored}) != "refused"
+    atria = next(section for section in stored["structuredReport"]["sections"] if section["id"] == "atria")
+    index = next(row for row in atria["measured"] if row.get("derived"))
+    if value == 25.0:
+        atria["measured"] = [row for row in atria["measured"] if "Left Atrium Systolic Volume" != row.get("measurement")]
+    else:
+        index.update(value=value, display=f"{value:.0f} mL/m²")
+    assert page({"result": stored}) == "refused"
+
+
+def sr_with(changes):
+    """The normal SR with some entries changed: {position: changes}."""
+    entries = copy.deepcopy(measured_values()["measurements"])
+    for index, change in changes.items():
+        entries[index].update(change)
+    return sr_result(entries)
+
+
+BY_CODE = {3: {"measurement": "LV EF"}, 4: {"measurement": "E/e' avg"}, 9: {"measurement": "TR max PG"}, 10: {"measurement": "AV Vmax"},
+           11: {"measurement": "AV mean PG"}, 12: {"measurement": "AVA"}}
+REAL_SRS = {"by code": BY_CODE, "one by code": {3: {"measurement": "LV EF"}}, "Regurgitant": {9: {"flowDirection": "Regurgitant"}},
+            "Regurgitant, no mode": {9: {"flowDirection": "Regurgitant", "mode": None}}, "both": {**BY_CODE, 9: {"measurement": "TR max PG", "flowDirection": "Regurgitant"}},
+            "Antegrade": {10: {"flowDirection": "Antegrade"}}}
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+@pytest.mark.parametrize("heads", [{}, SEVERE], ids=["normal", "severe"])
+@pytest.mark.parametrize("name", sorted(REAL_SRS))
+def test_a_real_stored_report_is_drawn_whatever_the_names_of_its_measurements(name, heads, version):
+    """The measurements are found by their code, and the words of the flow direction are those of the device."""
+    measured = sr_with(REAL_SRS[name])
+    assert set(measured["summary"]) == set(measured_values()["summary"])
+    drawn = page({"result": as_version(answer(measured, every_head(**heads)), version)})
+    assert drawn != "refused" and (reassuring(drawn) is (not heads or version != CFG["version"]))
+
+
+@pytest.mark.parametrize("changed", [{"lvef": 32.0}, {"vmax": 4.6, "mg": 55.0, "ava": 0.7}, {"tr": 60.0}, {"ava": 0.8}, {"tr": 60.0, "flow": "Regurgitant"}])
+def test_abnormal_measurements_found_by_code_are_drawn_too(changed):
+    entries = copy.deepcopy(measured_values(**{k: v for k, v in changed.items() if k != "flow"})["measurements"])
+    if "flow" in changed:
+        entries[9].update(flowDirection=changed["flow"], mode=None)
+    for index, change in BY_CODE.items():
+        entries[index].update(change)
+    for version in ("2026-12-24.1", "2026-12-25.1", CFG["version"]):
+        drawn = page({"result": as_version(answer(sr_result(entries)), version)})
+        assert drawn != "refused" and not reassuring(drawn)
+
+
+def test_an_ejection_fraction_without_a_site_has_its_row():
+    measured = sr_with({3: {"site": "Unspecified"}})
+    stored = answer(measured)
+    rows = [row for section in stored["structuredReport"]["sections"] if section["id"] == "lv" for row in section["measured"]]
+    assert any(row["measurement"] == "Left Ventricular Ejection Fraction" and row["value"] == 62.0 for row in rows)
+    assert reassuring(page({"result": stored}))
+    # Up to 0.1.12 it had none: the report claims a value that it does not show.
+    for section in stored["structuredReport"]["sections"]:
+        section["measured"] = [row for row in section["measured"] if row.get("measurement") != "Left Ventricular Ejection Fraction"]
+    claims = claims_measured_support(as_version(answer(measured, every_head(**SEVERE)), "2026-12-25.1"), {})
+    assert page({"result": claims}) == "refused"
+
+
+def test_every_pressure_estimate_in_the_band_is_named_beside_its_row():
+    heads = every_head(rvsp=regression("rvsp", 55.6), pa_pressure=regression("pa_pressure", 58.0))
+    for more in ({}, {"pulmonary_hypertension_grade": ordinal("pulmonary_hypertension_grade", 3)}):
+        report = report_of({**heads, **more}, measured_values())
+        rv = next(section for section in report["sections"] if section["id"] == "rv")
+        assert [row["key"] for row in rv["ai"] if row["flagged"]] == ["rvsp", "pa_pressure", *more]
+        assert len(rv["notes"]) == 1 and "55.6 mmHg" in rv["notes"][0]["en"] and "58.0 mmHg" in rv["notes"][0]["en"] and "58,0 mmHg" in rv["notes"][0]["fr"]
+        assert bool(next(section["notes"] for section in report["sections"] if section["id"] == "tv")) is bool(more)
+    for key in ("rvsp", "pa_pressure"):
+        report = report_of(every_head(**{key: regression(key, 46.0)}))
+        assert report["noAbnormality"] is False and [row["key"] for s in report["sections"] for row in s["ai"] if row["flagged"]] == [key]
+
+
+@pytest.mark.parametrize("key", sorted(UNITS))
+def test_an_ai_number_that_cannot_be_true_is_not_read(key):
+    for value in (-20.0, 0.0, 1e5):
+        report = report_of(every_head(**{key: regression(key, value)}))
+        assert report["noAbnormality"] is False and "impossible value" in report["incompleteText"]["en"], value
+        stored = answer(heads=every_head(**{key: regression(key, value)}))
+        assert "impossible value" in page({"result": stored})
+
+
+def test_a_report_with_an_impossible_measured_value_is_drawn_as_it_was_stored():
+    stored = answer(measured_values(vmax=-4.6, mg=-55.0))
+    drawn = page({"result": stored})
+    assert not reassuring(drawn) and "impossible value left out: AV Vmax -4.6 m/s" in drawn
+    for change in ({"value": 1.3}, {"quantity": "x"}, {"name": {"en": "x", "fr": "x"}}):
+        changed = copy.deepcopy(stored)
+        changed["structuredReport"]["impossibleValues"][0].update(change)
+        assert page({"result": changed}) == "refused"
+
+
+def test_a_prediction_page_that_cannot_be_drawn_says_not_assessed(monkeypatch):
+    import asyncio
+    import base64
+    service = CustomPredictionService.__new__(CustomPredictionService)
+    monkeypatch.setattr(service, "_guarded_inference", lambda request: stored_predictions(), raising=False)
+    monkeypatch.setattr(CustomPredictionService, "render_html", staticmethod(lambda *args, **kwargs: 1 / 0))
+    drawn = base64.b64decode(asyncio.run(service._handle_html_output(None))["htmlBase64"]).decode()
+    assert er.NOT_ASSESSED["en"] in drawn and not reassuring(drawn)
+
+
+# One abnormal output of the model, and the measurement that would overrule it.
+OVERRULED = {"lv_enlargement_grade": 3, "lvh_grade": 4, "lv_systolic_dysfunction_grade": 3, "ejection_fraction": 25.0, "lv_diastolic_dysfunction_grade": 3,
+             "rv_systolic_dysfunction": True, "la_enlargement_grade": 3, "elevated_ra_pressure": True, "aortic_stenosis_classification": True,
+             "pulmonary_hypertension_grade": 4, "ascending_aorta_dilation": True, "rvsp": 58.0, "aortic_stenosis_grade": 3}
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+def test_property_a_stored_report_that_claims_measurements_it_does_not_show(version):
+    """An abnormal result without an SR. Its report takes any part of the report of the same result with a normal SR: the
+    notes, the conclusion, the sentence, the sources. Without the measured rows nothing of it is drawn as reassurance, and
+    with only a part of the rows neither."""
+    problems, count = [], 0
+    for key, level in OVERRULED.items():
+        if version != CFG["version"] and key in ("rvsp", "aortic_stenosis_grade"):
+            continue  # highlighted today only: ``as_version`` cannot make their earlier report
+        heads = every_head(**{key: ordinal(key, level) if key in GRADES else regression(key, level) if key in UNITS else classification(key, True)})
+        alone, both = (as_version(answer(sr, heads), version) for sr in (None, measured_values()))
+        assert page({"result": both}) != "refused"
+        claims = both["structuredReport"]
+        fields = [name for name in claims if name != "sections" and claims[name] != alone["structuredReport"].get(name)]
+        some = [set(part) for size in (0, 1, len(fields) - 1, len(fields)) for part in itertools.combinations(fields, size)]
+        for chosen in some:
+            for parts in ((), ("notes",), ("measuredGrade",), ("notes", "measuredGrade"), ("notes", "measuredGrade", "computed")):
+                stored = copy.deepcopy(alone)
+                report = stored["structuredReport"]
+                report.update({name: claims[name] for name in chosen})
+                for section in report["sections"]:
+                    other = next(s for s in claims["sections"] if s["id"] == section["id"])
+                    section.update({name: other[name] for name in parts if name in other})
+                    if "computed" in parts:
+                        section["measured"] = [row for row in other["measured"] if row.get("derived")]
+                count += 1
+                if stored != alone and reassuring(page({"result": stored})):
+                    problems.append((key, chosen, parts))
+    check(problems, count, f"claimed measurements, {version}")
+
+
+def test_property_damaged_measurements_with_the_names_of_a_device():
+    """As test_property_damaged_measurements, for measurements that are found by their code."""
+    entries, abnormal = (copy.deepcopy(measured_values(**v)["measurements"]) for v in ({}, ABNORMAL))
+    for index, change in {**BY_CODE, 9: {"measurement": "TR max PG", "flowDirection": "Regurgitant"}}.items():
+        entries[index].update(change)
+        abnormal[index].update(change)
+    base, twin = sr_result(entries), sr_result(abnormal)
+    names = {BY_CODE[i]["measurement"]: entry["measurement"] for i, entry in enumerate(measured_values()["measurements"]) if i in BY_CODE}
+
+    def allowed(value):
+        """Each number is still the one of the undamaged SR, or in the range of the measurement that it is."""
+        try:
+            return still_the_normal_sr({**sr_result([{**e, "measurement": names.get(e["measurement"], e["measurement"])} for e in value["measurements"]])}) and (
+                value["summary"] == sr_result(value["measurements"])["summary"])
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            return False
+
+    numbers = [(path, old) for path, old in __import__("report_mutations").paths(base) if isinstance(old, (int, float)) and path[-1] == "value"]
+    cases = [([(path, other)], damaged(base, (path, other))) for path, _old in numbers for other in (-1e4, -4.6, -0.5, 0, 1e-3, 1e4, 1e7, at(twin, path))]
+    assert reassuring(page({"result": without_report(answer()), "measured": base}))
+    run("measurements found by code", cases, lambda value: page({"result": without_report(answer()), "measured": value}), allowed)
+    for changes, value in cases:  # in the report of today and drawn again
+        report = CustomPredictionService.structured_report(stored_predictions(), value)
+        assert report is None or not report["noAbnormality"] or allowed(value), changes
+
+
+def test_the_ranges_of_the_model_are_the_ones_of_the_tests():
+    assert CFG["plausibleRanges"]["ai"]["EchoAlign"] == QUANTITIES

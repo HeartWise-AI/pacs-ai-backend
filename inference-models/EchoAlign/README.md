@@ -77,7 +77,7 @@ CardioAgent):
   says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note (`aiHighlights.rvPressureBand`).
   The text is in the new optional field `detail` (EN, FR) of the AI row. Results of earlier versions are drawn without it.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
-  that time, byte for byte. For a newer result without `measured` in the body, the report is
+  that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
   `sex` in the body counts only with `measured`.
@@ -90,7 +90,7 @@ CardioAgent):
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.4** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.5** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, only `structuredReport.thresholdsVersion`
 and the foot of the page differ. No `sameOutputsAs`:
@@ -121,6 +121,67 @@ its check compares the whole JSON result and that field is in it.
 | Dilated ascending aorta (≥ 4.0 cm) / Dilated ascending aorta (≥ 4.5 cm) / Ascending aortic aneurysm (≥ 5.0 cm) (aorta) | Ascending aorta (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
+
+Possible values (since 2026-12-25.5, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
+optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
+rare patients.
+
+| Quantity | Range |
+|---|---|
+| LVEF | 1–100 % |
+| GLS (either sign) | 0.1–50 % |
+| LVIDd | 1–15 cm |
+| LVIDs | 0.5–15 cm |
+| LVEDV | 10–1500 mL |
+| LVESV | 2–1500 mL |
+| LV stroke volume | 2–500 mL |
+| IVSd | 0.2–6 cm |
+| LVPWd | 0.2–6 cm |
+| WMSI | 0.5–5 |
+| LVOT peak gradient | 0.1–400 mmHg |
+| LVOT diameter | 0.5–5 cm |
+| LVOT VTI | 1–150 cm |
+| LVOT Vmax | 0.05–12 m/s |
+| E/e' | 0.5–150 |
+| septal e' | 0.3–60 cm/s |
+| lateral e' | 0.3–60 cm/s |
+| mitral E | 0.05–6 m/s |
+| mitral A | 0.05–6 m/s |
+| mitral E/A | 0.05–30 |
+| MV mean gradient | 0.1–100 mmHg |
+| TAPSE | 0.1–6 cm |
+| RV S' | 0.5–60 cm/s |
+| RV basal diameter | 0.5–15 cm |
+| RV systolic pressure | 1–250 mmHg |
+| pulmonary artery pressure | 1–250 mmHg |
+| LA dimension | 0.5–20 cm |
+| LA volume | 2–3000 mL |
+| LAVI | 1–1500 mL/m² |
+| RA area | 1–300 cm² |
+| RA length | 0.5–25 cm |
+| IVC | 0.1–6 cm |
+| AV Vmax | 0.1–12 m/s |
+| AV mean gradient | 0.1–250 mmHg |
+| AV peak gradient | 0.1–400 mmHg |
+| AV VTI | 1–300 cm |
+| AVA | 0.05–15 cm² |
+| AVA (VTI) | 0.05–15 cm² |
+| AVA (Vmax) | 0.05–15 cm² |
+| AVA (planimetry) | 0.05–15 cm² |
+| AR pressure half-time | 10–5000 ms |
+| TR peak gradient | 0.5–250 mmHg |
+| TR Vmax | 0.1–8 m/s |
+| PV peak gradient | 0.1–300 mmHg |
+| Aortic root | 0.5–20 cm |
+| Ascending aorta | 0.5–20 cm |
+| BSA | 0.3–5 m² |
+| Any other SR measurement (shown only) | magnitude up to a limit per unit (`plausibleRanges.units`) |
+
+Since 0.1.13 a measured row stores the source of its measurement (`code`, `method`, `flowDirection`, `cardiacPhase`, `mode`, `view`,
+`summaryKeys`) and a computed row its `bodySurfaceArea`. A stored report is drawn only when its measured values are in its rows:
+nothing is read from its sentences. A report of 0.1.11 or 0.1.12 that rests on a value without a row (an ejection fraction or
+LAVI without a Finding Site in the SR) is answered with 422; since 0.1.13 such a value has a row.
 
 References:
 

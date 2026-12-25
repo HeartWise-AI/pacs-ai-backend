@@ -200,6 +200,21 @@ def _raise(*args, **kwargs):
     raise ValueError("broken")
 
 
+@pytest.mark.parametrize("broken", ["checked_page", "not_assessed"])
+def test_html_mode_answers_with_a_page_when_nothing_can_be_drawn(monkeypatch, broken):
+    if broken == "not_assessed":
+        monkeypatch.setattr(er, "build_report", _raise)
+    real = er.checked_page  # it refuses the page of a report; the page that says "not assessed" has none
+    monkeypatch.setattr(er, broken, _raise if broken == "not_assessed" else lambda page, *report: _raise() if report else real(page))
+    monkeypatch.setattr(logic.CustomPredictionService, "_json_output", _no_json)
+    _data, page = _answers(monkeypatch, measured_result())
+    assert er.NOT_ASSESSED["en"] in page and "No significant abnormality" not in page
+
+
+async def _no_json(self, request):
+    return {"predictions": {}, "modelRecommendations": {}}
+
+
 def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatch):
     real = er.measured_findings
     monkeypatch.setattr(er, "measured_findings", lambda measured, *a: real(None, *a) if measured is None else _raise())
@@ -235,7 +250,8 @@ def test_measurements_that_cannot_be_read_are_not_a_normal_exam(monkeypatch):
 
 @pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False), ("load_config", False)])
 def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, complete):
-    monkeypatch.setattr(er, broken, _raise)
+    real = er.checked_page  # it refuses the page of a report; the page that says "not assessed" has none
+    monkeypatch.setattr(er, broken, _raise if broken == "not_assessed" else lambda page, *report: _raise() if report else real(page))
     data, page = _answers(monkeypatch, measured_result())
     assert data["structuredReport"] is None and data["reportNotAssessed"]["complete"] is complete
     assert "Not assessed: this report could not interpret any result" in page

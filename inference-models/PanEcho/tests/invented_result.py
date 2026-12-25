@@ -19,9 +19,18 @@ NUMBERS = {spec["description"]: spec for spec in MAPPING.values() if "regression
 UNITS = {spec["description"]: spec.get("units", "") for spec in MAPPING.values() if "regression" in spec}
 NORMAL_NUMBERS = {"Aortic valve peak velocity": 1.6, "Left ventricular (LV) ejection fraction": 61.0, "Tricuspid annular plane systolic excursion": 2.3,
                   "E/e' ratio": 7.8, "Tricuspid valve peak gradient": 21.0, "Transverse aortic root diameter": 3.4}
-ABNORMAL_NUMBERS = {"Aortic valve peak velocity": 1.6, "Left ventricular (LV) ejection fraction": 30.0, "Tricuspid annular plane systolic excursion": 1.1,
+ABNORMAL_NUMBERS = {"Aortic valve peak velocity": 2.4, "Left ventricular (LV) ejection fraction": 30.0, "Tricuspid annular plane systolic excursion": 1.1,
                     "E/e' ratio": 18.0, "Tricuspid valve peak gradient": 60.0, "Transverse aortic root diameter": 5.4,
                     "Right ventricular (RV) systolic pressure": 58.0}
+# What each output is an estimate of, written here again (plausibleRanges.ai).
+QUANTITIES = {
+    "LV internal diameter at diastole": "lvidd", "LV internal diameter at systole": "lvids", "LV end-diastolic volume": "lvedv",
+    "LV end-systolic volume": "lvesv", "LV intraventricular septum thickness at diastole": "ivsd", "LV posterior wall thickness at diastole": "lvpwd",
+    "Left ventricular (LV) ejection fraction": "lvef", "Global longitudinal strain": "gls", "LV stroke volume": "lvsv", "E/e' ratio": "eOverEPrime",
+    "LV outflow tract diameter": "lvotDiameter", "RV internal diameter at diastole": "rvBasal", "Tricuspid annular plane systolic excursion": "tapse",
+    "RV systolic excursion velocity (RV S')": "rvSPrime", "Right ventricular (RV) systolic pressure": "rvsp", "LA internal diameter at systole": "laDimension",
+    "LA volume": "laVolume", "RA major dimension": "raLength", "Tricuspid valve peak gradient": "trPeakGradient",
+    "Transverse aortic root diameter": "aorticRoot", "Aortic valve peak velocity": "avVmax"}
 
 
 def outputs(normal=True):
