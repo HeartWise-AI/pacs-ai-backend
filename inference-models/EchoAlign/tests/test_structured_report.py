@@ -1,6 +1,8 @@
 """0.1.6 structured echo report: SR sent with the request, shared engine and thresholds. Synthetic data only."""
 import copy
 import json
+import random
+import re
 
 import pytest
 from pydicom.dataset import Dataset
@@ -220,3 +222,34 @@ def test_the_version_is_the_same_in_the_manifest_and_the_facts():
     facts = json.load(open("data/model_facts.json", encoding="utf-8"))
     for lang in ("en", "fr"):
         assert facts[lang]["Summary"]["Version"] == version and version in facts[lang]["Changelogs"]
+
+
+# How each severity starts in a line (EN, FR) and in the grades of the model.
+SEVERITY = {"mild": ("mild", "lég"), "moderate": ("moderate", "modéré"), "severe": ("severe", "sév")}
+
+
+def _grades_named(words, grades, lang):
+    """The grades in the words of a percentage, read from the wording and not from the thresholds file."""
+    if words.startswith("grade "):
+        return {"grade_" + number.casefold() for number in re.findall(r"\bI+\b", words)}
+    stems = [stem for stem, start in SEVERITY.items() if start[lang == "fr"] in words]
+    return {grade for grade in grades if grade.startswith(tuple(stems))}
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+@pytest.mark.parametrize("rule", _ordinal_rules(), ids=lambda rule: rule["key"])
+def test_property_a_percentage_is_the_probability_of_exactly_the_grades_named(rule, lang):
+    draw = random.Random(132)
+    grades = ["normal", *rule["positive"]]
+    if len(grades) == 3:  # the mildest grade is not reported
+        grades.insert(1, "grade_i" if "grade_ii" in grades else "mild")
+    for grade in rule["positive"]:
+        for _ in range(200):
+            parts = [draw.random() ** 2 for _ in grades]
+            probabilities = {name: part / sum(parts) for name, part in zip(grades, parts)}
+            line = _graded(rule["key"], grade, probabilities)[0][lang]
+            words, percent = re.search(r"P\((.+)\) (<1|\d+) %\)$", line).groups()
+            named = _grades_named(words, grades, lang)
+            assert grade in named and "normal" not in named
+            expected = sum(probabilities[name] for name in named) * 100
+            assert percent == ("<1" if expected < 1 else str(round(expected))), (line, probabilities)

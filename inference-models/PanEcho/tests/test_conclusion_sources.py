@@ -2,6 +2,7 @@
 
 import html as html_lib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -169,3 +170,16 @@ def test_the_version_is_the_same_in_the_manifest_and_the_facts():
     assert "sameOutputsAs" not in info["provenance"]
     for lang in ("en", "fr"):
         assert facts[lang]["Summary"]["Version"] == info["version"] and info["version"] in facts[lang]["Changelogs"]
+
+
+def test_the_facts_name_the_thresholds_file_that_is_shipped():
+    """A new thresholds file is stored in every result, so it comes with a new model version and its own changelog."""
+    shipped = json.loads((ROOT / "data/echo_report_thresholds.json").read_text(encoding="utf-8"))["version"]
+    version = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))["version"]
+    facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
+    for lang in ("en", "fr"):
+        changelogs = facts[lang]["Changelogs"]
+        assert re.findall(r"20\d\d-\d\d-\d\d\.\d+", changelogs[version]) == [shipped], lang
+        # No earlier release named it: a version is one build with one thresholds file.
+        assert [v for v, text in changelogs.items() if shipped in text] == [version], lang
+    assert f"version **{shipped}**" in (ROOT / "README.md").read_text(encoding="utf-8")
