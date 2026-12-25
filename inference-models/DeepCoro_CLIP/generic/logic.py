@@ -13,8 +13,8 @@ from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
 from coronary_report import say
 from report_html import render_report, unread_page
-from report_input import (NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR, NO_DIAGNOSTIC_RUN_RESULT, NO_VIDEO_RESULT,
-                          UNREAD_RESULT, ResultError, checked_predictions)
+from report_input import (FINAL_READING_RULES, NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR, NO_DIAGNOSTIC_RUN_RESULT,
+                          NO_VIDEO_RESULT, UNREAD_RESULT, ResultError, checked_predictions, reading_rules)
 from torchvision.transforms import v2
 from utils.dicom_bounds import read_dicom, release_decoded_pixels, within_decode_bounds
 from utils.dicom_pixels import decode_pixel_array, to_display_uint8
@@ -583,8 +583,8 @@ class CustomPredictionService(BasePredictionService):
         return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
     @classmethod
-    def _render_html(cls, predictions: dict, lang: Optional[str] = None) -> str:
-        return render_report(predictions, cls.read_class_mapping(), lang)
+    def _render_html(cls, predictions: dict, lang: Optional[str] = None, rules: str = FINAL_READING_RULES) -> str:
+        return render_report(predictions, cls.read_class_mapping(), lang, rules)
 
     @classmethod
     def report_html(cls, result, lang: Optional[str] = None) -> str:
@@ -607,7 +607,7 @@ class CustomPredictionService(BasePredictionService):
             raise ResultError("diagnosis: is not the text this model writes for these predictions")
         if result["modelRecommendations"] != service._model_recommendations(predictions):
             raise ResultError("modelRecommendations: is not the text this model writes for these predictions")
-        return cls._render_html(predictions, lang)
+        return cls._render_html(predictions, lang, reading_rules(result))
 
     def _model_recommendations(self, predictions: dict) -> dict:
         return {"en": self._get_recommendations(predictions, "en"), "fr": self._get_recommendations(predictions, "fr"),
@@ -689,6 +689,7 @@ class CustomPredictionService(BasePredictionService):
             "diagnosis": diagnosis,
             "predictions": structured_predictions,
             "modelRecommendations": recommendations,
+            "final_reading": {"rules": FINAL_READING_RULES},
         }
 
     def process_dicom_to_video(

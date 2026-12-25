@@ -1,7 +1,7 @@
 from typing import Any
 
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class Config(BaseModel):
@@ -68,6 +68,14 @@ class JsonPredictionResponse(BaseModel):
     predictions: Any
     diagnosis: str | None = None
     modelRecommendations: ModelRecommendations | None
+    final_reading: dict[str, str] | None = None  # {"rules"}; the key is left out of an answer without a reading
+
+    @model_serializer(mode="wrap")
+    def _without_an_absent_reading(self, handler):
+        data = handler(self)
+        if self.final_reading is None:
+            data.pop("final_reading", None)
+        return data
 
 
 class OHIFPredictionResponse(BaseModel):

@@ -4,7 +4,11 @@ Shape (the same since 1.1.1; the caller may pass the whole response envelope):
 
     {"diagnosis", "predictions": {<18 segment names of class_mapping.json>: {"stenosis_prob", "diagnosis_stenosis",
      "regression", "cto_prob", "diagnosis_cto", "thrombus_prob", "diagnosis_thrombus", "calcif_prob",
-     "diagnosis_calcif"}}, "modelRecommendations": {"en", "fr", "presentable"}}
+     "diagnosis_calcif"}}, "modelRecommendations": {"en", "fr", "presentable"},
+     "final_reading": {"rules": "fr8"}}
+
+`final_reading` (from 1.2.2, only with a reading) names the rules of final_reading.py the report is drawn with. A result
+without it was stored by 1.2.1 or earlier and is drawn with fr3, as that version drew it.
 
 Every number is checked for type and range, every yes/no call against its probability and the threshold of
 class_mapping.json. The two texts are not drawn; `report_html` in logic.py compares them with the text this model writes
@@ -50,6 +54,8 @@ UNREAD_RESULT = {
     },
 }
 RESULT_KEYS = {"diagnosis", "predictions", "modelRecommendations"}
+FINAL_READING_RULES = "fr8"  # of the results this version writes: the words of DeepCORO-JEPA 2.2.12
+RULES_BEFORE = "fr3"  # of a result that names none
 # finding: (suffix of its class_mapping key, result key of its probability, result key of its call, word of a positive call)
 FINDINGS = {"stenosis": ("stenosis_binary", "stenosis_prob", "diagnosis_stenosis", "blocked"),
             "calcif": ("calcif_binary", "calcif_prob", "diagnosis_calcif", "calcified"),
@@ -85,12 +91,22 @@ def _number(value, path: str, high: float) -> float:
     return float(value) + 0.0  # -0.0 becomes 0.0
 
 
+def reading_rules(result: dict) -> str:
+    """The final reading rules of a result (without its envelope). Raises ResultError for a value this model does not write."""
+    if "final_reading" not in result:
+        return RULES_BEFORE
+    if result["final_reading"] != {"rules": FINAL_READING_RULES}:
+        raise ResultError("final_reading: is not what this model writes")
+    return FINAL_READING_RULES
+
+
 def checked_predictions(result, class_mapping: dict) -> tuple[dict, dict]:
     """(result without its envelope, predictions in the order of class_mapping.json; {} for a result of READINGLESS).
     Raises ResultError."""
     if isinstance(result, dict) and "data" in result and "success" in result:
         result = result["data"]
-    result = _object(result, "result", RESULT_KEYS)
+    result = _object(result, "result", RESULT_KEYS | ({"final_reading"} if isinstance(result, dict) and "final_reading" in result else set()))
+    reading_rules(result)
     if result in READINGLESS:
         return result, {}
     if not result["predictions"]:

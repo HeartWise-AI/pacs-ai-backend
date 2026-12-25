@@ -19,7 +19,8 @@ unreadable or not assessed (single-side run: the side check marks the other side
 
 Alongside the values, `derive` returns counts for the report and the form (they do not go into the models):
   stenosis_severe            JEPA: how many of the 17 segments its report shows as severe (display_state)
-  stenosis_possible          JEPA: how many it shows as "possible significant lesion" (display_state)
+  stenosis_possible          JEPA: how many it flags but shows below its severe limit (display_state possible), "flagged by
+                             the model, to verify" in its report
   calcif_segments_{v}        JEPA: how many segments of the version's calcification heads are called calcified
 """
 from __future__ import annotations

@@ -1,0 +1,149 @@
+{
+ "diagnosis": "VENTRIC-AI angiogram: AKI low risk (NPV 98.1%); MACE low risk (NPV 93.6%); HF hospitalization low risk (NPV 96.1%) | research use only, not a clinical decision tool",
+ "predictions": {
+  "stage": "pre",
+  "outcomes": [
+   {
+    "id": "aki_pre",
+    "outcome": "aki",
+    "label": "Acute kidney injury within 48 h (KDIGO)",
+    "probability": 0.0123,
+    "category": "low",
+    "rule": "rule_out",
+    "threshold": 0.016237,
+    "thresholds": {
+     "se90_rule_out": 0.016237,
+     "sp90_rule_in": 0.100591,
+     "youden": 0.054833
+    },
+    "testSet": {
+     "n": 1455,
+     "events": 87,
+     "prevalence": 0.0598,
+     "group": "below",
+     "groupN": 622,
+     "groupEvents": 12,
+     "predictiveValue": "NPV",
+     "value": 0.9807
+    },
+    "missingInputs": []
+   },
+   {
+    "id": "mace_pre",
+    "outcome": "mace",
+    "label": "MACE within 1 year (death, myocardial infarction or stroke)",
+    "probability": 0.0123,
+    "category": "low",
+    "rule": "rule_in",
+    "threshold": 0.157042,
+    "thresholds": {
+     "se90_rule_out": 0.024475,
+     "sp90_rule_in": 0.157042,
+     "youden": 0.081537
+    },
+    "testSet": {
+     "n": 1600,
+     "events": 151,
+     "prevalence": 0.0944,
+     "group": "below",
+     "groupN": 1383,
+     "groupEvents": 89,
+     "predictiveValue": "NPV",
+     "value": 0.9356
+    },
+    "missingInputs": []
+   },
+   {
+    "id": "hf_pre",
+    "outcome": "hf",
+    "label": "Heart-failure hospitalization within 1 year",
+    "probability": 0.0123,
+    "category": "low",
+    "rule": "rule_in",
+    "threshold": 0.110487,
+    "thresholds": {
+     "se90_rule_out": 0.016722,
+     "sp90_rule_in": 0.110487,
+     "youden": 0.034672
+    },
+    "testSet": {
+     "n": 1513,
+     "events": 85,
+     "prevalence": 0.0562,
+     "group": "below",
+     "groupN": 1378,
+     "groupEvents": 54,
+     "predictiveValue": "NPV",
+     "value": 0.9608
+    },
+    "missingInputs": []
+   }
+  ],
+  "inputs": {
+   "age": 67.0,
+   "diabetes": 1.0,
+   "urgent": 0.0,
+   "creatinine_pre": 94.0,
+   "egfr": 66.0,
+   "hemoglobin_pre": 145.0,
+   "hematocrit_pre": 0.44,
+   "wbc_pre": 7.5,
+   "rdw_pct": 13.2,
+   "qtc_ms": 452.0,
+   "ventricular_rate_bpm": 71.0,
+   "ai_lvef_pct": null,
+   "ai_rv_abnormal_prob": null,
+   "ai_stenosis_burden": null,
+   "ai_occlusion_any": null,
+   "ai_calcif_burden": null,
+   "ai_thrombus_any": null
+  },
+  "notes": "One threshold per outcome, as in the VENTRIC-AI manuscript: AKI at the rule-out threshold (sensitivity >= 90 %), MACE and HF hospitalization at the rule-in threshold (specificity >= 90 %), set on MHI development out-of-fold predictions. Below it: low risk; at or above it: at risk. testSet gives the MHI held-out test set: patients in the same group, how many had the outcome, NPV (low risk) or PPV (at risk), and the overall rate. Probabilities are TabPFN model outputs (VentricAI V11), not calibrated risks; the report does not show them.",
+  "aiInputs": {
+   "values": {
+    "ai_calcif_burden_aki": 1.5,
+    "ai_calcif_burden_macehf": 1.3,
+    "ai_lvef_pct_aki": 54.2,
+    "ai_lvef_pct_macehf": 54.2,
+    "ai_occlusion_any_aki": 0.0,
+    "ai_occlusion_any_macehf": 0.0,
+    "ai_rv_abnormal_prob": 0.058,
+    "ai_stenosis_burden": 3.4,
+    "ai_thrombus_any_aki": 0.0,
+    "ai_thrombus_any_macehf": 0.0
+   },
+   "sources": {
+    "cathef": {
+     "completedAt": "2026-12-14T07:56:22-05:00",
+     "jobId": "job-c",
+     "modelId": "CathEF_CLIP",
+     "modelVersion": "1.0.4"
+    },
+    "deeprv": {
+     "completedAt": "2026-12-14T07:56:19-05:00",
+     "jobId": "job-r",
+     "modelId": "DeepRV_CLIP",
+     "modelVersion": "1.0.3"
+    },
+    "jepa": {
+     "completedAt": "2026-12-14T07:58:15-05:00",
+     "jobId": "job-j",
+     "modelId": "DeepCORO_JEPA",
+     "modelVersion": "2.2.8"
+    }
+   },
+   "warnings": [],
+   "counts": {
+    "calcif_segments_aki": 1,
+    "calcif_segments_macehf": 1,
+    "stenosis_possible": 2,
+    "stenosis_severe": 1
+   }
+  }
+ },
+ "modelRecommendations": {
+  "en": "Low risk: AKI, MACE, HF hospitalization. Research use only: do not change management on the basis of these outputs.",
+  "fr": "Risque faible : IRA, ÉCIM, hospitalisation pour IC. Usage en recherche seulement : ne pas modifier la prise en charge sur la base de ces résultats.",
+  "presentable": true
+ }
+}

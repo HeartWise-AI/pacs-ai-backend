@@ -152,6 +152,9 @@ def supported_additional_metadata() -> list[dict]:
     return out
 
 
+# How a report names the segments JEPA flags but shows below its severe limit (`stenosis_possible`). Stored as aiInputs.wording
+# when there is one; a result without it was stored by angiogram 1.2.2 or earlier and keeps "N possible".
+WORDING = "flagged"
 EMPTY_AI = {"values": {}, "sources": {}, "warnings": [], "counts": {}}
 COUNT_LIMITS = {"stenosis_severe": len(spec.STENOSIS_SEGMENTS), "stenosis_possible": len(spec.STENOSIS_SEGMENTS),
                 "calcif_segments_aki": 15, "calcif_segments_macehf": 13}
@@ -177,7 +180,8 @@ def upstream_inputs(metadata: Optional[dict]) -> dict:
     values, sources, warnings, counts = upstream.derive(metadata.get("upstreamResults"))
     used = {c for name in MODEL_NAMES for c in spec.inputs(name)}
     return {"values": {c: v for c, v in values.items() if c in used}, "sources": sources, "warnings": warnings,
-            "counts": {k: v for k, v in counts.items() if k in COUNT_LIMITS}}
+            "counts": {k: v for k, v in counts.items() if k in COUNT_LIMITS},
+            **({"wording": WORDING} if counts.get("stenosis_possible") else {})}
 
 
 def field_source(field_id: str, ai: dict) -> Optional[str]:
@@ -302,6 +306,12 @@ class CustomPredictionService(BasePredictionService):
         counts = ai.get("counts", {})
         if name == "ai_stenosis_burden" and "stenosis_severe" in counts:
             sev, pos, of = counts["stenosis_severe"], counts.get("stenosis_possible", 0), len(spec.STENOSIS_SEGMENTS)
+            if pos and ai.get("wording") == WORDING:
+                s = "s" if pos > 1 else ""
+                if fr:
+                    return (f"{of} segments : {sev} sévère{'s' if sev > 1 else ''}, {pos} lésion{s} signalée{s} par le modèle, "
+                            f"à vérifier ; somme {num(value)}")
+                return f"{of} segments: {sev} severe, {pos} flagged by the model (to verify); sum {num(value)}"
             if fr:
                 return f"{sev} sévère(s)" + (f", {pos} possible(s)" if pos else "") + f" sur {of} segments, somme {num(value)}"
             return f"{sev} severe" + (f", {pos} possible" if pos else "") + f" of {of} segments, sum {num(value)}"
@@ -422,6 +432,7 @@ class CustomPredictionService(BasePredictionService):
                 "sources": {r: dict(sorted(v.items())) for r, v in sorted(ai["sources"].items())},
                 "warnings": list(ai["warnings"]),
                 "counts": dict(sorted(ai.get("counts", {}).items())),
+                **({"wording": WORDING} if ai.get("wording") else {}),
             }
         return result
 
@@ -571,6 +582,10 @@ only; no external validation yet and no regulatory clearance.
                 if k not in COUNT_LIMITS:
                     fail(f"predictions.aiInputs.counts.{k}", "is not a count this model writes")
                 ai["counts"][k] = int(number(v, f"predictions.aiInputs.counts.{k}", 0, COUNT_LIMITS[k], 0))
+            if "wording" in stored_ai:
+                if stored_ai["wording"] != WORDING or not ai["counts"].get("stenosis_possible"):
+                    fail("predictions.aiInputs.wording", "is not what this model writes")
+                ai["wording"] = WORDING
         regenerated = JsonPredictionResponse(**service._json_result(preds, values, ai)).model_dump()
         where = difference(regenerated, result)
         if where is not None:

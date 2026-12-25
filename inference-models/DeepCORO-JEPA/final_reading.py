@@ -75,7 +75,7 @@ from __future__ import annotations
 
 import math
 
-RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
+RULES = "fr3"  # version of these rules when a result does not name one (DeepCORO-CLIP generic 1.2.1 or earlier); stored with the text
 # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr7: 2.2.11, stenosis scale, left main severe from 45%,
 # FFR/iFR on its own line; fr8: 2.2.12, same reading, no "possible significant lesion" around it
 KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7", "fr8")

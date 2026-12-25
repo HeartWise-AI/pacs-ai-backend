@@ -703,6 +703,9 @@
                     "en": "<strong>Coronary thrombus detected. URGENT EVALUATION REQUIRED.</strong> Immediately consult an interventional cardiologist for thrombolysis or thrombectomy evaluation based on clinical situation. <br><br>\n\n<strong>Chronic Total Occlusion (CTO) detected.</strong> Specialized evaluation recommended for advanced revascularization techniques (retrograde, subintimal dissection). <br><br>\n\n<strong>Coronary stenosis detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>\n\n<strong>Coronary calcification detected.</strong> Consult an interventional cardiologist for percutaneous coronary intervention (PCI) evaluation. <br><br>",
                     "fr": "<strong>Thrombus coronarien détecté. ÉVALUATION URGENTE REQUISE.</strong> Consulter immédiatement un cardiologue interventionnel pour évaluation de thrombolyse ou thrombectomie selon la situation clinique. <br><br>\n\n<strong>Occlusion chronique totale (CTO) détectée.</strong> Évaluation spécialisée recommandée pour techniques de revascularisation avancées (rétrograde, dissection subintimale). <br><br>\n\n<strong>Sténose coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>\n\n<strong>Calcification coronarienne détectée.</strong> Consulter un cardiologue interventionnel pour évaluation d'une intervention coronarienne percutanée (ICP). <br><br>",
                     "presentable": true
+                  },
+                  "final_reading": {
+                    "rules": "fr8"
                   }
                 }
               }
@@ -1011,7 +1014,7 @@
         "properties": {
           "result": {
             "type": "object",
-            "description": "The data object of a JSON-mode predict response ({diagnosis, predictions, modelRecommendations}) as stored by the caller; the whole response envelope is accepted too. The stored answer without a diagnostic run (predictions {}) renders that message."
+            "description": "The data object of a JSON-mode predict response ({diagnosis, predictions, modelRecommendations, final_reading}) as stored by the caller; the whole response envelope is accepted too. The stored answer without a diagnostic run (predictions {}) renders that message. final_reading is {\"rules\": \"fr8\"} from 1.2.2; a result without it was stored by an earlier version and is drawn with the words of that version."
           }
         }
       },
@@ -1025,7 +1028,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "1.2.1"
+            "example": "1.2.2"
           }
         }
       }
