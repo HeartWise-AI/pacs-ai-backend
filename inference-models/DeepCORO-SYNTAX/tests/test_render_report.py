@@ -187,18 +187,18 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     assert _html(rendered) == NO_VIDEO_HTML
 
 
-# -- the badge is the screening call --------------------------------------------------------------------------------
+# -- the badge is the class of the score ---------------------------------------------------------------------------
 
-NEGATIVE = "Screening negative for SYNTAX ≥ 23"
-FROM_23, FROM_33 = "Flagged for SYNTAX ≥ 23, to verify", "Flagged for SYNTAX ≥ 33, to verify"
+LOW = "Low (under 23)"
+FROM_23, FROM_33 = "Intermediate (23–32), flagged by the model, to verify", "High (33 or more), flagged by the model, to verify"
 
 
 @pytest.mark.parametrize("score, badge, color", [
-    (0.0, "Zero", "#27ae60"), (0.44, "Zero", "#27ae60"), (0.5, NEGATIVE, "#27ae60"), (16.18 - 1e-6, NEGATIVE, "#27ae60"),
+    (0.0, LOW, "#27ae60"), (0.3, LOW, "#27ae60"), (0.5, LOW, "#27ae60"), (16.18 - 1e-6, LOW, "#27ae60"),
     (16.18, FROM_23, "#e67e22"), (23.0, FROM_23, "#e67e22"), (26.38 - 1e-6, FROM_23, "#e67e22"),
     (26.38, FROM_33, "#c0392b"), (61.2, FROM_33, "#c0392b"),
 ])
-def test_badge_is_the_screening_call(service, score, badge, color):
+def test_badge_is_the_class_of_the_score(service, score, badge, color):
     preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])
     live, stored = _live_html(service, preds), CustomPredictionService.report_html(_live_json(service, preds))
     assert live == stored

@@ -109,7 +109,7 @@ class Scores(NamedTuple):
     left: float       # one decimal
     right: float      # one decimal
     category: float   # gives the conventional category: the total shown (unrounded up to 6.0.6)
-    unrounded: float  # the total before rounding
+    unrounded: float  # the total before rounding; since 6.2.0 the model's own left + right, before it is scaled
     screening: float  # compared with the screening threshold, unrounded
     positive: bool    # the screening call for 23 or more
 
@@ -129,14 +129,43 @@ def rounded_sum(left: float, right: float) -> tuple[float, float, float]:
     return total, a, b
 
 
+# Where the screening cut-offs on the model's left + right fall on the scale of the score shown.
+SHOWN_AT_23, SHOWN_AT_33 = 23.0, 33.0
+
+
+def scaled(total: float, cutoffs: dict[str, float]) -> float:
+    """The model's left + right on the scale shown since 6.2.0: straight lines through (0, 0), (16.18, 23) and (26.38, 33), then
+    slope 1 (total + 6.62). It rises strictly and never lowers a value."""
+    low, high = cutoffs[INTERMEDIATE_OR_HIGHER], cutoffs[HIGH]
+    if total < low:
+        return total / low * SHOWN_AT_23
+    if total < high:
+        return SHOWN_AT_23 + (total - low) / (high - low) * (SHOWN_AT_33 - SHOWN_AT_23)
+    return SHOWN_AT_33 + (total - high)
+
+
+def scores_shown(left: float, right: float, cutoffs: dict[str, float]) -> tuple[float, float, float]:
+    """The total and the two sides shown since 6.2.0, to one decimal. A total under a cut-off is never rounded up to it. Both
+    sides are multiplied by one factor, and the three printed numbers add up."""
+    left, right = left + 0.0, right + 0.0  # -0.0 becomes 0.0
+    model_sum = left + right
+    total = round(scaled(model_sum, cutoffs), 1)
+    for cutoff, limit in ((cutoffs[INTERMEDIATE_OR_HIGHER], SHOWN_AT_23), (cutoffs[HIGH], SHOWN_AT_33)):
+        if model_sum < cutoff:
+            total = min(total, round(limit - 0.1, 1))
+    shown_left = round(total * (left / model_sum), 1) if model_sum else 0.0
+    return total, shown_left, round(total - shown_left, 1)
+
+
 # How the total shown was made and how the screen is read. A stored result is drawn again the way its version drew it.
 OWN = "own"            # up to 6.0.6: the network's own total
 SUM = "sum"            # 6.0.7: left + right
-SCREENED = "screened"  # since 6.1.0: left + right, and the word beside it is a screening call, not the category of the number
+SCREENED = "screened"  # 6.1.0: left + right, and the word beside it is a screening call, not the category of the number
+SCALED = "scaled"      # since 6.2.0: left + right scaled so that the number, its category and the screening call agree
 
 # The screening calls since 6.1.0, from the lowest.
 NEGATIVE, INTERMEDIATE_OR_HIGHER, HIGH = "negative", "intermediate_or_higher", "high"
-# The words of each call, on every surface. After a positive one comes TO_VERIFY.
+# The words of each call in 6.1.0, on every surface. After a positive one comes TO_VERIFY.
 CALL_PHRASES = {
     NEGATIVE: {"en": "negative for SYNTAX ≥ 23", "fr": "négatif pour un SYNTAX ≥ 23"},
     INTERMEDIATE_OR_HIGHER: {"en": "flagged for SYNTAX ≥ 23", "fr": "signalé pour SYNTAX ≥ 23"},
@@ -212,12 +241,16 @@ class CustomPredictionService(BasePredictionService):
         The continuous heads are clamped at zero because a SYNTAX score cannot be
         negative, but the raw regressor is unconstrained and places uncertain
         disease-free studies slightly below zero.
+
+        An output that is not finite raises ValueError, before the clamp: -inf would become a score of 0.
         """
         result: dict[str, object] = {}
         for key, value in outputs.items():
             v = value.detach().float().squeeze()
+            if not torch.isfinite(v).all():
+                raise ValueError(f"The network gave no usable {key} output")
             if v.ndim == 0:                                   # regression head
-                result[key] = float(torch.clamp(v, min=0.0))
+                result[key] = float(torch.clamp(v, min=0.0)) + 0.0  # -0.0 becomes 0.0
             else:                                             # severity logits
                 probs = torch.softmax(v, dim=-1)
                 result[key] = [float(p) for p in probs]
@@ -238,13 +271,13 @@ class CustomPredictionService(BasePredictionService):
         return 3, "High (>=33)"
 
     @staticmethod
-    def _scores(preds: dict[str, object], form: str = SCREENED) -> Scores:
+    def _scores(preds: dict[str, object], form: str = SCALED) -> Scores:
         """The numbers a report shows. The network gives three scores that are trained separately: a total (head `syntax`)
         and the two territories, which do not add up to it.
 
-        The total shown is left + right, as the network gives them. It underestimates high scores, so since 6.1.0 the report
-        does not print its conventional category: it prints a screening call (`_call`), read from the unrounded sum with the
-        model's own cut-offs. The network's separate total decides nothing. `form` gives the numbers of earlier versions.
+        The screening call (`_call`) decides. It is read from left + right, unrounded, with the model's own cut-offs. The total
+        shown is that sum scaled (`scaled`) so that the cut-offs fall at 23 and 33: the number and the call never contradict
+        each other. The network's separate total decides nothing. `form` gives the numbers of earlier versions.
 
         A head that is missing or not finite raises ValueError: the prediction fails. Counted as 0, a missing side would
         make the total that of the other side alone, and NaN would be in the highest category."""
@@ -256,7 +289,8 @@ class CustomPredictionService(BasePredictionService):
             if preds.get(head) is None or not math.isfinite(preds[head]):
                 raise ValueError(f"The network gave no usable {head} score")
         own, left, right = (float(preds[head]) for head in CustomPredictionService.SCORE_HEADS)
-        total, shown_left, shown_right = rounded_sum(left, right)
+        total, shown_left, shown_right = (scores_shown(left, right, CustomPredictionService._screening()["cutoffs"])
+                                          if form == SCALED else rounded_sum(left, right))
         screening = max(left + right, own) if form == SUM else left + right
         return Scores(total, shown_left, shown_right, total, left + right, screening,
                       screening >= CustomPredictionService._screening_threshold(form))
@@ -275,13 +309,13 @@ class CustomPredictionService(BasePredictionService):
         return INTERMEDIATE_OR_HIGHER if scores.unrounded >= cutoffs[INTERMEDIATE_OR_HIGHER] else NEGATIVE
 
     @staticmethod
-    def _screening_threshold(form: str = SCREENED) -> float:
+    def _screening_threshold(form: str = SCALED) -> float:
         """The cut-off of the screen for 23 or more: on left + right since 6.1.0, on the network's separate total before."""
-        if form == SCREENED:
+        if form in (SCREENED, SCALED):
             return CustomPredictionService._screening()["cutoffs"][INTERMEDIATE_OR_HIGHER]
         return CustomPredictionService._class_mapping["syntax_category"]["threshold_binary_ge23"]
 
-    def _format_predictions(self, preds: dict[str, object], form: str = SCREENED) -> dict[str, object]:
+    def _format_predictions(self, preds: dict[str, object], form: str = SCALED) -> dict[str, object]:
         cm = CustomPredictionService._class_mapping
         threshold = self._screening_threshold(form)
         labels = cm["syntax_category"]["labels"]
@@ -292,6 +326,12 @@ class CustomPredictionService(BasePredictionService):
         head_idx = preds.get("syntax_category_argmax")
 
         syntax = {"value": scores.total, "unit": "points", "band": band_label, "bandIndex": band_idx}
+        territory = {"left": scores.left, "right": scores.right, "unit": "points"}
+        if form == SCALED:
+            # The category of the number shown is the call: `numberCategory` (words of 6.1.0) and `band` name the same one.
+            syntax.update(band=self.CLASS_EN[band_idx], numberCategory=band_label, numberCategoryIndex=band_idx,
+                          modelSum=scores.unrounded)
+            territory.update(modelLeft=float(preds["syntax_left"]), modelRight=float(preds["syntax_right"]))
         if form == SCREENED:
             # Readers written before 6.1.0 print `band`: it holds the call, never "Low" beside a positive screen. `bandIndex`
             # goes with it (0 zero, 1 negative, 2 flagged for 23, 3 flagged for 33) and is never below that of the number.
@@ -301,44 +341,53 @@ class CustomPredictionService(BasePredictionService):
                 syntax.update(band=call_label(call), bandIndex=1 + (NEGATIVE, INTERMEDIATE_OR_HIGHER, HIGH).index(call))
         formatted = {
             "syntax": syntax,
-            "territory": {
-                "left": scores.left,
-                "right": scores.right,
-                "unit": "points",
-            },
+            "territory": territory,
             "severityHead": {
                 "class": labels[head_idx] if head_idx is not None else None,
                 "probabilities": {labels[i]: round(float(p), 3)
                                   for i, p in enumerate(cat_probs)} if cat_probs else {},
             },
             "intermediateToHigh": {
-                # selected on the validation partition, not tuned on test data: on left + right since 6.1.0, on the
-                # network's own total before
+                # selected on the validation partition, not tuned on test data: on the model's left + right since
+                # 6.1.0, on the network's own total before
                 "positive": scores.positive,
                 "threshold": threshold,
                 "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory.",
             },
         }
-        if form == SCREENED:
+        if form in (SCREENED, SCALED):
             formatted["screening"] = {
                 "call": self._call(scores),
                 "cutoffs": dict(self._screening()["cutoffs"]),
-                "basis": self.SCREENING_BASIS,
+                "basis": self.SCREENING_BASIS_6_1_0 if form == SCREENED else self.SCREENING_BASIS,
             }
         if form != OWN:
             formatted["totalSource"] = {
-                "method": "left + right",
-                "note": self.TOTAL_NOTE_6_0_7 if form == SUM else self.TOTAL_NOTE,
+                "method": "left + right, scaled to the screening cut-offs" if form == SCALED else "left + right",
+                "note": {SUM: self.TOTAL_NOTE_6_0_7, SCREENED: self.TOTAL_NOTE_6_1_0}.get(form, self.TOTAL_NOTE),
                 # what the network gave, unrounded: a stored result is drawn again from these numbers
                 "modelHeads": {head: float(preds[head]) for head in self.SCORE_HEADS},
             }
         return formatted
 
     SCORE_HEADS = ("syntax", "syntax_left", "syntax_right")
-    SCREENING_BASIS = ("left + right, before rounding. The network underestimates high scores, so the cut-offs, chosen on the "
+    # The categories of _band, in the words shown since 6.2.0.
+    CLASS_EN = ("Zero", "Low (under 23)", "Intermediate (23–32), flagged by the model, to verify",
+                "High (33 or more), flagged by the model, to verify")
+    CLASS_FR = ("Nul", "Faible (moins de 23)", "Intermédiaire (23 à 32), signalé par le modèle, à vérifier",
+                "Élevé (33 ou plus), signalé par le modèle, à vérifier")
+    SCREENING_BASIS = ("The model's own left + right (syntax.modelSum), before scaling and rounding. The cut-offs are on that scale "
+                       "and were chosen on the validation set. syntax.value is the same sum scaled so that they fall at 23 and "
+                       "33, so its category (syntax.band) always agrees with the call; under 0.5 the band is \"Zero\" and the "
+                       "call negative. \"Zero\" is the category of the number: it does not mean that there is no lesion.")
+    SCREENING_BASIS_6_1_0 = ("left + right, before rounding. The network underestimates high scores, so the cut-offs, chosen on the "
                        "validation set, are below 23 and 33. syntax.band is this call in words; syntax.numberCategory is the "
                        "conventional category of the number: do not show it as the result.")
-    TOTAL_NOTE = ("The total is the sum of the two territory scores. modelHeads.syntax is the total the network predicts "
+    TOTAL_NOTE = ("The total shown is modelSum, the model's left + right, scaled by straight lines: 0 stays 0, 16.18 becomes 23, 26.38 "
+                  "becomes 33, and 6.62 is added above. left and right are multiplied by one factor so that they add up to it; "
+                  "modelLeft and modelRight are the model's own. modelHeads.syntax is the total the network predicts "
+                  "separately: it decides nothing.")
+    TOTAL_NOTE_6_1_0 = ("The total is the sum of the two territory scores. modelHeads.syntax is the total the network predicts "
                   "separately: it decides nothing.")
     TOTAL_NOTE_6_0_7 = ("The total and its category are the sum of the two territory scores. modelHeads.syntax is the total "
                         "the network predicts separately: it counts only for the screening threshold, and is shown only when it "
@@ -353,7 +402,7 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def _call_sentence(scores: Scores, lang: str | None = None) -> str:
-        """The screening call since 6.1.0, with its cut-off. A number that is rounded up to the next cut-off (16.17 is shown as
+        """The screening call as 6.1.0 wrote it, with its cut-off. A number that is rounded up to the next cut-off (16.17 is shown as
         16.2) is given before rounding."""
         call, cutoffs = CustomPredictionService._call(scores), CustomPredictionService._screening()["cutoffs"]
         cutoff = cutoffs[HIGH if call == HIGH else INTERMEDIATE_OR_HIGHER]
@@ -370,6 +419,23 @@ class CustomPredictionService(BasePredictionService):
         if lang == "fr":
             return french_text(f"Dépistage : {CALL_PHRASES[call][lang]} ({why_fr}){verify}")
         return f"Screening: {CALL_PHRASES[call][lang]} ({why}){verify}"
+
+    @staticmethod
+    def _class_sentence(scores: Scores, lang: str | None = None) -> str:
+        """Since 6.2.0: the class, then the score. "SYNTAX score under 23. Estimated score: 12.4 (left 8.0 + right 4.4)." """
+        french = lang == "fr"
+        estimate = (f" Score estimé : {scores.total:.1f} (gauche {scores.left:.1f} + droite {scores.right:.1f})." if french else
+                    f" Estimated score: {scores.total:.1f} (left {scores.left:.1f} + right {scores.right:.1f}).")
+        call = CustomPredictionService._call(scores)
+        if scores.total == 0:  # the model estimates a score: it does not say that there is no lesion
+            estimate = " Score estimé : 0." if french else " Estimated score: 0."
+        if call == NEGATIVE:
+            text = ("Score SYNTAX inférieur à 23." if french else "SYNTAX score under 23.") + estimate
+        else:
+            limit = 33 if call == HIGH else 23
+            text = (f"Score SYNTAX de {limit} ou plus (signalé par le modèle, à vérifier)." if french else
+                    f"SYNTAX score {limit} or more (flagged by the model, to verify).") + estimate
+        return french_text(text) if french else text
 
     @staticmethod
     def _screening_sentence(scores: Scores, lang: str | None = None) -> str:
@@ -390,24 +456,29 @@ class CustomPredictionService(BasePredictionService):
             return french_text(f"Dépistage d'un score de 23 ou plus : {'positif' if positive else 'négatif'} ({fr})")
         return f"Screening for a score of 23 or more: {'positive' if positive else 'negative'} ({en})"
 
-    def _diagnosis_text(self, preds: dict[str, object], form: str = SCREENED) -> str:
+    def _diagnosis_text(self, preds: dict[str, object], form: str = SCALED) -> str:
         scores = self._scores(preds, form)
         _, band = self._band(scores.category)
+        if form == SCALED:
+            return f"DeepCORO-SYNTAX (modified SYNTAX score): {self._class_sentence(scores)} {self._wrong_share(self._call(scores), form)[0]}"
         if form == SCREENED:
             zero = " (Zero)" if band == "Zero" else ""
             return (f"DeepCORO-SYNTAX: modified SYNTAX = {scores.total} points{zero} | total = left {scores.left} + right "
-                    f"{scores.right} | {self._call_sentence(scores)} | {self._wrong_share(self._call(scores))[0]}")
+                    f"{scores.right} | {self._call_sentence(scores)} | {self._wrong_share(self._call(scores), form)[0]}")
         head = f"DeepCORO-SYNTAX: modified SYNTAX = {scores.total} points ({band}) | "
         if form == OWN:
             return f"{head}left {scores.left}, right {scores.right}"
         return f"{head}total = left {scores.left} + right {scores.right} | {self._screening_sentence(scores)}"
 
     @staticmethod
-    def _wrong_share(call: str) -> tuple[str, str]:
+    def _wrong_share(call: str, form: str = SCALED) -> tuple[str, str]:
         """How often a result with this call had a reference score on the other side of it, on the test set."""
         test_set = CustomPredictionService._screening()["testSet"]
         if call == NEGATIVE:
             right, results = test_set[INTERMEDIATE_OR_HIGHER]["npv"]
+            if form == SCALED:
+                return (f"On the test set, {results - right} of {results} results under 23 had a reference score of 23 or more.",
+                        f"Dans le test, {results - right} résultats sur {results} sous 23 avaient une référence de 23 ou plus.")
             return (f"On the test set, {results - right} of {results} such results had a reference score of 23 or more.",
                     f"Dans le test, {results - right} résultats semblables sur {results} avaient une référence de 23 ou plus.")
         if call == HIGH:
@@ -417,14 +488,38 @@ class CustomPredictionService(BasePredictionService):
             right, results = test_set["betweenTheCutoffs"]["reference23OrMore"]
             limit = 23
         tenths = round(10 * (results - right) / results)
+        if form == SCALED:
+            group, group_fr = ("of 33 or more", "de 33 ou plus") if call == HIGH else ("from 23 to 32", "de 23 à 32")
+            share, share_fr = ("half of the results", "la moitié") if tenths == 5 else (f"{tenths} of 10 results", f"{tenths} sur 10")
+            return (f"On the test set, {share} {group} had a reference score below {limit}.",
+                    f"Dans le test, parmi les résultats {group_fr}, {share_fr} avaient une référence sous {limit}.")
         share, share_fr = ("half", "la moitié des résultats semblables") if tenths == 5 else \
             (f"{tenths} of 10", f"{tenths} résultats semblables sur 10")
         such = "of such" if tenths == 5 else "such"
         return (f"On the test set, {share} {such} results had a reference score below {limit}.",
                 f"Dans le test, {share_fr} avaient une référence sous {limit}.")
 
+    def _class_recommendations(self, scores: Scores) -> dict[str, object]:
+        """The paragraph since 6.2.0: the class and the score, then how to use them."""
+        call = self._call(scores)
+        head_en, head_fr = (f"<strong>{self._class_sentence(scores, lang)}</strong> " for lang in ("en", "fr"))
+        if call == NEGATIVE:
+            return {
+                "en": (f"{head_en}The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two "
+                       "held-out cohorts. Confirm against the images; a result just under 23 deserves a closer look."),
+                "fr": french_text(
+                    f"{head_fr}Utile pour l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de "
+                    "test. Confirmer sur les images ; un résultat juste sous 23 mérite un examen attentif."),
+            }
+        share_en, share_fr = self._wrong_share(call)
+        return {
+            "en": (f"{head_en}{share_en} Confirm against the images before any decision; if confirmed, refer to the Heart Team."),
+            "fr": french_text(f"{head_fr}{share_fr} Confirmer sur les images avant toute décision ; si confirmé, référer à "
+                              "l'équipe cardiaque."),
+        }
+
     def _call_recommendations(self, scores: Scores) -> dict[str, object]:
-        """The paragraph since 6.1.0: the number, the screening call, then how to use it."""
+        """The paragraph of 6.1.0: the number, the screening call, then how to use it."""
         call = self._call(scores)
         zero = " (Zero)" if self._band(scores.category)[0] == 0 else ""
         head_en = f"<strong>Estimated modified SYNTAX: {scores.total:.1f} points{zero}. {self._call_sentence(scores)}.</strong> "
@@ -441,7 +536,7 @@ class CustomPredictionService(BasePredictionService):
                     "seuil mérite un examen attentif."),
             }
         limit = 33 if call == HIGH else 23
-        share_en, share_fr = self._wrong_share(call)
+        share_en, share_fr = self._wrong_share(call, SCREENED)
         return {
             "en": (f"{head_en}The cut-off is below {limit} because the model underestimates high scores. {share_en} Confirm "
                    "against the images before any decision; if confirmed, refer to the Heart Team."),
@@ -454,10 +549,12 @@ class CustomPredictionService(BasePredictionService):
     CATEGORY_EN = ("zero", "low", "intermediate", "high")
     CATEGORY_FR = ("zéro", "faible", "intermédiaire", "élevée")
 
-    def _recommendations(self, preds: dict[str, object], form: str = SCREENED) -> dict[str, object]:
+    def _recommendations(self, preds: dict[str, object], form: str = SCALED) -> dict[str, object]:
         """The paragraph under the badge. Up to 6.0.7: the category of the score, then how to use the estimate."""
         scores = self._scores(preds, form)
         # The viewer cuts a paragraph after 400 characters without tags.
+        if form == SCALED:
+            return self._class_recommendations(scores)
         if form == SCREENED:
             return self._call_recommendations(scores)
         band_idx, band = self._band(scores.category)
@@ -570,7 +667,7 @@ class CustomPredictionService(BasePredictionService):
         }
 
     @staticmethod
-    def _method_sentence(lang: str | None = None) -> str:
+    def _method_sentence(lang: str | None = None, form: str = SCALED) -> str:
         """What the number is, what the screening call is, and how often each is right."""
         screening = CustomPredictionService._screening()
         test, cutoffs = screening["testSet"], screening["cutoffs"]
@@ -579,6 +676,49 @@ class CustomPredictionService(BasePredictionService):
         low, high = (tuple(rate(*test[call][name]) for name in ("sensitivity", "npv", "ppv")) + (rate(*mhi[call]["ppv"]),)
                      for call in (INTERMEDIATE_OR_HIGHER, HIGH))
         (true, between), (mhi_true, mhi_between) = (group["betweenTheCutoffs"]["reference23OrMore"] for group in (test, mhi))
+        if form == SCALED:
+            shown, mhi_shown = test["shownScore"], mhi["shownScore"]
+            above, mhi_above = shown["biasByResult"], mhi_shown["biasByResult"]
+            still, mhi_still = (-some["biasByReference"]["reference33OrMore"] for some in (shown, mhi_shown))
+            zero = test["resultsUnderHalfAPoint"]
+            if lang == "fr":
+                return french_text(
+                    f"Les seuils de dépistage portent sur la somme propre du modèle : {cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} et "
+                    f"{cutoffs[HIGH]:.2f}. Le score affiché est cette somme, mise à l'échelle pour qu'ils tombent à 23 et à 33 ; la "
+                    "somme avant mise à l'échelle est conservée sous modelSum. Les deux seuils viennent de l'ensemble de validation : "
+                    f"le premier a été apparié au seuil de dépistage précédent du modèle, et le second a la corrélation de Matthews la plus élevée, sur seulement {screening['highCutoffStudies']} "
+                    "examens de validation avec une référence de 33 ou plus. La décision de les utiliser a été prise après avoir vu des "
+                    f"résultats du test.<br>Dans le test ({test['studies']} examens), l'erreur absolue moyenne du score affiché est "
+                    f"de {shown['mae']:.2f} points, contre {test['mae']:.2f} avant mise à l'échelle (ICM : {mhi_shown['mae']:.2f} "
+                    f"contre {mhi['mae']:.2f}). Les résultats affichés de 23 à 32 dépassaient la référence de {above['from23To32']} "
+                    f"points en moyenne (ICM : {mhi_above['from23To32']}), ceux de 33 ou plus de {above['from33']}, et ceux sous 23 "
+                    f"de {above['under23']}. Pour une référence de 33 ou plus, le score affiché restait en moyenne {still} points sous "
+                    f"celle-ci (ICM : {mhi_still}).<br>Un score estimé de 0 ne veut pas dire absence de lésion : {zero['referenceAbove0']} "
+                    f"résultats sur {zero['results']} affichés sous 0,5 avaient une référence au-dessus de 0, jusqu'à "
+                    f"{zero['highestReference']}.<br>"
+                    f"Score SYNTAX de 23 ou plus : sensibilité {low[0]}, valeur prédictive négative {low[1]}, valeur prédictive "
+                    f"positive {low[2]}, et {low[3]} dans les seuls examens de test de l'ICM. Parmi les résultats de 23 à 32, "
+                    f"seulement {true} sur {between} avaient une référence de 23 ou plus (ICM : {mhi_true} sur {mhi_between}).<br>"
+                    f"Score SYNTAX de 33 ou plus : sensibilité {high[0]}, valeur prédictive négative {high[1]}, valeur prédictive "
+                    f"positive {high[2]}, et {high[3]} dans les seuls examens de test de l'ICM.")
+            return (f"The screening cut-offs are on the model's own sum: {cutoffs[INTERMEDIATE_OR_HIGHER]:.2f} and "
+                    f"{cutoffs[HIGH]:.2f}. The score shown is that sum, scaled so that they fall at 23 and 33; the unscaled sum is "
+                    "stored as modelSum. Both cut-offs come from the validation set: the first was matched to the model's earlier "
+                    "screening cut-off, and the second has the highest Matthews "
+                    f"correlation, on only {screening['highCutoffStudies']} validation studies with a reference of 33 or more. The decision to "
+                    f"use them was taken after test results had been seen.<br>On the test set ({test['studies']} studies), the mean "
+                    f"absolute error of the score shown is {shown['mae']:.2f} points, against {test['mae']:.2f} before scaling (MHI: "
+                    f"{mhi_shown['mae']:.2f} against {mhi['mae']:.2f}). Results shown from 23 to 32 were {above['from23To32']} points "
+                    f"above the reference on average (MHI: {mhi_above['from23To32']}), those of 33 or more {above['from33']} above, "
+                    f"and those under 23 {above['under23']} above. For a reference of 33 or more, the score shown was still {still} points "
+                    f"below it on average (MHI: {mhi_still}).<br>An estimated score of 0 does not mean no lesion: "
+                    f"{zero['referenceAbove0']} of {zero['results']} results shown under 0.5 had a reference above 0, up to "
+                    f"{zero['highestReference']}.<br>"
+                    f"SYNTAX score 23 or more: sensitivity {low[0]}, negative predictive value {low[1]}, positive predictive value "
+                    f"{low[2]}, and {low[3]} in the MHI test studies alone. Of the results from 23 to 32, only {true} of {between} "
+                    f"had a reference of 23 or more (MHI: {mhi_true} of {mhi_between}).<br>"
+                    f"SYNTAX score 33 or more: sensitivity {high[0]}, negative predictive value {high[1]}, positive predictive value "
+                    f"{high[2]}, and {high[3]} in the MHI test studies alone.")
         if lang == "fr":
             return french_text(
                 f"Le nombre est l'estimation du modèle, qui sous-estime les scores élevés : dans le test ({test['studies']} "
@@ -622,7 +762,7 @@ class CustomPredictionService(BasePredictionService):
  d'évaluation par les pairs ; aucune autorisation réglementaire."""
 
     def _render_html(self, preds: dict[str, object], recs: dict[str, object], lang: str | None = None,
-                     form: str = SCREENED) -> str:
+                     form: str = SCALED) -> str:
         say = lambda en, fr: fr if lang == "fr" else en
         scores = self._scores(preds, form)
         band_idx, band = self._band(scores.category)
@@ -639,6 +779,10 @@ class CustomPredictionService(BasePredictionService):
                 band = call_label(call, say("en", "fr")) if call != NEGATIVE else \
                     say(f"Screening {CALL_PHRASES[call]['en']}", f"Dépistage {CALL_PHRASES[call]['fr']}")
             screening = self._call_sentence(scores, lang)
+        if form == SCALED:  # the number, its category and the call agree: the paragraph above them says it once
+            # A score under 0.5 has the badge of Low: "Zero", the stored category, would read as "no lesion".
+            band = say(self.CLASS_EN, self.CLASS_FR)[max(1, band_idx)]
+            badge_color = ("#27ae60", "#27ae60", "#e67e22", "#c0392b")[band_idx]
         if form == OWN:  # the line 6.0.6 drew
             screening = say(
                 f"{'At or above' if flagged else 'Below'} the screening threshold for a score of 23 or more",
@@ -649,13 +793,20 @@ class CustomPredictionService(BasePredictionService):
         # Not on the page of a result of 6.0.6 or before: its territories do not add up to its total.
         addition = ""
         if form != OWN:
-            note = f"{self._method_sentence(lang)}<br>" if form == SCREENED else say(self.NOT_EVALUATED_EN, self.NOT_EVALUATED_FR)
+            note = f"{self._method_sentence(lang, form)}<br>" if form in (SCREENED, SCALED) else say(self.NOT_EVALUATED_EN, self.NOT_EVALUATED_FR)
             addition = f"""
  <div class="sum" style="text-align:center;color:#6c757d;margin:-8px 0 18px;">{say("Total = left + right:", "Total = gauche + droite :")} \
 {points(scores.left)} + {points(scores.right)} = {points(scores.total)}\
 <br><span style="font-size:13px;">{note} \
 {say(self.BOTH_SIDES_EN, self.BOTH_SIDES_FR)}</span></div>"""
 
+        paragraph = f"""
+ <div class=\"rec\">{text}</div>"""
+        under_badge = f"""<div style=\"margin-top:8px;color:#6c757d;\">{screening}</div>"""
+        if form == SCALED:  # the class comes first
+            first, last, under_badge = paragraph, "", ""
+        else:
+            first, last = "", paragraph
         html = f"""<!DOCTYPE html>
 <html{say("", ' lang="fr"')}><head><meta charset=\"utf-8\"><title>{say("DeepCORO-SYNTAX Report", "Rapport DeepCORO-SYNTAX")}</title>
 <style>
@@ -676,16 +827,15 @@ class CustomPredictionService(BasePredictionService):
 <body><div class=\"card\">
  <h1>DeepCORO-SYNTAX</h1>
  <div class=\"subtitle\">{say("Modified SYNTAX score (16-segment) estimated from the whole angiographic study",
-                            "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")}</div>
+                            "Score SYNTAX modifié (16 segments) estimé à partir de l'examen angiographique complet")}</div>{first}
  <div class=\"metric\">
    <div><div class=\"val\">{points(scores.total)}</div><div class=\"lbl\">{say("Modified SYNTAX, points", "SYNTAX modifié, points")}</div></div>
-   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span><div style=\"margin-top:8px;color:#6c757d;\">{screening}</div></div>
+   <div style=\"flex:1;text-align:right;\"><span class=\"badge\">{band}</span>{under_badge}</div>
  </div>
  <div class=\"terr\">
    <div><div class=\"v\">{points(scores.left)}</div><div class=\"lbl\">{say("Left territory", "Territoire gauche")}</div></div>
    <div><div class=\"v\">{points(scores.right)}</div><div class=\"lbl\">{say("Right territory", "Territoire droit")}</div></div>
- </div>{addition}
- <div class=\"rec\">{text}</div>
+ </div>{addition}{last}
  <div class=\"warn\">{warning}</div>
 </div></body></html>"""
         return html
@@ -702,6 +852,7 @@ class CustomPredictionService(BasePredictionService):
         whose JSON output, regenerated by the code that serves predict, is the stored result; the report is
         rendered from that output. A result this model would not have written raises ResultError.
 
+        A result stored by 6.1.0 has a `screening` and no `syntax.modelSum`, and gets the page of 6.1.0.
         A result stored by 6.0.7 has a `totalSource` and no `screening`, and gets the page of 6.0.7.
         A result stored by 6.0.6 or before has no `totalSource`: its total is the network's own, and its page is the one
         6.0.6 drew for it. A result stored by 6.0.0 to 6.0.4 carries their recommendation text; it is recognised by that
@@ -717,8 +868,9 @@ class CustomPredictionService(BasePredictionService):
                 CustomPredictionService._class_mapping = json.load(fp)
 
         service = cls()
-        form = SCREENED if "screening" in result["predictions"] else \
-            SUM if "totalSource" in result["predictions"] else OWN
+        stored, syntax = result["predictions"], result["predictions"].get("syntax")
+        form = SCALED if isinstance(syntax, dict) and "modelSum" in syntax else \
+            SCREENED if "screening" in stored else SUM if "totalSource" in stored else OWN
         first, beyond_predictions = None, None
         for preds in service._stored_candidates(result["predictions"]):
             current = service._recommendations(preds, form)
