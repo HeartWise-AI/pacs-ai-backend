@@ -50,12 +50,22 @@ CardioAgent):
   EchoAlign findings at the authors' released thresholds with the probability; measured values win when present.
   The percentage of a graded line sums the grades it names, e.g. "Moderate LV dilation (AI estimate, P(moderate or
   severe) 60 %)": the grade comes from the expected grade, so its own probability can be below that of a worse one.
+- Without a finding (0.1.11): "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
+  measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed, or
+  the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this report could
+  not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete`; the HTML page shows the same.
+  `noAbnormalityText` is null beside a finding.
+- `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
+  that time, byte for byte. A newer result without `measured` in the body is drawn from its stored
+  `structuredReport`: the page of the prediction, with its measured values and the patient sex.
+- An SR sent with a transesophageal study no longer turns `TEE_NOT_SUPPORTED` into `NO_VIDEO_CLIPS` (0.1.11).
 - `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
   (`measured` and `sex` optional).
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-22.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|

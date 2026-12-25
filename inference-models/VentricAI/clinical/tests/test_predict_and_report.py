@@ -241,3 +241,16 @@ def test_model_facts_present_for_viewer():
     info = _json.loads((_Path(__file__).resolve().parents[1] / "data" / "model_info.json").read_text())
     assert facts["en"]["Summary"]["Version"] == info["version"]
     assert "ECG result" not in _json.dumps(info)
+
+
+def test_clinical_model_never_shows_a_segment_count(client, served):
+    """The clinical logic.py still has the count sentence of angiogram 1.2.2, but reads no upstream result: it cannot be printed."""
+    if logic.STAGE != "noai":
+        pytest.skip("angiogram model")
+    segments = {s: {"prob_significant": 0.2, "display_state": "possible"} for s in spec.VESSELS}
+    upstream = {"jepa": {"modelId": "DeepCORO_JEPA", "modelVersion": "2.2.12", "jobId": "job-j", "completedAt": "2026-12-24T08:00:00-05:00",
+                         "result": {"predictions": {"n_videos": 6, "segments": segments}}}}
+    meta = {**form(), "upstreamResults": upstream}
+    assert _predict(client, "JSON", meta) == _predict(client, "JSON", form())
+    html = base64.b64decode(_predict(client, "HTML", meta)["htmlBase64"]).decode()
+    assert "of 17 segments" not in html and "possible" not in html and "flagged by the model" not in html

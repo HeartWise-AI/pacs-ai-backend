@@ -116,8 +116,8 @@ def test_html_report_is_structured_with_the_conclusion_last():
 def test_html_report_without_measured_values_says_so_and_still_concludes():
     html = HTMLParser.generate_detection_results({"report": er.build_report("PanEcho", panecho_result(), None, None)})
     assert "No echo SR measurements were available" in html
-    assert "No significant abnormality detected (measured + AI)" in html
-    assert "Aucune anomalie significative détectée (mesures + IA)" in html
+    assert "No significant abnormality detected (AI only)" in html
+    assert "Aucune anomalie significative détectée (IA seule)" in html
 
 
 def _heads():
@@ -154,3 +154,49 @@ def test_structured_report_never_fails_the_prediction(monkeypatch):
     svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
     monkeypatch.setattr(logic.echo_report, "build_report", lambda *a, **k: 1 / 0)
     assert svc.structured_report({}, {}, {}) is None
+
+
+def _answers(monkeypatch, measured):
+    """The JSON and HTML answers of one prediction with an RV finding, without the network."""
+    import asyncio
+    import base64
+    svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
+    heads = _heads()
+    selection = {"skipReason": None}
+    monkeypatch.setattr(svc, "_extract_dicoms", lambda request: [], raising=False)
+    monkeypatch.setattr(svc, "_prepare_dicoms_for_inference", lambda dicoms, meta: ([], selection), raising=False)
+    monkeypatch.setattr(svc, "_run_inference", lambda dicoms: heads, raising=False)
+    monkeypatch.setattr(svc, "_request_measured", lambda: measured, raising=False)
+
+    class Request:
+        additionalMetadata = None
+
+    data = asyncio.run(svc._json_output(Request()))
+    page = asyncio.run(svc._html_output(Request()))["htmlBase64"]
+    from utils.http_utils import JsonPredictionResponse
+    return JsonPredictionResponse(**data).model_dump(), base64.b64decode(page).decode("utf-8")
+
+
+def _raise(*args, **kwargs):
+    raise ValueError("broken")
+
+
+def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatch):
+    real = er.measured_findings
+    monkeypatch.setattr(er, "measured_findings", lambda measured, *a: real(None, *a) if measured is None else _raise())
+    data, page = _answers(monkeypatch, measured_result())
+    lines = er.conclusion_lines(data["structuredReport"], "fr")
+    assert any("Hypertrophie VG (estimation IA" in line for line in lines)
+    assert all(__import__("html").escape(line) in page for line in lines)
+    assert data["reportNotAssessed"] is None
+
+
+@pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False)])
+def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, complete):
+    monkeypatch.setattr(er, broken, _raise)
+    data, page = _answers(monkeypatch, measured_result())
+    assert data["structuredReport"] is None and data["reportNotAssessed"]["complete"] is complete
+    assert "Not assessed: this report could not interpret any result" in page
+    for lang, name in (("en", "LV hypertrophy"), ("fr", "Hypertrophie VG")):
+        assert any(name in item[lang] for item in data["reportNotAssessed"]["aiFlagged"]) and name in page
+    assert "No significant" not in page and "Aucune anomalie" not in page

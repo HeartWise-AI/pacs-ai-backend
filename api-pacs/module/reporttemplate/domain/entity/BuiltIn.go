@@ -44,22 +44,22 @@ func BuiltInTemplates() []Template {
 func diagnosticAngiography() *Content {
 	return &Content{
 		Questions: []Question{
-			{ID: "access", Label: Text{FR: "Voie d'abord", EN: "Access site"}, Options: []Option{
+			{ID: "access", Label: Text{FR: "Voie d'abord", EN: "Access site"}, Agreement: "f", Options: []Option{
 				pick("right-radial", "radiale droite", "right radial"),
 				pick("left-radial", "radiale gauche", "left radial"),
 				pick("right-femoral", "fémorale droite", "right femoral"),
 				pick("left-femoral", "fémorale gauche", "left femoral"),
 			}},
-			{ID: "complication", Label: Text{FR: "Complication", EN: "Complication"}, Options: []Option{
+			{ID: "complication", Label: Text{FR: "Complication", EN: "Complication"}, Agreement: "f", Options: []Option{
 				pick("none", "sans complication", "no complications"),
 			}},
-			{ID: "treatment", Label: Text{FR: "Recommandation", EN: "Recommendation"}, Options: []Option{
+			{ID: "treatment", Label: Text{FR: "Recommandation", EN: "Recommendation"}, Agreement: "f", Options: []Option{
 				pick("medical", "Traitement médical", "Medical treatment"),
 				pick("pci", "Intervention coronarienne percutanée (ICP)", "Percutaneous coronary intervention (PCI)"),
 				pick("cabg", "Pontage (PAC), à discuter en Heart Team", "CABG, for Heart Team discussion"),
 				pick("heart-team", "Discussion en Heart Team", "Heart Team discussion"),
 			}},
-			{ID: "antiplatelet", Label: Text{FR: "Traitement antiplaquettaire", EN: "Antiplatelet treatment"}, Options: []Option{
+			{ID: "antiplatelet", Label: Text{FR: "Traitement antiplaquettaire", EN: "Antiplatelet treatment"}, Agreement: "m", Options: []Option{
 				pick("asa", "AAS seul en attendant", "ASA alone for now"),
 				pick("asa-clopidogrel", "AAS et clopidogrel", "ASA and clopidogrel"),
 				pick("asa-ticagrelor", "AAS et ticagrélor", "ASA and ticagrelor"),

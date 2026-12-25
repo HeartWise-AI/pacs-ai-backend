@@ -203,11 +203,54 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
 """
 
 
+def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_note: Optional[str] = None) -> str:
+    """The page of ``echo_report.not_assessed``: the sentence, then what the AI flagged."""
+    lists = ""
+    if failed["aiFlagged"]:
+        for lang, title in (("en", "Flagged by the AI, not interpreted by this report"),
+                            ("fr", "Signalé par l'IA, non interprété par ce rapport")):
+            items = "".join(f"<li>{_e(item[lang])}</li>" for item in failed["aiFlagged"])
+            lists += f'<h3 lang="{lang}">{_e(title)}</h3><ul lang="{lang}">{items}</ul>'
+    if not failed["complete"]:
+        lists += ('<p>Some AI results could not be read: what the AI flagged may be incomplete here.<br><span lang="fr">'
+                  "Des résultats de l&#x27;IA n&#x27;ont pas pu être lus : la liste de ce que l&#x27;IA a signalé peut être "
+                  "incomplète.</span></p>")
+    extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Echocardiography report</title>
+<style>
+  body {{ font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 16px; background: #f8f9fa; color: #2c3e50; line-height: 1.5; }}
+  .report {{ max-width: 1000px; margin: 0 auto; background: #fff; border: 1px solid #e9ecef; border-radius: 10px; padding: 24px; }}
+  h1 {{ color: #2c6fbb; margin: 0 0 4px 0; font-size: 26px; }}
+  h3 {{ font-size: 17px; margin: 14px 0 6px 0; }}
+  .small {{ font-size: 12px; color: #5a6b7b; }}
+  .conclusion {{ background: #fff8e1; border: 2px solid #f0b429; border-radius: 8px; padding: 14px 16px; margin-top: 20px; }}
+</style>
+</head>
+<body>
+<div class="report">
+<h1>Echocardiography report{(' — ' + _e(model_label)) if model_label else ''}</h1>{extra}
+<section class="conclusion" id="conclusion">
+<p><strong>{_e(failed['text']['en'])}</strong><br><strong lang="fr">{_e(failed['text']['fr'])}</strong></p>
+{lists}
+</section>
+</div>
+</body>
+</html>
+"""
+
+
 class HTMLParser:
     @staticmethod
     def generate_detection_results(results: Dict[str, Any]) -> str:
         """HTML of a structured report. ``results['report']`` is an ``echo_report.build_report`` dict;
         without it the report is built from a PanEcho-shaped result (diagnosis/probability/asScreening)."""
+        if results.get("notAssessed") is not None:
+            return render_not_assessed(results["notAssessed"], results.get("modelLabel", ""), results.get("extraNote"))
         report = results.get("report")
         if report is None:
             report = echo_report.build_report(

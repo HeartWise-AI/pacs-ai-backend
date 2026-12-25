@@ -70,7 +70,8 @@ func TestASkippedQuestionIsNotAnOpenOne(t *testing.T) {
 	require.Equal(t, SentenceToComplete, open.Sections[0].Sentences[0].State)
 	skipped := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"access": {Option: "right-radial"},
 		"complication": {Skipped: true}, "treatment": {Skipped: true}, "antiplatelet": {Skipped: true}})
-	require.Equal(t, "Coronarographie par voie radiale droite, non précisé", skipped.Sections[0].Sentences[0].Text.FR)
+	require.Equal(t, Text{FR: "Coronarographie par voie radiale droite, complication non précisée",
+		EN: "Coronary angiography, right radial, complication not specified"}, skipped.Sections[0].Sentences[0].Text)
 	for _, section := range skipped.Sections {
 		for _, sentence := range section.Sentences {
 			require.NotEqual(t, SentenceToComplete, sentence.State, sentence.Text.FR)
@@ -80,9 +81,68 @@ func TestASkippedQuestionIsNotAnOpenOne(t *testing.T) {
 	require.Equal(t, "not_specified", skipped.Sections[3].Sentences[0].State)
 	// Alone on its line, it says what was not specified.
 	require.Equal(t, "Recommandation", skipped.Sections[3].Sentences[0].Label.FR)
+	require.Equal(t, "non précisée", skipped.Sections[3].Sentences[0].Text.FR)
+	require.Equal(t, "Traitement antiplaquettaire", skipped.Sections[3].Sentences[1].Label.FR)
+	require.Equal(t, "non précisé", skipped.Sections[3].Sentences[1].Text.FR)
 	require.Equal(t, "Recommendation", open.Sections[3].Sentences[0].Label.EN)
 	answered := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"treatment": {Option: "medical"}})
 	require.Nil(t, answered.Sections[3].Sentences[0].Label)
+}
+
+// Inside a sentence, a skipped answer says which one it is, with its gender and number.
+func TestASkippedAnswerInASentenceNamesItsQuestion(t *testing.T) {
+	template, _ := BuiltInTemplate("builtin-coro")
+	both := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"access": {Skipped: true}, "complication": {Skipped: true}})
+	sentence := both.Sections[0].Sentences[0]
+	require.Equal(t, Text{FR: "Coronarographie par voie d'abord non précisée, complication non précisée",
+		EN: "Coronary angiography, access site not specified, complication not specified"}, sentence.Text)
+	require.Equal(t, SentenceNotSpecified, sentence.State)
+
+	for _, asked := range []struct{ label, agreement, before, want string }{
+		{"Voie", "f", "Coronarographie, ", "Coronarographie, voie non précisée"},
+		{"Voies d'abord", "fp", "Coronarographie, ", "Coronarographie, voies d'abord non précisées"},
+		{"Stents", "mp", "ICP, ", "ICP, stents non précisés"},
+		{"ICP", "f", "Conduite : ", "Conduite : ICP non précisée"},
+		{"Voie d'abord", "f", "", "Voie d'abord non précisée, fin"},
+		// The user's own question: its gender is not known.
+		{"Voie d'abord", "", "Coronarographie ", "Coronarographie (Voie d'abord : non précisé)"},
+	} {
+		items := []Item{{Type: ItemQuestion, Question: "q"}}
+		if asked.before == "" {
+			items = append(items, said(", fin", ", end"))
+		} else {
+			items = append([]Item{said(asked.before, asked.before)}, items...)
+		}
+		content := Content{Sections: []Section{{ID: "s", Title: text("Procédure"), Content: items}},
+			Questions: []Question{{ID: "q", Label: text(asked.label), Agreement: asked.agreement}}}
+		require.NoError(t, content.Validate())
+		require.Equal(t, asked.want, content.Render(nil, map[string]Answer{"q": {Skipped: true}}).Sections[0].Sentences[0].Text.FR)
+	}
+	wrong := Content{Questions: []Question{{ID: "q", Label: text("Voie"), Agreement: "x"}}}
+	require.Error(t, wrong.Validate())
+}
+
+// "This sum has not been evaluated" belongs to the score and to its category: a report says it once.
+func TestARemarkOfSeveralElementsIsSaidOnce(t *testing.T) {
+	remark := Text{FR: "Cette somme n'a pas été évaluée.", EN: "This sum has not been evaluated."}
+	score, band := value("score", "Score : ~18,9 points. "+remark.FR, "Score: ~18.9 points. "+remark.EN),
+		value("band", "Score : faible (1 à 22) ; dépistage : positif. "+remark.FR, "Score: low (1-22); screening: positive. "+remark.EN)
+	score.OncePerReport, band.OncePerReport = []Text{remark}, []Text{remark}
+	said := func(ids ...string) []string {
+		content := Content{Sections: []Section{}}
+		for _, id := range ids {
+			content.Sections = append(content.Sections, Section{ID: "s-" + id, Title: text("Titre"), Content: []Item{item(id)}})
+		}
+		out := []string{}
+		for _, section := range content.Render([]Fact{score, band}, nil).Sections {
+			out = append(out, section.Sentences[0].Text.FR)
+		}
+		return out
+	}
+	full, short := "faible (1 à 22) ; dépistage : positif. Cette somme n'a pas été évaluée", "faible (1 à 22) ; dépistage : positif"
+	require.Equal(t, []string{"~18,9 points. Cette somme n'a pas été évaluée", short}, said("score", "band"))
+	require.Equal(t, []string{full}, said("band"), "alone, it keeps the remark")
+	require.Equal(t, []string{full, "~18,9 points"}, said("band", "score"), "the first of the report says it")
 }
 
 // A section that depends on something nobody decided is said to be left out.

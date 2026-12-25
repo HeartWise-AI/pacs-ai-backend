@@ -25,30 +25,42 @@ is abnormal: "severe by predicted FFR 0.76 and iFR 0.82 (prox and mid LAD;
 probability abnormal ~70% and ~90%)", probabilities to the nearest 10%; the schema labels and the segment table also show each % rounded to the nearest 10 ("~70%").
 Results stored with fr1 or fr2 keep their text.
 
-Rules fr6 (DeepCORO-JEPA 2.2.10) replace the words of the table above by one scale, on the exact `display_pct`. Each
+Rules fr7 (DeepCORO-JEPA 2.2.11) replace the words of the table above by one scale, on the exact `display_pct`. Each
 displayed segment carries its word in `display_severity` (see `severity`):
 
     normal             0%, not flagged
     mild               1-29%, and a flagged lesion shown 0%     mild · légère
-    mild_to_moderate   30-49%                                   mild to moderate · légère à modérée
+    mild_to_moderate   30-49%; left main 30-44%                 mild to moderate · légère à modérée
     moderate           50-69%, not for the left main            moderate · modérée
-    severe             70-89%; left main 50-89%                 severe · sévère; left main 50-69%: significant · significatif
+    severe             70-89%; left main 45-89%                 severe · sévère
     critical           90-99%                                   critical · critique
     occluded           shown 100% occluded                      occluded · occluse
 
 The number printed next to the word is the nearest 10, unless that is the first number of the next word; then it is the
-multiple of 5 below that limit (`rounded_in_band`): 47% reads "~45%", 88% "~85%", 99% "~95%". A flagged lesion shown below
-70% (left main 50%) reads like any other and keeps a flag, "mid LCx mild to moderate ~40% (flagged by the model, to
+multiple of 5 below that limit (`rounded_in_band`): 47% reads "~45%", 88% "~85%", 99% "~95%". The limits of the
+left main are 30, 45 and 90: 44% reads "mild to moderate ~40%", 45-54% "severe ~50%". A flagged lesion shown below
+70% (left main 45%) reads like any other and keeps a flag, "mid LCx mild to moderate ~40% (flagged by the model, to
 verify)"; its mark in the stored result is `display_state` possible. A segment from 30% is named, below 30% it is summed
 up as before unless it is flagged.
 
-Rules fr6 also take the predicted FFR/iFR off the LAD line, whose words and colour are now those of the stenoses only, like
+The left main counts as severe from 45% (owner decision, 2026-12-24), flagged or not: `with_severity` also writes its
+`display_state` severe. This is a rule of the reading. The label of `prob_significant` and of `p_severe_calibrated` for the left
+main is still a stenosis of 50% or more, and so is its severe display threshold (display_calibration.py).
+
+Rules fr7 also take the predicted FFR/iFR off the LAD line, whose words and colour are now those of the stenoses only, like
 the other vessels. It becomes a statement of its own, `physiology` (see `physiology_statement`), printed after the vessel lines, amber when abnormal: "Predicted physiology (LAD): predicted
 FFR 0.76 and iFR 0.82 abnormal (prox and mid LAD; probability abnormal ~70% and ~90%)". It is abnormal when either index
 is, as before; it is also given when it is not abnormal, and left out without FFR/iFR outputs or without a left run. It is
 not one of the `lines`, so it does not count as a vessel or in the worst colour.
 
-Rules fr4 (never released) and fr5 (2.2.9, merged but never deployed) are not accepted: no stored result has them.
+Rules fr8 (2.2.12) write the same reading as fr7. They change the words around it: a flagged lesion below the limit is named in
+the legend, the hover texts, the segment detail, the method and the diagnosis by the word of its % and "flagged by the model, to
+verify" (`flagged_words`), where fr7 still said "possible significant lesion". French gender: in the reading the words agree with
+the segment, the subject of the sentence ("tronc commun léger ~25 % (signalé …)"); everywhere else they qualify the stenosis and
+are feminine for every segment ("Légère (signalée …)"). A flagged lesion without a % reads "flagged by the model, to verify".
+
+Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
+never deployed, are not accepted: no stored result has them.
 
 Calcification and thrombus flags are added in brackets to a listed segment. Main-vessel segments read proximal to
 distal, joined by "then"; branches with the same phrase are merged ("D1, D2 mild to moderate ~20%"). No probability
@@ -63,11 +75,14 @@ from __future__ import annotations
 
 import math
 
-RULES = "fr3"  # version of these rules when a container does not name one (DeepCORO-CLIP generic); stored with the text
-# fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr6: 2.2.10, stenosis scale, FFR/iFR on its own line
-KNOWN_RULES = ("fr1", "fr2", "fr3", "fr6")
-PHYSIOLOGY_RULES = ("fr6",)  # rules under which the predicted FFR/iFR is a statement of its own
-SEVERITY_RULES = ("fr6",)  # rules under which each displayed segment has a `display_severity`
+RULES = "fr3"  # version of these rules when a result does not name one (DeepCORO-CLIP generic 1.2.1 or earlier); stored with the text
+# fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr7: 2.2.11, stenosis scale, left main severe from 45%,
+# FFR/iFR on its own line; fr8: 2.2.12, same reading, no "possible significant lesion" around it
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7", "fr8")
+PHYSIOLOGY_RULES = ("fr7", "fr8")  # rules under which the predicted FFR/iFR is a statement of its own
+SEVERITY_RULES = ("fr7", "fr8")  # rules under which each displayed segment has a `display_severity`
+FLAG_WORDS_RULES = ("fr8",)  # rules under which every text names a possible lesion by `flagged_words`
+LEFT_MAIN_SEVERE_FROM = 45  # %, under SEVERITY_RULES; 50 before
 BANDS = ("green", "grey", "yellow", "red")
 
 # (key, EN line label, FR line label, main segments proximal to distal, branches)
@@ -103,14 +118,16 @@ WORDS = {
 }
 TAGS = {"calcif": ("calcified", ("calcifiée", "calcifiées", "calcifié")), "thrombus": ("thrombus", ("thrombus",) * 3)}
 FLAGGED = ("flagged by the model, to verify", ("signalée par le modèle, à vérifier", "signalées par le modèle, à vérifier",
-                                               "signalé par le modèle, à vérifier"))  # fr6, a possible lesion
+                                               "signalé par le modèle, à vérifier"))  # fr7, a possible lesion
+WORDS["flagged"] = FLAGGED  # fr8, a possible lesion without a usable %
 # table category of each phrase key (EN · FR), also for the mild and normal segments the final reading leaves out
 CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critique"),
             "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
             "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "mild_named": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
-            "possible": ("Possible lesion", "Lésion possible"), "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
+            "possible": ("Possible lesion", "Lésion possible"), "flagged": ("Flagged", "Signalée"),
+            "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
 # a lesion call named in the vessel line (`calls`)
 CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
          "calcif": ("calcification flag", "calcification signalée")}
@@ -122,20 +139,26 @@ def rounded(pct: float) -> int:
 
 
 def scale(segment: str) -> tuple:
-    """fr6: (first %, `display_severity`) of each word of a segment that is neither normal nor occluded. The left main is
-    severe from 50%, with the words "significant" below 70% and "severe" from 70%."""
-    return (1, "mild"), (30, "mild_to_moderate"), (50, "severe" if segment == "left_main" else "moderate"), (70, "severe"), (90, "critical")
+    """fr7: (first %, `display_severity`) of each word of a segment that is neither normal nor occluded."""
+    if segment == "left_main":
+        return (1, "mild"), (30, "mild_to_moderate"), (LEFT_MAIN_SEVERE_FROM, "severe"), (90, "critical")
+    return (1, "mild"), (30, "mild_to_moderate"), (50, "moderate"), (70, "severe"), (90, "critical")
+
+
+def left_main_severe_from(rules: str | None) -> int:
+    """The % from which the left main counts as severe in a result with these rules."""
+    return LEFT_MAIN_SEVERE_FROM if rules in SEVERITY_RULES else 50
 
 
 def rounded_in_band(pct: int, segment: str) -> int:
-    """fr6: nearest 10 (half up, at least 10), or the multiple of 5 below the next limit when that would reach it."""
+    """fr7: nearest 10 (half up, at least 10), or the multiple of 5 below the next limit when that would reach it."""
     limit = min([first for first, _ in scale(segment) if first > max(pct, 1)], default=100)
     n = max(int(math.floor(pct / 10 + 0.5)) * 10, 10)
     return n if n < limit else limit - 5
 
 
 def rounded_pct(v: dict, segment: str) -> int:
-    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70. From fr6
+    """`rounded` of the shown %; 65 for a `below_severe` segment that the nearest 10 would show as 70. From fr7
     `rounded_in_band`."""
     if "display_severity" in v:
         return rounded_in_band(int(v["display_pct"]), segment)
@@ -145,7 +168,7 @@ def rounded_pct(v: dict, segment: str) -> int:
 
 def rounded_text(v: dict, segment: str, lang: str | None = None) -> str:
     """The shown % as the report labels and table give it from fr3 (2.2.6): nearest 10 with "~" ("~70%"),
-    "100%" when occluded, "0%" when shown 0% (from fr6 "~10%" for a possible lesion, as in the reading)."""
+    "100%" when occluded, "0%" when shown 0% (from fr7 "~10%" for a possible lesion, as in the reading)."""
     text = "100" if is_occluded(v) else "0" if reads_normal(v) else f"~{rounded_pct(v, segment)}"
     return f"{text}\u00a0%" if lang == "fr" else f"{text}%"
 
@@ -155,12 +178,12 @@ def is_occluded(v: dict) -> bool:
 
 
 def reads_normal(v: dict) -> bool:
-    """Shown 0%; from fr6 a possible lesion shown 0% is not normal, it reads mild."""
+    """Shown 0%; from fr7 a possible lesion shown 0% is not normal, it reads mild."""
     return not int(v["display_pct"]) and v.get("display_severity", "normal") == "normal"
 
 
 def severity(v: dict, segment: str) -> str | None:
-    """`display_severity` of a displayed segment (fr6, see the module table); None without a usable %."""
+    """`display_severity` of a displayed segment (fr7, see the module table); None without a usable %."""
     if is_occluded(v):
         return "occluded"
     if v["display_pct"] is None:
@@ -172,10 +195,13 @@ def severity(v: dict, segment: str) -> str | None:
 
 
 def with_severity(segments: dict, rules: str) -> dict:
-    """The displayed segments with the `display_severity` of `rules`; without it for rules that have none."""
+    """The displayed segments with the `display_severity` of `rules`; without it for rules that have none. A segment whose
+    word is severe or more has the state severe (the left main from 45%, where the display calibration says 50%)."""
     out = {g: {k: x for k, x in v.items() if k != "display_severity"} for g, v in segments.items()}
     if rules in SEVERITY_RULES:
         out = {g: {**v, "display_severity": word} if (word := severity(v, g)) else v for g, v in out.items()}
+        out = {g: {**v, "display_state": "severe"} if v.get("display_severity") in ("severe", "critical", "occluded") else v
+               for g, v in out.items()}
     return out
 
 
@@ -187,10 +213,9 @@ def phrase_key(v: dict, segment: str) -> str:
     pct = int(v["display_pct"])
     if is_occluded(v):
         return "occluded"
-    if "display_severity" in v:  # fr6: a mild lesion is named only when it is flagged
+    if "display_severity" in v:  # fr7: a mild lesion is named only when it is flagged
         word = v["display_severity"]
-        return ("mild_named" if word == "mild" and state == "possible" else "mild_moderate" if word == "mild_to_moderate" else
-                "significant" if word == "severe" and segment == "left_main" and pct < 70 else word)
+        return ("mild_named" if word == "mild" and state == "possible" else "mild_moderate" if word == "mild_to_moderate" else word)
     if state == "severe":
         return "critical" if pct >= 90 else "significant" if segment == "left_main" and pct < 70 else "severe"
     if state == "possible":
@@ -199,7 +224,7 @@ def phrase_key(v: dict, segment: str) -> str:
 
 
 def band(v: dict, segment: str) -> str:
-    """green: shown 0% and not flagged; grey: no % and not flagged; red: severe (>= 70%, left main >= 50%) or occluded;
+    """green: shown 0% and not flagged; grey: no % and not flagged; red: severe (>= 70%, left main >= 50%, from fr7 45%) or occluded;
     yellow: the rest."""
     if v.get("display_state") == "severe" or is_occluded(v):
         return "red"
@@ -208,13 +233,18 @@ def band(v: dict, segment: str) -> str:
     return "green" if not v["display_pct"] and v.get("display_state") != "possible" else "yellow"
 
 
-def category(v: dict, segment: str) -> tuple[str, str]:
-    return CATEGORY[phrase_key(v, segment)]
+def flag_key(key: str, flag_words: bool) -> str:
+    """fr8 (`flag_words`): the phrase of a possible lesion without a usable % is "flagged"."""
+    return "flagged" if flag_words and key == "possible" else key
+
+
+def category(v: dict, segment: str, flag_words: bool = False) -> tuple[str, str]:
+    return CATEGORY[flag_key(phrase_key(v, segment), flag_words)]
 
 
 def _value(v: dict, key: str, segment: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
-    if key in ("occluded", "possible"):
+    if key in ("occluded", "possible", "flagged"):
         return "", ""
     n = rounded_pct(v, segment)
     return f" ~{n}%", f" ~{n} %"
@@ -229,9 +259,18 @@ def _tags(v: dict, key: str, fr_form: int) -> tuple[str, str]:
         if v.get(k):
             en.append(t_en), fr.append(t_fr[fr_form])
     en, fr = [", ".join(en)] if en else [], [", ".join(fr)] if fr else []
-    if "display_severity" in v and v.get("display_state") == "possible":  # fr6
+    if "display_severity" in v and v.get("display_state") == "possible":  # fr7
         en.append(FLAGGED[0]), fr.append(FLAGGED[1][fr_form])
     return f" ({'; '.join(en)})" if en else "", f" ({' ; '.join(fr)})" if fr else ""
+
+
+def flagged_words(v: dict, segment: str) -> tuple[str, str]:
+    """fr8, a possible lesion outside the reading: ("mild to moderate (flagged by the model, to verify)", "légère à modérée
+    (signalée par le modèle, à vérifier)"), feminine for every segment; the flag alone without a usable %."""
+    if v["display_pct"] is None:
+        return FLAGGED[0], FLAGGED[1][0]
+    en, french = WORDS[phrase_key(v, segment)]
+    return f"{en} ({FLAGGED[0]})", f"{french[0]} ({FLAGGED[1][0]})"
 
 
 def _item(names: list, v: dict, key: str) -> tuple[str, str]:
@@ -255,14 +294,16 @@ def calls_text(segs: dict, names: list) -> tuple[str, str]:
             " ; ".join(f"{fr} : {', '.join(NAME_FR[g] for g in gs)}" for (_, fr), gs in hit if gs))
 
 
-def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False) -> tuple[str, str, str]:
-    """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read."""
+def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False,
+                flag_words: bool = False) -> tuple[str, str, str]:
+    """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read;
+    `flag_words`: see `flag_key`."""
     present = [g for g in (*main, *branches) if g in segs]
     if not present:
         if any(g in not_imaged for g in (*main, *branches)):
             return "not imaged", "non imagé" if masculine else "non imagée", "grey"
         return "not shown", "non affiché" if masculine else "non affichée", "grey"
-    keys = {g: phrase_key(segs[g], g) for g in present}
+    keys = {g: flag_key(phrase_key(segs[g], g), flag_words) for g in present}
     listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal", "not_flagged")]
     mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
@@ -339,7 +380,7 @@ NAME_INDEX = {"ffr": "FFR", "ifr": "iFR"}
 
 
 def physiology_statement(phys: dict | None) -> dict | None:
-    """fr6: {"label_en", "label_fr", "call": "abnormal" / "not_abnormal", "band": "yellow" / "", "values": {"ffr", "ifr":
+    """fr7: {"label_en", "label_fr", "call": "abnormal" / "not_abnormal", "band": "yellow" / "", "values": {"ffr", "ifr":
     {"value", "abnormal", "abnormal_prob"}}, "text": {"en", "fr"}}; None without outputs or when not assessed. Only the
     indices the result has. The call is
     abnormal when either index is (`ffr_abnormal`, `ifr_abnormal`: probability above its threshold, not the value)."""
@@ -373,7 +414,7 @@ def physiology_statement(phys: dict | None) -> dict | None:
 
 
 def printed_lines(reading: dict) -> list[dict]:
-    """The lines to print: the stored `lines`, with the physiology statement (fr6) after the vessels."""
+    """The lines to print: the stored `lines`, with the physiology statement (fr7) after the vessels."""
     lines, phys = list(reading["lines"]), reading.get("physiology")
     if phys:
         at = next((i for i, x in enumerate(lines) if x["vessel"] == "dominance"), len(lines))
@@ -396,7 +437,7 @@ def dominance_line(dom: dict | None) -> tuple[str, str]:
 
 def final_reading(preds: dict, rules: str = RULES) -> dict:
     """{"rules", "lines": [{"vessel", "label_en", "label_fr", "en", "fr", "band"}], "en", "fr"} for a result with
-    display states (2.2.3 fields), and from fr6 "physiology" when there is one (`physiology_statement`). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
+    display states (2.2.3 fields), and from fr7 "physiology" when there is one (`physiology_statement`). Leaves out the posterior LV branch, unsupported and not-assessed segments."""
     hidden = {"lvp"} | set(preds.get("unsupported_segments") or ())
     raw = preds["segments"]
     not_imaged = {g for g, v in raw.items() if v.get("assessed") is False}
@@ -410,7 +451,8 @@ def final_reading(preds: dict, rules: str = RULES) -> dict:
             branches = (*branches, *DOMINANT_BRANCHES)
         elif left and key == "rca":
             branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
-        en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main")
+        en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main",
+                                     flag_words=rules in FLAG_WORDS_RULES)
         if key == "lad" and rules not in ("fr1", *PHYSIOLOGY_RULES) and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
             en, fr, colour = f"{phys[0]}; {en}", f"{phys[1]} ; {fr}", "red"
         lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})

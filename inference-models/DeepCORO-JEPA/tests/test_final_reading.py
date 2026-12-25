@@ -92,7 +92,7 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr6" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr8" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
     assert "LAD: mid LAD " in reading["en"] and "D2 mild ~20% (flagged by the model, to verify)" in reading["en"]
@@ -205,7 +205,7 @@ def test_the_compact_report():
     assert labels and not any("chance" in x.split("</title>")[1] or ">P " in x for x in labels)
     assert "chance ≥70%" in html  # still in the hover text and the collapsed section
     head = html.split("<details")[0]
-    assert "P(significant)" not in head.split("<svg")[0] and "Possible significant lesion" in head
+    assert "P(significant)" not in head.split("<svg")[0] and "Flagged by the model, to verify" in head and "Possible significant lesion" not in head
     assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild · Légère" in head and ">Flagged</span>" in head
     assert SERVICE.diagnosis_text(preds).startswith("Final reading: Left main: no significant disease.")
     assert SERVICE.recommendations(preds)["en"].startswith("Research model, not for clinical decisions.")
