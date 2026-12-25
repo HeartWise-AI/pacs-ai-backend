@@ -170,6 +170,20 @@ def test_an_occluded_left_main_label_is_clear_of_the_next_one(lang):
     assert len(boxes) == 17 and overlapping(boxes) == []
 
 
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_label_of_an_occluded_segment_is_clear_of_the_others(lang):
+    """Each segment occluded in turn, with a right and a left dominance; then the distal RCA with every other one."""
+    segments = [g for g in SEGMENT_NAMES if g != "lvp"]
+    cases = [{g: (100, "severe")} for g in segments] + [{"dist_rca": (100, "severe"), g: (100, "severe")} for g in segments if g != "dist_rca"]
+    for tag in ("acute/other", "CTO"):
+        for case in cases:
+            preds = study(case)
+            for g in case:
+                preds["segments"][g].update({"occlusion_tag": tag, "cto": tag == "CTO"})
+            boxes = label_boxes(page(preds, lang))
+            assert len(boxes) == 17 and overlapping(boxes) == [], (case, tag)
+
+
 def test_the_model_facts_describe_the_drawing_and_use_the_words_of_the_report():
     root = Path(__file__).resolve().parents[1]
     facts = json.loads((root / "data/model_facts.json").read_text(encoding="utf-8"))["en"]

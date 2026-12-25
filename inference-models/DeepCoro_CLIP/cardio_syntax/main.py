@@ -6,7 +6,6 @@ import signal
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
@@ -15,7 +14,7 @@ from utils.model_lifecycle import (
     install_model_lifecycle_routes,
     records_model_activity,
 )
-from utils.private_log import error_kind
+from utils.private_log import error_kind, install_private_errors
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse,
@@ -49,6 +48,8 @@ app = FastAPI(
     docs_url=None,  # Disable default docs
     redoc_url=None,  # Disable default redoc
 )
+
+install_private_errors(app)
 
 PredictionService = CustomPredictionService()
 
@@ -87,14 +88,6 @@ async def update_last_request_time(request: Request, call_next):
     if records_model_activity(request.url.path):
         last_request_time = datetime.now(tz=timezone.utc)
     return await call_next(request)
-
-
-@app.exception_handler(RequestValidationError)
-async def invalid_request(request: Request, error: RequestValidationError):
-    """422 with the kinds of the errors only: the default answer repeats the values of the request."""
-    kinds = sorted({str(x.get("type")) for x in error.errors()})
-    return HTTPResponse(status=422, success=False, message=f"Invalid request: {', '.join(kinds)}",
-                        error_code="INVALID_REQUEST").to_response()
 
 
 @app.post("/inference/predict")

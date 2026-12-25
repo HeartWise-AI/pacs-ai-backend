@@ -95,17 +95,21 @@ result and open each other's.
 
 ## Container log
 
-The log has counts, shapes, the labels of the run filter and the type and place of an error (`utils/private_log.py`), never a DICOM
-value, a UID or a part of the request. `tests/test_private_logs.py` runs every path with invented identifiers and looks for them in the
-output. Runs are numbered in the order received by the filter, then in time order among the runs it kept.
+The log has counts, shapes, the labels of the run filter and the type and place of an error or a warning, never its text, a DICOM value,
+a UID or a part of the request. `utils/private_log.py` does this for the whole process, libraries included; the access log has no
+query string. `tests/test_private_logs.py` and
+`../../tests/private_log_suite.py` (shared with the other models that use it) run every path with invented identifiers, also in a served
+process, and look for them in both. Runs are numbered in the order received by the filter, then in time order among the runs it kept.
 
 An error answer has a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the request. A
-request of another shape is answered 422 `INVALID_REQUEST`, and `/inference/render-report` names the bad field, not its value.
+request of another shape is answered 422 `INVALID_REQUEST`, an exception anywhere else 500 `PROCESSING_ERROR`, and `/inference/render-report` names the bad field, not its value.
 
 ## Changelog
 
 - 1.2.3: the JSON result, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page and the log change.
   - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.
+  - Warnings and log records of libraries are printed without their text, and the access log without the query string.
+  - HTML mode skips an instance it cannot read, as JSON mode does (500 for the whole study before), and answers a request without images.
   - Error answers: a fixed message with the type of the error, no longer its text; a request of another shape is answered 422
     `INVALID_REQUEST` instead of the default answer, which repeats the values sent; an unsupported output mode is answered 400 (500 before).
   - The shown %, word, colour and state follow the estimate as printed, with one decimal. They change only within 0.05 below a whole
@@ -113,7 +117,7 @@ request of another shape is answered 422 `INVALID_REQUEST`, and `/inference/rend
     "70.0%"; it reads "severe ~70%" in red. A flagged 99.96 reads occluded instead of "critical ~95%".
   - The notes, legend and method details say which % decides: the one shown. "(occluded)" · "(occluse)" is on the schema label, and
     the tag of the segment detail is "Occluded" · "Occluse". An estimate printed next to a segment without a % has one decimal
-    ("est. 85.0%", "est. 85%" before).
+    ("est. 85.0%", "est. 85%" before), the posterior LV branch included.
   - French page: "sténose affichée 48 %" and "Occluse" ("affiché 48 %" and "Occlus" before).
   - A result stored by 1.2.2 is redrawn with these corrections. One stored by 1.2.1 or earlier renders as before, except that the label
     "Tronc commun · possible" of the French page no longer covers the start of the next label.

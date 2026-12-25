@@ -81,13 +81,9 @@ class BasePredictionService:
         # Dynamically construct handler method name and call it
         handler_method_name = f"_handle_{output_mode.lower()}_output"
 
-        try:
-            handler = getattr(self, handler_method_name)
-            result = await handler(request)
-            return True, result
-        except AttributeError as e:
-            # Handler method doesn't exist
-            print(f"Error processing {output_mode} output: {error_kind(e)}")
+        handler = getattr(self, handler_method_name, None)
+        if handler is None:
+            print(f"No handler for {output_mode} output")
             return False, HTTPResponse(
                 status=501,
                 success=False,
@@ -100,6 +96,9 @@ class BasePredictionService:
                     "modelInfo": self.__class__.get_model_info(),
                 },
             ).to_response()
+
+        try:
+            return True, await handler(request)
         except NotImplementedError:
             return False, HTTPResponse(
                 status=501,

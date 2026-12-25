@@ -57,19 +57,23 @@ The served weights are the ones exported from the checkpoint of that training ru
 | French words for an occlusion | Occlus · 100 % (occlus) | Occluse · 100 % (occluse) |
 | Method details, next to the final reading rules | is marked as flagged, to verify | keeps its word, followed by "flagged by the model, to verify" · garde son mot, suivi de « signalée par le modèle, à vérifier » |
 | Schema, occluded left main | its label could cover the start of the label of the proximal LAD | the labels are apart |
+| Schema, occluded distal RCA (right dominance) | its label covered the start of the label of the posterolateral branch | the labels are apart |
 
 - **A flagged segment without a shown %** (this model never stores one; DeepCoro_CLIP generic, which uses the same drawing, does): the
   hover text of its "–" in the segment detail starts with the flag, and the label "Tronc commun · signalée" is clear of the next one.
 - **Model facts:** the drawing served now and the one kept for results without a final reading are described apart.
-- **Container log:** an error is logged by its type and place (`utils/private_log.py`), without its text, which could repeat a DICOM
-  value. Warnings of pydicom, which can repeat one too, are not printed. `tests/test_private_logs.py` runs every path with invented
-  identifiers and looks for them in the output.
+- **Container log** (`utils/private_log.py`, which covers the whole process): an error is logged by its type and place, without its text,
+  which could repeat a DICOM value. The same holds for a warning of any library, a log record that does not come from this code or
+  from uvicorn, and an error nothing caught. The access log of uvicorn has no query string, and nginx keeps none. The tests
+  (`tests/test_private_logs.py`, `../tests/private_log_suite.py`) run every path with invented identifiers, also in a served process,
+  and look for them in the output.
 - **Error answers** carry a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the
   request: `PROCESSING_ERROR`, `MODEL_ERROR`, `UNSUPPORTED_OUTPUT_MODE` (the mode asked for is no longer repeated) and, for a request
-  of another shape, 422 `INVALID_REQUEST` instead of the default answer, which repeats the values sent. `/inference/render-report`
+  of another shape, 422 `INVALID_REQUEST` instead of the default answer, which repeats the values sent. An exception outside
+  the prediction (middleware, dependency, body) gets the same 500. An `AttributeError` of the code is a `PROCESSING_ERROR`, no longer a 501. `/inference/render-report`
   names the first bad field, never a key it does not know.
 - `models/deepcoro_model/integrated_study.py` (offline) prints its progress without the study UID; a video that is missing or
-  unreadable is reported without its path.
+  unreadable is reported without its path, and OpenCV and FFmpeg, which print it, are silenced.
 - Results stored by 2.2.11 (fr7) and earlier render byte for byte as before. No `provenance.sameOutputsAs`: the log lines are inside
   functions of `logic.py` that use the network, which the release check does not accept as unchanged.
 

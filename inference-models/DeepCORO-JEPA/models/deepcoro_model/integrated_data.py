@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
+os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"  # quiet: FFmpeg, like OpenCV (setLogLevel below), prints the path of a file it cannot open
 import cv2
 from typing import Sequence
 import numpy as np
 import torch
 from torch.utils.data import Dataset
+
+cv2.setLogLevel(0)  # OpenCV prints the path of a file it cannot open, and the paths of a study hold its UID
 
 ARCADE_ROOT = Path("/media/data1/datasets/DeepCoro_CLIP/arcade/syntax")
 

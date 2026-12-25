@@ -1,7 +1,6 @@
 import base64
 import json
 import os
-import pprint
 import tempfile
 
 import cv2 as cv
@@ -10,7 +9,7 @@ import pydicom
 import torch
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
-from coronary_report import say
+from coronary_report import printed_estimate, say
 from report_html import render_report, unread_page
 from report_input import (FINAL_READING_RULES, NO_DIAGNOSTIC_RUN_EN, NO_DIAGNOSTIC_RUN_FR, NO_DIAGNOSTIC_RUN_RESULT,
                           NO_VIDEO_RESULT, UNREAD_RESULT, ResultError, checked_predictions, reading_rules)
@@ -318,7 +317,7 @@ class CustomPredictionService(BasePredictionService):
             stenosis_status = data.get('diagnosis_stenosis')
             if stenosis_status == 'blocked':
                 regression = data.get('regression')
-                parts.append(f"stenosis: blocked ({regression:.1f}%)")
+                parts.append(f"stenosis: blocked ({printed_estimate(regression):.1f}%)")
             else:
                 parts.append(f"stenosis: {stenosis_status}")
             
@@ -563,12 +562,26 @@ class CustomPredictionService(BasePredictionService):
         print(f"VasoVision run filter: kept {len(kept)} of {len(dicoms)} runs")
         return kept
 
-    async def _handle_html_output(self, request: PredictRequest):        
+    def _decode_dicoms(self, images: dict) -> list[pydicom.Dataset]:
+        """The readable instances of `seriesInstanceImages`, in the order received; the others are skipped."""
         dicoms = []
-        for series_number in request.seriesInstanceImages:
-            for instance_number in request.seriesInstanceImages[series_number]:
-                dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                dicoms.append(read_dicom(base64.b64decode(dicom_base64)))
+        for instances in images.values():
+            for dicom_base64 in instances.values():
+                try:
+                    if not self._is_valid_base64(dicom_base64):
+                        print("Skipped an instance: invalid base64 string")
+                        continue
+                    dicom_data = base64.b64decode(dicom_base64)
+                    if not self._is_valid_dicom(dicom_data):
+                        print("Skipped an instance: invalid DICOM data")
+                        continue
+                    dicoms.append(read_dicom(dicom_data))
+                except Exception as e:
+                    print(f"Skipped an instance: {error_kind(e)}")
+        return dicoms
+
+    async def _handle_html_output(self, request: PredictRequest):
+        dicoms = self._decode_dicoms(request.seriesInstanceImages or {})
 
         dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
@@ -614,33 +627,8 @@ class CustomPredictionService(BasePredictionService):
                 "presentable": True}
 
     async def _handle_json_output(self, request: PredictRequest):
-        dicoms = []
-
         try:
-            for series_number in request.seriesInstanceImages:                
-                for instance_number in request.seriesInstanceImages[series_number]:
-                    try:
-                        dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                        
-                        # Validate base64 string
-                        if not self._is_valid_base64(dicom_base64):
-                            print("Skipped an instance: invalid base64 string")
-                            continue
-                        
-                        # Decode base64 string and validate DICOM data
-                        dicom_data = base64.b64decode(dicom_base64)
-                        if not self._is_valid_dicom(dicom_data):
-                            print("Skipped an instance: invalid DICOM data")
-                            continue
-                                            
-                        # Load DICOM
-                        dicom = read_dicom(dicom_data)
-                        dicoms.append(dicom)
-                        
-                    except Exception as e:
-                        print(f"Skipped an instance: {error_kind(e)}")
-                        continue
-
+            dicoms = self._decode_dicoms(request.seriesInstanceImages)
         except Exception as e:
             print(f"Error in _handle_json_output: {error_kind(e)}")
             return {

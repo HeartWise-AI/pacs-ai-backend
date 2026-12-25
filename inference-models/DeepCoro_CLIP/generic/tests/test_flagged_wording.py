@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import coronary_report
 import report_html
 from logic import CustomPredictionService
 from report_input import NO_VIDEO_RESULT, UNREAD_RESULT
@@ -83,6 +84,50 @@ def test_every_printed_estimate_agrees_with_what_is_shown(factor, lang):
                 assert ("model estimate " if lang == "en" else "estimation du modèle ") + number in html, estimate
                 assert ("band-red\"><title>" in html) == (factor > 1 and printed >= 70), estimate
                 assert ("cto-mark\" x1=\"8" in html) == (factor > 1 and printed == 100), estimate
+
+
+NUMBER = r"(\d+(?:[.,]\d+)?)\s?%"
+
+
+def printed_estimates(result: dict, lang: str) -> dict:
+    """{segment name of the diagnosis: every estimate printed for it, as text}: the stored diagnosis, the hover texts of the schema and of the
+    table, the segment detail with its hover text, and the line of the posterior LV branch."""
+    html, found = page(result, lang), {}
+    names = report_html.segment_names(CLASS_MAPPING)
+    for g, name in names.items():
+        shown_as = {**(coronary_report.SEGMENT_NAMES_FR if lang == "fr" else coronary_report.SEGMENT_NAMES)}[g]
+        texts = re.findall(rf"{re.escape(name)} - stenosis: blocked \({NUMBER}\)", result["diagnosis"])
+        if g == "lvp":
+            line = re.search(r"(?:Posterior LV branch, not shown|Branche ventriculaire gauche postérieure, absente)[^<]*", html).group(0)
+            texts += re.findall(rf"est\. {NUMBER}", line)
+        else:
+            estimate = "estimation du modèle" if lang == "fr" else "model estimate"
+            tip = re.search(rf"<title>{re.escape(shown_as)} ?: [^<]*</title>", html).group(0)
+            row = re.search(rf'<tr title="([^"]*)"><td>{re.escape(shown_as)}<', html).group(1)
+            detail = re.search(rf'<li class="seg[^"]*"><span class="sname">{re.escape(shown_as)}<.*?</li>', html).group(0)
+            for text in (tip, row, detail):
+                hit = re.findall(rf"{estimate} {NUMBER}", text, re.I)
+                assert hit, (g, text)
+                texts += hit
+            texts += re.findall(rf"est\. {NUMBER}", detail)
+        found[g] = [t.replace(",", ".") for t in texts]
+    return found
+
+
+@pytest.mark.parametrize("factor, lang", [(2.0, "en"), (0.4, "fr")])
+def test_every_text_of_a_segment_prints_the_same_estimate(factor, lang):
+    """0 to 100 by 0.01, on each of the 18 segments (each page has another estimate per segment). 1.2.3 before its review printed the
+    posterior LV branch without a decimal: "est. 5%" next to "blocked (4.7%)"."""
+    names = report_html.segment_names(CLASS_MAPPING)
+    keys, count = list(names), 10001
+    for start in range(0, count, len(keys)):
+        for turn in range(len(keys)):
+            estimates = {g: min(start + (i + turn) % len(keys), count - 1) / 100 for i, g in enumerate(keys)}
+            if turn and start % (len(keys) * 9):
+                break  # every estimate on some segment; every ninth block on every segment
+            result = stored(**{f"{g}_stenosis": x for g, x in estimates.items()}, **{f"{g}_stenosis_binary": factor for g in keys})
+            for g, texts in printed_estimates(result, lang).items():
+                assert set(texts) == {f"{estimates[g]:.1f}"}, (g, estimates[g], texts)
 
 
 def test_the_shown_percentage_of_a_result_of_1_2_1_or_earlier_is_the_one_it_had():

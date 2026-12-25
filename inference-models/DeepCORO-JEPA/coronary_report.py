@@ -286,11 +286,22 @@ def severity(pct: float, word: str | None = None) -> str:
     return "sev-high" if pct >= 70 else "sev-mid" if pct >= 50 else "sev-low" if pct >= 30 else "sev-none"
 
 
+def printed_estimate(estimate: float) -> float:
+    """The model estimate as every text prints it, with one decimal. What follows from it (word, colour, state, 5% limit) is taken
+    from this number, so that no text contradicts another."""
+    return round(estimate, 1)
+
+
+def estimate_text(v: dict, lang: str | None = None, whole: bool = False) -> str:
+    """The model estimate of a segment, "84.7%" or "84,7 %". `whole`: "85%", kept for the pages of results before rules fr8."""
+    return percent(lang, format(v["stenosis_pct"], ".0f") if whole else format(printed_estimate(v["stenosis_pct"]), ".1f"))
+
+
 def pct_text(v: dict, lang: str | None = None) -> str:
     """Displayed value as text: "normal" for 0, otherwise the %."""
     pct = displayed_pct(v)
     if pct is None:
-        estimate = percent(lang, format(v["stenosis_pct"], ".1f"))
+        estimate = estimate_text(v, lang)
         return say(lang, f"no % shown (model estimate {estimate})", f"aucun % affiché (estimation du modèle {estimate})")
     return "normal" if fr.reads_normal(v) else percent(lang, str(pct))
 
@@ -416,7 +427,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                        else "occluse (estimation du modèle de 100 %), " if v.get("occluded_by_estimate")
                        else "occlus (CTO signalée), " if is_occluded(v) else "")
                     + ("stent possible (degré peu fiable après ICP), " if v.get("possible_stent") else "")
-                    + f"estimation du modèle {percent(lang, format(v['stenosis_pct'], '.1f'))}, ")
+                    + f"estimation du modèle {estimate_text(v, lang)}, ")
         return (f"{SEGMENT_NAMES_FR[g]} : {shown_as}P(significative) {dec(lang, p)}, seuil "
                 f"{dec(lang, format(v['prob_threshold'], '.4f'))}{call}"
                 + "".join(f" ; P({LESION_NAMES_FR[k]}) {dec(lang, x)}" for k, x in lesions)
@@ -433,7 +444,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                    else "occluded (model estimate of 100%), " if v.get("occluded_by_estimate")
                    else "occluded (CTO flag), " if is_occluded(v) else "")
                 + ("possible stent (grade may be unreliable after PCI), " if v.get("possible_stent") else "")
-                + f"model estimate {v['stenosis_pct']:.1f}%, ")
+                + f"model estimate {estimate_text(v)}, ")
     return (f"{SEGMENT_NAMES[g]}: {shown_as}P(significant) {p} vs threshold {v['prob_threshold']:.4f}{call}"
             + "".join(f"; P({LESION_NAMES[k]}) {x}" for k, x in lesions)
             + (f"; no antegrade flow shown ({no_flow})" if no_flow else ""))
@@ -522,7 +533,7 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             tags = [occlusion_tag(v, lang)] + [t for t in tags if t != "CTO"]
             line3 = " · ".join(tags)
         else:
-            line3 = " · ".join(f"CTO · est. {percent(lang, format(v['stenosis_pct'], '.0f'))}" if t == "CTO" and is_occluded(v) else t for t in tags)
+            line3 = " · ".join(f"CTO · est. {estimate_text(v, lang, whole=not flag_words)}" if t == "CTO" and is_occluded(v) else t for t in tags)
         lines = [s for s in ((line1, line3) if band_of is not None else (line1, line2, *chance, line3)) if s]
         bw = max(len(s) * (7.6 if i == 0 else 7.0) for i, s in enumerate(lines)) + (26 if pct is None else 18)
         bh = 12 + 17 * len(lines)
@@ -536,6 +547,8 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
             ly = max(min(ly, VIEW_H - 4 - bh), 4)
             if g == "left_main" and (pct is None or flag_words):  # "Tronc commun · signalée": clear of the next label
                 lx = min(lx, round(geometry["prox_lad"][2][0] - 8 - bw, 1))
+            if g == "dist_rca" and flag_words and not left_dominant and len(lines) > 1:  # above the label of the PL branch
+                ly = min(ly, geometry["posterolateral"][2][1] - 2 - bh)
         else:
             cls = "lbl flag" if flagged else ("lbl tagged" if tags else "lbl")
         cx, cy = min(max(mx, lx), lx + bw), min(max(my, ly), ly + bh)
@@ -642,7 +655,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                 continue
             pct = displayed_pct(v)
             # one decimal from fr8, as in the hover text: 4.7% is below the 5% from which a % is shown, "est. 5%" is not
-            model = (f'<span class="muted small"> est. {percent(lang, format(v["stenosis_pct"], ".1f" if flag_words else ".0f"))}</span>'
+            model = (f'<span class="muted small"> est. {estimate_text(v, lang, whole=not flag_words)}</span>'
                      if pct is None or is_occluded(v) and not names_occlusion(v) else "")
             shown_pct = ("–" if pct is None else percent(lang, str(pct)) if not fr.reads_normal(v) else
                          f'<span class="normal">{percent(lang, "0")}</span>')
@@ -650,7 +663,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
             named = flag_words and state == "possible"
             title = escape((f"{flagged_label(v, g, lang)}{say(lang, '; ', ' ; ')}" if named else "") + pct_text(v, lang) if pct is None else
                            f"{flagged_label(v, g, lang) if named else category_label(v, g, lang, flag_words)}{say(lang, '; model estimate', ' ; estimation du modèle')} "
-                           f"{percent(lang, format(v['stenosis_pct'], '.1f'))}"
+                           f"{estimate_text(v, lang)}"
                            + (say(lang, "; P(occluded) ", " ; P(occlusion) ") + dec(lang, f"{v['occluded_prob']:.2f}") if "occluded_prob" in v else "")
                            + (say(lang, "; P(stent) ", " ; P(stent) ") + dec(lang, f"{v['stent_prob']:.2f}") if "stent_prob" in v else ""))
             tags = "".join(f'<span class="chip warn">{t}</span>' for t in lesion_tags(v, lang)
@@ -705,7 +718,7 @@ def row_tip(v: dict, g: str, cuts: dict, lang: str | None = None, flag_words: bo
     """Hover text of a table row: the model estimate and the probabilities behind it. `flag_words`: see `segment_tip`."""
     chance = chance_text(v, severe_from(g))[1 if lang == "fr" else 0] if v.get("p_severe_calibrated") is not None else ""
     parts = ([pct_text(v, lang)] if v.get("display_pct") is None else
-             [f"{say(lang, 'Model estimate', 'Estimation du modèle')} {percent(lang, format(v['stenosis_pct'], '.1f'))}"])
+             [f"{say(lang, 'Model estimate', 'Estimation du modèle')} {estimate_text(v, lang)}"])
     if flag_words and v.get("display_state") == "possible":
         parts = [flagged_label(v, g, lang), *(x[0].lower() + x[1:] for x in parts)]
     parts.append(f"{say(lang, 'P(significant)', 'P(significative)')} "

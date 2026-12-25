@@ -23,8 +23,8 @@ from __future__ import annotations
 from html import escape
 
 import final_reading as fr
-from coronary_report import (CSS, CSS_COMPACT, LESION_NAMES, band_legend, category, compact_table, dec, detail_rows, lesion_value, percent,
-                             report_page, say, schema_svg, severe_from, shown)
+from coronary_report import (CSS, CSS_COMPACT, LESION_NAMES, band_legend, category, compact_table, dec, detail_rows, estimate_text, lesion_value,
+                             printed_estimate, report_page, say, schema_svg, severe_from, shown)
 from report_input import FINAL_READING_RULES, FINDINGS, segment_names
 
 PERCENT_SEGMENTS = ("prox_rca", "mid_rca", "prox_lad", "mid_lad", "prox_lcx")
@@ -217,7 +217,7 @@ def segments_of(predictions: dict, class_mapping: dict, rules: str = FINAL_READI
         p = predictions[name]
         cut = {k: class_mapping[f"{g}_{suffix}"]["threshold"] for k, (suffix, *_) in FINDINGS.items()}
         estimate, flagged = p["regression"], p["stenosis_prob"] > cut["stenosis"]
-        pct, printed = None, round(estimate, 1) if rules in fr.SEVERITY_RULES else estimate
+        pct, printed = None, printed_estimate(estimate) if rules in fr.SEVERITY_RULES else estimate
         if g in PERCENT_SEGMENTS and printed >= MIN_SHOWN_PCT:
             pct = int(printed)
         if pct is not None and not flagged:
@@ -233,10 +233,10 @@ def segments_of(predictions: dict, class_mapping: dict, rules: str = FINAL_READI
     return segs
 
 
-def posterior_lv_text(v: dict, lang: str | None) -> str:
+def posterior_lv_text(v: dict, lang: str | None, flag_words: bool = False) -> str:
     """The posterior LV branch is not on the schema (as in DeepCORO-JEPA): its outputs are given with the method."""
     p = dec(lang, f"{shown(v['prob_significant'], v['prob_threshold'], 4)} / {v['prob_threshold']:.4f}")
-    estimate = percent(lang, format(v["stenosis_pct"], ".0f"))
+    estimate = estimate_text(v, lang, whole=not flag_words)
     lesions = " · ".join(f"{'CTO' if k == 'cto' else (en, french)[lang == 'fr']} {lesion_value(v, {}, k, lang)}"
                          for k, en, french in (("calcif", "calcification", "calcification"),
                                                ("thrombus", "thrombus", "thrombus"), ("cto", "CTO", "CTO")))
@@ -289,7 +289,7 @@ def render_report(predictions: dict, class_mapping: dict, lang: str | None = Non
 <p class="muted small" style="margin-bottom:8px">{say(lang, "Bar on a square-root scale; the tick is the segment's threshold. Each value: probability / threshold.",
                                                    "Barre à l'échelle racine carrée ; le trait est le seuil du segment. Chaque valeur : probabilité / seuil.")}</p>
 <div class="details">{detail_rows(segs, {}, states=states, lang=lang, flag_words=flag_words)}</div>
-<p class="muted small">{posterior_lv_text(posterior_lv, lang)}</p></div>
+<p class="muted small">{posterior_lv_text(posterior_lv, lang, flag_words)}</p></div>
 {say(lang, METHOD, METHOD_FR)}"""
     return report_page("DeepCORO-CLIP", "generic", {**fr.final_reading({"segments": drawn}, rules), "notes": notes}, schema,
                        say(lang, "Right dominant (not provided)", "Dominance droite (non fournie)"), legend(lang, rules),
