@@ -221,7 +221,9 @@ def _stored_report(result):
     None for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with
     the wording of that time."""
     report = result.get("structuredReport")
-    if not isinstance(report, dict) or "conclusionSources" not in report:
+    if report is not None and not isinstance(report, dict):
+        raise ResultError("result.structuredReport is damaged")
+    if report is None or "conclusionSources" not in report:
         if "reportNotAssessed" not in result:
             return None
         failed = result["reportNotAssessed"]

@@ -2012,8 +2012,8 @@
       "fr": "Aucune anomalie significative dans les valeurs mesurées ; le modèle IA n'a pas été exécuté ({reason})"
     },
     "aiNotRunMeasuredNotRead": {
-      "en": "Not assessed: the AI model did not run ({reason}) and the measured values of the study were not read",
-      "fr": "Non évalué : le modèle IA n'a pas été exécuté ({reason}) et les valeurs mesurées de l'étude n'ont pas été lues"
+      "en": "Not assessed: the AI model did not run ({reason}) and {missing}",
+      "fr": "Non évalué : le modèle IA n'a pas été exécuté ({reason}) et {missing}"
     },
     "notAssessedReason": {
       "en": "Not assessed: {reason}",
@@ -2026,6 +2026,10 @@
     "measuredNotRead": {
       "en": "the measured values of the study were not read",
       "fr": "les valeurs mesurées de l'étude n'ont pas été lues"
+    },
+    "measuredPartlyNotRead": {
+      "en": "some measured values could not be read",
+      "fr": "des valeurs mesurées n'ont pas pu être lues"
     },
     "aiNotRead": {
       "en": "some AI results could not be read",

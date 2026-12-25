@@ -267,6 +267,40 @@ def test_an_earlier_result_with_damaged_heads_is_not_drawn_as_normal(damage, tex
     assert text in page and not any(words in page for words in NORMAL_WORDS)
 
 
+@pytest.mark.parametrize("damage", ["text", ["text"], {}, None, 0, "missing"], ids=repr)
+@pytest.mark.parametrize("stored_by", ["0.1.10", "0.1.13"])
+def test_the_normal_key_heads_alone_are_not_a_normal_exam(monkeypatch, stored_by, damage):
+    """Every release since 0.1.0 stores allHeads next to keyHeads, so a result without it, or with something else in
+    it, is damaged whatever its version: the few key heads say nothing of the others."""
+    predictions = _case("normal, no measurement")["result"]["predictions"]
+    predictions["keyHeads"] = {"ejection_fraction": {"type": "regression", "value": 61.0, "unit": "%"}}
+    if damage == "missing":
+        del predictions["allHeads"]
+    else:
+        predictions["allHeads"] = damage
+    if stored_by == "0.1.10":
+        page = _drawn({"result": {"predictions": predictions}})
+    else:
+        data, page = _predict(monkeypatch, predictions)
+        assert data["structuredReport"]["noAbnormality"] is False
+    assert "Not assessed: some AI results could not be read" in page
+    assert not any(words in page for words in NORMAL_WORDS)
+
+
+@pytest.mark.parametrize("case", STORED + STORED_0_1_12, ids=lambda case: case["name"])
+def test_every_stored_result_has_all_heads(case):
+    assert isinstance(case["payload"]["result"]["predictions"]["allHeads"], dict)
+
+
+@pytest.mark.parametrize("value", ["x", ["x"], 1])
+def test_a_structured_report_that_is_not_one_is_refused(value):
+    import main
+    payload = _case("normal, no measurement")
+    payload["result"]["structuredReport"] = value
+    with pytest.raises(main.ResultError):
+        _drawn(payload)
+
+
 def test_an_earlier_result_whose_report_code_fails_lists_the_ai_findings(monkeypatch):
     from utils import echo_report
     monkeypatch.setattr(echo_report, "build_conclusion", _raise)

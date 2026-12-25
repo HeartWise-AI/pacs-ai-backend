@@ -446,3 +446,67 @@ def test_ai_results_that_cannot_be_read_are_not_a_normal_exam(damage):
 def test_a_report_that_is_read_in_full_has_no_incomplete_field():
     for measured in (None, NORMAL_TAPSE, measured_result()):
         assert "incompleteText" not in er.build_report("PanEcho", panecho_result(), measured, None)
+
+
+def _with(result, **fields):
+    return {**result, **fields}
+
+
+AI_NOT_READ = "Not assessed: some AI results could not be read"
+
+
+@pytest.mark.parametrize("damage", [
+    _with(panecho_result(), predictions="x"), _with(panecho_result(), predictions=["x"]),
+    _with(panecho_result(), diagnosis=["x"]),
+    _with(panecho_result(), binaryProbabilities="x"), _with(panecho_result(), binaryProbabilities=["x"]),
+    _with(panecho_result(), binaryProbabilities={"Bicuspid aortic valve": "x"}),
+    _with(panecho_result(), asScreening="x"), _with(panecho_result(), asScreening={"calibrated": "x"}),
+    _with(panecho_result(), asScreening={"calibrated": {"label": "x"}}),
+    _with(panecho_result(**{"Aortic valve stenosis": "x (MHI-calibrated screening, not a diagnosis)"}), asScreening=None),
+    panecho_result(**{"LV wall motion abnormalities": "?"}), panecho_result(**{"LV wall motion abnormalities": ["x"]}),
+], ids=["predictions text", "predictions list", "diagnosis list", "binary text", "binary list", "binary value",
+        "screening text", "calibrated text", "calibrated label", "stenosis label", "yes/no label", "label is a list"])
+def test_a_damaged_field_with_a_fallback_is_not_read(damage):
+    report = er.build_report("PanEcho", damage, NORMAL_TAPSE, None)
+    assert report["noAbnormality"] is False and er.conclusion_lines(report, "en") == [AI_NOT_READ]
+
+
+@pytest.mark.parametrize("head", [
+    {"type": "ordinal", "grade": "?", "probabilities": {"normal": 0.9, "severe": 0.1}},
+    {"type": "ordinal", "grade": "normal", "probabilities": "x"}], ids=["grade", "probabilities"])
+def test_a_damaged_grade_is_not_read(head):
+    heads = {"ejection_fraction": {"type": "regression", "value": 61.0}, "aortic_regurgitation_grade": head}
+    report = er.build_report("EchoAlign", {"predictions": {"allHeads": heads}}, None, None)
+    assert er.conclusion_lines(report, "en") == [AI_NOT_READ]
+
+
+SR_DAMAGE = {
+    "text": "x", "list": ["x"], "measurements text": {"measurements": "x"}, "an entry": {"measurements": ["x"]},
+    "a value": {"measurements": [m("Left Ventricle", "Left Ventricular Ejection Fraction", "x", "%")]},
+    "summary list": {"summary": ["x"]}, "summary item": {"summary": {"tapse": "x"}},
+    "summary value": {"summary": {"tapse": {"value": "x"}}}, "grading text": {"asGrading": "severe"},
+    "unknown grade": {"asGrading": {"grade": "x"}}, "grade is a list": {"asGrading": {"grade": ["x"]}}}
+
+
+@pytest.mark.parametrize("damage", SR_DAMAGE.values(), ids=SR_DAMAGE)
+@pytest.mark.parametrize("ran", [True, False], ids=["AI normal", "AI skipped"])
+def test_damaged_measurements_are_not_a_normal_exam(damage, ran):
+    result = panecho_result() if ran else {"viewSelection": {"skipReason": "TEE_NOT_SUPPORTED"}}
+    for measured in (damage, {**NORMAL_TAPSE, **damage} if isinstance(damage, dict) else damage):
+        report = er.build_report("PanEcho", result, measured, None)
+        line, = er.conclusion_lines(report, "en")
+        assert report["noAbnormality"] is False and line.startswith("Not assessed: ") and "measured values" in line
+        assert "No significant" not in line and report["incompleteText"]["fr"].startswith("Rapport incomplet : ")
+
+
+def test_readable_measurements_stay_beside_damaged_ones():
+    measured = {**NORMAL_TAPSE, "summary": {"tapse": {"value": 1.4, "unit": "cm"}}, "asGrading": "severe"}
+    lines = er.conclusion_lines(er.build_report("PanEcho", panecho_result(), measured, None), "fr")
+    assert "TAPSE 1,4 cm" in lines[0] and lines[1] == "Rapport incomplet : des valeurs mesurées n'ont pas pu être lues"
+
+
+@pytest.mark.parametrize("label", ["None", "Screening score, not a diagnosis: P(severe AS) 0.01, P(any AS) 0.04"])
+def test_a_result_from_before_the_stenosis_calibration_is_read_in_full(label):
+    earlier = _with(panecho_result(**{"Aortic valve stenosis": label}), asScreening=None, binaryProbabilities=None)
+    report = er.build_report("PanEcho", earlier, None, None)
+    assert report["noAbnormality"] is True and "incompleteText" not in report
