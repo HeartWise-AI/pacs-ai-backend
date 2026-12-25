@@ -403,7 +403,9 @@ func (router *router) InitRouter() *chi.Mux {
 
 	router.chatStreams = orchestratorREST.NewChatStreams(orchestratorController.OrchestratorServiceInterface, func(next http.Handler) http.Handler {
 		return iamMiddleware.TokenSessionAuthGuard(iamMiddleware.PolicyAcceptanceGuard(next))
-	}, iamMiddleware.SessionEnded, orchestratorREST.ChatStreamConfigFromEnvironment())
+	}, func(next http.Handler) http.Handler {
+		return iamMiddleware.TokenSessionRecheckGuard(iamMiddleware.PolicyAcceptanceGuard(next))
+	}, orchestratorREST.ChatStreamConfigFromEnvironment())
 
 	// create router
 	r := chi.NewRouter()

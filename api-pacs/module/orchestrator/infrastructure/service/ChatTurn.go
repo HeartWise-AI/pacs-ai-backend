@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -36,22 +35,20 @@ type ChatTurnError struct {
 	// Status is the chat backend's HTTP status: 400, 403, 404, 409, 422 or 429.
 	Status     int
 	RetryAfter string
-	// Code and TurnID come from the details of a 409: why, and which turn runs.
-	Code, TurnID string
+	// Detail is the JSON object a 409 explains itself with, unchanged: code,
+	// message and the turn_id that runs, null when that question had none.
+	Detail json.RawMessage
 }
 
 func (e *ChatTurnError) Error() string {
 	return fmt.Sprintf("chat backend refused the turn: status %d", e.Status)
 }
 
-// ChatTurnIDPattern is the only accepted form of a turn id. Message ids are
-// derived from it, so one turn must not have two spellings.
-var ChatTurnIDPattern = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
+// ChatTurnIDPattern is what the chat backend accepts as a turn id. Letter case
+// counts: ids that differ in it are two turns.
+var ChatTurnIDPattern = regexp.MustCompile(`\A[A-Za-z0-9_-]{8,64}\z`)
 
-var (
-	chatErrorCodePattern  = regexp.MustCompile(`\A[a-z][a-z_]{0,63}\z`)
-	chatRetryAfterPattern = regexp.MustCompile(`\A[0-9]{1,6}\z`)
-)
+var chatRetryAfterPattern = regexp.MustCompile(`\A[0-9]{1,6}\z`)
 
 // StartChatTurn sends a question with its turn_id. Sending it again returns the
 // state of the same turn: the chat backend never runs a turn_id twice.
@@ -103,18 +100,22 @@ func (service *OrchestratorService) CancelChatTurn(ctx context.Context, threadID
 func (service *OrchestratorService) chatTurn(ctx context.Context, method, threadID, turnID, action string) (types.ChatTurnReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, chatTurnTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method,
-		service.chatUserURL(ctx, fmt.Sprintf("/chat/%s/turns/%s%s", url.PathEscape(threadID), url.PathEscape(turnID), action)), nil)
-	if err != nil {
-		return types.ChatTurnReply{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+service.extractBearerTokenFromContext(ctx))
-	resp, err := service.OrchestratorClient.Do(req)
+	resp, err := service.sendChatTurn(ctx, method, threadID, turnID, action)
 	if err != nil {
 		return types.ChatTurnReply{}, err
 	}
 	defer resp.Body.Close()
 	return readChatTurn(resp)
+}
+
+func (service *OrchestratorService) sendChatTurn(ctx context.Context, method, threadID, turnID, action string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method,
+		service.chatUserURL(ctx, fmt.Sprintf("/chat/%s/turns/%s%s", url.PathEscape(threadID), url.PathEscape(turnID), action)), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+service.extractBearerTokenFromContext(ctx))
+	return service.OrchestratorClient.Do(req)
 }
 
 // chatUserURL names the authenticated user and workspace as the chat progress route does.
@@ -140,8 +141,8 @@ func readChatTurn(resp *http.Response) (types.ChatTurnReply, error) {
 	return types.ChatTurnReply{Status: resp.StatusCode, State: body}, nil
 }
 
-// chatTurnError keeps the status of a refusal the user can act on, never its
-// text. Everything else, a 401 included, is a failure of the chat service: the
+// chatTurnError keeps the status of a refusal the user can act on, and the
+// details of a 409. Everything else, a 401 included, is a failure of the chat service: the
 // session was just accepted here, and a 401 makes the viewer sign the user out.
 func chatTurnError(resp *http.Response) error {
 	switch resp.StatusCode {
@@ -156,32 +157,32 @@ func chatTurnError(resp *http.Response) error {
 	}
 	if resp.StatusCode == http.StatusConflict && resp.Body != nil {
 		var body struct {
-			Detail struct {
-				Code   string `json:"code"`
-				TurnID string `json:"turn_id"`
-			} `json:"detail"`
+			Detail json.RawMessage `json:"detail"`
 		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body) == nil {
-			if chatErrorCodePattern.MatchString(body.Detail.Code) {
-				refusal.Code = body.Detail.Code
-			}
-			if ChatTurnIDPattern.MatchString(body.Detail.TurnID) {
-				refusal.TurnID = body.Detail.TurnID
-			}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body) == nil && bytes.HasPrefix(body.Detail, []byte("{")) {
+			refusal.Detail = body.Detail
 		}
 	}
 	return refusal
 }
 
-// CheckChatThread returns nil when the thread is the signed-in user's, in their
-// workspace. It asks the chat history route, the one read of the chat backend
-// that answers this without changing the thread. Any doubt is a refusal.
-func (service *OrchestratorService) CheckChatThread(ctx context.Context, threadID string) error {
-	_, err := service.GetChatThreadHistory(ctx, threadID)
-	if errors.Is(err, ErrChatHistoryNotFound) {
-		return &ChatTurnError{Status: http.StatusNotFound}
+// CheckChatTurn returns nil when the signed-in user may read the conversation
+// of this turn, in their workspace. It asks for the state of the turn, which the
+// chat backend refuses to anyone else, known turn or not, and reads no message.
+// Any doubt is a refusal.
+func (service *OrchestratorService) CheckChatTurn(ctx context.Context, threadID, turnID string) error {
+	ctx, cancel := context.WithTimeout(ctx, chatTurnTimeout)
+	defer cancel()
+	resp, err := service.sendChatTurn(ctx, http.MethodGet, threadID, turnID, "")
+	if err != nil {
+		// The error names the URL, with the user in it.
+		return fmt.Errorf("%w: the owner check did not get an answer", ErrChatUpstream)
 	}
-	return err
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return chatTurnError(resp)
+	}
+	return nil
 }
 
 // OpenChatStream opens the event socket of one thread, with the headers of the

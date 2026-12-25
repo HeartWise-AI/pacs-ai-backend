@@ -29,6 +29,7 @@ import (
 	"api-pacs/module/orchestrator/domain/entity"
 	orchestratorService "api-pacs/module/orchestrator/infrastructure/service"
 	orchestratorREST "api-pacs/module/orchestrator/interfaces/http/rest"
+	userApplication "api-pacs/module/user/application"
 	userServiceTypes "api-pacs/module/user/infrastructure/service/types"
 )
 
@@ -59,6 +60,12 @@ func (s *streamSessions) GetSessionToken(_ context.Context, token string) (iamEn
 	return session, nil
 }
 
+// CheckTokenSession: these sessions are valid as long as they exist. Epochs and
+// suspension are tested on the real services in TestChatStreamEndsWhenAccessIsTakenAway.
+func (s *streamSessions) CheckTokenSession(context.Context, string, iamEntity.TokenSession) error {
+	return nil
+}
+
 func (s *streamSessions) revoke(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -68,13 +75,20 @@ func (s *streamSessions) revoke(token string) {
 // mockChat is the chat backend of contract v1.1, as far as the gateway sees it.
 type mockChat struct {
 	*httptest.Server
-	mu      sync.Mutex
-	dials   []*http.Request
-	turn    func(*websocket.Conn)
-	refuse  int // refuse the socket handshake with this status
-	http    http.HandlerFunc
-	history int
-	frames  []string
+	mu     sync.Mutex
+	dials  []*http.Request
+	turn   func(*websocket.Conn)
+	refuse int // refuse the socket handshake with this status
+	http   http.HandlerFunc
+	checks int           // owner checks: GET of a turn's state
+	slow   chan struct{} // owner checks wait until it is closed
+	frames []string
+}
+
+func (m *mockChat) checked() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.checks
 }
 
 func (m *mockChat) record(frame []byte) {
@@ -110,16 +124,24 @@ func newMockChat(t *testing.T) *mockChat {
 	mock := &mockChat{}
 	mock.turn = mock.readUntilClosed
 	router := chi.NewRouter()
-	router.Get("/internal/chat-history/threads/{id}", func(w http.ResponseWriter, r *http.Request) {
+	router.Get("/chat/{id}/turns/{turn}", func(w http.ResponseWriter, r *http.Request) {
+		if mock.http != nil {
+			mock.http(w, r)
+			return
+		}
 		mock.mu.Lock()
-		mock.history++
+		mock.checks++
 		mock.mu.Unlock()
+		if mock.slow != nil {
+			<-mock.slow
+		}
+		query := r.URL.Query()
 		if chi.URLParam(r, "id") != streamThread || r.Header.Get("X-Service-Token") != "service-token" ||
-			r.Header.Get("X-Pacs-User-Id") != "user-a" || r.Header.Get("X-Pacs-Tenant-Id") != "tenant-a" {
+			r.Header.Get("Authorization") != "Bearer session-a" || query.Get("user_id") != "user-a" || query.Get("tenant_id") != "tenant-a" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = w.Write([]byte(`{"messages":[]}`))
+		_, _ = w.Write([]byte(`{"turn_id":"` + chi.URLParam(r, "turn") + `","status":"unknown"}`))
 	})
 	router.Get("/chat/{id}/stream", func(w http.ResponseWriter, r *http.Request) {
 		mock.mu.Lock()
@@ -149,10 +171,19 @@ func newMockChat(t *testing.T) *mockChat {
 	return mock
 }
 
+type streamPolicy struct {
+	userApplication.UserQueryServiceInterface
+	missing atomic.Bool // the user has to accept the policies
+}
+
+func (p *streamPolicy) GetPolicyStatus(context.Context, string, string) (userServiceTypes.PolicyStatus, error) {
+	return userServiceTypes.PolicyStatus{EnforcementActive: true, AcceptanceRequired: p.missing.Load()}, nil
+}
+
 type streamGateway struct {
 	*httptest.Server
 	sessions *streamSessions
-	policy   *worklistPolicyQueryService
+	policy   *streamPolicy
 	streams  *orchestratorREST.ChatStreams
 	logs     *lockedBuffer
 }
@@ -176,22 +207,30 @@ func (l *lockedBuffer) String() string {
 
 func newStreamGateway(t *testing.T, upstream string, adjust ...func(*orchestratorREST.ChatStreamConfig)) *streamGateway {
 	t.Helper()
+	sessions := &streamSessions{sessions: map[string]iamEntity.TokenSession{
+		"session-a":            {TenantID: "tenant-a", UserID: "user-a", Role: iamEntity.UserRole},
+		"session-other-user":   {TenantID: "tenant-a", UserID: "user-b", Role: iamEntity.OwnerRole},
+		"session-other-tenant": {TenantID: "tenant-b", UserID: "user-a", Role: iamEntity.UserRole},
+	}}
+	gateway := newStreamGatewayFor(t, upstream, &worklistAuthCommandService{}, sessions, adjust...)
+	gateway.sessions = sessions
+	return gateway
+}
+
+// newStreamGatewayFor uses the given session services: the mock above, or the real ones.
+func newStreamGatewayFor(t *testing.T, upstream string, command iamApplication.IAMCommandServiceInterface, query iamApplication.IAMQueryServiceInterface, adjust ...func(*orchestratorREST.ChatStreamConfig)) *streamGateway {
+	t.Helper()
 	t.Setenv("CHAT_STREAMING_ENABLED", "true")
 	gateway := &streamGateway{
-		sessions: &streamSessions{sessions: map[string]iamEntity.TokenSession{
-			"session-a":            {TenantID: "tenant-a", UserID: "user-a", Role: iamEntity.UserRole},
-			"session-other-user":   {TenantID: "tenant-a", UserID: "user-b", Role: iamEntity.OwnerRole},
-			"session-other-tenant": {TenantID: "tenant-b", UserID: "user-a", Role: iamEntity.UserRole},
-		}},
-		policy: &worklistPolicyQueryService{status: userServiceTypes.PolicyStatus{EnforcementActive: true}},
+		policy: &streamPolicy{},
 		logs:   &lockedBuffer{},
 	}
 	previous := log.Writer()
 	log.SetOutput(gateway.logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	middleware := &iamMiddleware.IAMMiddleware{
-		IAMCommandServiceInterface: &worklistAuthCommandService{},
-		IAMQueryServiceInterface:   gateway.sessions,
+		IAMCommandServiceInterface: command,
+		IAMQueryServiceInterface:   query,
 		UserQueryServiceInterface:  gateway.policy,
 	}
 	service := &orchestratorService.OrchestratorService{
@@ -206,7 +245,9 @@ func newStreamGateway(t *testing.T, upstream string, adjust ...func(*orchestrato
 	}
 	gateway.streams = orchestratorREST.NewChatStreams(service, func(next http.Handler) http.Handler {
 		return middleware.TokenSessionAuthGuard(middleware.PolicyAcceptanceGuard(next))
-	}, middleware.SessionEnded, config)
+	}, func(next http.Handler) http.Handler {
+		return middleware.TokenSessionRecheckGuard(middleware.PolicyAcceptanceGuard(next))
+	}, config)
 	controller := orchestratorREST.NewOrchestratorController(service)
 	router := chi.NewRouter()
 	router.Use(logredact.AccessLogger())
@@ -250,6 +291,15 @@ func (g *streamGateway) browser(t *testing.T, thread, token string) *websocket.C
 	conn, _, err := g.dial(t, thread, "", nil)
 	require.NoError(t, err)
 	send(t, conn, `{"type":"auth","token":"`+token+`"}`)
+	return conn
+}
+
+// follow signs in as a browser and asks for the turn, as the viewer does.
+func (g *streamGateway) follow(t *testing.T, thread, token string) *websocket.Conn {
+	t.Helper()
+	conn := g.browser(t, thread, token)
+	// The gateway may have refused the sign-in already: the close code tells.
+	_ = conn.Write(context.Background(), websocket.MessageText, []byte(resumeFrame))
 	return conn
 }
 
@@ -319,39 +369,32 @@ func TestChatTurnRoutesNeedASessionAndThePolicies(t *testing.T) {
 		}
 		require.Equal(t, http.StatusOK, request("session-a"))
 		require.Equal(t, http.StatusUnauthorized, request("nobody"))
-		gateway.policy.status.AcceptanceRequired = true
+		gateway.policy.missing.Store(true)
 		require.Equal(t, http.StatusPreconditionRequired, request("session-a"))
-		gateway.policy.status.AcceptanceRequired = false
+		gateway.policy.missing.Store(false)
 	}
 }
 
-// Everything the POST checks is checked before the upgrade when the client can send the header.
+// Everything about the session is checked before the upgrade when the client can send the header.
 func TestChatStreamWithAHeaderIsRefusedBeforeTheUpgrade(t *testing.T) {
 	for name, test := range map[string]struct {
 		thread, token string
 		origin        string
-		prepare       func(*mockChat, *streamGateway)
+		prepare       func(*streamGateway)
 		status        int
-		dials         int
 	}{
-		"unknown session":      {streamThread, "nobody", "", nil, http.StatusUnauthorized, 0},
-		"session store down":   {streamThread, "session-a", "", func(_ *mockChat, g *streamGateway) { g.sessions.down = true }, http.StatusServiceUnavailable, 0},
-		"policies not signed":  {streamThread, "session-a", "", func(_ *mockChat, g *streamGateway) { g.policy.status.AcceptanceRequired = true }, http.StatusPreconditionRequired, 0},
-		"another user":         {streamThread, "session-other-user", "", nil, http.StatusNotFound, 0},
-		"another workspace":    {streamThread, "session-other-tenant", "", nil, http.StatusNotFound, 0},
-		"unknown thread":       {"11111111-3d6f-4dad-a1ee-f1f415f7c41b", "session-a", "", nil, http.StatusNotFound, 0},
-		"not a thread id":      {"a%20b", "session-a", "", nil, http.StatusBadRequest, 0},
-		"foreign origin":       {streamThread, "session-a", "https://evil.example", nil, http.StatusForbidden, 0},
-		"opaque origin":        {streamThread, "session-a", "null", nil, http.StatusForbidden, 0},
-		"backend rate limit":   {streamThread, "session-a", "", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusTooManyRequests }, http.StatusTooManyRequests, 1},
-		"backend fails":        {streamThread, "session-a", "", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusInternalServerError }, http.StatusBadGateway, 1},
-		"backend without auth": {streamThread, "session-a", "", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusUnauthorized }, http.StatusBadGateway, 1},
+		"unknown session":     {streamThread, "nobody", "", nil, http.StatusUnauthorized},
+		"session store down":  {streamThread, "session-a", "", func(g *streamGateway) { g.sessions.down = true }, http.StatusServiceUnavailable},
+		"policies not signed": {streamThread, "session-a", "", func(g *streamGateway) { g.policy.missing.Store(true) }, http.StatusPreconditionRequired},
+		"not a thread id":     {"a%20b", "session-a", "", nil, http.StatusBadRequest},
+		"foreign origin":      {streamThread, "session-a", "https://evil.example", nil, http.StatusForbidden},
+		"opaque origin":       {streamThread, "session-a", "null", nil, http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mock := newMockChat(t)
 			gateway := newStreamGateway(t, mock.URL)
 			if test.prepare != nil {
-				test.prepare(mock, gateway)
+				test.prepare(gateway)
 			}
 			var header http.Header
 			if test.origin != "" {
@@ -361,39 +404,85 @@ func TestChatStreamWithAHeaderIsRefusedBeforeTheUpgrade(t *testing.T) {
 			require.Error(t, err)
 			require.Nil(t, conn)
 			require.Equal(t, test.status, response.StatusCode)
-			require.Len(t, mock.dialed(), test.dials)
+			require.Zero(t, mock.checked())
+			require.Empty(t, mock.dialed())
 		})
 	}
 }
 
-// A browser cannot send the header: same checks, same code path, on the first frame.
+// A browser cannot send the header: the same guards run on its first frame.
 func TestChatStreamChecksTheFirstFrameLikeTheHeader(t *testing.T) {
 	for name, test := range map[string]struct {
 		token   string
-		prepare func(*mockChat, *streamGateway)
+		prepare func(*streamGateway)
 		code    int
-		dials   int
 	}{
-		"unknown session":     {"nobody", nil, 4401, 0},
-		"empty token":         {"", nil, 4401, 0},
-		"session store down":  {"session-a", func(_ *mockChat, g *streamGateway) { g.sessions.down = true }, 1012, 0},
-		"policies not signed": {"session-a", func(_ *mockChat, g *streamGateway) { g.policy.status.AcceptanceRequired = true }, 4403, 0},
-		"another user":        {"session-other-user", nil, 4404, 0},
-		"another workspace":   {"session-other-tenant", nil, 4404, 0},
-		"backend rate limit":  {"session-a", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusTooManyRequests }, 4429, 1},
-		"backend refuses":     {"session-a", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusForbidden }, 4403, 1},
-		"backend fails":       {"session-a", func(m *mockChat, _ *streamGateway) { m.refuse = http.StatusInternalServerError }, 1012, 1},
+		"unknown session":     {"nobody", nil, 4401},
+		"empty token":         {"", nil, 4401},
+		"session store down":  {"session-a", func(g *streamGateway) { g.sessions.down = true }, 1012},
+		"policies not signed": {"session-a", func(g *streamGateway) { g.policy.missing.Store(true) }, 4403},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mock := newMockChat(t)
 			gateway := newStreamGateway(t, mock.URL)
 			if test.prepare != nil {
-				test.prepare(mock, gateway)
+				test.prepare(gateway)
 			}
-			requireClosed(t, gateway.browser(t, streamThread, test.token), test.code)
-			require.Len(t, mock.dialed(), test.dials)
-			require.Empty(t, mock.received())
+			requireClosed(t, gateway.follow(t, streamThread, test.token), test.code)
+			require.Zero(t, mock.checked())
+			require.Empty(t, mock.dialed())
 		})
+	}
+}
+
+// Whose conversation it is, is asked with the first resume: before the chat
+// backend's socket opens, and with the code its own socket would use.
+func TestChatStreamChecksTheOwnerBeforeTheUpstreamSocket(t *testing.T) {
+	answer := func(status int) func(*mockChat) {
+		return func(m *mockChat) { m.http = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) } }
+	}
+	refuse := func(status int) func(*mockChat) { return func(m *mockChat) { m.refuse = status } }
+	for name, test := range map[string]struct {
+		thread, token string
+		prepare       func(*mockChat)
+		code          int
+		dials         int
+	}{
+		"another user":              {streamThread, "session-other-user", nil, 4404, 0},
+		"another workspace":         {streamThread, "session-other-tenant", nil, 4404, 0},
+		"unknown thread":            {"11111111-3d6f-4dad-a1ee-f1f415f7c41b", "session-a", nil, 4404, 0},
+		"check: not allowed":        {streamThread, "session-a", answer(http.StatusForbidden), 4403, 0},
+		"check: conversation ended": {streamThread, "session-a", answer(http.StatusConflict), 4409, 0},
+		"check: refused id":         {streamThread, "session-a", answer(http.StatusUnprocessableEntity), 4400, 0},
+		"check: rate limit":         {streamThread, "session-a", answer(http.StatusTooManyRequests), 4429, 0},
+		"check: fails":              {streamThread, "session-a", answer(http.StatusInternalServerError), 1012, 0},
+		"check: no such status":     {streamThread, "session-a", answer(http.StatusNoContent), 1012, 0},
+		"check: token refused":      {streamThread, "session-a", answer(http.StatusUnauthorized), 1012, 0},
+		"socket: rate limit":        {streamThread, "session-a", refuse(http.StatusTooManyRequests), 4429, 1},
+		"socket: refused":           {streamThread, "session-a", refuse(http.StatusForbidden), 4403, 1},
+		"socket: fails":             {streamThread, "session-a", refuse(http.StatusInternalServerError), 1012, 1},
+	} {
+		for _, header := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, header %v", name, header), func(t *testing.T) {
+				mock := newMockChat(t)
+				gateway := newStreamGateway(t, mock.URL)
+				if test.prepare != nil {
+					test.prepare(mock)
+				}
+				var conn *websocket.Conn
+				if header {
+					var err error
+					conn, _, err = gateway.dial(t, test.thread, test.token, nil)
+					require.NoError(t, err)
+					send(t, conn, resumeFrame)
+				} else {
+					conn = gateway.follow(t, test.thread, test.token)
+				}
+				requireClosed(t, conn, test.code)
+				require.Len(t, mock.dialed(), test.dials)
+				require.Empty(t, mock.received())
+			})
+		}
 	}
 }
 
@@ -441,6 +530,7 @@ func TestChatStreamLimitsSocketsThatHaveNotSignedIn(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 	send(t, first, `{"type":"auth","token":"session-a"}`)
+	send(t, first, resumeFrame)
 	require.Eventually(t, func() bool { return len(mock.dialed()) == 1 }, 5*time.Second, 5*time.Millisecond)
 	_, _, err = gateway.dial(t, streamThread, "", nil)
 	require.NoError(t, err)
@@ -506,7 +596,7 @@ func TestChatStreamPassesTheCloseCodesOfTheChatBackend(t *testing.T) {
 			mock := newMockChat(t)
 			mock.turn = func(conn *websocket.Conn) { _ = conn.Close(websocket.StatusCode(code), streamTurn) }
 			gateway := newStreamGateway(t, mock.URL)
-			closed := requireClosed(t, gateway.browser(t, streamThread, "session-a"), code)
+			closed := requireClosed(t, gateway.follow(t, streamThread, "session-a"), code)
 			require.Equal(t, streamTurn, closed.Reason)
 		})
 	}
@@ -516,17 +606,14 @@ func TestChatStreamAsksToReconnectWhenTheChatBackendDies(t *testing.T) {
 	mock := newMockChat(t)
 	mock.turn = func(conn *websocket.Conn) { _ = conn.CloseNow() }
 	gateway := newStreamGateway(t, mock.URL)
-	requireClosed(t, gateway.browser(t, streamThread, "session-a"), 1012)
+	requireClosed(t, gateway.follow(t, streamThread, "session-a"), 1012)
 }
 
 func TestChatStreamWhenTheChatBackendIsDown(t *testing.T) {
 	mock := newMockChat(t)
 	gateway := newStreamGateway(t, mock.URL)
 	mock.Close()
-	_, response, err := gateway.dial(t, streamThread, "session-a", nil)
-	require.Error(t, err)
-	require.Equal(t, http.StatusBadGateway, response.StatusCode)
-	requireClosed(t, gateway.browser(t, streamThread, "session-a"), 1012)
+	requireClosed(t, gateway.follow(t, streamThread, "session-a"), 1012)
 	require.NotContains(t, gateway.logs.String(), "session-a")
 }
 
@@ -543,6 +630,7 @@ func TestChatStreamRefusesBadClientFrames(t *testing.T) {
 		"bad turn id":       `{"type":"resume","turn_id":"../x","after":0}`,
 		"no turn id":        `{"type":"resume","after":0}`,
 		"negative after":    `{"type":"resume",` + turn + `,"after":-1}`,
+		"after null":        `{"type":"resume",` + turn + `,"after":null}`,
 		"after not a count": `{"type":"resume",` + turn + `,"after":"0"}`,
 		"oversize":          `{"type":"resume",` + turn + `,"after":0` + strings.Repeat(" ", 4096) + `}`,
 	} {
@@ -595,7 +683,7 @@ func TestChatStreamCapsServerFrames(t *testing.T) {
 		_ = conn.Write(context.Background(), websocket.MessageText, bytes.Repeat([]byte("a"), limit+1))
 		mock.readUntilClosed(conn)
 	}
-	conn := newStreamGateway(t, mock.URL).browser(t, streamThread, "session-a")
+	conn := newStreamGateway(t, mock.URL).follow(t, streamThread, "session-a")
 	require.Len(t, receive(t, conn), limit)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -606,8 +694,8 @@ func TestChatStreamCapsServerFrames(t *testing.T) {
 func TestChatStreamLimitsConnections(t *testing.T) {
 	mock := newMockChat(t)
 	gateway := newStreamGateway(t, mock.URL, func(c *orchestratorREST.ChatStreamConfig) { c.MaxPerThread = 2 })
-	first := gateway.browser(t, streamThread, "session-a")
-	gateway.browser(t, streamThread, "session-a")
+	first := gateway.follow(t, streamThread, "session-a")
+	gateway.follow(t, streamThread, "session-a")
 	require.Eventually(t, func() bool { return len(mock.dialed()) == 2 }, 5*time.Second, 5*time.Millisecond)
 	requireClosed(t, gateway.browser(t, streamThread, "session-a"), 4429)
 	_, response, err := gateway.dial(t, streamThread, "session-a", nil)
@@ -663,13 +751,15 @@ func TestChatStreamPingsKeepIdleSocketsAndReapDeadOnes(t *testing.T) {
 		mock.turn = func(conn *websocket.Conn) { mock.readUntilClosed(conn); close(left) }
 		gateway := newStreamGateway(t, mock.URL, fast)
 		// This client never reads, so it never answers a ping.
-		_, _, err := gateway.dial(t, streamThread, "session-a", nil)
+		conn, _, err := gateway.dial(t, streamThread, "session-a", nil)
 		require.NoError(t, err)
+		send(t, conn, resumeFrame)
 		select {
 		case <-left:
 		case <-time.After(15 * time.Second):
 			t.Fatal("the dead client kept its upstream socket")
 		}
+		require.Eventually(t, func() bool { return gateway.streams.Open() == 0 }, 5*time.Second, 5*time.Millisecond)
 	})
 	t.Run("dead chat backend", func(t *testing.T) {
 		mock := newMockChat(t)
@@ -677,34 +767,53 @@ func TestChatStreamPingsKeepIdleSocketsAndReapDeadOnes(t *testing.T) {
 		t.Cleanup(func() { close(release) })
 		mock.turn = func(*websocket.Conn) { <-release }
 		gateway := newStreamGateway(t, mock.URL, fast)
-		requireClosed(t, gateway.browser(t, streamThread, "session-a"), 1012)
+		requireClosed(t, gateway.follow(t, streamThread, "session-a"), 1012)
 	})
 }
 
 func TestChatStreamEndsWithTheSession(t *testing.T) {
-	mock := newMockChat(t)
-	gateway := newStreamGateway(t, mock.URL, func(c *orchestratorREST.ChatStreamConfig) { c.SessionCheckInterval = 30 * time.Millisecond })
-	conn := gateway.browser(t, streamThread, "session-a")
-	send(t, conn, resumeFrame)
-	require.Eventually(t, func() bool { return len(mock.received()) == 1 }, 5*time.Second, 5*time.Millisecond)
-	// A session store that cannot answer does not end the socket; a sign-out does.
-	gateway.sessions.mu.Lock()
-	gateway.sessions.down = true
-	gateway.sessions.mu.Unlock()
-	time.Sleep(120 * time.Millisecond)
-	send(t, conn, resumeFrame)
-	require.Eventually(t, func() bool { return len(mock.received()) == 2 }, 5*time.Second, 5*time.Millisecond)
-	gateway.sessions.mu.Lock()
-	gateway.sessions.down = false
-	gateway.sessions.mu.Unlock()
-	gateway.sessions.revoke("session-a")
-	requireClosed(t, conn, 4401)
+	store := func(gateway *streamGateway, down bool) {
+		gateway.sessions.mu.Lock()
+		defer gateway.sessions.mu.Unlock()
+		gateway.sessions.down = down
+	}
+	open := func(t *testing.T) (*mockChat, *streamGateway, *websocket.Conn) {
+		mock := newMockChat(t)
+		gateway := newStreamGateway(t, mock.URL, func(c *orchestratorREST.ChatStreamConfig) { c.SessionCheckInterval = 100 * time.Millisecond })
+		conn := gateway.follow(t, streamThread, "session-a")
+		require.Eventually(t, func() bool { return len(mock.received()) == 1 }, 5*time.Second, 5*time.Millisecond)
+		return mock, gateway, conn
+	}
+	t.Run("signed out", func(t *testing.T) {
+		mock, gateway, conn := open(t)
+		// A session store that does not answer for a moment does not end the socket.
+		store(gateway, true)
+		time.Sleep(150 * time.Millisecond)
+		store(gateway, false)
+		time.Sleep(250 * time.Millisecond)
+		send(t, conn, resumeFrame)
+		require.Eventually(t, func() bool { return len(mock.received()) == 2 }, 5*time.Second, 5*time.Millisecond)
+		gateway.sessions.revoke("session-a")
+		requireClosed(t, conn, 4401)
+	})
+	t.Run("store down for long", func(t *testing.T) {
+		_, gateway, conn := open(t)
+		store(gateway, true)
+		requireClosed(t, conn, 1012)
+	})
+	t.Run("store down on resume", func(t *testing.T) {
+		mock, gateway, conn := open(t)
+		store(gateway, true)
+		send(t, conn, resumeFrame)
+		requireClosed(t, conn, 1012)
+		require.Len(t, mock.received(), 1)
+	})
 }
 
 func TestChatStreamShutdownClosesClientsWith1012(t *testing.T) {
 	mock := newMockChat(t)
 	gateway := newStreamGateway(t, mock.URL)
-	signedIn := gateway.browser(t, streamThread, "session-a")
+	signedIn := gateway.follow(t, streamThread, "session-a")
 	require.Eventually(t, func() bool { return len(mock.dialed()) == 1 }, 5*time.Second, 5*time.Millisecond)
 	waiting, _, err := gateway.dial(t, streamThread, "", nil)
 	require.NoError(t, err)
@@ -780,7 +889,7 @@ func TestChatStreamLeavesNoGoroutines(t *testing.T) {
 func TestTheServerStopsWithItsStreams(t *testing.T) {
 	mock := newMockChat(t)
 	gateway := newStreamGateway(t, mock.URL)
-	conn := gateway.browser(t, streamThread, "session-a")
+	conn := gateway.follow(t, streamThread, "session-a")
 	require.Eventually(t, func() bool { return len(mock.dialed()) == 1 }, 5*time.Second, 5*time.Millisecond)
 	server := &http.Server{Handler: http.NotFoundHandler()}
 	stopped := make(chan struct{})

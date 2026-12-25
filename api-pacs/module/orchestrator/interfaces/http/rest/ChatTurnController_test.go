@@ -142,14 +142,30 @@ func TestATurnOnAnOlderChatBackendGetsTheBlockingAnswer(t *testing.T) {
 	require.NotContains(t, string(envelope.Data), "turn_id")
 }
 
-func TestATurnIDMustBeALowercaseUUID(t *testing.T) {
+func TestTheFormOfATurnID(t *testing.T) {
 	t.Setenv("CHAT_STREAMING_ENABLED", "true")
-	for _, id := range []string{`""`, `"x"`, `12`, `"` + strings.ToUpper(testTurn) + `"`, `"{` + testTurn + `}"`, `"` + testTurn + `\n"`} {
-		recorder, envelope, requests, _ := callTurnRoute(t, http.MethodPost, chatPath, `{"message":"Summarize","turn_id":`+id+`}`, turnAnswer{status: http.StatusAccepted, body: turnState})
-		require.Equal(t, http.StatusBadRequest, recorder.Code, id)
-		require.False(t, envelope.Success)
-		require.Empty(t, requests, id)
+	for id, accepted := range map[string]bool{
+		testTurn: true, strings.ToUpper(testTurn): true, "Turn_1-a": true, strings.Repeat("a", 64): true,
+		"": false, "short-1": false, strings.Repeat("a", 65): false, "{" + testTurn + "}": false, testTurn + "\n": false, "turn/../1": false, "t\u00fcrn-1234": false,
+	} {
+		body, err := json.Marshal(map[string]string{"message": "Summarize", "turn_id": id})
+		require.NoError(t, err)
+		recorder, envelope, requests, bodies := callTurnRoute(t, http.MethodPost, chatPath, string(body), turnAnswer{status: http.StatusAccepted, body: `{"turn_id":"x","status":"running"}`})
+		if !accepted {
+			require.Equal(t, http.StatusBadRequest, recorder.Code, id)
+			require.False(t, envelope.Success)
+			require.Empty(t, requests, id)
+			continue
+		}
+		require.Equal(t, http.StatusAccepted, recorder.Code, id)
+		require.Contains(t, bodies[0], `"turn_id":"`+id+`"`)
+		recorder, _, requests, _ = callTurnRoute(t, http.MethodGet, "/threads/thread-1/turns/"+id, "", turnAnswer{status: http.StatusOK, body: turnState})
+		require.Equal(t, http.StatusOK, recorder.Code, id)
+		require.Equal(t, "/chat/thread-1/turns/"+id, requests[0].URL.Path)
 	}
+	recorder, _, requests, _ := callTurnRoute(t, http.MethodPost, chatPath, `{"message":"Summarize","turn_id":12345678}`, turnAnswer{status: http.StatusAccepted, body: turnState})
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Empty(t, requests)
 }
 
 func TestTurnErrorsKeepTheirMeaning(t *testing.T) {
@@ -165,8 +181,9 @@ func TestTurnErrorsKeepTheirMeaning(t *testing.T) {
 		"bad field":         {turnAnswer{status: 422, body: `{"detail":"SECRET"}`}, 422, "chat_turn_invalid", `{}`},
 		"not allowed":       {turnAnswer{status: 403}, 403, "chat_turn_forbidden", `{}`},
 		"another's thread":  {turnAnswer{status: 404}, 404, "chat_turn_not_found", `{}`},
-		"another turn runs": {turnAnswer{status: 409, body: `{"detail":{"code":"turn_running","turn_id":"` + testTurn + `","x":"SECRET"}}`}, 409, "chat_turn_in_progress", `{"code":"turn_running","turn_id":"` + testTurn + `"}`},
-		"question pending":  {turnAnswer{status: 409, body: `{"detail":{"code":"question_pending","question_id":"q"}}`}, 409, "chat_turn_in_progress", `{"code":"question_pending"}`},
+		"another turn runs": {turnAnswer{status: 409, body: `{"detail":{"code":"turn_running","message":"An answer is being written.","turn_id":"` + testTurn + `"}}`}, 409, "chat_turn_in_progress", `{"code":"turn_running","message":"An answer is being written.","turn_id":"` + testTurn + `"}`},
+		"a turn without id": {turnAnswer{status: 409, body: `{"detail":{"code":"turn_running","message":"An answer is being written.","turn_id":null}}`}, 409, "chat_turn_in_progress", `{"code":"turn_running","message":"An answer is being written.","turn_id":null}`},
+		"question pending":  {turnAnswer{status: 409, body: `{"detail":{"code":"question_pending","question_id":"q"}}`}, 409, "chat_turn_in_progress", `{"code":"question_pending","question_id":"q"}`},
 		"busy, plain text":  {turnAnswer{status: 409, body: `{"detail":"SECRET"}`}, 409, "chat_turn_in_progress", `{}`},
 		"rate limit":        {turnAnswer{status: 429, header: http.Header{"Retry-After": {"12"}}}, 429, "chat_rate_limited", `{}`},
 		// Not 401: the viewer signs the user out on a 401, and this session was just accepted.
@@ -207,7 +224,7 @@ func TestTheStateAndTheStopOfATurnAreProxied(t *testing.T) {
 			require.Equal(t, "user-a", requests[0].URL.Query().Get("user_id"))
 			require.Equal(t, "tenant-a", requests[0].URL.Query().Get("tenant_id"))
 		}
-		recorder, _, requests, _ := callTurnRoute(t, method, strings.Replace(path, testTurn, "nope", 1), "", turnAnswer{status: 200, body: state})
+		recorder, _, requests, _ := callTurnRoute(t, method, strings.Replace(path, testTurn, "no.pe", 1), "", turnAnswer{status: 200, body: state})
 		require.Equal(t, http.StatusBadRequest, recorder.Code)
 		require.Empty(t, requests)
 		recorder, _, requests, _ = callTurnRoute(t, method, strings.Replace(path, "thread-1", "a%20b", 1), "", turnAnswer{status: 200, body: state})
@@ -229,10 +246,10 @@ func TestOpenAPIDocumentsTheChatTurns(t *testing.T) {
 		method   string
 		statuses []string
 	}{
-		"/orchestrator/threads/{threadID}/chat":                  {"post", []string{"200", "202", "400", "401", "404", "409", "429", "502"}},
-		"/orchestrator/threads/{threadID}/turns/{turnID}":        {"get", []string{"200", "400", "401", "404", "429", "502"}},
-		"/orchestrator/threads/{threadID}/turns/{turnID}/cancel": {"post", []string{"200", "400", "401", "404", "429", "502"}},
-		"/orchestrator/threads/{threadID}/stream":                {"get", []string{"101", "400", "401", "403", "404", "426", "429", "502", "503"}},
+		"/orchestrator/threads/{threadID}/chat":                  {"post", []string{"200", "202", "400", "401", "403", "404", "409", "413", "422", "428", "429", "502", "503"}},
+		"/orchestrator/threads/{threadID}/turns/{turnID}":        {"get", []string{"200", "202", "400", "401", "403", "404", "409", "422", "428", "429", "502", "503"}},
+		"/orchestrator/threads/{threadID}/turns/{turnID}/cancel": {"post", []string{"200", "202", "400", "401", "403", "404", "409", "422", "428", "429", "502", "503"}},
+		"/orchestrator/threads/{threadID}/stream":                {"get", []string{"101", "400", "401", "403", "404", "426", "428", "429", "503"}},
 	} {
 		for _, status := range operation.statuses {
 			require.Contains(t, document.Paths[path][operation.method].Responses, status, path)

@@ -2,7 +2,7 @@ package types
 
 import "time"
 
-// KeyResult is the outcome of ExtendIfCurrent and SetIfCurrent.
+// KeyResult is the outcome of ExtendIfCurrent, CheckIfCurrent and SetIfCurrent.
 type KeyResult int
 
 const (
@@ -19,6 +19,7 @@ const (
 
 // RedisDBHandlerInterface holds the list of implementable methods for the RedisDBHandler
 type RedisDBHandlerInterface interface {
+	CheckIfCurrent(key, counterKey, blockingKey string, expected int64) (KeyResult, error)
 	Delete(key string) error
 	DeleteIfValueMatches(key string, val interface{}) (bool, error)
 	ExtendIfCurrent(key, counterKey, blockingKey string, expected int64, exp time.Duration) (KeyResult, error)

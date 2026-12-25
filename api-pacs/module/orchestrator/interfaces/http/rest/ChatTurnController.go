@@ -26,7 +26,7 @@ func (controller *OrchestratorController) startChatTurn(w http.ResponseWriter, r
 		return
 	}
 	if json.Unmarshal(rawTurnID, &request.TurnID) != nil || !orchestratorService.ChatTurnIDPattern.MatchString(request.TurnID) {
-		writeChatFeedback(w, http.StatusBadRequest, "turn_id must be a lowercase UUID.", apiError.InvalidRequestPayload, nil)
+		writeChatFeedback(w, http.StatusBadRequest, "turn_id must be 8 to 64 letters, digits, hyphens or underscores.", apiError.InvalidRequestPayload, nil)
 		return
 	}
 	reply, err := controller.OrchestratorServiceInterface.StartChatTurn(r.Context(), request)
@@ -80,12 +80,9 @@ func writeChatTurnError(w http.ResponseWriter, r *http.Request, err error) {
 		case http.StatusNotFound:
 			writeChatFeedback(w, refusal.Status, "Conversation or answer not found.", "chat_turn_not_found", nil)
 		case http.StatusConflict:
-			data := map[string]string{}
-			if refusal.Code != "" {
-				data["code"] = refusal.Code
-			}
-			if refusal.TurnID != "" {
-				data["turn_id"] = refusal.TurnID
+			var data any
+			if refusal.Detail != nil {
+				data = refusal.Detail
 			}
 			writeChatFeedback(w, refusal.Status, "The previous answer in this chat is not finished. Wait for it, or start a new chat.",
 				orchestratorService.ErrChatTurnInProgress.Error(), data)

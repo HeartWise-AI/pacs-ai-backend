@@ -27,8 +27,8 @@ type OrchestratorServiceInterface interface {
 	// CancelChatTurn stops one turn (Stop button)
 	CancelChatTurn(ctx context.Context, threadID, turnID string) (types.ChatTurnReply, error)
 
-	// CheckChatThread returns nil when the thread is the signed-in user's, in their workspace
-	CheckChatThread(ctx context.Context, threadID string) error
+	// CheckChatTurn returns nil when the signed-in user may read the conversation of the turn
+	CheckChatTurn(ctx context.Context, threadID, turnID string) error
 
 	// OpenChatStream opens the chat backend's event socket of one thread for the signed-in user
 	OpenChatStream(ctx context.Context, threadID string) (*websocket.Conn, error)

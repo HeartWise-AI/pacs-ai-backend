@@ -72,6 +72,10 @@ func (store *memoryRedis) DeleteIfValueMatches(string, interface{}) (bool, error
 	return false, nil
 }
 
+func (store *memoryRedis) CheckIfCurrent(string, string, string, int64) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyMissing, nil
+}
+
 func (store *memoryRedis) ExtendIfCurrent(string, string, string, int64, time.Duration) (redisTypes.KeyResult, error) {
 	return redisTypes.KeyMissing, nil
 }

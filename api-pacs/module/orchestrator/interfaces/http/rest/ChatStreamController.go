@@ -1,14 +1,18 @@
 package rest
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 
+	"api-pacs/interfaces/http/rest/clientip"
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	apiError "api-pacs/internal/errors"
@@ -36,6 +41,7 @@ const (
 	closeNotSignedIn websocket.StatusCode = 4401
 	closeNotAllowed  websocket.StatusCode = 4403
 	closeNotFound    websocket.StatusCode = 4404
+	closeCaseEnded   websocket.StatusCode = 4409
 	closeRateLimited websocket.StatusCode = 4429
 	closeReconnect                        = websocket.StatusServiceRestart // 1012
 )
@@ -45,6 +51,15 @@ const (
 	maxChatServerFrame = 2 << 20
 	// chatStreamWriteTimeout ends a socket whose peer stopped reading.
 	chatStreamWriteTimeout = 10 * time.Second
+	// chatStreamCloseGrace is how long a peer may take to answer a close frame
+	// before its connection is cut. It stays well below chatStreamStopTimeout.
+	chatStreamCloseGrace = time.Second
+	// The client is not read while its session is checked and the chat backend's
+	// socket opens: together they stay below PingTimeout.
+	chatStreamCheckTimeout = 5 * time.Second
+	chatStreamOpenTimeout  = 8 * time.Second
+	// maxFailedChecks in a row, each without an answer, end the socket.
+	maxFailedChecks = 4
 	// A resume replays a turn, up to a whole answer: enough for reconnects, not for a loop.
 	maxResumesPerMinute = 30
 )
@@ -54,25 +69,33 @@ type ChatStreamConfig struct {
 	// AllowedOrigins are accepted besides the origin the page and the API share.
 	AllowedOrigins []string
 	// MaxPerUser and MaxPerThread count signed-in sockets; MaxUnauthenticated
-	// those still waiting for their auth frame, for the whole server.
-	MaxPerUser, MaxPerThread, MaxUnauthenticated int
-	AuthTimeout                                  time.Duration
+	// those still waiting for their auth frame, for the whole server, and
+	// MaxUnauthenticatedPerIP for one client address.
+	MaxPerUser, MaxPerThread, MaxUnauthenticated, MaxUnauthenticatedPerIP int
+	// TrustedProxyCIDRs are the proxies whose X-Real-IP names the client.
+	TrustedProxyCIDRs []*net.IPNet
+	AuthTimeout       time.Duration
 	// PingTimeout must exceed chatStreamWriteTimeout: a pong waits behind a slow write.
 	PingInterval, PingTimeout time.Duration
-	SessionCheckInterval      time.Duration
+	// SessionCheckInterval is how long a revoked session can still receive events.
+	SessionCheckInterval time.Duration
 }
 
 // ChatStreamConfigFromEnvironment reads the CHAT_STREAM_* variables.
 func ChatStreamConfigFromEnvironment() ChatStreamConfig {
 	config := ChatStreamConfig{
-		MaxPerUser:           int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_PER_USER", 6)),
-		MaxPerThread:         int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_PER_THREAD", 3)),
-		MaxUnauthenticated:   int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_UNAUTHENTICATED", 100)),
-		AuthTimeout:          5 * time.Second,
-		PingInterval:         25 * time.Second,
-		PingTimeout:          15 * time.Second,
-		SessionCheckInterval: time.Minute,
+		MaxPerUser:              int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_PER_USER", 6)),
+		MaxPerThread:            int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_PER_THREAD", 3)),
+		MaxUnauthenticated:      int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_UNAUTHENTICATED", 100)),
+		MaxUnauthenticatedPerIP: int(requestbody.PositiveInt64FromEnvironment("CHAT_STREAM_MAX_UNAUTHENTICATED_PER_IP", 20)),
+		AuthTimeout:             5 * time.Second,
+		PingInterval:            25 * time.Second,
+		PingTimeout:             15 * time.Second,
+		SessionCheckInterval:    15 * time.Second,
 	}
+	// The setting of the sign-in and registration limits. A wrong value already
+	// stops the server where those are built.
+	config.TrustedProxyCIDRs, _ = clientip.ParseTrustedProxyCIDRs(os.Getenv("REGISTRATION_TRUSTED_PROXY_CIDRS"))
 	for _, origin := range strings.Split(os.Getenv("CHAT_STREAM_ALLOWED_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			config.AllowedOrigins = append(config.AllowedOrigins, origin)
@@ -84,25 +107,27 @@ func ChatStreamConfigFromEnvironment() ChatStreamConfig {
 // ChatStreams serves the event sockets and knows the open ones.
 type ChatStreams struct {
 	service application.OrchestratorServiceInterface
-	// guard is the middleware of the other chat routes: session, then policies.
-	guard        func(http.Handler) http.Handler
-	sessionEnded func(context.Context) bool
-	config       ChatStreamConfig
+	// signIn is the middleware of the other chat routes: session, then policies.
+	// recheck makes the same checks without extending the session.
+	signIn, recheck func(http.Handler) http.Handler
+	config          ChatStreamConfig
 
 	stopping context.Context
 	stop     context.CancelFunc
 
 	mu      sync.Mutex
-	open    map[string]int // sockets per user, per thread, and waiting for sign-in
+	places  map[string]int // sockets per user, per thread, and waiting for sign-in
+	sockets int            // upgraded and not yet closed
 	serving sync.WaitGroup // Add only under mu, before stop
 }
 
-// NewChatStreams returns the socket handler. guard authenticates a request the
-// way the other chat routes do; sessionEnded reports a session revoked since.
-func NewChatStreams(service application.OrchestratorServiceInterface, guard func(http.Handler) http.Handler, sessionEnded func(context.Context) bool, config ChatStreamConfig) *ChatStreams {
+// NewChatStreams returns the socket handler. signIn authenticates a request the
+// way the other chat routes do. recheck applies the same rules to an open
+// socket without extending its session: an open socket is not activity.
+func NewChatStreams(service application.OrchestratorServiceInterface, signIn, recheck func(http.Handler) http.Handler, config ChatStreamConfig) *ChatStreams {
 	stopping, stop := context.WithCancel(context.Background())
-	return &ChatStreams{service: service, guard: guard, sessionEnded: sessionEnded, config: config,
-		stopping: stopping, stop: stop, open: map[string]int{}}
+	return &ChatStreams{service: service, signIn: signIn, recheck: recheck, config: config,
+		stopping: stopping, stop: stop, places: map[string]int{}}
 }
 
 // Shutdown refuses new sockets, closes the open ones with 1012 (reconnect and
@@ -122,11 +147,11 @@ func (s *ChatStreams) Shutdown(ctx context.Context) {
 	}
 }
 
-// Open returns the number of places taken, for tests and shutdown checks.
+// Open returns the number of open sockets, signed in or not.
 func (s *ChatStreams) Open() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.open)
+	return s.sockets
 }
 
 type chatStreamLimit struct {
@@ -139,19 +164,19 @@ func (s *ChatStreams) take(limits ...chatStreamLimit) (release func(), ok bool) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, limit := range limits {
-		if s.open[limit.key] >= limit.max {
+		if s.places[limit.key] >= limit.max {
 			return nil, false
 		}
 	}
 	for _, limit := range limits {
-		s.open[limit.key]++
+		s.places[limit.key]++
 	}
 	return sync.OnceFunc(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for _, limit := range limits {
-			if s.open[limit.key]--; s.open[limit.key] == 0 {
-				delete(s.open, limit.key)
+			if s.places[limit.key]--; s.places[limit.key] == 0 {
+				delete(s.places, limit.key)
 			}
 		}
 	}), true
@@ -170,10 +195,11 @@ func (s *ChatStreams) userLimits(ctx context.Context, threadID string) []chatStr
 }
 
 // ServeHTTP checks everything a client can show before the upgrade, before the
-// upgrade. A client that sends the session in the Authorization header is
-// checked completely and gets an ordinary HTTP refusal. A browser cannot send
-// it on a WebSocket, so its session comes in the first frame and goes through
-// the same guard; until then nothing is sent to the chat backend.
+// upgrade. A client that sends the session in the Authorization header gets an
+// ordinary HTTP refusal. A browser cannot send it on a WebSocket, so its session
+// comes in the first frame and goes through the same guards. Whose conversation
+// it is, is checked when the client names the turn, before anything reaches the
+// chat backend's socket.
 func (s *ChatStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.stopping.Err() != nil {
@@ -202,7 +228,7 @@ func (s *ChatStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if withHeader {
-		s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.signIn(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.serveSignedIn(w, r, threadID)
 		})).ServeHTTP(w, r)
 		return
@@ -212,6 +238,8 @@ func (s *ChatStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // originAllowed accepts the page's own host and the configured origins. Every
 // browser sends Origin on a WebSocket; only a client with the header may omit it.
+// An origin is a scheme and a host, nothing else, and a server reached over TLS
+// does not accept its plain-text page.
 func (s *ChatStreams) originAllowed(r *http.Request, withHeader bool) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -223,10 +251,69 @@ func (s *ChatStreams) originAllowed(r *http.Request, withHeader bool) bool {
 		}
 	}
 	parsed, err := url.Parse(origin)
-	return err == nil && parsed.Host != "" && strings.EqualFold(parsed.Host, r.Host)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || origin != parsed.Scheme+"://"+parsed.Host {
+		return false
+	}
+	overTLS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return strings.EqualFold(parsed.Host, r.Host) && (parsed.Scheme == "https" || !overTLS)
 }
 
-// serveSignedIn runs behind the guard: the request carried the session.
+// clientSocket is an accepted socket with the connection under it. The library
+// offers no way to cut a socket while its Close waits for the peer: CloseNow
+// then waits as well.
+type clientSocket struct {
+	*websocket.Conn
+	raw net.Conn
+}
+
+// end sends the close frame, gives the client a moment to answer and cuts the
+// connection. A client that left has had its answer, or cannot get one.
+func (client *clientSocket) end(end chatStreamEnd) {
+	if end.by == "client" {
+		_ = client.CloseNow()
+		return
+	}
+	cut := time.AfterFunc(chatStreamCloseGrace, func() { _ = client.raw.Close() })
+	defer cut.Stop()
+	// An error only says that the client did not answer; the socket is closed.
+	_ = client.Close(end.code, end.reason)
+}
+
+// hijackedWriter keeps the connection that the upgrade takes over.
+type hijackedWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *hijackedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffer, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	w.conn = conn
+	return conn, buffer, err
+}
+
+// accept upgrades the request; left must follow. It returns nil when the
+// upgrade failed and was answered.
+func (s *ChatStreams) accept(w http.ResponseWriter, r *http.Request) *clientSocket {
+	upgraded := &hijackedWriter{ResponseWriter: w}
+	conn, err := websocket.Accept(upgraded, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // Origin checked above
+	if err != nil {
+		return nil
+	}
+	conn.SetReadLimit(-1) // readFrame applies the limit, to answer with the contract's code
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sockets++
+	return &clientSocket{conn, upgraded.conn}
+}
+
+func (s *ChatStreams) left(client *clientSocket) {
+	_ = client.CloseNow()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sockets--
+}
+
+// serveSignedIn runs behind the guards: the request carried the session.
 func (s *ChatStreams) serveSignedIn(w http.ResponseWriter, r *http.Request, threadID string) {
 	release, ok := s.take(s.userLimits(r.Context(), threadID)...)
 	if !ok {
@@ -234,87 +321,81 @@ func (s *ChatStreams) serveSignedIn(w http.ResponseWriter, r *http.Request, thre
 		return
 	}
 	defer release()
-	upstream, err := s.openUpstream(r.Context(), threadID)
-	if err != nil {
-		writeChatTurnError(w, r, err)
+	client := s.accept(w, r)
+	if client == nil {
 		return
 	}
-	defer func() { _ = upstream.CloseNow() }()
-	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // Origin checked above
-	if err != nil {
-		return
-	}
-	defer func() { _ = client.CloseNow() }()
-	s.relay(context.WithoutCancel(r.Context()), threadID, client, upstream)
+	defer s.left(client)
+	// The context of an upgraded request must not be used; its values are kept.
+	s.relay(r.Clone(context.WithoutCancel(r.Context())), threadID, client)
 }
 
 // serveBrowser upgrades first and reads the session from the auth frame.
 func (s *ChatStreams) serveBrowser(w http.ResponseWriter, r *http.Request, threadID string) {
-	releaseWaiting, ok := s.take(chatStreamLimit{"waiting", s.config.MaxUnauthenticated})
+	releaseWaiting, ok := s.take(
+		chatStreamLimit{"waiting", s.config.MaxUnauthenticated},
+		chatStreamLimit{"waiting\x00" + clientip.Resolve(r, s.config.TrustedProxyCIDRs), s.config.MaxUnauthenticatedPerIP})
 	if !ok {
 		writeChatFeedback(w, http.StatusServiceUnavailable, "Too many connections. Please try again.", "chat_stream_unavailable", nil)
 		return
 	}
 	defer releaseWaiting()
-	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // Origin checked above
-	if err != nil {
+	client := s.accept(w, r)
+	if client == nil {
 		return
 	}
-	defer func() { _ = client.CloseNow() }()
-	client.SetReadLimit(-1) // readFrame applies the limit, to answer with the contract's code
+	defer s.left(client)
 
 	token, refusal := s.readAuthFrame(client)
 	if refusal != nil {
 		refuse(client, threadID, *refusal)
 		return
 	}
-	ctx, refusal := s.authenticate(r, token)
+	request := r.Clone(context.WithoutCancel(r.Context()))
+	request.Header.Set("Authorization", "Bearer "+token)
+	signedIn, refusal := s.check(request.Context(), s.signIn, request)
 	if refusal != nil {
 		refuse(client, threadID, *refusal)
 		return
 	}
-	release, ok := s.take(s.userLimits(ctx, threadID)...)
+	release, ok := s.take(s.userLimits(signedIn.Context(), threadID)...)
 	if !ok {
 		refuse(client, threadID, chatStreamEnd{closeRateLimited, "too many connections", "gateway"})
 		return
 	}
 	defer release()
-	upstream, err := s.openUpstream(ctx, threadID)
-	if err != nil {
-		refuse(client, threadID, closeForError(err))
-		return
-	}
-	defer func() { _ = upstream.CloseNow() }()
-	releaseWaiting()
-	s.relay(ctx, threadID, client, upstream)
+	releaseWaiting() // the user's own limits count this socket from here
+	s.relay(signedIn, threadID, client)
 }
 
 var errTooManyStreams = &orchestratorService.ChatTurnError{Status: http.StatusTooManyRequests}
 
-// openUpstream checks that the thread is the user's, then opens the chat backend's socket.
-func (s *ChatStreams) openUpstream(ctx context.Context, threadID string) (*websocket.Conn, error) {
-	ctx, cancel := context.WithCancel(ctx)
+// openUpstream checks that the user may read the conversation of this turn,
+// then opens the chat backend's socket.
+func (s *ChatStreams) openUpstream(ctx context.Context, threadID, turnID string) (*websocket.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, chatStreamOpenTimeout)
 	defer cancel()
 	defer context.AfterFunc(s.stopping, cancel)()
-	if err := s.service.CheckChatThread(ctx, threadID); err != nil {
-		var refusal *orchestratorService.ChatTurnError
-		if errors.As(err, &refusal) {
-			return nil, err
-		}
-		log.Printf("chat stream: thread owner check failed thread=%s", threadID)
-		return nil, orchestratorService.ErrChatUpstream
+	if err := s.service.CheckChatTurn(ctx, threadID, turnID); err != nil {
+		log.Printf("chat stream: owner check refused or failed thread=%s turn=%s", threadID, turnID)
+		return nil, err
 	}
 	return s.service.OpenChatStream(ctx, threadID)
 }
 
+// closeForError says a refusal over HTTP as the chat backend says it on its socket.
 func closeForError(err error) chatStreamEnd {
 	var refusal *orchestratorService.ChatTurnError
 	if errors.As(err, &refusal) {
 		switch refusal.Status {
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return chatStreamEnd{closeBadMessage, "bad message", "chat_backend"}
 		case http.StatusForbidden:
 			return chatStreamEnd{closeNotAllowed, "not allowed", "chat_backend"}
 		case http.StatusNotFound:
 			return chatStreamEnd{closeNotFound, "conversation not found", "chat_backend"}
+		case http.StatusConflict:
+			return chatStreamEnd{closeCaseEnded, "conversation closed", "chat_backend"}
 		case http.StatusTooManyRequests:
 			return chatStreamEnd{closeRateLimited, "rate limit", "chat_backend"}
 		}
@@ -322,37 +403,33 @@ func closeForError(err error) chatStreamEnd {
 	return chatStreamEnd{closeReconnect, "chat service unavailable", "chat_backend"}
 }
 
-func refuse(client *websocket.Conn, threadID string, end chatStreamEnd) {
+func refuse(client *clientSocket, threadID string, end chatStreamEnd) {
 	log.Printf("chat stream: refused thread=%s code=%d", threadID, end.code)
-	_ = client.Close(end.code, end.reason)
+	client.end(end)
 }
 
-// readAuthFrame waits a short time for {"type":"auth","token":"…"}. The token is never logged.
-func (s *ChatStreams) readAuthFrame(client *websocket.Conn) (string, *chatStreamEnd) {
+// readAuthFrame waits a short time for {"type":"auth","token":"…"}. The token is
+// never logged. Its reader ends at the latest when the socket is closed.
+func (s *ChatStreams) readAuthFrame(client *clientSocket) (string, *chatStreamEnd) {
 	type result struct {
-		frame []byte
+		token string
 		end   *chatStreamEnd
 	}
 	read := make(chan result, 1)
 	go func() {
-		_, frame, end := readFrame(client, maxChatClientFrame, closeBadMessage, "client")
-		read <- result{frame, end}
+		kind, frame, end := readFrame(context.Background(), client.Conn, maxChatClientFrame, closeBadMessage, "client")
+		if end != nil {
+			read <- result{"", end}
+			return
+		}
+		token, end := checkAuthFrame(kind, frame)
+		read <- result{token, end}
 	}()
 	timer := time.NewTimer(s.config.AuthTimeout)
 	defer timer.Stop()
 	select {
 	case got := <-read:
-		if got.end != nil {
-			return "", got.end
-		}
-		var frame struct {
-			Type  string `json:"type"`
-			Token string `json:"token"`
-		}
-		if json.Unmarshal(got.frame, &frame) != nil || frame.Type != "auth" || frame.Token == "" {
-			return "", &chatStreamEnd{closeNotSignedIn, "sign in first", "gateway"}
-		}
-		return frame.Token, nil
+		return got.token, got.end
 	case <-timer.C:
 		return "", &chatStreamEnd{closeNotSignedIn, "sign in first", "gateway"}
 	case <-s.stopping.Done():
@@ -360,21 +437,39 @@ func (s *ChatStreams) readAuthFrame(client *websocket.Conn) (string, *chatStream
 	}
 }
 
-// authenticate sends the token through the guard of the other chat routes, as
-// the Authorization header it would have been, and returns the signed-in context.
-func (s *ChatStreams) authenticate(r *http.Request, token string) (context.Context, *chatStreamEnd) {
-	// The context of an upgraded request must not be used; its values are kept.
-	request := r.Clone(context.WithoutCancel(r.Context()))
-	request.Header.Set("Authorization", "Bearer "+token)
-	var signedIn context.Context
-	answer := &statusRecorder{header: http.Header{}}
-	s.guard(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { signedIn = r.Context() })).ServeHTTP(answer, request)
+// check sends the request through the guards and returns it signed in. A guard
+// that does not answer in time, or before ctx ends, is left behind.
+func (s *ChatStreams) check(ctx context.Context, guards func(http.Handler) http.Handler, request *http.Request) (*http.Request, *chatStreamEnd) {
+	type result struct {
+		signedIn *http.Request
+		status   int
+	}
+	checked := make(chan result, 1)
+	go func() {
+		var got result
+		answer := &statusRecorder{header: http.Header{}}
+		guards(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got.signedIn = r })).ServeHTTP(answer, request)
+		got.status = answer.status
+		checked <- got
+	}()
+	timer := time.NewTimer(chatStreamCheckTimeout)
+	defer timer.Stop()
+	var got result
+	select {
+	case got = <-checked:
+	case <-timer.C:
+		got.status = http.StatusServiceUnavailable
+	case <-ctx.Done():
+		got.status = http.StatusServiceUnavailable
+	case <-s.stopping.Done():
+		return nil, &chatStreamEnd{closeReconnect, "server restart", "gateway"}
+	}
 	switch {
-	case signedIn != nil:
-		return signedIn, nil
-	case answer.status == http.StatusUnauthorized:
+	case got.signedIn != nil:
+		return got.signedIn, nil
+	case got.status == http.StatusUnauthorized:
 		return nil, &chatStreamEnd{closeNotSignedIn, "not signed in", "gateway"}
-	case answer.status == http.StatusServiceUnavailable:
+	case got.status == http.StatusServiceUnavailable:
 		return nil, &chatStreamEnd{closeReconnect, "try again", "gateway"}
 	default:
 		return nil, &chatStreamEnd{closeNotAllowed, "policy acceptance required", "gateway"}
@@ -403,16 +498,16 @@ type chatStreamEnd struct {
 var clientLost = chatStreamEnd{websocket.StatusAbnormalClosure, "", "client"}
 
 // readFrame reads one frame of at most limit bytes. tooLarge is the close code
-// of a longer one.
-func readFrame(conn *websocket.Conn, limit int64, tooLarge websocket.StatusCode, peer string) (websocket.MessageType, []byte, *chatStreamEnd) {
-	kind, reader, err := conn.Reader(context.Background()) // ended by closing the socket
+// of a longer one. The end of ctx closes the socket.
+func readFrame(ctx context.Context, conn *websocket.Conn, limit int64, tooLarge websocket.StatusCode, peer string) (websocket.MessageType, []byte, *chatStreamEnd) {
+	kind, reader, err := conn.Reader(ctx)
 	var frame []byte
 	if err == nil {
 		frame, err = io.ReadAll(io.LimitReader(reader, limit+1))
 	}
 	if err != nil {
 		var closed websocket.CloseError
-		if errors.As(err, &closed) {
+		if errors.As(err, &closed) && (peer == "client" || closed.Code != websocket.StatusNoStatusRcvd) {
 			return 0, nil, &chatStreamEnd{closed.Code, closed.Reason, peer}
 		}
 		if peer == "client" {
@@ -426,54 +521,106 @@ func readFrame(conn *websocket.Conn, limit int64, tooLarge websocket.StatusCode,
 	return kind, frame, nil
 }
 
-func writeFrame(conn *websocket.Conn, kind websocket.MessageType, frame []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), chatStreamWriteTimeout)
+func writeFrame(ctx context.Context, conn *websocket.Conn, kind websocket.MessageType, frame []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, chatStreamWriteTimeout)
 	defer cancel()
 	return conn.Write(ctx, kind, frame)
 }
 
-// checkResumeFrame accepts only {"type":"resume","turn_id":…,"after":…} and
-// returns the turn id. Names are compared exactly: encoding/json ignores
+// frameFields reads a text frame that is a JSON object with a text "type" and no
+// field but the given ones. Names are compared exactly: encoding/json ignores
 // letter case, the chat backend does not, and both must read the same frame.
-func checkResumeFrame(kind websocket.MessageType, frame []byte) (string, bool) {
+func frameFields(kind websocket.MessageType, frame []byte, names ...string) (string, map[string]json.RawMessage, bool) {
 	var fields map[string]json.RawMessage
-	if kind != websocket.MessageText || json.Unmarshal(frame, &fields) != nil {
-		return "", false
+	var frameType *string
+	if kind != websocket.MessageText || json.Unmarshal(frame, &fields) != nil ||
+		json.Unmarshal(fields["type"], &frameType) != nil || frameType == nil {
+		return "", nil, false
 	}
 	for name := range fields {
-		if name != "type" && name != "turn_id" && name != "after" {
-			return "", false
+		if name != "type" && !slices.Contains(names, name) {
+			return "", nil, false
 		}
 	}
-	var frameType, turnID string
+	return *frameType, fields, true
+}
+
+// checkAuthFrame accepts only {"type":"auth","token":"…"}. A resume in its place
+// is a client that did not sign in, not a malformed frame.
+func checkAuthFrame(kind websocket.MessageType, frame []byte) (string, *chatStreamEnd) {
+	if _, ok := checkResumeFrame(kind, frame); ok {
+		return "", &chatStreamEnd{closeNotSignedIn, "sign in first", "gateway"}
+	}
+	frameType, fields, ok := frameFields(kind, frame, "token")
+	var token string
+	if !ok || frameType != "auth" || (fields["token"] != nil && json.Unmarshal(fields["token"], &token) != nil) {
+		return "", &chatStreamEnd{closeBadMessage, "bad message", "gateway"}
+	}
+	if token == "" {
+		return "", &chatStreamEnd{closeNotSignedIn, "sign in first", "gateway"}
+	}
+	return token, nil
+}
+
+// checkResumeFrame accepts only {"type":"resume","turn_id":…,"after":…} and
+// returns the turn id.
+func checkResumeFrame(kind websocket.MessageType, frame []byte) (string, bool) {
+	frameType, fields, ok := frameFields(kind, frame, "turn_id", "after")
+	var turnID string
 	var after uint64
-	if json.Unmarshal(fields["type"], &frameType) != nil || frameType != "resume" ||
-		json.Unmarshal(fields["turn_id"], &turnID) != nil || !orchestratorService.ChatTurnIDPattern.MatchString(turnID) {
+	if !ok || frameType != "resume" || json.Unmarshal(fields["turn_id"], &turnID) != nil || !orchestratorService.ChatTurnIDPattern.MatchString(turnID) {
 		return "", false
 	}
-	if raw, present := fields["after"]; present && json.Unmarshal(raw, &after) != nil {
+	if raw, present := fields["after"]; present && (bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &after) != nil) {
 		return "", false
 	}
 	return turnID, true
 }
 
-// relay passes frames both ways until one side, the session or the server ends.
-// The turn itself goes on in the chat backend whatever happens here.
-func (s *ChatStreams) relay(ctx context.Context, threadID string, client, upstream *websocket.Conn) {
-	client.SetReadLimit(-1) // readFrame applies the limits
-	upstream.SetReadLimit(-1)
+// relay follows one signed-in client until it, its session, the chat backend or
+// the server ends the socket. The first resume opens the chat backend's socket;
+// frames then pass both ways. The turn goes on in the chat backend whatever
+// happens here. request is the signed-in request that every check repeats.
+func (s *ChatStreams) relay(request *http.Request, threadID string, client *clientSocket) {
 	started := time.Now()
 	// Each counter belongs to one goroutine and is read after both ended.
 	var turnID string
 	var framesIn, framesOut, bytesIn, bytesOut int
 	ended := make(chan chatStreamEnd, 3)
-	finished := make(chan struct{})
+	ctx, finish := context.WithCancel(request.Context())
+	defer finish()
+	opened := make(chan *websocket.Conn, 1)
 	var running sync.WaitGroup
 
+	// link carries the chat backend's socket. It is cut shortly after the relay ends.
+	link, cut := context.WithCancel(request.Context())
+	defer cut()
+	follow := func(upstream *websocket.Conn) {
+		upstream.SetReadLimit(-1) // readFrame applies the limit
+		context.AfterFunc(ctx, func() {
+			// The chat backend is told only that the socket is over. Nobody waits
+			// here for its answer: the library gives up by itself.
+			time.AfterFunc(chatStreamCloseGrace, cut)
+			_ = upstream.Close(websocket.StatusNormalClosure, "")
+		})
+		for {
+			kind, frame, end := readFrame(link, upstream, maxChatServerFrame, websocket.StatusMessageTooBig, "chat_backend")
+			if end != nil {
+				ended <- *end
+				return
+			}
+			if writeFrame(context.Background(), client.Conn, kind, frame) != nil {
+				ended <- clientLost
+				return
+			}
+			framesOut, bytesOut = framesOut+1, bytesOut+len(frame)
+		}
+	}
 	running.Go(func() { // client to chat backend
+		var upstream *websocket.Conn
 		resumes, minute := 0, time.Now()
 		for {
-			kind, frame, end := readFrame(client, maxChatClientFrame, closeBadMessage, "client")
+			kind, frame, end := readFrame(context.Background(), client.Conn, maxChatClientFrame, closeBadMessage, "client")
 			if end != nil {
 				ended <- *end
 				return
@@ -490,64 +637,70 @@ func (s *ChatStreams) relay(ctx context.Context, threadID string, client, upstre
 				ended <- chatStreamEnd{closeRateLimited, "too many resumes", "gateway"}
 				return
 			}
-			if writeFrame(upstream, kind, frame) != nil {
+			if _, refusal := s.check(ctx, s.recheck, request); refusal != nil {
+				ended <- *refusal
+				return
+			}
+			if turnID = turn; upstream == nil {
+				conn, err := s.openUpstream(ctx, threadID, turn)
+				if err != nil {
+					ended <- closeForError(err)
+					return
+				}
+				upstream = conn
+				opened <- conn
+				running.Go(func() { follow(conn) })
+			}
+			if writeFrame(link, upstream, kind, frame) != nil {
 				// The chat backend may have closed: its reader knows the code.
 				return
 			}
-			turnID, framesIn, bytesIn = turn, framesIn+1, bytesIn+len(frame)
+			framesIn, bytesIn = framesIn+1, bytesIn+len(frame)
 		}
 	})
-	running.Go(func() { // chat backend to client
-		for {
-			kind, frame, end := readFrame(upstream, maxChatServerFrame, websocket.StatusMessageTooBig, "chat_backend")
-			if end != nil {
-				ended <- *end
-				return
-			}
-			if writeFrame(client, kind, frame) != nil {
-				ended <- clientLost
-				return
-			}
-			framesOut, bytesOut = framesOut+1, bytesOut+len(frame)
-		}
-	})
-	running.Go(func() { ended <- s.watch(ctx, finished, client, upstream) })
+	running.Go(func() { ended <- s.watch(ctx, request, client, opened) })
 
 	end := <-ended
-	close(finished)
-	// Closing both sockets ends their readers. The chat backend is told only
-	// that the socket is over; the turn is its own.
-	var closing sync.WaitGroup
-	closing.Go(func() { _ = client.Close(end.code, end.reason) })
-	closing.Go(func() { _ = upstream.Close(websocket.StatusNormalClosure, "") })
-	closing.Wait()
+	finish()
+	client.end(end) // ends its reader and a write that hangs
 	running.Wait()
 	log.Printf("chat stream: closed thread=%s turn=%s ended_by=%s code=%d frames_in=%d bytes_in=%d frames_out=%d bytes_out=%d duration_ms=%d",
 		threadID, turnID, end.by, end.code, framesIn, bytesIn, framesOut, bytesOut, time.Since(started).Milliseconds())
 }
 
 // watch keeps idle sockets open with pings, finds dead ones, and ends the
-// socket when the session ends or the server stops.
-func (s *ChatStreams) watch(ctx context.Context, finished <-chan struct{}, client, upstream *websocket.Conn) chatStreamEnd {
+// socket when the user lost access or the server stops. It returns when ctx ends.
+func (s *ChatStreams) watch(ctx context.Context, request *http.Request, client *clientSocket, opened <-chan *websocket.Conn) chatStreamEnd {
 	ping := time.NewTicker(s.config.PingInterval)
 	defer ping.Stop()
 	session := time.NewTicker(s.config.SessionCheckInterval)
 	defer session.Stop()
+	var upstream *websocket.Conn
+	failed := 0
 	for {
+		if s.stopping.Err() != nil {
+			return chatStreamEnd{closeReconnect, "server restart", "gateway"}
+		}
 		select {
-		case <-finished:
+		case <-ctx.Done():
 			return chatStreamEnd{}
 		case <-s.stopping.Done():
-			return chatStreamEnd{closeReconnect, "server restart", "gateway"}
+		case upstream = <-opened:
 		case <-session.C:
-			if s.sessionEnded(ctx) {
-				return chatStreamEnd{closeNotSignedIn, "session ended", "gateway"}
+			_, refusal := s.check(ctx, s.recheck, request)
+			if refusal == nil {
+				failed = 0
+				continue
+			}
+			// No answer is not a refusal, but it does not hold for long.
+			if failed++; refusal.code != closeReconnect || failed >= maxFailedChecks {
+				return *refusal
 			}
 		case <-ping.C:
-			if !s.alive(finished, client) {
+			if !s.alive(ctx, client.Conn) {
 				return clientLost
 			}
-			if !s.alive(finished, upstream) {
+			if upstream != nil && !s.alive(ctx, upstream) {
 				return chatStreamEnd{closeReconnect, "chat service lost", "chat_backend"}
 			}
 		}
@@ -555,18 +708,9 @@ func (s *ChatStreams) watch(ctx context.Context, finished <-chan struct{}, clien
 }
 
 // alive sends a ping and waits for its pong, or for the end of the relay or the server.
-func (s *ChatStreams) alive(finished <-chan struct{}, conn *websocket.Conn) bool {
-	ctx, cancel := context.WithTimeout(s.stopping, s.config.PingTimeout)
+func (s *ChatStreams) alive(relay context.Context, conn *websocket.Conn) bool {
+	ctx, cancel := context.WithTimeout(relay, s.config.PingTimeout)
 	defer cancel()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-finished:
-			cancel()
-		case <-done:
-		}
-	}()
-	err := conn.Ping(ctx)
-	return err == nil || s.stopping.Err() != nil
+	defer context.AfterFunc(s.stopping, cancel)()
+	return conn.Ping(ctx) == nil || relay.Err() != nil || s.stopping.Err() != nil
 }

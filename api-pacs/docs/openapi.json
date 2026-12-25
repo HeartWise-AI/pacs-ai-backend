@@ -5847,8 +5847,8 @@
                   },
                   "turn_id": {
                     "type": "string",
-                    "format": "uuid",
-                    "description": "Lowercase UUID made by the client, one per question."
+                    "pattern": "^[A-Za-z0-9_-]{8,64}$",
+                    "description": "Id made by the client, a new one for each question. A UUID fits. Letter case counts."
                   }
                 }
               }
@@ -5886,11 +5886,14 @@
           "401": {
             "description": "Authentication is required"
           },
+          "403": {
+            "description": "With turn_id: refused by the chat service; errorCode chat_turn_forbidden"
+          },
           "404": {
             "description": "With turn_id: no such conversation for this user and workspace; errorCode chat_turn_not_found"
           },
           "409": {
-            "description": "The previous answer in this chat is not finished; errorCode chat_turn_in_progress. With turn_id, data may hold the reason (code) and the turn that runs (turn_id)."
+            "description": "The previous answer in this chat is not finished; errorCode chat_turn_in_progress. With turn_id, data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)."
           },
           "413": {
             "description": "Request body too large"
@@ -5898,11 +5901,17 @@
           "422": {
             "description": "With turn_id: refused by the chat service; errorCode chat_turn_invalid"
           },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
           "429": {
             "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
           },
           "502": {
             "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
           }
         }
       }
@@ -5937,7 +5946,7 @@
             "description": "The turn_id the client made for the question.",
             "schema": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[A-Za-z0-9_-]{8,64}$"
             }
           }
         ],
@@ -5963,20 +5972,56 @@
               }
             }
           },
+          "202": {
+            "description": "As 200: the status is the chat service's own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "400": {
             "description": "The thread ID or turn ID is invalid"
           },
           "401": {
             "description": "Authentication is required"
           },
+          "403": {
+            "description": "Refused by the chat service; errorCode chat_turn_forbidden"
+          },
           "404": {
-            "description": "No such conversation or turn for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+            "description": "No such conversation for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "409": {
+            "description": "Refused in the present state of the conversation; errorCode chat_turn_in_progress; data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)"
+          },
+          "422": {
+            "description": "Refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
           },
           "429": {
             "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
           },
           "502": {
             "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
           }
         }
       }
@@ -6011,7 +6056,7 @@
             "description": "The turn_id the client made for the question.",
             "schema": {
               "type": "string",
-              "format": "uuid"
+              "pattern": "^[A-Za-z0-9_-]{8,64}$"
             }
           }
         ],
@@ -6037,20 +6082,56 @@
               }
             }
           },
+          "202": {
+            "description": "As 200: the status is the chat service's own (it answers a stop with 202)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "400": {
             "description": "The thread ID or turn ID is invalid"
           },
           "401": {
             "description": "Authentication is required"
           },
+          "403": {
+            "description": "Refused by the chat service; errorCode chat_turn_forbidden"
+          },
           "404": {
-            "description": "No such conversation or turn for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+            "description": "No such conversation for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "409": {
+            "description": "Refused in the present state of the conversation; errorCode chat_turn_in_progress; data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)"
+          },
+          "422": {
+            "description": "Refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
           },
           "429": {
             "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
           },
           "502": {
             "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
           }
         }
       }
@@ -6061,7 +6142,7 @@
           "orchestrator"
         ],
         "summary": "Event socket of a chat thread (WebSocket)",
-        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. First frame from a browser, within 5 s: {\"type\":\"auth\",\"token\":\"<session token>\"}; a client that can send the Authorization header uses that instead. Then {\"type\":\"resume\",\"turn_id\":\"…\",\"after\":<last seq received, 0 for all>}. Client frames are at most 4 KiB, server frames at most 2 MiB. Close codes: 4400 bad message, 4401 not signed in, 4403 not allowed, 4404 no such conversation or turn, 4409 another turn runs (the reason is its turn_id), 4429 too many connections or rate limit, 1009 server frame too large, 1012 reconnect and resume. HTTP refusals below come before the upgrade; those about the session need the header.",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. First frame from a browser, within 5 s: {\"type\":\"auth\",\"token\":\"<session token>\"}; a client that can send the Authorization header uses that instead. Then {\"type\":\"resume\",\"turn_id\":\"…\",\"after\":<last seq received, 0 for all>}: only then is it checked that the conversation is this user's, and refused with a close code. No other field is accepted, and letter case counts. One socket follows one turn: the chat service answers the first resume and closes with 1000 when the turn has ended. Client frames are at most 4 KiB, server frames at most 2 MiB. Close codes: 1000 the turn has ended, 4400 bad message, 4401 not signed in or the session ended or was revoked, 4403 not allowed or policies to accept, 4404 no such conversation or turn, 4409 the case session has ended, 4429 too many connections or rate limit, 1009 server frame too large, 1012 reconnect and resume. HTTP refusals below come before the upgrade; those about the session need the header.",
         "security": [
           {
             "bearerAuth": []
@@ -6094,7 +6175,7 @@
             "description": "The Origin is missing or not allowed"
           },
           "404": {
-            "description": "No such conversation for this user and workspace, or chat streaming is off"
+            "description": "Chat streaming is off. A conversation of someone else is refused after the upgrade, with close code 4404"
           },
           "426": {
             "description": "Not a WebSocket request"
@@ -6103,13 +6184,10 @@
             "description": "The policies must be accepted first"
           },
           "429": {
-            "description": "Too many open sockets, or rate limit of the chat service"
-          },
-          "502": {
-            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+            "description": "Too many open sockets of this user"
           },
           "503": {
-            "description": "The server is restarting or has too many sockets waiting for sign-in"
+            "description": "The server is restarting, has too many sockets waiting for sign-in (in all or from this address), or cannot verify the session now"
           }
         }
       }
@@ -6650,7 +6728,7 @@
         "properties": {
           "turn_id": {
             "type": "string",
-            "format": "uuid"
+            "pattern": "^[A-Za-z0-9_-]{8,64}$"
           },
           "status": {
             "type": "string"
