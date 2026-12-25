@@ -1,5 +1,5 @@
 """Compact report of container 2.2.4 results (`predictions.final_reading`): the final reading at the top, the schema
-coloured by severity (green: no CAD; yellow: 1-69%, possible significant lesion included, dashed; red: severe or
+coloured by severity (green: no CAD; yellow: 1-69%, a lesion flagged below the limit included, dashed; red: severe or
 occluded), a short table (segment, %, category) and the attention crops. Probabilities, thresholds, the display rules
 and the method sit in one collapsed "Method details" section. Results stored before 2.2.4 are drawn by
 report_html.render_report exactly as before. `lang`: "en" or "fr" for a report in one language; None for the report
@@ -102,6 +102,22 @@ PER_SEGMENT_FR = """<h3>Par segment : P(significative) et seuil</h3><p class="mu
 l'échelle racine carrée ; le trait est le seuil de validation du segment. Significative : ≥70 % (tronc commun ≥50 %).</p>"""
 
 
+# From fr8 the texts name the flag by its output, not as "significant": (before, after), in either language
+FLAG_WORDS = (
+    ("<dt>Significant flag:", "<dt>Model flag (output significant):"),
+    ("<dt>Signalement significatif :", "<dt>Signalement du modèle (sortie significant) :"),
+    ("Significant: ≥70% (left main ≥50%).", "P(significant) is the probability of a reported stenosis ≥70% (left main ≥50%)."),
+    ("Significative : ≥70 % (tronc commun ≥50 %).", "P(significative) est la probabilité d'une sténose rapportée ≥70 % (tronc commun ≥50 %)."),
+)
+
+
+def flag_worded(text: str, rules: str) -> str:
+    """`text` with the words of FLAG_WORDS under the rules that have them, unchanged under earlier rules."""
+    for before, after in FLAG_WORDS if rules in fr.FLAG_WORDS_RULES else ():
+        text = text.replace(before, after)
+    return text
+
+
 def _knots(version: str) -> str:
     t = calibration(version)
     return ", ".join(f"{x:g}→{y:g}" for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -127,14 +143,17 @@ sont arrondis à la dizaine. Une sténose sévère ≥90 % se lit critique. Une 
 signalés sous 30 % sont résumés comme atteinte légère.""")
 
 
-def legend_fr7(lang: str | None) -> dict:
-    """The words of the colours under rules fr7, (EN, FR). Yellow covers
+def legend_words(lang: str | None, rules: str) -> dict:
+    """The words of the colours from rules fr7, (EN, FR). Yellow covers
     three bands, so its label is not the name of one."""
+    possible = (("Flagged by the model, to verify: shown below 70% (left main 45%)", "Signalée par le modèle, à vérifier"
+                 + (" : affichée sous 70 % (tronc commun 45 %)" if lang else "")) if rules in fr.FLAG_WORDS_RULES else
+                ("Possible significant lesion: flagged, shown below 70% (left main 45%)", "Lésion significative possible"
+                 + (" : signalée, affichée sous 70 % (tronc commun 45 %)" if lang else "")))
     return {"yellow": ("Not severe: 1–69% (left main 1–44%)", "Non sévère : 1–69 % (tronc commun 1–44 %)"),
             "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Sévère, critique ou occlus" if lang is None else
                     "Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occlus"),
-            "possible": ("Possible significant lesion: flagged, shown below 70% (left main 45%)", "Lésion significative possible"
-                         + (" : signalée, affichée sous 70 % (tronc commun 45 %)" if lang else ""))}
+            "possible": possible}
 
 
 # Colour of the marks of an abnormal predicted FFR/iFR on the LAD (schema halo, tag and legend; region chip and rows of the
@@ -166,12 +185,21 @@ sévérité d'un segment.</li>
 """)
 
 
+# What the method says of the flag and of a flagged segment shown below the limit: EN, FR, EN, FR
+FLAG_RULE_BEFORE_FR8 = ("The significant flag", "Le signalement significatif", "is a possible significant lesion",
+                        "est une lésion significative possible")
+FLAG_RULE = ("The model flag (output significant)", "Le signalement du modèle (sortie significant)",
+             "keeps the word of its % and reads “flagged by the model, to verify”",
+             "garde le mot de son % avec la mention « signalée par le modèle, à vérifier »")
+
+
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
     words_en, words_fr = WORDS_FR7 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR7
     left_main = fr.left_main_severe_from(rules)
     cap_en, cap_fr = LEFT_MAIN_WORDS if rules in fr.SEVERITY_RULES else ("", "")
     phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
+    flag_en, flag_fr, below_en, below_fr = FLAG_RULE if rules in fr.FLAG_WORDS_RULES else FLAG_RULE_BEFORE_FR8
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
                            for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -181,8 +209,8 @@ def display_rules(version: str, chance_version: str, rules: str, lang: str | Non
 <li>Un segment affiche ≥70 % (tronc commun ≥50 %) seulement quand P(significative) dépasse son seuil d'affichage sévère,
 fixé sur la validation pour qu'au moins la moitié de ces affichages aient une sténose rapportée ≥70 %. D2, OM1, la Cx
 distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69 % au plus (tronc commun 49 %).{cap_fr}</li>
-<li>Le signalement significatif a son propre seuil (VPP 0,26 sur la validation). Un segment signalé mais affiché sous 70 %
-(tronc commun {left_main} %) est une lésion significative possible. Sa probabilité ≥70 % est P(significative) calibrée par segment
+<li>{flag_fr} a son propre seuil (VPP 0,26 sur la validation). Un segment signalé mais affiché sous 70 %
+(tronc commun {left_main} %) {below_fr}. Sa probabilité ≥70 % est P(significative) calibrée par segment
 sur la validation v19 ({escape(chance_version)} ; erreur de calibration de 0,002 à 0,015 selon le segment).</li>
 <li>P(occlusion) au-dessus de son seuil (vaisseaux principaux) affiche 100 % (occlus), avec l'étiquette CTO quand la CTO
 est signalée.</li>
@@ -195,8 +223,8 @@ est signalée.</li>
 <li>A segment shows ≥70% (left main ≥50%) only when P(significant) is above its severe display threshold, set on
 validation so that at least half of those displays had a reported stenosis ≥70%. D2, OM1, distal LCx and ramus never
 show ≥70%. Otherwise the shown % stays at most 69% (left main 49%).{cap_en}</li>
-<li>The significant flag has its own threshold (PPV 0.26 on validation). A flagged segment shown below 70% (left main
-{left_main}%) is a possible significant lesion. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
+<li>{flag_en} has its own threshold (PPV 0.26 on validation). A flagged segment shown below 70% (left main
+{left_main}%) {below_en}. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
 set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li>
 <li>P(occluded) above its threshold (main vessels) shows 100% (occluded), tagged CTO when the CTO flag is set.</li>
 <li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. {words_en}</li>
@@ -334,6 +362,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
     cuts = preds.get("lesion_thresholds", {})
     rules = (preds.get("final_reading") or {}).get("rules", fr.RULES)
     own_line = rules in fr.PHYSIOLOGY_RULES
+    flag_words = rules in fr.FLAG_WORDS_RULES
     if own_line:
         statement = preds["final_reading"].get("physiology")
         phys_call = (statement["text"]["en"], statement["text"]["fr"]) if statement and statement["call"] == "abnormal" else None
@@ -351,7 +380,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
                       "title": f"{both(lang, *titles)}. "
                                + say(lang, "Predicted, does not replace invasive measurement.",
                                      "Prédite, ne remplace pas la mesure invasive.")}
-    legend = (band_legend(lang, **(legend_fr7(lang) if rules in fr.SEVERITY_RULES else {}))
+    legend = (band_legend(lang, **(legend_words(lang, rules) if rules in fr.SEVERITY_RULES else {}))
               + (f'<span><i class="sw notimaged"></i>{both(lang, *NOT_IMAGED_TEXT)}</span>' if off and side in SIDE_LABEL else "")
               + f'<span>{legend_cartoon("cto")}'
               + both(lang, "Occlusion: no flow beyond (grey)", "Occlusion" if lang is None else "Occlusion : sans flux en aval (gris)")
@@ -370,20 +399,20 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
     drawn = (say(lang, "Left dominant" if left else "Right dominant", "Dominance gauche" if left else "Dominance droite")
              + ("" if dom else say(lang, " (not provided)", " (non fournie)")))
     schema = schema_svg(segs, cuts, left_dominant=left, not_imaged={g: side for g in off} if side else None, states=states,
-                        band_of=bands, physiology=physiology, lang=lang,
+                        band_of=bands, physiology=physiology, lang=lang, flag_words=flag_words,
                         pct_label=(lambda v, g: fr.rounded_text(v, g, lang)) if round_pct else None)
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
     method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
 {display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang)}
-<div>{say(lang, PER_SEGMENT, PER_SEGMENT_FR)}
-<div class="details">{detail_rows(segs, cuts, region, off, states, lang)}</div></div>
+<div>{flag_worded(say(lang, PER_SEGMENT, PER_SEGMENT_FR), rules)}
+<div class="details">{detail_rows(segs, cuts, region, off, states, lang, flag_words)}</div></div>
 <div><h3>{say(lang, "How the reading is made", "Comment la lecture est faite")}</h3>{say(lang, METHOD_STEPS, METHOD_STEPS_FR)}</div>
-<div class="mgrid">{say(lang, PERFORMANCE + LIMITS, PERFORMANCE_FR + LIMITS_FR)}</div>
+<div class="mgrid">{flag_worded(say(lang, PERFORMANCE + LIMITS, PERFORMANCE_FR + LIMITS_FR), rules)}</div>
 <p class="muted small">{say(lang, "Sources: DeepCORO-JEPA container README, model card and the v19 release dossier.",
                             "Sources : README du conteneur DeepCORO-JEPA, fiche du modèle et dossier de diffusion de la v19.")}</p>"""
     return report_page("DeepCORO-JEPA", header, preds["final_reading"], schema, drawn, legend,
-                       compact_table(preds, segs, off, region, round_pct, lang), notes, recommendation, method, lang,
+                       compact_table(preds, segs, off, region, round_pct, lang, flag_words), notes, recommendation, method, lang,
                        counted=f"<span><b>{n}</b> {runs}</span>",
                        explain=explain_compact(preds.get("explainability") or [], segs, round_pct, lang),
                        css=PHYSIOLOGY_AMBER_CSS if region and rules in PHYSIOLOGY_AMBER_RULES else "")
