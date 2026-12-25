@@ -350,3 +350,99 @@ def test_bicuspid_without_binary_probabilities_keeps_the_model_label():
     result["binaryProbabilities"].pop("Bicuspid aortic valve", None)
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert [c["concept"] for c in report["conclusion"]].count("bicuspid") == 1
+
+
+# ---- 1.3.3: errors, skipped studies and damaged results never read as a normal exam
+
+def _broken(*args, **kwargs):
+    raise ValueError("broken")
+
+
+REGRESSIONS = {"Left ventricular (LV) ejection fraction": (25.0, "Severely reduced LVEF"),
+               "Transverse aortic root diameter": (5.3, "Aortic root aneurysm"),
+               "Tricuspid valve peak gradient": (58.0, "High TR gradient"), "E/e' ratio": (18.0, "Elevated E/e'"),
+               "Tricuspid annular plane systolic excursion": (1.3, "RV systolic dysfunction")}
+
+
+@pytest.mark.parametrize("key", REGRESSIONS)
+def test_a_fallback_lists_an_ai_estimate_past_a_cut_off(monkeypatch, key):
+    value, text = REGRESSIONS[key]
+    monkeypatch.setattr(er, "ai_findings", _broken)
+    failed = er.not_assessed("PanEcho", {"predictions": {key: value}, "diagnosis": "{}"})
+    assert len(failed["aiFlagged"]) == 1 and text in failed["aiFlagged"][0]["en"] and failed["complete"] is False
+    failed = er.not_assessed("EchoAlign", {"predictions": {"allHeads": {"ejection_fraction": {"type": "regression", "value": 25.0}}}})
+    assert ["Severely reduced LVEF" in item["en"] for item in failed["aiFlagged"]] == [True]
+
+
+@pytest.mark.parametrize("p_normal,flagged", [(0.95, True), (0.978, True), (0.9781, False)])
+def test_a_fallback_uses_the_bicuspid_cut_off(monkeypatch, p_normal, flagged):
+    monkeypatch.setattr(er, "ai_findings", _broken)
+    result = {"diagnosis": {"Bicuspid aortic valve": "Normal"}, "binaryProbabilities": {"Bicuspid aortic valve": p_normal}}
+    assert [i["en"] for i in er.not_assessed("PanEcho", result)["aiFlagged"]] == ["Aortic valve — Bicuspid aortic valve"] * flagged
+
+
+def test_without_the_thresholds_file_only_abnormal_labels_are_listed(monkeypatch):
+    monkeypatch.setattr(er, "load_config", _broken)
+    assert er.not_assessed("PanEcho", panecho_result())["aiFlagged"] == []
+    labels = {"LV systolic function": "Moderately|Severely Decreased", "LV wall motion abnormalities": "Present",
+              "Aortic valve stenosis": "Significant AS likely (MHI-calibrated screening, not a diagnosis): P(severe AS) 0.20, P(any AS) 0.57",
+              "Left ventricular (LV) ejection fraction": "25.0 % (Severely Abnormal)", "Elevated RA pressure": "1.0"}
+    failed = er.not_assessed("PanEcho", panecho_result(**labels))
+    assert len(failed["aiFlagged"]) == len(labels) and failed["complete"] is False
+    assert {"en": "LV systolic function: Moderately / Severely Decreased",
+            "fr": "LV systolic function: Moderately / Severely Decreased"} in failed["aiFlagged"]
+    heads = {name: {"type": "ordinal", "grade": grade} for name, grade in
+             (("a", None), ("b", "Normal"), ("c", "severe"), ("d", "None"))}
+    assert er.not_assessed("EchoAlign", {"predictions": {"allHeads": heads}})["aiFlagged"] == [{"en": "c: severe", "fr": "c: severe"}]
+
+
+def test_a_missing_structure_does_not_lose_the_other_findings(monkeypatch):
+    cfg = json.loads(json.dumps(er.load_config()))
+    cfg["structures"] = [s for s in cfg["structures"] if s["id"] != "lv"]
+    monkeypatch.setattr(er, "load_config", lambda path=None: cfg)
+    failed = er.not_assessed("PanEcho", panecho_result(**{"LV size": "Mildly Increased", "RV size": "Mildly Increased"}))
+    first, second = (i["en"] for i in failed["aiFlagged"])
+    assert first.startswith("Mild LV dilation (AI") and second.startswith("Right ventricle — Mild RV dilation (AI")
+
+
+NORMAL_TAPSE = {"schema": "echo-sr-measurements/1", "asGrading": None, "summary": {"tapse": {"value": 2.2, "unit": "cm"}},
+                "measurements": [m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm")]}
+
+
+@pytest.mark.parametrize("code,en,fr", [
+    ("TEE_NOT_SUPPORTED", "transesophageal echo is not supported", "l'ETO n'est pas prise en charge"),
+    ("NO_VIDEO_CLIPS", "no usable video clips", "aucun clip vidéo utilisable"),
+    ("NO_STANDARD_TTE_VIEWS", "no standard transthoracic view", "aucune coupe transthoracique standard")])
+def test_a_study_that_panecho_skipped_is_not_a_normal_exam(code, en, fr):
+    skipped = {"diagnosis": "{}", "predictions": {}, "viewSelection": {"status": "skipped", "skipReason": code}}
+    report = er.build_report("PanEcho", skipped, NORMAL_TAPSE, None)
+    assert report["noAbnormality"] is False and report["aiSkipped"] == {"code": code, "reason": {"en": en, "fr": fr}}
+    assert er.conclusion_lines(report, "en") == [
+        f"No significant abnormality in the measured values; the AI model did not run ({en})"]
+    report = er.build_report("PanEcho", skipped, None, None)
+    assert er.conclusion_lines(report, "fr") == [
+        f"Non évalué : le modèle IA n'a pas été exécuté ({fr}) et l'étude n'a pas de valeurs mesurées"]
+    ran = er.build_report("PanEcho", {**panecho_result(), "viewSelection": {"skipReason": None}}, NORMAL_TAPSE, None)
+    assert ran["aiSkipped"] is None and ran["noAbnormality"] is True
+
+
+@pytest.mark.parametrize("damage", [
+    {"diagnosis": "Error in _run_inference", "predictions": {}},
+    {**panecho_result(), "diagnosis": "not JSON"},
+    panecho_result(**{"LV size": "?"}),
+    {**panecho_result(), "predictions": {**panecho_result()["predictions"], "Left ventricular (LV) ejection fraction": float("nan")}},
+], ids=["error answer", "labels lost", "unknown class", "NaN"])
+def test_ai_results_that_cannot_be_read_are_not_a_normal_exam(damage):
+    report = er.build_report("PanEcho", damage, NORMAL_TAPSE, None)
+    assert report["noAbnormality"] is False
+    assert er.conclusion_lines(report, "en") == ["Not assessed: some AI results could not be read"]
+    assert er.conclusion_lines(report, "fr") == ["Non évalué : des résultats de l'IA n'ont pas pu être lus"]
+    assert er.not_assessed("PanEcho", damage)["complete"] is False
+    low = {**NORMAL_TAPSE, "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
+    lines = er.conclusion_lines(er.build_report("PanEcho", damage, low, None), "en")
+    assert "TAPSE 1.4 cm" in lines[0] and lines[1] == "Incomplete report: some AI results could not be read"
+
+
+def test_a_report_that_is_read_in_full_has_no_incomplete_field():
+    for measured in (None, NORMAL_TAPSE, measured_result()):
+        assert "incompleteText" not in er.build_report("PanEcho", panecho_result(), measured, None)

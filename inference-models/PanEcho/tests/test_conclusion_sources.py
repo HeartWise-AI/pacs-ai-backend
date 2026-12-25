@@ -150,18 +150,33 @@ STORED = json.loads((ROOT / "tests" / "fixtures" / "stored_reports_1.3.0.json").
 def test_a_report_stored_by_1_3_0_is_drawn_as_before(case):
     drawn = HTMLParser.generate_detection_results({"report": case["structuredReport"], "modelLabel": "PanEcho"})
     assert drawn == case["html"]
-    again = er.build_report("PanEcho", case["result"], case["measured"], case["sex"], earlier_wording=True)
-    assert json.loads(json.dumps(again)) == case["structuredReport"]
+
+
+def test_an_earlier_panecho_report_is_never_built_again_with_the_numbers_of_today():
+    """Up to 1.3.1 the percentage of a graded line was another one: old version, new number would be a hybrid."""
+    with pytest.raises(ValueError):
+        er.build_report("PanEcho", STORED[0]["result"], None, None, earlier_wording=True)
 
 
 def test_findings_and_values_are_those_of_1_3_0():
-    """Only the sentence, its sources, hasMeasured and the thresholds version may differ."""
-    wording = {"noAbnormalityText", "conclusionSources", "thresholdsVersion"}
+    """Only the sentence, its sources, hasMeasured, the thresholds version and, since 1.3.2, the percentage of a graded
+    line may differ."""
+    wording = {"noAbnormalityText", "conclusionSources", "thresholdsVersion", "hasMeasured", "conclusion"}
+    changed = set()
     for case in STORED:
+        old = case["structuredReport"]
         new = json.loads(json.dumps(er.build_report("PanEcho", case["result"], case["measured"], case["sex"])))
-        assert case["structuredReport"]["noAbnormality"] is new["noAbnormality"]
-        for key in set(new) | set(case["structuredReport"]):
-            assert key in wording or new[key] == case["structuredReport"][key], (case["name"], key)
+        for key in set(new) | set(old):
+            assert key in wording or new[key] == old[key], (case["name"], key)
+        if new["hasMeasured"] is not old["hasMeasured"]:
+            changed.add((case["name"], "hasMeasured"))
+        assert len(new["conclusion"]) == len(old["conclusion"])
+        for a, b in zip(old["conclusion"], new["conclusion"]):
+            if a != b:
+                changed.add((case["name"], a["line"]["en"], b["line"]["en"]))
+    line = "Left ventricle — Moderate or severe LV dilation (AI estimate, {} %)"
+    assert changed == {("normal, patient data only", "hasMeasured"),
+                       ("graded AI finding, no measurement", line.format(73), line.format(38))}
 
 
 def test_the_version_is_the_same_in_the_manifest_and_the_facts():

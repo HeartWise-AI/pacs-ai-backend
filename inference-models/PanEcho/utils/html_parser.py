@@ -142,6 +142,10 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
     else:
         en = f"<li>{_e(report['noAbnormalityText']['en'])}</li>"
         fr = f"<li>{_e(report['noAbnormalityText']['fr'])}</li>"
+    incomplete_html = ""
+    if report.get("conclusion") and report.get("incompleteText"):  # without a finding the sentence says it
+        incomplete_html = (f'<p class="note"><strong>{_e(report["incompleteText"]["en"])}</strong><br>'
+                           f'<strong lang="fr">{_e(report["incompleteText"]["fr"])}</strong></p>\n')
     sex_note = ""
     if report.get("sexUnknown"):
         sex_note = '<p class="small">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p>'
@@ -195,7 +199,7 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
 <h2>Conclusion / Relevant findings · <span lang="fr">Conclusion / Résultats pertinents</span></h2>
 <ul>{en}</ul>
 <ul lang="fr">{fr}</ul>
-<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
+{incomplete_html}<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
 </section>
 </div>
 </body>

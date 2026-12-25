@@ -244,12 +244,14 @@ def test_property_a_percentage_is_the_probability_of_exactly_the_grades_named(ru
     if len(grades) == 3:  # the mildest grade is not reported
         grades.insert(1, "grade_i" if "grade_ii" in grades else "mild")
     for grade in rule["positive"]:
-        for _ in range(200):
-            parts = [draw.random() ** 2 for _ in grades]
+        cases = [[draw.random() ** 2 for _ in grades] for _ in range(200)]
+        # All of it in the worst grade: none, below 1 %, 1 % and everything.
+        cases += [[1 - p] + [0.0] * (len(grades) - 2) + [p] for p in (0.0, 0.004, 0.01, 1.0)]
+        for parts in cases:
             probabilities = {name: part / sum(parts) for name, part in zip(grades, parts)}
             line = _graded(rule["key"], grade, probabilities)[0][lang]
             words, percent = re.search(r"P\((.+)\) (<1|\d+) %\)$", line).groups()
             named = _grades_named(words, grades, lang)
             assert grade in named and "normal" not in named
-            expected = sum(probabilities[name] for name in named) * 100
-            assert percent == ("<1" if expected < 1 else str(round(expected))), (line, probabilities)
+            expected = sum(probabilities[name] for name in sorted(named)) * 100
+            assert percent == ("<1" if 0 < expected < 1 else str(round(expected))), (line, probabilities)

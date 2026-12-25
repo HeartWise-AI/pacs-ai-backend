@@ -172,7 +172,7 @@
           "Inference"
         ],
         "summary": "Render a stored prediction report",
-        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, or from reportNotAssessed (text, aiFlagged, complete) when the report could not be built, unless measured is given. The example holds synthetic values passed through the predict code of this model.",
+        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, or from reportNotAssessed (text, aiFlagged, complete) when the report could not be built, unless measured is given. When some values could not be read, structuredReport has incompleteText (en, fr) and says not assessed instead of no abnormality. The example holds synthetic values passed through the predict code of this model.",
         "requestBody": {
           "required": true,
           "content": {
@@ -493,7 +493,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.1",
+                    "thresholdsVersion": "2026-12-25.2",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,

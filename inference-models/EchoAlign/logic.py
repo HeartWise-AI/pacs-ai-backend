@@ -236,6 +236,7 @@ class CustomPredictionService(BasePredictionService):
         C: List[np.ndarray] = []
         clips: List[Dict[str, Any]] = []
         batch, labels = [], []
+        too_large = False
 
         def flush():
             if batch:
@@ -263,9 +264,8 @@ class CustomPredictionService(BasePredictionService):
                     skipped[reason] += 1
                     continue
                 if len(labels) + len(clips) >= MAX_CLIPS:
-                    raise StudyTooLarge(
-                        f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this model)"
-                    )
+                    too_large = True  # the other instances are still looked at: an SR can come after the clips
+                    continue
                 with open(path, "wb") as handle:
                     handle.write(data)
                 del data
@@ -280,6 +280,8 @@ class CustomPredictionService(BasePredictionService):
                                "instanceNumber": getattr(ds, "InstanceNumber", None) and int(ds.InstanceNumber)})
                 if len(batch) >= self.batch_size:
                     flush()
+            if too_large:
+                raise StudyTooLarge(f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this model)")
             flush()
         if not G:
             only_tee = skipped["tee"] > 0 and not any(skipped[k] for k in ("non_image", "single_frame", "invalid"))
@@ -337,19 +339,18 @@ class CustomPredictionService(BasePredictionService):
 
         Presentation only: an error never fails the prediction. Measurements that cannot be read do not hide the
         findings of the model. None when no report could be built: ``echo_report.not_assessed`` takes its place."""
-        attempts = [({"predictions": result}, measured)]
-        if earlier_wording:
-            attempts.append(({"predictions": {}}, None))  # what 0.1.10 drew when its report failed
-        elif measured is not None and not result.get("skipReason"):
-            attempts.append(({"predictions": result}, None))
-        for values, sr in attempts:
+        attempts = [(measured, earlier_wording)]
+        if measured is not None:
+            # Without them the report says so; the earlier wording has no sentence for it.
+            attempts.append((echo_report.MEASURED_NOT_READ, False))
+        for values, earlier in attempts:
             try:
-                report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, values, sr,
-                                                  sex if values["predictions"] else None, earlier_wording=earlier_wording)
+                report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result}, values, sex,
+                                                  earlier_wording=earlier)
                 for section in report["sections"]:
                     if section.get("asScreening"):
                         section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
-                if earlier_wording or echo_report.assessed(report):
+                if echo_report.assessed(report):
                     return report
             except Exception as e:
                 print(f"structured report failed: {type(e).__name__}: {e}")
@@ -379,7 +380,7 @@ class CustomPredictionService(BasePredictionService):
             return build_result_from_datasets(datasets)
         except Exception as e:  # the report must never fail the prediction
             print(f"echo SR parsing failed: {type(e).__name__}: {e}")
-            return None
+            return echo_report.MEASURED_NOT_READ
 
     def _guarded_inference(self, request: PredictRequest) -> Dict[str, Any]:
         try:

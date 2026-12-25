@@ -8,6 +8,7 @@ a TypeScript port. Cut-offs, routing and wording live in ``echo_report_threshold
 
 Inputs:
 - ``measured``: the ``echo-sr-measurements/1`` result (study-service pseudo-model) or ``None``.
+  ``MEASURED_NOT_READ`` when the study has measured values that were not read.
 - ``model`` + ``result``: the stored JSON result of PanEcho (1.1.x/1.2.x) or EchoAlign (0.1.x).
 - ``sex``: 'male', 'female' or None (sex-specific cut-offs use the male values when unknown).
 
@@ -23,6 +24,8 @@ Rules:
   measured value was compared with a cut-off (``measuredRules``), "ai" when the model ran and at least one AI rule was
   evaluated. A measured value without a cut-off is shown in its section and does not count. When neither
   contributed, nothing was assessed and the report says so.
+- "No abnormality" is only said of values that were read: when the measured values or some AI results could not be read,
+  the report says "not assessed" in its place and names what is missing (``incompleteText``).
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 SCHEMA = "echo-structured-report/1"
@@ -42,6 +46,8 @@ _CONFIG_CACHE: Dict[str, Dict[str, Any]] = {}
 
 MODEL_PANECHO = "PanEcho"
 MODEL_ECHOALIGN = "EchoAlign"
+# Passed as ``measured`` when the study has, or may have, measured values that were not read.
+MEASURED_NOT_READ: Mapping[str, Any] = {"notRead": True}
 
 
 def load_config(path: Optional[str] = None) -> Dict[str, Any]:
@@ -87,6 +93,11 @@ def _finite(value: Any) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _probability(value: Any) -> Optional[float]:
+    number = _finite(value)
+    return number if number is not None and 0.0 <= number <= 1.0 else None
 
 
 def format_number(value: float, digits: int, lang: str = "en") -> str:
@@ -367,14 +378,16 @@ def _panecho_parts(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str,
     predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
     diagnoses = _parse_diagnoses(result.get("diagnosis"))
     binary = result.get("binaryProbabilities") if isinstance(result.get("binaryProbabilities"), Mapping) else {}
-    binary = {str(k): float(v) for k, v in binary.items() if _finite(v) is not None}
+    binary = {str(k): float(v) for k, v in binary.items() if _probability(v) is not None}
     screening = result.get("asScreening") if isinstance(result.get("asScreening"), Mapping) else None
     return dict(predictions), diagnoses, binary, screening
 
 
 def _echoalign_heads(result: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
     predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
-    heads = predictions.get("allHeads") if isinstance(predictions.get("allHeads"), Mapping) else predictions.get("keyHeads")
+    heads = predictions.get("allHeads")
+    if not isinstance(heads, Mapping) or not heads:
+        heads = predictions.get("keyHeads")
     return dict(heads) if isinstance(heads, Mapping) else {}
 
 
@@ -414,12 +427,18 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
                 if called is None:
                     continue
                 positive = called in rule["positive"]
-                probability = None
+                finding = {**base, "positive": positive, "text": rule["positive"].get(called) if positive else None,
+                           "probability": None, "called": called}
                 if positive and isinstance(probs, list) and len(probs) == len(rule["classes"]):
+                    by_class = dict(zip(rule["classes"], map(_probability, probs)))
                     # Of the called class, the one the text names; never with the milder or worse classes.
-                    probability = float(probs[rule["classes"].index(called)])
-                text = rule["positive"].get(called) if positive else None
-                out.append({**base, "positive": positive, "text": text, "probability": probability, "called": called})
+                    finding["probability"] = by_class[called]
+                    also = (rule.get("alsoNamed") or {}).get(called)
+                    worse = by_class.get(also["class"]) if also else None
+                    # Rounded so that the cut-off does not depend on the last bits of a softmax.
+                    if None not in (finding["probability"], worse) and round(worse, 6) >= also["minProbability"]:
+                        finding["also"] = {"probability": worse, "en": also["en"], "fr": also["fr"]}
+                out.append(finding)
             elif kind == "binary":
                 called = diagnoses.get(key)
                 if called is None:
@@ -452,7 +471,8 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
                 probability = _finite((screening or {}).get("pAny"))
                 probs = predictions.get(key)
                 if probability is None and isinstance(probs, list) and len(probs) == 3:
-                    probability = float(probs[0]) + float(probs[2])
+                    parts = [_probability(probs[0]), _probability(probs[2])]
+                    probability = None if None in parts else sum(parts)
                 positive = label in rule["positiveLabels"]
                 out.append({**base, "positive": positive, "text": rule["text"].get(label) if positive else None,
                             "probability": probability, "called": label, "calibrated": True})
@@ -491,6 +511,40 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
                             "value": value, "unit": rule.get("unit", ""), "digits": rule.get("digits", 1),
                             "band": rule.get("band")})
     return out
+
+
+def _ai_not_read(family: str, result: Mapping[str, Any], rules: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether the model returned something for one of these rules that ``ai_findings`` cannot evaluate. A result that
+    does not have the output at all (older versions) is not concerned."""
+    if family == MODEL_PANECHO:
+        predictions, diagnoses, _binary, _screening = _panecho_parts(result)
+        stored = result.get("binaryProbabilities")
+        returned = {*predictions, *diagnoses, *(stored if isinstance(stored, Mapping) else ())}
+        for rule in rules:
+            key, kind = rule["key"], rule["kind"]
+            if key not in returned:
+                continue
+            if kind == "regression" and _finite(predictions.get(key)) is None:
+                return True
+            if kind == "multiclass" and diagnoses.get(key) not in rule["classes"]:
+                return True
+            if kind == "binary" and key not in diagnoses:
+                return True
+    elif family == MODEL_ECHOALIGN:
+        predictions, heads = result.get("predictions"), _echoalign_heads(result)
+        if heads and isinstance(predictions, Mapping) and "allHeads" in predictions and not predictions["allHeads"]:
+            return True  # only the few key heads are left
+        for rule in rules:
+            if rule["key"] not in heads:
+                continue
+            head, kind = heads[rule["key"]], rule["kind"]
+            if not isinstance(head, Mapping) or head.get("type") != kind:
+                return True
+            if (kind == "classification" and not isinstance(head.get("called"), bool)
+                    or kind == "ordinal" and not (isinstance(head.get("grade"), str) and head["grade"])
+                    or kind == "regression" and _finite(head.get("value")) is None):
+                return True
+    return False
 
 
 def _pretty_class(value: str) -> str:
@@ -550,8 +604,8 @@ def as_screening(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[st
         probs = predictions.get("Aortic valve stenosis")
         p_severe = p_any = None
         if isinstance(probs, list) and len(probs) == 3:
-            p_severe = float(probs[2])
-            p_any = min(1.0, float(probs[0]) + float(probs[2]))
+            p_severe, p_mild = _probability(probs[2]), _probability(probs[0])
+            p_any = None if None in (p_severe, p_mild) else min(1.0, p_mild + p_severe)
         vmax = _finite(predictions.get("Aortic valve peak velocity"))
         uncorrected = _finite(predictions.get("Aortic valve peak velocity (uncorrected)"))
         calibrated = _calibrated_as_label(diagnoses, screening, ["Significant AS likely, severe possible", "Significant AS likely"])
@@ -608,7 +662,11 @@ def _ai_text(finding: Mapping[str, Any], cfg: Mapping[str, Any], lang: str) -> s
     parts = [ai]
     if pct:
         named = finding.get("probabilityOf")
-        if named is None:
+        also = finding.get("also")
+        if also:
+            colon, stop = (":", ";") if lang == "en" else (" :", " ;")
+            parts.append(f"{pct}{stop} {also[lang]}{colon} {format_percent(also['probability'])}")
+        elif named is None:
             parts.append(pct)
         elif named.get(lang):  # never a sum that does not say what it is of
             parts.append(f"P({named[lang]}) {pct}")
@@ -668,7 +726,9 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
         elif not m and ai_positive is not None:
             items.append({"structure": ai_positive["structure"], "concept": concept, "source": "ai",
                           "text": {lang: _ai_text(ai_positive, cfg, lang) for lang in ("en", "fr")},
-                          "probability": ai_positive.get("probability")})
+                          "probability": ai_positive.get("probability"),
+                          # Only beside a mild class, when the line names it too.
+                          **({"moderateOrSevereProbability": ai_positive["also"]["probability"]} if ai_positive.get("also") else {})})
     items.sort(key=lambda item: (order.get(item["structure"], 99), 0 if item["source"] == "measured" else 1))
     for item in items:
         s = structures.get(item["structure"], {"en": item["structure"], "fr": item["structure"]})
@@ -711,13 +771,22 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
     """The structured report (JSON) for one echo AI result and the study's measured SR values.
 
     ``earlier_wording``: draw a result stored before ``conclusionSources`` existed as the releases of that time did
-    (EchoAlign). Not for PanEcho lines of a graded finding: up to 1.3.1 their percentage was of all the abnormal classes.
+    (EchoAlign). Refused for PanEcho: up to 1.3.1 the percentage of its graded findings was of all the abnormal classes,
+    so its earlier reports can only be drawn as they are stored. A result that cannot be read in full never gets the
+    earlier wording, which says "no abnormality" in every case.
+
+    ``measured``: ``MEASURED_NOT_READ`` when there are measured values and they were not read.
     """
     cfg = cfg or load_config()
     sex_norm = normalize_sex(sex)
     family = model_family(model) or (model or "")
     result = result if isinstance(result, Mapping) else {}
+    if earlier_wording and family != MODEL_ECHOALIGN:
+        raise ValueError("earlier_wording is for EchoAlign results only")
     skip = ai_skip(result, cfg)
+    measured_not_read = isinstance(measured, Mapping) and measured.get("notRead") is True
+    if measured_not_read:
+        measured = None
     m_findings = measured_findings(measured, sex_norm, cfg)
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     conclusion, notes = build_conclusion(m_findings, a_findings, cfg)
@@ -747,6 +816,11 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
             sections.append(entry)
     sources = {"measured": bool(m_findings), "ai": skip is None and bool(a_findings)}
     has_measured = bool(m_findings or m_rows or any(s.get("measuredGrade") for s in sections))
+    # No AI result at all is a report of the measured values alone; one that no rule can read is an error.
+    ai_not_read = skip is None and bool(result) and (
+        not a_findings or _ai_not_read(family, result, cfg["aiRules"].get(family) or []))
+    not_read = [cfg["strings"][key] for key, value in (("measuredNotRead", measured_not_read), ("aiNotRead", ai_not_read))
+                if value]
     report = {
         "schema": SCHEMA,
         "thresholdsVersion": cfg["version"],
@@ -758,22 +832,28 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
         "sections": sections,
         "conclusion": conclusion,
         # A model that skipped the study assessed nothing: its silence is not a normal finding.
-        "noAbnormality": not conclusion and skip is None and any(sources.values()),
+        "noAbnormality": not conclusion and skip is None and any(sources.values()) and not not_read,
         # None beside a finding: "no abnormality" must not be read there.
-        "noAbnormalityText": None if conclusion else _no_abnormality_text(skip, sources, has_measured, cfg),
+        "noAbnormalityText": None if conclusion else _no_abnormality_text(skip, sources, has_measured, not_read, cfg),
         "conclusionSources": sources,
         "aiSkipped": skip,
     }
-    return _with_earlier_wording(report, measured, cfg) if earlier_wording else report
+    if not_read:
+        report["incompleteText"] = _with_reason(cfg["strings"]["incomplete"], _joined(not_read))
+    if earlier_wording and assessed(report) and not not_read:
+        return _with_earlier_wording(report, measured, cfg)
+    return report
 
 
 def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """{code, reason{en, fr}} when the AI model did not run on the study (EchoAlign skip results), else None."""
+    """{code, reason{en, fr}} when the AI model did not run on the study (skip results: EchoAlign says so in
+    ``predictions``, PanEcho in ``viewSelection``), else None."""
     cfg = cfg or load_config()
     if not isinstance(result, Mapping):
         return None
     preds = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
-    code = preds.get("skipReason") or result.get("skipReason")
+    selection = result.get("viewSelection") if isinstance(result.get("viewSelection"), Mapping) else {}
+    code = preds.get("skipReason") or result.get("skipReason") or selection.get("skipReason")
     if not code:
         return None
     reasons = cfg["strings"].get("skipReasons", {})
@@ -782,18 +862,26 @@ def ai_skip(result: Optional[Mapping[str, Any]], cfg: Optional[Mapping[str, Any]
 
 
 def _no_abnormality_text(skip: Optional[Mapping[str, Any]], sources: Mapping[str, bool], has_measured: bool,
-                         cfg: Mapping[str, Any]) -> Dict[str, str]:
+                         not_read: List[Mapping[str, str]], cfg: Mapping[str, Any]) -> Dict[str, str]:
     """The sentence of a conclusion without a finding. It never names a source that did not contribute."""
     strings = cfg["strings"]
     if skip is None:
+        if not_read and any(sources.values()):
+            return _with_reason(strings["notAssessedReason"], _joined(not_read))
         if sources["measured"]:
             return strings["noAbnormality" if sources["ai"] else "noAbnormalityMeasuredOnly"]
         return strings["noAbnormalityAiOnly" if sources["ai"] else "notAssessed"]
     if sources["measured"]:
         key = "aiNotRunMeasured"
+    elif not_read:
+        key = "aiNotRunMeasuredNotRead"
     else:
         key = "aiNotRunNotGraded" if has_measured else "aiNotRun"
     return _with_reason(strings[key], skip)
+
+
+def _joined(reasons: List[Mapping[str, str]]) -> Dict[str, Any]:
+    return {"reason": {"en": "; ".join(r["en"] for r in reasons), "fr": " ; ".join(r["fr"] for r in reasons)}}
 
 
 def _with_reason(text: Mapping[str, str], skip: Mapping[str, Any]) -> Dict[str, str]:
@@ -814,60 +902,105 @@ def _with_earlier_wording(report: Dict[str, Any], measured: Any, cfg: Mapping[st
 
 
 def assessed(report: Mapping[str, Any]) -> bool:
-    """False when no source contributed although the model ran: such a report is not stored as one."""
-    return bool(report["aiSkipped"]) or any(report["conclusionSources"].values())
+    """False when no source contributed although the model ran: such a report is not stored as one. A report with the
+    earlier wording (no ``conclusionSources``) is only made of one that is."""
+    return bool(report["aiSkipped"]) or "conclusionSources" not in report or any(report["conclusionSources"].values())
 
 
-def _raw_flag(rule: Mapping[str, Any], family: str, result: Mapping[str, Any]) -> Optional[Mapping[str, str]]:
-    """The text of a positive AI result, read without the report code (labels and grades only)."""
+def _raw_flag(rule: Mapping[str, Any], family: str, result: Mapping[str, Any], sex: Optional[str],
+              cfg: Mapping[str, Any]) -> Optional[Mapping[str, str]]:
+    """The text of a positive AI result, read without ``ai_findings`` (labels, grades and cut-offs only)."""
+    kind = rule["kind"]
+    predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
+    head = _echoalign_heads(result).get(rule["key"]) if family == MODEL_ECHOALIGN else None
+    head = head if isinstance(head, Mapping) else {}
+    if kind == "regression":
+        value = _finite(head.get("value") if family == MODEL_ECHOALIGN else predictions.get(rule["key"]))
+        if value is None:
+            return None
+        measured_rule = _rule_by_id(cfg, rule["rule"])
+        level = grade_value(measured_rule, value, sex, rule.get("digits", 1))
+        return measured_rule["labels"][level - 1] if level else None
     if family == MODEL_ECHOALIGN:
-        head = _echoalign_heads(result).get(rule["key"]) or {}
-        if rule["kind"] == "classification":
+        if kind == "classification":
             return rule["text"] if head.get("called") is True else None
-        return (rule.get("positive") or {}).get(head.get("grade")) if rule["kind"] == "ordinal" else None
+        return rule["positive"].get(head.get("grade")) if kind == "ordinal" else None
     called = _parse_diagnoses(result.get("diagnosis")).get(rule["key"], "")
-    if rule["kind"] == "binary":
+    if kind == "binary":
+        stored = result.get("binaryProbabilities")
+        stored = _probability(stored.get(rule["key"])) if isinstance(stored, Mapping) else None
+        if rule.get("minProbability") is not None and stored is not None:
+            probability = stored if rule["positiveIndex"] == 1 else 1.0 - stored
+            return rule["text"] if round(probability, 6) >= rule["minProbability"] else None
         return rule["text"] if called == rule["positiveLabel"] else None
-    if rule["kind"] == "asCalibrated":
+    if kind == "asCalibrated":
         return next((rule["text"][label] for label in rule["positiveLabels"] if called.startswith(label + " (MHI-calibrated")), None)
-    return (rule.get("positive") or {}).get(called) if rule["kind"] == "multiclass" else None
+    return rule["positive"].get(called) if kind == "multiclass" else None
+
+
+# Labels of PanEcho that are not a finding (models/output_class_mapping.json).
+_PANECHO_NORMAL = {"", "normal", "none", "none|trace", "none_trace", "normal|hyperdynamic", "normal or mildly increased", "0.0"}
+
+
+def _flagged_without_thresholds(family: str, result: Mapping[str, Any]) -> List[Dict[str, str]]:
+    """The calls of the model under its own names, when the thresholds file cannot be read."""
+    flagged = []
+    if family == MODEL_PANECHO:
+        for name, label in _parse_diagnoses(result.get("diagnosis")).items():
+            number = re.match(r"-?[\d.]+ .*?(?:\((.*)\))?$", label)
+            verdict = (number.group(1) or "") if number else label
+            if (verdict.casefold() in _PANECHO_NORMAL or verdict == "Unknown" or "AI estimate" in verdict
+                    or re.fullmatch(r"-?\d+\.\d{3}|nan", verdict)
+                    or verdict.startswith(("No significant AS suspected", "Screening score, not a diagnosis"))):
+                continue
+            flagged.append({lang: f"{name}: {_pretty_class(label)}" for lang in ("en", "fr")})
+    elif family == MODEL_ECHOALIGN:
+        for key, head in _echoalign_heads(result).items():
+            name = str(key).replace("_", " ")
+            if not isinstance(head, Mapping):
+                continue
+            grade = head.get("grade")
+            if head.get("called") is True:
+                flagged.append({"en": name, "fr": name})
+            elif head.get("type") == "ordinal" and grade is not None and str(grade).casefold() not in (
+                    "", "normal", "none", "trace", "0"):
+                flagged.append({lang: f"{name}: {_pretty_class(str(grade))}" for lang in ("en", "fr")})
+    return flagged
 
 
 def _flagged_by_ai(model: str, result: Mapping[str, Any], sex: Optional[str]) -> Tuple[List[Dict[str, str]], bool]:
     """(the positive AI results as text, whether all of them could be read). One rule at a time: an error in one does
     not lose the others."""
     family = model_family(model) or model
-    flagged: List[Dict[str, str]] = []
     try:
         cfg = load_config()
         rules = cfg["aiRules"][family]
         structures = {s["id"]: s for s in cfg["structures"]}
     except Exception:
-        # No thresholds file: the calls of the model under their own names (EchoAlign; PanEcho has labels only).
-        for key, head in (_echoalign_heads(result) if family == MODEL_ECHOALIGN else {}).items():
-            name = str(key).replace("_", " ")
-            if isinstance(head, Mapping) and head.get("called") is True:
-                flagged.append({"en": name, "fr": name})
-            elif isinstance(head, Mapping) and head.get("type") == "ordinal" and str(head.get("grade")) not in (
-                    "normal", "none", "trace", "0"):
-                flagged.append({lang: f"{name}: {_pretty_class(str(head.get('grade')))}" for lang in ("en", "fr")})
-        return flagged, False
-    complete, concepts = True, set()
+        return _flagged_without_thresholds(family, result), False
+    flagged: List[Dict[str, str]] = []
+    complete, evaluated, concepts = True, False, set()
     for rule in rules:
         text = None
         try:
             found = ai_findings(family, result, sex, {**cfg, "aiRules": {family: [rule]}})
+            evaluated = evaluated or bool(found)
             text = next(({lang: _ai_text(f, cfg, lang) for lang in ("en", "fr")} for f in found if f["positive"]), None)
         except Exception:
             complete = False
             try:
-                text = _raw_flag(rule, family, result)
+                text = _raw_flag(rule, family, result, sex, cfg)
             except Exception:
                 pass
-        if text and rule["concept"] not in concepts:  # one line per finding, as in the conclusion
-            concepts.add(rule["concept"])
-            place = structures[rule["structure"]]
-            flagged.append({lang: f"{place[lang]} — {text[lang]}" for lang in ("en", "fr")})
+        if text and rule.get("concept") not in concepts:  # one line per finding, as in the conclusion
+            concepts.add(rule.get("concept"))
+            place = structures.get(rule.get("structure"))
+            flagged.append({lang: f"{place[lang]} — {text[lang]}" if place else text[lang] for lang in ("en", "fr")})
+    try:
+        if ai_skip(result, cfg) is None and (not evaluated or _ai_not_read(family, result, rules)):
+            complete = False
+    except Exception:
+        complete = False
     return flagged, complete
 
 
@@ -888,4 +1021,6 @@ def not_assessed(model: str, result: Mapping[str, Any], sex: Any = None) -> Dict
 
 def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:
     lines = [item["line"][lang] for item in report.get("conclusion", [])]
+    if lines and report.get("incompleteText"):
+        lines.append(report["incompleteText"][lang])
     return lines or [report["noAbnormalityText"][lang]]

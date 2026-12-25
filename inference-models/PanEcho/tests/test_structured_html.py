@@ -157,7 +157,7 @@ def test_structured_report_never_fails_the_prediction(monkeypatch):
 
 
 def _answers(monkeypatch, measured):
-    """The JSON and HTML answers of one prediction with an RV finding, without the network."""
+    """The JSON and HTML answers of one prediction with the findings of ``_heads``, without the network."""
     import asyncio
     import base64
     svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
@@ -189,14 +189,42 @@ def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatc
     assert any("Hypertrophie VG (estimation IA" in line for line in lines)
     assert all(__import__("html").escape(line) in page for line in lines)
     assert data["reportNotAssessed"] is None
+    assert data["structuredReport"]["incompleteText"] == INCOMPLETE and INCOMPLETE["en"] in page
 
 
-@pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False)])
+INCOMPLETE = {"en": "Incomplete report: the measured values of the study were not read",
+              "fr": "Rapport incomplet : les valeurs mesurées de l'étude n'ont pas été lues"}
+FLAGGED = [("reduced LVEF", "FEVG"), ("LV hypertrophy", "Hypertrophie VG"),
+           ("Significant (moderate or severe) aortic stenosis likely", "Sténose aortique significative")]
+UNNAMED = [("Left ventricular (LV) ejection fraction: 35.0 % (Moderately Abnormal)",) * 2,
+           ("Any level of LV hypertrophy (increased wall thickness): Increased",) * 2,
+           ("Aortic valve stenosis: Significant AS likely",) * 2]
+
+
+def test_measurements_that_cannot_be_read_are_not_a_normal_exam(monkeypatch):
+    """The SR of the request is damaged and the AI flags nothing."""
+    monkeypatch.setattr(sys.modules[__name__], "_heads", lambda: {"EF": torch.tensor([[61.0]])})
+    monkeypatch.setattr(logic, "build_result_from_datasets", _raise)
+    svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
+    svc._request_sr_datasets = ["damaged"]
+    data, page = _answers(monkeypatch, svc._request_measured())
+    text = {"en": "Not assessed: the measured values of the study were not read",
+            "fr": "Non évalué : les valeurs mesurées de l'étude n'ont pas été lues"}
+    assert data["structuredReport"]["noAbnormality"] is False and data["structuredReport"]["noAbnormalityText"] == text
+    assert text["en"] in page and "No significant" not in page and "Aucune anomalie" not in page
+
+
+@pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False), ("load_config", False)])
 def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, complete):
     monkeypatch.setattr(er, broken, _raise)
     data, page = _answers(monkeypatch, measured_result())
     assert data["structuredReport"] is None and data["reportNotAssessed"]["complete"] is complete
     assert "Not assessed: this report could not interpret any result" in page
-    for lang, name in (("en", "LV hypertrophy"), ("fr", "Hypertrophie VG")):
-        assert any(name in item[lang] for item in data["reportNotAssessed"]["aiFlagged"]) and name in page
+    flagged = data["reportNotAssessed"]["aiFlagged"]
+    names = UNNAMED if broken == "load_config" else FLAGGED
+    assert len(flagged) == len(names)
+    for en, fr in names:
+        assert any(en in item["en"] for item in flagged) and any(fr in item["fr"] for item in flagged)
+        assert en in page and fr in page
+    assert ("may be incomplete" in page) is not complete
     assert "No significant" not in page and "Aucune anomalie" not in page

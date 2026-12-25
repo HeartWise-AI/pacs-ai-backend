@@ -577,14 +577,15 @@ class CustomPredictionService(BasePredictionService):
             return build_result_from_datasets(datasets)
         except Exception as e:  # the report must never fail the prediction
             print(f"echo SR parsing failed: {type(e).__name__}: {e}")
-            return None
+            return echo_report.MEASURED_NOT_READ
 
     def structured_report(self, diagnosis_dict: Dict[str, str], predictions_serializable: Dict[str, Any],
                           binary: Dict[str, float]) -> Optional[Dict[str, Any]]:
-        """The structured report. Measurements that cannot be read do not hide the findings of the model. None when no
+        """The structured report. Measurements that cannot be read do not hide the findings of the model, and the report
+        says that they are missing. None when no
         report could be built (presentation only, never fails the prediction): see ``report_not_assessed``."""
         measured = self._request_measured()
-        for sr in ([None] if measured is None else [measured, None]):
+        for sr in ([None] if measured is None else [measured, echo_report.MEASURED_NOT_READ]):
             try:
                 report = echo_report.build_report(
                     echo_report.MODEL_PANECHO,

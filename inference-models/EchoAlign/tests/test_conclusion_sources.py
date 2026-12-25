@@ -17,6 +17,9 @@ BOTH = {"en": "No significant abnormality detected (measured + AI)",
         "fr": "Aucune anomalie significative détectée (mesures + IA)"}
 
 
+STORED_0_1_12 = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.12.json").read_text(encoding="utf-8"))
+
+
 def _case(name):
     return copy.deepcopy(next(case for case in STORED if case["name"] == name)["payload"])
 
@@ -28,6 +31,11 @@ def _drawn(payload):
 
 @pytest.mark.parametrize("case", STORED, ids=[c["name"] for c in STORED])
 def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte_as_before(case):
+    assert _drawn(copy.deepcopy(case["payload"])) == case["html"]
+
+
+@pytest.mark.parametrize("case", STORED_0_1_12, ids=[c["name"] for c in STORED_0_1_12])
+def test_a_result_stored_by_0_1_12_is_drawn_byte_for_byte_as_before(case):
     assert _drawn(copy.deepcopy(case["payload"])) == case["html"]
 
 
@@ -106,6 +114,8 @@ def _without(key):
 @pytest.mark.parametrize("damage", [
     _without("sections"), _without("conclusion"), _without("noAbnormalityText"),
     lambda r: r.update(conclusionSources=None), lambda r: r.update(schema="other"),
+    lambda r: r.update(noAbnormalityText={"en": "", "fr": " "}), lambda r: r.update(incompleteText={"en": "x"}),
+    lambda r: r.update(conclusionSources={"measured": False, "ai": False}),
     lambda r: r.update(noAbnormalityText={"en": "x"}), lambda r: r.update(conclusion=[{"line": {"en": "x"}}]),
 ])
 def test_a_damaged_stored_report_is_refused(monkeypatch, damage):
@@ -166,9 +176,10 @@ def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, comp
 
 
 def test_results_that_no_rule_reads_store_no_report(monkeypatch):
-    predictions = {**_finding(), "allHeads": {}}
+    predictions = {**_finding(), "allHeads": {}, "keyHeads": {}}
     data, page = _predict(monkeypatch, predictions)
     assert data["structuredReport"] is None and data["reportNotAssessed"]["text"] == NOT_ASSESSED
+    assert data["reportNotAssessed"]["complete"] is False and "may be incomplete" in page
     assert NOT_ASSESSED["fr"].replace("'", "&#x27;") in page and "Flagged by the AI" not in page
 
 
@@ -178,7 +189,8 @@ def test_a_report_that_works_has_no_not_assessed_field(monkeypatch, name):
     assert data["structuredReport"]["conclusionSources"] and data["reportNotAssessed"] is None
 
 
-@pytest.mark.parametrize("value", [None, {}, "x", {"text": NOT_ASSESSED, "aiFlagged": [{"en": "x"}], "complete": True}])
+@pytest.mark.parametrize("value", [None, {}, "x", {"text": NOT_ASSESSED, "aiFlagged": [{"en": "x"}], "complete": True},
+                                   {"text": {"en": "", "fr": ""}, "aiFlagged": [], "complete": True}])
 def test_a_new_result_that_lost_its_report_is_refused(monkeypatch, value):
     import main
     data, _ = _predict(monkeypatch, _finding())
@@ -205,6 +217,97 @@ def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatc
     data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"], LOW_EF)
     line = "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
     assert [i["line"]["fr"] for i in data["structuredReport"]["conclusion"]] == [line] and line in page
+    assert data["structuredReport"]["incompleteText"] == {
+        "en": "Incomplete report: the measured values of the study were not read",
+        "fr": "Rapport incomplet : les valeurs mesurées de l'étude n'ont pas été lues"}
+    assert "Incomplete report: the measured values" in page and "Rapport incomplet" in page
+    monkeypatch.undo()
+    assert _drawn({"result": data}) == page
+
+
+RV = {"type": "classification", "called": True, "probability": 0.9, "threshold": 0.1}
+
+
+def test_the_key_heads_are_read_when_all_heads_is_empty(monkeypatch):
+    data, page = _predict(monkeypatch, {**_finding(), "allHeads": {}, "keyHeads": {"rv_systolic_dysfunction": RV}})
+    assert [i["line"]["en"] for i in data["structuredReport"]["conclusion"]] == [
+        "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)"]
+    assert "Incomplete report: some AI results could not be read" in page
+
+
+NORMAL_WORDS = ("No significant", "Aucune anomalie")
+DAMAGED_SR = {
+    "measurements": {"schema": "echo-sr-measurements/1", "measurements": 123},
+    "summary": {"schema": "echo-sr-measurements/1", "asGrading": {"grade": "severe"}, "summary": ["x"]}}
+
+
+@pytest.mark.parametrize("measured", DAMAGED_SR.values(), ids=DAMAGED_SR)
+@pytest.mark.parametrize("name", ["AI finding, no measurement", "normal, no measurement"])
+def test_an_earlier_result_with_damaged_measurements_is_not_drawn_as_normal(name, measured):
+    page = _drawn({**_case(name), "measured": measured})
+    assert not any(words in page for words in NORMAL_WORDS)
+    if name.startswith("AI"):
+        assert "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)" in page and "Incomplete report: the measured" in page
+    else:
+        assert "Not assessed: the measured values of the study were not read" in page
+
+
+@pytest.mark.parametrize("damage,text", [
+    (lambda heads: heads.clear(), "Not assessed: this report could not interpret any result"),
+    (lambda heads: heads.update(rv_systolic_dysfunction="x"), "Not assessed: some AI results could not be read"),
+    (lambda heads: heads.update(rv_systolic_dysfunction={**RV, "called": "true"}), "Not assessed: some AI results could not be read"),
+    (lambda heads: heads.update(ejection_fraction={"type": "regression", "value": None}), "Not assessed: some AI results could not be read"),
+    (lambda heads: heads.update(aortic_regurgitation_grade={"type": "ordinal", "grade": None}), "Not assessed: some AI results could not be read"),
+], ids=["no heads", "head lost", "called is text", "no value", "no grade"])
+def test_an_earlier_result_with_damaged_heads_is_not_drawn_as_normal(damage, text):
+    payload = _case("normal, no measurement")
+    payload["result"]["predictions"]["keyHeads"] = {}
+    damage(payload["result"]["predictions"]["allHeads"])
+    page = _drawn(payload)
+    assert text in page and not any(words in page for words in NORMAL_WORDS)
+
+
+def test_an_earlier_result_whose_report_code_fails_lists_the_ai_findings(monkeypatch):
+    from utils import echo_report
+    monkeypatch.setattr(echo_report, "build_conclusion", _raise)
+    page = _drawn(_case("AI finding, no measurement"))
+    assert NOT_ASSESSED["en"] in page and "RV systolic dysfunction" in page and not any(w in page for w in NORMAL_WORDS)
+
+
+AGE_ONLY = {**_sr({}), "measurements": [{"site": "Unspecified", "measurement": "Subject Age", "value": 70.0, "unit": "a"}]}
+
+
+def _too_large():
+    import main
+
+    class FakeRequest:
+        headers = {"content-length": str(17 * 2**30)}
+
+    return json.loads(asyncio.run(main.predict(FakeRequest())).body)["data"]
+
+
+def test_a_study_refused_for_its_size_stores_its_report():
+    data = _too_large()
+    page = base64.b64decode(data.pop("htmlBase64")).decode("utf-8")
+    report = data["structuredReport"]
+    assert report["aiSkipped"]["code"] == "STUDY_TOO_LARGE" and report["noAbnormality"] is False
+    assert data["reportNotAssessed"] is None
+    assert report["noAbnormalityText"] == {
+        "en": "Not assessed: the AI model did not run (study too large for this model) and the measured values of the study were not read",
+        "fr": "Non évalué : le modèle IA n'a pas été exécuté (étude trop volumineuse pour ce modèle) et les valeurs mesurées de l'étude n'ont pas été lues"}
+    assert report["noAbnormalityText"]["en"] in page
+    assert _drawn({"result": data}) == page
+
+
+@pytest.mark.parametrize("measured", [AVA_ONLY, AGE_ONLY, None], ids=["AVA alone", "age alone", "no SR"])
+@pytest.mark.parametrize("stored_by", ["0.1.12", "0.1.13"])
+def test_a_study_refused_for_its_size_is_never_redrawn_as_normal(stored_by, measured):
+    data = _too_large()
+    if stored_by == "0.1.12":  # had neither field
+        del data["structuredReport"], data["reportNotAssessed"]
+    page = _drawn({"result": data, "measured": measured})
+    assert "Not assessed: the AI model did not run (study too large for this model)" in page
+    assert not any(words in page for words in NORMAL_WORDS)
 
 
 @pytest.mark.parametrize("instances,code", [
@@ -235,6 +338,37 @@ def test_an_sr_does_not_change_why_a_study_is_skipped(monkeypatch, instances, co
     result = service._run_inference(Request())
     assert result["skipReason"] == code
     assert len(service._request_sr_datasets) == instances.count("sr")
+
+
+def test_an_sr_after_too_many_clips_is_still_read(monkeypatch):
+    """Skipping at the first clip too many left the later SR out: "the study has no measured values"."""
+    import logic
+    from pydicom.dataset import Dataset
+
+    def dataset(kind):
+        ds = Dataset()
+        ds.Modality = "SR" if kind == "sr" else "US"
+        if kind == "clip":
+            ds.Rows, ds.NumberOfFrames = 8, 20
+        return ds
+
+    service = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
+    monkeypatch.setattr(logic, "MAX_CLIPS", 1)
+    monkeypatch.setitem(logic.CustomPredictionService.models, logic.MODEL_KEY, None)
+    monkeypatch.setattr(logic.CustomPredictionService, "default_selection", "multiframe", raising=False)
+    monkeypatch.setattr(logic.CustomPredictionService, "batch_size", 4, raising=False)
+    monkeypatch.setattr(service, "_iter_instances", lambda request: [
+        ("1", str(k), kind.encode()) for k, kind in enumerate(["clip", "clip", "sr"])], raising=False)
+    monkeypatch.setattr(logic, "read_dicom", lambda data, stop_before_pixels: dataset(data.read().decode()))
+    monkeypatch.setattr(logic, "load_echo", lambda path: None)
+    monkeypatch.setattr(logic, "build_result_from_datasets", lambda datasets: SEVERE_AS)
+
+    class Request:
+        additionalMetadata = None
+
+    data = asyncio.run(service._handle_json_output(Request()))
+    assert data["predictions"]["skipReason"] == "STUDY_TOO_LARGE"
+    assert [i["source"] for i in data["structuredReport"]["conclusion"]] == ["measured"]
 
 
 def test_the_shared_report_files_are_those_of_panecho():

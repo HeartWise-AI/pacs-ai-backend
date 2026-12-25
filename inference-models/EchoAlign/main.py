@@ -102,11 +102,16 @@ async def predict(http_request: Request):
         from logic import skip_result
         result = skip_result("STUDY_TOO_LARGE", f"request of {int(declared) / 2**30:.1f} GiB exceeds the "
                              f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this model")
-        # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned.
+        # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned. An
+        # SR in the body was not read either, and the report says so.
+        report = PredictionService.structured_report(result, echo_report.MEASURED_NOT_READ)
+        failed = None if report is not None else echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result})
         return HTTPResponse(status=200, success=True, message="Prediction skipped", data={
-            "predictions": result, "diagnosis": PredictionService.diagnosis(result),
+            "predictions": result, "structuredReport": report, "reportNotAssessed": failed,
+            "diagnosis": PredictionService.diagnosis(result),
             "modelRecommendations": {"en": result["attribution"], "fr": result["attribution"], "presentable": False},
-            "htmlBase64": base64.b64encode(PredictionService.render_html(result).encode("utf-8")).decode("ascii"),
+            "htmlBase64": base64.b64encode(PredictionService.render_html(
+                result, report=report, not_assessed=failed).encode("utf-8")).decode("ascii"),
         }).to_response()
     body = await read_body(http_request)
     received = time.perf_counter()
@@ -207,7 +212,8 @@ async def _bounded_body(request: Request, limit: int):
 
 
 def _is_text(value) -> bool:
-    return isinstance(value, dict) and all(isinstance(value.get(lang), str) for lang in ("en", "fr"))
+    return isinstance(value, dict) and all(
+        isinstance(value.get(lang), str) and value[lang].strip() for lang in ("en", "fr"))
 
 
 def _stored_report(result):
@@ -229,7 +235,9 @@ def _stored_report(result):
             or not isinstance(sources, dict) or not all(isinstance(sources.get(k), bool) for k in ("measured", "ai"))
             or not isinstance(conclusion, list)
             or not all(isinstance(item, dict) and _is_text(item.get("line")) for item in conclusion)
-            or not (conclusion or _is_text(report.get("noAbnormalityText")))):
+            or not (conclusion or _is_text(report.get("noAbnormalityText")))
+            or (report.get("noAbnormality") is True and not any(sources.values()))
+            or (report.get("incompleteText") is not None and not _is_text(report["incompleteText"]))):
         raise ResultError("result.structuredReport is damaged")
     return {"report": report}
 
@@ -248,7 +256,10 @@ def _render_stored_result(payload) -> str:
         raise ResultError("result.predictions with summary and keyHeads is required")
     stored = _stored_report(result)
     if stored is None:
-        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=True)
+        # A study refused for its size by 0.1.11 or 0.1.12 has no report field either. With measured values the earlier
+        # wording would call them normal without a graded one.
+        earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result)
+        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier)
     if measured is None:
         # The page of the prediction: its SR values and the patient sex are only in the stored report.
         return CustomPredictionService.render_html(predictions, **stored)

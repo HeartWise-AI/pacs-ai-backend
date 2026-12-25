@@ -73,18 +73,25 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - The report ends with "Conclusion / Résultats pertinents": positive, actionable findings only, grouped by structure;
   measured abnormalities first, then AI findings above their released or calibrated threshold with the probability.
   The percentage is the probability of the class the line names: "Moderate or severe LV dilation" gives P(moderate or
-  severe), without the mild class. Aortic stenosis gives P(any AS), named as such.
+  severe), without the mild class. Aortic stenosis gives P(any AS), named as such. A mild line also gives P(moderate or
+  severe) when it is 20 % or more (`alsoNamed` in the thresholds file): "Mildly reduced LV systolic function (AI estimate,
+  36 %; moderately or severely reduced: 35 %)". The item then has `moderateOrSevereProbability`.
   When the SR has a value for a finding, the measured grading wins; a disagreement with the AI is noted. Without any
   positive finding: "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
-  `structuredReport.conclusionSources` holds the same two facts. When neither contributed, or
-  the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this report could
-  not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete`; the HTML page shows the same.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed although the
+  model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
+  report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
+  result, or all of them, could not be read); the HTML page shows the same.
+  A skipped study has neither: `viewSelection.skipReason` says why.
+- An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
+  false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be
+  read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...", drawn below the findings.
   `noAbnormalityText` is null beside a finding.
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.2** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -129,6 +136,7 @@ References:
 
 ## Changelog
 
+- 1.3.3: report only; predictions, thresholds, calls and the lines that appear are as in 1.3.2. A mild line also gives P(moderate or severe) when it is 20 % or more, with the new optional field `moderateOrSevereProbability` of the conclusion item. A report whose measured values or AI results could not be read never says "no abnormality": it says "Not assessed: ..." or, beside a finding, "Incomplete report: ..." (new optional field `structuredReport.incompleteText`). `reportNotAssessed` lists regression findings (LVEF 25 %), the bicuspid cut-off, and the model's own labels when the thresholds file cannot be read; `complete` is false when no AI result could be read. The shared code reads `viewSelection.skipReason`, so a reader that builds the report of a skipped study says that the model did not run. No `sameOutputsAs`: the stored text changes.
 - 1.3.2: report percentages only; predictions, thresholds, calls and the lines that appear are as in 1.3.1. A conclusion line for LV size, LV systolic function, RV size or LA size gives the probability of the class it names. Versions 1.1.4 to 1.3.1 gave P(mild) + P(moderate or severe) for both lines, e.g. 73 % where 38 % is right. The field `probability` of the conclusion item changes with it. Results stored by earlier versions are not changed, and PanEcho has no endpoint that draws a stored result again: the class probabilities are in their `predictions`. No `sameOutputsAs`: the stored text changes.
 - 1.3.1: report wording only; predictions, thresholds and calls as in 1.3.0. A conclusion without a finding names only the sources that contributed: "(AI only)" when no measured value was compared with a cut-off, where 1.3.0 said "(measured + AI)". New field `structuredReport.conclusionSources`; `hasMeasured` is true only when a measured value is shown or graded; `noAbnormalityText` is null beside a finding; a report that cannot be built is null, with "not assessed" and what the AI flagged in the new field `reportNotAssessed`; measurements that break the report no longer remove the AI findings. Results stored by earlier versions are not changed. No `sameOutputsAs`: the stored text changes.
 - 1.3.0: 1.1.5 plus the 1.2.0 view filter (released from the 1.1.x line, which carries the AS calibration, the structured report and the bicuspid cut-off that master's 1.2.x never had). The image ships the pinned EchoPrime 20-view classifier, so PanEcho predicts only from A2C/A4C/A5C/PLAX/PSAX clips, skips TEE and studies without a standard TTE view with an explicit reason (`viewSelection.skipReason`), and returns `viewSelection`. Predictions change for most studies; the AS screening, structured report and thresholds are unchanged.

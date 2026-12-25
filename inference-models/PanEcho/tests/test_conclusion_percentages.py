@@ -1,4 +1,5 @@
-"""1.3.2: the percentage of a conclusion line is the probability of exactly the classes the line names.
+"""1.3.2: the percentage of a conclusion line is the probability of exactly the classes the line names. 1.3.3: a mild line
+also names moderate or severe when its probability is 20 % or more.
 Invented values only (no PHI)."""
 
 import itertools
@@ -85,7 +86,7 @@ def test_the_classes_are_in_the_order_of_the_model_output(rule):
 
 @pytest.mark.parametrize("key,index,en,fr", LINES, ids=[line[2] for line in LINES])
 def test_a_line_gives_the_probability_of_the_class_it_names(key, index, en, fr):
-    probabilities = [0.31, 0.31, 0.24]
+    probabilities = [0.40, 0.15, 0.40]
     probabilities[index] = 0.45
     result = result_of(key, probabilities)
     report = er.build_report("PanEcho", result, None, None, CFG)
@@ -139,9 +140,14 @@ def test_property_a_percentage_is_the_probability_of_exactly_the_classes_named(r
         assert len(lines) == (1 if called in rule["positive"] else 0)
         for line in lines:
             shown += 1
-            text, percent = re.fullmatch(rf"(.+) \({AI[lang]}, (\d+) %\)", line).groups()
-            expected = sum(probabilities[i] for i in classes_named(rule, text, lang))
-            assert int(percent) == round(expected * 100), (line, probabilities)
+            text, percent, also, second = re.fullmatch(
+                rf"(.+) \({AI[lang]}, (\d+) %(?: ?; (.+?) ?: (\d+) %)?\)", line).groups()
+            assert classes_named(rule, text, lang) == [rule["classes"].index(called)]
+            assert int(percent) == round(probabilities[rule["classes"].index(called)] * 100), (line, probabilities)
+            mild = rule["classes"].index(called) == 0
+            assert (also is not None) is (mild and round(probabilities[1], 6) >= 0.2), (line, probabilities)
+            if also:
+                assert classes_named(rule, also, lang) == [1] and int(second) == round(probabilities[1] * 100)
     assert shown > 100
 
 
@@ -151,6 +157,8 @@ def test_the_other_lines_name_what_their_percentage_is_of():
               "predictions": {"Aortic valve stenosis": [0.41, 0.39, 0.20]}}
     assert lines_of(result, "en") == [
         "Aortic valve — Significant (moderate or severe) aortic stenosis likely (AI estimate, P(any AS) 61 %, MHI-calibrated)"]
+    assert lines_of(result, "fr") == [
+        "Valve aortique — Sténose aortique significative (modérée ou sévère) probable (estimation IA, P(toute SA) 61 %, calibré ICM)"]
     for rule in RULES.values():
         if rule["kind"] != "binary":
             continue
@@ -158,3 +166,55 @@ def test_the_other_lines_name_what_their_percentage_is_of():
         result = {"diagnosis": json.dumps({rule["key"]: rule["positiveLabel"]}), "predictions": {},
                   "binaryProbabilities": {rule["key"]: stored}}
         assert f"{rule['text']['en']} (AI estimate, 62 %" in lines_of(result, "en")[0]
+        assert f"{rule['text']['fr']} (estimation IA, 62 %" in lines_of(result, "fr")[0]
+
+
+MILD = [
+    ("LV size", "Left ventricle — Mild LV dilation (AI estimate, 36 %; moderate or severe: 35 %)",
+     "Ventricule gauche — Dilatation VG légère (estimation IA, 36 % ; modérée ou sévère : 35 %)"),
+    ("LV systolic function",
+     "Left ventricle — Mildly reduced LV systolic function (AI estimate, 36 %; moderately or severely reduced: 35 %)",
+     "Ventricule gauche — Fonction systolique VG légèrement réduite (estimation IA, 36 % ; modérément ou sévèrement réduite : 35 %)"),
+    ("RV size", "Right ventricle — Mild RV dilation (AI estimate, 36 %; moderate or severe: 35 %)",
+     "Ventricule droit — Dilatation VD légère (estimation IA, 36 % ; modérée ou sévère : 35 %)"),
+    ("Left atrial (LA) size", "Left atrium — Mild LA enlargement (AI estimate, 36 %; moderate or severe: 35 %)",
+     "Oreillette gauche — Dilatation OG légère (estimation IA, 36 % ; modérée ou sévère : 35 %)"),
+]
+
+
+@pytest.mark.parametrize("key,en,fr", MILD, ids=[case[0] for case in MILD])
+def test_a_mild_line_names_moderate_or_severe_from_20_percent(key, en, fr):
+    item, = er.build_report("PanEcho", result_of(key, [0.36, 0.35, 0.29]), None, None, CFG)["conclusion"]
+    assert item["line"] == {"en": en, "fr": fr}
+    assert item["probability"] == 0.36 and item["moderateOrSevereProbability"] == 0.35
+    assert er.not_assessed("PanEcho", result_of(key, [0.36, 0.35, 0.29]))["aiFlagged"] == [{"en": en, "fr": fr}]
+
+
+def test_the_mild_line_covers_every_mild_finding():
+    assert {case[0] for case in MILD} == {rule["key"] for rule in MULTICLASS if rule["classes"][0] in rule["positive"]}
+
+
+@pytest.mark.parametrize("worse,named", [(0.199, False), (0.2, True), (0.2 - 1e-9, True), (0.0, False)])
+def test_below_20_percent_the_mild_line_is_unchanged(worse, named):
+    item, = er.build_report("PanEcho", result_of("LV size", [0.6, worse, 0.4 - worse]), None, None, CFG)["conclusion"]
+    assert ("moderate or severe: 20 %" in item["line"]["en"]) is named is ("moderateOrSevereProbability" in item)
+    if not named:
+        assert item["line"] == {"en": "Left ventricle — Mild LV dilation (AI estimate, 60 %)",
+                                "fr": "Ventricule gauche — Dilatation VG légère (estimation IA, 60 %)"}
+
+
+@pytest.mark.parametrize("probabilities", [
+    [float("nan")] * 3, [None, 0.3, 0.7], ["bad", 0.3, 0.7], [True, 0.0, 0.0], [-0.5, 0.3, 1.2], [1.2, 0.3, -0.5]])
+def test_a_probability_that_is_none_is_left_out_and_the_line_and_the_measurements_stay(probabilities):
+    result = {"diagnosis": json.dumps({"LV size": "Mildly Increased"}), "predictions": {"LV size": probabilities}}
+    measured = {"measurements": [], "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
+    lines = lines_of(result, "en", measured)
+    assert lines[0] == "Left ventricle — Mild LV dilation (AI estimate)" and "TAPSE 1.4 cm" in lines[1]
+
+
+@pytest.mark.parametrize("probabilities", [[None, 0.5, 0.5], [float("nan")] * 3, ["x", 0.1, 0.9]])
+def test_a_damaged_stenosis_score_does_not_break_the_report(probabilities):
+    label = "Significant AS likely (MHI-calibrated screening, not a diagnosis)"
+    result = {"diagnosis": json.dumps({"Aortic valve stenosis": label}), "predictions": {"Aortic valve stenosis": probabilities}}
+    assert lines_of(result, "en") == [
+        "Aortic valve — Significant (moderate or severe) aortic stenosis likely (AI estimate, MHI-calibrated)"]
