@@ -241,6 +241,12 @@ def is_occluded(v: dict) -> bool:
     return v.get("display_category") == "occluded" if "display_category" in v else bool(v.get("cto"))
 
 
+def names_occlusion(v: dict) -> bool:
+    """Occluded by the occlusion output (`occluded`), or because the estimate itself is 100% (`occluded_by_estimate`, of a model
+    without that output: DeepCORO-CLIP generic); the texts then do not give a CTO flag as the reason."""
+    return bool(v.get("occluded") or v.get("occluded_by_estimate"))
+
+
 def is_flagged(v: dict) -> bool:
     return v["significant"] or is_occluded(v)
 
@@ -377,7 +383,7 @@ def legend_cartoon(kind: str) -> str:
 
 def distal_to(segs: dict, up: str, lang: str | None = None) -> str:
     """"distal to the occlusion of Mid RCA": why a vessel is drawn without flow; `up` is the segment it is blocked in."""
-    occluded = (segs.get(up) or {}).get("occluded")
+    occluded = names_occlusion(segs.get(up) or {})
     return say(lang, f"distal to the {'occlusion' if occluded else 'CTO flag'} of {escape(SEGMENT_NAMES[up])}",
                "en aval de " + ("l'occlusion" if occluded else "la CTO signalée") + f" ({escape(SEGMENT_NAMES_FR[up])})")
 
@@ -404,6 +410,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
         shown_as = (f"{pct_text(v, lang)}, " if v.get("display_pct") is None else
                     f"affiché {pct_text(v, lang)}{word} ; "
                     + ("occlus (P(occlusion) au-dessus de son seuil d'affichage, " + occlusion_tag(v, lang) + "), " if v.get("occluded")
+                       else "occluse (estimation du modèle de 100 %), " if v.get("occluded_by_estimate")
                        else "occlus (CTO signalée), " if is_occluded(v) else "")
                     + ("stent possible (degré peu fiable après ICP), " if v.get("possible_stent") else "")
                     + f"estimation du modèle {percent(lang, format(v['stenosis_pct'], '.1f'))}, ")
@@ -420,6 +427,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
     shown_as = (f"{pct_text(v)}, " if v.get("display_pct") is None else
                 f"shown {pct_text(v)}{word}; "
                 + ("occluded (P(occluded) above its display threshold, " + (v.get("occlusion_tag") or "") + "), " if v.get("occluded")
+                   else "occluded (model estimate of 100%), " if v.get("occluded_by_estimate")
                    else "occluded (CTO flag), " if is_occluded(v) else "")
                 + ("possible stent (grade may be unreliable after PCI), " if v.get("possible_stent") else "")
                 + f"model estimate {v['stenosis_pct']:.1f}%, ")
@@ -523,6 +531,8 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
                 cls = f"lbl band-{band_of[g]}" + (" possible" if state == "possible" else "")
             lx = max(min(lx, VIEW_W - 4 - bw), 4)  # longer and taller possible labels stay inside the drawing
             ly = max(min(ly, VIEW_H - 4 - bh), 4)
+            if flag_words and g == "left_main" and pct is None:  # "Tronc commun · signalée": clear of the next label
+                lx = min(lx, geometry["prox_lad"][2][0] - 8 - bw)
         else:
             cls = "lbl flag" if flagged else ("lbl tagged" if tags else "lbl")
         cx, cy = min(max(mx, lx), lx + bw), min(max(my, ly), ly + bh)
@@ -629,7 +639,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                 continue
             pct = displayed_pct(v)
             model = (f'<span class="muted small"> est. {percent(lang, format(v["stenosis_pct"], ".0f"))}</span>'
-                     if pct is None or is_occluded(v) and not v.get("occluded") else "")
+                     if pct is None or is_occluded(v) and not names_occlusion(v) else "")
             shown_pct = ("–" if pct is None else percent(lang, str(pct)) if not fr.reads_normal(v) else
                          f'<span class="normal">{percent(lang, "0")}</span>')
             state = (states or {}).get(g)
@@ -723,7 +733,7 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: 
             tags = [say(lang, "Flagged", "Signalée") if possible and "display_severity" in v else None,
                     ("CTO" if v.get("occlusion_tag") == "CTO" else say(lang, "Acute/other", "Aiguë/autre")) if v.get("occluded") else None,
                     *(TABLE_TAG_FR[k] if lang == "fr" else TABLE_TAG[k] for k in LESION_NAMES
-                      if v.get(k) and not (k == "cto" and is_occluded(v))),
+                      if v.get(k) and not (k == "cto" and is_occluded(v) and not v.get("occluded_by_estimate"))),
                     say(lang, "Possible stent", "Stent possible") if v.get("possible_stent") else None,
                     say(lang, "FFR/iFR region", "Région FFR/iFR") if g in region else None]
             chips = "".join(f'<span class="chip warn">{escape(t)}</span>' for t in tags if t)

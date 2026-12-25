@@ -36,9 +36,10 @@ SCALE = [
     (50.0, 2.0, f"moderate ~50% {FLAG}", f"modérée ~50 % {FLAG_FR}"),
     (69.9, 2.0, f"moderate ~65% {FLAG}", f"modérée ~65 % {FLAG_FR}"),
     (70.0, 2.0, "severe ~70%", "sévère ~70 %"), (89.9, 2.0, "severe ~85%", "sévère ~85 %"),
-    (90.0, 2.0, "critical ~90%", "critique ~90 %"), (99.0, 2.0, "critical ~95%", "critique ~95 %"),
+    (90.0, 2.0, "critical ~90%", "critique ~90 %"), (99.9, 2.0, "critical ~95%", "critique ~95 %"),
+    (100.0, 2.0, "occluded", "occluse"),
     (30.0, 0.4, "mild to moderate ~30%", "légère à modérée ~30 %"), (50.0, 0.4, "moderate ~50%", "modérée ~50 %"),
-    (88.0, 0.4, "moderate ~65%", "modérée ~65 %"),
+    (88.0, 0.4, "moderate ~65%", "modérée ~65 %"), (100.0, 0.4, "moderate ~65%", "modérée ~65 %"),
 ]
 
 
@@ -88,8 +89,9 @@ def test_the_hover_texts_and_the_detail_row(lang):
 
 @pytest.mark.parametrize("segment, name, en, french", [
     ("left_main", "Left main", "left main flagged by the model, to verify.", "tronc commun signalé par le modèle, à vérifier."),
+    ("bx", "Ramus (bisector)", "ramus flagged by the model, to verify.", "ramus signalé par le modèle, à vérifier."),
     ("om1", "First obtuse marginal", "OM1 flagged by the model, to verify.", "OM1 signalée par le modèle, à vérifier.")])
-@pytest.mark.parametrize("estimate", [0.4, 47.0, 85.0])
+@pytest.mark.parametrize("estimate", [0.4, 47.0, 85.0, 100.0])
 def test_a_flagged_segment_without_a_percentage_reads_the_flag_alone(segment, name, en, french, estimate):
     """The model gives no usable % there, so there is no word for the stenosis, whatever the estimate."""
     result = stored(**{f"{segment}_stenosis": estimate, f"{segment}_stenosis_binary": 2.0})
@@ -113,7 +115,62 @@ def test_french_agrees_with_the_segment_in_the_reading_and_with_the_stenosis_els
 def test_the_method_gives_the_rules_and_the_scale():
     html = page(stored(), "en")
     assert "Final reading (fr8)" in html and "30–49% mild to moderate" in html and "90–99% critical" in html
-    assert "Lecture finale (fr8)" in page(stored(), "fr") and "30–49 % légère à modérée" in page(stored(), "fr")
+    assert "not flagged is never shown above 69%" in html and "100% occluded" in html
+    assert "P(significant), the probability of a reported stenosis of 70% or more (left main 50%)," in html
+    french = page(stored(), "fr")
+    assert "Lecture finale (fr8)" in french and "30–49 % légère à modérée" in french and "100 % occluse" in french
+    assert "non signalée n'est jamais affichée au-dessus de 69 %" in french
+    assert "P(significative), la probabilité d'une sténose rapportée de 70 % ou plus (tronc commun 50 %)," in french
+
+
+@pytest.mark.parametrize("lang, severe", [
+    ("en", "Severe: flagged and ≥70%; critical ≥90%; occluded 100%"),
+    ("fr", "Sévère : signalée et ≥70 % ; critique ≥90 % ; occluse 100 %"),
+    (None, "Severe: flagged and ≥70%; critical ≥90%; occluded 100% · Sévère, critique ou occluse")])
+def test_the_legend_of_red(lang, severe):
+    assert f'<i class="sw band-red"></i>{severe}</span>' in page(stored(), lang)
+
+
+NOTE = {"en": "The % of this model is its raw output: it is not calibrated and tends to be too low, so a lesion flagged by the model can be "
+              "more severe than the word of its % says.",
+        "fr": "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée par le modèle "
+              "peut donc être plus sévère que ne le dit le mot de son %."}
+
+
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_a_visible_note_says_that_the_percentage_is_raw(lang):
+    visible = page(stored(), lang).split('id="method"')[0]
+    assert f'<p class="note-line">{NOTE[lang or "en"]}</p>' in visible
+    assert NOTE[lang or "en"] not in page(OLD_RESULT, lang)
+
+
+@pytest.mark.parametrize("cto", [0.4, 3.0])
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_a_flagged_estimate_of_100_is_occluded_everywhere(lang, cto):
+    """The owner's rule and the wording of cardio-agent (coronary._occluded_at_100). The model has no occlusion output, so the page
+    gives the estimate as the reason, not a probability of occlusion or a CTO flag."""
+    result = stored(mid_lad_stenosis=100.0, mid_lad_stenosis_binary=2.0, mid_lad_cto=cto)
+    html = page(result, lang)
+    line = reading(CustomPredictionService.report_html(result, lang))[1]
+    cto_text = {"en": "; CTO flag: mid LAD", "fr": " ; CTO signalée : IVA moyenne"}[lang] if cto > 1 else ""
+    assert line == {"en": "mid LAD occluded", "fr": "IVA moyenne occluse"}[lang] + cto_text + "."
+    assert {"en": "shown 100% (Occluded); occluded (model estimate of 100%), ",
+            "fr": "affiché 100 % (Occlus) ; occluse (estimation du modèle de 100 %), "}[lang] in html
+    row = re.search(rf"<td>{ {'en': 'Mid LAD', 'fr': 'IVA moyenne'}[lang]}(?:<|</td>).*?</tr>", html).group()
+    assert re.search(r'<td class="num">100 ?%</td>', row) and 'cat-chip red">Occlu' in row
+    assert ({"en": "CTO flag", "fr": "CTO signalée"}[lang] in row) == (cto > 1)
+    assert {"en": "distal to the occlusion of Mid LAD", "fr": "en aval de l'occlusion (IVA moyenne)"}[lang] in html
+    assert "occluded (CTO flag)" not in html and "occlus (CTO signalée)" not in html and "critical ~95%" not in html
+    assert {"en": "coronary dominance, a separate occlusion output", "fr": "dominance coronaire, sortie propre à l'occlusion"}[lang] in html
+
+
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_left_main_label_does_not_touch_the_next_one(lang):
+    svg = CustomPredictionService.report_html(stored(left_main_stenosis_binary=2.0, prox_lad_stenosis=86.0, prox_lad_stenosis_binary=4.0), lang)
+    boxes = [[float(x) for x in m] for m in re.findall(r'</title><rect x="([\d.-]+)" y="([\d.-]+)" width="(\d+)" height="(\d+)"', svg)]
+    overlap = [(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:]
+               if a[0] < b[0] + b[2] + 4 and b[0] < a[0] + a[2] + 4 and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]]
+    assert len(boxes) == 17 and overlap == []
 
 
 def test_the_stored_state_is_unchanged():
@@ -126,12 +183,14 @@ def test_the_stored_state_is_unchanged():
 OLD_RESULT = json.loads((FIXTURES / "stored_1.2.1_response.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("version", ["1.2.0", "1.2.1"])
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
-def test_a_result_stored_by_1_2_1_is_drawn_byte_for_byte(client, lang):  # noqa: F811
-    """Result and pages written by the code of 1.2.1."""
-    expected = (FIXTURES / f"stored_1.2.1_report{'_' + lang if lang else ''}.html").read_text(encoding="utf-8")
+def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte(client, lang, version):  # noqa: F811
+    """Result and pages written by the code of that version."""
+    old_result = json.loads((FIXTURES / f"stored_{version}_response.json").read_text(encoding="utf-8"))
+    expected = (FIXTURES / f"stored_{version}_report{'_' + lang if lang else ''}.html").read_text(encoding="utf-8")
     assert "ossible significant lesion" in expected or "ésion significative possible" in expected
-    assert html_of(post(client, OLD_RESULT, f"?language={lang}" if lang else "")) + "\n" == expected
+    assert html_of(post(client, old_result, f"?language={lang}" if lang else "")) + "\n" == expected
 
 
 def test_the_same_numbers_from_this_version_have_the_new_words():

@@ -75,6 +75,9 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 - flagged and 70% or more is severe; every other flagged segment keeps the word of its % and reads "flagged by the model, to
   verify" ("mild to moderate ~45% (flagged by the model, to verify)"), or the flag alone when it has no %, as the left main
   always does. The words are those of DeepCORO-JEPA 2.2.12 (final reading rules fr8);
+- a flagged estimate of 100% (the output is clamped to 0-100) reads occluded and is drawn so. DeepCORO-JEPA decides an occlusion by
+  its occlusion output; this model has none, so the estimate decides, by the owner's scale and as cardio-agent words the same
+  result. The CTO flag does not make a segment occluded; it is named on its own;
 - a segment that is not flagged is grey, "stenosis not flagged", never green or "normal": the result does not record which
   coronary arteries were imaged, and the report says so under the final reading;
 - calcification, thrombus and CTO calls are named in the vessel lines and tagged in the table, not drawn on the schema.
@@ -89,9 +92,11 @@ to a result stored by 1.2.2 (unknown key): after a rollback, run those studies a
 ## Changelog
 
 - 1.2.2: words of the report only (owner's rule, 2026-12-24): final reading rules fr8, those of DeepCORO-JEPA 2.2.12. The word
-  follows the shown %: below 30% mild, 30-49% mild to moderate, 50-69% moderate, 70-89% severe, 90-99% critical. "Possible
+  follows the shown %: below 30% mild, 30-49% mild to moderate, 50-69% moderate, 70-89% severe, 90-99% critical, 100% occluded. "Possible
   significant lesion" / "Lésion significative possible" is gone: a segment flagged but shown below 70% reads its word and
   "(flagged by the model, to verify)" / "(signalée par le modèle, à vérifier)", and one without a % reads the flag alone. The %
+  is not calibrated and tends to be too low (raw regression output, see `docs/output_labels_and_thresholds.md` of
+  HeartWise-AI/DeepCORO_CLIP), and the report now says so under the segment table. The %
   next to the word is rounded inside its band (48% reads ~45%, 86% ~85%; it was ~50% and ~90%). The JSON result has one more key,
   `final_reading.rules`; predictions, diagnosis, recommendations, weights and thresholds are unchanged. Because of that key the
   release does not declare `provenance.sameOutputsAs`.

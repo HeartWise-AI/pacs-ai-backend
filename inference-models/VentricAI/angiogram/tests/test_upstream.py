@@ -166,9 +166,9 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
             severe=("mid_lad", "prox_rca", "mid_rca"), possible=("om1",), calcified=("mid_lad",))})
     fields = client.post("/inference/derive-inputs", json={"upstreamResults": res}).json()["data"]["fields"]
     assert fields["ai_rv_abnormal_prob"]["display"]["en"] == "Yes (probability 0.72)"
-    assert fields["ai_stenosis_burden"]["display"]["en"] == "3 severe, 1 flagged by the model, to verify, of 17 segments, sum 3.4"
+    assert fields["ai_stenosis_burden"]["display"]["en"] == "17 segments: 3 severe, 1 flagged by the model (to verify); sum 3.4"
     assert fields["ai_stenosis_burden"]["display"]["fr"] == (
-        "3 sévère(s), 1 signalée(s) par le modèle, à vérifier, sur 17 segments, somme 3.4")
+        "17 segments : 3 sévères, 1 lésion signalée par le modèle, à vérifier ; somme 3.4")
     assert fields["ai_calcif_burden"]["display"]["en"] == "1 segment calcified, sum 1.5 (AKI) / 1.3 (MACE/HF)"
     assert fields["ai_occlusion_any"]["display"] == {"en": "Yes", "fr": "Oui"}
     meta = {**form(), "upstreamResults": res}
@@ -176,7 +176,7 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
     assert stored["predictions"]["aiInputs"]["counts"] == {"calcif_segments_aki": 1, "calcif_segments_macehf": 1,
                                                            "stenosis_possible": 1, "stenosis_severe": 3}
     html = base64.b64decode(_predict(client, "HTML", meta)["htmlBase64"]).decode()
-    assert "3 severe, 1 flagged by the model, to verify, of 17 segments" in html and "possible" not in html and "Yes (probability 0.72)" in html
+    assert "17 segments: 3 severe, 1 flagged by the model (to verify); sum 3.4" in html and "possible" not in html and "Yes (probability 0.72)" in html
     page = client.post("/inference/render-report", json={"result": stored}).json()["data"]["htmlBase64"]
     assert base64.b64decode(page).decode() == html
     edited = copy.deepcopy(stored)
@@ -324,8 +324,8 @@ def test_flagged_segments_in_the_report_in_both_languages(client, served, monkey
     assert stored["predictions"]["aiInputs"]["counts"]["stenosis_possible"] == 2   # the stored count keeps its name
     monkeypatch.setattr(logic, "REPORT_FR", True)
     page = _page(client, stored)
-    assert "1 severe, 2 flagged by the model, to verify, of 17 segments, sum 3.4 · DeepCORO-JEPA" in page
-    assert "1 sévère(s), 2 signalée(s) par le modèle, à vérifier, sur 17 segments, somme 3.4 · DeepCORO-JEPA" in page
+    assert "17 segments: 1 severe, 2 flagged by the model (to verify); sum 3.4 · DeepCORO-JEPA" in page
+    assert "17 segments : 1 sévère, 2 lésions signalées par le modèle, à vérifier ; somme 3.4 · DeepCORO-JEPA" in page
     assert "possible" not in page
 
 

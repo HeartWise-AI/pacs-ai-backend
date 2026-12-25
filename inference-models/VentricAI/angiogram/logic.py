@@ -306,11 +306,15 @@ class CustomPredictionService(BasePredictionService):
         counts = ai.get("counts", {})
         if name == "ai_stenosis_burden" and "stenosis_severe" in counts:
             sev, pos, of = counts["stenosis_severe"], counts.get("stenosis_possible", 0), len(spec.STENOSIS_SEGMENTS)
-            named = ((f", {pos} flagged by the model, to verify,", f", {pos} signalée(s) par le modèle, à vérifier,")
-                     if ai.get("wording") == WORDING else (f", {pos} possible", f", {pos} possible(s)")) if pos else ("", "")
+            if pos and ai.get("wording") == WORDING:
+                s = "s" if pos > 1 else ""
+                if fr:
+                    return (f"{of} segments : {sev} sévère{'s' if sev > 1 else ''}, {pos} lésion{s} signalée{s} par le modèle, "
+                            f"à vérifier ; somme {num(value)}")
+                return f"{of} segments: {sev} severe, {pos} flagged by the model (to verify); sum {num(value)}"
             if fr:
-                return f"{sev} sévère(s){named[1]} sur {of} segments, somme {num(value)}"
-            return f"{sev} severe{named[0]} of {of} segments, sum {num(value)}"
+                return f"{sev} sévère(s)" + (f", {pos} possible(s)" if pos else "") + f" sur {of} segments, somme {num(value)}"
+            return f"{sev} severe" + (f", {pos} possible" if pos else "") + f" of {of} segments, sum {num(value)}"
         if name == "ai_stenosis_burden":
             return f"{'somme' if fr else 'sum'} {num(value)}"
         unit = f["unit"]

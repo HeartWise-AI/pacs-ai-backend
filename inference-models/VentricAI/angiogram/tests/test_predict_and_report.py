@@ -244,7 +244,7 @@ def test_model_facts_present_for_viewer():
 
 
 def test_clinical_model_never_shows_a_segment_count(client, served):
-    """logic.py is shared with the angiogram model; here upstream results are not read, so no count reaches the result or the page."""
+    """The clinical logic.py still has the count sentence of angiogram 1.2.2, but reads no upstream result: it cannot be printed."""
     if logic.STAGE != "noai":
         pytest.skip("angiogram model")
     segments = {s: {"prob_significant": 0.2, "display_state": "possible"} for s in spec.VESSELS}

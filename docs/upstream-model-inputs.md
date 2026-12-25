@@ -101,7 +101,7 @@ When the selected model has `upstreamInputs`:
   lists each value with its source run. `counts` are display-only JEPA segment counts (`stenosis_severe`,
   `stenosis_possible` from JEPA's `display_state`, `calcif_segments_{aki,macehf}`); the models read the
   continuous values (probabilities and sums). From angiogram 1.2.3 `stenosis_possible` is shown as "N flagged by the
-  model, to verify", and `aiInputs.wording` is `"flagged"` when it is not 0; a result without it keeps "N possible".
+  model (to verify)", and `aiInputs.wording` is `"flagged"` when it is not 0; a result without it keeps "N possible".
 - `/inference/render-report` regenerates a stored result and refuses one it would not have written, so a
   stored `aiInputs` cannot inject values into a report.
 
