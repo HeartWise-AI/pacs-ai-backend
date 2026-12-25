@@ -40,8 +40,9 @@
       "highCutoffStudies": 18,
       "note": "Screening cut-offs on syntax_left + syntax_right, unrounded, since 6.1.0. Chosen on the validation partition (n=340). 16.18, for SYNTAX>=23: the sum flags as many studies (72) as the continuous head at 16.98, with the same sensitivity (36/43) and specificity (261/297). 26.38, for SYNTAX>=33: highest Matthews correlation (13/18, 310/322); set on only 18 validation studies with a reference of 33 or more, bootstrap 95% interval 21.5 to 32.5.",
       "testSet": {
-        "note": "Merged held-out test set, used for reporting only: [hits, among]. The report, the model facts and the README give these figures. tests/test_screening_call.py derives them again from the predictions when SYNTAX_PREDICTIONS_DIR is set.",
+        "note": "Merged held-out test set, used for reporting only: [hits, among]. mae, bias and biasByReference are those of the model's left + right; shownScore gives them for the score shown since 6.2.0, which is that sum scaled so that the cut-offs fall at 23 and 33 (logic.py, scaled). The report, the model facts and the README give these figures. tests/test_screening_call.py derives them again from the predictions when SYNTAX_PREDICTIONS_DIR is set.",
         "studies": 496, "mae": 3.54, "bias": -0.63,
+        "shownScore": {"mae": 4.27, "bias": 1.82, "biasByReference": {"reference0": 1.4, "reference1To22": 2.9, "reference23To32": 1.0, "reference33OrMore": -4.1}},
         "biasByReference": {"reference0": 1.0, "reference1To22": -0.6, "reference23To32": -5.1, "reference33OrMore": -10.7},
         "intermediate_or_higher": {"sensitivity": [47, 53], "specificity": [394, 443], "npv": [394, 400], "ppv": [47, 96]},
         "high": {"sensitivity": [18, 22], "specificity": [455, 474], "npv": [455, 459], "ppv": [18, 37]},
@@ -49,12 +50,14 @@
         "cohorts": {
           "cardiosyntax": {
             "studies": 369, "mae": 3.20, "bias": -0.49,
+            "shownScore": {"mae": 3.82, "bias": 1.45, "biasByReference": {"reference0": 1.5, "reference1To22": 2.0, "reference23To32": 1.6, "reference33OrMore": -3.7}},
             "intermediate_or_higher": {"sensitivity": [32, 35], "specificity": [310, 334], "npv": [310, 313], "ppv": [32, 56]},
             "high": {"sensitivity": [13, 16], "specificity": [339, 353], "npv": [339, 342], "ppv": [13, 27]},
             "betweenTheCutoffs": {"reference23OrMore": [10, 29]}
           },
           "mhi": {
             "studies": 127, "mae": 4.52, "bias": -1.03,
+            "shownScore": {"mae": 5.56, "bias": 2.89, "biasByReference": {"reference0": 0.7, "reference1To22": 4.5, "reference23To32": 0.2, "reference33OrMore": -5.0}},
             "intermediate_or_higher": {"sensitivity": [15, 18], "specificity": [84, 109], "npv": [84, 87], "ppv": [15, 40]},
             "high": {"sensitivity": [5, 6], "specificity": [116, 121], "npv": [116, 117], "ppv": [5, 10]},
             "betweenTheCutoffs": {"reference23OrMore": [7, 30]}
