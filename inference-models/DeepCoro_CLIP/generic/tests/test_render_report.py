@@ -341,7 +341,7 @@ def test_a_failed_forward_pass_is_an_error_and_not_a_result(client, without_mode
                         lambda self, dicom: np.zeros((20, 32, 32, 3), dtype=np.uint8))
     answer = predicted(client, mode)  # the wrapper is None: the pass raises
     assert answer.status_code == 500 and answer.json()["success"] is False
-    assert "Inference failed" in answer.json()["message"]
+    assert answer.json()["message"] == f"Error processing {mode} output: RuntimeError"  # never the text of the error
 
 
 @pytest.mark.parametrize("query, lang", [("", None), ("?language=en", "en"), ("?language=fr", "fr")])

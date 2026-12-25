@@ -7,6 +7,7 @@ import signal
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from report_input import ResultError, predictions_of
@@ -91,67 +92,81 @@ async def update_last_request_time(request: Request, call_next):
     return await call_next(request)
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    """422 with the kinds of the errors only: the default answer repeats the values of the request."""
+    kinds = sorted({str(x.get("type")) for x in error.errors()})
+    return HTTPResponse(status=422, success=False, message=f"Invalid request: {', '.join(kinds)}",
+                        error_code="INVALID_REQUEST").to_response()
+
+
 @app.post("/inference/predict")
 async def predict(request: PredictRequest):
     async with model_lifecycle.inference():
         try:
             PredictionService.load_model(config)
-        except Exception as e:
+        except Exception:  # logged by without_error_text
             return HTTPResponse(
-                status=500, success=False, message=str(e), error_code="MODEL_ERROR"
+                status=500, success=False, message="The model could not be loaded", error_code="MODEL_ERROR"
             ).to_response()
 
-        success, response = await PredictionService.predict(request)
-        if not success:
-            return response
-
-        output_mode = request.outputMode
-        if output_mode == "JSON":
+        try:
+            success, response = await PredictionService.predict(request)
+            return _answer(request.outputMode, response) if success else response
+        except Exception as e:  # not left to uvicorn, which logs the text of an error
+            print(f"Error in predict: {error_kind(e)}")
             return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=JsonPredictionResponse(**response),
+                status=500, success=False, message=f"Error processing the request: {type(e).__name__}", error_code="PROCESSING_ERROR"
             ).to_response()
 
-        if output_mode == "OHIF_ANNOTATIONS":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=OHIFPredictionResponse(**response),
-            ).to_response()
 
-        if output_mode == "HTML":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=HTMLPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "WEB_APP":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=WebAppPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "PDF":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=PDFPredictionResponse(**response),
-            ).to_response()
-
+def _answer(output_mode: str, response: dict):
+    if output_mode == "JSON":
         return HTTPResponse(
-            status=400,
-            success=False,
-            message="Unsupported output mode",
-            error_code="UNSUPPORTED_OUTPUT_MODE",
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=JsonPredictionResponse(**response),
         ).to_response()
+
+    if output_mode == "OHIF_ANNOTATIONS":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=OHIFPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "HTML":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=HTMLPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "WEB_APP":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=WebAppPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "PDF":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=PDFPredictionResponse(**response),
+        ).to_response()
+
+    return HTTPResponse(
+        status=400,
+        success=False,
+        message="Unsupported output mode",
+        error_code="UNSUPPORTED_OUTPUT_MODE",
+    ).to_response()
 
 
 RENDER_REPORT_MAX_BYTES = 5 * 1024 * 1024  # a result with six explanation crops is about 250 KB
@@ -202,9 +217,9 @@ async def render_report(request: Request, language: str | None = None):
                             message=f"Body larger than {RENDER_REPORT_MAX_BYTES} bytes").to_response()
     try:
         payload = json.loads(body, parse_constant=_reject_constant)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
-                            message=f"Body is not valid JSON: {e}").to_response()
+                            message=f"Body is not valid JSON: {type(e).__name__}").to_response()
     try:
         html, report_version = await run_in_threadpool(_render_stored_result, payload, report_language(language))
     except ResultError as e:

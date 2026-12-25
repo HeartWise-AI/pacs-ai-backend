@@ -134,7 +134,7 @@ def test_a_1_2_0_result_without_images_still_renders(client, monkeypatch):
 
 
 @pytest.mark.parametrize("mutate, where", [
-    (lambda p: p["segments"].update(bogus=p["segments"]["mid_rca"]), "predictions.segments.bogus"),
+    (lambda p: p["segments"].update(bogus=p["segments"]["mid_rca"]), "predictions.segments: unknown segment"),
     (lambda p: p["segments"]["mid_rca"].update(prob_significant=1.5), "prob_significant"),
     (lambda p: p["segments"]["mid_rca"].update(significant="yes"), "significant"),
     (lambda p: p["segments"]["mid_rca"].pop("cto_prob"), "cto_prob"),
@@ -240,7 +240,7 @@ def test_a_new_v15_result_is_rendered_as_v15(client, monkeypatch):
     (lambda p: p.update(model_version="v16"), "predictions.model_version"),
     (lambda p: p.update(model_version=None), "predictions.model_version"),
     (lambda p: p["study_lesions"].update(study_cto_prob=1.2), "study_lesions.study_cto_prob"),
-    (lambda p: p["study_lesions"].update(study_cto=True), "study_lesions.study_cto"),
+    (lambda p: p["study_lesions"].update(study_cto=True), "study_lesions: unknown key"),
     (lambda p: p["model_dominance"].update(dominance_left_pred="left"), "model_dominance.dominance_left_pred"),
     (lambda p: p["model_dominance"].pop("dominance_left_threshold"), "model_dominance.dominance_left_threshold"),
     (lambda p: p.update(unsupported_segments="lvp"), "unsupported_segments"),

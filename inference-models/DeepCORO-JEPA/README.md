@@ -64,6 +64,12 @@ The served weights are the ones exported from the checkpoint of that training ru
 - **Container log:** an error is logged by its type and place (`utils/private_log.py`), without its text, which could repeat a DICOM
   value. Warnings of pydicom, which can repeat one too, are not printed. `tests/test_private_logs.py` runs every path with invented
   identifiers and looks for them in the output.
+- **Error answers** carry a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the
+  request: `PROCESSING_ERROR`, `MODEL_ERROR`, `UNSUPPORTED_OUTPUT_MODE` (the mode asked for is no longer repeated) and, for a request
+  of another shape, 422 `INVALID_REQUEST` instead of the default answer, which repeats the values sent. `/inference/render-report`
+  names the first bad field, never a key it does not know.
+- `models/deepcoro_model/integrated_study.py` (offline) prints its progress without the study UID; a video that is missing or
+  unreadable is reported without its path.
 - Results stored by 2.2.11 (fr7) and earlier render byte for byte as before. No `provenance.sameOutputsAs`: the log lines are inside
   functions of `logic.py` that use the network, which the release check does not accept as unchanged.
 

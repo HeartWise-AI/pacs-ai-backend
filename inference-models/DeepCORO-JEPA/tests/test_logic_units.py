@@ -278,7 +278,8 @@ def test_a_failed_forward_pass_is_an_error_not_a_no_video_report(monkeypatch):
     success, response = asyncio.run(service.predict(types.SimpleNamespace(outputMode="json")))
     body = json.loads(response.body)
     assert success is False and response.status_code == 500
-    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR" and "out of memory" in body["message"]
+    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR"
+    assert body["message"] == "Error processing json output: RuntimeError"  # never the text of the error
 
 
 def test_no_usable_clip_is_still_reported_as_no_video(monkeypatch):

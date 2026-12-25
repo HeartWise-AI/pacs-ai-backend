@@ -46,7 +46,7 @@ def read_arcade(record: dict, res: int = 224):
     from pycocotools import mask as coco_mask
     image = cv2.imread(record["image_path"], cv2.IMREAD_GRAYSCALE)
     if image is None:
-        raise FileNotFoundError(record["image_path"])
+        raise FileNotFoundError("Image of a record not found")  # its path holds study identifiers
     target = np.zeros(image.shape, np.uint8)
     for a in sorted(record["annotations"], key=lambda a: -a["area"]):
         seg = a["segmentation"]
@@ -123,7 +123,7 @@ def load_video_clip(path: str | Path, return_metadata: bool = False, sampling: s
     finally:
         cap.release()
     if not frames:
-        raise ValueError(f"Unreadable video {path}")
+        raise ValueError("Unreadable video")  # its path holds study identifiers
     idx = clip_indices(frames, sampling)
     clip = torch.from_numpy(np.stack(frames)[idx]).float() / 255
     if return_metadata:

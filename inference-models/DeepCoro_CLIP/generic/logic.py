@@ -19,7 +19,7 @@ from utils.dicom_bounds import read_dicom, release_decoded_pixels, within_decode
 from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
-from utils.private_log import error_kind
+from utils.private_log import error_kind, without_error_text
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -140,6 +140,7 @@ class CustomPredictionService(BasePredictionService):
             CustomPredictionService._class_mapping = json.loads((MODEL_DIRECTORY / "class_mapping.json").read_text(encoding="utf-8"))
         return CustomPredictionService._class_mapping
 
+    @without_error_text
     def load_model(self, config: Config):
         print("Loading model")
 
@@ -176,9 +177,8 @@ class CustomPredictionService(BasePredictionService):
             
         except Exception as e2:
             # If both methods fail, raise a clear error
-            raise RuntimeError(
-                f"Cannot initialize model: second attempt error: {str(e2)}"
-            ) from e2
+            print(f"Cannot initialize model: second attempt error: {error_kind(e2)}")
+            raise RuntimeError("Cannot initialize model") from e2
 
         # Load the model state dict
         model_state_dict = torch.load(

@@ -53,7 +53,7 @@ from report_html import render_report
 from utils.dicom_pixels import decode_pixel_array
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
-from utils.private_log import error_kind
+from utils.private_log import error_kind, without_error_text
 
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 sys.path.insert(0, str(MODELS_DIR / "deepcoro_model"))
@@ -131,6 +131,7 @@ class CustomPredictionService(BasePredictionService):
 
     # -- lifecycle ---------------------------------------------------------
 
+    @without_error_text
     def load_model(self, config: Config):
         if CustomPredictionService.is_initialized:
             return
@@ -254,6 +255,7 @@ class CustomPredictionService(BasePredictionService):
             result["stent_annotation"] = float(stent)
         return result
 
+    @without_error_text
     def stop_model(self):
         CustomPredictionService.models.clear()
         CustomPredictionService.is_initialized = False

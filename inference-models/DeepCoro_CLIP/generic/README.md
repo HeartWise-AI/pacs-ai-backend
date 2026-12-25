@@ -99,10 +99,15 @@ The log has counts, shapes, the labels of the run filter and the type and place 
 value, a UID or a part of the request. `tests/test_private_logs.py` runs every path with invented identifiers and looks for them in the
 output. Runs are numbered in the order received by the filter, then in time order among the runs it kept.
 
+An error answer has a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the request. A
+request of another shape is answered 422 `INVALID_REQUEST`, and `/inference/render-report` names the bad field, not its value.
+
 ## Changelog
 
 - 1.2.3: the JSON result, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page and the log change.
   - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.
+  - Error answers: a fixed message with the type of the error, no longer its text; a request of another shape is answered 422
+    `INVALID_REQUEST` instead of the default answer, which repeats the values sent; an unsupported output mode is answered 400 (500 before).
   - The shown %, word, colour and state follow the estimate as printed, with one decimal. They change only within 0.05 below a whole
     number, on the five segments with a %. A flagged 69.96 read "moderate ~65% (flagged by the model, to verify)" in yellow next to
     "70.0%"; it reads "severe ~70%" in red. A flagged 99.96 reads occluded instead of "critical ~95%".
