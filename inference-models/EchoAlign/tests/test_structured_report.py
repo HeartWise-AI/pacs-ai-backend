@@ -149,6 +149,9 @@ GRADED_LINES = [
 
 
 def _graded(key, grade, probabilities, cfg=None):
+    grades = next(r for r in _ordinal_rules() if r["key"] == key)["grades"]
+    if len(probabilities) > 3:  # all of them: the model stores every grade, also one that the report does not name
+        probabilities = {g: probabilities.get(g, 0.0) for g in grades}
     head = {"type": "ordinal", "grade": grade, "probabilities": probabilities}
     report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {key: head}}}, None, None, cfg)
     return [item["text"] for item in report["conclusion"]]

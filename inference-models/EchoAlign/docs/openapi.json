@@ -286,13 +286,13 @@
                       "lv_systolic_dysfunction_grade": {
                         "type": "ordinal",
                         "probabilities": {
-                          "0": 0.8618,
-                          "1": 0.1166,
-                          "2": 0.0158,
-                          "3": 0.0058
+                          "normal": 0.8618,
+                          "mildly_reduced": 0.1166,
+                          "moderately_reduced": 0.0158,
+                          "severely_reduced": 0.0058
                         },
                         "expectedGrade": 0.166,
-                        "grade": "0",
+                        "grade": "normal",
                         "gradeIndex": 0
                       },
                       "aortic_regurgitation": {
@@ -407,13 +407,13 @@
                       "lv_systolic_dysfunction_grade": {
                         "type": "ordinal",
                         "probabilities": {
-                          "0": 0.8618,
-                          "1": 0.1166,
-                          "2": 0.0158,
-                          "3": 0.0058
+                          "normal": 0.8618,
+                          "mildly_reduced": 0.1166,
+                          "moderately_reduced": 0.0158,
+                          "severely_reduced": 0.0058
                         },
                         "expectedGrade": 0.166,
-                        "grade": "0",
+                        "grade": "normal",
                         "gradeIndex": 0
                       },
                       "aortic_regurgitation": {
@@ -472,6 +472,140 @@
                         "expectedGrade": 1.163,
                         "grade": "trace",
                         "gradeIndex": 1
+                      },
+                      "lv_enlargement_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.85,
+                          "mild_enlargement": 0.05,
+                          "moderate_enlargement": 0.05,
+                          "severe_enlargement": 0.05
+                        },
+                        "expectedGrade": 0.3,
+                        "grade": "normal",
+                        "gradeIndex": 0
+                      },
+                      "lvh_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.8,
+                          "borderline": 0.05,
+                          "mild": 0.05,
+                          "moderate": 0.05,
+                          "severe": 0.05
+                        },
+                        "expectedGrade": 0.5,
+                        "grade": "normal",
+                        "gradeIndex": 0
+                      },
+                      "rwma": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "septal_motion_abnormality": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "lv_diastolic_dysfunction_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.85,
+                          "grade_i": 0.05,
+                          "grade_ii": 0.05,
+                          "grade_iii": 0.05
+                        },
+                        "expectedGrade": 0.3,
+                        "grade": "normal",
+                        "gradeIndex": 0
+                      },
+                      "rv_enlargement": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "rv_systolic_dysfunction": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "pulmonary_hypertension_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.8,
+                          "borderline": 0.05,
+                          "mild": 0.05,
+                          "moderate": 0.05,
+                          "severe": 0.05
+                        },
+                        "expectedGrade": 0.5,
+                        "grade": "normal",
+                        "gradeIndex": 0
+                      },
+                      "la_enlargement_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "normal": 0.85,
+                          "mild": 0.05,
+                          "moderate": 0.05,
+                          "severe": 0.05
+                        },
+                        "expectedGrade": 0.3,
+                        "grade": "normal",
+                        "gradeIndex": 0
+                      },
+                      "ra_enlargement": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "elevated_ra_pressure": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "bicuspid_av": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "mitral_stenosis": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "mitral_valve_prolapse": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "aortic_root_dilation": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "ascending_aorta_dilation": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
+                      },
+                      "atrial_fibrillation": {
+                        "type": "classification",
+                        "probability": 0.01,
+                        "threshold": 0.1,
+                        "called": false
                       }
                     },
                     "zeroShotScores": {},
@@ -493,7 +627,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.2",
+                    "thresholdsVersion": "2026-12-25.3",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
@@ -508,6 +642,26 @@
                         "group": null,
                         "measured": [],
                         "ai": [
+                          {
+                            "key": "lv_enlargement_grade",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV size",
+                              "fr": "Taille du VG"
+                            },
+                            "display": "normal",
+                            "flagged": false
+                          },
+                          {
+                            "key": "lvh_grade",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV hypertrophy",
+                              "fr": "Hypertrophie VG"
+                            },
+                            "display": "normal",
+                            "flagged": false
+                          },
                           {
                             "key": "ejection_fraction",
                             "section": "lv",
@@ -528,7 +682,133 @@
                               "en": "LV systolic function",
                               "fr": "Fonction systolique VG"
                             },
-                            "display": "0",
+                            "display": "normal",
+                            "flagged": false
+                          },
+                          {
+                            "key": "rwma",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV wall motion abnormalities",
+                              "fr": "Anomalies de la cinétique VG"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "septal_motion_abnormality",
+                            "section": "lv",
+                            "label": {
+                              "en": "Septal motion abnormality",
+                              "fr": "Anomalie de la cinétique septale"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "lv_diastolic_dysfunction_grade",
+                            "section": "lv",
+                            "label": {
+                              "en": "LV diastolic function",
+                              "fr": "Fonction diastolique VG"
+                            },
+                            "display": "normal",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "rv",
+                        "title": {
+                          "en": "Right ventricle",
+                          "fr": "Ventricule droit"
+                        },
+                        "group": null,
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "rv_enlargement",
+                            "section": "rv",
+                            "label": {
+                              "en": "RV size",
+                              "fr": "Taille du VD"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "rv_systolic_dysfunction",
+                            "section": "rv",
+                            "label": {
+                              "en": "RV systolic function",
+                              "fr": "Fonction systolique VD"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "pulmonary_hypertension_grade",
+                            "section": "rv",
+                            "label": {
+                              "en": "Pulmonary hypertension",
+                              "fr": "Hypertension pulmonaire"
+                            },
+                            "display": "normal",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "atria",
+                        "title": {
+                          "en": "Atria",
+                          "fr": "Oreillettes"
+                        },
+                        "group": null,
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "la_enlargement_grade",
+                            "section": "atria",
+                            "label": {
+                              "en": "Left atrial size",
+                              "fr": "Taille de l'OG"
+                            },
+                            "display": "normal",
+                            "flagged": false
+                          },
+                          {
+                            "key": "ra_enlargement",
+                            "section": "atria",
+                            "label": {
+                              "en": "Right atrial size",
+                              "fr": "Taille de l'OD"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "elevated_ra_pressure",
+                            "section": "atria",
+                            "label": {
+                              "en": "Elevated RA pressure",
+                              "fr": "Pression OD élevée"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
                             "flagged": false
                           }
                         ],
@@ -543,6 +823,18 @@
                         "group": "valves",
                         "measured": [],
                         "ai": [
+                          {
+                            "key": "bicuspid_av",
+                            "section": "av",
+                            "label": {
+                              "en": "Bicuspid aortic valve",
+                              "fr": "Valve aortique bicuspide"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
                           {
                             "key": "transaortic_mean_gradient",
                             "section": "av",
@@ -620,6 +912,18 @@
                         "measured": [],
                         "ai": [
                           {
+                            "key": "mitral_stenosis",
+                            "section": "mv",
+                            "label": {
+                              "en": "Mitral valve stenosis",
+                              "fr": "Sténose mitrale"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
                             "key": "mitral_regurgitation_grade",
                             "section": "mv",
                             "label": {
@@ -627,6 +931,18 @@
                               "fr": "Insuffisance mitrale"
                             },
                             "display": "mild",
+                            "flagged": false
+                          },
+                          {
+                            "key": "mitral_valve_prolapse",
+                            "section": "mv",
+                            "label": {
+                              "en": "Mitral valve prolapse",
+                              "fr": "Prolapsus valvulaire mitral"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
                             "flagged": false
                           }
                         ],
@@ -649,6 +965,66 @@
                               "fr": "Insuffisance tricuspide"
                             },
                             "display": "trace",
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "aorta",
+                        "title": {
+                          "en": "Aorta",
+                          "fr": "Aorte"
+                        },
+                        "group": null,
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "aortic_root_dilation",
+                            "section": "aorta",
+                            "label": {
+                              "en": "Aortic root dilation",
+                              "fr": "Dilatation de la racine aortique"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          },
+                          {
+                            "key": "ascending_aorta_dilation",
+                            "section": "aorta",
+                            "label": {
+                              "en": "Ascending aorta dilation",
+                              "fr": "Dilatation de l'aorte ascendante"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
+                        "id": "other",
+                        "title": {
+                          "en": "Pericardium and other",
+                          "fr": "Péricarde et autres"
+                        },
+                        "group": null,
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "atrial_fibrillation",
+                            "section": "other",
+                            "label": {
+                              "en": "Atrial fibrillation",
+                              "fr": "Fibrillation auriculaire"
+                            },
+                            "display": "not called",
+                            "probability": 0.01,
+                            "threshold": 0.1,
                             "flagged": false
                           }
                         ],

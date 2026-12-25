@@ -60,19 +60,29 @@ CardioAgent):
   with more than 200 clips, an SR that comes after them is read too.
 - An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
   false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be
-  read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...", drawn below the findings.
-  `noAbnormalityText` is null beside a finding.
+  read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...". The field is there whenever
+  something was not read; the page draws it only below findings. `noAbnormalityText` is null beside a finding.
+- "No significant abnormality" needs one check to pass first (`read_inputs`): every output of the model is there, every
+  class and grade is a known one, every probability is a number from 0 to 1, and the measured values have their unit,
+  agree with their summary and with the aortic stenosis grading. What does not pass is left out and named as not read.
+  Before the report is returned, `contradiction` checks the sentence against the sections; a report that says "no
+  abnormality" beside an abnormal row, or beside something that was not read, is not written.
+- An abnormal AI estimate that is not kept, because the measured value of the same finding is normal, stays a note in its
+  section, and the conclusion says "No finding retained; an AI estimate shown in the sections is abnormal: see the
+  sections" with `noAbnormality` false. A report without a model (`build_report(None, None, measured, sex)`) uses the
+  measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time, byte for byte. A newer result without `measured` in the body is drawn from its stored
   `structuredReport`: the page of the prediction, with its measured values and the patient sex; `sex` in the body then
-  counts only with `measured`. A result that cannot be read never gets a "no abnormality" sentence (0.1.13).
+  counts only with `measured`. A result that cannot be read never gets a "no abnormality" sentence, and a stored report
+  that contradicts itself is refused (422) (0.1.13).
 - An SR sent with a transesophageal study no longer turns `TEE_NOT_SUPPORTED` into `NO_VIDEO_CLIPS` (0.1.11).
 - `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
   (`measured` and `sex` optional).
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.2** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.3** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full only `structuredReport.thresholdsVersion` and the foot of the page differ. No `sameOutputsAs`:
 its check compares the whole JSON result and that field is in it.

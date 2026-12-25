@@ -340,7 +340,7 @@ class CustomPredictionService(BasePredictionService):
         Presentation only: an error never fails the prediction. Measurements that cannot be read do not hide the
         findings of the model. None when no report could be built: ``echo_report.not_assessed`` takes its place."""
         attempts = [(measured, earlier_wording)]
-        if measured is not None:
+        if measured is not None and measured is not echo_report.MEASURED_NOT_READ:
             # Without them the report says so; the earlier wording has no sentence for it.
             attempts.append((echo_report.MEASURED_NOT_READ, False))
         for values, earlier in attempts:

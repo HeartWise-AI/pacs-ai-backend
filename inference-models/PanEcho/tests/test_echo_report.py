@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from invented_heads import every_head  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 
 CFG = er.load_config(str(ROOT / "data" / "echo_report_thresholds.json"))
@@ -66,6 +67,12 @@ def measured_result(**overrides):
     return {"schema": "echo-sr-measurements/1", "measurements": measurements, "summary": summary, "asGrading": grading}
 
 
+def binary_probabilities(diagnosis):
+    """P(class of index 1) of every yes/no output, as each label has it: every release since 1.1.4 stores all of them."""
+    return {rule["key"]: 0.999 if diagnosis[rule["key"]] == rule["labels"][1] else 0.1
+            for rule in CFG["aiRules"]["PanEcho"] if rule["kind"] == "binary"}
+
+
 def panecho_result(**diag_overrides):
     diagnosis = {
         "Pericardial effusion": "none_trace",
@@ -113,7 +120,7 @@ def panecho_result(**diag_overrides):
         "Transverse aortic root diameter": 3.5,
     }
     return {"diagnosis": json.dumps(diagnosis), "predictions": predictions,
-            "binaryProbabilities": {"Any level of LV hypertrophy (increased wall thickness)": 0.9},
+            "binaryProbabilities": binary_probabilities(diagnosis),
             "asScreening": {"pAny": 0.04, "pSevere": 0.01, "calibrated": {"label": "No significant AS suspected"}}}
 
 
@@ -211,7 +218,7 @@ def test_measured_lines_come_before_ai_lines_within_a_structure():
     report = er.build_report("PanEcho", result, measured, "male", CFG)
     lv = [item for item in report["conclusion"] if item["structure"] == "lv"]
     assert [item["source"] for item in lv] == ["measured", "ai"]
-    assert lv[1]["text"]["en"] == "Regional wall motion abnormality (AI estimate)"
+    assert lv[1]["text"]["en"] == "Regional wall motion abnormality (AI estimate, 100 %)"
 
 
 def test_measured_wins_over_ai_and_discordance_is_noted():
@@ -277,15 +284,15 @@ def test_discordant_as_grading_is_listed():
 
 def test_echoalign_findings_use_released_thresholds():
     heads = {
-        "lvh_grade": {"type": "ordinal", "grade": "mild", "probabilities": {"normal": 0.4, "mild": 0.5, "moderate": 0.1, "severe": 0.0}},
+        "lvh_grade": {"type": "ordinal", "grade": "mild", "probabilities": {"normal": 0.4, "borderline": 0.0, "mild": 0.5, "moderate": 0.1, "severe": 0.0}},
         "rv_systolic_dysfunction": {"type": "classification", "probability": 0.08, "threshold": 0.0043, "called": True},
         "aortic_stenosis_classification": {"type": "classification", "probability": 0.001, "threshold": 0.0177, "called": False},
-        "aortic_stenosis_grade": {"type": "ordinal", "grade": "normal", "probabilities": {"normal": 0.99, "severe": 0.0}},
+        "aortic_stenosis_grade": {"type": "ordinal", "grade": "normal", "probabilities": {"normal": 0.99, "mild": 0.01, "moderate": 0.0, "severe": 0.0}},
         "transaortic_peak_velocity": {"type": "regression", "value": 2.4, "unit": "m/s"},
         "ejection_fraction": {"type": "regression", "value": 60.0, "unit": "%"},
         "pericardial_fat_pad": {"type": "classification", "probability": 0.03, "threshold": 0.01, "called": True},
     }
-    report = er.build_report("EchoAlign (research use only)", {"predictions": {"allHeads": heads}}, None, None, CFG)
+    report = er.build_report("EchoAlign (research use only)", {"predictions": {"allHeads": every_head(**heads)}}, None, None, CFG)
     assert er.conclusion_lines(report, "en") == [
         "Left ventricle — Mild LV hypertrophy (AI estimate, P(mild, moderate or severe) 60 %)",
         "Right ventricle — RV systolic dysfunction (AI estimate, 8 %, threshold <1 %)",
@@ -422,7 +429,7 @@ def test_a_study_that_panecho_skipped_is_not_a_normal_exam(code, en, fr):
     report = er.build_report("PanEcho", skipped, None, None)
     assert er.conclusion_lines(report, "fr") == [
         f"Non évalué : le modèle IA n'a pas été exécuté ({fr}) et l'étude n'a pas de valeurs mesurées"]
-    ran = er.build_report("PanEcho", {**panecho_result(), "viewSelection": {"skipReason": None}}, NORMAL_TAPSE, None)
+    ran = er.build_report("PanEcho", {**panecho_result(), "viewSelection": {"status": "used", "skipReason": None}}, NORMAL_TAPSE, None)
     assert ran["aiSkipped"] is None and ran["noAbnormality"] is True
 
 
@@ -475,7 +482,7 @@ def test_a_damaged_field_with_a_fallback_is_not_read(damage):
     {"type": "ordinal", "grade": "?", "probabilities": {"normal": 0.9, "severe": 0.1}},
     {"type": "ordinal", "grade": "normal", "probabilities": "x"}], ids=["grade", "probabilities"])
 def test_a_damaged_grade_is_not_read(head):
-    heads = {"ejection_fraction": {"type": "regression", "value": 61.0}, "aortic_regurgitation_grade": head}
+    heads = every_head(aortic_regurgitation_grade=head)
     report = er.build_report("EchoAlign", {"predictions": {"allHeads": heads}}, None, None)
     assert er.conclusion_lines(report, "en") == [AI_NOT_READ]
 

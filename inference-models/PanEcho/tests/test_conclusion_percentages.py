@@ -86,8 +86,7 @@ def test_the_classes_are_in_the_order_of_the_model_output(rule):
 
 @pytest.mark.parametrize("key,index,en,fr", LINES, ids=[line[2] for line in LINES])
 def test_a_line_gives_the_probability_of_the_class_it_names(key, index, en, fr):
-    probabilities = [0.40, 0.15, 0.40]
-    probabilities[index] = 0.45
+    probabilities = [[0.45, 0.15, 0.40], [0.30, 0.45, 0.25]][index]
     result = result_of(key, probabilities)
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert [item["line"] for item in report["conclusion"]] == [
@@ -101,7 +100,7 @@ def test_a_line_gives_the_probability_of_the_class_it_names(key, index, en, fr):
     ("LV size", "Moderate or severe LV dilation (AI estimate, 38 %)", "Dilatation VG modérée ou sévère (estimation IA, 38 %)")])
 def test_the_note_beside_a_normal_measurement_and_the_ai_flags_have_it_too(key, en, fr):
     result = result_of(key, [0.344, 0.382, 0.274])
-    measured = {"measurements": [{"site": "Left Ventricle", "measurement": "Left Ventricle Internal End Diastolic Dimension",
+    measured = {"schema": "echo-sr-measurements/1", "asGrading": None, "measurements": [{"site": "Left Ventricle", "measurement": "Left Ventricle Internal End Diastolic Dimension",
                                   "value": 4.8, "unit": "cm"}], "summary": {"lvidd": {"value": 4.8, "unit": "cm"}}}
     report = er.build_report("PanEcho", result, measured, "male", CFG)
     assert report["conclusion"] == []
@@ -207,7 +206,7 @@ def test_below_20_percent_the_mild_line_is_unchanged(worse, named):
     [float("nan")] * 3, [None, 0.3, 0.7], ["bad", 0.3, 0.7], [True, 0.0, 0.0], [-0.5, 0.3, 1.2], [1.2, 0.3, -0.5]])
 def test_a_probability_that_is_none_is_left_out_and_the_line_and_the_measurements_stay(probabilities):
     result = {"diagnosis": json.dumps({"LV size": "Mildly Increased"}), "predictions": {"LV size": probabilities}}
-    measured = {"measurements": [], "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
+    measured = {"schema": "echo-sr-measurements/1", "asGrading": None, "measurements": [], "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
     lines = lines_of(result, "en", measured)
     assert lines[0] == "Left ventricle — Mild LV dilation (AI estimate)" and "TAPSE 1.4 cm" in lines[1]
 

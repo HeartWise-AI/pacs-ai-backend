@@ -585,7 +585,8 @@ class CustomPredictionService(BasePredictionService):
         says that they are missing. None when no
         report could be built (presentation only, never fails the prediction): see ``report_not_assessed``."""
         measured = self._request_measured()
-        for sr in ([None] if measured is None else [measured, echo_report.MEASURED_NOT_READ]):
+        alone = measured is None or measured is echo_report.MEASURED_NOT_READ
+        for sr in ([measured] if alone else [measured, echo_report.MEASURED_NOT_READ]):
             try:
                 report = echo_report.build_report(
                     echo_report.MODEL_PANECHO,
@@ -609,9 +610,15 @@ class CustomPredictionService(BasePredictionService):
         """What takes the place of a report that could not be built: "not assessed" and what the AI flagged."""
         if report is not None:
             return None
+        try:
+            screening = aortic_stenosis_screening(predictions_serializable, self._as_calibration())
+        except Exception as e:  # the diagnosis has the label too
+            print(f"stenosis screening failed: {type(e).__name__}: {e}")
+            screening = None
         return echo_report.not_assessed(
             echo_report.MODEL_PANECHO,
-            {"diagnosis": diagnosis_dict, "predictions": predictions_serializable, "binaryProbabilities": binary},
+            {"diagnosis": diagnosis_dict, "predictions": predictions_serializable, "binaryProbabilities": binary,
+             "asScreening": screening},
             getattr(self, "_request_sex", None),
         )
 

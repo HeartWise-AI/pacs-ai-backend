@@ -120,6 +120,25 @@ def test_html_report_without_measured_values_says_so_and_still_concludes():
     assert "Aucune anomalie significative détectée (IA seule)" in html
 
 
+NUMBERS = {"EF": 61.0, "LVOTDiam": 2.0, "LVEDV": 100.0, "LVESV": 40.0, "LVSV": 65.0, "E|EAvg": 7.0, "RVSP": 25.0, "TAPSE": 2.2, "RVSVel": 12.0,
+           "LAVol": 40.0, "GLS": 20.0, "TVPkGrad": 20.0, "AVPkVel(m|s)": 1.3, "LVPWd": 0.9, "IVSd": 0.9}
+
+
+def _every_head(**changed):
+    """The output of every head of the model for an invented normal exam: the model always returns all of them."""
+    heads = {}
+    for name, spec in json.loads((ROOT / "models" / "output_class_mapping.json").read_text(encoding="utf-8")).items():
+        classes = {label: index for label, index in spec.items() if isinstance(index, int) and label != "regression"}
+        normal = next((i for label, i in classes.items() if label.startswith(("Normal", "None", "none", "0.0"))), None)
+        if "regression" in spec:
+            heads[name] = torch.tensor([[NUMBERS.get(name, 3.0)]])
+        elif len(classes) == 2:  # P(class of index 1)
+            heads[name] = torch.tensor([[0.001 if normal == 0 else 0.999]])
+        else:
+            heads[name] = torch.tensor([[0.98 if i == normal else 0.01 for i in range(3)]])
+    return {**heads, **changed}
+
+
 def _heads():
     return {
         "AVStenosis": torch.tensor([[0.37, 0.43, 0.20]]),
@@ -161,8 +180,8 @@ def _answers(monkeypatch, measured):
     import asyncio
     import base64
     svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
-    heads = _heads()
-    selection = {"skipReason": None}
+    heads = _every_head(**_heads())
+    selection = {"status": "used", "skipReason": None}
     monkeypatch.setattr(svc, "_extract_dicoms", lambda request: [], raising=False)
     monkeypatch.setattr(svc, "_prepare_dicoms_for_inference", lambda dicoms, meta: ([], selection), raising=False)
     monkeypatch.setattr(svc, "_run_inference", lambda dicoms: heads, raising=False)
@@ -211,7 +230,7 @@ def test_measurements_that_cannot_be_read_are_not_a_normal_exam(monkeypatch):
     text = {"en": "Not assessed: the measured values of the study were not read",
             "fr": "Non évalué : les valeurs mesurées de l'étude n'ont pas été lues"}
     assert data["structuredReport"]["noAbnormality"] is False and data["structuredReport"]["noAbnormalityText"] == text
-    assert text["en"] in page and "No significant" not in page and "Aucune anomalie" not in page
+    assert text["en"] in page and "No significant abnormality" not in page and "Aucune anomalie" not in page
 
 
 @pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False), ("load_config", False)])

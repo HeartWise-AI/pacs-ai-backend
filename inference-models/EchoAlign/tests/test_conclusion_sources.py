@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from invented_heads import completed
+
 ROOT = Path(__file__).resolve().parents[1]
 STORED = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.10.json").read_text(encoding="utf-8"))
 AI_ONLY = {"en": "No significant abnormality detected (AI only)", "fr": "Aucune anomalie significative détectée (IA seule)"}
@@ -42,6 +44,7 @@ def test_a_result_stored_by_0_1_12_is_drawn_byte_for_byte_as_before(case):
 def _predict(monkeypatch, predictions, measured=None, sex=None):
     """The JSON and HTML answers of one prediction, without the network."""
     from logic import CustomPredictionService
+    predictions = completed(predictions)  # the fixtures have two outputs only
     service = CustomPredictionService.__new__(CustomPredictionService)
     monkeypatch.setattr(service, "_guarded_inference", lambda request: copy.deepcopy(predictions), raising=False)
     monkeypatch.setattr(service, "_request_measured", lambda: measured, raising=False)
@@ -140,7 +143,7 @@ NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result"
 def _finding():
     predictions = _case("AI finding, no measurement")["result"]["predictions"]
     predictions["allHeads"]["aortic_regurgitation_grade"] = {
-        "type": "ordinal", "grade": "severe", "probabilities": {"normal": 0.1, "moderate": 0.2, "severe": 0.7}}
+        "type": "ordinal", "grade": "severe", "probabilities": {"normal": 0.1, "trace": 0.0, "mild": 0.0, "moderate": 0.2, "severe": 0.7}}
     return predictions
 
 
@@ -247,7 +250,11 @@ def test_an_earlier_result_with_damaged_measurements_is_not_drawn_as_normal(name
     page = _drawn({**_case(name), "measured": measured})
     assert not any(words in page for words in NORMAL_WORDS)
     if name.startswith("AI"):
-        assert "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)" in page and "Incomplete report: the measured" in page
+        assert "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)" in page
+    if measured.get("asGrading"):  # the grade is still read: it stays beside what is not
+        assert "Severe aortic stenosis" in page and "Incomplete report: some measured values could not be read" in page
+    elif name.startswith("AI"):
+        assert "Incomplete report: the measured values of the study were not read" in page
     else:
         assert "Not assessed: the measured values of the study were not read" in page
 

@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.2",
+  "version": "2026-12-25.3",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -541,7 +541,8 @@
         "fr": "SC"
       },
       "unit": "m²",
-      "digits": 2
+      "digits": 2,
+      "srUnit": "cm2"
     }
   },
   "derivedMetrics": {
@@ -929,6 +930,28 @@
       "discordantLabel": {
         "en": "AVA < 1.0 cm² with non-severe gradients (discordant: consider low-flow, low-gradient AS)",
         "fr": "Surface < 1,0 cm² avec gradients non sévères (discordant : envisager une SA à bas débit, bas gradient)"
+      },
+      "gradeLabels": {
+        "none": {
+          "en": "No AS",
+          "fr": "Pas de sténose aortique"
+        },
+        "none_or_mild": {
+          "en": "No moderate or severe AS",
+          "fr": "Pas de sténose aortique modérée ou sévère"
+        },
+        "mild": {
+          "en": "Mild AS",
+          "fr": "Sténose aortique légère"
+        },
+        "moderate": {
+          "en": "Moderate AS",
+          "fr": "Sténose aortique modérée"
+        },
+        "severe": {
+          "en": "Severe AS",
+          "fr": "Sténose aortique sévère"
+        }
       }
     },
     {
@@ -1082,7 +1105,7 @@
     }
   ],
   "aiRules": {
-    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability of the called class, the one its text names; 'alsoNamed': when the class in the key is called and the probability of 'class' is at least 'minProbability', the line gives that probability too), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label).",
+    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability of the called class, the one its text names; 'alsoNamed': when the class in the key is called and the probability of 'class' is at least 'minProbability', the line gives that probability too), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label). 'labels' (binary, in the order of the class index), 'classes' and 'grades' are every value the model can store: another one is not read.",
     "PanEcho": [
       {
         "key": "LV size",
@@ -1123,7 +1146,11 @@
         "text": {
           "en": "Moderate or severe LV hypertrophy",
           "fr": "HVG modérée ou sévère"
-        }
+        },
+        "labels": [
+          "Moderately|severely increased",
+          "Normal or mildly increased"
+        ]
       },
       {
         "key": "Any level of LV hypertrophy (increased wall thickness)",
@@ -1135,7 +1162,11 @@
         "text": {
           "en": "LV hypertrophy",
           "fr": "Hypertrophie VG"
-        }
+        },
+        "labels": [
+          "Increased",
+          "Normal"
+        ]
       },
       {
         "key": "LV systolic function",
@@ -1186,7 +1217,11 @@
         "text": {
           "en": "Regional wall motion abnormality",
           "fr": "Anomalie de la cinétique segmentaire"
-        }
+        },
+        "labels": [
+          "None",
+          "Present"
+        ]
       },
       {
         "key": "LV diastolic function",
@@ -1225,7 +1260,11 @@
         "text": {
           "en": "Elevated LVOT gradient",
           "fr": "Gradient CCVG élevé"
-        }
+        },
+        "labels": [
+          "0.0",
+          "1.0"
+        ]
       },
       {
         "key": "RV size",
@@ -1266,7 +1305,11 @@
         "text": {
           "en": "RV systolic dysfunction",
           "fr": "Dysfonction systolique VD"
-        }
+        },
+        "labels": [
+          "Decreased",
+          "Normal"
+        ]
       },
       {
         "key": "Tricuspid annular plane systolic excursion",
@@ -1317,7 +1360,11 @@
         "text": {
           "en": "RA enlargement",
           "fr": "Dilatation OD"
-        }
+        },
+        "labels": [
+          "Dilated",
+          "Normal"
+        ]
       },
       {
         "key": "Elevated RA pressure",
@@ -1329,7 +1376,11 @@
         "text": {
           "en": "Elevated RA pressure (≥ 8 mmHg)",
           "fr": "Pression OD élevée (≥ 8 mmHg)"
-        }
+        },
+        "labels": [
+          "0.0",
+          "1.0"
+        ]
       },
       {
         "key": "Aortic valve stenosis",
@@ -1363,7 +1414,11 @@
         "text": {
           "en": "Bicuspid aortic valve",
           "fr": "Valve aortique bicuspide"
-        }
+        },
+        "labels": [
+          "Bicuspid",
+          "Normal"
+        ]
       },
       {
         "key": "Aortic valve regurgitation",
@@ -1392,7 +1447,11 @@
         "text": {
           "en": "Mitral stenosis",
           "fr": "Sténose mitrale"
-        }
+        },
+        "labels": [
+          "Mild|Moderate|Severe",
+          "None"
+        ]
       },
       {
         "key": "Mitral valve regurgitation",
@@ -1458,7 +1517,11 @@
         "text": {
           "en": "Pericardial effusion (mild or larger)",
           "fr": "Épanchement péricardique (léger ou plus)"
-        }
+        },
+        "labels": [
+          "mild_mod_severe",
+          "none_trace"
+        ]
       }
     ],
     "EchoAlign": [
@@ -1507,7 +1570,13 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "mild_enlargement",
+          "moderate_enlargement",
+          "severe_enlargement"
+        ]
       },
       {
         "key": "lvh_grade",
@@ -1554,7 +1623,14 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "borderline",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "lv_systolic_dysfunction_grade",
@@ -1601,7 +1677,13 @@
             "en": "moderately or severely reduced",
             "fr": "modérément ou sévèrement réduite"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "mildly_reduced",
+          "moderately_reduced",
+          "severely_reduced"
+        ]
       },
       {
         "key": "ejection_fraction",
@@ -1665,7 +1747,13 @@
             "en": "grade II or III",
             "fr": "grade II ou III"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "grade_i",
+          "grade_ii",
+          "grade_iii"
+        ]
       },
       {
         "key": "rv_enlargement",
@@ -1732,7 +1820,13 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "ra_enlargement",
@@ -1806,7 +1900,14 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "trace",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "mitral_stenosis",
@@ -1850,7 +1951,14 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "trace",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "mitral_valve_prolapse",
@@ -1894,7 +2002,14 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "trace",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "pulmonary_hypertension_grade",
@@ -1928,7 +2043,14 @@
             "en": "moderate or severe",
             "fr": "modérée ou sévère"
           }
-        }
+        },
+        "grades": [
+          "normal",
+          "borderline",
+          "mild",
+          "moderate",
+          "severe"
+        ]
       },
       {
         "key": "aortic_root_dilation",
@@ -2068,6 +2190,10 @@
     "measuredSource": {
       "en": "Measured values come from the sonographer's DICOM SR; graded by guideline cut-offs, not a physician interpretation.",
       "fr": "Les valeurs mesurées viennent du SR DICOM de l'échographiste ; classées selon les seuils des lignes directrices, pas une interprétation médicale."
+    },
+    "abnormalNotRetained": {
+      "en": "No finding retained; an AI estimate shown in the sections is abnormal: see the sections",
+      "fr": "Aucun résultat retenu ; une estimation IA présentée dans les sections est anormale : voir les sections"
     }
   },
   "aiDisplay": {
@@ -2507,7 +2633,13 @@
         "key": "mitral_calcification_grade",
         "section": "mv",
         "en": "Mitral annular calcification",
-        "fr": "Calcification de l'anneau mitral"
+        "fr": "Calcification de l'anneau mitral",
+        "grades": [
+          "no_mitral_calcification",
+          "mac_mild",
+          "mac_moderate",
+          "mac_severe"
+        ]
       },
       {
         "key": "mitral_valve_prolapse",
@@ -2566,6 +2698,98 @@
       "PanEcho": 0.68,
       "EchoAlign": 1.14
     },
-    "comment": "AV Vmax AI estimate MAE vs measured: PanEcho 1.1.3 corrected 0.68 m/s (locked test); EchoAlign raw 1.14 m/s (356 studies)."
+    "comment": "AV Vmax AI estimate MAE vs measured: PanEcho 1.1.3 corrected 0.68 m/s (locked test); EchoAlign raw 1.14 m/s (356 studies).",
+    "grades": [
+      "normal",
+      "mild",
+      "moderate",
+      "severe"
+    ]
+  },
+  "summarySources": {
+    "comment": "The measurements from which echo-sr-measurements fills the summary values that this report grades. A measurement listed here without its summary value means that the summary is damaged.",
+    "lvef": [
+      {
+        "measurement": [
+          "left ventricular ejection fraction"
+        ]
+      }
+    ],
+    "tapse": [
+      {
+        "site": [
+          "tricuspid valve",
+          "right ventricle"
+        ],
+        "measurement": [
+          "tricuspid annular plane systolic excursion (tapse)",
+          "tricuspid annular plane systolic excursion"
+        ]
+      }
+    ],
+    "eOverEPrime": [
+      {
+        "site": [
+          "mitral valve"
+        ],
+        "measurement": [
+          "e velocity to average annulus e velocity"
+        ]
+      },
+      {
+        "site": [
+          "medial mitral annulus",
+          "lateral mitral annulus"
+        ],
+        "measurement": [
+          "e velocity to annulus e velocity ratio"
+        ]
+      }
+    ],
+    "trPeakGradient": [
+      {
+        "site": [
+          "tricuspid valve"
+        ],
+        "measurement": [
+          "peak gradient"
+        ],
+        "regurgitantJet": true
+      }
+    ],
+    "avVmax": [
+      {
+        "site": [
+          "aortic valve"
+        ],
+        "measurement": [
+          "peak velocity"
+        ],
+        "antegrade": true
+      }
+    ],
+    "avMeanGradient": [
+      {
+        "site": [
+          "aortic valve"
+        ],
+        "measurement": [
+          "mean gradient"
+        ],
+        "antegrade": true
+      }
+    ],
+    "ava": [
+      {
+        "site": [
+          "aortic valve"
+        ],
+        "measurement": [
+          "cardiovascular orifice area",
+          "aortic valve area"
+        ],
+        "antegrade": true
+      }
+    ]
   }
 }
