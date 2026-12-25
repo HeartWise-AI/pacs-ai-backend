@@ -1,0 +1,57 @@
+{
+ "predictions": {
+  "syntax": {
+   "value": 0.0,
+   "unit": "points",
+   "band": "Zero",
+   "bandIndex": 0,
+   "numberCategory": "Zero",
+   "numberCategoryIndex": 0,
+   "modelSum": 0.0
+  },
+  "territory": {
+   "left": 0.0,
+   "right": 0.0,
+   "unit": "points",
+   "modelLeft": 0.0,
+   "modelRight": 0.0
+  },
+  "severityHead": {
+   "class": "0",
+   "probabilities": {
+    "0": 0.9,
+    "1-22": 0.08,
+    "23-32": 0.015,
+    ">=33": 0.005
+   }
+  },
+  "intermediateToHigh": {
+   "positive": false,
+   "threshold": 16.18,
+   "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+  },
+  "screening": {
+   "call": "negative",
+   "cutoffs": {
+    "intermediate_or_higher": 16.18,
+    "high": 26.38
+   },
+   "basis": "The model's own left + right (syntax.modelSum), before scaling and rounding. The cut-offs are on that scale and were chosen on the validation set. syntax.value is the same sum scaled so that they fall at 23 and 33, so its category (syntax.band) always agrees with the call; under 0.5 the band is \"Zero\" and the call negative."
+  },
+  "totalSource": {
+   "method": "left + right, scaled to the screening cut-offs",
+   "note": "The total shown is modelSum, the model's left + right, scaled by straight lines: 0 stays 0, 16.18 becomes 23, 26.38 becomes 33, and 6.62 is added above. left and right are multiplied by one factor so that they add up to it; modelLeft and modelRight are the model's own. modelHeads.syntax is the total the network predicts separately: it decides nothing.",
+   "modelHeads": {
+    "syntax": 0.0,
+    "syntax_left": 0.0,
+    "syntax_right": 0.0
+   }
+  }
+ },
+ "diagnosis": "DeepCORO-SYNTAX: SYNTAX score 0: no lesion counted. On the test set, 6 of 400 results under 23 had a reference score of 23 or more.",
+ "modelRecommendations": {
+  "en": "<strong>SYNTAX score 0: no lesion counted.</strong> The model's value here is rule-out: negative predictive value was 0.99 and 0.97 in the two held-out cohorts. Confirm against the images; a result just under 23 deserves a closer look.",
+  "fr": "<strong>Score SYNTAX de 0 : aucune lésion comptée.</strong> Utile pour l'exclusion : valeur prédictive négative de 0,99 et 0,97 dans les deux cohortes de test. Confirmer sur les images ; un résultat juste sous 23 mérite un examen attentif.",
+  "presentable": null
+ }
+}

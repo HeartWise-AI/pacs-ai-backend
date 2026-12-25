@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import render_cases as cases  # noqa: E402
 from logic import CustomPredictionService, scaled, scores_shown  # noqa: E402
 from report_input import ResultError  # noqa: E402
+from utils.http_utils import JsonPredictionResponse  # noqa: E402
 
 BEFORE = {version: json.loads((ROOT / "tests" / "fixtures" / f"reports_{version}.json").read_text(encoding="utf-8"))["cases"]
           for version in ("6.0.6", "6.0.7", "6.1.0")}
@@ -352,6 +353,29 @@ def test_a_result_stored_before_keeps_its_page(service, case):
     """The fixtures were written by the 6.0.6, the 6.0.7 and the 6.1.0 code."""
     assert CustomPredictionService.report_html(case["result"]) == case["html"]
     assert CustomPredictionService.report_html(case["result"], "fr") == case["htmlFr"]
+
+
+# Invented scores, given to the builders of the readers: file name (the model's sum), separate total, left, right, severity.
+SAMPLES = [
+    ("sum-0", 0.0, 0.0, 0.0, [0.90, 0.08, 0.015, 0.005]),
+    ("sum-12.0", 11.6, 8.5, 3.5, [0.03, 0.77, 0.15, 0.05]),
+    ("sum-16.17", 15.3, 11.84, 4.33, [0.03, 0.77, 0.15, 0.05]),
+    ("sum-16.18", 15.4, 11.85, 4.33, [0.02, 0.58, 0.29, 0.11]),
+    ("sum-20.0", 19.2, 14.6, 5.4, [0.02, 0.58, 0.29, 0.11]),
+    ("sum-26.38", 27.6, 19.3, 7.08, [0.01, 0.29, 0.40, 0.30]),
+    ("sum-31.0", 30.2, 22.0, 9.0, [0.01, 0.29, 0.40, 0.30]),
+]
+
+
+@pytest.mark.parametrize("name, own, left, right, severity", SAMPLES)
+def test_the_samples_of_the_contract_are_what_the_model_writes(service, name, own, left, right, severity):
+    """docs/deepcoro-syntax-6.2.0-contract.md describes these files. Byte for byte."""
+    preds = cases._preds(own, left, right, severity)
+    result = JsonPredictionResponse(diagnosis=service._diagnosis_text(preds), predictions=service._format_predictions(preds),
+                                    modelRecommendations=service._recommendations(preds)).model_dump()
+    stored = (ROOT / "tests" / "fixtures" / "reports_6.2.0" / f"{name}.json").read_bytes()
+    assert json.dumps(result, ensure_ascii=False, indent=1).encode("utf-8") == stored
+    assert CustomPredictionService.report_html(json.loads(stored)) == service._render_html(preds, service._recommendations(preds))
 
 
 def test_a_result_is_not_read_as_one_of_another_version(service):

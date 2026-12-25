@@ -1,0 +1,57 @@
+{
+ "predictions": {
+  "syntax": {
+   "value": 23.0,
+   "unit": "points",
+   "band": "Intermediate (23–32), flagged by the model, to verify",
+   "bandIndex": 2,
+   "numberCategory": "Intermediate (23-32)",
+   "numberCategoryIndex": 2,
+   "modelSum": 16.18
+  },
+  "territory": {
+   "left": 16.8,
+   "right": 6.2,
+   "unit": "points",
+   "modelLeft": 11.85,
+   "modelRight": 4.33
+  },
+  "severityHead": {
+   "class": "1-22",
+   "probabilities": {
+    "0": 0.02,
+    "1-22": 0.58,
+    "23-32": 0.29,
+    ">=33": 0.11
+   }
+  },
+  "intermediateToHigh": {
+   "positive": true,
+   "threshold": 16.18,
+   "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+  },
+  "screening": {
+   "call": "intermediate_or_higher",
+   "cutoffs": {
+    "intermediate_or_higher": 16.18,
+    "high": 26.38
+   },
+   "basis": "The model's own left + right (syntax.modelSum), before scaling and rounding. The cut-offs are on that scale and were chosen on the validation set. syntax.value is the same sum scaled so that they fall at 23 and 33, so its category (syntax.band) always agrees with the call; under 0.5 the band is \"Zero\" and the call negative."
+  },
+  "totalSource": {
+   "method": "left + right, scaled to the screening cut-offs",
+   "note": "The total shown is modelSum, the model's left + right, scaled by straight lines: 0 stays 0, 16.18 becomes 23, 26.38 becomes 33, and 6.62 is added above. left and right are multiplied by one factor so that they add up to it; modelLeft and modelRight are the model's own. modelHeads.syntax is the total the network predicts separately: it decides nothing.",
+   "modelHeads": {
+    "syntax": 15.4,
+    "syntax_left": 11.85,
+    "syntax_right": 4.33
+   }
+  }
+ },
+ "diagnosis": "DeepCORO-SYNTAX: SYNTAX score 23 or more (flagged by the model, to verify). Estimated score: 23.0 (left 16.8 + right 6.2). On the test set, 7 of 10 results from 23 to 32 had a reference score below 23.",
+ "modelRecommendations": {
+  "en": "<strong>SYNTAX score 23 or more (flagged by the model, to verify). Estimated score: 23.0 (left 16.8 + right 6.2).</strong> On the test set, 7 of 10 results from 23 to 32 had a reference score below 23. Confirm against the images before any decision; if confirmed, refer to the Heart Team.",
+  "fr": "<strong>Score SYNTAX de 23 ou plus (signalé par le modèle, à vérifier). Score estimé : 23,0 (gauche 16,8 + droite 6,2).</strong> Dans le test, 7 résultats sur 10 de 23 à 32 avaient une référence sous 23. Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque.",
+  "presentable": null
+ }
+}

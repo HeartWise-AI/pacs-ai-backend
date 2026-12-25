@@ -1,0 +1,57 @@
+{
+ "predictions": {
+  "syntax": {
+   "value": 33.0,
+   "unit": "points",
+   "band": "High (33 or more), flagged by the model, to verify",
+   "bandIndex": 3,
+   "numberCategory": "High (>=33)",
+   "numberCategoryIndex": 3,
+   "modelSum": 26.380000000000003
+  },
+  "territory": {
+   "left": 24.1,
+   "right": 8.9,
+   "unit": "points",
+   "modelLeft": 19.3,
+   "modelRight": 7.08
+  },
+  "severityHead": {
+   "class": "23-32",
+   "probabilities": {
+    "0": 0.01,
+    "1-22": 0.29,
+    "23-32": 0.4,
+    ">=33": 0.3
+   }
+  },
+  "intermediateToHigh": {
+   "positive": true,
+   "threshold": 16.18,
+   "note": "Rule-out use. High NPV at modest PPV; a positive result is not confirmatory."
+  },
+  "screening": {
+   "call": "high",
+   "cutoffs": {
+    "intermediate_or_higher": 16.18,
+    "high": 26.38
+   },
+   "basis": "The model's own left + right (syntax.modelSum), before scaling and rounding. The cut-offs are on that scale and were chosen on the validation set. syntax.value is the same sum scaled so that they fall at 23 and 33, so its category (syntax.band) always agrees with the call; under 0.5 the band is \"Zero\" and the call negative."
+  },
+  "totalSource": {
+   "method": "left + right, scaled to the screening cut-offs",
+   "note": "The total shown is modelSum, the model's left + right, scaled by straight lines: 0 stays 0, 16.18 becomes 23, 26.38 becomes 33, and 6.62 is added above. left and right are multiplied by one factor so that they add up to it; modelLeft and modelRight are the model's own. modelHeads.syntax is the total the network predicts separately: it decides nothing.",
+   "modelHeads": {
+    "syntax": 27.6,
+    "syntax_left": 19.3,
+    "syntax_right": 7.08
+   }
+  }
+ },
+ "diagnosis": "DeepCORO-SYNTAX: SYNTAX score 33 or more (flagged by the model, to verify). Estimated score: 33.0 (left 24.1 + right 8.9). On the test set, half of the results of 33 or more had a reference score below 33.",
+ "modelRecommendations": {
+  "en": "<strong>SYNTAX score 33 or more (flagged by the model, to verify). Estimated score: 33.0 (left 24.1 + right 8.9).</strong> On the test set, half of the results of 33 or more had a reference score below 33. Confirm against the images before any decision; if confirmed, refer to the Heart Team.",
+  "fr": "<strong>Score SYNTAX de 33 ou plus (signalé par le modèle, à vérifier). Score estimé : 33,0 (gauche 24,1 + droite 8,9).</strong> Dans le test, la moitié des résultats de 33 ou plus avaient une référence sous 33. Confirmer sur les images avant toute décision ; si confirmé, référer à l'équipe cardiaque.",
+  "presentable": null
+ }
+}
