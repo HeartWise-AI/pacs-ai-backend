@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-24.1",
+  "version": "2026-12-25.1",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -1082,7 +1082,7 @@
     }
   ],
   "aiRules": {
-    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability = sum of the positive classes), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label).",
+    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability of the called class, the one its text names), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label).",
     "PanEcho": [
       {
         "key": "LV size",

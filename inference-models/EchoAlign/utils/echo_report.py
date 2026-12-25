@@ -413,10 +413,11 @@ def ai_findings(model: str, result: Mapping[str, Any], sex: Optional[str] = None
                 probs = predictions.get(key)
                 if called is None:
                     continue
-                probability = None
-                if isinstance(probs, list) and len(probs) == len(rule["classes"]):
-                    probability = sum(float(probs[rule["classes"].index(c)]) for c in rule["positive"])
                 positive = called in rule["positive"]
+                probability = None
+                if positive and isinstance(probs, list) and len(probs) == len(rule["classes"]):
+                    # Of the called class, the one the text names; never with the milder or worse classes.
+                    probability = float(probs[rule["classes"].index(called)])
                 text = rule["positive"].get(called) if positive else None
                 out.append({**base, "positive": positive, "text": text, "probability": probability, "called": called})
             elif kind == "binary":
@@ -709,7 +710,8 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
                  sex: Any = None, cfg: Optional[Mapping[str, Any]] = None, earlier_wording: bool = False) -> Dict[str, Any]:
     """The structured report (JSON) for one echo AI result and the study's measured SR values.
 
-    ``earlier_wording``: draw a result stored before ``conclusionSources`` existed as the releases of that time did.
+    ``earlier_wording``: draw a result stored before ``conclusionSources`` existed as the releases of that time did
+    (EchoAlign). Not for PanEcho lines of a graded finding: up to 1.3.1 their percentage was of all the abnormal classes.
     """
     cfg = cfg or load_config()
     sex_norm = normalize_sex(sex)

@@ -72,6 +72,8 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   MHI-calibrated label, P(severe AS), P(any AS), AV Vmax AI estimate with the uncorrected value).
 - The report ends with "Conclusion / Résultats pertinents": positive, actionable findings only, grouped by structure;
   measured abnormalities first, then AI findings above their released or calibrated threshold with the probability.
+  The percentage is the probability of the class the line names: "Moderate or severe LV dilation" gives P(moderate or
+  severe), without the mild class. Aortic stenosis gives P(any AS), named as such.
   When the SR has a value for a finding, the measured grading wins; a disagreement with the AI is noted. Without any
   positive finding: "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
@@ -82,7 +84,7 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -127,6 +129,7 @@ References:
 
 ## Changelog
 
+- 1.3.2: report percentages only; predictions, thresholds, calls and the lines that appear are as in 1.3.1. A conclusion line for LV size, LV systolic function, RV size or LA size gives the probability of the class it names. Versions 1.1.4 to 1.3.1 gave P(mild) + P(moderate or severe) for both lines, e.g. 73 % where 38 % is right. The field `probability` of the conclusion item changes with it. Results stored by earlier versions are not changed, and PanEcho has no endpoint that draws a stored result again: the class probabilities are in their `predictions`. No `sameOutputsAs`: the stored text changes.
 - 1.3.1: report wording only; predictions, thresholds and calls as in 1.3.0. A conclusion without a finding names only the sources that contributed: "(AI only)" when no measured value was compared with a cut-off, where 1.3.0 said "(measured + AI)". New field `structuredReport.conclusionSources`; `hasMeasured` is true only when a measured value is shown or graded; `noAbnormalityText` is null beside a finding; a report that cannot be built is null, with "not assessed" and what the AI flagged in the new field `reportNotAssessed`; measurements that break the report no longer remove the AI findings. Results stored by earlier versions are not changed. No `sameOutputsAs`: the stored text changes.
 - 1.3.0: 1.1.5 plus the 1.2.0 view filter (released from the 1.1.x line, which carries the AS calibration, the structured report and the bicuspid cut-off that master's 1.2.x never had). The image ships the pinned EchoPrime 20-view classifier, so PanEcho predicts only from A2C/A4C/A5C/PLAX/PSAX clips, skips TEE and studies without a standard TTE view with an explicit reason (`viewSelection.skipReason`), and returns `viewSelection`. Predictions change for most studies; the AS screening, structured report and thresholds are unchanged.
 - 1.1.4: presentation only, outputs identical to 1.1.3. Structured echo report (see above): sections in echo order, measured SR values first, the aortic valve as one subsection, conclusion of positive findings by structure; new JSON fields `binaryProbabilities` and `structuredReport`.

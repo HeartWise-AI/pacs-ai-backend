@@ -493,7 +493,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-24.1",
+                    "thresholdsVersion": "2026-12-25.1",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
