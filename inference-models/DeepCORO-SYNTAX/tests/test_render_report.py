@@ -187,35 +187,24 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     assert _html(rendered) == NO_VIDEO_HTML
 
 
-# -- the badge is the category of the score ------------------------------------------------------------------------
+# -- the badge is the screening call --------------------------------------------------------------------------------
 
-BANDS = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")
+NEGATIVE, FROM_23, FROM_33 = "Screening negative for SYNTAX ≥ 23", "Consistent with SYNTAX ≥ 23", "Consistent with SYNTAX ≥ 33"
 
 
-@pytest.mark.parametrize("score, shown, band, screening, color", [
-    (0.0, 0.0, "Zero", "negative (left + right before rescaling 0.0, cut-off 16.18)", "#27ae60"),
-    (0.44, 0.4, "Zero", "negative (left + right before rescaling 0.4, cut-off 16.18)", "#27ae60"),
-    (0.49, 0.5, "Low (1-22)", "negative (left + right before rescaling 0.5, cut-off 16.18)", "#27ae60"),
-    (16.18 - 1e-6, 22.9, "Low (1-22)", "negative (left + right before rescaling 16.17, cut-off 16.18)", "#27ae60"),
-    (16.18, 23.0, "Intermediate (23-32)", "positive (left + right before rescaling 16.2, cut-off 16.18)", "#c0392b"),
-    (20.0, 26.7, "Intermediate (23-32)", "positive (left + right before rescaling 20.0, cut-off 16.18)", "#c0392b"),
-    (26.38 - 1e-6, 32.9, "Intermediate (23-32)", "positive (left + right before rescaling 26.4, cut-off 16.18)", "#c0392b"),
-    (26.38, 33.0, "High (>=33)", "positive (left + right before rescaling 26.4, cut-off 16.18)", "#c0392b"),
-    (61.2, 61.2, "High (>=33)", "positive (left + right before rescaling 61.2, cut-off 16.18)", "#c0392b"),
+@pytest.mark.parametrize("score, badge, color", [
+    (0.0, "Zero", "#27ae60"), (0.44, "Zero", "#27ae60"), (0.5, NEGATIVE, "#27ae60"), (16.18 - 1e-6, NEGATIVE, "#27ae60"),
+    (16.18, FROM_23, "#e67e22"), (23.0, FROM_23, "#e67e22"), (26.38 - 1e-6, FROM_23, "#e67e22"),
+    (26.38, FROM_33, "#c0392b"), (61.2, FROM_33, "#c0392b"),
 ])
-def test_badge_is_the_category_of_the_score(service, score, shown, band, screening, color):
+def test_badge_is_the_screening_call(service, score, badge, color):
     preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])
-    stored = _live_json(service, preds)
-    assert stored["predictions"]["syntax"]["band"] == band and stored["predictions"]["syntax"]["value"] == shown
-    for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
-        assert f'<span class="badge">{band}</span>' in html
-        assert f"font-size:13px;background:{color};" in html
-        assert f">Screening for a score of 23 or more: {screening}</div>" in html
-        assert "Intermediate-to-high" not in html
-        assert [other for other in BANDS if other in html] == [band]
+    live, stored = _live_html(service, preds), CustomPredictionService.report_html(_live_json(service, preds))
+    assert live == stored
+    assert f'<span class="badge">{badge}</span>' in live and f"font-size:13px;background:{color};" in live
 
 
-# The paragraph under the badge, for a score in each category and on both sides of the screening threshold.
+# The paragraph up to 6.0.7, for a score in each category and on both sides of the screening threshold.
 SUMMARIES = [
     (0.2, "In the zero category. The model's value", "Dans la catégorie zéro. L'utilité du modèle"),
     (10.0, "In the low category. The model's value", "Dans la catégorie faible. L'utilité du modèle"),
@@ -231,21 +220,15 @@ def _paragraph(html: str) -> str:
 
 
 @pytest.mark.parametrize("score, en, fr", SUMMARIES)
-def test_summary_says_only_the_category(service, score, en, fr):
-    preds = cases._preds(score, score, 0.0, cases.SEVERITY[0])
-    recommendations = service._recommendations(preds)
-    # the category is in the title, and is not repeated
-    raised = "" if score in (0.2, 10.0, 40.0) else "A screening value, not an estimate. "
-    raised_fr = "" if score in (0.2, 10.0, 40.0) else "Valeur de dépistage, et non une estimation. "
-    assert recommendations["en"].split("</strong> ")[1].startswith(f"{raised}Screening for a score of 23 or more: ")
-    assert recommendations["fr"].split("</strong> ")[1].startswith(f"{raised_fr}Dépistage d'un score de 23 ou plus : ")
+def test_the_summary_up_to_6_0_6_says_only_the_category(service, score, en, fr):
     before = service._recommendations(cases._preds(score, 0.0, 0.0, cases.SEVERITY[0]), form="own")  # up to 6.0.6
     assert before["en"].split("</strong> ")[1].startswith(en) and before["fr"].split("</strong> ")[1].startswith(fr)
-    assert "threshold" not in recommendations["en"] and "seuil" not in before["fr"]
+    assert "threshold" not in before["en"] and "seuil" not in before["fr"]
     rule_out = score < cases.THRESHOLD
-    assert ("rule-out" in recommendations["en"], "Heart Team" in recommendations["en"]) == (rule_out, not rule_out)
-    assert ("exclusion" in recommendations["fr"], "équipe cardiaque" in recommendations["fr"]) == (rule_out, not rule_out)
-    assert _paragraph(_live_html(service, preds)) == recommendations["en"]
+    assert ("rule-out" in before["en"], "Heart Team" in before["en"]) == (rule_out, not rule_out)
+    assert ("exclusion" in before["fr"], "équipe cardiaque" in before["fr"]) == (rule_out, not rule_out)
+    preds = cases._preds(score, score, 0.0, cases.SEVERITY[0])
+    assert _paragraph(_live_html(service, preds)) == service._recommendations(preds)["en"]
 
 
 @pytest.mark.parametrize("stored, summary", list(zip(STORED_OLD_WORDING, SUMMARIES)))
