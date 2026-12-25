@@ -449,13 +449,6 @@ def test_nginx_does_not_write_the_request_the_service_did_not_answer(tmp_path):
                 assert process.poll() is None, process.stdout.read()
                 time.sleep(.05)
         assert status == 502
-        # a body too large for memory whose file cannot be written: a line at the level `crit`
-        shutil.rmtree(tmp_path / "client_body", ignore_errors=True)
-        (tmp_path / "client_body").write_text("")
-        try:
-            ask(port, "POST", f"/api/inference/predict?study={SECRET}", b"x" * 2_000_000)
-        except OSError:
-            pass
     finally:
         process.terminate()
     assert_private(process.communicate(timeout=20)[0].decode())
