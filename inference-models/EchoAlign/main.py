@@ -11,7 +11,7 @@ import base64
 
 from fastapi.concurrency import run_in_threadpool
 
-from utils import echo_report
+from utils import echo_report, stored_report
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse, 
@@ -211,87 +211,25 @@ async def _bounded_body(request: Request, limit: int):
     return bytes(body) if seen <= limit else None
 
 
-def _is_text(value) -> bool:
-    return isinstance(value, dict) and all(
-        isinstance(value.get(lang), str) and value[lang].strip() for lang in ("en", "fr"))
-
-
-EARLIER_SOURCES = ("2026-12-24.1", "2026-12-25.1")
-
-
-def _is_skip(value) -> bool:
-    return isinstance(value, dict) and _is_text(value.get("reason")) and isinstance(value.get("code"), str)
-
-
-def _is_grade(grade) -> bool:
-    """The measured grade of the stenosis, under its own name."""
-    rule = next(rule for rule in echo_report.load_config()["measuredRules"] if rule["metric"] == "asGrading")
-    names = rule["gradeLabels"].get(grade.get("grade")) if _is_text(grade) and isinstance(grade.get("grade"), str) else None
-    return bool(names) and all(grade[lang].startswith(names[lang]) for lang in names) and isinstance(grade.get("discordant"), bool)
-
-
-def _is_section(section) -> bool:
-    if not isinstance(section, dict) or not isinstance(section.get("id"), str) or not _is_text(section.get("title")):
-        return False
-    lists = [section.get(key) for key in ("measured", "ai", "notes")]
-    grade, screening = section.get("measuredGrade"), section.get("asScreening")
-    return (all(isinstance(items, list) for items in lists)
-            and all(isinstance(row, dict) and isinstance(row.get("display"), str) for row in lists[0] + lists[1])
-            and all(isinstance(row.get("flagged"), bool) and _is_text(row.get("label")) for row in lists[1])
-            and all(_is_text(note) for note in lists[2])
-            and (grade is None or _is_grade(grade))
-            and (screening is None or isinstance(screening, dict)
-                 and screening.get("grade") in (None, *echo_report.load_config()["asScreening"]["grades"])
-                 and screening.get("moderateOrSevereCalled") in (None, True, False)))
-
-
-def _heads_lost(predictions, report) -> bool:
-    """Whether a result of 0.1.10 or earlier lacks an output that it had: every release stores the outputs of all the
-    rules with its zeroShotScores, the key heads twice, and from 0.1.6 a report that names those it shows."""
-    heads = predictions.get("allHeads")
-    if predictions.get("skipReason") or not isinstance(heads, dict):
-        return False
-    had = set(predictions["keyHeads"])
-    if "zeroShotScores" in predictions or "perClip" in predictions:
-        had.update(rule["key"] for rule in echo_report.load_config()["aiRules"][echo_report.MODEL_ECHOALIGN])
-    for section in (report or {}).get("sections") or []:
-        had.update(row["key"] for row in section["ai"])
-    return not had <= set(heads)
-
-
 def _stored_report(result):
-    """What render_html draws as stored: the structured report or, when it could not be built, what took its place.
-    None for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with
-    the wording of that time."""
+    """What render_html draws as stored: the structured report or, when it could not be built, what took its place. Both
+    are built again from the numbers of the result and must be equal to what is stored (utils/stored_report.py). None
+    for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with the
+    wording of that time."""
     report = result.get("structuredReport")
-    if report is not None and not isinstance(report, dict):
-        raise ResultError("result.structuredReport is damaged")
-    if report is None or "conclusionSources" not in report:
-        if "reportNotAssessed" not in result:
-            return None
-        failed = result["reportNotAssessed"]
-        if (report is not None or not isinstance(failed, dict) or not _is_text(failed.get("text"))
-                or not isinstance(failed.get("complete"), bool) or not isinstance(failed.get("aiFlagged"), list)
-                or not all(_is_text(item) for item in failed["aiFlagged"])):
-            raise ResultError("result has neither a structuredReport nor a reportNotAssessed that can be drawn")
-        return {"not_assessed": failed}
-    sources, conclusion = report["conclusionSources"], report.get("conclusion")
-    if (report.get("schema") != echo_report.SCHEMA or not isinstance(report.get("sections"), list)
-            or not isinstance(sources, dict) or not all(isinstance(sources.get(k), bool) for k in ("measured", "ai"))
-            or not isinstance(conclusion, list)
-            or not all(isinstance(item, dict) and _is_text(item.get("line")) for item in conclusion)
-            or not (conclusion or _is_text(report.get("noAbnormalityText")))
-            or not isinstance(report.get("noAbnormality"), bool) or not isinstance(report.get("hasMeasured"), bool)
-            or "aiSkipped" not in report or not (report["aiSkipped"] is None or _is_skip(report["aiSkipped"]))
-            or (report["noAbnormality"] and not report["sections"])
-            or not all(map(_is_section, report["sections"]))
-            or (report.get("incompleteText") is not None and not _is_text(report["incompleteText"]))):
-        raise ResultError("result.structuredReport is damaged")
-    # 0.1.11 and 0.1.12 said "no abnormality" of an AI result that the measured values overrule.
-    problem = echo_report.contradiction(report, sections=report.get("thresholdsVersion") not in EARLIER_SOURCES)
-    if problem:
-        raise ResultError(f"result.structuredReport is damaged: {problem}")
-    return {"report": report}
+    if "reportNotAssessed" not in result and not (isinstance(report, dict) and "conclusionSources" in report):
+        if report is not None and not isinstance(report, dict):
+            raise ResultError("result.structuredReport is damaged")
+        return None
+    try:
+        if report is not None:
+            if result.get("reportNotAssessed") is not None:
+                raise ValueError("there is a reportNotAssessed too")
+            return {"report": stored_report.rebuilt(result, report)}
+        return {"not_assessed": stored_report.rebuilt_not_assessed(result, result["reportNotAssessed"])}
+    except Exception as e:  # damaged data can fail anywhere
+        name = "structuredReport" if report is not None else "reportNotAssessed"
+        raise ResultError(f"result.{name} is damaged: {e or type(e).__name__}") from e
 
 
 def _render_stored_result(payload) -> str:
@@ -307,16 +245,20 @@ def _render_stored_result(payload) -> str:
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
     stored = _stored_report(result)
+    said = {"diagnosis": result["diagnosis"]} if "diagnosis" in result else {}
     if stored is None:
-        # A study refused for its size by 0.1.11 or 0.1.12 has no report field either. With measured values the earlier
-        # wording would call them normal without a graded one.
-        earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result
-                       or _heads_lost(predictions, result.get("structuredReport")))
-        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier)
+        report = result.get("structuredReport") or {}
+        findings = report.get("conclusion") or []
+        if measured is None and (not isinstance(findings, list) or any(
+                not isinstance(item, dict) or item.get("source") != "ai" for item in findings)):
+            measured = echo_report.MEASURED_NOT_READ  # its findings are in the stored report, their values are not here
+        # A study refused for its size by 0.1.11 or 0.1.12 has no report field either: only its sentence is of that time.
+        earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result)
+        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier, **said)
     if measured is None:
         # The page of the prediction: its SR values and the patient sex are only in the stored report.
         return CustomPredictionService.render_html(predictions, **stored)
-    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or (stored.get("report") or {}).get("sex"))
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or (stored.get("report") or {}).get("sex"), **said)
 
 
 @app.post("/inference/render-report")

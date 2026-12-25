@@ -88,14 +88,15 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be
   read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...". The field is there whenever
   something was not read; the page draws it only below findings. `noAbnormalityText` is null beside a finding.
-- "No significant abnormality" needs one check to pass first (`read_inputs`): every output of the model is there, every
-  class and grade is a known one, every probability is a number from 0 to 1, and the measured values have their unit,
-  agree with their summary and with the aortic stenosis grading. What does not pass is left out and named as not read.
-  Before the report is returned, `contradiction` checks the sentence against the sections; a report that says "no
-  abnormality" beside an abnormal row, or beside something that was not read, is not written.
-- An abnormal AI estimate that is not kept, because the measured value of the same finding is normal, stays a note in its
-  section, and the conclusion says "No finding retained; an AI estimate shown in the sections is abnormal: see the
-  sections" with `noAbnormality` false. A report without a model (`build_report(None, None, measured, sex)`) uses the
+- Each fact is read once (`read_inputs`), from its numbers: the probabilities, values and measurements, with the cuts and
+  thresholds of the thresholds file. Every other field that says the same (class, grade, call, threshold, summary, text) must
+  be equal to what the numbers give. When one differs, or an output is missing, nothing of that result is shown and the
+  report names it as not read. Sections, conclusion and notes are all built from what was read.
+- The last step checks the finished report (`contradiction`) and the finished page (`checked_page`): one that says "no
+  abnormality" beside an abnormal row, a note, or something that was not read is not returned.
+- An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and the notes of the sections"
+  with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when a result of
+  1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.

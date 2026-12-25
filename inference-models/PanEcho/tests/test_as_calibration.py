@@ -133,9 +133,12 @@ def test_calibrated_as_never_drives_the_recommendation(monkeypatch):
 
 
 def test_html_report_shows_the_calibrated_label(monkeypatch):
-    d, p, s = _run(monkeypatch, CAL, _fake_predictions())
+    cal = asc.load_calibration()  # the page is drawn only with the released calibration
+    preds = _fake_predictions(p=(0.5, 0.2, 0.3))
+    d, p, s = _run(monkeypatch, cal, preds)
+    binary = logic.CustomPredictionService.__new__(logic.CustomPredictionService).binary_probabilities(preds)
     html = HTMLParser.generate_detection_results(
-        {"diagnosis": json.dumps(d), "asScreening": s, "probability": p, "recommendations": {"en": "x", "fr": "y"}})
+        {"diagnosis": json.dumps(d), "asScreening": s, "probability": p, "binaryProbabilities": binary, "recommendations": {"en": "x", "fr": "y"}})
     assert "MHI-calibrated screening label" in html and ">Significant AS likely<" in html
     assert html.index('id="section-av"') < html.index("MHI-calibrated screening label") < html.index('id="conclusion"')
     assert "uncorrected model output" in html and "2.2 m/s" in html

@@ -1,11 +1,19 @@
-"""Every way to damage one field of a stored result, at every depth. Same file in PanEcho and EchoAlign."""
+"""Damage to one, two or three fields of a stored result, at every depth, and what is still true of the measurements after
+it. Same file in PanEcho and EchoAlign."""
 
 import copy
+import itertools
 import math
 import random
 
+from utils import echo_sr
+
 MISSING = "<missing>"
-PERCENTAGES = {"ejection_fraction", "Left ventricular (LV) ejection fraction", "lvef"}
+REASSURING = ("no significant abnormal", "no abnormal", "aucune anomalie")
+
+
+def reassuring(text):
+    return any(words in text.casefold() for words in REASSURING)
 
 
 def paths(value, at=()):
@@ -16,134 +24,167 @@ def paths(value, at=()):
         yield from paths(child, (*at, key))
 
 
-def _bounded(path, value):
-    """The upper limit of a number that has one: 1 for a probability, 100 for a percentage."""
-    if path[-1] == "value" and path[-2] in PERCENTAGES or path[-1] in PERCENTAGES:
-        return 100
-    names = {"probability", "threshold", "probabilities", "binaryProbabilities", "pAny", "pSevere", "pMildModerate", "pNone"}
-    return 1 if names & set(map(str, path[-2:])) or isinstance(path[-1], int) and path[0] == "predictions" else None
-
-
-def damages(path, value):
-    """Wrong type, null, NaN, infinite, out of range, empty, missing, unknown name."""
-    others = [None, math.nan, math.inf, -math.inf, "", [], {}, ["x"], {"x": 1}, MISSING]
+def damages(value, twin=MISSING):
+    """Wrong type, null, NaN, infinite, out of range, empty, missing, unknown name, and values that another exam can have:
+    ``twin``, the same field of the abnormal exam, and numbers in the range."""
+    others = [None, math.nan, math.inf, -math.inf, "", [], {}, ["x"], {"x": 1}, MISSING, twin, "No significant abnormality detected"]
     if isinstance(value, bool):
-        others += ["true", 1]
+        others += ["true", 1, 0, not value]
     elif isinstance(value, (int, float)):
-        others += ["x", str(value), True, 10 ** 400]
-        limit = _bounded(path, value)
-        if limit:
-            others += [-0.5, limit * 1.5]
+        others += ["x", str(value), True, 10 ** 400, -0.5, 0, 0.5, 1, 1.5, 3, 45, 150]
+    elif isinstance(value, dict) and len(value) > 1 and all(isinstance(v, (int, float)) for v in value.values()):
+        others += ["x", 7, True, dict(zip(value, reversed(list(value.values()))))]  # the probabilities of other classes
+    elif isinstance(value, list) and len(value) > 1:
+        others += ["x", 7, True, value[::-1]]
     else:
         others += ["x", 7, True]
     return [other for other in others if other != value or type(other) is not type(value)]
 
 
-def damaged(value, path, other):
-    value = copy.deepcopy(value)
-    holder = value
-    for key in path[:-1]:
-        holder = holder[key]
-    if isinstance(other, str) and other == MISSING:
-        del holder[path[-1]]
-    else:
-        holder[path[-1]] = copy.deepcopy(other)
+def at(value, path):
+    for key in path:
+        try:
+            value = value[key]
+        except (KeyError, IndexError, TypeError):
+            return MISSING
     return value
 
 
-def every_damage(value):
+def damaged(value, *changes):
+    """A copy with ``changes``: (path, other) each. KeyError and the like when one was inside another."""
+    value = copy.copy(value)
+    for path, other in changes:
+        holder = value
+        for key in path[:-1]:  # only what is on the way to the field is copied
+            holder[key] = copy.copy(holder[key])
+            holder = holder[key]
+        if isinstance(other, str) and other == MISSING:
+            del holder[path[-1]]
+        else:
+            holder[path[-1]] = copy.deepcopy(other)
+    return value
+
+
+def every_damage(value, twin):
     for path, old in list(paths(value)):
-        for other in damages(path, old):
-            yield path, other, damaged(value, path, other)
+        for other in damages(old, at(twin, path)):
+            yield [(path, other)], damaged(value, (path, other))
 
 
-def some_damages(value, count, seed):
-    """Two or three fields damaged together, drawn with a fixed seed."""
+def some_damages(value, twin, count, seed):
+    """Two or three fields damaged together, drawn with a fixed seed from all of them. Half of the draws take values of the
+    abnormal exam only: each field is then right in itself."""
     draw = random.Random(seed)
-    every = [(path, other) for path, old in paths(value) for other in damages(path, old)]
+    every = [(path, other) for path, old in paths(value) for other in damages(old, at(twin, path))]
+    plausible = [(path, at(twin, path)) for path, old in paths(value) if at(twin, path) not in (MISSING, old)]
     while count:
-        chosen = draw.sample(every, draw.choice([2, 3]))
-        result = value
+        chosen = draw.sample(plausible if count % 2 and len(plausible) > 3 else every, draw.choice([2, 3]))
         try:
-            for path, other in chosen:
-                result = damaged(result, path, other)
+            result = damaged(value, *chosen)
         except (KeyError, IndexError, TypeError):  # the second field was in the first
             continue
         count -= 1
         yield chosen, result
 
 
-def measured_values(**changed):
-    """An invented echo-sr-measurements/1 result as echo_sr.py writes it: normal unless changed."""
-    v = {"lvef": 62.0, "lvidd": 4.8, "ivsd": 0.9, "ivc": 1.6, "sPrime": 12.0, "tapse": 2.2, "eOverEPrime": 8.0, "tr": 25.0,
-         "vmax": 1.3, "mg": 4.0, "ava": 2.4, "bsa": 20000.0, "laVolume": 50.0, "ascending": 3.3, **changed}
+def mixed(value, twin, fields):
+    """Every way to have one, two or three of ``fields``, which all say the same thing, from the other exam."""
+    for size in (1, 2, 3):
+        for chosen in itertools.combinations([path for path in fields if at(value, path) != at(twin, path)], size):
+            changes = [(path, at(twin, path)) for path in chosen]
+            yield changes, damaged(value, *changes)
 
-    def entry(site, measurement, value, unit, **more):
-        return {"site": site, "measurement": measurement, "code": "00000-0", **more, "value": value, "unit": unit,
-                "samples": 1, "rule": "mean"}
 
-    cw = {"mode": "Doppler Continuous Wave"}
-    measurements = [
-        entry("Patient", "Body Surface Area", v["bsa"], "cm2"),
-        entry("Left Ventricle", "Left Ventricle Internal End Diastolic Dimension", v["lvidd"], "cm"),
-        entry("Left Ventricle", "Interventricular Septum Diastolic Thickness", v["ivsd"], "cm"),
-        entry("Left Ventricle", "Left Ventricular Ejection Fraction", v["lvef"], "%", method="Method of Disks, Biplane"),
-        entry("Mitral Valve", "E Velocity to Average Annulus E Velocity", v["eOverEPrime"], ""),
-        entry("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", v["tapse"], "cm"),
-        entry("Right Ventricle", "Peak Tissue Velocity", v["sPrime"], "cm/s", cardiacPhase="Systole"),
-        entry("Left Atrium", "Left Atrium Systolic Volume", v["laVolume"], "ml", method="Method of Disks, Biplane"),
-        entry("Vena Cava", "Inferior Vena Cava Diameter", v["ivc"], "cm"),
-        entry("Tricuspid Valve", "Peak Gradient", v["tr"], "mmHg", flowDirection="Regurgitant Flow", **cw),
-        entry("Aortic Valve", "Peak Velocity", v["vmax"], "m/s", **cw),
-        entry("Aortic Valve", "Mean Gradient", v["mg"], "mmHg", **cw),
-        entry("Aortic Valve", "Cardiovascular Orifice Area", v["ava"], "cm2"),
-        entry("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm"),
-        entry("Aorta", "Ascending Aortic Diameter", v["ascending"], "cm"),
-    ]
-    summary = {"avVmax": {"value": v["vmax"], "unit": "m/s", "rule": "max", **cw}, "avMeanGradient": {"value": v["mg"], "unit": "mmHg", **cw},
-               "ava": {"value": v["ava"], "unit": "cm2"}, "lvotDiameter": {"value": 2.1, "unit": "cm"},
-               "lvef": {"value": v["lvef"], "unit": "%", "method": "Method of Disks, Biplane",
-                        "otherMethods": [{"method": "Teichholz", "value": 60.0}]},
-               "trPeakGradient": {"value": v["tr"], "unit": "mmHg"}, "eOverEPrime": {"value": v["eOverEPrime"], "unit": ""},
-               "tapse": {"value": v["tapse"], "unit": "cm"}}
-    severe = v["vmax"] >= 4.0
-    grading = {"grade": "severe" if severe else "none", "label": "Severe AS (measured)" if severe else "No AS by Doppler (measured)",
-               "labelFr": "Sténose aortique sévère (mesurée)" if severe else "Pas de sténose aortique au Doppler (mesuré)",
-               "basis": [f"AV Vmax {v['vmax']:.2f} m/s"], "derivedFrom": "measurements", "guideline": "x", "note": "x",
-               "ava": {"value": v["ava"], "unit": "cm2"}}
-    return {"schema": "echo-sr-measurements/1", "source": {"kind": "dicom-sr", "srCount": 1}, "measurements": measurements,
-            "summary": summary, "asGrading": grading, "diagnosis": {"LVEF": "62 %"}, "rules": {"units": "x"}}
+def leaves_agree(stored, rebuilt):
+    """Whether every field of ``stored`` that ``rebuilt`` has is equal there (a copy that is absent says nothing)."""
+    if isinstance(rebuilt, dict):
+        return isinstance(stored, dict) and all(leaves_agree(stored[key], rebuilt[key]) for key in rebuilt if key in stored)
+    return stored == rebuilt and isinstance(stored, bool) == isinstance(rebuilt, bool)
+
+
+# --------------------------------------------------------------------------------------------- measurements
+
+
+def sr_result(measurements):
+    """What echo_sr.py stores for these measurements."""
+    summary = echo_sr.build_summary(measurements)
+    grading = echo_sr.grade_aortic_stenosis(summary)
+    return copy.deepcopy({"schema": "echo-sr-measurements/1", "source": {"kind": "dicom-sr", "srCount": 1}, "measurements": measurements,
+                          "summary": summary, "asGrading": grading, "diagnosis": echo_sr._diagnosis(summary, grading), "rules": {"units": "x"}})
 
 
 ABNORMAL = {"lvef": 32.0, "lvidd": 6.6, "ivsd": 1.8, "ivc": 2.6, "sPrime": 6.0, "tapse": 1.2, "eOverEPrime": 19.0, "tr": 60.0,
             "vmax": 4.6, "mg": 55.0, "ava": 0.7, "laVolume": 110.0, "ascending": 5.2}
-UNGRADED = ("lvotDiameter",)
-GRADED_IN_SUMMARY = (3, 4, 5, 9, 10, 11, 12)  # positions in ``measurements`` that are graded from the summary
-TEXTS = ("site", "measurement", "method", "flowDirection", "cardiacPhase", "mode")
 
 
-def measured_irrelevant(path, other):
-    """The fields of the measurements that the conclusion does not rest on. The tests prove it for each one: neither
-    the normal nor the abnormal conclusion changes."""
-    top, last = path[0], path[-1]
-    is_text = isinstance(other, str)  # another text, an empty one, or none at all
-    return (top in ("source", "diagnosis", "rules")
-            or last in ("code", "samples") or top != "asGrading" and last == "rule"
-            or top == "summary" and len(path) > 1 and (path[1] in UNGRADED and is_text and (last == "unit" or len(path) == 2 and other == MISSING)
-                                     or "otherMethods" in path or last == "mode"
-                                     or last == "unit" and path[1] == "eOverEPrime" and (is_text or other is None)
-                                     or path[1] in UNGRADED and last == "unit" and other is None)
-            or top == "asGrading" and len(path) > 1 and (last in ("derivedFrom", "guideline", "note") or "ava" in path)
-            or top == "measurements" and last == "unit" and len(path) == 3 and path[1] in (*GRADED_IN_SUMMARY, 13) and (is_text or other is None))
+def measured_values(**changed):
+    """An invented echo-sr-measurements/1 result: normal unless changed."""
+    v = {"lvef": 62.0, "lvidd": 4.8, "ivsd": 0.9, "ivc": 1.6, "sPrime": 12.0, "tapse": 2.2, "eOverEPrime": 8.0, "tr": 25.0,
+         "vmax": 1.3, "mg": 4.0, "ava": 2.4, "bsa": 20000.0, "laVolume": 50.0, "ascending": 3.3, **changed}
+
+    def entry(site, measurement, value, unit, code="00000-0", **more):
+        return {"site": site, "measurement": measurement, "code": code, **more, "value": value, "unit": unit, "samples": 1, "rule": "mean"}
+
+    cw = {"mode": "Doppler Continuous Wave"}
+    return sr_result([
+        entry("Patient", "Body Surface Area", v["bsa"], "cm2"),
+        entry("Left Ventricle", "Left Ventricle Internal End Diastolic Dimension", v["lvidd"], "cm"),
+        entry("Left Ventricle", "Interventricular Septum Diastolic Thickness", v["ivsd"], "cm"),
+        entry("Left Ventricle", "Left Ventricular Ejection Fraction", v["lvef"], "%", "18043-0", method="Method of Disks, Biplane"),
+        entry("Mitral Valve", "E Velocity to Average Annulus E Velocity", v["eOverEPrime"], "", "GEU-106-0032"),
+        entry("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", v["tapse"], "cm", "GEU-106-0030"),
+        entry("Right Ventricle", "Peak Tissue Velocity", v["sPrime"], "cm/s", cardiacPhase="Systole"),
+        entry("Left Atrium", "Left Atrium Systolic Volume", v["laVolume"], "ml", method="Method of Disks, Biplane"),
+        entry("Vena Cava", "Inferior Vena Cava Diameter", v["ivc"], "cm"),
+        entry("Tricuspid Valve", "Peak Gradient", v["tr"], "mmHg", "20247-3", flowDirection="Regurgitant Flow", **cw),
+        entry("Aortic Valve", "Peak Velocity", v["vmax"], "m/s", "11726-7", **cw),
+        entry("Aortic Valve", "Mean Gradient", v["mg"], "mmHg", "20256-4", **cw),
+        entry("Aortic Valve", "Cardiovascular Orifice Area", v["ava"], "cm2", "G-038E"),
+        entry("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm", "G-038F"),
+        entry("Aorta", "Ascending Aortic Diameter", v["ascending"], "cm"),
+    ])
 
 
-def measured_undetectable(path, other):
-    """An SR has no fixed list of measurements. When one is taken out whole, or gets another name, what is left is a
-    complete SR of other measurements: nothing in the result shows it. The basis of the grade and the method of the LVEF are free text."""
-    if path[0] == "measurements" and len(path) == 2:
-        return isinstance(other, str) and other == MISSING
-    if path[0] == "measurements" and len(path) == 3 and path[2] in TEXTS:
-        return isinstance(other, str) and (path[2], other) != ("measurement", MISSING) or other is None and path[2] != "measurement"
-    if path[:2] == ("asGrading", "basis"):
-        return isinstance(other, str) and len(path) == 3 or isinstance(other, list)
-    return path == ("summary", "lvef", "method") and (isinstance(other, str) or other is None)
+# The normal range of each measurement above, male, and the unit it is in.
+_NORMAL = {
+    "left ventricle internal end diastolic dimension": ("cm", lambda x: x <= 5.8), "interventricular septum diastolic thickness": ("cm", lambda x: x <= 1.0),
+    "peak tissue velocity": ("cm/s", lambda x: x >= 9.5), "inferior vena cava diameter": ("cm", lambda x: x <= 2.1),
+    "ascending aortic diameter": ("cm", lambda x: x < 4.0),
+}
+
+
+def sr_is_normal(measured):
+    """Whether the measurements, read by echo_sr.py itself, are complete, agree with everything stored beside them, and are
+    normal. A measurement that is absent or has another name is another complete SR: nothing in it says otherwise."""
+    try:
+        entries = measured["measurements"]
+        if not entries or not all(isinstance(e["value"], (int, float)) and not isinstance(e["value"], bool) and math.isfinite(e["value"])
+                                  and isinstance(e["measurement"], str) and e["measurement"] and isinstance(e["site"], str) for e in entries):
+            return False
+        entries = [{**e, "unit": e.get("unit") or ""} for e in entries]  # a number without a unit has "" or nothing
+        if any(not isinstance(e["unit"], str) for e in entries):
+            return False
+        whole = sr_result(entries)
+        for part in ("derivedFrom", "guideline", "note"):  # texts that no page shows
+            (whole["asGrading"] or {}).pop(part, None)
+        summary, grading = whole["summary"], whole["asGrading"]
+        units = {key: {**item, "unit": item.get("unit") or "" if item.get("unit") in (None, "") else item["unit"]} for key, item in measured["summary"].items()}
+        measured = {**measured, "summary": units}
+        same = (measured["schema"] == whole["schema"] and leaves_agree(measured["summary"], summary) and set(measured["summary"]) == set(summary)
+                and (leaves_agree(measured["asGrading"], grading) if grading else measured.get("asGrading") is None)
+                and leaves_agree(measured.get("diagnosis", {}), whole["diagnosis"]))
+        value = {key: item["value"] for key, item in summary.items()}
+        volumes = [e["value"] for e in entries if e["measurement"].casefold() == "left atrium systolic volume" and e["site"].casefold() == "left atrium"]
+        areas = [e["value"] / 1e4 for e in entries if e["measurement"].casefold() == "body surface area" and e["site"].casefold() == "patient"]
+        normal = (50 <= value.get("lvef", 60) <= 100 and value.get("tapse", 2) >= 1.65 and value.get("eOverEPrime", 8) < 14.05
+                  and value.get("trPeakGradient", 20) < 35.5 and (grading or {}).get("grade") in (None, "none", "none_or_mild")
+                  and not (grading or {}).get("discordant")
+                  and not (volumes and areas and areas[0] > 0 and volumes[0] / areas[0] >= 34.5))
+        for e in entries:
+            unit, fine = _NORMAL.get(e["measurement"].casefold(), (None, None))
+            normal = normal and (fine is None or e["unit"] == unit and (fine(round(e["value"], 1)) or e["site"].casefold() not in (
+                "left ventricle", "right ventricle", "vena cava", "inferior vena cava", "aorta", "ascending aorta")
+                or e.get("cardiacPhase") not in (None, "Systole")))
+        return bool(same and normal)
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False

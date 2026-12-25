@@ -932,26 +932,30 @@
         "fr": "Surface < 1,0 cm² avec gradients non sévères (discordant : envisager une SA à bas débit, bas gradient)"
       },
       "gradeLabels": {
-        "none": {
-          "en": "No AS",
-          "fr": "Pas de sténose aortique"
-        },
-        "none_or_mild": {
-          "en": "No moderate or severe AS",
-          "fr": "Pas de sténose aortique modérée ou sévère"
-        },
-        "mild": {
-          "en": "Mild AS",
-          "fr": "Sténose aortique légère"
+        "severe": {
+          "en": "Severe AS (measured)",
+          "fr": "Sténose aortique sévère (mesurée)"
         },
         "moderate": {
-          "en": "Moderate AS",
-          "fr": "Sténose aortique modérée"
+          "en": "Moderate AS (measured)",
+          "fr": "Sténose aortique modérée (mesurée)"
         },
-        "severe": {
-          "en": "Severe AS",
-          "fr": "Sténose aortique sévère"
+        "mild": {
+          "en": "Mild AS (measured)",
+          "fr": "Sténose aortique légère (mesurée)"
+        },
+        "none": {
+          "en": "No AS by Doppler (measured)",
+          "fr": "Pas de sténose aortique au Doppler (mesuré)"
+        },
+        "none_or_mild": {
+          "en": "No moderate or severe AS (measured)",
+          "fr": "Pas de sténose aortique modérée ou sévère (mesuré)"
         }
+      },
+      "discordantGradeLabel": {
+        "en": ", AVA < 1.0 cm2 (measured, discordant)",
+        "fr": ", surface < 1,0 cm2 (mesurée, discordante)"
       }
     },
     {
@@ -1105,7 +1109,7 @@
     }
   ],
   "aiRules": {
-    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability of the called class, the one its text names; 'alsoNamed': when the class in the key is called and the probability of 'class' is at least 'minProbability', the line gives that probability too), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label). 'labels' (binary, in the order of the class index), 'classes' and 'grades' are every value the model can store: another one is not read.",
+    "comment": "AI findings that count as positive at the model's released or calibrated threshold. kind: multiclass (positive when the called class is in 'positive'; probability of the called class, the one its text names; 'alsoNamed': when the class in the key is called and the probability of 'class' is at least 'minProbability', the line gives that probability too), binary (PanEcho: positive when the released 0.5 rule calls 'positiveLabel'; probability of that label from binaryProbabilities when present), classification (EchoAlign: positive when called at the released threshold), ordinal (EchoAlign: positive when the grade is in 'positive'), regression (positive by the measured rule 'rule' applied to the AI estimate; band = MAE against the MHI SR), asCalibrated (PanEcho 1.1.3+ MHI-calibrated label). 'labels' (binary, in the order of the class index), 'classes' and 'grades' are every value the model can store: another one is not read. 'cuts' and 'threshold' (EchoAlign) are those of the released heads: the grade is the number of cuts that the expected grade (sum of class index x probability) reaches, and an output is called at its threshold. 'anyThreshold', 'severeThreshold' and 'vmaxMap' (PanEcho) are those of models/as_calibration.json. The report derives every grade, call and label from the probabilities with them; a stored one that differs is not read.",
     "PanEcho": [
       {
         "key": "LV size",
@@ -1400,6 +1404,14 @@
             "en": "Significant (moderate or severe) aortic stenosis likely",
             "fr": "Sténose aortique significative (modérée ou sévère) probable"
           }
+        },
+        "anyThreshold": 0.293502700719789,
+        "severeThreshold": 0.07481144071709521,
+        "vmaxMap": {
+          "slope": 2.6044891695042374,
+          "intercept": -2.7345750120622583,
+          "min": 0.5,
+          "max": 6.5
         }
       },
       {
@@ -1576,6 +1588,11 @@
           "mild_enlargement",
           "moderate_enlargement",
           "severe_enlargement"
+        ],
+        "cuts": [
+          0.4410752208121994,
+          1.5,
+          2.5
         ]
       },
       {
@@ -1630,6 +1647,12 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.6244618182664482,
+          1.0519662082923027,
+          1.4698877141039357,
+          1.6424838828178316
         ]
       },
       {
@@ -1683,6 +1706,11 @@
           "mildly_reduced",
           "moderately_reduced",
           "severely_reduced"
+        ],
+        "cuts": [
+          0.46533091632240936,
+          0.8064127742165008,
+          2.5
         ]
       },
       {
@@ -1703,7 +1731,8 @@
         "text": {
           "en": "Regional wall motion abnormality",
           "fr": "Anomalie de la cinétique segmentaire"
-        }
+        },
+        "threshold": 0.06588166721656445
       },
       {
         "key": "septal_motion_abnormality",
@@ -1713,7 +1742,8 @@
         "text": {
           "en": "Septal motion abnormality",
           "fr": "Anomalie de la cinétique septale"
-        }
+        },
+        "threshold": 0.062331016800689844
       },
       {
         "key": "lv_diastolic_dysfunction_grade",
@@ -1753,6 +1783,11 @@
           "grade_i",
           "grade_ii",
           "grade_iii"
+        ],
+        "cuts": [
+          0.5878315082255133,
+          1.2726445386291256,
+          1.3980196825526778
         ]
       },
       {
@@ -1763,7 +1798,8 @@
         "text": {
           "en": "RV dilation",
           "fr": "Dilatation VD"
-        }
+        },
+        "threshold": 0.016106382577087797
       },
       {
         "key": "rv_systolic_dysfunction",
@@ -1773,7 +1809,8 @@
         "text": {
           "en": "RV systolic dysfunction",
           "fr": "Dysfonction systolique VD"
-        }
+        },
+        "threshold": 0.004338250850761095
       },
       {
         "key": "la_enlargement_grade",
@@ -1826,6 +1863,11 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.8602550356324595,
+          1.4925309441487689,
+          1.8919407945683409
         ]
       },
       {
@@ -1836,7 +1878,8 @@
         "text": {
           "en": "RA enlargement",
           "fr": "Dilatation OD"
-        }
+        },
+        "threshold": 0.01593404728881268
       },
       {
         "key": "elevated_ra_pressure",
@@ -1846,7 +1889,8 @@
         "text": {
           "en": "Elevated RA pressure",
           "fr": "Pression OD élevée"
-        }
+        },
+        "threshold": 0.013899373578739369
       },
       {
         "key": "aortic_stenosis_classification",
@@ -1856,7 +1900,8 @@
         "text": {
           "en": "Moderate or severe aortic stenosis suspected",
           "fr": "Sténose aortique modérée ou sévère suspectée"
-        }
+        },
+        "threshold": 0.01767642724200378
       },
       {
         "key": "bicuspid_av",
@@ -1866,7 +1911,8 @@
         "text": {
           "en": "Bicuspid aortic valve",
           "fr": "Valve aortique bicuspide"
-        }
+        },
+        "threshold": 0.03487566756543184
       },
       {
         "key": "aortic_regurgitation_grade",
@@ -1907,6 +1953,12 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.7260467848946304,
+          1.5173137594339028,
+          2.058660926175929,
+          3.5
         ]
       },
       {
@@ -1917,7 +1969,8 @@
         "text": {
           "en": "Mitral stenosis",
           "fr": "Sténose mitrale"
-        }
+        },
+        "threshold": 0.014416170274495127
       },
       {
         "key": "mitral_regurgitation_grade",
@@ -1958,6 +2011,12 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.9269611050733662,
+          1.5275748854634024,
+          2.216981733937493,
+          3.5
         ]
       },
       {
@@ -1968,7 +2027,8 @@
         "text": {
           "en": "Mitral valve prolapse",
           "fr": "Prolapsus valvulaire mitral"
-        }
+        },
+        "threshold": 0.02831632803667821
       },
       {
         "key": "tricuspid_regurgitation_grade",
@@ -2009,6 +2069,12 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.9593361554754096,
+          1.5024553244712464,
+          2.0792223255660254,
+          3.5
         ]
       },
       {
@@ -2050,6 +2116,12 @@
           "mild",
           "moderate",
           "severe"
+        ],
+        "cuts": [
+          0.4700535756386731,
+          0.7741281572482019,
+          1.386375573487481,
+          3.5
         ]
       },
       {
@@ -2060,7 +2132,8 @@
         "text": {
           "en": "Dilated aortic root",
           "fr": "Racine aortique dilatée"
-        }
+        },
+        "threshold": 0.07031410850708417
       },
       {
         "key": "ascending_aorta_dilation",
@@ -2070,7 +2143,8 @@
         "text": {
           "en": "Dilated ascending aorta",
           "fr": "Aorte ascendante dilatée"
-        }
+        },
+        "threshold": 0.07024186813081539
       },
       {
         "key": "atrial_fibrillation",
@@ -2080,7 +2154,8 @@
         "text": {
           "en": "Atrial fibrillation",
           "fr": "Fibrillation auriculaire"
-        }
+        },
+        "threshold": 0.013872470270151021
       }
     ]
   },
@@ -2192,9 +2267,15 @@
       "fr": "Les valeurs mesurées viennent du SR DICOM de l'échographiste ; classées selon les seuils des lignes directrices, pas une interprétation médicale."
     },
     "abnormalNotRetained": {
-      "en": "No finding retained; an AI estimate shown in the sections is abnormal: see the sections",
-      "fr": "Aucun résultat retenu ; une estimation IA présentée dans les sections est anormale : voir les sections"
-    }
+      "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and the notes of the sections",
+      "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les notes des sections"
+    },
+    "reassuring": [
+      "no significant abnormal",
+      "no abnormal",
+      "aucune anomalie",
+      "pas d'anomalie"
+    ]
   },
   "aiDisplay": {
     "comment": "Every AI output shown in the section bodies, in display order. band = mean absolute error against the MHI SR (PanEcho: panecho-calib, 392 studies, 1.1.x input; EchoAlign: 356-study benchmark / locked test), shown as ± band.",
@@ -2575,7 +2656,8 @@
         "key": "ivc_dilation",
         "section": "atria",
         "en": "IVC dilation",
-        "fr": "Dilatation de la VCI"
+        "fr": "Dilatation de la VCI",
+        "threshold": 0.01059976690248899
       },
       {
         "key": "bicuspid_av",
@@ -2603,13 +2685,15 @@
         "key": "aortic_sclerosis",
         "section": "av",
         "en": "Aortic valve sclerosis",
-        "fr": "Sclérose valvulaire aortique"
+        "fr": "Sclérose valvulaire aortique",
+        "threshold": 0.27685293570310665
       },
       {
         "key": "aortic_valve_replacement",
         "section": "av",
         "en": "Aortic valve replacement",
-        "fr": "Prothèse valvulaire aortique"
+        "fr": "Prothèse valvulaire aortique",
+        "threshold": 0.04064588998342349
       },
       {
         "key": "aortic_regurgitation_grade",
@@ -2639,6 +2723,11 @@
           "mac_mild",
           "mac_moderate",
           "mac_severe"
+        ],
+        "cuts": [
+          0.38493887722006953,
+          0.626932678186172,
+          2.5
         ]
       },
       {
@@ -2657,7 +2746,8 @@
         "key": "pulmonic_regurgitation",
         "section": "pv",
         "en": "Pulmonic valve regurgitation",
-        "fr": "Insuffisance pulmonaire"
+        "fr": "Insuffisance pulmonaire",
+        "threshold": 0.30685686960869607
       },
       {
         "key": "aortic_root_dimension",
@@ -2689,7 +2779,8 @@
         "key": "pacemaker",
         "section": "other",
         "en": "Pacemaker",
-        "fr": "Stimulateur cardiaque"
+        "fr": "Stimulateur cardiaque",
+        "threshold": 0.11769169508247487
       }
     ]
   },
@@ -2704,92 +2795,824 @@
       "mild",
       "moderate",
       "severe"
-    ]
+    ],
+    "cuts": [
+      0.42534339835963936,
+      0.8434164495484507,
+      2.5
+    ],
+    "notes": {
+      "PanEcho": {
+        "en": "MHI-calibrated AI screening from the 2D clips (no Doppler): not a diagnosis. On the MHI locked test 'significant AS likely' had sensitivity 0.81 and specificity 0.91 against echos without AS; the severe flag had sensitivity 0.89 but specificity only 0.74 against all non-severe echos (it does not separate severe from moderate AS well). The AV peak velocity is a corrected AI estimate (mean error 0.7 m/s). Use the measured Doppler values (Vmax, mean gradient, valve area).",
+        "fr": "Dépistage IA calibré sur l'ICM à partir des clips 2D (sans Doppler) : pas un diagnostic. Sur le jeu de test verrouillé de l'ICM, « SA significative probable » avait une sensibilité de 0,81 et une spécificité de 0,91 face aux échos sans SA ; le signal « sévère » avait une sensibilité de 0,89 mais une spécificité de seulement 0,74 face à toutes les échos non sévères (il distingue mal la SA sévère de la SA modérée). La vitesse de pointe aortique est une estimation IA corrigée (erreur moyenne 0,7 m/s). Utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
+      },
+      "PanEchoUncalibrated": {
+        "en": "AI screening scores from the 2D clips (no Doppler): not a diagnosis. PanEcho under-estimates severe aortic stenosis; use the measured Doppler values (Vmax, mean gradient, valve area).",
+        "fr": "Scores de dépistage IA à partir des clips 2D (sans Doppler) : pas un diagnostic. PanEcho sous-estime la sténose aortique sévère ; utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
+      },
+      "EchoAlign": {
+        "en": "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses the AV peak velocity and gradients towards the middle of the range and did not call severe AS on MHI; use the measured Doppler values (Vmax, mean gradient, valve area).",
+        "fr": "Scores de dépistage IA à partir des clips 2D et couleur (sans spectres Doppler) : pas un diagnostic. EchoAlign resserre la vitesse de pointe aortique et les gradients vers le milieu de l'échelle et n'a pas attribué de SA sévère à l'ICM ; utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
+      }
+    }
   },
   "summarySources": {
-    "comment": "The measurements from which echo-sr-measurements fills the summary values that this report grades. A measurement listed here without its summary value means that the summary is damaged.",
-    "lvef": [
-      {
-        "measurement": [
-          "left ventricular ejection fraction"
+    "comment": "How echo-sr-measurements fills each summary value from the measurements (its build_summary): 'from' in order of priority, the first with a measurement counts; a measurement matches by site and by name or code. 'continuousFirst': continuous-wave entries when there are any. 'methods': the first group with a measurement whose method contains one of its words, else all ('onlyMethods': else none). 'max': the highest value, else the one of the latest SR, which the result does not say: any of them. A summary value that is not one of them is not read.",
+    "avVmax": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "peak velocity"
+          ],
+          "codes": [
+            "11726-7"
+          ],
+          "antegrade": true
+        }
+      ],
+      "continuousFirst": true,
+      "max": true
+    },
+    "avMeanGradient": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "mean gradient"
+          ],
+          "codes": [
+            "20256-4"
+          ],
+          "antegrade": true
+        }
+      ],
+      "continuousFirst": true,
+      "max": true
+    },
+    "avPeakGradient": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "peak gradient"
+          ],
+          "codes": [
+            "20247-3"
+          ],
+          "antegrade": true
+        }
+      ],
+      "continuousFirst": true,
+      "max": true
+    },
+    "avVti": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "velocity time integral"
+          ],
+          "codes": [
+            "20354-7"
+          ],
+          "antegrade": true
+        }
+      ],
+      "continuousFirst": true
+    },
+    "ava": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "cardiovascular orifice area",
+            "aortic valve area"
+          ],
+          "codes": [
+            "G-038E"
+          ],
+          "antegrade": true
+        }
+      ],
+      "methods": [
+        [
+          "velocity time integral",
+          "vti"
+        ],
+        [
+          "peak velocity",
+          "vmax"
+        ],
+        [
+          "planimetry"
         ]
-      }
-    ],
-    "tapse": [
-      {
-        "site": [
-          "tricuspid valve",
-          "right ventricle"
-        ],
-        "measurement": [
-          "tricuspid annular plane systolic excursion (tapse)",
-          "tricuspid annular plane systolic excursion"
+      ]
+    },
+    "avaVti": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "cardiovascular orifice area",
+            "aortic valve area"
+          ],
+          "codes": [
+            "G-038E"
+          ],
+          "antegrade": true
+        }
+      ],
+      "methods": [
+        [
+          "velocity time integral",
+          "vti"
         ]
-      }
-    ],
-    "eOverEPrime": [
-      {
-        "site": [
-          "mitral valve"
-        ],
-        "measurement": [
-          "e velocity to average annulus e velocity"
+      ],
+      "onlyMethods": true
+    },
+    "avaVmax": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "cardiovascular orifice area",
+            "aortic valve area"
+          ],
+          "codes": [
+            "G-038E"
+          ],
+          "antegrade": true
+        }
+      ],
+      "methods": [
+        [
+          "peak velocity",
+          "vmax"
         ]
-      },
-      {
-        "site": [
-          "medial mitral annulus",
-          "lateral mitral annulus"
-        ],
-        "measurement": [
-          "e velocity to annulus e velocity ratio"
+      ],
+      "onlyMethods": true
+    },
+    "avaPlanimetry": {
+      "from": [
+        {
+          "site": [
+            "aortic valve"
+          ],
+          "measurement": [
+            "cardiovascular orifice area",
+            "aortic valve area"
+          ],
+          "codes": [
+            "G-038E"
+          ],
+          "antegrade": true
+        }
+      ],
+      "methods": [
+        [
+          "planimetry"
         ]
-      }
+      ],
+      "onlyMethods": true
+    },
+    "lvotDiameter": {
+      "from": [
+        {
+          "site": [
+            "left ventricle outflow tract",
+            "left ventricular outflow tract"
+          ],
+          "measurement": [
+            "cardiovascular orifice diameter",
+            "diameter"
+          ],
+          "codes": [
+            "G-038F"
+          ]
+        }
+      ]
+    },
+    "lvotVti": {
+      "from": [
+        {
+          "site": [
+            "left ventricle outflow tract",
+            "left ventricular outflow tract"
+          ],
+          "measurement": [
+            "velocity time integral"
+          ],
+          "codes": [
+            "20354-7"
+          ]
+        }
+      ]
+    },
+    "lvotVmax": {
+      "from": [
+        {
+          "site": [
+            "left ventricle outflow tract",
+            "left ventricular outflow tract"
+          ],
+          "measurement": [
+            "peak velocity"
+          ],
+          "codes": [
+            "11726-7"
+          ]
+        }
+      ],
+      "max": true
+    },
+    "lvef": {
+      "from": [
+        {
+          "site": [
+            "left ventricle"
+          ],
+          "measurement": [
+            "left ventricular ejection fraction"
+          ],
+          "codes": [
+            "18043-0"
+          ]
+        },
+        {
+          "measurement": [
+            "left ventricular ejection fraction"
+          ],
+          "codes": [
+            "18043-0"
+          ]
+        }
+      ],
+      "methods": [
+        [
+          "biplane"
+        ],
+        [
+          "4d"
+        ],
+        [
+          "3d"
+        ],
+        [
+          "auto ef"
+        ],
+        [
+          "single plane"
+        ],
+        [
+          "teichholz"
+        ],
+        [
+          "cube"
+        ]
+      ]
+    },
+    "trPeakGradient": {
+      "from": [
+        {
+          "site": [
+            "tricuspid valve"
+          ],
+          "measurement": [
+            "peak gradient"
+          ],
+          "codes": [
+            "20247-3"
+          ],
+          "regurgitantJet": true
+        }
+      ],
+      "continuousFirst": true,
+      "max": true
+    },
+    "trVmax": {
+      "from": [
+        {
+          "site": [
+            "tricuspid valve"
+          ],
+          "measurement": [
+            "peak velocity"
+          ],
+          "codes": [
+            "11726-7"
+          ],
+          "regurgitantJet": true
+        }
+      ],
+      "continuousFirst": true,
+      "max": true
+    },
+    "mvE": {
+      "from": [
+        {
+          "site": [
+            "mitral valve"
+          ],
+          "measurement": [
+            "mitral valve e-wave peak velocity"
+          ],
+          "codes": [
+            "18037-2"
+          ]
+        }
+      ]
+    },
+    "mvA": {
+      "from": [
+        {
+          "site": [
+            "mitral valve"
+          ],
+          "measurement": [
+            "mitral valve a-wave peak velocity"
+          ],
+          "codes": [
+            "17978-8"
+          ]
+        }
+      ]
+    },
+    "mvEA": {
+      "from": [
+        {
+          "site": [
+            "mitral valve"
+          ],
+          "measurement": [
+            "mitral valve e to a ratio"
+          ],
+          "codes": [
+            "18038-0"
+          ]
+        }
+      ]
+    },
+    "ePrimeSeptal": {
+      "from": [
+        {
+          "site": [
+            "medial mitral annulus"
+          ],
+          "measurement": [
+            "peak tissue velocity"
+          ],
+          "codes": [
+            "59133-9"
+          ]
+        }
+      ]
+    },
+    "ePrimeLateral": {
+      "from": [
+        {
+          "site": [
+            "lateral mitral annulus"
+          ],
+          "measurement": [
+            "peak tissue velocity"
+          ],
+          "codes": [
+            "59133-9"
+          ]
+        }
+      ]
+    },
+    "eOverEPrime": {
+      "from": [
+        {
+          "site": [
+            "mitral valve"
+          ],
+          "measurement": [
+            "e velocity to average annulus e velocity"
+          ],
+          "codes": [
+            "GEU-106-0032"
+          ]
+        },
+        {
+          "site": [
+            "lateral mitral annulus"
+          ],
+          "measurement": [
+            "e velocity to annulus e velocity ratio"
+          ],
+          "codes": [
+            "59111-5"
+          ]
+        },
+        {
+          "site": [
+            "medial mitral annulus"
+          ],
+          "measurement": [
+            "e velocity to annulus e velocity ratio"
+          ],
+          "codes": [
+            "59111-5"
+          ]
+        }
+      ]
+    },
+    "tapse": {
+      "from": [
+        {
+          "site": [
+            "tricuspid valve",
+            "right ventricle"
+          ],
+          "measurement": [
+            "tricuspid annular plane systolic excursion (tapse)",
+            "tricuspid annular plane systolic excursion"
+          ],
+          "codes": [
+            "GEU-106-0030",
+            "77913-2"
+          ]
+        }
+      ]
+    }
+  },
+  "summaryTexts": {
+    "comment": "The rows of the 'diagnosis' of echo-sr-measurements: [summary value, digits, with its method]. The grade of the stenosis has its own row.",
+    "AV peak velocity (Vmax)": [
+      "avVmax",
+      2
     ],
-    "trPeakGradient": [
-      {
-        "site": [
-          "tricuspid valve"
-        ],
-        "measurement": [
-          "peak gradient"
-        ],
-        "regurgitantJet": true
-      }
+    "AV mean gradient": [
+      "avMeanGradient",
+      0
     ],
-    "avVmax": [
-      {
-        "site": [
-          "aortic valve"
-        ],
-        "measurement": [
-          "peak velocity"
-        ],
-        "antegrade": true
-      }
+    "AV peak gradient": [
+      "avPeakGradient",
+      0
     ],
-    "avMeanGradient": [
-      {
-        "site": [
-          "aortic valve"
-        ],
-        "measurement": [
-          "mean gradient"
-        ],
-        "antegrade": true
-      }
+    "Aortic valve area": [
+      "ava",
+      2,
+      true
     ],
-    "ava": [
-      {
-        "site": [
-          "aortic valve"
-        ],
-        "measurement": [
-          "cardiovascular orifice area",
-          "aortic valve area"
-        ],
-        "antegrade": true
-      }
+    "LVOT diameter": [
+      "lvotDiameter",
+      2
+    ],
+    "LVOT VTI": [
+      "lvotVti",
+      1
+    ],
+    "LVEF": [
+      "lvef",
+      0,
+      true
+    ],
+    "TR peak gradient": [
+      "trPeakGradient",
+      0
+    ],
+    "Mitral E/A": [
+      "mvEA",
+      2
+    ],
+    "E/e'": [
+      "eOverEPrime",
+      1
     ]
+  },
+  "numberTexts": {
+    "Left ventricular (LV) ejection fraction": {
+      "unit": "%",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 52,
+          "max": 72
+        },
+        {
+          "word": "Mildly Abnormal",
+          "min": 41,
+          "max": 51
+        },
+        {
+          "word": "Moderately Abnormal",
+          "min": 30,
+          "max": 40
+        },
+        {
+          "word": "Severely Abnormal",
+          "max": 29
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "E/e' ratio": {
+      "unit": "ratio",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 8
+        },
+        {
+          "word": "Indeterminate",
+          "min": 9,
+          "max": 14
+        },
+        {
+          "word": "Elevated Filling Pressures",
+          "min": 15
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "Tricuspid annular plane systolic excursion": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 1.7
+        },
+        {
+          "word": "Mildly Reduced",
+          "min": 1.4,
+          "max": 1.69
+        },
+        {
+          "word": "Moderately Reduced",
+          "min": 1.0,
+          "max": 1.39
+        },
+        {
+          "word": "Severely Reduced",
+          "max": 0.99
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "Tricuspid valve peak gradient": {
+      "unit": "mmHg",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 30
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "Transverse aortic root diameter": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal"
+        }
+      ]
+    },
+    "LV internal diameter at diastole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal"
+        }
+      ]
+    },
+    "LV internal diameter at systole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 4.0
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LV end-diastolic volume": {
+      "unit": "mL",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 150
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LV end-systolic volume": {
+      "unit": "mL",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 61
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LV intraventricular septum thickness at diastole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal"
+        }
+      ]
+    },
+    "LV posterior wall thickness at diastole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal"
+        }
+      ]
+    },
+    "Global longitudinal strain": {
+      "unit": "%",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 18
+        },
+        {
+          "word": "Borderline",
+          "min": 16,
+          "max": 17.9
+        },
+        {
+          "word": "Mildly Abnormal",
+          "min": 14,
+          "max": 15.9
+        },
+        {
+          "word": "Moderately Abnormal",
+          "min": 10,
+          "max": 13.9
+        },
+        {
+          "word": "Severely Abnormal",
+          "max": 9.9
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LV stroke volume": {
+      "unit": "mL",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 50,
+          "max": 100
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LV outflow tract diameter": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 1.8,
+          "max": 2.2
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "RV internal diameter at diastole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 4.1
+        },
+        {
+          "word": "Mildly Dilated",
+          "min": 4.2,
+          "max": 4.5
+        },
+        {
+          "word": "Moderately Dilated",
+          "min": 4.6,
+          "max": 5.0
+        },
+        {
+          "word": "Severely Dilated",
+          "min": 5.1
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "RV systolic excursion velocity (RV S')": {
+      "unit": "cm/s",
+      "words": [
+        {
+          "word": "Normal",
+          "min": 9.5
+        },
+        {
+          "word": "Abnormal",
+          "max": 9.4
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "Right ventricular (RV) systolic pressure": {
+      "unit": "mmHg",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 35
+        },
+        {
+          "word": "Mild Pulmonary Hypertension",
+          "min": 36,
+          "max": 45
+        },
+        {
+          "word": "Moderate Pulmonary Hypertension",
+          "min": 46,
+          "max": 60
+        },
+        {
+          "word": "Severe Pulmonary Hypertension",
+          "min": 61
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "LA internal diameter at systole": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal"
+        }
+      ]
+    },
+    "LA volume": {
+      "unit": "mL",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 52
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    },
+    "RA major dimension": {
+      "unit": "cm",
+      "words": [
+        {
+          "word": "Normal",
+          "max": 5.3
+        },
+        {
+          "word": "Dilated",
+          "min": 5.4
+        },
+        {
+          "word": "Abnormal"
+        }
+      ]
+    }
   }
 }

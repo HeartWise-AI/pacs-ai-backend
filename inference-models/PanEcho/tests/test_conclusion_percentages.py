@@ -14,6 +14,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+sys.path.insert(0, str(ROOT / "tests"))
+
+from invented_result import stored_result  # noqa: E402
+from report_mutations import sr_result  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 from utils.html_parser import HTMLParser  # noqa: E402
 
@@ -49,9 +53,8 @@ LINES = [
 
 
 def result_of(key, probabilities):
-    """What the model stores for one head: its probabilities and the most probable class."""
-    called = RULES[key]["classes"][max(range(3), key=lambda i: probabilities[i])]
-    return {"diagnosis": json.dumps({key: called}), "predictions": {key: list(probabilities)}}
+    """What the model stores for a normal exam with other probabilities in one output."""
+    return stored_result(**{key: list(probabilities)})
 
 
 def lines_of(result, lang, measured=None):
@@ -100,8 +103,7 @@ def test_a_line_gives_the_probability_of_the_class_it_names(key, index, en, fr):
     ("LV size", "Moderate or severe LV dilation (AI estimate, 38 %)", "Dilatation VG modérée ou sévère (estimation IA, 38 %)")])
 def test_the_note_beside_a_normal_measurement_and_the_ai_flags_have_it_too(key, en, fr):
     result = result_of(key, [0.344, 0.382, 0.274])
-    measured = {"schema": "echo-sr-measurements/1", "asGrading": None, "measurements": [{"site": "Left Ventricle", "measurement": "Left Ventricle Internal End Diastolic Dimension",
-                                  "value": 4.8, "unit": "cm"}], "summary": {"lvidd": {"value": 4.8, "unit": "cm"}}}
+    measured = sr_result([{"site": "Left Ventricle", "measurement": "Left Ventricle Internal End Diastolic Dimension", "value": 4.8, "unit": "cm"}])
     report = er.build_report("PanEcho", result, measured, "male", CFG)
     assert report["conclusion"] == []
     notes = [note for section in report["sections"] for note in section["notes"]]
@@ -135,7 +137,7 @@ def test_property_a_percentage_is_the_probability_of_exactly_the_classes_named(r
         result = result_of(rule["key"], probabilities)
         lines = lines_of(result, lang)
         # Which lines appear depends on the most probable class only.
-        called = json.loads(result["diagnosis"])[rule["key"]]
+        called = result["diagnosis"][rule["key"]]
         assert len(lines) == (1 if called in rule["positive"] else 0)
         for line in lines:
             shown += 1
@@ -152,8 +154,7 @@ def test_property_a_percentage_is_the_probability_of_exactly_the_classes_named(r
 
 def test_the_other_lines_name_what_their_percentage_is_of():
     """Aortic stenosis is a sum on purpose and says so; a yes/no finding has one class."""
-    result = {"diagnosis": json.dumps({"Aortic valve stenosis": "Significant AS likely (MHI-calibrated screening, not a diagnosis)"}),
-              "predictions": {"Aortic valve stenosis": [0.41, 0.39, 0.20]}}
+    result = result_of("Aortic valve stenosis", [0.41, 0.39, 0.20])
     assert lines_of(result, "en") == [
         "Aortic valve — Significant (moderate or severe) aortic stenosis likely (AI estimate, P(any AS) 61 %, MHI-calibrated)"]
     assert lines_of(result, "fr") == [
@@ -162,8 +163,7 @@ def test_the_other_lines_name_what_their_percentage_is_of():
         if rule["kind"] != "binary":
             continue
         stored = 0.62 if rule["positiveIndex"] == 1 else 0.38
-        result = {"diagnosis": json.dumps({rule["key"]: rule["positiveLabel"]}), "predictions": {},
-                  "binaryProbabilities": {rule["key"]: stored}}
+        result = stored_result(**{rule["key"]: stored})
         assert f"{rule['text']['en']} (AI estimate, 62 %" in lines_of(result, "en")[0]
         assert f"{rule['text']['fr']} (estimation IA, 62 %" in lines_of(result, "fr")[0]
 
@@ -204,16 +204,17 @@ def test_below_20_percent_the_mild_line_is_unchanged(worse, named):
 
 @pytest.mark.parametrize("probabilities", [
     [float("nan")] * 3, [None, 0.3, 0.7], ["bad", 0.3, 0.7], [True, 0.0, 0.0], [-0.5, 0.3, 1.2], [1.2, 0.3, -0.5]])
-def test_a_probability_that_is_none_is_left_out_and_the_line_and_the_measurements_stay(probabilities):
-    result = {"diagnosis": json.dumps({"LV size": "Mildly Increased"}), "predictions": {"LV size": probabilities}}
-    measured = {"schema": "echo-sr-measurements/1", "asGrading": None, "measurements": [], "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
-    lines = lines_of(result, "en", measured)
-    assert lines[0] == "Left ventricle — Mild LV dilation (AI estimate)" and "TAPSE 1.4 cm" in lines[1]
+def test_a_probability_that_is_none_is_not_read_and_the_measurements_stay(probabilities):
+    result = result_of("LV size", [0.6, 0.1, 0.3])
+    result["predictions"]["LV size"] = probabilities
+    tapse = {"site": "Tricuspid Valve", "measurement": "Tricuspid Annular Plane Systolic Excursion (TAPSE)", "value": 1.4, "unit": "cm", "code": "GEU-106-0030"}
+    report = er.build_report("PanEcho", result, sr_result([tapse]), None, CFG)
+    line, incomplete = er.conclusion_lines(report, "en")
+    assert "TAPSE 1.4 cm" in line and incomplete == "Incomplete report: some AI results could not be read"
 
 
 @pytest.mark.parametrize("probabilities", [[None, 0.5, 0.5], [float("nan")] * 3, ["x", 0.1, 0.9]])
 def test_a_damaged_stenosis_score_does_not_break_the_report(probabilities):
-    label = "Significant AS likely (MHI-calibrated screening, not a diagnosis)"
-    result = {"diagnosis": json.dumps({"Aortic valve stenosis": label}), "predictions": {"Aortic valve stenosis": probabilities}}
-    assert lines_of(result, "en") == [
-        "Aortic valve — Significant (moderate or severe) aortic stenosis likely (AI estimate, MHI-calibrated)"]
+    result = result_of("Aortic valve stenosis", [0.41, 0.39, 0.20])
+    result["predictions"]["Aortic valve stenosis"] = probabilities
+    assert er.conclusion_lines(er.build_report("PanEcho", result, None, None, CFG), "en") == ["Not assessed: some AI results could not be read"]

@@ -11,7 +11,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from invented_heads import every_head  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+
+from invented_heads import classification, every_head, ordinal, regression  # noqa: E402
+from invented_result import numbers_of, stored_result  # noqa: E402
+from report_mutations import sr_result  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 
 CFG = er.load_config(str(ROOT / "data" / "echo_report_thresholds.json"))
@@ -22,9 +26,9 @@ def m(site, measurement, value, unit, **extra):
 
 
 def measured_result(**overrides):
-    """An echo-sr-measurements/1 result: normal values unless overridden."""
+    """What echo_sr.py stores: normal values unless overridden, and the valve area of a severe stenosis."""
     values = {
-        "lvef": 62.0, "lvidd": 4.8, "ivsd": 0.9, "lvpwd": 0.9, "eOverEPrime": 8.0, "tapse": 2.2,
+        "lvef": 62.0, "lvidd": 4.8, "ivsd": 0.9, "lvpwd": 0.9, "eOverEPrime": 8.0, "tapse": 2.2, "ava": None,
         "rvSPrime": 12.0, "laVolume": 50.0, "bsa": 20000.0, "trPeakGradient": 25.0, "avVmax": 1.3,
         "avMg": 4.0, "ascending": 3.3,
     }
@@ -34,94 +38,36 @@ def measured_result(**overrides):
         m("Left Ventricle", "Left Ventricle Internal End Diastolic Dimension", values["lvidd"], "cm"),
         m("Left Ventricle", "Interventricular Septum Diastolic Thickness", values["ivsd"], "cm"),
         m("Left Ventricle", "Left Ventricle Posterior Wall Diastolic Thickness", values["lvpwd"], "cm"),
-        m("Left Ventricle", "Left Ventricular Ejection Fraction", values["lvef"], "%", method="Method of Disks, Biplane"),
+        m("Left Ventricle", "Left Ventricular Ejection Fraction", values["lvef"], "%", code="18043-0", method="Method of Disks, Biplane"),
         m("Mitral Valve", "Mitral Valve E-Wave Peak Velocity", 0.8, "m/s"),
         m("Mitral Valve", "Mitral Valve E to A Ratio", 1.1, ""),
-        m("Mitral Valve", "E Velocity to Average Annulus E Velocity", values["eOverEPrime"], ""),
+        m("Mitral Valve", "E Velocity to Average Annulus E Velocity", values["eOverEPrime"], "", code="GEU-106-0032"),
         m("Medial Mitral Annulus", "Peak Tissue Velocity", 9.0, "cm/s"),
         m("Mitral Valve", "Mean Gradient", 2.0, "mmHg"),
         m("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm"),
-        m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", values["tapse"], "cm"),
+        m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", values["tapse"], "cm", code="GEU-106-0030"),
         m("Right Ventricle", "Peak Tissue Velocity", values["rvSPrime"], "cm/s"),
         m("Left Atrium", "Left Atrium Systolic Volume", values["laVolume"], "ml", method="Method of Disks, Biplane"),
-        m("Tricuspid Valve", "Peak Gradient", values["trPeakGradient"], "mmHg", flowDirection="Regurgitant Flow"),
-        m("Aortic Valve", "Peak Velocity", values["avVmax"], "m/s", mode="Doppler Continuous Wave"),
+        m("Tricuspid Valve", "Peak Gradient", values["trPeakGradient"], "mmHg", code="20247-3", flowDirection="Regurgitant Flow",
+          mode="Doppler Continuous Wave"),
+        m("Aortic Valve", "Peak Velocity", values["avVmax"], "m/s", code="11726-7", mode="Doppler Continuous Wave"),
+        m("Aortic Valve", "Mean Gradient", values["avMg"], "mmHg", code="20256-4", mode="Doppler Continuous Wave"),
         m("Pulmonic Valve", "Peak Gradient", 4.0, "mmHg"),
         m("Aorta", "Ascending Aortic Diameter", values["ascending"], "cm"),
         m("Unspecified", "Subject Age", 70.0, "a"),
     ]
-    summary = {
-        "lvef": {"value": values["lvef"], "unit": "%", "method": "Method of Disks, Biplane"},
-        "eOverEPrime": {"value": values["eOverEPrime"], "unit": ""},
-        "tapse": {"value": values["tapse"], "unit": "cm"},
-        "trPeakGradient": {"value": values["trPeakGradient"], "unit": "mmHg"},
-        "avVmax": {"value": values["avVmax"], "unit": "m/s"},
-        "avMeanGradient": {"value": values["avMg"], "unit": "mmHg"},
-    }
-    grade = "severe" if values["avVmax"] >= 4 or values["avMg"] >= 40 else "none"
-    grading = {"grade": grade, "label": "Severe AS (measured)" if grade == "severe" else "No AS by Doppler (measured)",
-               "labelFr": "Sténose aortique sévère (mesurée)" if grade == "severe" else "Pas de sténose aortique au Doppler (mesuré)",
-               "basis": [f"AV Vmax {values['avVmax']:.2f} m/s"]}
-    if grade == "severe":
-        summary["ava"] = {"value": 0.56, "unit": "cm2"}
-    return {"schema": "echo-sr-measurements/1", "measurements": measurements, "summary": summary, "asGrading": grading}
+    area = values["ava"] or (0.56 if values["avVmax"] >= 4 or values["avMg"] >= 40 else None)
+    if area:
+        measurements.append(m("Aortic Valve", "Cardiovascular Orifice Area", area, "cm2", code="G-038E"))
+    return sr_result(measurements)
 
 
-def binary_probabilities(diagnosis):
-    """P(class of index 1) of every yes/no output, as each label has it: every release since 1.1.4 stores all of them."""
-    return {rule["key"]: 0.999 if diagnosis[rule["key"]] == rule["labels"][1] else 0.1
-            for rule in CFG["aiRules"]["PanEcho"] if rule["kind"] == "binary"}
-
-
-def panecho_result(**diag_overrides):
-    diagnosis = {
-        "Pericardial effusion": "none_trace",
-        "Left ventricular (LV) ejection fraction": "61.0 % (Normal)",
-        "LV size": "Normal",
-        "Any level of LV hypertrophy (increased wall thickness)": "Normal",
-        "Moderate or greater LV hypertrophy (increased wall thickness)": "Normal or mildly increased",
-        "LV systolic function": "Normal|Hyperdynamic",
-        "LV wall motion abnormalities": "None",
-        "LV diastolic function": "Normal",
-        "E/e' ratio": "7.8 ratio (Normal)",
-        "RV size": "Normal",
-        "RV systolic function": "Normal",
-        "Tricuspid annular plane systolic excursion": "2.3 cm (Normal)",
-        "Left atrial (LA) size": "Normal",
-        "Right atrial (RA) size": "Normal",
-        "Bicuspid aortic valve": "Normal",
-        "Aortic valve stenosis": "No significant AS suspected (MHI-calibrated screening, not a diagnosis): P(severe AS) 0.01, P(any AS) 0.04",
-        "Aortic valve regurgitation": "None|Trace",
-        "Elevated LV outflow tract pressure": "0.0",
-        "Mitral valve stenosis": "None",
-        "Mitral valve regurgitation": "None|Trace",
-        "Tricuspid valve regurgitation": "None|Trace",
-        "Tricuspid valve peak gradient": "21.9 mmHg (Normal)",
-        "Elevated RA pressure": "0.0",
-        "Transverse aortic root diameter": "3.5 cm (Normal)",
-    }
-    diagnosis.update(diag_overrides)
-    predictions = {
-        "Left ventricular (LV) ejection fraction": 61.0,
-        "LV size": [0.01, 0.0, 0.99],
-        "LV systolic function": [0.01, 0.0, 0.99],
-        "LV diastolic function": [0.3, 0.0, 0.7],
-        "E/e' ratio": 7.8,
-        "RV size": [0.0, 0.0, 1.0],
-        "Tricuspid annular plane systolic excursion": 2.3,
-        "Left atrial (LA) size": [0.1, 0.0, 0.9],
-        "Aortic valve stenosis": [0.03, 0.96, 0.01],
-        "Aortic valve peak velocity": 1.4,
-        "Aortic valve peak velocity (uncorrected)": 1.6,
-        "Aortic valve regurgitation": [0.1, 0.0, 0.9],
-        "Mitral valve regurgitation": [0.1, 0.0, 0.9],
-        "Tricuspid valve regurgitation": [0.1, 0.0, 0.9],
-        "Tricuspid valve peak gradient": 21.9,
-        "Transverse aortic root diameter": 3.5,
-    }
-    return {"diagnosis": json.dumps(diagnosis), "predictions": predictions,
-            "binaryProbabilities": binary_probabilities(diagnosis),
-            "asScreening": {"pAny": 0.04, "pSevere": 0.01, "calibrated": {"label": "No significant AS suspected"}}}
+def panecho_result(**changed):
+    """The result of a normal exam, or with other labels or numbers; ``diagnosis`` is stored as text."""
+    numbers = {key: value for key, value in changed.items() if not isinstance(value, str)}
+    labels = numbers_of(**{key: value for key, value in changed.items() if isinstance(value, str)})
+    result = stored_result(**{**labels, **numbers})
+    return {**result, "diagnosis": json.dumps(result["diagnosis"])}
 
 
 # ----------------------------------------------------------------- SR routing by Finding Site
@@ -198,7 +144,6 @@ def test_normal_echo_has_the_no_abnormality_line():
 def test_conclusion_lists_positive_findings_only_grouped_by_structure_in_order():
     measured = measured_result(lvef=35.0, tapse=1.4, laVolume=90.0, trPeakGradient=48.0, avVmax=4.8, avMg=57.0)
     result = panecho_result(**{"Mitral valve regurgitation": "Moderate|Severe"})
-    result["predictions"]["Mitral valve regurgitation"] = [0.2, 0.7, 0.1]
     report = er.build_report("PanEcho", result, measured, "male", CFG)
     lines = er.conclusion_lines(report, "en")
     structures = [item["structure"] for item in report["conclusion"]]
@@ -228,8 +173,7 @@ def test_measured_wins_over_ai_and_discordance_is_noted():
     assert item["source"] == "measured" and item["discordant"] is True
     assert "discordant: not flagged by the AI estimate" in item["text"]["en"]
     # Measured wall thickness normal, AI calls LVH: no conclusion line, a discordance note in the LV section.
-    result = panecho_result(**{"Any level of LV hypertrophy (increased wall thickness)": "Increased"})
-    result["binaryProbabilities"]["Any level of LV hypertrophy (increased wall thickness)"] = 0.47
+    result = panecho_result(**{"Any level of LV hypertrophy (increased wall thickness)": 0.47})
     report = er.build_report("PanEcho", result, measured_result(), "male", CFG)
     assert report["conclusion"] == []
     lv = next(s for s in report["sections"] if s["id"] == "lv")
@@ -238,24 +182,21 @@ def test_measured_wins_over_ai_and_discordance_is_noted():
 
 
 def test_ai_finding_without_a_measured_value_is_listed_with_its_probability():
-    result = panecho_result(**{"Any level of LV hypertrophy (increased wall thickness)": "Increased"})
-    result["binaryProbabilities"]["Any level of LV hypertrophy (increased wall thickness)"] = 0.47
+    result = panecho_result(**{"Any level of LV hypertrophy (increased wall thickness)": 0.47})
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert er.conclusion_lines(report, "en") == ["Left ventricle — LV hypertrophy (AI estimate, 53 %)"]
     assert er.conclusion_lines(report, "fr") == ["Ventricule gauche — Hypertrophie VG (estimation IA, 53 %)"]
 
 
 def test_calibrated_as_label_is_an_ai_finding_when_there_is_no_measured_grading():
-    result = panecho_result(**{"Aortic valve stenosis": "Significant AS likely (MHI-calibrated screening, not a diagnosis): P(severe AS) 0.29, P(any AS) 0.61"})
-    result["asScreening"] = {"pAny": 0.61, "pSevere": 0.29, "calibrated": {"label": "Significant AS likely"}}
+    result = stored_result(**{"Aortic valve stenosis": [0.32, 0.39, 0.29]})
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert er.conclusion_lines(report, "en") == [
         "Aortic valve — Significant (moderate or severe) aortic stenosis likely (AI estimate, P(any AS) 61 %, MHI-calibrated)"]
 
 
 def test_regression_estimate_uses_the_guideline_cut_and_its_band():
-    result = panecho_result()
-    result["predictions"]["Left ventricular (LV) ejection fraction"] = 37.6
+    result = stored_result(**{"Left ventricular (LV) ejection fraction": 37.6})
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert er.conclusion_lines(report, "en") == ["Left ventricle — Moderately reduced LVEF (AI estimate: 38 % ± 9.7)"]
 
@@ -274,22 +215,18 @@ def test_values_are_graded_as_displayed():
 
 
 def test_discordant_as_grading_is_listed():
-    measured = measured_result(avVmax=3.87, avMg=39.4)
-    measured["asGrading"] = {"grade": "moderate", "discordant": True, "label": "Moderate AS, AVA < 1.0 cm2 (measured, discordant)",
-                             "labelFr": "x"}
-    measured["summary"]["ava"] = {"value": 0.7, "unit": "cm2"}
+    measured = measured_result(avVmax=3.87, avMg=39.4, ava=0.7)
+    assert measured["asGrading"]["discordant"] is True
     line = er.conclusion_lines(er.build_report("PanEcho", None, measured, None, CFG), "en")[0]
     assert line.startswith("Aortic valve — Moderate aortic stenosis; AVA < 1.0 cm² with non-severe gradients")
 
 
 def test_echoalign_findings_use_released_thresholds():
     heads = {
-        "lvh_grade": {"type": "ordinal", "grade": "mild", "probabilities": {"normal": 0.4, "borderline": 0.0, "mild": 0.5, "moderate": 0.1, "severe": 0.0}},
-        "rv_systolic_dysfunction": {"type": "classification", "probability": 0.08, "threshold": 0.0043, "called": True},
-        "aortic_stenosis_classification": {"type": "classification", "probability": 0.001, "threshold": 0.0177, "called": False},
-        "aortic_stenosis_grade": {"type": "ordinal", "grade": "normal", "probabilities": {"normal": 0.99, "mild": 0.01, "moderate": 0.0, "severe": 0.0}},
-        "transaortic_peak_velocity": {"type": "regression", "value": 2.4, "unit": "m/s"},
-        "ejection_fraction": {"type": "regression", "value": 60.0, "unit": "%"},
+        "lvh_grade": ordinal("lvh_grade", chances=[0.4, 0.0, 0.5, 0.1, 0.0]),
+        "rv_systolic_dysfunction": classification("rv_systolic_dysfunction", probability=0.08),
+        "aortic_stenosis_classification": classification("aortic_stenosis_classification", probability=0.001),
+        "transaortic_peak_velocity": regression("transaortic_peak_velocity", 2.4),
         "pericardial_fat_pad": {"type": "classification", "probability": 0.03, "threshold": 0.01, "called": True},
     }
     report = er.build_report("EchoAlign (research use only)", {"predictions": {"allHeads": every_head(**heads)}}, None, None, CFG)
@@ -336,9 +273,8 @@ def test_json_response_keeps_the_structured_report_and_binary_probabilities():
     assert body["binaryProbabilities"] == {"a": 0.5}
 
 
-def _bicuspid_lines(binary_value, called="Normal"):
-    result = panecho_result(**{"Bicuspid aortic valve": called})
-    result["binaryProbabilities"]["Bicuspid aortic valve"] = binary_value  # P(class index 1 = not bicuspid)
+def _bicuspid_lines(binary_value):
+    result = stored_result(**{"Bicuspid aortic valve": binary_value})  # P(class index 1 = not bicuspid)
     report = er.build_report("PanEcho", result, None, "female", CFG)
     return [c for c in report["conclusion"] if c["concept"] == "bicuspid"]
 
@@ -354,7 +290,8 @@ def test_bicuspid_uses_the_mhi_cut_off_on_p_bicuspid_not_the_stored_probability(
 
 def test_bicuspid_without_binary_probabilities_keeps_the_model_label():
     result = panecho_result(**{"Bicuspid aortic valve": "Bicuspid"})
-    result["binaryProbabilities"].pop("Bicuspid aortic valve", None)
+    # Before 1.1.4 no probability was stored.
+    result = {key: result[key] for key in ("diagnosis", "predictions", "asScreening")}
     report = er.build_report("PanEcho", result, None, None, CFG)
     assert [c["concept"] for c in report["conclusion"]].count("bicuspid") == 1
 
@@ -375,9 +312,9 @@ REGRESSIONS = {"Left ventricular (LV) ejection fraction": (25.0, "Severely reduc
 def test_a_fallback_lists_an_ai_estimate_past_a_cut_off(monkeypatch, key):
     value, text = REGRESSIONS[key]
     monkeypatch.setattr(er, "ai_findings", _broken)
-    failed = er.not_assessed("PanEcho", {"predictions": {key: value}, "diagnosis": "{}"})
+    failed = er.not_assessed("PanEcho", stored_result(**{key: value}))
     assert len(failed["aiFlagged"]) == 1 and text in failed["aiFlagged"][0]["en"] and failed["complete"] is False
-    failed = er.not_assessed("EchoAlign", {"predictions": {"allHeads": {"ejection_fraction": {"type": "regression", "value": 25.0}}}})
+    failed = er.not_assessed("EchoAlign", {"predictions": {"allHeads": {"ejection_fraction": regression("ejection_fraction", 25.0)}}})
     assert ["Severely reduced LVEF" in item["en"] for item in failed["aiFlagged"]] == [True]
 
 
@@ -392,10 +329,10 @@ def test_without_the_thresholds_file_only_abnormal_labels_are_listed(monkeypatch
     monkeypatch.setattr(er, "load_config", _broken)
     assert er.not_assessed("PanEcho", panecho_result())["aiFlagged"] == []
     labels = {"LV systolic function": "Moderately|Severely Decreased", "LV wall motion abnormalities": "Present",
-              "Aortic valve stenosis": "Significant AS likely (MHI-calibrated screening, not a diagnosis): P(severe AS) 0.20, P(any AS) 0.57",
-              "Left ventricular (LV) ejection fraction": "25.0 % (Severely Abnormal)", "Elevated RA pressure": "1.0"}
-    failed = er.not_assessed("PanEcho", panecho_result(**labels))
-    assert len(failed["aiFlagged"]) == len(labels) and failed["complete"] is False
+              "Elevated RA pressure": "1.0"}
+    failed = er.not_assessed("PanEcho", panecho_result(
+        **labels, **{"Aortic valve stenosis": [0.37, 0.43, 0.20], "Left ventricular (LV) ejection fraction": 25.0}))
+    assert len(failed["aiFlagged"]) == len(labels) + 2 and failed["complete"] is False
     assert {"en": "LV systolic function: Moderately / Severely Decreased",
             "fr": "LV systolic function: Moderately / Severely Decreased"} in failed["aiFlagged"]
     heads = {name: {"type": "ordinal", "grade": grade} for name, grade in
@@ -412,8 +349,11 @@ def test_a_missing_structure_does_not_lose_the_other_findings(monkeypatch):
     assert first.startswith("Mild LV dilation (AI") and second.startswith("Right ventricle — Mild RV dilation (AI")
 
 
-NORMAL_TAPSE = {"schema": "echo-sr-measurements/1", "asGrading": None, "summary": {"tapse": {"value": 2.2, "unit": "cm"}},
-                "measurements": [m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm")]}
+def tapse(value):
+    return sr_result([m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", value, "cm", code="GEU-106-0030")])
+
+
+NORMAL_TAPSE = tapse(2.2)
 
 
 @pytest.mark.parametrize("code,en,fr", [
@@ -421,7 +361,7 @@ NORMAL_TAPSE = {"schema": "echo-sr-measurements/1", "asGrading": None, "summary"
     ("NO_VIDEO_CLIPS", "no usable video clips", "aucun clip vidéo utilisable"),
     ("NO_STANDARD_TTE_VIEWS", "no standard transthoracic view", "aucune coupe transthoracique standard")])
 def test_a_study_that_panecho_skipped_is_not_a_normal_exam(code, en, fr):
-    skipped = {"diagnosis": "{}", "predictions": {}, "viewSelection": {"status": "skipped", "skipReason": code}}
+    skipped = {"diagnosis": "{}", "predictions": {}, "viewSelection": {"status": "skipped", "skipReason": code, "clipsUsed": 0}}
     report = er.build_report("PanEcho", skipped, NORMAL_TAPSE, None)
     assert report["noAbnormality"] is False and report["aiSkipped"] == {"code": code, "reason": {"en": en, "fr": fr}}
     assert er.conclusion_lines(report, "en") == [
@@ -429,14 +369,20 @@ def test_a_study_that_panecho_skipped_is_not_a_normal_exam(code, en, fr):
     report = er.build_report("PanEcho", skipped, None, None)
     assert er.conclusion_lines(report, "fr") == [
         f"Non évalué : le modèle IA n'a pas été exécuté ({fr}) et l'étude n'a pas de valeurs mesurées"]
-    ran = er.build_report("PanEcho", {**panecho_result(), "viewSelection": {"status": "used", "skipReason": None}}, NORMAL_TAPSE, None)
+    ran = er.build_report("PanEcho", panecho_result(), NORMAL_TAPSE, None)
     assert ran["aiSkipped"] is None and ran["noAbnormality"] is True
+
+
+def damaged_label(key, label):
+    result = stored_result()
+    result["diagnosis"][key] = label
+    return result
 
 
 @pytest.mark.parametrize("damage", [
     {"diagnosis": "Error in _run_inference", "predictions": {}},
     {**panecho_result(), "diagnosis": "not JSON"},
-    panecho_result(**{"LV size": "?"}),
+    damaged_label("LV size", "?"),
     {**panecho_result(), "predictions": {**panecho_result()["predictions"], "Left ventricular (LV) ejection fraction": float("nan")}},
 ], ids=["error answer", "labels lost", "unknown class", "NaN"])
 def test_ai_results_that_cannot_be_read_are_not_a_normal_exam(damage):
@@ -445,8 +391,7 @@ def test_ai_results_that_cannot_be_read_are_not_a_normal_exam(damage):
     assert er.conclusion_lines(report, "en") == ["Not assessed: some AI results could not be read"]
     assert er.conclusion_lines(report, "fr") == ["Non évalué : des résultats de l'IA n'ont pas pu être lus"]
     assert er.not_assessed("PanEcho", damage)["complete"] is False
-    low = {**NORMAL_TAPSE, "summary": {"tapse": {"value": 1.4, "unit": "cm"}}}
-    lines = er.conclusion_lines(er.build_report("PanEcho", damage, low, None), "en")
+    lines = er.conclusion_lines(er.build_report("PanEcho", damage, tapse(1.4), None), "en")
     assert "TAPSE 1.4 cm" in lines[0] and lines[1] == "Incomplete report: some AI results could not be read"
 
 
@@ -469,8 +414,8 @@ AI_NOT_READ = "Not assessed: some AI results could not be read"
     _with(panecho_result(), binaryProbabilities={"Bicuspid aortic valve": "x"}),
     _with(panecho_result(), asScreening="x"), _with(panecho_result(), asScreening={"calibrated": "x"}),
     _with(panecho_result(), asScreening={"calibrated": {"label": "x"}}),
-    _with(panecho_result(**{"Aortic valve stenosis": "x (MHI-calibrated screening, not a diagnosis)"}), asScreening=None),
-    panecho_result(**{"LV wall motion abnormalities": "?"}), panecho_result(**{"LV wall motion abnormalities": ["x"]}),
+    _with(damaged_label("Aortic valve stenosis", "x (MHI-calibrated screening, not a diagnosis): P(severe AS) 0.01, P(any AS) 0.04"), asScreening=None),
+    damaged_label("LV wall motion abnormalities", "?"), damaged_label("LV wall motion abnormalities", ["x"]),
 ], ids=["predictions text", "predictions list", "diagnosis list", "binary text", "binary list", "binary value",
         "screening text", "calibrated text", "calibrated label", "stenosis label", "yes/no label", "label is a list"])
 def test_a_damaged_field_with_a_fallback_is_not_read(damage):
@@ -498,7 +443,7 @@ SR_DAMAGE = {
 @pytest.mark.parametrize("damage", SR_DAMAGE.values(), ids=SR_DAMAGE)
 @pytest.mark.parametrize("ran", [True, False], ids=["AI normal", "AI skipped"])
 def test_damaged_measurements_are_not_a_normal_exam(damage, ran):
-    result = panecho_result() if ran else {"viewSelection": {"skipReason": "TEE_NOT_SUPPORTED"}}
+    result = panecho_result() if ran else {"diagnosis": "{}", "predictions": {}, "viewSelection": {"status": "skipped", "skipReason": "TEE_NOT_SUPPORTED", "clipsUsed": 0}}
     for measured in (damage, {**NORMAL_TAPSE, **damage} if isinstance(damage, dict) else damage):
         report = er.build_report("PanEcho", result, measured, None)
         line, = er.conclusion_lines(report, "en")
@@ -507,13 +452,17 @@ def test_damaged_measurements_are_not_a_normal_exam(damage, ran):
 
 
 def test_readable_measurements_stay_beside_damaged_ones():
-    measured = {**NORMAL_TAPSE, "summary": {"tapse": {"value": 1.4, "unit": "cm"}}, "asGrading": "severe"}
+    measured = {**tapse(1.4), "asGrading": "severe"}
     lines = er.conclusion_lines(er.build_report("PanEcho", panecho_result(), measured, None), "fr")
     assert "TAPSE 1,4 cm" in lines[0] and lines[1] == "Rapport incomplet : des valeurs mesurées n'ont pas pu être lues"
 
 
 @pytest.mark.parametrize("label", ["None", "Screening score, not a diagnosis: P(severe AS) 0.01, P(any AS) 0.04"])
 def test_a_result_from_before_the_stenosis_calibration_is_read_in_full(label):
-    earlier = _with(panecho_result(**{"Aortic valve stenosis": label}), asScreening=None, binaryProbabilities=None)
+    earlier = damaged_label("Aortic valve stenosis", label)
+    earlier = {"diagnosis": earlier["diagnosis"], "predictions": earlier["predictions"]}
+    raw = earlier["predictions"].pop("Aortic valve peak velocity (uncorrected)")
+    earlier["predictions"]["Aortic valve peak velocity"] = raw
+    earlier["diagnosis"]["Aortic valve peak velocity"] = f"{raw:.1f} m/s (AI estimate, under-estimates severe AS)"
     report = er.build_report("PanEcho", earlier, None, None)
     assert report["noAbnormality"] is True and "incompleteText" not in report

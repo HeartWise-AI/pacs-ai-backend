@@ -99,7 +99,10 @@ def _as_block(section: Mapping[str, Any]) -> str:
             rows.append(("AV peak velocity (AI estimate)", text))
         if screening.get("vmaxUncorrected") is not None:
             rows.append(("AV peak velocity (uncorrected model output)", f"{screening['vmaxUncorrected']:.1f} m/s"))
-        body = "".join(f"<tr><td>{_e(k)}</td><td class=\"num\">{_e(v)}</td></tr>" for k, v in rows)
+        # The line that the conclusion points to when it has no line of its own for the screening.
+        marked = "AS grade (released grade cuts)" if screening.get("grade") else "P(any AS)"
+        flags = [' class="flag"' if screening.get("flagged") and k == marked else "" for k, _v in rows]
+        body = "".join(f"<tr{flag}><td>{_e(k)}</td><td class=\"num\">{_e(v)}</td></tr>" for flag, (k, v) in zip(flags, rows))
         note = screening.get("note") or {}
         note_html = ""
         if note.get("en"):
@@ -158,7 +161,7 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
     )
     banner_html = f'<div class="research-banner" role="note">{_e(banner)}</div>' if banner else ""
     extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
-    return f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -205,6 +208,7 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
 </body>
 </html>
 """
+    return echo_report.checked_page(page, report)
 
 
 def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_note: Optional[str] = None) -> str:
@@ -220,7 +224,7 @@ def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_
                   "Des résultats de l&#x27;IA n&#x27;ont pas pu être lus : la liste de ce que l&#x27;IA a signalé peut être "
                   "incomplète.</span></p>")
     extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
-    return f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -246,6 +250,7 @@ def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_
 </body>
 </html>
 """
+    return echo_report.checked_page(page)
 
 
 class HTMLParser:

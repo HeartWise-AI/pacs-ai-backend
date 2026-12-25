@@ -172,7 +172,7 @@
           "Inference"
         ],
         "summary": "Render a stored prediction report",
-        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. A newer result is drawn from its stored structuredReport, or from reportNotAssessed (text, aiFlagged, complete) when the report could not be built, unless measured is given. When some values could not be read, structuredReport has incompleteText (en, fr) and says not assessed instead of no abnormality. The example holds synthetic values passed through the predict code of this model.",
+        "description": "HTML report of a stored JSON-mode result, without loading the model. A result stored by 0.1.10 or earlier (structuredReport without conclusionSources) keeps the wording of that time. For a newer result the report is built again from the outputs and the measured rows of its stored structuredReport, or reportNotAssessed (text, aiFlagged, complete) when it could not be built, unless measured is given; one that differs from the stored one is refused (422). When some values could not be read, structuredReport has incompleteText (en, fr) and says not assessed instead of no abnormality. The example holds synthetic values passed through the predict code of this model.",
         "requestBody": {
           "required": true,
           "content": {
@@ -228,7 +228,7 @@
                       "ejectionFraction": 58.4,
                       "regurgitation": {
                         "aortic_regurgitation": "trace",
-                        "mitral_regurgitation": "mild",
+                        "mitral_regurgitation": "trace",
                         "tricuspid_regurgitation": "trace"
                       }
                     },
@@ -236,7 +236,7 @@
                       "aortic_stenosis_classification": {
                         "type": "classification",
                         "probability": 0.7503,
-                        "threshold": 0.35,
+                        "threshold": 0.0177,
                         "called": true
                       },
                       "aortic_stenosis_grade": {
@@ -268,8 +268,8 @@
                       },
                       "aortic_valve_replacement": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0101,
+                        "threshold": 0.0406,
                         "called": false
                       },
                       "ejection_fraction": {
@@ -279,8 +279,8 @@
                       },
                       "lv_systolic_dysfunction": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0096,
+                        "threshold": 0.0383,
                         "called": false
                       },
                       "lv_systolic_dysfunction_grade": {
@@ -297,8 +297,8 @@
                       },
                       "aortic_regurgitation": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0078,
+                        "threshold": 0.0311,
                         "called": false
                       },
                       "aortic_regurgitation_grade": {
@@ -316,8 +316,8 @@
                       },
                       "mitral_regurgitation_classification": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0078,
+                        "threshold": 0.0314,
                         "called": false
                       },
                       "mitral_regurgitation_grade": {
@@ -330,13 +330,13 @@
                           "severe": 0.002
                         },
                         "expectedGrade": 1.524,
-                        "grade": "mild",
-                        "gradeIndex": 2
+                        "grade": "trace",
+                        "gradeIndex": 1
                       },
                       "tricuspid_regurgitation_classification": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.004,
+                        "threshold": 0.0161,
                         "called": false
                       },
                       "tricuspid_regurgitation_grade": {
@@ -357,7 +357,7 @@
                       "aortic_stenosis_classification": {
                         "type": "classification",
                         "probability": 0.7503,
-                        "threshold": 0.35,
+                        "threshold": 0.0177,
                         "called": true
                       },
                       "aortic_stenosis_grade": {
@@ -389,8 +389,8 @@
                       },
                       "aortic_valve_replacement": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0101,
+                        "threshold": 0.0406,
                         "called": false
                       },
                       "ejection_fraction": {
@@ -400,8 +400,8 @@
                       },
                       "lv_systolic_dysfunction": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0096,
+                        "threshold": 0.0383,
                         "called": false
                       },
                       "lv_systolic_dysfunction_grade": {
@@ -418,8 +418,8 @@
                       },
                       "aortic_regurgitation": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0078,
+                        "threshold": 0.0311,
                         "called": false
                       },
                       "aortic_regurgitation_grade": {
@@ -437,8 +437,8 @@
                       },
                       "mitral_regurgitation_classification": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.0078,
+                        "threshold": 0.0314,
                         "called": false
                       },
                       "mitral_regurgitation_grade": {
@@ -451,13 +451,13 @@
                           "severe": 0.002
                         },
                         "expectedGrade": 1.524,
-                        "grade": "mild",
-                        "gradeIndex": 2
+                        "grade": "trace",
+                        "gradeIndex": 1
                       },
                       "tricuspid_regurgitation_classification": {
                         "type": "classification",
-                        "probability": 0.1301,
-                        "threshold": 0.35,
+                        "probability": 0.004,
+                        "threshold": 0.0161,
                         "called": false
                       },
                       "tricuspid_regurgitation_grade": {
@@ -501,13 +501,13 @@
                       "rwma": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0659,
                         "called": false
                       },
                       "septal_motion_abnormality": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0623,
                         "called": false
                       },
                       "lv_diastolic_dysfunction_grade": {
@@ -525,13 +525,13 @@
                       "rv_enlargement": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0161,
                         "called": false
                       },
                       "rv_systolic_dysfunction": {
                         "type": "classification",
-                        "probability": 0.01,
-                        "threshold": 0.1,
+                        "probability": 0.0011,
+                        "threshold": 0.0043,
                         "called": false
                       },
                       "pulmonary_hypertension_grade": {
@@ -544,8 +544,8 @@
                           "severe": 0.05
                         },
                         "expectedGrade": 0.5,
-                        "grade": "normal",
-                        "gradeIndex": 0
+                        "grade": "borderline",
+                        "gradeIndex": 1
                       },
                       "la_enlargement_grade": {
                         "type": "ordinal",
@@ -562,50 +562,106 @@
                       "ra_enlargement": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0159,
                         "called": false
                       },
                       "elevated_ra_pressure": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0139,
                         "called": false
                       },
                       "bicuspid_av": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0349,
                         "called": false
                       },
                       "mitral_stenosis": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0144,
                         "called": false
                       },
                       "mitral_valve_prolapse": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0283,
                         "called": false
                       },
                       "aortic_root_dilation": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0703,
                         "called": false
                       },
                       "ascending_aorta_dilation": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0702,
                         "called": false
                       },
                       "atrial_fibrillation": {
                         "type": "classification",
                         "probability": 0.01,
-                        "threshold": 0.1,
+                        "threshold": 0.0139,
                         "called": false
+                      },
+                      "mitral_calcification_grade": {
+                        "type": "ordinal",
+                        "probabilities": {
+                          "no_mitral_calcification": 0.9,
+                          "mac_mild": 0.07,
+                          "mac_moderate": 0.02,
+                          "mac_severe": 0.01
+                        },
+                        "expectedGrade": 0.14,
+                        "grade": "no_mitral_calcification",
+                        "gradeIndex": 0
+                      },
+                      "ivc_dilation": {
+                        "type": "classification",
+                        "probability": 0.0027,
+                        "threshold": 0.0106,
+                        "called": false
+                      },
+                      "aortic_sclerosis": {
+                        "type": "classification",
+                        "probability": 0.0692,
+                        "threshold": 0.2769,
+                        "called": false
+                      },
+                      "pulmonic_regurgitation": {
+                        "type": "classification",
+                        "probability": 0.0767,
+                        "threshold": 0.3069,
+                        "called": false
+                      },
+                      "pacemaker": {
+                        "type": "classification",
+                        "probability": 0.0294,
+                        "threshold": 0.1177,
+                        "called": false
+                      },
+                      "aortic_root_dimension": {
+                        "type": "regression",
+                        "value": 3.4,
+                        "unit": "cm"
+                      },
+                      "lavi": {
+                        "type": "regression",
+                        "value": 20.0,
+                        "unit": "mL/m2"
+                      },
+                      "pa_pressure": {
+                        "type": "regression",
+                        "value": 20.0,
+                        "unit": "mmHg"
+                      },
+                      "rvsp": {
+                        "type": "regression",
+                        "value": 20.0,
+                        "unit": "mmHg"
                       }
                     },
                     "zeroShotScores": {},
@@ -694,7 +750,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0659,
                             "flagged": false
                           },
                           {
@@ -706,7 +762,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0623,
                             "flagged": false
                           },
                           {
@@ -740,7 +796,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0161,
                             "flagged": false
                           },
                           {
@@ -751,8 +807,34 @@
                               "fr": "Fonction systolique VD"
                             },
                             "display": "not called",
-                            "probability": 0.01,
-                            "threshold": 0.1,
+                            "probability": 0.0011,
+                            "threshold": 0.0043,
+                            "flagged": false
+                          },
+                          {
+                            "key": "rvsp",
+                            "section": "rv",
+                            "label": {
+                              "en": "RV systolic pressure",
+                              "fr": "Pression systolique VD"
+                            },
+                            "value": 20.0,
+                            "unit": "mmHg",
+                            "band": 26.5,
+                            "display": "20.0 mmHg",
+                            "flagged": false
+                          },
+                          {
+                            "key": "pa_pressure",
+                            "section": "rv",
+                            "label": {
+                              "en": "Pulmonary artery pressure",
+                              "fr": "Pression artérielle pulmonaire"
+                            },
+                            "value": 20.0,
+                            "unit": "mmHg",
+                            "band": null,
+                            "display": "20.0 mmHg",
                             "flagged": false
                           },
                           {
@@ -762,7 +844,7 @@
                               "en": "Pulmonary hypertension",
                               "fr": "Hypertension pulmonaire"
                             },
-                            "display": "normal",
+                            "display": "borderline",
                             "flagged": false
                           }
                         ],
@@ -788,6 +870,19 @@
                             "flagged": false
                           },
                           {
+                            "key": "lavi",
+                            "section": "atria",
+                            "label": {
+                              "en": "LA volume index",
+                              "fr": "Volume OG indexé"
+                            },
+                            "value": 20.0,
+                            "unit": "mL/m²",
+                            "band": 15.9,
+                            "display": "20.0 mL/m²",
+                            "flagged": false
+                          },
+                          {
                             "key": "ra_enlargement",
                             "section": "atria",
                             "label": {
@@ -796,7 +891,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0159,
                             "flagged": false
                           },
                           {
@@ -808,7 +903,19 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0139,
+                            "flagged": false
+                          },
+                          {
+                            "key": "ivc_dilation",
+                            "section": "atria",
+                            "label": {
+                              "en": "IVC dilation",
+                              "fr": "Dilatation de la VCI"
+                            },
+                            "display": "not called",
+                            "probability": 0.0027,
+                            "threshold": 0.0106,
                             "flagged": false
                           }
                         ],
@@ -832,7 +939,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0349,
                             "flagged": false
                           },
                           {
@@ -862,6 +969,18 @@
                             "flagged": false
                           },
                           {
+                            "key": "aortic_sclerosis",
+                            "section": "av",
+                            "label": {
+                              "en": "Aortic valve sclerosis",
+                              "fr": "Sclérose valvulaire aortique"
+                            },
+                            "display": "not called",
+                            "probability": 0.0692,
+                            "threshold": 0.2769,
+                            "flagged": false
+                          },
+                          {
                             "key": "aortic_valve_replacement",
                             "section": "av",
                             "label": {
@@ -869,8 +988,8 @@
                               "fr": "Prothèse valvulaire aortique"
                             },
                             "display": "not called",
-                            "probability": 0.1301,
-                            "threshold": 0.35,
+                            "probability": 0.0101,
+                            "threshold": 0.0406,
                             "flagged": false
                           },
                           {
@@ -895,11 +1014,12 @@
                           "calibratedLabel": null,
                           "pModerateOrSevere": 0.7503,
                           "moderateOrSevereCalled": true,
-                          "threshold": 0.35,
+                          "threshold": 0.0177,
                           "note": {
                             "en": "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses the AV peak velocity and gradients towards the middle of the range and did not call severe AS on MHI; use the measured Doppler values (Vmax, mean gradient, valve area).",
                             "fr": "Scores de dépistage IA à partir des clips 2D et couleur (sans spectres Doppler) : pas un diagnostic. EchoAlign resserre la vitesse de pointe aortique et les gradients vers le milieu de l'échelle et n'a pas attribué de SA sévère à l'ICM ; utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
-                          }
+                          },
+                          "flagged": true
                         }
                       },
                       {
@@ -920,7 +1040,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0144,
                             "flagged": false
                           },
                           {
@@ -930,7 +1050,17 @@
                               "en": "Mitral valve regurgitation",
                               "fr": "Insuffisance mitrale"
                             },
-                            "display": "mild",
+                            "display": "trace",
+                            "flagged": false
+                          },
+                          {
+                            "key": "mitral_calcification_grade",
+                            "section": "mv",
+                            "label": {
+                              "en": "Mitral annular calcification",
+                              "fr": "Calcification de l'anneau mitral"
+                            },
+                            "display": "no mitral calcification",
                             "flagged": false
                           },
                           {
@@ -942,7 +1072,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0283,
                             "flagged": false
                           }
                         ],
@@ -971,6 +1101,30 @@
                         "notes": []
                       },
                       {
+                        "id": "pv",
+                        "title": {
+                          "en": "Pulmonic valve",
+                          "fr": "Valve pulmonaire"
+                        },
+                        "group": "valves",
+                        "measured": [],
+                        "ai": [
+                          {
+                            "key": "pulmonic_regurgitation",
+                            "section": "pv",
+                            "label": {
+                              "en": "Pulmonic valve regurgitation",
+                              "fr": "Insuffisance pulmonaire"
+                            },
+                            "display": "not called",
+                            "probability": 0.0767,
+                            "threshold": 0.3069,
+                            "flagged": false
+                          }
+                        ],
+                        "notes": []
+                      },
+                      {
                         "id": "aorta",
                         "title": {
                           "en": "Aorta",
@@ -980,6 +1134,19 @@
                         "measured": [],
                         "ai": [
                           {
+                            "key": "aortic_root_dimension",
+                            "section": "aorta",
+                            "label": {
+                              "en": "Aortic root diameter",
+                              "fr": "Diamètre de la racine aortique"
+                            },
+                            "value": 3.4,
+                            "unit": "cm",
+                            "band": 0.57,
+                            "display": "3.4 cm",
+                            "flagged": false
+                          },
+                          {
                             "key": "aortic_root_dilation",
                             "section": "aorta",
                             "label": {
@@ -988,7 +1155,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0703,
                             "flagged": false
                           },
                           {
@@ -1000,7 +1167,7 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0702,
                             "flagged": false
                           }
                         ],
@@ -1024,7 +1191,19 @@
                             },
                             "display": "not called",
                             "probability": 0.01,
-                            "threshold": 0.1,
+                            "threshold": 0.0139,
+                            "flagged": false
+                          },
+                          {
+                            "key": "pacemaker",
+                            "section": "other",
+                            "label": {
+                              "en": "Pacemaker",
+                              "fr": "Stimulateur cardiaque"
+                            },
+                            "display": "not called",
+                            "probability": 0.0294,
+                            "threshold": 0.1177,
                             "flagged": false
                           }
                         ],
@@ -1037,8 +1216,8 @@
                         "concept": "as",
                         "source": "ai",
                         "text": {
-                          "en": "Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 35 %)",
-                          "fr": "Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 35 %)"
+                          "en": "Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 2 %)",
+                          "fr": "Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 2 %)"
                         },
                         "probability": 0.7503,
                         "structureLabel": {
@@ -1046,8 +1225,8 @@
                           "fr": "Valve aortique"
                         },
                         "line": {
-                          "en": "Aortic valve — Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 35 %)",
-                          "fr": "Valve aortique — Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 35 %)"
+                          "en": "Aortic valve — Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 2 %)",
+                          "fr": "Valve aortique — Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 2 %)"
                         }
                       }
                     ],

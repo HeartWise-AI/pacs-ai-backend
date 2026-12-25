@@ -7,6 +7,7 @@ import re
 import pytest
 from pydicom.dataset import Dataset
 
+from invented_heads import CUTS, GRADES, classification, every_head, ordinal, stored_predictions
 from utils import echo_report
 from utils.echo_sr import build_result_from_datasets
 
@@ -48,8 +49,7 @@ def test_request_sr_gives_measured_values_routed_by_finding_site():
     from logic import CustomPredictionService
     measured = build_result_from_datasets([_sr(14)])
     assert measured["summary"]["tapse"]["value"] == 1.4
-    heads = {"rv_systolic_dysfunction": {"type": "classification", "probability": 0.001, "threshold": 0.0043, "called": False}}
-    report = CustomPredictionService.structured_report({"allHeads": heads}, measured, "M")
+    report = CustomPredictionService.structured_report(stored_predictions(), measured, "M")
     rv = next(s for s in report["sections"] if s["id"] == "rv")
     assert any("TAPSE" in row["label"] for row in rv["measured"])  # Tricuspid Valve site, routed to the RV
     assert [i["line"]["en"] for i in report["conclusion"]] == [
@@ -100,76 +100,85 @@ def test_echoalign_bicuspid_still_uses_the_released_call():
     rule = next(r for r in echo_report.load_config()["aiRules"]["EchoAlign"] if r["key"] == "bicuspid_av")
     assert "minProbability" not in rule
     def bav(p, called):
-        heads = {"bicuspid_av": {"type": "classification", "probability": p, "threshold": 0.0349, "called": called}}
+        heads = every_head(bicuspid_av=classification("bicuspid_av", probability=p))
+        assert heads["bicuspid_av"]["called"] is called
         report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": {"allHeads": heads}}, None, None)
         return [c for c in report["conclusion"] if c["concept"] == "bicuspid"]
     assert len(bav(0.04, True)) == 1 and "threshold 3 %" in bav(0.04, True)[0]["line"]["en"]
     assert bav(0.03, False) == []
 
 
-# Synthetic grade probabilities: the named grade can be less probable than a worse one.
-GRADE_PROBABILITIES = [0.2, 0.1, 0.4]
 MILD, MODERATE = ("mild, moderate or severe", "légère, modérée ou sévère"), ("moderate or severe", "modérée ou sévère")
 REDUCED = ("moderately or severely reduced", "modérément ou sévèrement réduite")
 GRADE_II = ("grade II or III", "grade II ou III")
 GRADED_LINES = [
-    ("lv_enlargement_grade", "mild_enlargement", "Mild LV dilation", "Dilatation VG légère", MILD, 70),
-    ("lv_enlargement_grade", "moderate_enlargement", "Moderate LV dilation", "Dilatation VG modérée", MODERATE, 50),
-    ("lv_enlargement_grade", "severe_enlargement", "Severe LV dilation", "Dilatation VG sévère", MODERATE, 50),
-    ("lvh_grade", "mild", "Mild LV hypertrophy", "HVG légère", MILD, 70),
-    ("lvh_grade", "moderate", "Moderate LV hypertrophy", "HVG modérée", MODERATE, 50),
-    ("lvh_grade", "severe", "Severe LV hypertrophy", "HVG sévère", MODERATE, 50),
+    ("lv_enlargement_grade", "mild_enlargement", "Mild LV dilation", "Dilatation VG légère", MILD),
+    ("lv_enlargement_grade", "moderate_enlargement", "Moderate LV dilation", "Dilatation VG modérée", MODERATE),
+    ("lv_enlargement_grade", "severe_enlargement", "Severe LV dilation", "Dilatation VG sévère", MODERATE),
+    ("lvh_grade", "mild", "Mild LV hypertrophy", "HVG légère", MILD),
+    ("lvh_grade", "moderate", "Moderate LV hypertrophy", "HVG modérée", MODERATE),
+    ("lvh_grade", "severe", "Severe LV hypertrophy", "HVG sévère", MODERATE),
     ("lv_systolic_dysfunction_grade", "mildly_reduced", "Mildly reduced LV systolic function",
      "Fonction systolique VG légèrement réduite",
-     ("mildly, moderately or severely reduced", "légèrement, modérément ou sévèrement réduite"), 70),
+     ("mildly, moderately or severely reduced", "légèrement, modérément ou sévèrement réduite")),
     ("lv_systolic_dysfunction_grade", "moderately_reduced", "Moderately reduced LV systolic function",
-     "Fonction systolique VG modérément réduite", REDUCED, 50),
+     "Fonction systolique VG modérément réduite", REDUCED),
     ("lv_systolic_dysfunction_grade", "severely_reduced", "Severely reduced LV systolic function",
-     "Fonction systolique VG sévèrement réduite", REDUCED, 50),
+     "Fonction systolique VG sévèrement réduite", REDUCED),
     ("lv_diastolic_dysfunction_grade", "grade_ii", "Grade II LV diastolic dysfunction",
-     "Dysfonction diastolique VG de grade II", GRADE_II, 50),
+     "Dysfonction diastolique VG de grade II", GRADE_II),
     ("lv_diastolic_dysfunction_grade", "grade_iii", "Grade III LV diastolic dysfunction",
-     "Dysfonction diastolique VG de grade III", GRADE_II, 50),
-    ("la_enlargement_grade", "mild", "Mild LA enlargement", "Dilatation OG légère", MILD, 70),
-    ("la_enlargement_grade", "moderate", "Moderate LA enlargement", "Dilatation OG modérée", MODERATE, 50),
-    ("la_enlargement_grade", "severe", "Severe LA enlargement", "Dilatation OG sévère", MODERATE, 50),
-    ("aortic_regurgitation_grade", "moderate", "Moderate aortic regurgitation", "Insuffisance aortique modérée", MODERATE, 50),
-    ("aortic_regurgitation_grade", "severe", "Severe aortic regurgitation", "Insuffisance aortique sévère", MODERATE, 50),
-    ("mitral_regurgitation_grade", "moderate", "Moderate mitral regurgitation", "Insuffisance mitrale modérée", MODERATE, 50),
-    ("mitral_regurgitation_grade", "severe", "Severe mitral regurgitation", "Insuffisance mitrale sévère", MODERATE, 50),
+     "Dysfonction diastolique VG de grade III", GRADE_II),
+    ("la_enlargement_grade", "mild", "Mild LA enlargement", "Dilatation OG légère", MILD),
+    ("la_enlargement_grade", "moderate", "Moderate LA enlargement", "Dilatation OG modérée", MODERATE),
+    ("la_enlargement_grade", "severe", "Severe LA enlargement", "Dilatation OG sévère", MODERATE),
+    ("aortic_regurgitation_grade", "moderate", "Moderate aortic regurgitation", "Insuffisance aortique modérée", MODERATE),
+    ("aortic_regurgitation_grade", "severe", "Severe aortic regurgitation", "Insuffisance aortique sévère", MODERATE),
+    ("mitral_regurgitation_grade", "moderate", "Moderate mitral regurgitation", "Insuffisance mitrale modérée", MODERATE),
+    ("mitral_regurgitation_grade", "severe", "Severe mitral regurgitation", "Insuffisance mitrale sévère", MODERATE),
     ("tricuspid_regurgitation_grade", "moderate", "Moderate tricuspid regurgitation", "Insuffisance tricuspide modérée",
-     MODERATE, 50),
+     MODERATE),
     ("tricuspid_regurgitation_grade", "severe", "Severe tricuspid regurgitation", "Insuffisance tricuspide sévère",
-     MODERATE, 50),
+     MODERATE),
     ("pulmonary_hypertension_grade", "moderate", "Moderate pulmonary hypertension suspected",
-     "Hypertension pulmonaire modérée suspectée", MODERATE, 50),
+     "Hypertension pulmonaire modérée suspectée", MODERATE),
     ("pulmonary_hypertension_grade", "severe", "Severe pulmonary hypertension suspected",
-     "Hypertension pulmonaire sévère suspectée", MODERATE, 50),
+     "Hypertension pulmonaire sévère suspectée", MODERATE),
 ]
 
 
-def _graded(key, grade, probabilities, cfg=None):
-    grades = next(r for r in _ordinal_rules() if r["key"] == key)["grades"]
-    if len(probabilities) > 3:  # all of them: the model stores every grade, also one that the report does not name
-        probabilities = {g: probabilities.get(g, 0.0) for g in grades}
-    head = {"type": "ordinal", "grade": grade, "probabilities": probabilities}
-    report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": {key: head}}}, None, None, cfg)
+def _graded(head_key, head, cfg=None):
+    report = echo_report.build_report("EchoAlign", {"predictions": {"allHeads": every_head(**{head_key: head})}}, None, None, cfg)
     return [item["text"] for item in report["conclusion"]]
+
+
+def _heads(key, grade, draw, count):
+    """Outputs that get this grade from the released cuts, with probabilities in every class."""
+    grades, cuts, found = GRADES[key], CUTS[key], []
+    index = grades.index(grade)
+    low, high = [0.0, *cuts][index], [*cuts, len(grades) - 1.0][index]
+    while len(found) < count:
+        centre = draw.uniform(low, high)
+        chances = [draw.random() ** 2 * 0.02 ** abs(i - centre) for i in range(len(grades))]
+        head = ordinal(key, chances=[chance / sum(chances) for chance in chances])
+        if head["grade"] == grade:
+            found.append(head)
+    return found
 
 
 def _ordinal_rules():
     return [r for r in echo_report.load_config()["aiRules"]["EchoAlign"] if r["kind"] == "ordinal"]
 
 
-@pytest.mark.parametrize("key,grade,en,fr,named,percent", GRADED_LINES)
-def test_a_graded_line_names_the_grades_its_percentage_sums(key, grade, en, fr, named, percent):
-    names = list(next(r for r in _ordinal_rules() if r["key"] == key)["positive"])
-    if len(names) == 2:
-        names = ["mild" if key != "lv_diastolic_dysfunction_grade" else "grade_i", *names]
-    probabilities = {"normal": 0.3, **dict(zip(names, GRADE_PROBABILITIES))}
-    assert _graded(key, grade, probabilities) == [{
-        "en": f"{en} (AI estimate, P({named[0]}) {percent} %)",
-        "fr": f"{fr} (estimation IA, P({named[1]}) {percent} %)"}]
+@pytest.mark.parametrize("key,grade,en,fr,named", GRADED_LINES)
+def test_a_graded_line_names_the_grades_its_percentage_sums(key, grade, en, fr, named):
+    grades = GRADES[key]
+    first = grades.index(grade) if "mild" in named[0] else len(grades) - 2  # the last two, or from the grade itself
+    head = _heads(key, grade, random.Random(5), 1)[0]
+    percent = echo_report.format_percent(sum(list(head["probabilities"].values())[first:]))
+    assert _graded(key, head) == [{
+        "en": f"{en} (AI estimate, P({named[0]}) {percent})",
+        "fr": f"{fr} (estimation IA, P({named[1]}) {percent})"}]
 
 
 def test_every_reported_grade_is_tested_and_in_its_own_percentage():
@@ -181,8 +190,8 @@ def test_every_reported_grade_is_tested_and_in_its_own_percentage():
 
 
 @pytest.mark.parametrize("probabilities", [{}, {"moderate": 0.1}, {"moderate": 0.1, "severe": None}])
-def test_a_sum_that_misses_a_grade_is_not_shown(probabilities):
-    assert _graded("la_enlargement_grade", "moderate", probabilities)[0]["en"] == "Moderate LA enlargement (AI estimate)"
+def test_a_grade_without_all_its_probabilities_is_not_read(probabilities):
+    assert _graded("la_enlargement_grade", {**ordinal("la_enlargement_grade", 2), "probabilities": probabilities}) == []
 
 
 def _moderate_la(percentages):
@@ -193,7 +202,7 @@ def _moderate_la(percentages):
         del rule["percentages"]
     else:
         rule["percentages"] = percentages
-    return _graded("la_enlargement_grade", "moderate", {"normal": 0.3, "mild": 0.2, "moderate": 0.1, "severe": 0.4}, cfg)[0]
+    return _graded("la_enlargement_grade", ordinal("la_enlargement_grade", chances=[0.25, 0.2, 0.25, 0.3]), cfg)[0]
 
 
 @pytest.mark.parametrize("percentages", [
@@ -209,15 +218,15 @@ def test_no_percentage_without_a_sum_and_its_name(percentages):
 
 def test_a_label_missing_in_one_language_drops_the_percentage_in_that_language_only():
     text = _moderate_la({"moderate": {"sumOf": ["moderate", "severe"], "en": "moderate or severe"}})
-    assert text == {"en": "Moderate LA enlargement (AI estimate, P(moderate or severe) 50 %)",
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(moderate or severe) 55 %)",
                     "fr": "Dilatation OG modérée (estimation IA)"}
 
 
 def test_the_sum_and_its_name_are_an_edit_of_the_thresholds_file():
     text = _moderate_la({"moderate": {"sumOf": ["mild", "moderate", "severe"], "en": "mild, moderate or severe",
                                       "fr": "légère, modérée ou sévère"}})
-    assert text == {"en": "Moderate LA enlargement (AI estimate, P(mild, moderate or severe) 70 %)",
-                    "fr": "Dilatation OG modérée (estimation IA, P(légère, modérée ou sévère) 70 %)"}
+    assert text == {"en": "Moderate LA enlargement (AI estimate, P(mild, moderate or severe) 75 %)",
+                    "fr": "Dilatation OG modérée (estimation IA, P(légère, modérée ou sévère) 75 %)"}
 
 
 def test_the_version_is_the_same_in_the_manifest_and_the_facts():
@@ -243,18 +252,12 @@ def _grades_named(words, grades, lang):
 @pytest.mark.parametrize("rule", _ordinal_rules(), ids=lambda rule: rule["key"])
 def test_property_a_percentage_is_the_probability_of_exactly_the_grades_named(rule, lang):
     draw = random.Random(132)
-    grades = ["normal", *rule["positive"]]
-    if len(grades) == 3:  # the mildest grade is not reported
-        grades.insert(1, "grade_i" if "grade_ii" in grades else "mild")
+    grades = GRADES[rule["key"]]
     for grade in rule["positive"]:
-        cases = [[draw.random() ** 2 for _ in grades] for _ in range(200)]
-        # All of it in the worst grade: none, below 1 %, 1 % and everything.
-        cases += [[1 - p] + [0.0] * (len(grades) - 2) + [p] for p in (0.0, 0.004, 0.01, 1.0)]
-        for parts in cases:
-            probabilities = {name: part / sum(parts) for name, part in zip(grades, parts)}
-            line = _graded(rule["key"], grade, probabilities)[0][lang]
+        for head in _heads(rule["key"], grade, draw, 200):
+            line = _graded(rule["key"], head)[0][lang]
             words, percent = re.search(r"P\((.+)\) (<1|\d+) %\)$", line).groups()
             named = _grades_named(words, grades, lang)
             assert grade in named and "normal" not in named
-            expected = sum(probabilities[name] for name in sorted(named)) * 100
-            assert percent == ("<1" if 0 < expected < 1 else str(round(expected))), (line, probabilities)
+            expected = min(1, sum(chance for name, chance in head["probabilities"].items() if name in named)) * 100
+            assert percent == ("<1" if 0 < expected < 1 else str(round(expected))), (line, head)

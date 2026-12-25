@@ -4,13 +4,16 @@ import asyncio
 import base64
 import copy
 import hashlib
+import html
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from invented_heads import completed
+from invented_heads import classification, diagnosis_of, ordinal, stored_predictions
+from logic import CustomPredictionService
+from report_mutations import measured_values, sr_result
 
 ROOT = Path(__file__).resolve().parents[1]
 STORED = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.10.json").read_text(encoding="utf-8"))
@@ -19,6 +22,7 @@ BOTH = {"en": "No significant abnormality detected (measured + AI)",
         "fr": "Aucune anomalie significative détectée (mesures + IA)"}
 
 
+STORED_0_1_11 = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.11.json").read_text(encoding="utf-8"))
 STORED_0_1_12 = json.loads((ROOT / "tests/fixtures/stored_reports_0.1.12.json").read_text(encoding="utf-8"))
 
 
@@ -31,20 +35,28 @@ def _drawn(payload):
     return main._render_stored_result(payload)
 
 
+# 0.1.10 said "no significant abnormality in the measured values" of a study that was not run, although no value was graded.
+NOT_GRADED = "not run, a measured value without a cut-off"
+
+
 @pytest.mark.parametrize("case", STORED, ids=[c["name"] for c in STORED])
 def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte_as_before(case):
-    assert _drawn(copy.deepcopy(case["payload"])) == case["html"]
+    page = _drawn(copy.deepcopy(case["payload"]))
+    if case["name"] == NOT_GRADED:
+        assert "No significant" in case["html"] and "No significant" not in page
+        assert "no measured value was graded in this report" in page
+    else:
+        assert page == case["html"]
 
 
-@pytest.mark.parametrize("case", STORED_0_1_12, ids=[c["name"] for c in STORED_0_1_12])
-def test_a_result_stored_by_0_1_12_is_drawn_byte_for_byte_as_before(case):
+@pytest.mark.parametrize("case", STORED_0_1_11 + STORED_0_1_12, ids=lambda case: case["name"])
+def test_a_result_stored_by_0_1_11_or_0_1_12_is_drawn_byte_for_byte_as_before(case):
     assert _drawn(copy.deepcopy(case["payload"])) == case["html"]
 
 
 def _predict(monkeypatch, predictions, measured=None, sex=None):
     """The JSON and HTML answers of one prediction, without the network."""
     from logic import CustomPredictionService
-    predictions = completed(predictions)  # the fixtures have two outputs only
     service = CustomPredictionService.__new__(CustomPredictionService)
     monkeypatch.setattr(service, "_guarded_inference", lambda request: copy.deepcopy(predictions), raising=False)
     monkeypatch.setattr(service, "_request_measured", lambda: measured, raising=False)
@@ -75,20 +87,15 @@ def test_a_new_result_says_the_same_in_json_html_and_the_redrawn_report(monkeypa
 def test_an_ai_finding_without_a_measurement_mentions_none(monkeypatch):
     data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"])
     assert [i["line"]["fr"] for i in data["structuredReport"]["conclusion"]] == [
-        "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"]
+        "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil <1 %)"]
     conclusion = page[page.index('id="conclusion"'):]
     assert "mesur" not in conclusion.lower() and "measure" not in conclusion.lower()
 
 
-def _sr(summary, grading=None):
-    return {"schema": "echo-sr-measurements/1", "measurements": [], "summary": summary, "asGrading": grading}
-
-
-SEVERE_AS = _sr({"avVmax": {"value": 4.5, "unit": "m/s"}}, {"grade": "severe", "label": "Severe AS (measured)",
-                                                           "labelFr": "Sténose aortique sévère (mesurée)", "basis": []})
-LOW_EF = _sr({"lvef": {"value": 32.0, "unit": "%"}})
-AVA_ONLY = {**_sr({"ava": {"value": 0.7, "unit": "cm2"}}), "measurements": [
-    {"site": "Aortic Valve", "measurement": "Cardiovascular Orifice Area", "value": 0.7, "unit": "cm2"}]}
+CW = {"mode": "Doppler Continuous Wave"}
+SEVERE_AS = sr_result([{"site": "Aortic Valve", "measurement": "Peak Velocity", "code": "11726-7", "value": 4.5, "unit": "m/s", **CW}])
+LOW_EF = sr_result([{"site": "Left Ventricle", "measurement": "Left Ventricular Ejection Fraction", "code": "18043-0", "value": 32.0, "unit": "%"}])
+AVA_ONLY = sr_result([{"site": "Aortic Valve", "measurement": "Cardiovascular Orifice Area", "code": "G-038E", "value": 0.7, "unit": "cm2"}])
 
 
 @pytest.mark.parametrize("sex", [None, "male", "female"])
@@ -108,6 +115,21 @@ def test_measured_values_sent_with_the_result_are_drawn_with_the_stored_sex(monk
     data, _ = _predict(monkeypatch, _case("normal, no measurement")["result"]["predictions"], None, "female")
     page = _drawn({"result": data, "measured": SEVERE_AS})
     assert "Sténose aortique sévère (mesuré: Vmax 4,50 m/s)" in page and "Patient sex unknown" not in page
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
+def test_pulmonary_hypertension_that_a_normal_gradient_overrules_opens_as_before(version):
+    """Its row is with the right ventricle and its note with the tricuspid valve."""
+    predictions = stored_predictions(pulmonary_hypertension_grade=ordinal("pulmonary_hypertension_grade", 3))
+    report = json.loads(json.dumps(CustomPredictionService.structured_report(predictions, measured_values())))
+    from utils import echo_report
+    assert report["noAbnormalityText"] == echo_report.load_config()["strings"]["abnormalNotRetained"]
+    report.update(thresholdsVersion=version, noAbnormality=True, noAbnormalityText=BOTH)
+    page = _drawn({"result": {"predictions": predictions, "diagnosis": diagnosis_of(predictions), "structuredReport": report}})
+    assert BOTH["en"] in page and "discordant, the measured values prevail" in page
+    # The same as a result of 0.1.10, with its measurements.
+    page = _drawn({"result": {"predictions": predictions, "diagnosis": diagnosis_of(predictions)}, "measured": measured_values()})
+    assert BOTH["en"] in page
 
 
 def _without(key):
@@ -141,10 +163,8 @@ NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result"
 
 
 def _finding():
-    predictions = _case("AI finding, no measurement")["result"]["predictions"]
-    predictions["allHeads"]["aortic_regurgitation_grade"] = {
-        "type": "ordinal", "grade": "severe", "probabilities": {"normal": 0.1, "trace": 0.0, "mild": 0.0, "moderate": 0.2, "severe": 0.7}}
-    return predictions
+    return stored_predictions(rv_systolic_dysfunction=classification("rv_systolic_dysfunction", True),
+                              aortic_regurgitation_grade=ordinal("aortic_regurgitation_grade", 4))
 
 
 def _raise(*args, **kwargs):
@@ -167,7 +187,7 @@ def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, comp
     failed = data["reportNotAssessed"]
     assert failed["text"] == NOT_ASSESSED and failed["complete"] is complete
     assert page.index(NOT_ASSESSED["en"]) < page.index("Flagged by the AI") < page.index("Signalé par l'IA".replace("'", "&#x27;"))
-    names = FLAGGED if broken != "load_config" else [("rv systolic dysfunction",) * 2, ("aortic regurgitation grade: severe",) * 2]
+    names = FLAGGED if broken != "load_config" else [("aortic regurgitation grade: severe",) * 2, ("rv systolic dysfunction",) * 2]
     for k, (en, fr) in enumerate(names):
         assert en in failed["aiFlagged"][k]["en"] and fr in failed["aiFlagged"][k]["fr"]
         assert en in page and fr in page
@@ -218,8 +238,8 @@ def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatc
 
     monkeypatch.setattr(echo_report, "measured_findings", broken)
     data, page = _predict(monkeypatch, _case("AI finding, no measurement")["result"]["predictions"], LOW_EF)
-    line = "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil 10 %)"
-    assert [i["line"]["fr"] for i in data["structuredReport"]["conclusion"]] == [line] and line in page
+    line = "Ventricule droit — Dysfonction systolique VD (estimation IA, 90 %, seuil <1 %)"
+    assert [i["line"]["fr"] for i in data["structuredReport"]["conclusion"]] == [line] and html.escape(line) in page
     assert data["structuredReport"]["incompleteText"] == {
         "en": "Incomplete report: the measured values of the study were not read",
         "fr": "Rapport incomplet : les valeurs mesurées de l'étude n'ont pas été lues"}
@@ -228,20 +248,16 @@ def test_measurements_that_break_the_report_do_not_hide_an_ai_finding(monkeypatc
     assert _drawn({"result": data}) == page
 
 
-RV = {"type": "classification", "called": True, "probability": 0.9, "threshold": 0.1}
-
-
-def test_the_key_heads_are_read_when_all_heads_is_empty(monkeypatch):
-    data, page = _predict(monkeypatch, {**_finding(), "allHeads": {}, "keyHeads": {"rv_systolic_dysfunction": RV}})
-    assert [i["line"]["en"] for i in data["structuredReport"]["conclusion"]] == [
-        "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)"]
-    assert "Incomplete report: some AI results could not be read" in page
+def test_the_key_heads_do_not_replace_the_other_outputs(monkeypatch):
+    data, page = _predict(monkeypatch, {**_finding(), "allHeads": {}})
+    assert data["structuredReport"] is None and data["reportNotAssessed"]["complete"] is False
+    assert not any(words in page for words in NORMAL_WORDS) and "may be incomplete" in page
 
 
 NORMAL_WORDS = ("No significant", "Aucune anomalie")
 DAMAGED_SR = {
     "measurements": {"schema": "echo-sr-measurements/1", "measurements": 123},
-    "summary": {"schema": "echo-sr-measurements/1", "asGrading": {"grade": "severe"}, "summary": ["x"]}}
+    "summary": {**SEVERE_AS, "summary": ["x"]}}
 
 
 @pytest.mark.parametrize("measured", DAMAGED_SR.values(), ids=DAMAGED_SR)
@@ -250,28 +266,28 @@ def test_an_earlier_result_with_damaged_measurements_is_not_drawn_as_normal(name
     page = _drawn({**_case(name), "measured": measured})
     assert not any(words in page for words in NORMAL_WORDS)
     if name.startswith("AI"):
-        assert "RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)" in page
-    if measured.get("asGrading"):  # the grade is still read: it stays beside what is not
-        assert "Severe aortic stenosis" in page and "Incomplete report: some measured values could not be read" in page
-    elif name.startswith("AI"):
+        assert "RV systolic dysfunction (AI estimate, 90 %, threshold &lt;1 %)" in page
+    assert "Severe aortic stenosis" not in page  # a grade is not read without its summary
+    if name.startswith("AI"):
         assert "Incomplete report: the measured values of the study were not read" in page
     else:
         assert "Not assessed: the measured values of the study were not read" in page
 
 
-@pytest.mark.parametrize("damage,text", [
-    (lambda heads: heads.clear(), "Not assessed: this report could not interpret any result"),
-    (lambda heads: heads.update(rv_systolic_dysfunction="x"), "Not assessed: some AI results could not be read"),
-    (lambda heads: heads.update(rv_systolic_dysfunction={**RV, "called": "true"}), "Not assessed: some AI results could not be read"),
-    (lambda heads: heads.update(ejection_fraction={"type": "regression", "value": None}), "Not assessed: some AI results could not be read"),
-    (lambda heads: heads.update(aortic_regurgitation_grade={"type": "ordinal", "grade": None}), "Not assessed: some AI results could not be read"),
+AI_NOT_READ = "Not assessed: some AI results could not be read"
+
+
+@pytest.mark.parametrize("damage", [
+    lambda heads: heads.clear(), lambda heads: heads.update(rv_systolic_dysfunction="x"),
+    lambda heads: heads["rv_systolic_dysfunction"].update(called="true"), lambda heads: heads["ejection_fraction"].update(value=None),
+    lambda heads: heads["aortic_regurgitation_grade"].update(grade=None),
 ], ids=["no heads", "head lost", "called is text", "no value", "no grade"])
-def test_an_earlier_result_with_damaged_heads_is_not_drawn_as_normal(damage, text):
+def test_an_earlier_result_with_damaged_heads_is_not_drawn_as_normal(damage):
     payload = _case("normal, no measurement")
-    payload["result"]["predictions"]["keyHeads"] = {}
     damage(payload["result"]["predictions"]["allHeads"])
     page = _drawn(payload)
-    assert text in page and not any(words in page for words in NORMAL_WORDS)
+    assert AI_NOT_READ in page or not payload["result"]["predictions"]["allHeads"] and NOT_ASSESSED["en"] in page
+    assert not any(words in page for words in NORMAL_WORDS)
 
 
 @pytest.mark.parametrize("damage", ["text", ["text"], {}, None, 0, "missing"], ids=repr)
@@ -280,7 +296,6 @@ def test_the_normal_key_heads_alone_are_not_a_normal_exam(monkeypatch, stored_by
     """Every release since 0.1.0 stores allHeads next to keyHeads, so a result without it, or with something else in
     it, is damaged whatever its version: the few key heads say nothing of the others."""
     predictions = _case("normal, no measurement")["result"]["predictions"]
-    predictions["keyHeads"] = {"ejection_fraction": {"type": "regression", "value": 61.0, "unit": "%"}}
     if damage == "missing":
         del predictions["allHeads"]
     else:
@@ -289,12 +304,12 @@ def test_the_normal_key_heads_alone_are_not_a_normal_exam(monkeypatch, stored_by
         page = _drawn({"result": {"predictions": predictions}})
     else:
         data, page = _predict(monkeypatch, predictions)
-        assert data["structuredReport"]["noAbnormality"] is False
-    assert "Not assessed: some AI results could not be read" in page
+        assert data["structuredReport"] is None and data["reportNotAssessed"]["text"] == NOT_ASSESSED
+    assert AI_NOT_READ in page or NOT_ASSESSED["en"] in page
     assert not any(words in page for words in NORMAL_WORDS)
 
 
-@pytest.mark.parametrize("case", STORED + STORED_0_1_12, ids=lambda case: case["name"])
+@pytest.mark.parametrize("case", STORED + STORED_0_1_11 + STORED_0_1_12, ids=lambda case: case["name"])
 def test_every_stored_result_has_all_heads(case):
     assert isinstance(case["payload"]["result"]["predictions"]["allHeads"], dict)
 
@@ -315,7 +330,7 @@ def test_an_earlier_result_whose_report_code_fails_lists_the_ai_findings(monkeyp
     assert NOT_ASSESSED["en"] in page and "RV systolic dysfunction" in page and not any(w in page for w in NORMAL_WORDS)
 
 
-AGE_ONLY = {**_sr({}), "measurements": [{"site": "Unspecified", "measurement": "Subject Age", "value": 70.0, "unit": "a"}]}
+AGE_ONLY = sr_result([{"site": "Unspecified", "measurement": "Subject Age", "value": 70.0, "unit": "a"}])
 
 
 def _too_large():

@@ -1,223 +1,403 @@
-"""\"No significant abnormality" is said only of a result that was read in full. Every field of invented EchoAlign results,
-of the measurements sent with them and of the stored report is damaged in every way (report_mutations.py). No patient data."""
+"""\"No significant abnormality" is said only of a result that is normal and says so everywhere. The fields of invented
+EchoAlign results, of the measurements sent with them and of the stored report are damaged one, two and three at a time
+(report_mutations.py), and the page that is returned is compared with what the numbers of the result say. No patient data."""
 
+import copy
 import json
 
 import pytest
 
-from invented_heads import CFG, classification, every_head, ordinal, stored_predictions
-from report_mutations import (ABNORMAL, MISSING, damaged, every_damage, measured_irrelevant, measured_undetectable,
-                              measured_values, some_damages)
+import main
+from invented_heads import (CFG, CUTS, GRADES, KEY_HEADS, UNITS, classification, diagnosis_of, every_head, ordinal, predictions_of,
+                            regression, released, stored_predictions)
+from logic import CustomPredictionService
+from report_mutations import (ABNORMAL, MISSING, at, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,
+                              some_damages, sr_is_normal)
 from utils import echo_report as er
 
-REASSURING = ("No significant abnormality", "Aucune anomalie")
 RULES = {rule["key"]: rule for rule in CFG["aiRules"]["EchoAlign"]}
-SHOWN = {*RULES, *(spec["key"] for spec in CFG["aiDisplay"]["EchoAlign"]), "aortic_stenosis_grade", "transaortic_peak_velocity"}
 NOT_READ = "Not assessed: some AI results could not be read"
+USED = [key for key in every_head() if key != "heart_failure"]
 
 
-def result(normal=True):
-    return {"predictions": stored_predictions(normal), "diagnosis": "x", "modelRecommendations": {"en": "x", "fr": "x"}}
+def answer(measured=None, heads=None, normal=True):
+    """A stored result of this version: the data object of a JSON-mode prediction."""
+    predictions = predictions_of(heads or every_head(normal))
+    return json.loads(json.dumps({
+        "predictions": predictions, "diagnosis": diagnosis_of(predictions), "modelRecommendations": {"en": "x", "fr": "x"},
+        "structuredReport": CustomPredictionService.structured_report(predictions, measured), "reportNotAssessed": None}))
 
 
-def irrelevant(path, other):
-    """The fields of an EchoAlign result that the conclusion does not rest on; each one is proven by the test."""
-    if path[0] != "predictions" or len(path) > 1 and path[1] != "allHeads":
-        return True
-    absent = isinstance(other, str) and other == MISSING
-    return len(path) > 2 and path[2] not in SHOWN or len(path) == 3 and absent and path[2] not in RULES \
-        or path[-1] in ("expectedGrade", "gradeIndex") or path[-1] == "unit"
+def without_report(stored):
+    return {key: value for key, value in stored.items() if key not in ("structuredReport", "reportNotAssessed")}
 
 
-def echoalign(value, measured=None, **options):
-    return er.build_report("EchoAlign", value, measured, None, **options)
-
-
-def said(report):
-    return er.conclusion_lines(report, "en") + er.conclusion_lines(report, "fr")
-
-
-def reassures(report):
-    return report["noAbnormality"] is not False or any(words in line for line in said(report) for words in REASSURING)
-
-
-def shows_abnormal(report):
-    return any(row["flagged"] for s in report["sections"] for row in s["ai"]) or any(
-        s["notes"] or "Severe" in str(s.get("measuredGrade")) for s in report["sections"])
-
-
-def check(problems, count):
-    assert not problems, f"{len(problems)} of {count}, such as {problems[:12]}"
-
-
-def test_the_invented_exams():
-    assert echoalign(result(), measured_values())["noAbnormality"] is True
-    assert set(RULES) <= set(every_head()) and len(echoalign(result(False))["conclusion"]) > 15
-
-
-@pytest.mark.parametrize("with_sr", [False, True], ids=["AI alone", "AI and SR"])
-def test_property_a_damaged_result_is_never_a_normal_exam(with_sr):
-    base, abnormal, measured = result(), result(False), measured_values() if with_sr else None
-    whole, problems, count = said(echoalign(abnormal)), [], 0
-    for path, other, value in every_damage(base):
-        count += 1
-        try:
-            report = echoalign(value, measured)
-            if irrelevant(path, other):
-                fine = reassures(report) and said(echoalign(damaged(abnormal, path, other))) == whole
-            else:
-                fine = not reassures(report) and er.not_assessed("EchoAlign", value)["complete"] is False
-            fine = fine and not (reassures(report) and shows_abnormal(report))
-        except Exception as e:
-            fine = e = f"{type(e).__name__}: {e}"
-            problems.append((path, str(other)[:20], e))
-            continue
-        if not fine:
-            problems.append((path, str(other)[:20], "irrelevant" if irrelevant(path, other) else "said to be normal"))
-    print(f"\nEchoAlign, {'AI and SR' if with_sr else 'AI alone'}: {count} damaged results")
-    check(problems, count)
-
-
-def test_property_several_damaged_fields_are_never_a_normal_exam():
-    problems = []
-    for chosen, value in some_damages(result(), 4000, seed=926):
-        if not all(irrelevant(path, other) for path, other in chosen) and reassures(echoalign(value, measured_values())):
-            problems.append(chosen)
-    check(problems, 4000)
-
-
-def _page(payload):
-    import main
+def page(payload):
+    """What /inference/render-report returns: the page, or "refused" (422)."""
     try:
         return main._render_stored_result(payload)
     except main.ResultError:
         return "refused"
-    except Exception:  # the endpoint answers 422 as well
-        return "refused"
 
 
-def normal_page(page):
-    return any(words in page for words in REASSURING)
-
-
-def test_property_a_damaged_result_of_0_1_10_is_never_redrawn_as_normal():
-    """No stored report: /inference/render-report builds the page again with the wording of that time."""
-    payload = {"result": {"predictions": stored_predictions()}, "measured": measured_values()}
-    assert "No significant abnormality detected (measured + AI)" in _page(payload)
-    problems, count = [], 0
-    for path, other, value in every_damage(payload["result"]):
-        count += 1
-        if not irrelevant(path, other) and normal_page(_page({**payload, "result": value})):
-            problems.append((path, str(other)[:20]))
-    for path, other, value in every_damage(payload["measured"]):
-        count += 1
-        if not (measured_irrelevant(path, other) or measured_undetectable(path, other)) and normal_page(_page({**payload, "measured": value})):
-            problems.append((path, str(other)[:20]))
-    print(f"\nEchoAlign redrawn as 0.1.10: {count} damaged results")
-    check(problems, count)
-
-
-def stored_report(measured=None, normal=True):
-    from logic import CustomPredictionService
-    predictions = stored_predictions(normal)
-    report = CustomPredictionService.structured_report(predictions, measured)
-    return json.loads(json.dumps({"predictions": predictions, "structuredReport": report, "reportNotAssessed": None}))
-
-
-def text_only(path, other):
-    """What a stored report shows without resting its conclusion on it: titles, labels, values and notes as text, and a
-    row or a section that is not there any more."""
-    if path[0] != "sections":
-        return path[0] in ("model", "sex", "sexUnknown", "thresholdsVersion", "hasMeasured") or path[0] == "conclusion" and isinstance(other, list)
-    if len(path) in (2, 4) and isinstance(other, str) and other == MISSING:
-        return True
-    if len(path) < 3:
+def ai_is_normal(result, consistent_only=False):
+    """Whether the outputs are complete, equal to their copies and normal, calculated without the code of the report."""
+    try:
+        heads = result["predictions"]["allHeads"]
+        again = {}
+        for key in USED:
+            head = heads[key]
+            if key in GRADES:
+                chances = [head["probabilities"][grade] for grade in GRADES[key]]
+                if min(chances) < 0 or abs(sum(chances) - 1) > 3e-4 or len(head["probabilities"]) != len(chances):
+                    return False
+                again[key] = ordinal(key, chances=chances)
+            elif key in UNITS:
+                again[key] = regression(key, head["value"])
+                if isinstance(head["value"], bool) or abs(head["value"]) > 1e300:
+                    return False
+            else:
+                again[key] = classification(key, probability=head["probability"])
+                if isinstance(head["probability"], bool) or not 0 <= head["probability"] <= 1:
+                    return False
+            if set(head) != set(again[key]):
+                return False
+        whole = predictions_of({**again, "heart_failure": classification("heart_failure")})
+        stored = {key: value for key, value in result["predictions"].items() if key in ("summary", "keyHeads")}
+        clips = result["predictions"].get("clipsUsed", 1)
+        return (all(leaves_agree(heads[key], again[key]) for key in USED) and leaves_agree(stored, whole)
+                and all(key in heads for key in stored.get("keyHeads", {}) if key in USED)
+                and result.get("diagnosis", diagnosis_of(whole)) == diagnosis_of(whole)
+                and isinstance(clips, int) and not isinstance(clips, bool) and clips > 0
+                and not result["predictions"].get("skipReason") and (consistent_only or
+                all(again[key]["grade"] not in RULES[key]["positive"] for key in GRADES if key in RULES)
+                and again["aortic_stenosis_grade"]["grade"] in ("normal", "mild")
+                and not any(again[key]["called"] for key in RULES if RULES[key]["kind"] == "classification")
+                and 50 <= round(again["ejection_fraction"]["value"]) <= 100))
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
-    if path[2] in ("measured", "ai", "notes") and len(path) == 3:
-        return other == []
-    if path[2] in ("id", "title", "group"):
-        return True
-    if path[2] == "measuredGrade":
-        return len(path) == 3 and (other is None or other == MISSING) or path[-1] in ("basis", "avaNote") or "basis" in path
-    if path[2] == "asScreening":
-        return True
-    return path[-1] != "flagged"
+
+
+def check(problems, count, name):
+    print(f"\nEchoAlign, {name}: {count} damaged inputs, {len(problems)} wrong")
+    assert not problems, f"{len(problems)} of {count}, such as {[str(p)[:300] for p in problems[:8]]}"
+
+
+def run(name, cases, draw, allowed):
+    problems, count = [], 0
+    for changes, value in cases:
+        count += 1
+        if reassuring(draw(value)) and not allowed(value):
+            problems.append(changes)
+    check(problems, count, name)
+
+
+def test_the_invented_exams():
+    normal, abnormal = answer(), answer(normal=False)
+    assert ai_is_normal(normal) and not ai_is_normal(abnormal) and sr_is_normal(measured_values()) and not sr_is_normal(measured_values(**ABNORMAL))
+    assert reassuring(page({"result": normal})) and not reassuring(page({"result": abnormal}))
+    assert set(RULES) <= set(USED) and len(abnormal["structuredReport"]["conclusion"]) > 15
+    assert "No significant abnormality detected (measured + AI)" in page({"result": without_report(normal), "measured": measured_values()})
+
+
+# The damages of an input that has no stored report (0.1.10 and earlier) and of the prediction itself, on the final page.
+
+
+def draw_prediction(value):
+    said = {"diagnosis": value["diagnosis"]} if isinstance(value, dict) and "diagnosis" in value else {}
+    predictions = value.get("predictions") if isinstance(value, dict) else value
+    if not isinstance(predictions, dict):
+        return json.dumps(er.build_report("EchoAlign", value, None, None))
+    return CustomPredictionService.render_html(predictions, None, None, **said)
+
+
+@pytest.mark.parametrize("draw", [draw_prediction, lambda value: page({"result": value}),
+                                  lambda value: page({"result": value, "measured": measured_values()})],
+                         ids=["prediction", "redrawn as 0.1.10", "redrawn as 0.1.10 with an SR"])
+def test_property_one_damaged_field(draw):
+    base, twin = without_report(answer()), without_report(answer(normal=False))
+    # Up to 0.1.12 an output that the measured values overrule was a note in its section beside this sentence.
+    run("one field", every_damage(base, twin), draw, lambda value: ai_is_normal(value) or ai_is_normal(value, consistent_only=True)
+        and "discordant, the measured values prevail" in draw(value))
+
+
+def test_property_two_or_three_damaged_fields():
+    base, twin = without_report(answer()), without_report(answer(normal=False))
+    run("two or three fields", some_damages(base, twin, 12000, 9261), draw_prediction, ai_is_normal)
+    run("two or three fields, 0.1.10", some_damages(base, twin, 4000, 9262), lambda value: page({"result": value}), ai_is_normal)
+
+
+def copies_of(key):
+    """Every field that says the same as this output."""
+    heads = [("predictions", holder, key) for holder in ("allHeads", "keyHeads")]
+    fields = [(*head, name) for head in heads for name in every_head()[key] if name != "type"]
+    valve = key.replace("_grade", "")
+    stenosis = ("predictions", "summary", "aorticStenosis")
+    fields += {"aortic_stenosis_grade": [(*stenosis, name) for name in ("grade", "gradeProbabilities", "severeProbability")],
+               "aortic_stenosis_classification": [(*stenosis, name) for name in ("moderateOrSevereProbability", "moderateOrSevereCalled")],
+               "transaortic_peak_velocity": [(*stenosis, "avPeakVelocity")], "transaortic_mean_gradient": [(*stenosis, "meanGradient")],
+               "ejection_fraction": [("predictions", "summary", "ejectionFraction")]}.get(key, [("predictions", "summary", "regurgitation", valve)])
+    return [*fields, ("diagnosis",)]
+
+
+def test_property_the_copies_of_one_output_from_two_exams():
+    """Every way to have up to three fields of one output from an exam in which only this output is abnormal, and the
+    other way round: each field is one that the model can store."""
+    problems, count = [], 0
+    for key in USED:
+        changed = every_head(False)[key]
+        base, twin = without_report(answer()), without_report(answer(heads=every_head(**{key: changed})))
+        for first, second in ((base, twin), (twin, base)):
+            for changes, value in mixed(first, second, copies_of(key)):
+                count += 1
+                if reassuring(draw_prediction(value)) and not ai_is_normal(value):
+                    problems.append(changes)
+    check(problems, count, "copies of one output")
+
+
+# The measurements sent with a stored result.
+
+
+def test_property_damaged_measurements():
+    base, twin, result = measured_values(), measured_values(**ABNORMAL), without_report(answer())
+    run("measurements, one field", every_damage(base, twin), lambda value: page({"result": result, "measured": value}), sr_is_normal)
+    run("measurements, two or three", some_damages(base, twin, 4000, 9263), lambda value: page({"result": result, "measured": value}), sr_is_normal)
+
+
+# The stored report, of this version and of 0.1.12, whose sentence does not speak of a result that was overruled.
+
+
+def as_0_1_12(stored):
+    return {**stored, "structuredReport": {**stored["structuredReport"], "thresholdsVersion": "2026-12-25.1"}}
+
+
+def same_report(value, base):
+    """Whether the report still says what it said. Another sex, or another known version of the thresholds file, gives the
+    same report for this exam. A measured row that is absent is another complete SR: nothing in the report says otherwise."""
+    if not isinstance(value, dict) or set(value) != set(base):
+        return False
+    if not all(value[key] == base[key] for key in base if key not in ("sex", "sexUnknown", "thresholdsVersion", "sections")):
+        return False
+
+    def rows(report):
+        # The site is not on the page (its section and its label are). A volume that was not indexed is not graded, and the
+        # report does not store the body surface area: another volume is another complete SR.
+        return {section["id"]: [{key: part for key, part in row.items() if key != "site" and not (
+            key in ("value", "display") and row.get("measurement") == "Left Atrium Systolic Volume")} for row in section["measured"]]
+            for section in report["sections"]}
+
+    def others(report):
+        return [{key: part for key, part in section.items() if key != "measured"} for section in report["sections"]]
+
+    try:
+        return others(value) == others(base) and all(row in rows(base)[name] for name, found in rows(value).items() for row in found)
+    except (KeyError, TypeError):
+        return False
+
+
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+@pytest.mark.parametrize("with_sr", [False, True], ids=["AI alone", "AI and SR"])
+def test_property_a_damaged_stored_report(version, with_sr):
+    base = version(answer(measured_values() if with_sr else None))
+    twin = version(answer(measured_values(**ABNORMAL) if with_sr else None, normal=False))["structuredReport"]
+    report = base["structuredReport"]
+    assert reassuring(page({"result": base}))
+
+    def draw(value):
+        return page({"result": {**base, "structuredReport": value}})
+
+    run("stored report, one field", every_damage(report, twin), draw, lambda value: same_report(value, report))
+    run("stored report, two or three", some_damages(report, twin, 3000, 9264), draw, lambda value: same_report(value, report))
 
 
 @pytest.mark.parametrize("with_sr", [False, True], ids=["AI alone", "AI and SR"])
-def test_property_a_damaged_stored_report_is_never_drawn_as_normal(with_sr):
-    base = stored_report(measured_values() if with_sr else None)
-    assert normal_page(_page({"result": base}))
-    problems, count = [], 0
-    for path, other, report in every_damage(base["structuredReport"]):
-        count += 1
-        if normal_page(_page({"result": {**base, "structuredReport": report}})) and not text_only(path, other):
-            problems.append((path, str(other)[:20]))
-    print(f"\nEchoAlign stored report, {'AI and SR' if with_sr else 'AI alone'}: {count} damaged reports")
-    check(problems, count)
+def test_property_a_stored_report_and_its_result_damaged_together(with_sr):
+    """The whole stored answer: the outputs, their copies and the report. Reassuring only when the outputs still are normal."""
+    base, twin = answer(measured_values() if with_sr else None), answer(measured_values(**ABNORMAL) if with_sr else None, normal=False)
+    run("stored answer", some_damages(base, twin, 6000, 9265), lambda value: page({"result": value}), ai_is_normal)
 
 
 @pytest.mark.parametrize("change", [
-    lambda r: r.update(incompleteText={"en": "Incomplete report: x", "fr": "Rapport incomplet : x"}),
-    lambda r: r.update(aiSkipped={"code": "STUDY_TOO_LARGE", "reason": {"en": "x", "fr": "x"}}),
-    lambda r: r.update(conclusion=[{"line": {"en": "x", "fr": "x"}}]),
-    lambda r: r.update(conclusionSources={"measured": True, "ai": True}),
-    lambda r: r.update(noAbnormality=False), lambda r: r["sections"][0]["ai"][0].update(flagged=True),
-    lambda r: r["sections"][0]["notes"].append({"en": "x", "fr": "x"})],
-    ids=["incomplete", "skipped", "a finding", "other source", "not normal", "abnormal row", "discordant"])
-def test_a_stored_report_that_contradicts_itself_is_refused(change):
-    import main
-    stored = stored_report()
-    change(stored["structuredReport"])
-    with pytest.raises(main.ResultError):
-        main._render_stored_result({"result": stored})
+    {"text": {"en": "No significant abnormality detected (AI only)", "fr": "Aucune anomalie significative détectée (IA seule)"}},
+    {"aiFlagged": []}, {"aiFlagged": [{"en": "No significant abnormality detected", "fr": "x"}]}, {"text": {"en": "Normal", "fr": "Normal"}}])
+def test_what_takes_the_place_of_a_report_is_drawn_only_as_it_was_written(change):
+    stored = {**answer(normal=False), "structuredReport": None}
+    failed = er.not_assessed("EchoAlign", stored)
+    assert "Flagged by the AI" in page({"result": {**stored, "reportNotAssessed": failed}})
+    assert page({"result": {**stored, "reportNotAssessed": {**failed, **change}}}) == "refused"
 
 
-# ------------------------------------------------------------- the findings of the review, each with its own input
+# ------------------------------------------------------------- the findings of the reviews, each with its own input
 
 
-@pytest.mark.parametrize("grade", ["SEVERE", "3", "0", "?"])
-@pytest.mark.parametrize("probabilities", ["absent", None, {"normal": 1.0}, "own name"], ids=repr)
-def test_a_grade_that_the_output_does_not_have_is_not_read(grade, probabilities):
-    head = {"type": "ordinal", "grade": grade}
-    if probabilities != "absent":
-        head["probabilities"] = {grade: 1.0} if probabilities == "own name" else probabilities
-    report = echoalign({"predictions": {"allHeads": every_head(aortic_regurgitation_grade=head)}})
-    assert er.conclusion_lines(report, "en") == [NOT_READ]
+def report_of(heads, measured=None):
+    return er.build_report("EchoAlign", {"predictions": predictions_of(heads)}, measured, None)
 
 
-@pytest.mark.parametrize("key,head", [
-    ("rwma", {**classification(True), "probability": 1.5}), ("rwma", {**classification(True), "threshold": -0.2}),
-    ("aortic_regurgitation_grade", {**ordinal(RULES["aortic_regurgitation_grade"]["grades"], 4),
-                                    "probabilities": {"normal": 0, "trace": 0, "mild": 0, "moderate": -0.5, "severe": 2.0}})])
-def test_no_percentage_above_100_or_below_0(key, head):
-    lines = " ".join(said(echoalign({"predictions": {"allHeads": every_head(**{key: head})}})))
-    assert "150 %" not in lines and "-20 %" not in lines and "Incomplete report" in lines
-    assert "Regional wall motion abnormality (AI estimate" in lines or "Severe aortic regurgitation (AI estimate)" in lines
+@pytest.mark.parametrize("key", sorted(GRADES))
+def test_a_normal_grade_beside_severe_probabilities_is_not_read(key):
+    head = {**ordinal(key, len(GRADES[key]) - 1), "grade": GRADES[key][0], "gradeIndex": 0}
+    report = er.build_report("EchoAlign", {"predictions": {"allHeads": every_head(**{key: head})}}, None, None)
+    drawn = json.dumps(report)
+    assert er.conclusion_lines(report, "en") == [NOT_READ] and f'"{key}"' not in drawn
+    if key == "aortic_stenosis_grade":
+        screening = next(s["asScreening"] for s in report["sections"] if s["id"] == "av")
+        assert screening["pSevere"] is None and screening["grade"] is None
 
 
-@pytest.mark.parametrize("head", [{**classification(False), "probability": 0.9}, {**classification(True), "probability": 0.01}])
-def test_a_call_that_its_own_probability_contradicts_is_not_read(head):
-    assert not reassures(echoalign({"predictions": {"allHeads": every_head(rwma=head)}}))
+@pytest.mark.parametrize("field,other", [("gradeIndex", 3), ("expectedGrade", 2.9), ("grade", "severe"), ("gradeIndex", 0.0), ("gradeIndex", False)])
+def test_every_field_of_a_grade_agrees(field, other):
+    head = {**ordinal("aortic_regurgitation_grade"), field: other}
+    assert er.conclusion_lines(er.build_report("EchoAlign", {"predictions": {"allHeads": every_head(aortic_regurgitation_grade=head)}}), "en") == [NOT_READ]
 
 
-@pytest.mark.parametrize("key", sorted(RULES))
+@pytest.mark.parametrize("key", sorted(CUTS))
+def test_a_grade_at_its_cut_is_read(key):
+    """The model compares before it rounds: at a cut both grades are possible, and the stored one is right."""
+    for number, cut in enumerate(CUTS[key]):
+        for side in (0, 1):
+            low = min(int(cut), len(CUTS[key]) - 1)
+            chances = [0.0] * (len(CUTS[key]) + 1)
+            chances[low], chances[low + 1] = round(1 - (cut - low), 4), round(cut - low, 4)
+            head = {"type": "ordinal", "probabilities": dict(zip(GRADES[key], chances)), "expectedGrade": round(cut, 3),
+                    "grade": GRADES[key][number + side], "gradeIndex": number + side}
+            assert er._read_head(head, er._head_specs(CFG)[key]) is not None
+            assert er._read_head({**head, "grade": GRADES[key][number + side - 2], "gradeIndex": (number + side - 2) % len(GRADES[key])},
+                                 er._head_specs(CFG)[key]) is None
+
+
+@pytest.mark.parametrize("change", [{"called": False, "probability": 0.9}, {"called": True, "probability": 0.01}, {"threshold": 0.95}, {"called": 1},
+                                    {"probability": 1.5}, {"threshold": -0.2}])
+def test_a_call_that_its_probability_or_the_released_threshold_contradicts_is_not_read(change):
+    head = {**classification("rwma", change.get("called", False) is True), **change}
+    report = er.build_report("EchoAlign", {"predictions": {"allHeads": every_head(rwma=head)}}, None, None)
+    assert er.conclusion_lines(report, "en") == [NOT_READ] and "rwma" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("key", sorted(USED))
 def test_an_output_that_is_missing_is_not_a_normal_output(key):
     heads = every_head()
     del heads[key]
-    assert er.conclusion_lines(echoalign({"predictions": {"allHeads": heads}}), "en") == [NOT_READ]
+    assert er.conclusion_lines(er.build_report("EchoAlign", {"predictions": {"allHeads": heads}}), "en") == [NOT_READ]
 
 
-def test_a_stenosis_grade_that_the_classifier_does_not_call_is_not_called_normal():
-    """The grade is shown in the aortic valve section. The findings are those of the released classifier, as before."""
-    heads = every_head(aortic_stenosis_grade=ordinal(CFG["asScreening"]["grades"], 3))
-    report = echoalign({"predictions": {"allHeads": heads}})
+def test_a_stenosis_grade_that_the_classifier_does_not_call_is_highlighted_and_named():
+    """The findings are those of the released classifier, as before. The grade is marked where it is shown."""
+    predictions = stored_predictions(aortic_stenosis_grade=ordinal("aortic_stenosis_grade", 3))
+    report = CustomPredictionService.structured_report(predictions)
     assert report["conclusion"] == [] and er.conclusion_lines(report, "en") == [CFG["strings"]["abnormalNotRetained"]["en"]]
+    assert '<tr class="flag"><td>AS grade (released grade cuts)</td><td class="num">severe</td></tr>' in CustomPredictionService.render_html(predictions)
+
+
+def test_only_the_stenosis_grade_can_be_read():
+    report = er.build_report("EchoAlign", {"predictions": {"allHeads": {"aortic_stenosis_grade": ordinal("aortic_stenosis_grade", 3)}}})
+    assert er.conclusion_lines(report, "en") == ["Not assessed: this report could not interpret any result"] and not er.assessed(report)
+
+
+def test_percentages_stay_between_0_and_100():
+    chances = {"normal": 0.0, "trace": 0.0, "mild": 0.0, "moderate": 0.51, "severe": 0.51}
+    head = {"type": "ordinal", "probabilities": chances, "expectedGrade": 3.57, "grade": "severe", "gradeIndex": 4}
+    report = er.build_report("EchoAlign", {"predictions": {"allHeads": every_head(aortic_regurgitation_grade=head)}})
+    assert "102 %" not in json.dumps(report) and er.conclusion_lines(report, "en") == [NOT_READ]
+    rounded = dict(chances, moderate=0.0001, severe=1.0)  # what rounding to 4 decimals can give
+    head = {"type": "ordinal", "probabilities": rounded, "expectedGrade": 4.0, "grade": "severe", "gradeIndex": 4}
+    line = er.conclusion_lines(er.build_report("EchoAlign", {"predictions": {"allHeads": every_head(aortic_regurgitation_grade=head)}}))[0]
+    assert "P(moderate or severe) 100 %" in line
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s["ai"][0].update(probability=1.5, threshold=-0.2), lambda s: s["ai"][0].update(display="x"), lambda s: s["ai"][0].update(flagged=True),
+    lambda s: s["notes"].append({"en": "x", "fr": "x"}), lambda s: s["title"].update(en="x")], ids=["percent", "text", "flag", "note", "title"])
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+def test_a_section_that_differs_from_the_outputs_is_refused(change, version):
+    stored = version(answer())
+    change(stored["structuredReport"]["sections"][0])
+    assert page({"result": stored}) == "refused"
+
+
+@pytest.mark.parametrize("change", [{"pSevere": 1.5}, {"pAny": -0.2}, {"grade": "severe"}, {"moderateOrSevereCalled": True}, {"moderateOrSevereCalled": None}])
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+def test_a_screening_that_differs_from_the_outputs_is_refused(change, version):
+    stored = version(answer())
+    next(s for s in stored["structuredReport"]["sections"] if s["id"] == "av")["asScreening"].update(change)
+    assert page({"result": stored}) == "refused"
+
+
+@pytest.mark.parametrize("change", [
+    dict(incompleteText={"en": "Incomplete report: x", "fr": "Rapport incomplet : x"}),
+    dict(noAbnormality=False, incompleteText={"en": "Incomplete report: x", "fr": "x"},
+         noAbnormalityText={"en": "No significant abnormality detected (AI only).", "fr": "Aucune anomalie significative détectée (IA seule)."}),
+    dict(aiSkipped={"code": "STUDY_TOO_LARGE", "reason": {"en": "x", "fr": "x"}}), dict(conclusion=[{"line": {"en": "x", "fr": "x"}}]),
+    dict(conclusionSources={"measured": True, "ai": True}), dict(noAbnormality=False), dict(hasMeasured=True), dict(thresholdsVersion="2026-12-22.1"),
+    dict(noAbnormalityText={"en": "No significant  abnormality detected (AI only)", "fr": "x"})], ids=lambda change: " ".join(change))
+def test_a_stored_report_that_differs_from_its_result_is_refused(change):
+    stored = answer()
+    stored["structuredReport"].update(change)
+    assert page({"result": stored}) == "refused"
+
+
+def test_measured_values_that_contributed_are_there():
+    stored = answer(measured_values())
+    stored["structuredReport"]["hasMeasured"] = False
+    assert page({"result": stored}) == "refused"
+
+
+def test_a_part_of_the_outputs_is_not_a_normal_exam_of_0_1_10():
+    head = {"ejection_fraction": regression("ejection_fraction", 61.0)}
+    drawn = page({"result": {"predictions": {"summary": {}, "keyHeads": head, "allHeads": head}}})
+    assert not reassuring(drawn) and NOT_READ in drawn
+
+
+@pytest.mark.parametrize("measured", [{"ava": 0.7}, None], ids=["valve area", "age"])
+def test_a_study_that_was_not_run_is_normal_only_with_a_graded_value(measured):
+    from logic import skip_result
+    from report_mutations import sr_result
+    entry = ({"site": "Aortic Valve", "measurement": "Aortic Valve Area", "value": 0.7, "unit": "cm2"} if measured
+             else {"site": "Patient", "measurement": "Subject Age", "value": 70.0, "unit": ""})
+    predictions = skip_result("TEE_NOT_SUPPORTED", "transesophageal echo (TEE) is not supported")
+    for report in ({}, {"structuredReport": {"schema": er.SCHEMA, "conclusion": []}}):
+        drawn = page({"result": {"predictions": predictions, "diagnosis": predictions["skipMessage"], **report}, "measured": sr_result([entry])})
+        assert not reassuring(drawn) and "Not assessed: the AI model did not run" in drawn
+
+
+@pytest.mark.parametrize("change", [{"skipReason": "OTHER"}, {"skipReason": 7}, {"clipsUsed": 3}, {"allHeads": every_head()}, {"summary": {"ejectionFraction": 60}},
+                                    {"skipReason": None}], ids=lambda change: " ".join(change))
+def test_a_study_that_was_skipped_and_has_a_result_is_not_read(change):
+    from logic import skip_result
+    predictions = {**skip_result("TEE_NOT_SUPPORTED", "transesophageal echo (TEE) is not supported"), **change}
+    report = er.build_report("EchoAlign", {"predictions": predictions}, measured_values())
+    assert er.conclusion_lines(report, "en") == [NOT_READ] and report["conclusionSources"] == {"measured": True, "ai": False}
+
+
+def test_the_page_draws_no_text_of_a_skipped_result():
+    from logic import skip_result
+    predictions = {**skip_result("TEE_NOT_SUPPORTED", "x"), "skipMessage": "No significant abnormality detected"}
+    assert not reassuring(CustomPredictionService.render_html(predictions))
+
+
+def test_findings_of_an_earlier_report_that_the_redrawn_page_cannot_show_are_not_lost_in_silence():
+    """0.1.6 to 0.1.10 with an SR in the study: the page is built again without its values, which api-pacs does not send."""
+    stored = without_report(answer())
+    stored["structuredReport"] = {"schema": er.SCHEMA, "conclusion": [{"source": "measured", "line": {"en": "Severe aortic stenosis", "fr": "x"}}]}
+    drawn = page({"result": stored})
+    assert not reassuring(drawn) and "the measured values of the study were not read" in drawn
+    stored["structuredReport"]["conclusion"] = []
+    assert "No significant abnormality detected (measured + AI)" in page({"result": stored})
 
 
 def test_values_that_were_not_read_are_not_read_twice(monkeypatch):
-    from logic import CustomPredictionService
     calls = []
     monkeypatch.setattr(er, "build_report", lambda *args, **kwargs: calls.append(args) or 1 / 0)
     assert CustomPredictionService.structured_report(stored_predictions(), er.MEASURED_NOT_READ) is None and len(calls) == 1
     assert CustomPredictionService.structured_report(stored_predictions(), measured_values()) is None and len(calls) == 3
+
+
+def test_the_thresholds_file_has_the_cuts_of_the_released_heads():
+    specs = er._head_specs(CFG)
+    assert {key: specs[key]["cuts"] for key in CUTS} == CUTS and all(round(specs[key]["threshold"], 4) == released(key) for key in specs if key not in GRADES and key not in UNITS)
+    path = main.Path("/app/models/echoalign_private_heads.json") if hasattr(main, "Path") else __import__("pathlib").Path("/app/models/echoalign_private_heads.json")
+    if not path.exists():
+        pytest.skip("the released heads are in the image only")
+    heads = json.loads(path.read_text())
+    for key, spec in specs.items():
+        assert spec.get("cuts") == heads[key].get("cuts") and spec.get("threshold") == heads[key].get("threshold") and "boundary_thresholds" not in heads[key]

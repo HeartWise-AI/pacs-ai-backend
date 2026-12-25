@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from test_echo_report import binary_probabilities, m, measured_result, panecho_result  # noqa: E402
+from report_mutations import sr_result  # noqa: E402
+from test_echo_report import m, measured_result, panecho_result  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 from utils.echo_sr import build_result_from_datasets  # noqa: E402
 from utils.html_parser import HTMLParser  # noqa: E402
@@ -25,14 +26,12 @@ MEASURED_ONLY = {"en": "No significant abnormality detected (measured)",
                  "fr": "Aucune anomalie significative détectée (mesures)"}
 
 
-def _sr(*rows, summary=None):
-    tapse = next((row["value"] for row in rows if "TAPSE" in row["measurement"]), None)
-    summary = summary or ({"tapse": {"value": tapse, "unit": "cm"}} if tapse else None)
-    return {"schema": "echo-sr-measurements/1", "measurements": list(rows), "summary": summary or {}, "asGrading": None}
+def _sr(*rows):
+    return sr_result(list(rows))
 
 
-TAPSE = m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm")
-LVOT = m("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm")  # shown, no cut-off
+TAPSE = m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm", code="GEU-106-0030")
+LVOT = m("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm", code="G-038F")  # shown, no cut-off
 AGE = m("Unspecified", "Subject Age", 70.0, "a")  # patient data: not shown
 NO_VALUE = m("Left Ventricle", "Left Ventricular Ejection Fraction", None, "%")
 
@@ -122,13 +121,13 @@ def test_each_line_names_its_own_source_when_they_differ_by_structure():
     assert report["conclusionSources"] == {"measured": True, "ai": True}
 
 
-SKIPPED = {"predictions": {"skipReason": "NO_VIDEO_CLIPS"}}
+SKIPPED = {"predictions": {"skipReason": "NO_VIDEO_CLIPS", "skipMessage": "Not run: x", "clipsUsed": 0, "summary": {}, "keyHeads": {}, "allHeads": {}}}
 
 
 @pytest.mark.parametrize("measured,en,fr", [
     (None, "Not assessed: the AI model did not run (no usable video clips) and the study has no measured values",
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et l'étude n'a pas de valeurs mesurées"),
-    (_sr(NO_VALUE),  # the SR reader never writes an entry without a value
+    ({**_sr(), "measurements": [NO_VALUE]},  # the SR reader never writes an entry without a value
      "Not assessed: the AI model did not run (no usable video clips) and the measured values of the study were not read",
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et les valeurs mesurées de l'étude n'ont pas été lues"),
     (_sr(LVOT), "Not assessed: the AI model did not run (no usable video clips) and no measured value was graded in this report",
@@ -165,10 +164,7 @@ def test_findings_and_values_are_those_of_1_3_0():
     changed = set()
     for case in STORED:
         old = case["structuredReport"]
-        # The file has one of the yes/no probabilities; the model stores all of them.
-        yes_no = {**binary_probabilities(json.loads(case["result"]["diagnosis"])), **case["result"]["binaryProbabilities"]}
-        result = {**case["result"], "binaryProbabilities": yes_no}
-        new = json.loads(json.dumps(er.build_report("PanEcho", result, case["measured"], case["sex"])))
+        new = json.loads(json.dumps(er.build_report("PanEcho", case["result"], case["measured"], case["sex"])))
         for key in set(new) | set(old):
             assert key in wording or new[key] == old[key], (case["name"], key)
         if new["hasMeasured"] is not old["hasMeasured"]:
@@ -178,10 +174,8 @@ def test_findings_and_values_are_those_of_1_3_0():
             if a != b:
                 changed.add((case["name"], a["line"]["en"], b["line"]["en"]))
     line = "Left ventricle — Moderate or severe LV dilation (AI estimate, {} %)"
-    motion = "Left ventricle — Regional wall motion abnormality (AI estimate{})"  # its probability is added above
     assert changed == {("normal, patient data only", "hasMeasured"),
-                       ("graded AI finding, no measurement", line.format(73), line.format(38)),
-                       ("AI finding, no measurement", motion.format(""), motion.format(", 100 %"))}
+                       ("graded AI finding, no measurement", line.format(73), line.format(38))}
 
 
 def test_the_version_is_the_same_in_the_manifest_and_the_facts():
