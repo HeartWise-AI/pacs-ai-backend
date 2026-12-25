@@ -35,7 +35,7 @@ screening cut-offs, chosen on the validation set (below), fall at 23 and 33:
   scale. **Never compare either with `syntax.value`.**
 - `syntax.numberCategory` and `numberCategoryIndex` give the category of the score shown in the words of 6.1.0 ("Low (1-22)"). It is
   the category of `band`.
-- "Zero" is the category of a score under 0.5. **It does not mean that there is no lesion**: 16 of the 146 such test results had a
+- "Zero" is the stored category of a score under 0.5; the page shows the badge of Low instead. **It does not mean that there is no lesion**: 16 of the 146 such test results had a
   reference above 0, up to 9.5 points. The sentence is that of every negative result, "SYNTAX score under 23. Estimated score: 0."
 - The diagnosis, the summary and the page give the class first, then the score, then how often such a result was wrong on the test set.
 - `predictions.totalSource.method` is `left + right, scaled to the screening cut-offs`. `modelHeads` keeps the three unrounded head

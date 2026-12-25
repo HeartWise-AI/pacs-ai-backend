@@ -165,7 +165,7 @@ def test_every_surface_gives_the_class_then_the_score(service, left, right, inde
     assert recommendations["en"] == f"<strong>{english}</strong> {endings[0]}"
     assert recommendations["fr"] == f"<strong>{french}</strong> {endings[1]}"
     shown = f"{values['syntax']['value']:.1f}"
-    for page, number, band, text in zip(_pages(stored), (shown, shown.replace(".", ",")), (BANDS[index], BANDS_FR[index]),
+    for page, number, band, text in zip(_pages(stored), (shown, shown.replace(".", ",")), (BANDS[max(1, index)], BANDS_FR[max(1, index)]),
                                         (recommendations["en"], recommendations["fr"])):
         assert f'<div class="val">{number}</div>' in page and f'<span class="badge">{band}</span>' in page
         assert f"background:{COLOURS[index]};}}" in page
@@ -180,7 +180,8 @@ def test_the_scale_of_the_model_stays_out_of_the_sentences(service, case):
             assert number not in text
     for page in _pages(stored):  # only in the method note
         before = page.split('<div class="sum"')[0]
-        assert not re.search(r"16[.,]18|26[.,]38", before) and re.search(r"16[.,]18 (and|et) 26[.,]38", page)
+        assert not re.search(r"16[.,]18|26[.,]38", before) and re.search(r"(on the model's own sum:|sur la somme propre du modèle :) 16[.,]18 (and|et) 26[.,]38", page)
+        assert len(re.findall(r"16[.,]18", page)) == len(re.findall(r"26[.,]38", page)) == 1
 
 
 def test_the_stored_fields(service):
@@ -209,26 +210,26 @@ def test_the_page_explains_the_number_and_the_class(service):
     english, french = (page.replace(".<br>", ". ") for page in _pages(_stored(service, 12.8, 4.4)))
     assert "Total = left + right: 17.9 + 6.1 = 24.0<" in english
     assert "Total = gauche + droite : 17,9 + 6,1 = 24,0<" in french
-    assert ("The score shown is the model's estimate, scaled so that the model's screening cut-offs (16.18 and 26.38) fall at 23 and "
-            "33; the model's unscaled sum is stored as modelSum. Both cut-offs come from the validation set: 16.18 was matched to "
-            "the model's earlier screening cut-off, and 26.38 has the highest Matthews correlation, on only 18 studies with a "
+    assert ("The screening cut-offs are on the model's own sum: 16.18 and 26.38. The score shown is that sum, scaled so that they "
+            "fall at 23 and 33; the unscaled sum is stored as modelSum. Both cut-offs come from the validation set: the first was "
+            "matched to the model's earlier screening cut-off, and the second has the highest Matthews correlation, on only 18 studies with a "
             "reference of 33 or more. The decision to use them was taken after test results had been seen. "
             "On the test set (496 studies), the mean absolute error of the score shown is 4.27 points, against 3.54 before scaling "
             "(MHI: 5.56 against 4.52). Results shown from 23 to 32 were 7.9 points above the reference on average (MHI: 8.8), "
-            "those of 33 or more 4.9 above, and those under 23 0.6 above. "
+            "those of 33 or more 4.9 above, and those under 23 0.6 above. An estimated score of 0 does not mean no lesion: 16 of 146 results shown under 0.5 had a reference above 0, up to 9.5. "
             "SYNTAX score 23 or more: sensitivity 89% (47/53), negative predictive value 98% (394/400), positive predictive "
             "value 49% (47/96), and 38% (15/40) in the MHI test studies alone. Of the results from 23 to 32, only 17 of 59 had a "
             "reference of 23 or more (MHI: 7 of 30). "
             "SYNTAX score 33 or more: sensitivity 82% (18/22), negative predictive value 99% (455/459), positive predictive "
             "value 49% (18/37), and 50% (5/10) in the MHI test studies alone. ") in english
-    assert ("Le score affiché est l'estimation du modèle, mise à l'échelle pour que les seuils de dépistage du modèle (16,18 et "
-            "26,38) tombent à 23 et à 33 ; la somme du modèle avant mise à l'échelle est conservée sous modelSum. Les deux seuils "
-            "viennent de l'ensemble de validation : 16,18 a été apparié au seuil de dépistage précédent du modèle, et 26,38 a la "
+    assert ("Les seuils de dépistage portent sur la somme propre du modèle : 16,18 et 26,38. Le score affiché est cette somme, mise "
+            "à l'échelle pour qu'ils tombent à 23 et à 33 ; la somme avant mise à l'échelle est conservée sous modelSum. Les deux "
+            "seuils viennent de l'ensemble de validation : le premier a été apparié au seuil de dépistage précédent du modèle, et le second a la "
             "corrélation de Matthews la plus élevée, sur seulement 18 examens avec une référence de 33 ou plus. La décision de "
             "les utiliser a été prise après avoir vu des résultats du test. "
             "Dans le test (496 examens), l'erreur absolue moyenne du score affiché est de 4,27 points, contre 3,54 avant mise à "
             "l'échelle (ICM : 5,56 contre 4,52). Les résultats affichés de 23 à 32 dépassaient la référence de 7,9 points en "
-            "moyenne (ICM : 8,8), ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6. "
+            "moyenne (ICM : 8,8), ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6. Un score estimé de 0 ne veut pas dire absence de lésion : 16 résultats sur 146 affichés sous 0,5 avaient une référence au-dessus de 0, jusqu'à 9,5. "
             "Score SYNTAX de 23 ou plus : sensibilité 89\u00a0% (47/53), valeur prédictive négative 98\u00a0% (394/400), valeur "
             "prédictive positive 49\u00a0% (47/96), et 38\u00a0% (15/40) dans les seuls examens de test de l'ICM. Parmi les "
             "résultats de 23 à 32, seulement 17 sur 59 avaient une référence de 23 ou plus (ICM : 7 sur 30). "
@@ -420,6 +421,18 @@ def test_the_samples_of_the_contract_are_what_the_model_writes(service, name, ow
     stored = (ROOT / "tests" / "fixtures" / "reports_6.2.0" / f"{name}.json").read_bytes()
     assert json.dumps(result, ensure_ascii=False, indent=1).encode("utf-8") == stored
     assert CustomPredictionService.report_html(json.loads(stored)) == service._render_html(preds, service._recommendations(preds))
+
+
+def test_the_page_of_a_zero_result_has_the_badge_of_low(service):
+    """The stored category stays "Zero"; the page never shows it as a badge."""
+    for total in (0.0, 0.1, 0.3):
+        stored = _stored(service, total)
+        assert stored["predictions"]["syntax"]["band"] == "Zero" and stored["predictions"]["syntax"]["bandIndex"] == 0
+        low = _pages(_stored(service, 12.0))
+        for page, other, badge in zip(_pages(stored), low, ("Low (under 23)", "Faible (moins de 23)")):
+            assert f'<span class="badge">{badge}</span>' in page
+            assert re.findall(r"\.badge.*", page) == re.findall(r"\.badge.*", other)
+            assert not re.search(r">(Zero|Nul)<", page)
 
 
 def test_no_text_says_that_there_is_no_lesion(service):

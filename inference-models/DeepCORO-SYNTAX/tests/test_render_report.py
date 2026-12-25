@@ -194,7 +194,7 @@ FROM_23, FROM_33 = "Intermediate (23–32), flagged by the model, to verify", "H
 
 
 @pytest.mark.parametrize("score, badge, color", [
-    (0.0, "Zero", "#27ae60"), (0.3, "Zero", "#27ae60"), (0.5, LOW, "#27ae60"), (16.18 - 1e-6, LOW, "#27ae60"),
+    (0.0, LOW, "#27ae60"), (0.3, LOW, "#27ae60"), (0.5, LOW, "#27ae60"), (16.18 - 1e-6, LOW, "#27ae60"),
     (16.18, FROM_23, "#e67e22"), (23.0, FROM_23, "#e67e22"), (26.38 - 1e-6, FROM_23, "#e67e22"),
     (26.38, FROM_33, "#c0392b"), (61.2, FROM_33, "#c0392b"),
 ])

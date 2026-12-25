@@ -33,7 +33,7 @@ Sides: `left = round(value × modelLeft / modelSum, 1)`, `right = value − left
 | 2 | Intermediate (23–32), flagged by the model, to verify | Intermédiaire (23 à 32), signalé par le modèle, à vérifier | Intermediate (23-32) |
 | 3 | High (33 or more), flagged by the model, to verify | Élevé (33 ou plus), signalé par le modèle, à vérifier | High (>=33) |
 
-`23–32` has an en dash (U+2013). `bandIndex` 0 means `value` under 0.5; the call is then `negative`. **"Zero" is the category of the number. It does not mean that there is no lesion**: 16 of 146 such test results had a reference above 0, up to 9.5 points. Do not write "no lesion" or "normal".
+`23–32` has an en dash (U+2013). `bandIndex` 0 means `value` under 0.5; the call is then `negative`. **"Zero" is the category of the number. It does not mean that there is no lesion**: 16 of 146 such test results had a reference above 0, up to 9.5 points. Do not write "no lesion" or "normal". The model's page shows such a result with the badge and colour of Low ("Low (under 23)" / « Faible (moins de 23) »); the stored fields keep "Zero".
 
 ### The sentence
 
