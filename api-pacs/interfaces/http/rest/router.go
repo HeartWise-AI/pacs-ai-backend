@@ -11,15 +11,19 @@ package rest
 
 import (
 	"api-pacs/internal/logredact"
+	"context"
+	"errors"
 	"expvar"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +35,8 @@ import (
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	accessEntity "api-pacs/module/access/domain/entity"
+	orchestratorEntity "api-pacs/module/orchestrator/domain/entity"
+	orchestratorREST "api-pacs/module/orchestrator/interfaces/http/rest"
 	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
 	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
 )
@@ -41,7 +47,10 @@ type ChiRouterInterface interface {
 	Serve(port int)
 }
 
-type router struct{}
+type router struct {
+	// chatStreams holds the open chat sockets, closed when the server stops.
+	chatStreams *orchestratorREST.ChatStreams
+}
 
 type inferenceWorklistHandlers struct {
 	getStatuses        http.HandlerFunc
@@ -110,6 +119,25 @@ type chatFeedbackHandlers struct {
 func mountChatFeedbackRoutes(r chi.Router, vote func(http.Handler) http.Handler, handlers chatFeedbackHandlers) {
 	r.With(vote).Put("/threads/{threadID}/messages/{messageID}/feedback", handlers.submit)
 	r.With(vote).Delete("/threads/{threadID}/messages/{messageID}/feedback", handlers.remove)
+}
+
+type chatStreamHandlers struct {
+	stream     http.Handler
+	getTurn    http.HandlerFunc
+	cancelTurn http.HandlerFunc
+}
+
+// mountChatStreamRoutes exposes chat turns and their event socket. It mounts
+// nothing unless CHAT_STREAMING_ENABLED is true: the routes answer 404. The
+// socket route applies the same two guards itself, because a browser can send
+// its session only in the first frame. See docs/chat-streaming.md.
+func mountChatStreamRoutes(r chi.Router, authenticate, acceptPolicy func(http.Handler) http.Handler, handlers chatStreamHandlers) {
+	if !orchestratorEntity.ChatStreamingEnabled() {
+		return
+	}
+	r.Method(http.MethodGet, "/threads/{threadID}/stream", handlers.stream)
+	r.With(authenticate, acceptPolicy).Get("/threads/{threadID}/turns/{turnID}", handlers.getTurn)
+	r.With(authenticate, acceptPolicy).Post("/threads/{threadID}/turns/{turnID}/cancel", handlers.cancelTurn)
 }
 
 type chatFeedbackAdminHandlers struct {
@@ -372,6 +400,10 @@ func (router *router) InitRouter() *chi.Mux {
 	userQueryController := interfaces.ServiceContainer().RegisterUserRESTQueryController()
 	accessController := interfaces.ServiceContainer().RegisterAccessRESTController()
 	orthancUploadController := interfaces.ServiceContainer().RegisterOrthancUploadController()
+
+	router.chatStreams = orchestratorREST.NewChatStreams(orchestratorController.OrchestratorServiceInterface, func(next http.Handler) http.Handler {
+		return iamMiddleware.TokenSessionAuthGuard(iamMiddleware.PolicyAcceptanceGuard(next))
+	}, iamMiddleware.SessionEnded, orchestratorREST.ChatStreamConfigFromEnvironment())
 
 	// create router
 	r := chi.NewRouter()
@@ -638,6 +670,11 @@ func (router *router) InitRouter() *chi.Mux {
 
 			// orchestrator module
 			r.Route("/orchestrator", func(r chi.Router) {
+				mountChatStreamRoutes(r, iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard, chatStreamHandlers{
+					stream:     router.chatStreams,
+					getTurn:    orchestratorController.GetChatTurn,
+					cancelTurn: orchestratorController.CancelChatTurn,
+				})
 				r.Group(func(r chi.Router) {
 					r.Use(iamMiddleware.TokenSessionAuthGuard)
 					r.Use(iamMiddleware.PolicyAcceptanceGuard)
@@ -842,10 +879,38 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
+	stopped := make(chan struct{})
+	if orchestratorEntity.ChatStreamingEnabled() {
+		// Tell the chat clients to reconnect before the process ends. Without
+		// chat streaming a signal ends the process at once, as before.
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
+		go func() {
+			<-signals
+			stopServer(server, router.chatStreams)
+			close(stopped)
+		}()
+	}
 	err := server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		<-stopped
+		return
+	}
 	if err != nil {
 		log.Fatalf("[SERVER] REST server failed %v", err)
 	}
+}
+
+// chatStreamStopTimeout stays below the 10 s Docker waits before killing.
+const chatStreamStopTimeout = 5 * time.Second
+
+// stopServer closes the chat sockets (1012: reconnect and resume), then the
+// server. Other requests in flight are cut, as they are without a signal handler.
+func stopServer(server *http.Server, streams *orchestratorREST.ChatStreams) {
+	ctx, cancel := context.WithTimeout(context.Background(), chatStreamStopTimeout)
+	defer cancel()
+	streams.Shutdown(ctx)
+	_ = server.Close()
 }
 
 const (

@@ -7,6 +7,7 @@ require (
 	firebase.google.com/go/v4 v4.14.0
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/afex/hystrix-go v0.0.0-20180502004556-fa1af6a1f4f5
+	github.com/coder/websocket v1.8.17
 	github.com/containerd/errdefs v1.0.0
 	github.com/distribution/reference v0.6.0
 	github.com/docker/distribution v2.8.3+incompatible

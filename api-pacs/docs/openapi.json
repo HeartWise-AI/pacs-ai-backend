@@ -5799,6 +5799,321 @@
         }
       }
     },
+    "/orchestrator/threads/{threadID}/chat": {
+      "post": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Send a question to a chat thread",
+        "description": "Without turn_id the response is the answer, once it is written. With turn_id, and while CHAT_STREAMING_ENABLED is true, the question becomes a turn: the response comes at once and the answer is followed on GET /orchestrator/threads/{threadID}/stream. Sending the same turn_id again returns the state of the same turn and never asks twice. An older chat service ignores turn_id: the response is then 200 with the answer and no turn_id in data.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "image_data": {
+                    "type": "string"
+                  },
+                  "image_type": {
+                    "type": "string"
+                  },
+                  "turn_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Lowercase UUID made by the client, one per question."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer (no turn_id), or the state of a turn that was already started"
+          },
+          "202": {
+            "description": "The turn was started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or turn_id"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "404": {
+            "description": "With turn_id: no such conversation for this user and workspace; errorCode chat_turn_not_found"
+          },
+          "409": {
+            "description": "The previous answer in this chat is not finished; errorCode chat_turn_in_progress. With turn_id, data may hold the reason (code) and the turn that runs (turn_id)."
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "With turn_id: refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/turns/{turnID}": {
+      "get": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Get the state of a chat turn",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. For a client that lost the event socket.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          },
+          {
+            "name": "turnID",
+            "in": "path",
+            "required": true,
+            "description": "The turn_id the client made for the question.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the turn: the chat service's JSON, unchanged, in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The thread ID or turn ID is invalid"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "404": {
+            "description": "No such conversation or turn for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/turns/{turnID}/cancel": {
+      "post": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Stop a chat turn",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. Closing the event socket does not stop a turn; this does.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          },
+          {
+            "name": "turnID",
+            "in": "path",
+            "required": true,
+            "description": "The turn_id the client made for the question.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the turn: the chat service's JSON, unchanged, in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The thread ID or turn ID is invalid"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "404": {
+            "description": "No such conversation or turn for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/stream": {
+      "get": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Event socket of a chat thread (WebSocket)",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. First frame from a browser, within 5 s: {\"type\":\"auth\",\"token\":\"<session token>\"}; a client that can send the Authorization header uses that instead. Then {\"type\":\"resume\",\"turn_id\":\"…\",\"after\":<last seq received, 0 for all>}. Client frames are at most 4 KiB, server frames at most 2 MiB. Close codes: 4400 bad message, 4401 not signed in, 4403 not allowed, 4404 no such conversation or turn, 4409 another turn runs (the reason is its turn_id), 4429 too many connections or rate limit, 1009 server frame too large, 1012 reconnect and resume. HTTP refusals below come before the upgrade; those about the session need the header.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Upgraded to a WebSocket"
+          },
+          "400": {
+            "description": "The thread ID is invalid"
+          },
+          "401": {
+            "description": "The session in the header is not valid"
+          },
+          "403": {
+            "description": "The Origin is missing or not allowed"
+          },
+          "404": {
+            "description": "No such conversation for this user and workspace, or chat streaming is off"
+          },
+          "426": {
+            "description": "Not a WebSocket request"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
+          "429": {
+            "description": "Too many open sockets, or rate limit of the chat service"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The server is restarting or has too many sockets waiting for sign-in"
+          }
+        }
+      }
+    },
     "/orchestrator/threads/{threadID}/chat/progress": {
       "get": {
         "tags": ["orchestrator"],
@@ -6326,6 +6641,29 @@
           "frozenAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ChatTurnState": {
+        "type": "object",
+        "description": "Fields of the chat service, passed through; status is running, done, error or unknown.",
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "user_message_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Id of the stored answer, known from the start."
           }
         }
       },

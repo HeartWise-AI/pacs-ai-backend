@@ -247,6 +247,16 @@ func (middleware *IAMMiddleware) TokenSessionAuthGuard(next http.Handler) http.H
 	})
 }
 
+// SessionEnded reports whether the session of an authenticated context has been
+// revoked or has expired since. A long-lived connection asks this from time to
+// time; unlike the guard it does not slide the expiry, so an open socket never
+// keeps a session alive. A session store that cannot answer ends nothing.
+func (middleware *IAMMiddleware) SessionEnded(ctx context.Context) bool {
+	sessionToken, _ := ctx.Value(types.BearerTokenCtx).(string)
+	_, err := middleware.IAMQueryServiceInterface.GetSessionToken(ctx, sessionToken)
+	return err != nil && (err.Error() == apiError.MissingRecord || err.Error() == apiError.UnauthorizedAccess)
+}
+
 func writeAccessUnavailable(w http.ResponseWriter) {
 	response := viewmodels.HTTPResponseVM{
 		Status: http.StatusServiceUnavailable, Success: false,
