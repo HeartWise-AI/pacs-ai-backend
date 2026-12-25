@@ -19,6 +19,7 @@ on:
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
       - "scripts/tests/test_coronary_report_copies.py"
+      - "scripts/tests/test_private_log_copies.py"
       - "scripts/tests/test_ensure_release_disk_space.py"
       - "scripts/ensure-release-disk-space.py"
       - "scripts/deploy-model.sh"
@@ -55,6 +56,7 @@ on:
       - "scripts/tests/test_validate_catalog_recovery.py"
       - "scripts/tests/test_dicom_pixels.py"
       - "scripts/tests/test_coronary_report_copies.py"
+      - "scripts/tests/test_private_log_copies.py"
       - "scripts/tests/test_ensure_release_disk_space.py"
       - "scripts/ensure-release-disk-space.py"
       - "scripts/deploy-model.sh"
@@ -99,6 +101,7 @@ jobs:
           scripts.tests.test_validate_catalog_recovery
           scripts.tests.test_dicom_pixels
           scripts.tests.test_coronary_report_copies
+          scripts.tests.test_private_log_copies
           scripts.tests.test_runtime_model_version
           scripts.tests.test_ensure_release_disk_space
           scripts.tests.test_report_chain

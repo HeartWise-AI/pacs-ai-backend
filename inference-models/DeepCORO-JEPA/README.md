@@ -63,8 +63,8 @@ The served weights are the ones exported from the checkpoint of that training ru
   hover text of its "–" in the segment detail starts with the flag, and the label "Tronc commun · signalée" is clear of the next one.
 - **Model facts:** the drawing served now and the one kept for results without a final reading are described apart.
 - **Container log** (`utils/private_log.py`, which covers the whole process): an error is logged by its type and place, without its text,
-  which could repeat a DICOM value. The same holds for a warning of any library, a log record that does not come from this code or
-  from uvicorn, and an error nothing caught. The access log of uvicorn has no query string, and nginx keeps none. The tests
+  which could repeat a DICOM value. The same holds for a warning, every log record except the constant messages of uvicorn, and an
+  error nothing caught. The access log of uvicorn has the method, the known route and the status; nginx logs no request. The tests
   (`tests/test_private_logs.py`, `../tests/private_log_suite.py`) run every path with invented identifiers, also in a served process,
   and look for them in the output.
 - **Error answers** carry a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the

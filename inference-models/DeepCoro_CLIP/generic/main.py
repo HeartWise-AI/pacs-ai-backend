@@ -6,6 +6,8 @@ import os
 import signal
 from datetime import datetime, timezone
 
+from utils.private_log import error_kind, install_private_errors  # before any library: it covers their import
+
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
@@ -26,7 +28,6 @@ from utils.model_lifecycle import (
     install_model_lifecycle_routes,
     records_model_activity,
 )
-from utils.private_log import error_kind, install_private_errors
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 
 root_path = os.getcwd()

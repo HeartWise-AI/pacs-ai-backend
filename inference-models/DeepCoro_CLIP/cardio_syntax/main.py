@@ -5,6 +5,8 @@ import os
 import signal
 from datetime import datetime, timezone
 
+from utils.private_log import error_kind, install_private_errors  # before any library: it covers their import
+
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
@@ -14,7 +16,6 @@ from utils.model_lifecycle import (
     install_model_lifecycle_routes,
     records_model_activity,
 )
-from utils.private_log import error_kind, install_private_errors
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse,

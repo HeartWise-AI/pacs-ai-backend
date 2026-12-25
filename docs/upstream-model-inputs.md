@@ -54,7 +54,7 @@ When the selected model has `upstreamInputs`:
    and is scored as missing; a later version may offer "Run it").
 3. On open and on every picker change, call **derive-inputs** (section 3) with the chosen job ids and
    pre-fill the role's fields with `fields[id].value`, marked "from <label> <version>". When the field has
-   `display` (`{en, fr}`, e.g. "Yes (probability 0.63)", "17 segments: 3 severe, 1 flagged by the model (to verify); sum 3.6"), the
+   `display` (`{en, fr}`, e.g. "Yes (probability 0.63)", "3 severe, 1 possible of 17 segments, sum 3.6"), the
    chip shows that text. A field whose `sameForAllModels` is false shows `columns` (AKI / MACE-HF values)
    as a hint.
 4. The user may type over a pre-filled value; a typed value wins. Keep track: send a field only when the
@@ -102,7 +102,6 @@ When the selected model has `upstreamInputs`:
   `stenosis_possible` from JEPA's `display_state`, `calcif_segments_{aki,macehf}`); the models read the
   continuous values (probabilities and sums). From angiogram 1.2.3 `stenosis_possible` is shown as "N flagged by the
   model (to verify)", and `aiInputs.wording` is `"flagged"` when it is not 0; a result without it keeps "N possible".
-  A 1.2.2 container answers 422 to a result with `aiInputs.wording`: after a rollback to 1.2.2, run those studies again.
 - `/inference/render-report` regenerates a stored result and refuses one it would not have written, so a
   stored `aiInputs` cannot inject values into a report.
 

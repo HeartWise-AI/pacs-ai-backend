@@ -96,8 +96,8 @@ result and open each other's.
 ## Container log
 
 The log has counts, shapes, the labels of the run filter and the type and place of an error or a warning, never its text, a DICOM value,
-a UID or a part of the request. `utils/private_log.py` does this for the whole process, libraries included; the access log has no
-query string. `tests/test_private_logs.py` and
+a UID or a part of the request. `utils/private_log.py` does this for the whole process, libraries included; the access log has
+the method, the known route and the status. `tests/test_private_logs.py` and
 `../../tests/private_log_suite.py` (shared with the other models that use it) run every path with invented identifiers, also in a served
 process, and look for them in both. Runs are numbered in the order received by the filter, then in time order among the runs it kept.
 
@@ -106,9 +106,12 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
 
 ## Changelog
 
-- 1.2.3: the JSON result, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page and the log change.
+- 1.2.3: the JSON result of a prediction, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page, the log and the
+  answers on an error change.
   - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.
-  - Warnings and log records of libraries are printed without their text, and the access log without the query string.
+  - Warnings and log records of libraries are printed without their text; the access log has the method, the known route and the status, and nginx logs no request.
+  - An error while the text of a result is written answers 500 `PROCESSING_ERROR`; it was a result to show with "Error in _get_diagnosis" or
+    "Error in _get_recommendations" in place of the text. `seriesInstanceImages: null` in JSON mode answers as an empty request does.
   - HTML mode skips an instance it cannot read, as JSON mode does (500 for the whole study before), and answers a request without images.
   - Error answers: a fixed message with the type of the error, no longer its text; a request of another shape is answered 422
     `INVALID_REQUEST` instead of the default answer, which repeats the values sent; an unsupported output mode is answered 400 (500 before).

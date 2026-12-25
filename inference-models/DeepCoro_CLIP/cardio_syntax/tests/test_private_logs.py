@@ -90,15 +90,33 @@ def test_an_error_that_quotes_a_value(client, service, logged, where, said, mode
 @BOTH_MODES
 @pytest.mark.parametrize("where, said, status", [
     ("process_dicom_to_video", "Error in process_dicom_to_video for run 1 of 1: ValueError", 200),
-    ("_get_diagnosis", "Error in _get_diagnosis: ValueError", 200), ("_get_recommendations", "Error in _get_recommendations: ValueError", 200),
-    ("_get_dataset_normalization_stats", "Inference failed: ValueError", 200),
-    ("_process_predictions", "Error in _process_predictions: ValueError", 200)])
+    ("_get_diagnosis", "output: ValueError", 500), ("_get_recommendations", "output: ValueError", 500),
+    ("_get_dataset_normalization_stats", "Inference failed: ValueError", 500), ("_run_inference", "output: ValueError", 500),
+    ("_process_predictions", "output: ValueError", 500)])
 def test_an_error_of_a_step_that_quotes_a_value(client, service, logged, where, said, status, mode):
     service.setattr(CustomPredictionService, where, leak)
-    assert predict(client, run_dicom(), mode=mode).status_code == status
+    answer = predict(client, run_dicom(), mode=mode)
+    assert answer.status_code == status and answer.json()["success"] is (status == 200)
+    assert status == 200 or answer.json()["errorCode"] == "PROCESSING_ERROR"  # never a result with an error in place of its text
     text = logged()
     assert said in text, text
     assert_private(text)
+
+
+@BOTH_MODES
+def test_an_error_of_the_network_is_a_failed_prediction(client, service, logged, mode):
+    """1.1.3 answered 200: in JSON mode a result to show, "Error in _process_predictions"; in HTML mode "No video could be extracted"."""
+    service.setattr(Network, "__call__", leak)
+    answer = predict(client, run_dicom(), mode=mode)
+    assert (answer.status_code, answer.json()["errorCode"]) == (500, "PROCESSING_ERROR")
+    assert_private(logged() + answer.text)
+
+
+@BOTH_MODES
+def test_a_page_that_cannot_be_drawn_is_a_failed_prediction(client, service, logged, mode):
+    service.setattr(logic.HTMLParser, "generate_detection_results", leak)
+    assert predict(client, run_dicom(), mode=mode).status_code == (500 if mode == "HTML" else 200)
+    assert_private(logged())
 
 
 @pytest.fixture

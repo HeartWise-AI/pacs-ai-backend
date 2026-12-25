@@ -98,6 +98,18 @@ SYNTAX_RECOMMENDATIONS = {
 }
 
 
+# predict could not read any video of the study: the answer of DeepCoro_CLIP generic
+NO_VIDEO_RESULT = {
+    "diagnosis": "No video could be extracted or processed from the current DICOM series",
+    "predictions": {},
+    "modelRecommendations": {
+        "en": "No video could be extracted or processed.",
+        "fr": "Aucune vidéo n'a pu être extraite ou traitée.",
+        "presentable": False,
+    },
+}
+
+
 def _read_dicom(data: bytes) -> pydicom.Dataset:
     """Read a Part 10 instance, refusing a deflated dataset.
 
@@ -366,103 +378,28 @@ class CustomPredictionService(BasePredictionService):
                 },
             }
 
-        try:
-            structured_predictions = self._process_predictions(probability)
-        except Exception as e:
-            print(f"Error in _process_predictions: {error_kind(e)}")
-            structured_predictions = {}
-
-        try:
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {error_kind(e)}")
-            diagnosis = "Error in _get_diagnosis"
-
-        try:
-            recommendations_en = self._get_recommendations(structured_predictions, "en")
-            recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-        except Exception as e:
-            print(f"Error in _get_recommendations: {error_kind(e)}")
-            recommendations_en = recommendations_fr = "Error in _get_recommendations"
-
-        html_data = {
-            "diagnosis": diagnosis,
-            "probability": structured_predictions,
-            "recommendations": {"en": recommendations_en, "fr": recommendations_fr},
-        }
-
-        try:
-            html_output = HTMLParser.generate_detection_results(html_data)
-        except Exception as e:
-            print(f"Error in HTMLParser.generate_detection_results: {error_kind(e)}")
-            html_output = "Error in HTMLParser.generate_detection_results"
-
-        return {
-            "htmlBase64": base64.b64encode(html_output.encode("utf-8")).decode("utf-8")
-        }
+        # An error is not caught here, nor in JSON mode: predict answers 500 and the caller records a failed job, not a completed one
+        # with an error text as its result.
+        predictions = self._process_predictions(probability)
+        html = HTMLParser.generate_detection_results({
+            "diagnosis": self._get_diagnosis(predictions),
+            "probability": predictions,
+            "recommendations": {lang: self._get_recommendations(predictions, lang) for lang in ("en", "fr")},
+        })
+        return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
     async def _handle_json_output(self, request: PredictRequest):
-        try:
-            dicoms = self._decode_dicoms(request.seriesInstanceImages)
-        except Exception as e:
-            print(f"Error in _handle_json_output: {error_kind(e)}")
-            return {
-                "diagnosis": "Error in _handle_json_output",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _handle_json_output",
-                    "fr": "Erreur dans _handle_json_output",
-                    "presentable": True,
-                },
-            }
+        probability = self._run_inference(self._decode_dicoms(request.seriesInstanceImages or {}))
+        if not probability:
+            return NO_VIDEO_RESULT
 
-        try:
-            probability = self._run_inference(dicoms)
-        except Exception as e:
-            print(f"Error in _run_inference: {error_kind(e)}")
-            return {
-                "diagnosis": "Error in _run_inference",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _run_inference",
-                    "fr": "Erreur dans _run_inference",
-                    "presentable": True,
-                },
-            }
-
-        try:
-            structured_predictions = self._process_predictions(probability)
-        except Exception as e:
-            print(f"Error in _process_predictions: {error_kind(e)}")
-            return {
-                "diagnosis": "Error in _process_predictions",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _process_predictions",
-                    "fr": "Erreur dans _process_predictions",
-                    "presentable": True,
-                },
-            }
-
-        try:
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {error_kind(e)}")
-            diagnosis = "Error in _get_diagnosis"
-
-        try:
-            recommendations_en = self._get_recommendations(structured_predictions, "en")
-            recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-        except Exception as e:
-            print(f"Error in _get_recommendations: {error_kind(e)}")
-            recommendations_en = recommendations_fr = "Error in _get_recommendations"
-
+        predictions = self._process_predictions(probability)
         return {
-            "diagnosis": diagnosis,
-            "predictions": structured_predictions,
+            "diagnosis": self._get_diagnosis(predictions),
+            "predictions": predictions,
             "modelRecommendations": {
-                "en": recommendations_en,
-                "fr": recommendations_fr,
+                "en": self._get_recommendations(predictions, "en"),
+                "fr": self._get_recommendations(predictions, "fr"),
                 "presentable": True,
             },
         }
@@ -532,7 +469,8 @@ class CustomPredictionService(BasePredictionService):
             pass
         return float("inf")
 
-    def _run_inference(self, dicoms: list[pydicom.Dataset]) -> dict[str, float]:
+    def _run_inference(self, dicoms: list[pydicom.Dataset]) -> dict[str, float] | None:
+        """Outputs of the heads, or None when no video of `dicoms` could be decoded. Raises when the forward pass fails."""
         # Take the first num_videos runs in acquisition (SeriesTime) order, not in request order.
         dicoms = sorted(dicoms, key=self._extract_series_time)
         try:
@@ -547,7 +485,7 @@ class CustomPredictionService(BasePredictionService):
 
                 try:
                     video = self.process_dicom_to_video(dicom)
-                    if video is None:
+                    if video is None or len(video) == 0:
                         print(f"Failed to process run {run} of {len(dicoms)}")
                         continue
                 except Exception as e:
@@ -578,6 +516,9 @@ class CustomPredictionService(BasePredictionService):
                 video = video.cpu().numpy()
                 videos.append(video)
                 dicom_ok += 1
+
+            if not videos:
+                return None
 
             video_batch = torch.from_numpy(np.array(videos)).to(dtype=torch.float16)
             num_real_videos = video_batch.shape[0]
@@ -617,7 +558,7 @@ class CustomPredictionService(BasePredictionService):
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             print(f"Inference failed: {error_kind(e)}")
-            return None
+            raise RuntimeError(f"Inference failed: {type(e).__name__}") from e
 
 
 def process_dicom_video(

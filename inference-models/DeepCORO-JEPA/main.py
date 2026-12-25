@@ -6,12 +6,13 @@ import os
 import signal
 from datetime import datetime, timezone
 
+from utils.private_log import error_kind, install_private_errors  # before any library: it covers their import
+
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
 from report_input import ResultError, predictions_of
 from starlette.concurrency import run_in_threadpool
-from utils.private_log import error_kind, install_private_errors
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.model_lifecycle import (
     ModelLifecycle,

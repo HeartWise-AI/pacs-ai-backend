@@ -308,6 +308,13 @@ Loading and prediction share the semaphore configured by `resources.maxConcurren
 
 Only prediction and explicit load calls count as model activity. Documentation, health, model metadata, and runtime-status requests do not extend model residency. The existing per-image inactivity watchdog remains available until the central model manager takes ownership of idle eviction.
 
+## Container Log and Error Answers
+
+`main.py` imports `utils/private_log.py` before any library and calls `install_private_errors(app)`: errors, warnings and log records are
+written with their type and place, without their text, which can repeat a DICOM value, and an error answer has a fixed message. Write the
+log of the model with `print`, print an exception with `error_kind(e)`, and keep `@without_error_text` on `load_model` and `stop_model`. Do
+not catch an inference error to return it as a result. For the tests, see `inference-models/tests/private_log_suite.py`.
+
 ## Access and Ports
 
 Inference Model exposes port `80` served by a reverse proxy (Nginx for this example). See `nginx.conf` for the configuration.

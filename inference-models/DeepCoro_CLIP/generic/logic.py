@@ -627,26 +627,13 @@ class CustomPredictionService(BasePredictionService):
                 "presentable": True}
 
     async def _handle_json_output(self, request: PredictRequest):
-        try:
-            dicoms = self._decode_dicoms(request.seriesInstanceImages)
-        except Exception as e:
-            print(f"Error in _handle_json_output: {error_kind(e)}")
-            return {
-                "diagnosis": "Error in _handle_json_output",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _handle_json_output",
-                    "fr": "Erreur dans _handle_json_output",
-                    "presentable": True,
-                }
-            }
-                
+        dicoms = self._decode_dicoms(request.seriesInstanceImages or {})
         dicoms = self._select_diagnostic_runs(dicoms)
         if not dicoms:
             return NO_DIAGNOSTIC_RUN_RESULT
                 
-        # An error of the forward pass is not caught here: predict answers 500 and the caller records a failed job,
-        # not a completed one with an error text as its result.
+        # No error is caught from here on: predict answers 500 and the caller records a failed job, not a completed one with an error
+        # text as its result.
         probability = self._run_inference(dicoms)
         if not probability:
             return NO_VIDEO_RESULT
@@ -654,25 +641,10 @@ class CustomPredictionService(BasePredictionService):
         # Obtain per-head diagnosis/interpretation
         structured_predictions: dict[str, dict] = self._process_predictions(probability)
 
-        # Transform into a diagnosis string
-        try:    
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {error_kind(e)}")
-            diagnosis = "Error in _get_diagnosis"
-        
-        try:
-            # Generate recommendations based on stenosis analysis
-            recommendations = self._model_recommendations(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_recommendations: {error_kind(e)}")
-            recommendations = {"en": "Error in _get_recommendations", "fr": "Error in _get_recommendations",
-                               "presentable": True}
-
         return {
-            "diagnosis": diagnosis,
+            "diagnosis": self._get_diagnosis(structured_predictions),
             "predictions": structured_predictions,
-            "modelRecommendations": recommendations,
+            "modelRecommendations": self._model_recommendations(structured_predictions),
             "final_reading": {"rules": FINAL_READING_RULES},
         }
 

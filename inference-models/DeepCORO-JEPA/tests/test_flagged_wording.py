@@ -14,7 +14,7 @@ import pytest
 import final_reading as fr
 from coronary_report import SEGMENT_NAMES, SEGMENT_NAMES_FR, schema_svg
 import logic
-from logic import FINAL_READING_RULES
+from logic import FINAL_READING_RULES, CustomPredictionService
 from report_input import predictions_of
 from test_final_reading import DOM, SERVICE
 from test_possible_state import _preds
@@ -170,9 +170,10 @@ def test_an_occluded_left_main_label_is_clear_of_the_next_one(lang):
     assert len(boxes) == 17 and overlapping(boxes) == []
 
 
+@pytest.mark.parametrize("dominance", ["right", "left"])
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
-def test_the_label_of_an_occluded_segment_is_clear_of_the_others(lang):
-    """Each segment occluded in turn, with a right and a left dominance; then the distal RCA with every other one."""
+def test_the_label_of_an_occluded_segment_is_clear_of_the_others(lang, dominance):
+    """Each segment occluded in turn; then the distal RCA with every other one."""
     segments = [g for g in SEGMENT_NAMES if g != "lvp"]
     cases = [{g: (100, "severe")} for g in segments] + [{"dist_rca": (100, "severe"), g: (100, "severe")} for g in segments if g != "dist_rca"]
     for tag in ("acute/other", "CTO"):
@@ -180,7 +181,12 @@ def test_the_label_of_an_occluded_segment_is_clear_of_the_others(lang):
             preds = study(case)
             for g in case:
                 preds["segments"][g].update({"occlusion_tag": tag, "cto": tag == "CTO"})
-            boxes = label_boxes(page(preds, lang))
+            preds["coronary_dominance"].update({"call": dominance} if dominance == "right" else {
+                "call": "left", "left_votes": 4, "right_votes": 1, "mean_left_probability": 0.8})
+            CustomPredictionService.add_final_reading(preds, enabled=True)
+            html = page(preds, lang)
+            assert ("eft dominan" in html or "ominance gauche" in html) == (dominance == "left")
+            boxes = label_boxes(html)
             assert len(boxes) == 17 and overlapping(boxes) == [], (case, tag)
 
 

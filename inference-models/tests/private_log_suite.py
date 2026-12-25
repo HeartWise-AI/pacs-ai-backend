@@ -6,7 +6,8 @@ written to stdout, stderr and the log records, and every answer, is searched for
 
 tests/test_private_logs.py of a model imports everything here (`from private_log_suite import *`), gives the fixtures `service` (the
 real predict without weights) and `load_step` (what load_model calls, as arguments of monkeypatch.setattr), and adds the paths of its
-own. The tests run in the image of the model.
+own. An image holds neither the tests nor this file: run them in a container of the image with the repository mounted, from the folder
+of the model.
 """
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -160,9 +163,14 @@ def test_an_answer_that_cannot_be_written_is_an_error_without_its_text(client, s
 @BOTH_MODES
 @pytest.mark.parametrize("images", [None, {}, {f"{DIGITS}1": {}}], ids=["null", "none", "empty-series"])
 def test_a_request_without_an_image(client, service, logged, images, mode):
-    """HTML mode answered 500 for null; it answers the page of a study without a readable run."""
+    """The answer of a study without a readable run, the same for the three, in both modes."""
     answer = client.post("/inference/predict", json={**body(mode=mode), "seriesInstanceImages": images})
-    assert answer.status_code == 200, answer.text
+    assert answer.status_code == 200 and "Error in " not in answer.text and "Erreur" not in answer.text, answer.text
+    if mode == "JSON":
+        result = answer.json()["data"]
+        assert result["predictions"] == {} and result["modelRecommendations"]["presentable"] is False
+        if any(r.path == "/inference/render-report" for r in client.app.routes):
+            assert client.post("/inference/render-report", json={"result": result}).status_code == 200
     assert_private(logged() + answer.text)
 
 
@@ -228,15 +236,17 @@ def test_load_and_stop_give_no_error_text():
 
 # -- the whole process ------------------------------------------------------------------------------------------------------------
 
-# The served app with routes that fail outside every try/except of main.py. Run by uvicorn, as in the container.
-SERVER = r'''
-import asyncio, logging, sys, types, warnings
-import main, uvicorn
+# The served app with routes that fail outside every try/except of main.py. uvicorn imports it by name, as supervisord.conf does.
+SERVED = r'''
+import asyncio, logging, os, threading, types, warnings
+import main
 from fastapi import Depends
 from starlette.responses import StreamingResponse
-TEXT = sys.argv[2]
+TEXT = os.environ["PRIVATE_TEXT"]
 def leak(): raise ValueError(TEXT)
 app = main.app
+if os.environ.get("FAILING_STARTUP"):
+    app.router.on_startup.append(leak)
 @app.get("/t/route")
 async def route(): leak()
 @app.get("/t/dependency")
@@ -254,88 +264,140 @@ async def task():
     import gc; gc.collect()
 @app.get("/t/thread")
 def thread():
-    import threading
     t = threading.Thread(target=leak); t.start(); t.join()
+LIBRARY = """
+import logging, warnings
+class Reader:
+    def __init__(self): self.logger = logging.getLogger(__name__)
+def make(): return logging.getLogger(__name__).getChild("part")
+def warn(text):
+    for level in (1, 2, 3, 4): warnings.warn(text, RuntimeWarning, stacklevel=level)
+    warnings.warn(text)
+def log(text):
+    for logger in (logging.getLogger(__name__), Reader().logger, make(), logging.getLogger("main"), logging.getLogger("uvicorn.error"),
+                   logging.getLogger("uvicorn"), logging.getLogger("uvicorn.access"), logging.getLogger(), logging.getLogger(text)):
+        for level in (1, 2, 3, 4):
+            logger.error("value %s", text, stacklevel=level)
+            logger.warning(text, stacklevel=level)
+            logger.warning("%d", text, stacklevel=level)
+            logger.warning("Traceback of " + text, stacklevel=level, stack_info=True)
+            logger.error(ValueError(text), stacklevel=level)
+            try: raise KeyError(text)
+            except KeyError: logger.exception("failed", stacklevel=level)
+            logger.error("failed", exc_info=ValueError(text), stacklevel=level)
+        logger.warning("a", text, text, text, 200)
+        logger.info('%s - "%s %s HTTP/%s" %d', text, text, text, text, 200)
+"""
 @app.get("/t/warning")
 def warning():
-    # attributed to the caller, as pydicom does (stacklevel 2), and from another decoder
-    def helper(): warnings.warn(TEXT, stacklevel=2)
-    helper()
     for name in ("pydicom.filereader", "PIL.Image", "openjpeg.utils", "numpy.lib.x"):
         module = types.ModuleType(name)
-        exec(compile("import warnings, logging\n"
-                     "def warn(text):\n    warnings.warn(text); warnings.warn(text, UserWarning, stacklevel=2); warnings.warn(text, RuntimeWarning, stacklevel=3)\n"
-                     "def log(text):\n    logger = logging.getLogger(__name__); logger.error('value %s', text); logger.warning(text)\n"
-                     "    try:\n        raise KeyError(text)\n    except KeyError:\n        logger.exception('failed')\n"
-                     "    logging.getLogger('uvicorn.error').error('failed', exc_info=ValueError(text))\n"
-                     "    logger.error('%d', text)\n",
-                     "/site-packages/" + name.replace(".", "/") + ".py", "exec"), module.__dict__)
-        module.warn(TEXT); module.log(TEXT)
+        exec(compile(LIBRARY, "/site-packages/" + name.replace(".", "/") + ".py", "exec"), module.__dict__)
+        def called_by_the_model(f): f(TEXT)
+        exec(compile("def call(f, text): f(text)", main.__file__, "exec"), here := {})  # a caller in a file of the model
+        for f in (module.warn, module.log):
+            called_by_the_model(f); here["call"](f, TEXT)
     logging.captureWarnings(True); warnings.warn(TEXT + "again"); logging.captureWarnings(False)
 @app.middleware("http")
 async def middleware(request, call_next):
     if request.url.path == "/t/middleware": leak()
     return await call_next(request)
-uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]))
 '''
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    """`ask(method, path, body)` of the served app in a process of its own, and `log()`, what the process wrote once it is stopped."""
-    out = tmp_path_factory.mktemp("server") / "log"
-    port = 18765
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def ask(port: int, method: str, path: str, sent=None, headers=()) -> tuple[int, str]:
+    connection = HTTPConnection("127.0.0.1", port, timeout=20)
+    try:
+        connection.request(method, path, sent, {**({"content-type": "application/json"} if sent else {}), **dict(headers)})
+        answer = connection.getresponse()
+        return answer.status, answer.read().decode("utf-8", "replace")
+    finally:
+        connection.close()
+
+
+def start(tmp_path: Path, port: int, **env):
+    """(process, file of its output) of the served app, in a process of its own."""
+    (tmp_path / "served.py").write_text(SERVED, encoding="utf-8")
+    out = tmp_path / "log"
     with open(out, "wb") as f:
-        process = subprocess.Popen([sys.executable, "-c", SERVER, str(port), f"cannot read {SECRET}^Name of 1.2.{DIGITS}.2"], cwd=ROOT, stdout=f, stderr=f,
-                                   env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])})
+        return subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "served:app", "--host", "127.0.0.1", "--port", str(port)], cwd=ROOT, stdout=f, stderr=f,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PRIVATE_TEXT": f"cannot read {SECRET}^Name of 1.2.{DIGITS}.2", **env,
+                 "PYTHONPATH": os.pathsep.join([str(ROOT), str(tmp_path), os.environ.get("PYTHONPATH", "")])}), out
 
-        def ask(method, path, sent=None):
-            connection = HTTPConnection("127.0.0.1", port, timeout=20)
+
+def test_the_served_process_writes_and_answers_no_value(tmp_path):
+    """Errors raised in a route, a dependency, a middleware, a background task and a thread; warnings and records with a stacklevel of 1
+    to 4, from any module and any logger, however it was obtained; the access log. Under uvicorn, whose own loggers would print the
+    error with its text."""
+    port = free_port()
+    process, out = start(tmp_path, port)
+    try:
+        for _ in range(300):
             try:
-                connection.request(method, path, sent, {"content-type": "application/json"} if sent else {})
-                answer = connection.getresponse()
-                return answer.status, answer.read().decode("utf-8", "replace")
-            finally:
-                connection.close()
-
-        def log():
-            process.terminate()
-            process.wait(20)
-            return out.read_text(encoding="utf-8", errors="replace")
-        try:
-            for _ in range(300):
-                try:
-                    ask("GET", "/inference/model-info")
-                    break
-                except OSError:
-                    assert process.poll() is None, out.read_text()
-                    time.sleep(.2)
-            yield ask, log
-        finally:
-            process.kill()
-
-
-def test_the_served_process_writes_and_answers_no_value(server):
-    """Errors raised in a route, a dependency, a middleware, a background task and a thread; warnings with any stacklevel and from any
-    module; records of any logger; the access log. Under uvicorn, whose own loggers would print the error with its text."""
-    ask, log = server
-    for where in ("route", "dependency", "middleware"):
-        status, answer = ask("GET", f"/t/{where}?study=1.2.{DIGITS}.1&name={SECRET}")
-        assert status == 500, answer
-        assert json.loads(answer) == {"success": False, "message": "Error processing the request: ValueError", "errorCode": "PROCESSING_ERROR",
-                                      "data": {}}, answer
-    for where in ("task", "thread", "warning"):
-        assert ask("GET", f"/t/{where}")[0] == 200
-    with pytest.raises(Exception):
-        ask("GET", "/t/stream")  # the answer had begun: the connection is cut
-    assert ask("POST", f"/inference/render-report?language={SECRET}", b"{}")[0] in (404, 422)
-    assert ask("GET", f"/inference/model-info?study=1.2.{DIGITS}.1")[0] == 200
-    text = log()
+                ask(port, "GET", "/inference/model-info")
+                break
+            except OSError:
+                assert process.poll() is None, out.read_text()
+                time.sleep(.2)
+        for where in ("route", "dependency", "middleware"):
+            status, answer = ask(port, "GET", f"/t/{where}?study=1.2.{DIGITS}.1&name={SECRET}")
+            assert status == 500, answer
+            assert json.loads(answer) == {"success": False, "message": "Error processing the request: ValueError",
+                                          "errorCode": "PROCESSING_ERROR", "data": {}}, answer
+        for where in ("task", "thread", "warning"):
+            assert ask(port, "GET", f"/t/{where}")[0] == 200
+        with pytest.raises(Exception):
+            ask(port, "GET", "/t/stream")  # the answer had begun: the connection is cut
+        assert ask(port, "POST", f"/inference/render-report?language={SECRET}", b"{}")[0] in (404, 422)
+        assert ask(port, "GET", f"/inference/model-info?study=1.2.{DIGITS}.1", headers={"x-forwarded-for": SECRET})[0] == 200
+        assert ask(port, "GET", f"/inference/1.2.{DIGITS}.1")[0] == 404
+        assert ask(port, SECRET, "/inference/model-info")[0] == 405
+    finally:
+        process.terminate()
+        process.wait(20)
+    text = out.read_text(encoding="utf-8", errors="replace")
     assert_private(text)
     assert "Traceback" not in text
-    for said in ("Unhandled error: ValueError (<string>:", "Warning: UserWarning (", "Warning: RuntimeWarning (", "Image.py:",
-                 '"GET /inference/model-info HTTP/1.1" 200', "Exception in ASGI application"):
-        assert said in text, (said, text)
+    for said in ("Unhandled error: ValueError (served.py:", "Uncaught error: ValueError (served.py:", "Warning: UserWarning (",
+                 "Warning: RuntimeWarning (", "Image.py:", '"GET /inference/model-info HTTP/1.1" 200', '"GET (other path) HTTP/1.1" 404',
+                 "Exception in ASGI application: ValueError (served.py:", "Application startup complete."):
+        assert said in text, (said, text[:4000])
+
+
+def test_a_startup_that_fails_says_what_failed(tmp_path):
+    process, out = start(tmp_path, free_port(), FAILING_STARTUP="1")
+    try:
+        assert process.wait(60) != 0
+    finally:
+        process.kill()
+    text = out.read_text(encoding="utf-8", errors="replace")
+    assert_private(text)
+    assert "ValueError (served.py:" in text and "Application startup failed. Exiting." in text, text
+
+
+def test_opencv_and_ffmpeg_do_not_name_a_file_they_cannot_open(tmp_path):
+    """They write to the stderr of the process, below Python: silenced in the environment, before main.py imports anything else."""
+    (tmp_path / f"{SECRET}.avi").write_bytes(b"RIFF" + b"\0" * 99)
+    code = ("import sys, main, cv2\nfor p in sys.argv[1:]:\n    cv2.imread(p); cv2.VideoCapture(p).read(); cv2.VideoWriter(p, 0, 30.0, (8, 8))\n"
+            "print('done')")
+    done = subprocess.run([sys.executable, "-c", code, *(str(tmp_path / f"{SECRET}{end}") for end in (".avi", "-none.avi", "_%d.png", "/no/x.avi"))],
+                          capture_output=True, text=True, cwd=ROOT,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")])})
+    assert "done" in done.stdout, done.stderr
+    assert_private(done.stdout + done.stderr)
+
+
+def test_main_imports_the_guard_before_any_library():
+    imports = [n for n in ast.parse((ROOT / "main.py").read_text(encoding="utf-8")).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    names = [n.module if isinstance(n, ast.ImportFrom) else n.names[0].name for n in imports]
+    assert next(n for n in names if n.split(".")[0] not in sys.stdlib_module_names) == "utils.private_log"
 
 
 def test_the_warnings_of_pydicom_do_not_reach_the_log():
@@ -354,9 +416,49 @@ def test_the_warnings_of_pydicom_do_not_reach_the_log():
     assert_private(done.stdout + done.stderr)
 
 
-def test_nginx_keeps_no_access_log():
-    """Its lines hold the query string; uvicorn logs each request, without it."""
-    assert re.findall(r"access_log\s+([^;]+);", (ROOT / "nginx.conf").read_text(encoding="utf-8")) == ["off"]
+def nginx_levels(text: str) -> tuple[list[str], list[str], list[str]]:
+    """(access_log, error_log of the process, error_log of the requests) of an nginx.conf."""
+    text = re.sub(r"#[^\n]*", "", text)
+    main_part, http = text.split("http {", 1)
+    logs = lambda name, part: [" ".join(x.split()) for x in re.findall(rf"\b{name}\s+([^;]+);", part)]
+    return logs("access_log", text), logs("error_log", main_part), logs("error_log", http)
+
+
+def test_nginx_logs_no_request():
+    """The lines of its access log, and those of its error log below `emerg` when they are about a request, hold the query string."""
+    assert nginx_levels((ROOT / "nginx.conf").read_text(encoding="utf-8")) == (["off"], ["stderr alert"], ["stderr emerg"])
+
+
+@pytest.mark.skipif(not shutil.which("nginx"), reason="needs the nginx of the image")
+def test_nginx_does_not_write_the_request_the_service_did_not_answer(tmp_path):
+    port, closed = free_port(), free_port()
+    temporary = "".join(f"{x}_temp_path {tmp_path / x};" for x in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
+    text = (ROOT / "nginx.conf").read_text(encoding="utf-8")
+    for old, new in (("http {", "http {" + temporary), ("listen 80;", f"listen 127.0.0.1:{port};"), ("localhost:8000", f"127.0.0.1:{closed}")):
+        assert old in text
+        text = text.replace(old, new)
+    (tmp_path / "nginx.conf").write_text(text, encoding="utf-8")
+    process = subprocess.Popen(["nginx", "-c", str(tmp_path / "nginx.conf"), "-g", f"daemon off; pid {tmp_path / 'pid'};"],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(100):
+            try:
+                status, _ = ask(port, "POST", f"/api/inference/render-report?language={SECRET}", b"{}")
+                break
+            except OSError:
+                assert process.poll() is None, process.stdout.read()
+                time.sleep(.05)
+        assert status == 502
+        # a body too large for memory whose file cannot be written: a line at the level `crit`
+        shutil.rmtree(tmp_path / "client_body", ignore_errors=True)
+        (tmp_path / "client_body").write_text("")
+        try:
+            ask(port, "POST", f"/api/inference/predict?study={SECRET}", b"x" * 2_000_000)
+        except OSError:
+            pass
+    finally:
+        process.terminate()
+    assert_private(process.communicate(timeout=20)[0].decode())
 
 
 def test_an_error_is_named_without_its_text():
@@ -377,6 +479,9 @@ ALLOWED = {"main.py": {"ResultError"}}
 # what a log line may not format: a dataset, a request, its parts; their len() or type() is fine
 PRIVATE_NAMES = {"dicom", "dicoms", "ds", "dataset", "datasets", "d", "request", "payload", "body", "raw", "b64", "dicom_data", "dicom_base64",
                  "kept", "clip_dicoms", "views", "metadata", "series_number", "instance_number", "dicom_name", "name", "header", "uid", "record"}
+LOGS = {"debug", "info", "warning", "error", "critical", "exception", "log"}  # of whatever object: self.logger, getLogger(...), a factory
+WRITES = {"warn", "warn_explicit", "writelines", "showwarning"}
+MATHS = {"np", "numpy", "torch", "math"}  # their log()
 SAFE_CALLS = {"len", "type", "error_kind", "isinstance"}
 
 
@@ -403,11 +508,12 @@ def private_uses(source: str, allowed=frozenset()) -> list[str]:
                 visit(statement, {node.name})
         if isinstance(node, ast.Call):
             to = ast.unparse(node.func)
-            if to in ("print", "pprint", "pprint.pprint", "sys.stdout.write", "sys.stderr.write", "warnings.warn") or re.match(
-                    r"(logging|log|logger|_logger|traceback)\.(debug|info|warning|error|critical|exception|log|print_\w+|format_\w+)$", to):
+            method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            if to in ("print", "pprint", "pprint.pprint", "os.write", "warn", "warn_explicit") or method in WRITES or to in ("sys.stdout.write", "sys.stderr.write") or (
+                    method in LOGS and to.split(".")[0] not in MATHS) or re.match(r"traceback\.(print|format)_", to):
                 for argument in [*node.args, *(k.value for k in node.keywords)]:
                     visit(argument, PRIVATE_NAMES, True)
-                if to.startswith("traceback.") or to.endswith(".exception") or any(k.arg == "exc_info" for k in node.keywords):
+                if to.startswith("traceback.") or method == "exception" or any(k.arg == "exc_info" for k in node.keywords):
                     found.append(to)
     return found
 
@@ -424,7 +530,9 @@ def test_no_file_formats_an_error_a_dataset_or_a_request():
 @pytest.mark.parametrize("source, found", [
     ("print(f'x {dicom}')", ["dicom"]), ("print(request.seriesInstanceMetadata)", ["request.seriesInstanceMetadata", "request"]),
     ("logger.info('%s', dicom.SeriesInstanceUID)", ["dicom"]), ("traceback.print_exc()", ["traceback.print_exc"]),
-    ("logger.error('x', exc_info=True)", ["logger.error"]), ("print(f'{len(dicoms)} runs')", []), ("print(f'shape {video.shape}')", []),
+    ("logger.error('x', exc_info=True)", ["logger.error"]), ("self.logger.error('%s', dicom)", ["dicom"]), ("np.log(d)", []),
+    ("logging.getLogger(__name__).warning('%s', request)", ["request"]), ("make_logger().info(f'{ds}')", ["ds"]), ("sys.stderr.write(str(uid))", ["uid"]),
+    ("sys.stderr.writelines([str(dicom)])", ["dicom"]), ("warnings.warn_explicit(str(ds), UserWarning, 'x', 1)", ["ds"]), ("print(f'{len(dicoms)} runs')", []), ("print(f'shape {video.shape}')", []),
     ("try: f()\nexcept Exception as ex: print(ex)", ["ex"]), ("try: f()\nexcept Exception as oops: raise RuntimeError(f'{oops!r}')", ["oops"]),
     ("try: f()\nexcept Exception as e: x = str(e)", ["e"]), ("try: f()\nexcept Exception as e: print(e.args)", ["e"]),
     ("try: f()\nexcept Exception as e:\n    print(error_kind(e), type(e).__name__)\n    raise RuntimeError('x') from e", []),

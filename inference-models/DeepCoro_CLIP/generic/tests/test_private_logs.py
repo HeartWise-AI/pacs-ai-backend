@@ -108,14 +108,18 @@ def test_an_error_that_quotes_a_value(client, service, logged, where, said, mode
 @pytest.mark.parametrize("mode, where, said, status", [
     ("JSON", "process_dicom_to_video", "Error in process_dicom_to_video for kept run 1 of 1: ValueError", 200),
     ("HTML", "process_dicom_to_video", "Error in process_dicom_to_video for kept run 1 of 1: ValueError", 200),
-    ("JSON", "_get_diagnosis", "Error in _get_diagnosis: ValueError", 200),
-    ("JSON", "_get_recommendations", "Error in _get_recommendations: ValueError", 200),
+    ("JSON", "_get_diagnosis", "Error processing JSON output: ValueError", 500),
+    ("JSON", "_get_recommendations", "Error processing JSON output: ValueError", 500),
+    ("JSON", "_process_predictions", "Error processing JSON output: ValueError", 500),
+    ("HTML", "_process_predictions", "Error processing HTML output: ValueError", 500),
     ("JSON", "_get_dataset_normalization_stats", "Inference failed: ValueError", 500),
     ("HTML", "_get_dataset_normalization_stats", "Inference failed: ValueError", 500),
     ("HTML", "_render_html", "Error processing HTML output: ValueError", 500)])
 def test_an_error_of_a_step_that_quotes_a_value(client, service, logged, where, said, status, mode):
     service.setattr(CustomPredictionService, where, leak)
-    assert predict(client, run_dicom(), mode=mode).status_code == status
+    answer = predict(client, run_dicom(), mode=mode)
+    assert answer.status_code == status and answer.json()["success"] is (status == 200)
+    assert status == 200 or answer.json()["errorCode"] == "PROCESSING_ERROR"  # never a result with an error in place of its text
     text = logged()
     assert said in text, text
     assert_private(text)
