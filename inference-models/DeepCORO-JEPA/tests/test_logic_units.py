@@ -244,7 +244,7 @@ def test_model_facts_name_the_training_run_of_the_served_weights():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))["en"]
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
     assert "https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630" in facts["Summary"]["Training_run"]
-    assert facts["Summary"]["Model_version"] == "v19" and info["version"] == "2.2.12"
+    assert facts["Summary"]["Model_version"] == "v19" and info["version"] == "2.2.13"
     assert facts["Summary"]["Version"] == info["version"]
 
 
@@ -278,7 +278,8 @@ def test_a_failed_forward_pass_is_an_error_not_a_no_video_report(monkeypatch):
     success, response = asyncio.run(service.predict(types.SimpleNamespace(outputMode="json")))
     body = json.loads(response.body)
     assert success is False and response.status_code == 500
-    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR" and "out of memory" in body["message"]
+    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR"
+    assert body["message"] == "Error processing json output: RuntimeError"  # never the text of the error
 
 
 def test_no_usable_clip_is_still_reported_as_no_video(monkeypatch):

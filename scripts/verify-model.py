@@ -373,6 +373,9 @@ def validate_shared_helpers(directory: Path) -> str:
         expected = (TEMPLATE_ROOT / relative).read_bytes()
         actual = (directory / relative).read_bytes()
         require(actual == expected, f"{relative} differs from the canonical model template")
+    guard = directory / "utils/private_log.py"  # in the models that have it
+    require(not guard.exists() or guard.read_bytes() == (TEMPLATE_ROOT / "utils/private_log.py").read_bytes(),
+            "utils/private_log.py differs from the canonical model template")
     return "Lifecycle and resource helpers match the model template"
 
 

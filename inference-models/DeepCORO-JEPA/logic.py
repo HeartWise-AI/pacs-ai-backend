@@ -53,6 +53,7 @@ from report_html import render_report
 from utils.dicom_pixels import decode_pixel_array
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
+from utils.private_log import error_kind, without_error_text
 
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 sys.path.insert(0, str(MODELS_DIR / "deepcoro_model"))
@@ -130,6 +131,7 @@ class CustomPredictionService(BasePredictionService):
 
     # -- lifecycle ---------------------------------------------------------
 
+    @without_error_text
     def load_model(self, config: Config):
         if CustomPredictionService.is_initialized:
             return
@@ -253,6 +255,7 @@ class CustomPredictionService(BasePredictionService):
             result["stent_annotation"] = float(stent)
         return result
 
+    @without_error_text
     def stop_model(self):
         CustomPredictionService.models.clear()
         CustomPredictionService.is_initialized = False
@@ -274,7 +277,7 @@ class CustomPredictionService(BasePredictionService):
                 try:
                     dicoms.append(_read_dicom(raw))
                 except Exception as e:
-                    print(f"dcmread failed: {e}")
+                    print(f"dcmread failed: {error_kind(e)}")
         return dicoms
 
     @staticmethod
@@ -318,7 +321,7 @@ class CustomPredictionService(BasePredictionService):
             out.release()
             return output_path
         except Exception as e:
-            print(f"dicom_to_avi error: {e}")
+            print(f"dicom_to_avi error: {error_kind(e)}")
             return None
 
     # -- inference ----------------------------------------------------------
@@ -391,7 +394,7 @@ class CustomPredictionService(BasePredictionService):
                     clips.append(load_video_clip(path, sampling=cfg["frame_sampling"]))
                     clip_dicoms.append(dicom)
                 except Exception as e:
-                    print(f"load_video_clip failed: {e}")
+                    print(f"load_video_clip failed: {error_kind(e)}")
         if not clips:
             return None
         sides = self.run_sides(clip_dicoms, views)
@@ -415,7 +418,7 @@ class CustomPredictionService(BasePredictionService):
             try:
                 preds["side_attention"] = side_attention(model, store, sides, dominance_side)
             except Exception as e:  # an audit figure: never fails the prediction
-                print(f"side attention failed: {e!r}")
+                print(f"side attention failed: {error_kind(e)}")
         preds["explainability"] = self.explanations(model, store, clips, clip_dicoms, preds, cfg["crop_res"],
                                                     sides=sides, dominance_side=dominance_side, views=views)
         preds["_used_sops"] = [str(getattr(d, "SOPInstanceUID", "")) for d in clip_dicoms]  # dropped by _predict
@@ -438,7 +441,7 @@ class CustomPredictionService(BasePredictionService):
                 items = explain_segments(model, store, clips, targets, crop_res, sides=sides,
                                          dominance_side=dominance_side)
         except Exception as e:
-            print(f"explainability failed: {e!r}")
+            print(f"explainability failed: {error_kind(e)}")
             return []
         for item in items:
             if item.get("has_crop"):

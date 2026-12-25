@@ -1,7 +1,6 @@
 import os
 import json
 import tempfile
-import uuid
 import torch
 import base64
 import pydicom
@@ -15,6 +14,7 @@ from io import BytesIO
 from typing import Optional
 from torchvision.transforms import v2
 
+from utils.private_log import error_kind, without_error_text
 from utils.dicom_pixels import decode_pixel_array, to_display_uint8
 from utils.html_parser import HTMLParser
 from utils.syntax_constants import SYNTAX_CATEGORY_LABELS
@@ -94,6 +94,18 @@ SYNTAX_RECOMMENDATIONS = {
             "recommandations actuelles. "
             "Référence urgente au Heart Team recommandée."
         ),
+    },
+}
+
+
+# predict could not read any video of the study: the answer of DeepCoro_CLIP generic
+NO_VIDEO_RESULT = {
+    "diagnosis": "No video could be extracted or processed from the current DICOM series",
+    "predictions": {},
+    "modelRecommendations": {
+        "en": "No video could be extracted or processed.",
+        "fr": "Aucune vidéo n'a pu être extraite ou traitée.",
+        "presentable": False,
     },
 }
 
@@ -198,6 +210,7 @@ class CustomPredictionService(BasePredictionService):
         else:
             return "severe"
 
+    @without_error_text
     def load_model(self, config: Config):
         print("Loading model")
 
@@ -237,9 +250,8 @@ class CustomPredictionService(BasePredictionService):
             print("Successfully created video MIL wrapper")
 
         except Exception as e2:
-            raise RuntimeError(
-                f"Cannot initialize model: {str(e2)}"
-            ) from e2
+            print(f"Cannot initialize model: {error_kind(e2)}")
+            raise RuntimeError("Cannot initialize model") from e2
 
         model_state_dict = torch.load(
             os.path.join(
@@ -330,12 +342,26 @@ class CustomPredictionService(BasePredictionService):
 
         return "\n\n".join(lines)
 
-    async def _handle_html_output(self, request: PredictRequest):
+    def _decode_dicoms(self, images: dict) -> list[pydicom.Dataset]:
+        """The readable instances of `seriesInstanceImages`, in the order received; the others are skipped."""
         dicoms = []
-        for series_number in request.seriesInstanceImages:
-            for instance_number in request.seriesInstanceImages[series_number]:
-                dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                dicoms.append(_read_dicom(base64.b64decode(dicom_base64)))
+        for instances in images.values():
+            for dicom_base64 in instances.values():
+                try:
+                    if not self._is_valid_base64(dicom_base64):
+                        print("Skipped an instance: invalid base64 string")
+                        continue
+                    dicom_data = base64.b64decode(dicom_base64)
+                    if not self._is_valid_dicom(dicom_data):
+                        print("Skipped an instance: invalid DICOM data")
+                        continue
+                    dicoms.append(_read_dicom(dicom_data))
+                except Exception as e:
+                    print(f"Skipped an instance: {error_kind(e)}")
+        return dicoms
+
+    async def _handle_html_output(self, request: PredictRequest):
+        dicoms = self._decode_dicoms(request.seriesInstanceImages or {})
 
         probability = self._run_inference(dicoms)
 
@@ -352,128 +378,33 @@ class CustomPredictionService(BasePredictionService):
                 },
             }
 
-        try:
-            structured_predictions = self._process_predictions(probability)
-        except Exception as e:
-            print(f"Error in _process_predictions: {e}")
-            structured_predictions = {}
-
-        try:
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {e}")
-            diagnosis = "Error in _get_diagnosis"
-
-        try:
-            recommendations_en = self._get_recommendations(structured_predictions, "en")
-            recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-        except Exception as e:
-            print(f"Error in _get_recommendations: {e}")
-            recommendations_en = recommendations_fr = "Error in _get_recommendations"
-
-        html_data = {
-            "diagnosis": diagnosis,
-            "probability": structured_predictions,
-            "recommendations": {"en": recommendations_en, "fr": recommendations_fr},
-        }
-
-        try:
-            html_output = HTMLParser.generate_detection_results(html_data)
-        except Exception as e:
-            print(f"Error in HTMLParser.generate_detection_results: {e}")
-            html_output = "Error in HTMLParser.generate_detection_results"
-
-        return {
-            "htmlBase64": base64.b64encode(html_output.encode("utf-8")).decode("utf-8")
-        }
+        # An error is not caught here, nor in JSON mode: predict answers 500 and the caller records a failed job, not a completed one
+        # with an error text as its result.
+        predictions = self._process_predictions(probability)
+        html = HTMLParser.generate_detection_results({
+            "diagnosis": self._get_diagnosis(predictions),
+            "probability": predictions,
+            "recommendations": {lang: self._get_recommendations(predictions, lang) for lang in ("en", "fr")},
+        })
+        return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
     async def _handle_json_output(self, request: PredictRequest):
-        dicoms = []
+        probability = self._run_inference(self._decode_dicoms(request.seriesInstanceImages or {}))
+        if not probability:
+            return NO_VIDEO_RESULT
 
-        try:
-            for series_number in request.seriesInstanceImages:
-                for instance_number in request.seriesInstanceImages[series_number]:
-                    try:
-                        dicom_base64 = request.seriesInstanceImages[series_number][instance_number]
-                        if not self._is_valid_base64(dicom_base64):
-                            print(f"Invalid base64 for series {series_number} instance {instance_number}")
-                            continue
-                        dicom_data = base64.b64decode(dicom_base64)
-                        if not self._is_valid_dicom(dicom_data):
-                            print(f"Invalid DICOM for series {series_number} instance {instance_number}")
-                            continue
-                        dicoms.append(_read_dicom(dicom_data))
-                    except Exception as e:
-                        print(f"Error processing series {series_number} instance {instance_number}: {e}")
-                        continue
-        except Exception as e:
-            print(f"Error in _handle_json_output: {e}")
-            return {
-                "diagnosis": "Error in _handle_json_output",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _handle_json_output",
-                    "fr": "Erreur dans _handle_json_output",
-                    "presentable": True,
-                },
-            }
-
-        try:
-            probability = self._run_inference(dicoms)
-        except Exception as e:
-            print(f"Error in _run_inference: {e}")
-            return {
-                "diagnosis": "Error in _run_inference",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _run_inference",
-                    "fr": "Erreur dans _run_inference",
-                    "presentable": True,
-                },
-            }
-
-        try:
-            structured_predictions = self._process_predictions(probability)
-        except Exception as e:
-            print(f"Error in _process_predictions: {e}")
-            return {
-                "diagnosis": "Error in _process_predictions",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _process_predictions",
-                    "fr": "Erreur dans _process_predictions",
-                    "presentable": True,
-                },
-            }
-
-        try:
-            diagnosis = self._get_diagnosis(structured_predictions)
-        except Exception as e:
-            print(f"Error in _get_diagnosis: {e}")
-            diagnosis = "Error in _get_diagnosis"
-
-        try:
-            recommendations_en = self._get_recommendations(structured_predictions, "en")
-            recommendations_fr = self._get_recommendations(structured_predictions, "fr")
-        except Exception as e:
-            print(f"Error in _get_recommendations: {e}")
-            recommendations_en = recommendations_fr = "Error in _get_recommendations"
-
+        predictions = self._process_predictions(probability)
         return {
-            "diagnosis": diagnosis,
-            "predictions": structured_predictions,
+            "diagnosis": self._get_diagnosis(predictions),
+            "predictions": predictions,
             "modelRecommendations": {
-                "en": recommendations_en,
-                "fr": recommendations_fr,
+                "en": self._get_recommendations(predictions, "en"),
+                "fr": self._get_recommendations(predictions, "fr"),
                 "presentable": True,
             },
         }
 
-    def process_dicom_to_video(
-        self,
-        dicom: pydicom.Dataset,
-        dicom_name: str = None,
-    ) -> Optional[np.ndarray]:
+    def process_dicom_to_video(self, dicom: pydicom.Dataset) -> Optional[np.ndarray]:
         """Process a DICOM dataset to extract video frames."""
         try:
             with tempfile.TemporaryDirectory() as tmp_dir:
@@ -481,8 +412,7 @@ class CustomPredictionService(BasePredictionService):
                 avi_path = process_dicom_video(dicom, input_path)
 
                 if avi_path is None:
-                    print(f"Failed to process DICOM {dicom_name}")
-                    return None
+                    return None  # process_dicom_video said why
 
                 frame_count = 0
                 compressedVideo = []
@@ -499,7 +429,7 @@ class CustomPredictionService(BasePredictionService):
                             compressedVideo.append(frame)
                         frame_count += 1
                 except Exception as e:
-                    print(f"Error in process_dicom_to_video: {e}")
+                    print(f"Error in process_dicom_to_video: {error_kind(e)}")
                     return None
                 finally:
                     capture.release()
@@ -515,7 +445,7 @@ class CustomPredictionService(BasePredictionService):
                 return np.asarray(compressedVideo)
 
         except Exception as e:
-            print(f"Error processing DICOM {dicom_name}: {e}")
+            print(f"Error processing a DICOM: {error_kind(e)}")
             return None
 
     # Training normalisation of this checkpoint (rxt2fz27); models/config.json may override it with
@@ -539,7 +469,8 @@ class CustomPredictionService(BasePredictionService):
             pass
         return float("inf")
 
-    def _run_inference(self, dicoms: list[pydicom.Dataset]) -> dict[str, float]:
+    def _run_inference(self, dicoms: list[pydicom.Dataset]) -> dict[str, float] | None:
+        """Outputs of the heads, or None when no video of `dicoms` could be decoded. Raises when the forward pass fails."""
         # Take the first num_videos runs in acquisition (SeriesTime) order, not in request order.
         dicoms = sorted(dicoms, key=self._extract_series_time)
         try:
@@ -548,23 +479,17 @@ class CustomPredictionService(BasePredictionService):
             stop_pt = min(len(dicoms), max_videos)
             dicom_ok = 0
 
-            for dicom in dicoms:
+            for run, dicom in enumerate(dicoms, 1):
                 if dicom_ok >= stop_pt:
                     break
 
-                dicom_name = None
                 try:
-                    dicom_name = dicom.SeriesInstanceUID
-                except Exception:
-                    dicom_name = f"temp_{uuid.uuid4()}"
-
-                try:
-                    video = self.process_dicom_to_video(dicom, dicom_name)
-                    if video is None:
-                        print(f"Failed to process DICOM {dicom_name}")
+                    video = self.process_dicom_to_video(dicom)
+                    if video is None or len(video) == 0:
+                        print(f"Failed to process run {run} of {len(dicoms)}")
                         continue
                 except Exception as e:
-                    print(f"Error in process_dicom_to_video for {dicom_name}: {e}")
+                    print(f"Error in process_dicom_to_video for run {run} of {len(dicoms)}: {error_kind(e)}")
                     continue
 
                 video = video.astype(np.float32)
@@ -591,6 +516,9 @@ class CustomPredictionService(BasePredictionService):
                 video = video.cpu().numpy()
                 videos.append(video)
                 dicom_ok += 1
+
+            if not videos:
+                return None
 
             video_batch = torch.from_numpy(np.array(videos)).to(dtype=torch.float16)
             num_real_videos = video_batch.shape[0]
@@ -626,10 +554,11 @@ class CustomPredictionService(BasePredictionService):
 
             return outputs
 
-        except Exception:
+        except Exception as e:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            return None
+            print(f"Inference failed: {error_kind(e)}")
+            raise RuntimeError(f"Inference failed: {type(e).__name__}") from e
 
 
 def process_dicom_video(
@@ -647,11 +576,11 @@ def process_dicom_video(
     frame_width: int = dicom[(0x028, 0x0010)].value
 
     if frame_height != video.shape[1]:
-        print(f"Error: Height mismatch {frame_height} vs {video.shape[1]}")
+        print(f"Error: the DICOM height does not match extracted video's shape: {video.shape[1]}")
         return None
 
     if frame_width != video.shape[2]:
-        print(f"Error: Width mismatch {frame_width} vs {video.shape[2]}")
+        print(f"Error: the DICOM width does not match extracted video's shape: {video.shape[2]}")
         return None
 
     fps: float = 30.0
@@ -661,10 +590,10 @@ def process_dicom_video(
     try:
         photometrics: str = dicom.PhotometricInterpretation
         if photometrics not in ["MONOCHROME1", "MONOCHROME2", "RGB"]:
-            print(f"Error: Unsupported Photometric Interpretation: {photometrics}")
+            print(f"Error: Unsupported Photometric Interpretation - with shape {video.shape}")
             return None
-    except Exception:
-        print(f"Error reading PhotometricInterpretation from {dicom}")
+    except Exception as e:
+        print(f"Error in reading the Photometric Interpretation: {error_kind(e)}")
         return None
 
     video = to_display_uint8(video, photometrics)

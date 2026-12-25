@@ -108,6 +108,7 @@ FLAG_WORDS = (
     ("<dt>Signalement significatif :", "<dt>Signalement du modèle (sortie significant) :"),
     ("Significant: ≥70% (left main ≥50%).", "P(significant) is the probability of a reported stenosis ≥70% (left main ≥50%)."),
     ("Significative : ≥70 % (tronc commun ≥50 %).", "P(significative) est la probabilité d'une sténose rapportée ≥70 % (tronc commun ≥50 %)."),
+    ("100 % (occlus)", "100 % (occluse)"),  # the stenosis, like the other words of the page
 )
 
 
@@ -134,6 +135,11 @@ sévère, 90–99 % critique, 100 % occluse ; le tronc commun se lit sévère à
 Le % imprimé à côté est arrondi à la dizaine, ou au multiple de 5 inférieur si la dizaine atteint le mot suivant (47 % se lit
 ~45 %, mais sévère ~50 % pour le tronc commun). Un segment signalé affiché sous 70 % (tronc commun 45 %) garde son mot, avec la mention signalée, à vérifier. Les
 segments non signalés sous 30 % sont résumés comme atteinte légère.""")
+# fr8 names the flag in full, as the rule of the flag does two lines above: (before, after), EN then FR
+WORDS_FR8 = (WORDS_FR7[0].replace("keeps its word and is marked as flagged, to verify.",
+                                  "keeps its word, followed by “flagged by the model, to verify”."),
+             WORDS_FR7[1].replace("garde son mot, avec la mention signalée, à vérifier.",
+                                  "garde son mot, suivi de « signalée par le modèle, à vérifier »."))
 WORDS_BEFORE_FR7 = ("""Percentages are rounded
 to the nearest 10. Severe ≥90% reads critical. A possible lesion reads mild to moderate (&lt;30%) or moderate to
 severe (≥30%). Unflagged 30–49% reads moderate, 50–69% intermediate; unflagged segments below 30% are summed up as mild
@@ -150,9 +156,10 @@ def legend_words(lang: str | None, rules: str) -> dict:
                  + (" : affichée sous 70 % (tronc commun 45 %)" if lang else "")) if rules in fr.FLAG_WORDS_RULES else
                 ("Possible significant lesion: flagged, shown below 70% (left main 45%)", "Lésion significative possible"
                  + (" : signalée, affichée sous 70 % (tronc commun 45 %)" if lang else "")))
+    occluded = "occluse" if rules in fr.FLAG_WORDS_RULES else "occlus"
     return {"yellow": ("Not severe: 1–69% (left main 1–44%)", "Non sévère : 1–69 % (tronc commun 1–44 %)"),
-            "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Sévère, critique ou occlus" if lang is None else
-                    "Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occlus"),
+            "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", f"Sévère, critique ou {occluded}" if lang is None else
+                    f"Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou {occluded}"),
             "possible": possible}
 
 
@@ -195,7 +202,8 @@ FLAG_RULE = ("The model flag (output significant)", "Le signalement du modèle (
 
 def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
     t = calibration(version)
-    words_en, words_fr = WORDS_FR7 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR7
+    words_en, words_fr = (WORDS_FR8 if rules in fr.FLAG_WORDS_RULES else WORDS_FR7 if rules in fr.SEVERITY_RULES else
+                          WORDS_BEFORE_FR7)
     left_main = fr.left_main_severe_from(rules)
     cap_en, cap_fr = LEFT_MAIN_WORDS if rules in fr.SEVERITY_RULES else ("", "")
     phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
@@ -403,8 +411,8 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
                         pct_label=(lambda v, g: fr.rounded_text(v, g, lang)) if round_pct else None)
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
-    method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flags_block(preds, segs, lang)}</div>
-{display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang)}
+    method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flag_worded(flags_block(preds, segs, lang), rules)}</div>
+{flag_worded(display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang), rules)}
 <div>{flag_worded(say(lang, PER_SEGMENT, PER_SEGMENT_FR), rules)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang, flag_words)}</div></div>
 <div><h3>{say(lang, "How the reading is made", "Comment la lecture est faite")}</h3>{say(lang, METHOD_STEPS, METHOD_STEPS_FR)}</div>
