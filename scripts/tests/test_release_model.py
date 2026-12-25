@@ -155,9 +155,9 @@ class ReleaseModelTests(unittest.TestCase):
         def count(some_references, some_results):
             return sum(group["studiesByReferenceAndResult"][a][b] for group in groups for a in some_references for b in some_results)
 
-        def close(total, among, figure, decimals, name):
-            # the sums are rounded to 0.1: within half a unit of the last decimal, and that rounding
-            self.assertAlmostEqual(total / among, figure, delta=0.5 * 10 ** -decimals + 0.06 * len(groups) * 4 / among, msg=f"{where}: {name}")
+        def close(total, among, figure, decimals, name, terms=1):
+            # within half a unit of the last decimal, and the rounding (to 0.1) of each sum added
+            self.assertAlmostEqual(total / among, figure, delta=0.5 * 10 ** -decimals + 0.051 * len(groups) * terms / among, msg=f"{where}: {name}")
 
         studies = count(references, results)
         self.assertEqual(studies, stated["studies"], where)
@@ -172,7 +172,7 @@ class ReleaseModelTests(unittest.TestCase):
         for scale, figures in (("modelSum", stated), ("shownScore", stated["shownScore"])):
             errors = [sum(group["sumOfErrorsByReference"][name][scale] for group in groups) for name in references]
             close(sum(group["sumOfAbsoluteErrors"][scale] for group in groups), studies, figures["mae"], 2, f"{scale} mae")
-            close(sum(errors), studies, figures["bias"], 2, f"{scale} bias")
+            close(sum(errors), studies, figures["bias"], 2, f"{scale} bias", len(references))
             if "biasByReference" in figures:
                 for name, error in zip(references, errors):
                     close(error, count((name,), results), figures["biasByReference"][name], 1, f"{scale} {name}")

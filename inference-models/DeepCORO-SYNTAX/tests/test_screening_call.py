@@ -1,6 +1,7 @@
 """6.2.0: the screening call decides, and the number shown is left + right scaled so that it always agrees with the call."""
 from __future__ import annotations
 
+import base64
 import copy
 import csv
 import json
@@ -107,7 +108,7 @@ def test_the_printed_sides_add_up_to_the_printed_total(service):
         side = values["territory"]
         a, b = Decimal(str(side["left"])), Decimal(str(side["right"]))
         assert a + b == Decimal(str(values["syntax"]["value"])) and a >= 0 and b >= 0, (left, right)
-        assert max(a.as_tuple().exponent, b.as_tuple().exponent) == -1
+        assert a.as_tuple().exponent == b.as_tuple().exponent == -1
         assert (side["modelLeft"], side["modelRight"]) == (left, right)
         if left + right:  # in the proportion of the model's sides
             assert abs(float(a) - values["syntax"]["value"] * left / (left + right)) <= 0.0501
@@ -209,14 +210,16 @@ def test_the_separate_total_of_the_network_decides_nothing(service):
 def test_the_page_explains_the_number_and_the_class(service):
     english, french = (page.replace(".<br>", ". ") for page in _pages(_stored(service, 12.8, 4.4)))
     assert "Total = left + right: 17.9 + 6.1 = 24.0<" in english
+    assert "18 validation studies" in english and "18 studies" not in english  # as in the model facts and the README
+    assert "18 examens de validation" in french and "18 examens avec" not in french
     assert "Total = gauche + droite : 17,9 + 6,1 = 24,0<" in french
     assert ("The screening cut-offs are on the model's own sum: 16.18 and 26.38. The score shown is that sum, scaled so that they "
             "fall at 23 and 33; the unscaled sum is stored as modelSum. Both cut-offs come from the validation set: the first was "
-            "matched to the model's earlier screening cut-off, and the second has the highest Matthews correlation, on only 18 studies with a "
+            "matched to the model's earlier screening cut-off, and the second has the highest Matthews correlation, on only 18 validation studies with a "
             "reference of 33 or more. The decision to use them was taken after test results had been seen. "
             "On the test set (496 studies), the mean absolute error of the score shown is 4.27 points, against 3.54 before scaling "
             "(MHI: 5.56 against 4.52). Results shown from 23 to 32 were 7.9 points above the reference on average (MHI: 8.8), "
-            "those of 33 or more 4.9 above, and those under 23 0.6 above. An estimated score of 0 does not mean no lesion: 16 of 146 results shown under 0.5 had a reference above 0, up to 9.5. "
+            "those of 33 or more 4.9 above, and those under 23 0.6 above. For a reference of 33 or more, the score shown was still 4.1 points below it on average (MHI: 5.0). An estimated score of 0 does not mean no lesion: 16 of 146 results shown under 0.5 had a reference above 0, up to 9.5. "
             "SYNTAX score 23 or more: sensitivity 89% (47/53), negative predictive value 98% (394/400), positive predictive "
             "value 49% (47/96), and 38% (15/40) in the MHI test studies alone. Of the results from 23 to 32, only 17 of 59 had a "
             "reference of 23 or more (MHI: 7 of 30). "
@@ -225,11 +228,11 @@ def test_the_page_explains_the_number_and_the_class(service):
     assert ("Les seuils de dépistage portent sur la somme propre du modèle : 16,18 et 26,38. Le score affiché est cette somme, mise "
             "à l'échelle pour qu'ils tombent à 23 et à 33 ; la somme avant mise à l'échelle est conservée sous modelSum. Les deux "
             "seuils viennent de l'ensemble de validation : le premier a été apparié au seuil de dépistage précédent du modèle, et le second a la "
-            "corrélation de Matthews la plus élevée, sur seulement 18 examens avec une référence de 33 ou plus. La décision de "
+            "corrélation de Matthews la plus élevée, sur seulement 18 examens de validation avec une référence de 33 ou plus. La décision de "
             "les utiliser a été prise après avoir vu des résultats du test. "
             "Dans le test (496 examens), l'erreur absolue moyenne du score affiché est de 4,27 points, contre 3,54 avant mise à "
             "l'échelle (ICM : 5,56 contre 4,52). Les résultats affichés de 23 à 32 dépassaient la référence de 7,9 points en "
-            "moyenne (ICM : 8,8), ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6. Un score estimé de 0 ne veut pas dire absence de lésion : 16 résultats sur 146 affichés sous 0,5 avaient une référence au-dessus de 0, jusqu'à 9,5. "
+            "moyenne (ICM : 8,8), ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6. Pour une référence de 33 ou plus, le score affiché restait en moyenne 4,1 points sous celle-ci (ICM : 5,0). Un score estimé de 0 ne veut pas dire absence de lésion : 16 résultats sur 146 affichés sous 0,5 avaient une référence au-dessus de 0, jusqu'à 9,5. "
             "Score SYNTAX de 23 ou plus : sensibilité 89\u00a0% (47/53), valeur prédictive négative 98\u00a0% (394/400), valeur "
             "prédictive positive 49\u00a0% (47/96), et 38\u00a0% (15/40) dans les seuls examens de test de l'ICM. Parmi les "
             "résultats de 23 à 32, seulement 17 sur 59 avaient une référence de 23 ou plus (ICM : 7 sur 30). "
@@ -257,6 +260,10 @@ def test_the_stated_performance_is_that_of_the_constants():
         for group, results in (("all", test["betweenTheCutoffs"]), ("mhi", mhi["betweenTheCutoffs"])):
             assert "{} of {}".format(*results["reference23OrMore"]) in text, group
         assert "18 validation studies" in text and "18 studies" not in text
+        zero = test["resultsUnderHalfAPoint"]
+        assert re.search(rf"{zero['referenceAbove0']} of (the )?{zero['results']} ", text) and str(zero["highestReference"]) in text
+        for shown in (test["shownScore"], mhi["shownScore"]):
+            assert str(shown["biasByResult"]["from23To32"]) in text, "bias by result"
         for value in (test["mae"], *(cohort["mae"] for cohort in test["cohorts"].values())):
             assert f"{value:.2f}" in text, value
         for name in ("reference23To32", "reference33OrMore"):
@@ -265,6 +272,9 @@ def test_the_stated_performance_is_that_of_the_constants():
             assert f"{shown['mae']:.2f}" in text, shown
         for value in test["shownScore"]["biasByReference"].values():
             assert str(abs(value)) in text, value
+    openapi = json.loads((ROOT / "docs" / "openapi.json").read_text(encoding="utf-8"))
+    example = openapi["paths"]["/inference/model-facts"]["get"]["responses"]["200"]["content"]["application/json"]["example"]["data"]
+    assert example["en"] == facts
     for text in (json.dumps(facts), readme.split("## Changelog")[0], (ROOT / "docs" / "openapi.json").read_text(encoding="utf-8")):
         assert "modelSum" in text and "ROC curve" not in text and "Matthews" in text
 
@@ -385,8 +395,37 @@ def test_the_summary_fits_the_400_characters_the_viewer_shows(service):
             assert len(re.sub(r"</?strong>", "", text)) <= 400, (len(re.sub(r"</?strong>", "", text)), text)
 
 
+HEADS = {"syntax": 1, "syntax_left": 1, "syntax_right": 1, "syntax_category": 4, "syntax_left_category": 4, "syntax_right_category": 3}
+
+
+def _outputs(**changed):
+    """What the network gives, one row per head. `changed`: head -> the value put in its first place."""
+    import torch
+    return {head: torch.tensor([[changed.get(head, 10.0)] + [0.5] * (size - 1)]) for head, size in HEADS.items()}
+
+
+@pytest.mark.parametrize("head", HEADS)
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_output_of_the_network_is_an_error(monkeypatch, service, head, value):
+    """Checked before the clamp at 0, which would turn -inf into a score of 0. Through the real _postprocess and the endpoint."""
+    from fastapi.testclient import TestClient
+
+    import main
+    with pytest.raises(ValueError, match=f"no usable {head} "):
+        service._format_predictions(service._postprocess(_outputs(**{head: value})))
+    monkeypatch.setattr(CustomPredictionService, "is_initialized", True)
+    monkeypatch.setattr(CustomPredictionService, "load_model", lambda self, config: None)
+    monkeypatch.setattr(CustomPredictionService, "_decode_dicoms", lambda self, request: [])
+    for outputs, status in ((_outputs(), 200), (_outputs(**{head: value}), 500)):
+        monkeypatch.setattr(CustomPredictionService, "_run_inference", lambda self, *args, **kwargs: outputs)
+        for mode in ("JSON", "HTML"):
+            response = TestClient(main.app).post("/inference/predict", json={"outputMode": mode})
+            assert response.status_code == status, response.text
+            assert status == 200 or (response.json()["errorCode"] == "PROCESSING_ERROR" and "SYNTAX score" not in response.text)
+
+
 @pytest.mark.parametrize("head", ["syntax", "syntax_left", "syntax_right"])
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), None])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), None])
 def test_a_missing_or_non_finite_score_gives_no_report(service, head, value):
     preds = {**cases._preds(20.0, 10.0, 5.0, cases.SEVERITY[0]), head: value}
     with pytest.raises(ValueError, match=head):
@@ -437,10 +476,11 @@ def test_the_page_of_a_zero_result_has_the_badge_of_low(service):
 
 def test_no_text_says_that_there_is_no_lesion(service):
     """16 of the 146 test results shown under 0.5 had a reference above 0. "Zero" is the category of the number."""
-    for total in (0.0, 0.1, 0.3, 0.34):
+    for total in (0.0, 0.1, 0.3, 0.31):
         stored = _stored(service, total)
         for text in (json.dumps(stored, ensure_ascii=False), *_pages(stored)):
-            assert not re.search(r"no lesion[^\".]*counted|aucune lésion|SYNTAX score 0|SYNTAX de 0", text, re.I)
+            text = re.sub(r"does not mean (that there is )?no lesion", "", text)
+            assert not re.search(r"no lesion|lesion counted|aucune lésion|lésion comptée|\bnormal\b|SYNTAX score 0|SYNTAX de 0", text, re.I)
 
 
 def test_a_head_of_minus_zero_is_not_printed(service):
@@ -448,6 +488,33 @@ def test_a_head_of_minus_zero_is_not_printed(service):
     preds = service._postprocess({"syntax": torch.tensor([[-0.0]]), "syntax_left": torch.tensor([[-0.0]]),
                                   "syntax_right": torch.tensor([[-0.0]]), "syntax_category": torch.zeros(1, 4)})
     assert "-0" not in json.dumps(service._format_predictions(preds)) and "-0" not in service._diagnosis_text(preds)
+
+
+@pytest.mark.parametrize("left, right", [(-0.0, -0.0), (-0.0, 0.0), (0.0, -0.0), (-0.0, 12.0), (12.0, -0.0)])
+def test_render_report_never_prints_minus_zero(service, left, right):
+    """A stored -0.0 equals 0.0, so the result is accepted: the page says 0.0."""
+    from fastapi.testclient import TestClient
+
+    import main
+    stored = _stored(service, left + 0.0, right + 0.0, own=0.0)
+    heads = stored["predictions"]["totalSource"]["modelHeads"]
+    expected = _pages(stored)
+    heads.update(syntax=-0.0, syntax_left=left, syntax_right=right)
+    for lang, page in zip(("en", "fr"), expected):
+        response = TestClient(main.app).post(f"/inference/render-report?language={lang}", content=json.dumps({"result": stored}),
+                                             headers={"content-type": "application/json"})
+        assert response.status_code == 200, response.text
+        html = base64.b64decode(response.json()["data"]["htmlBase64"]).decode("utf-8")
+        assert html == page and not re.search(r"-0[.,]0", html)
+
+
+def test_an_older_result_that_says_minus_zero_keeps_its_page(service):
+    """Up to 6.0.6 a head at exactly -0.0 was printed as it is, in the page and in the diagnosis."""
+    preds = cases._preds(-0.0, -0.0, 0.0, cases.SEVERITY[0])
+    stored = json.loads(json.dumps({"diagnosis": service._diagnosis_text(preds, "own"), "predictions": service._format_predictions(preds, "own"),
+                                    "modelRecommendations": {**service._recommendations(preds, "own"), "presentable": None}}))
+    assert "-0.0" in stored["diagnosis"]
+    assert CustomPredictionService.report_html(stored) == service._render_html(preds, service._recommendations(preds, "own"), None, "own")
 
 
 def test_a_result_is_not_read_as_one_of_another_version(service):

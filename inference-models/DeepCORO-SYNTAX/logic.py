@@ -147,6 +147,7 @@ def scaled(total: float, cutoffs: dict[str, float]) -> float:
 def scores_shown(left: float, right: float, cutoffs: dict[str, float]) -> tuple[float, float, float]:
     """The total and the two sides shown since 6.2.0, to one decimal. A total under a cut-off is never rounded up to it. Both
     sides are multiplied by one factor, and the three printed numbers add up."""
+    left, right = left + 0.0, right + 0.0  # -0.0 becomes 0.0
     model_sum = left + right
     total = round(scaled(model_sum, cutoffs), 1)
     for cutoff, limit in ((cutoffs[INTERMEDIATE_OR_HIGHER], SHOWN_AT_23), (cutoffs[HIGH], SHOWN_AT_33)):
@@ -240,10 +241,14 @@ class CustomPredictionService(BasePredictionService):
         The continuous heads are clamped at zero because a SYNTAX score cannot be
         negative, but the raw regressor is unconstrained and places uncertain
         disease-free studies slightly below zero.
+
+        An output that is not finite raises ValueError, before the clamp: -inf would become a score of 0.
         """
         result: dict[str, object] = {}
         for key, value in outputs.items():
             v = value.detach().float().squeeze()
+            if not torch.isfinite(v).all():
+                raise ValueError(f"The network gave no usable {key} output")
             if v.ndim == 0:                                   # regression head
                 result[key] = float(torch.clamp(v, min=0.0)) + 0.0  # -0.0 becomes 0.0
             else:                                             # severity logits
@@ -674,6 +679,7 @@ class CustomPredictionService(BasePredictionService):
         if form == SCALED:
             shown, mhi_shown = test["shownScore"], mhi["shownScore"]
             above, mhi_above = shown["biasByResult"], mhi_shown["biasByResult"]
+            still, mhi_still = (-some["biasByReference"]["reference33OrMore"] for some in (shown, mhi_shown))
             zero = test["resultsUnderHalfAPoint"]
             if lang == "fr":
                 return french_text(
@@ -681,12 +687,13 @@ class CustomPredictionService(BasePredictionService):
                     f"{cutoffs[HIGH]:.2f}. Le score affiché est cette somme, mise à l'échelle pour qu'ils tombent à 23 et à 33 ; la "
                     "somme avant mise à l'échelle est conservée sous modelSum. Les deux seuils viennent de l'ensemble de validation : "
                     f"le premier a été apparié au seuil de dépistage précédent du modèle, et le second a la corrélation de Matthews la plus élevée, sur seulement {screening['highCutoffStudies']} "
-                    "examens avec une référence de 33 ou plus. La décision de les utiliser a été prise après avoir vu des "
+                    "examens de validation avec une référence de 33 ou plus. La décision de les utiliser a été prise après avoir vu des "
                     f"résultats du test.<br>Dans le test ({test['studies']} examens), l'erreur absolue moyenne du score affiché est "
                     f"de {shown['mae']:.2f} points, contre {test['mae']:.2f} avant mise à l'échelle (ICM : {mhi_shown['mae']:.2f} "
                     f"contre {mhi['mae']:.2f}). Les résultats affichés de 23 à 32 dépassaient la référence de {above['from23To32']} "
                     f"points en moyenne (ICM : {mhi_above['from23To32']}), ceux de 33 ou plus de {above['from33']}, et ceux sous 23 "
-                    f"de {above['under23']}.<br>Un score estimé de 0 ne veut pas dire absence de lésion : {zero['referenceAbove0']} "
+                    f"de {above['under23']}. Pour une référence de 33 ou plus, le score affiché restait en moyenne {still} points sous "
+                    f"celle-ci (ICM : {mhi_still}).<br>Un score estimé de 0 ne veut pas dire absence de lésion : {zero['referenceAbove0']} "
                     f"résultats sur {zero['results']} affichés sous 0,5 avaient une référence au-dessus de 0, jusqu'à "
                     f"{zero['highestReference']}.<br>"
                     f"Score SYNTAX de 23 ou plus : sensibilité {low[0]}, valeur prédictive négative {low[1]}, valeur prédictive "
@@ -698,12 +705,13 @@ class CustomPredictionService(BasePredictionService):
                     f"{cutoffs[HIGH]:.2f}. The score shown is that sum, scaled so that they fall at 23 and 33; the unscaled sum is "
                     "stored as modelSum. Both cut-offs come from the validation set: the first was matched to the model's earlier "
                     "screening cut-off, and the second has the highest Matthews "
-                    f"correlation, on only {screening['highCutoffStudies']} studies with a reference of 33 or more. The decision to "
+                    f"correlation, on only {screening['highCutoffStudies']} validation studies with a reference of 33 or more. The decision to "
                     f"use them was taken after test results had been seen.<br>On the test set ({test['studies']} studies), the mean "
                     f"absolute error of the score shown is {shown['mae']:.2f} points, against {test['mae']:.2f} before scaling (MHI: "
                     f"{mhi_shown['mae']:.2f} against {mhi['mae']:.2f}). Results shown from 23 to 32 were {above['from23To32']} points "
                     f"above the reference on average (MHI: {mhi_above['from23To32']}), those of 33 or more {above['from33']} above, "
-                    f"and those under 23 {above['under23']} above.<br>An estimated score of 0 does not mean no lesion: "
+                    f"and those under 23 {above['under23']} above. For a reference of 33 or more, the score shown was still {still} points "
+                    f"below it on average (MHI: {mhi_still}).<br>An estimated score of 0 does not mean no lesion: "
                     f"{zero['referenceAbove0']} of {zero['results']} results shown under 0.5 had a reference above 0, up to "
                     f"{zero['highestReference']}.<br>"
                     f"SYNTAX score 23 or more: sensitivity {low[0]}, negative predictive value {low[1]}, positive predictive value "

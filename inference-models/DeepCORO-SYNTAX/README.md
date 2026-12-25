@@ -22,7 +22,7 @@ screening cut-offs, chosen on the validation set (below), fall at 23 and 33:
 
 | Model's sum `s` (`syntax.modelSum`) | Score shown (`syntax.value`) | `screening.call` | `syntax.band` (`bandIndex`) | French, on the page |
 |---|---|---|---|---|
-| below 16.18 | `s × 23 / 16.18` | `negative` | Low (under 23) (1), or Zero (0) under 0.5 | Faible (moins de 23), ou Nul |
+| below 16.18 | `s × 23 / 16.18` | `negative` | Low (under 23) (1), or Zero (0) under 0.5: stored only, never on the page | Faible (moins de 23), also under 0.5 |
 | 16.18 to below 26.38 | `23 + (s − 16.18) × 10 / 10.20` | `intermediate_or_higher` | Intermediate (23–32), flagged by the model, to verify (2) | Intermédiaire (23 à 32), signalé par le modèle, à vérifier |
 | 26.38 or more | `s + 6.62` | `high` | High (33 or more), flagged by the model, to verify (3) | Élevé (33 ou plus), signalé par le modèle, à vérifier |
 
@@ -36,7 +36,8 @@ screening cut-offs, chosen on the validation set (below), fall at 23 and 33:
 - `syntax.numberCategory` and `numberCategoryIndex` give the category of the score shown in the words of 6.1.0 ("Low (1-22)"). It is
   the category of `band`.
 - "Zero" is the stored category of a score under 0.5; the page shows the badge of Low instead. **It does not mean that there is no lesion**: 16 of the 146 such test results had a
-  reference above 0, up to 9.5 points. The sentence is that of every negative result, "SYNTAX score under 23. Estimated score: 0."
+  reference above 0, up to 9.5 points. The sentence is that of every negative result: "SYNTAX score under 23. Estimated score: 0.", or
+  with one decimal and the two sides from 0.1 to 0.4.
 - The diagnosis, the summary and the page give the class first, then the score, then how often such a result was wrong on the test set.
 - `predictions.totalSource.method` is `left + right, scaled to the screening cut-offs`. `modelHeads` keeps the three unrounded head
   values. The `syntax` head decides nothing.
@@ -49,7 +50,7 @@ Both cut-offs were chosen on the validation partition (n=340); they are in `mode
 - **26.38 for 33**: the cut-off with the highest Matthews correlation for a reference of 33 or more (13/18, 310/322). **It
   was set on only 18 validation studies** with a reference of 33 or more; the bootstrap 95% interval is 21.5 to 32.5.
 
-A regression head that is missing or not finite fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
+A head whose output is missing or not finite (NaN, +inf or -inf) fails the prediction (500 `PROCESSING_ERROR`); it is never counted as 0. The
 network gives both territory scores whatever was sent, and nothing in the request says which arteries were filmed: if only
 one was, the report cannot be relied on, and says this under the sum.
 
@@ -214,7 +215,11 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
 
 ## Changelog
 
-- 6.2.0: **the score shown is scaled so that it always agrees with the screening call**: 6.1.0 could show 22.9 beside "flagged for
+- 6.2.0: **Deployment order: the viewer, study-service and the chat must all read 6.2.0 before this version is deployed**
+  (`docs/deepcoro-syntax-6.2.0-contract.md` of the repository). The viewer would print the model's unscaled sum in its list; study-service would say "not
+  assessed"; the chat would compare an older, unscaled score with a scaled one as a progression, and print the cut-off 16.18 beside the
+  scaled score.
+  **The score shown is scaled so that it always agrees with the screening call**: 6.1.0 could show 22.9 beside "flagged for
   SYNTAX ≥ 23". A flagged result now shows at least 23.0 (33.0 for the second cut-off), a negative one at most 22.9. **`syntax.value`,
   `territory.left` and `territory.right` change meaning**: they are on the scale shown. New: `syntax.modelSum`, `territory.modelLeft`,
   `territory.modelRight`, the model's own values. `syntax.band` is the category of the score shown; `bandIndex` keeps its ranks. The
@@ -222,6 +227,7 @@ of another model version with other thresholds) is refused with 422 (`INVALID_RE
   their performance (16.18 was matched to the earlier cut-off of 16.98; 26.38 has the highest Matthews correlation, on 18 validation studies), the weights and the outputs of the network do not change. The score shown is further from the reference
   than the model's sum (MAE 4.27 against 3.54 points on the test set). Results stored by 6.0.0 to 6.1.0 keep their numbers and their
   page, byte for byte. Versions before 6.2.0 refuse results stored by 6.2.0.
+  An output of the network that is not finite, -inf included, fails the prediction: -inf was read as a score of 0 before.
 - 6.1.0: the word beside the number is a screening call on left + right (negative for SYNTAX ≥ 23; flagged for ≥ 23 from
   16.18; flagged for ≥ 33 from 26.38; to verify), no longer the usual category of the number: the report could show "Low (1-22)"
   beside a positive screen. New `predictions.screening` (`call`, `cutoffs`, `basis`). **`syntax.band` and `bandIndex` change

@@ -26,9 +26,9 @@ Sides: `left = round(value × modelLeft / modelSum, 1)`, `right = value − left
 
 ## Exact strings
 
-| `bandIndex` | `syntax.band` (stored, English) | French, on the page only | `numberCategory` (words of 6.1.0) |
+| `bandIndex` | `syntax.band` (stored, English) | Badge of the French page | `numberCategory` (words of 6.1.0) |
 |---|---|---|---|
-| 0 | Zero | Nul | Zero |
+| 0 | Zero | Faible (moins de 23) | Zero |
 | 1 | Low (under 23) | Faible (moins de 23) | Low (1-22) |
 | 2 | Intermediate (23–32), flagged by the model, to verify | Intermédiaire (23 à 32), signalé par le modèle, à vérifier | Intermediate (23-32) |
 | 3 | High (33 or more), flagged by the model, to verify | Élevé (33 ou plus), signalé par le modèle, à vérifier | High (>=33) |
@@ -105,14 +105,14 @@ The columns are the model's sum. `predictions.severityHead.probabilities` (four 
 
 ## Today's readers on a 6.2.0 result
 
-The code of the images live on 2026-12-25, run offline on results like these, except where noted. **The viewer and study-service must change before 6.2.0 is deployed.**
+The code of the images live on 2026-12-25, run offline on results like these, except where noted. **Deployment order: the viewer, study-service and the chat must all be changed and live before 6.2.0 is deployed.**
 
 | Reader | Today | Needed |
 |---|---|---|
 | study-service (`6315a28e32c2`) | "not assessed": 6.2.0 is not declared | An own 6.2.0 entry (elements, capabilities, sample). `_syntax_call` in `report_elements/producers.py` refuses 6.2.0: it expects `total == round(left + right, 1)`, and its sentence gives the cut-off 16.18 beside the number. It needs its own producer (`modelSum` against the cut-offs, `value` against 23 and 33), or the stored sentence |
-| Chat (`ec3dd0a5dfc5`) | Right: "SYNTAX 23 (flagged for SYNTAX ≥ 23, to verify); left 16.8, right 6.2", in the list of problems | `syntax_screening.note` adds "(model cut-off 16.18)": leave it out for 6.2.0. Prints "23", not "23.0" |
+| Chat (`ec3dd0a5dfc5`) | Number and call right: "SYNTAX 23 (flagged for SYNTAX ≥ 23, to verify); left 16.8, right 6.2", in the list of problems | `syntax_screening.note` adds "(model cut-off 16.18)": leave it out for 6.2.0. Prints "23", not "23.0" |
 | Viewer, AI Predictions list and CSV (`extensions/pacs-ai-shell/src/routes/AiPredictions/keyResults.ts:140-155`; run by the reviewer of #924) | **Wrong number.** It prints the model's own sum for a negative result shown from 16.2 to 22.9 and an intermediate one shown from 26.4 to 32.9: "12.00 · negative" for 17.1, "20.00 · flagged for SYNTAX ≥ 23" for 26.7 | When `predictions.syntax.modelSum` is present, print `syntax.value` with one decimal. Check with the seven samples |
-| Chat, other texts | `findings_text.py:592-600` says that the model underestimates high scores; `patient_result.py:107-143` compares the numbers of two versions | For 6.2.0, results shown from 23 to 32 are 7.9 points above the reference on average: say "a screening result, to verify". Do not compare a 6.2.0 score with one of an earlier version: other scale. Compare `modelSum` with the earlier left + right |
+| Chat, other texts | `findings_text.py:592-600` says that the model underestimates high scores; `patient_result.py:107-143` compares the numbers of two versions: the same angiogram, 16.2 with 6.1.0 and 23.0 with 6.2.0, reads as a progression of 6.8 points | For 6.2.0, results shown from 23 to 32 are 7.9 points above the reference on average: say "a screening result, to verify". Do not compare a 6.2.0 score with one of an earlier version: other scale. Compare `modelSum` with the earlier left + right |
 
 ## Three full stored results
 
