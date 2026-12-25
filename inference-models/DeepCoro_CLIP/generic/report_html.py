@@ -5,7 +5,9 @@ module turns the stored predictions into what they draw and says what this model
 What is shown, from numbers the model returns (none is recomputed and none is changed in the JSON):
 
 - the stenosis call: P(significant) above the segment's threshold in class_mapping.json. Flagged and shown at or above 70%
-  is severe; every other flagged segment is a possible significant lesion;
+  is severe; every other flagged segment has the state "possible" and reads "flagged by the model, to verify", after the
+  word of its % when it has one (final reading rules fr8, those of DeepCORO-JEPA 2.2.12). A result stored by 1.2.1 or earlier
+  names no rules and is drawn as before, with fr3 ("possible significant lesion");
 - the %: only for the segments of PERCENT_SEGMENTS, from 5% up. The estimate of the others usually stays near 0% even when
   the segment is flagged, so a % there would read as "no stenosis". The estimate that is not shown is in the hover text and
   in the method details;
@@ -22,7 +24,7 @@ from html import escape
 import final_reading as fr
 from coronary_report import (CSS, CSS_COMPACT, LESION_NAMES, band_legend, category, compact_table, dec, detail_rows, lesion_value, percent,
                              report_page, say, schema_svg, severe_from, shown)
-from report_input import FINDINGS, segment_names
+from report_input import FINAL_READING_RULES, FINDINGS, segment_names
 
 PERCENT_SEGMENTS = ("prox_rca", "mid_rca", "prox_lad", "mid_lad", "prox_lcx")
 MIN_SHOWN_PCT = 5  # no % is shown for an estimate below this
@@ -45,6 +47,25 @@ NOTES_FR = (f"« – » : aucun % n'est affiché, car le modèle ne donne pas de
             "détails de la méthode.",
             "Non fourni par ce modèle : dominance coronaire, occlusion (100 %), FFR/iFR de l'IVA, stent et images où le "
             "modèle a regardé.")
+# From fr8: the % is the raw regression output (DeepCORO_CLIP docs/output_labels_and_thresholds.md: "compressed toward low values")
+RAW_PCT = ("The % of this model is its raw output: it is not calibrated and tends to be too low, so a lesion flagged by the model can be "
+           "more severe than the word of its % says.",
+           "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée par le modèle "
+           "peut donc être plus sévère que ne le dit le mot de son %.")
+NOT_PROVIDED = (("coronary dominance, occlusion (100%), LAD", "coronary dominance, a separate occlusion output (an estimate of 100% "
+                 "reads occluded), LAD"),
+                ("dominance coronaire, occlusion (100 %), FFR", "dominance coronaire, sortie propre à l'occlusion (une estimation de "
+                 "100 % se lit occluse), FFR"))
+
+
+def table_notes(lang: str | None, rules: str) -> list[str]:
+    """The notes under the segment table."""
+    french, notes = lang == "fr", list(say(lang, NOTES, NOTES_FR))
+    if rules not in fr.FLAG_WORDS_RULES:
+        return notes
+    return [RAW_PCT[french], *(n.replace(*NOT_PROVIDED[french]) for n in notes)]
+
+
 SIDES = ("The result does not record which coronary arteries were imaged: “not flagged” can also mean not seen.",
          "Le résultat n'indique pas quelles coronaires ont été filmées : « non signalée » peut aussi vouloir dire non vue.")
 NAME_LV = ("posterior LV branch", "branche ventriculaire gauche postérieure")
@@ -82,7 +103,10 @@ def unread_page(lang: str | None = None, old: bool = False) -> str:
 </div></body></html>"""
 
 
-def rules_text(lang: str | None) -> str:
+def rules_text(lang: str | None, rules: str) -> str:
+    """How the % and the colours are set, in the words of `rules` (fr3: results stored by 1.2.1 or earlier)."""
+    if rules in fr.FLAG_WORDS_RULES:
+        return rules_text_fr8(lang, rules)
     if lang == "fr":
         return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
 <li>Signalement significatif : P(significative) au-dessus du seuil du segment (class_mapping.json).</li>
@@ -94,7 +118,7 @@ segment est signalé (381 résultats de l'ICM) ; aucun % n'est donc affiché. Un
 affichée non plus. L'estimation non affichée est donnée ci-dessous (« est. »).</li>
 <li>Gris : sténose non signalée et aucun % affiché. Ce n'est pas un résultat normal : le segment peut ne pas avoir été
 filmé.</li>
-<li>Lecture finale ({fr.RULES}) : règles fixes sur le % affiché et le signalement, sans modèle de langage. Les pourcentages
+<li>Lecture finale ({rules}) : règles fixes sur le % affiché et le signalement, sans modèle de langage. Les pourcentages
 sont arrondis à la dizaine ; un segment qui n'est pas sévère n'affiche jamais plus de ~65 %.</li>
 <li>Affichage seulement : les probabilités, estimations et signalements enregistrés sont inchangés.</li>
 </ul></div>"""
@@ -107,10 +131,56 @@ other segments, left main included, the estimate usually stays near 0% even when
 so no % is shown. An estimate below {MIN_SHOWN_PCT}% is not shown either. An estimate that is not shown is given below
 ("est.").</li>
 <li>Grey: stenosis not flagged and no % shown. This is not a normal finding: the segment may not have been imaged.</li>
-<li>Final reading ({fr.RULES}): fixed rules on the shown % and the flag, no language model. Percentages are rounded to the
+<li>Final reading ({rules}): fixed rules on the shown % and the flag, no language model. Percentages are rounded to the
 nearest 10; a segment that is not severe never shows more than ~65%.</li>
 <li>Display only: the stored probabilities, estimates and flags are unchanged.</li>
 </ul></div>"""
+
+
+def rules_text_fr8(lang: str | None, rules: str) -> str:
+    if lang == "fr":
+        return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
+<li>Signalement du modèle : P(significative), la probabilité d'une sténose rapportée de 70 % ou plus (tronc commun 50 %), au-dessus du seuil du segment (class_mapping.json).</li>
+<li>Sévère (rouge) : sténose signalée et estimée à 70 % ou plus. Signalée par le modèle, à vérifier (jaune, contour en tirets) :
+sténose signalée, avec une estimation plus basse ou non utilisable.</li>
+<li>Le % est l'estimation du modèle, affichée seulement pour la CD proximale et moyenne, l'IVA proximale et moyenne et la Cx
+proximale. Pour les autres segments, tronc commun compris, l'estimation reste le plus souvent près de 0 % même quand le
+segment est signalé (381 résultats de l'ICM) ; aucun % n'est donc affiché et la lecture ne donne que le signalement. Une
+estimation sous {MIN_SHOWN_PCT} % n'est pas affichée non plus. L'estimation non affichée est donnée ci-dessous (« est. »).</li>
+<li>Gris : sténose non signalée et aucun % affiché. Ce n'est pas un résultat normal : le segment peut ne pas avoir été
+filmé.</li>
+<li>Lecture finale ({rules}) : règles fixes sur le % affiché et le signalement, sans modèle de langage. Le mot suit le %
+affiché exact : sous 30 % légère, 30–49 % légère à modérée, 50–69 % modérée, 70–89 % sévère, 90–99 % critique, 100 % occluse. Le % imprimé à
+côté est arrondi à la dizaine, ou au multiple de 5 inférieur si la dizaine atteint le mot suivant (48 % se lit ~45 %). Une
+sténose non signalée n'est jamais affichée au-dessus de 69 %.</li>
+<li>Affichage seulement : les probabilités, estimations et signalements enregistrés sont inchangés.</li>
+</ul></div>"""
+    return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
+<li>Model flag: P(significant), the probability of a reported stenosis of 70% or more (left main 50%), above the segment's threshold (class_mapping.json).</li>
+<li>Severe (red): flagged and estimated at 70% or more. Flagged by the model, to verify (yellow, dashed outline): flagged, with
+an estimate that is lower or not usable.</li>
+<li>The % is the model estimate, shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the
+other segments, left main included, the estimate usually stays near 0% even when the segment is flagged (381 MHI results),
+so no % is shown and the reading gives the flag alone. An estimate below {MIN_SHOWN_PCT}% is not shown either. An estimate that is
+not shown is given below ("est.").</li>
+<li>Grey: stenosis not flagged and no % shown. This is not a normal finding: the segment may not have been imaged.</li>
+<li>Final reading ({rules}): fixed rules on the shown % and the flag, no language model. The word follows the exact shown %:
+below 30% mild, 30–49% mild to moderate, 50–69% moderate, 70–89% severe, 90–99% critical, 100% occluded. The % printed next to it is rounded to
+the nearest 10, or to the 5 below when that would reach the next word (48% reads ~45%). A segment that is not flagged is never
+shown above 69%.</li>
+<li>Display only: the stored probabilities, estimates and flags are unchanged.</li>
+</ul></div>"""
+
+
+def legend(lang: str | None, rules: str) -> str:
+    grey = ("Stenosis not flagged (not a normal finding)", "Sténose non signalée" + (" (pas un résultat normal)" if lang else ""))
+    if rules not in fr.FLAG_WORDS_RULES:
+        return band_legend(lang, grey=grey, red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))
+    return band_legend(lang, grey=grey, yellow=("Not severe: 1–69%", "Non sévère : 1–69 %"),
+                       possible=("Flagged by the model, to verify: shown below 70% or without a %", "Signalée par le modèle, à vérifier"
+                                 + (" : affichée sous 70 % ou sans %" if lang else "")),
+                       red=("Severe: flagged and ≥70%; critical ≥90%; occluded 100%", "Sévère, critique ou occluse"
+                            if lang is None else "Sévère : signalée et ≥70 % ; critique ≥90 % ; occluse 100 %"))
 
 
 METHOD = """<div><h3>How the reading is made</h3><p class="small">Up to 10 diagnostic left and right coronary runs (no PCI,
@@ -196,28 +266,30 @@ def reading_notes(segs: dict) -> dict:
     return notes
 
 
-def render_report(predictions: dict, class_mapping: dict, lang: str | None = None) -> str:
+def render_report(predictions: dict, class_mapping: dict, lang: str | None = None, rules: str = FINAL_READING_RULES) -> str:
     """The report of checked predictions (report_input.checked_predictions). `lang`: "en", "fr", or None for headings and
-    final reading in English and French, the rest in English."""
+    final reading in English and French, the rest in English. `rules`: those of the result (report_input.reading_rules)."""
+    flag_words = rules in fr.FLAG_WORDS_RULES
     segs = segments_of(predictions, class_mapping)
     notes = reading_notes(segs)
     posterior_lv = segs.pop("lvp")
+    if rules in fr.SEVERITY_RULES:  # a flagged estimate of 100% is occluded (what is not flagged is shown below 70%)
+        segs = {g: {**v, "display_category": "occluded", "occluded_by_estimate": True} if v["display_pct"] == 100 else v
+                for g, v in segs.items()}
+    segs = fr.with_severity(segs, rules)  # the word of each shown %; nothing under fr3
     # the lesion calls are named in the vessel lines, not drawn on the schema; their probabilities are in the hover text
     drawn = {g: {**v, **dict.fromkeys(LESION_NAMES, False), "calls": [k for k in LESION_NAMES if v[k]]} for g, v in segs.items()}
     states = {g: v["display_state"] for g, v in segs.items()}
     schema = schema_svg(drawn, {}, states=states, band_of={g: fr.band(v, g) for g, v in drawn.items()},
-                        pct_label=lambda v, g: fr.rounded_text(v, g, lang), lang=lang)
-    legend = band_legend(lang, grey=("Stenosis not flagged (not a normal finding)",
-                                     "Sténose non signalée" + (" (pas un résultat normal)" if lang else "")),
-                         red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))
-    method = f"""{rules_text(lang)}
+                        pct_label=lambda v, g: fr.rounded_text(v, g, lang), lang=lang, flag_words=flag_words)
+    method = f"""{rules_text(lang, rules)}
 <div><h3>{say(lang, "Per segment: probabilities and thresholds", "Par segment : probabilités et seuils")}</h3>
 <p class="muted small" style="margin-bottom:8px">{say(lang, "Bar on a square-root scale; the tick is the segment's threshold. Each value: probability / threshold.",
                                                    "Barre à l'échelle racine carrée ; le trait est le seuil du segment. Chaque valeur : probabilité / seuil.")}</p>
-<div class="details">{detail_rows(segs, {}, states=states, lang=lang)}</div>
+<div class="details">{detail_rows(segs, {}, states=states, lang=lang, flag_words=flag_words)}</div>
 <p class="muted small">{posterior_lv_text(posterior_lv, lang)}</p></div>
 {say(lang, METHOD, METHOD_FR)}"""
-    return report_page("DeepCORO-CLIP", "generic", {**fr.final_reading({"segments": drawn}), "notes": notes}, schema,
-                       say(lang, "Right dominant (not provided)", "Dominance droite (non fournie)"), legend,
-                       compact_table({}, segs, {}, (), round_pct=True, lang=lang), list(say(lang, NOTES, NOTES_FR)),
+    return report_page("DeepCORO-CLIP", "generic", {**fr.final_reading({"segments": drawn}, rules), "notes": notes}, schema,
+                       say(lang, "Right dominant (not provided)", "Dominance droite (non fournie)"), legend(lang, rules),
+                       compact_table({}, segs, {}, (), round_pct=True, lang=lang, flag_words=flag_words), table_notes(lang, rules),
                        say(lang, DISCLAIMER, DISCLAIMER_FR), method, lang)

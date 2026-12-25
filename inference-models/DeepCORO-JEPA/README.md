@@ -47,6 +47,30 @@ The encoder runs **at most twice per study**:
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
 
+**What 2.2.12 changes against 2.2.11:** words only (owner's rule, 2026-12-24). A lesion the model flags but shows below 70% (left
+main 45%) was read "mild to moderate ~45% (flagged by the model, to verify)" in the final reading, and still called "possible
+significant lesion" elsewhere. Final reading rules fr8 write the same reading as fr7 and use its words everywhere:
+
+| Place | 2.2.11 | 2.2.12 |
+|---|---|---|
+| Schema legend | Possible significant lesion: flagged, shown below 70% (left main 45%) · Lésion significative possible : signalée, affichée sous 70 % (tronc commun 45 %) | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier : affichée sous 70 % (tronc commun 45 %) |
+| Hover text of a schema label | shown 47% (Mild to moderate); … (flagged but shown below 70%: possible significant lesion; chance ≥70%: 22%) | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) |
+| Hover text of a table row or of the % in the segment detail | the category alone, or none | starts with "Mild to moderate (flagged by the model, to verify)" |
+| Segment detail | Possible significant lesion · chance ≥70%: 22% | Mild to moderate (flagged by the model, to verify) · chance ≥70%: 22% |
+| Method details | The significant flag …; is a possible significant lesion | The model flag (output significant) …; keeps the word of its % and reads "flagged by the model, to verify" |
+| Diagnosis | Possible significant lesion (flagged, shown below 70%, left main 45%): Mid LCx (47%, …) | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) |
+
+- **French gender:** in the final reading the words agree with the segment, the subject of the sentence ("tronc commun léger ~25 %
+  (signalé par le modèle, à vérifier)"). Everywhere else they qualify the stenosis and are feminine for every segment, left main and
+  ramus included ("Légère (signalée par le modèle, à vérifier)"; "signalée, affichée sous 70 %").
+- **Kept on purpose:** `P(significant)` · `P(significative)`, the name of the output `prob_significant` (a reported stenosis of 70% or
+  more, left main 50%), and "no significant disease" / "mild disease, no significant stenosis" on a vessel without a named lesion.
+- **Stored fields do not change:** `display_state` stays `possible`, and `display_severity`, percentages, probabilities, flags and the
+  text of the final reading are those of 2.2.11; `final_reading.rules` is `fr8`. The diagnosis text changes, so 2.2.12 does not
+  declare `provenance.sameOutputsAs`.
+- Results stored by 2.2.11 (fr7) and earlier render byte for byte as before (`tests/test_flagged_wording.py`). A 2.2.11 container
+  answers 422 to a result stored by 2.2.12 (unknown rules fr8): after a rollback, run those studies again.
+
 **What 2.2.11 changes against 2.2.8:** words, drawing and the state of the left main only (owner decisions, 2026-12-24). Same
 weights (same `weightsSha256`), thresholds, probabilities, flags and shown percentages. 2.2.9 and 2.2.10 were merged but never
 deployed. 2.2.11 is 2.2.10 with another rule for the left main: severe from 45%, where 2.2.10 read "significant" at 50-69%.

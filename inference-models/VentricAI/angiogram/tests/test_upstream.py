@@ -166,7 +166,9 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
             severe=("mid_lad", "prox_rca", "mid_rca"), possible=("om1",), calcified=("mid_lad",))})
     fields = client.post("/inference/derive-inputs", json={"upstreamResults": res}).json()["data"]["fields"]
     assert fields["ai_rv_abnormal_prob"]["display"]["en"] == "Yes (probability 0.72)"
-    assert fields["ai_stenosis_burden"]["display"]["en"] == "3 severe, 1 possible of 17 segments, sum 3.4"
+    assert fields["ai_stenosis_burden"]["display"]["en"] == "17 segments: 3 severe, 1 flagged by the model (to verify); sum 3.4"
+    assert fields["ai_stenosis_burden"]["display"]["fr"] == (
+        "17 segments : 3 sévères, 1 lésion signalée par le modèle, à vérifier ; somme 3.4")
     assert fields["ai_calcif_burden"]["display"]["en"] == "1 segment calcified, sum 1.5 (AKI) / 1.3 (MACE/HF)"
     assert fields["ai_occlusion_any"]["display"] == {"en": "Yes", "fr": "Oui"}
     meta = {**form(), "upstreamResults": res}
@@ -174,7 +176,7 @@ def test_counts_and_yes_no_values_in_the_preview_and_report(client, served):
     assert stored["predictions"]["aiInputs"]["counts"] == {"calcif_segments_aki": 1, "calcif_segments_macehf": 1,
                                                            "stenosis_possible": 1, "stenosis_severe": 3}
     html = base64.b64decode(_predict(client, "HTML", meta)["htmlBase64"]).decode()
-    assert "3 severe, 1 possible of 17 segments" in html and "Yes (probability 0.72)" in html
+    assert "17 segments: 3 severe, 1 flagged by the model (to verify); sum 3.4" in html and "possible" not in html and "Yes (probability 0.72)" in html
     page = client.post("/inference/render-report", json={"result": stored}).json()["data"]["htmlBase64"]
     assert base64.b64decode(page).decode() == html
     edited = copy.deepcopy(stored)
@@ -298,3 +300,52 @@ def test_a_segment_only_one_version_reads_names_that_version(client):
     r = client.post("/inference/derive-inputs", json={"upstreamResults": _jepa(result)})
     field = r.json()["data"]["fields"]["ai_calcif_burden"]
     assert field["value"] == pytest.approx(13 * 0.002) and field["columns"]["ai_calcif_burden_aki"] is None
+
+
+# -- 1.2.3: the segments JEPA flags but shows below its severe limit are no longer called "possible" ------------------
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _stored_with(client, possible):
+    res = upstream_results(jepa={**upstream_results()["jepa"], "result": jepa_result(prob=0.2, severe=("mid_lad",), possible=possible)})
+    return _predict(client, "JSON", {**form(), "upstreamResults": res})
+
+
+def _page(client, stored):
+    answer = client.post("/inference/render-report", json={"result": stored})
+    assert answer.status_code == 200, answer.text
+    return base64.b64decode(answer.json()["data"]["htmlBase64"]).decode()
+
+
+def test_flagged_segments_in_the_report_in_both_languages(client, served, monkeypatch):
+    stored = _stored_with(client, ("om1", "prox_rca"))
+    assert stored["predictions"]["aiInputs"]["wording"] == "flagged"
+    assert stored["predictions"]["aiInputs"]["counts"]["stenosis_possible"] == 2   # the stored count keeps its name
+    monkeypatch.setattr(logic, "REPORT_FR", True)
+    page = _page(client, stored)
+    assert "17 segments: 1 severe, 2 flagged by the model (to verify); sum 3.4 · DeepCORO-JEPA" in page
+    assert "17 segments : 1 sévère, 2 lésions signalées par le modèle, à vérifier ; somme 3.4 · DeepCORO-JEPA" in page
+    assert "possible" not in page
+
+
+def test_without_a_flagged_segment_the_result_is_that_of_1_2_2(client, served):
+    stored = _stored_with(client, ())
+    assert "wording" not in stored["predictions"]["aiInputs"] and "1 severe of 17 segments, sum 3.4" in _page(client, stored)
+
+
+@pytest.mark.parametrize("name, french", [("en", False), ("en_fr", True)])
+def test_a_result_stored_by_1_2_2_is_drawn_byte_for_byte(client, monkeypatch, name, french):
+    """Result and pages written by the code of 1.2.2."""
+    monkeypatch.setattr(logic, "REPORT_FR", french)
+    stored = json.loads((FIXTURES / "stored_1.2.2_response.json").read_text(encoding="utf-8"))
+    expected = (FIXTURES / f"stored_1.2.2_report_{name}.html").read_text(encoding="utf-8")
+    assert "1 severe, 2 possible of 17 segments" in expected
+    assert _page(client, stored) + "\n" == expected
+
+
+@pytest.mark.parametrize("possible, value", [(("om1",), "possible"), (("om1",), None), (("om1",), "<b>x</b>"), ((), "flagged")])
+def test_a_wording_this_model_did_not_write_is_refused(client, served, possible, value):
+    stored = _stored_with(client, possible)
+    stored["predictions"]["aiInputs"]["wording"] = value
+    assert client.post("/inference/render-report", json={"result": stored}).status_code == 422

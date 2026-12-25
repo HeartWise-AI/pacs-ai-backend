@@ -1,4 +1,4 @@
-"""The total shown is left + right (6.0.7), and results stored before keep their page."""
+"""Results stored by 6.0.7, whose total is left + right, and by the versions before it keep their page."""
 from __future__ import annotations
 
 import copy
@@ -21,10 +21,21 @@ from report_input import ResultError  # noqa: E402
 BEFORE = json.loads((ROOT / "tests" / "fixtures" / "reports_6.0.6.json").read_text(encoding="utf-8"))["cases"]
 
 
+class As607(CustomPredictionService):
+    """The service, writing what 6.0.7 wrote."""
+
+
+for _name in ("_scores", "_format_predictions", "_diagnosis_text", "_recommendations"):
+    setattr(As607, _name, lambda self, preds, form="sum", _name=_name:
+            getattr(CustomPredictionService, _name)(*([preds] if _name == "_scores" else [self, preds]), form))
+As607._render_html = lambda self, preds, recs, lang=None, form="sum": \
+    CustomPredictionService._render_html(self, preds, recs, lang, form)
+
+
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setattr(CustomPredictionService, "_class_mapping", copy.deepcopy(cases.CLASS_MAPPING), raising=False)
-    return CustomPredictionService()
+    return As607()
 
 
 def _stored(service, preds):
@@ -211,8 +222,8 @@ def test_the_screening_of_a_result_of_6_0_6_does_not_count_the_sum(service):
     """Its sum reaches the threshold, its total does not: 6.0.6 called it negative and said so."""
     preds = cases._preds(15.0, 12.0, 8.0, cases.SEVERITY[0])
     old = json.loads(json.dumps({
-        "diagnosis": service._diagnosis_text(preds, True), "predictions": service._format_predictions(preds, True),
-        "modelRecommendations": {**service._recommendations(preds, True), "presentable": None}}))
+        "diagnosis": service._diagnosis_text(preds, "own"), "predictions": service._format_predictions(preds, "own"),
+        "modelRecommendations": {**service._recommendations(preds, "own"), "presentable": None}}))
     assert old["predictions"]["intermediateToHigh"]["positive"] is False
     assert old["diagnosis"] == "DeepCORO-SYNTAX: modified SYNTAX = 15.0 points (Low (1-22)) | left 12.0, right 8.0"
     assert ">Below the screening threshold for a score of 23 or more</div>" in CustomPredictionService.report_html(old)
@@ -246,11 +257,6 @@ def test_a_result_is_not_read_as_one_of_another_version(service):
     for result in (without, old, other):
         with pytest.raises(ResultError):
             CustomPredictionService.report_html(result)
-
-
-def test_the_release_does_not_claim_the_outputs_of_an_earlier_one():
-    manifest = json.loads((ROOT / "data" / "model_info.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "6.0.7" and "sameOutputsAs" not in manifest["provenance"]
 
 
 def test_a_non_finite_score_is_a_500_of_the_predict_endpoint(monkeypatch):

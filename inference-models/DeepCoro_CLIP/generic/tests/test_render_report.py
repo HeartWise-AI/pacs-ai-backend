@@ -57,7 +57,8 @@ def stored(**changes) -> dict:
     CustomPredictionService.read_class_mapping()
     predictions = service._process_predictions(raw_outputs(**changes))
     return json.loads(json.dumps({"diagnosis": service._get_diagnosis(predictions), "predictions": predictions,
-                                  "modelRecommendations": service._model_recommendations(predictions)}))
+                                  "modelRecommendations": service._model_recommendations(predictions),
+                                  "final_reading": {"rules": "fr8"}}))
 
 
 DISEASED = dict(prox_lad_stenosis=86.4, prox_lad_stenosis_binary=4.0, mid_lad_stenosis=48.0, mid_lad_stenosis_binary=2.0,
@@ -93,13 +94,15 @@ def table_row(html: str, name: str) -> str:
 def test_final_reading_in_both_languages():
     result = stored(**DISEASED)
     assert reading(CustomPredictionService.report_html(result, "en")) == [
-        "left main possible significant lesion.",
-        "prox LAD severe ~90%, then mid LAD moderate to severe ~50%; calcification flag: prox LAD.",
-        "prox LCx possible significant lesion; thrombus flag: prox LCx.",
+        "left main flagged by the model, to verify.",
+        "prox LAD severe ~85%, then mid LAD mild to moderate ~45% (flagged by the model, to verify); calcification flag: prox LAD.",
+        "prox LCx flagged by the model, to verify; thrombus flag: prox LCx.",
         "no stenosis flagged, mild disease by the estimated %; CTO flag: mid RCA.",
         "not provided (schema drawn right dominant)."]
-    assert reading(CustomPredictionService.report_html(result, "fr"))[1] == (
-        "IVA proximale sévère ~90 %, puis IVA moyenne modérée à sévère ~50 % ; calcification signalée : IVA proximale.")
+    french = reading(CustomPredictionService.report_html(result, "fr"))
+    assert french[0] == "tronc commun signalé par le modèle, à vérifier."
+    assert french[1] == ("IVA proximale sévère ~85 %, puis IVA moyenne légère à modérée ~45 % (signalée par le modèle, à vérifier) ; "
+                         "calcification signalée : IVA proximale.")
 
 
 def test_each_language_is_complete_and_nothing_is_an_escaped_tag():
@@ -114,16 +117,16 @@ def test_each_language_is_complete_and_nothing_is_an_escaped_tag():
 def test_without_a_language_headings_and_reading_are_in_both():
     html = CustomPredictionService.report_html(stored(**DISEASED))
     assert "Final reading · Lecture finale" in html and len(reading(html)) == 10
-    assert "Severe · Sévère" in html and "Possible lesion · Lésion possible" in html
+    assert "Severe · Sévère" in html and "Flagged · Signalée" in html
 
 
 def test_a_percentage_is_shown_only_where_the_estimate_is_usable():
     html = CustomPredictionService.report_html(stored(**DISEASED, om1_stenosis=1.0, om1_stenosis_binary=2.0), "en")
-    assert "~90%" in table_row(html, "Proximal LAD") and "Severe" in table_row(html, "Proximal LAD")
+    assert "~85%" in table_row(html, "Proximal LAD") and "Severe" in table_row(html, "Proximal LAD")
     assert "~20%" in table_row(html, "Proximal RCA") and "Mild" in table_row(html, "Proximal RCA")
     for name in ("Left main", "First obtuse marginal", "Proximal LCx"):  # flagged with an estimate near 0%
         row = table_row(html, name)
-        assert '<td class="num">–</td>' in row and "Possible lesion" in row
+        assert '<td class="num">–</td>' in row and '<span class="cat-chip yellow possible">Flagged</span>' in row
     for name in ("Mid RCA", "Distal RCA"):
         row = table_row(html, name)
         assert '<td class="num">–</td>' in row and "Stenosis not flagged" in row
@@ -193,8 +196,8 @@ def test_calls_on_the_posterior_lv_branch_are_visible():
 
 
 @pytest.mark.parametrize("estimate, factor, text, words", [
-    (88.0, 0.4, "~65%", "intermediate ~65%"), (67.0, 2.0, "~65%", "moderate to severe ~65%"),
-    (64.0, 2.0, "~60%", "moderate to severe ~60%"), (70.0, 2.0, "~70%", "severe ~70%")])
+    (88.0, 0.4, "~65%", "moderate ~65%"), (67.0, 2.0, "~65%", "moderate ~65% (flagged by the model, to verify)"),
+    (64.0, 2.0, "~60%", "moderate ~60% (flagged by the model, to verify)"), (70.0, 2.0, "~70%", "severe ~70%")])
 def test_only_a_severe_segment_reads_70(estimate, factor, text, words):
     html = CustomPredictionService.report_html(stored(mid_lad_stenosis=estimate, mid_lad_stenosis_binary=factor), "en")
     assert f'<td class="num">{text}</td>' in table_row(html, "Mid LAD") and f"mid LAD {words}." in reading(html)
@@ -261,7 +264,7 @@ def test_a_stored_result_renders_the_html_mode_report(client, monkeypatch):
     response = post(client, answers["JSON"])
     assert html_of(response) == base64.b64decode(answers["HTML"]["htmlBase64"]).decode("utf-8")
     import main
-    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.1"
+    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.2"
 
 
 def test_a_result_reordered_by_the_database_is_accepted(client):
@@ -414,31 +417,3 @@ def test_every_segment_and_finding_of_the_class_mapping_is_known():
     assert {f"{g}_{suffix}" for g in NAMES for suffix, *_ in FINDINGS.values()} == {k for k, v in CLASS_MAPPING.items() if "threshold" in v}
     with pytest.raises(ResultError):
         CustomPredictionService.report_html(None)
-
-
-# DeepCORO-JEPA 2.2.10 and 2.2.11 changed its words (rules fr7) in the shared final_reading.py. This report stays on fr3.
-@pytest.mark.parametrize("estimate, factor, number, words, french", [
-    (28.0, 2.0, "~30%", "mild to moderate ~30%", "légère à modérée ~30 %"),
-    (30.0, 0.4, "~30%", "moderate ~30%", "modérée ~30 %"), (47.0, 0.4, "~50%", "moderate ~50%", "modérée ~50 %"),
-    (42.0, 2.0, "~40%", "moderate to severe ~40%", "modérée à sévère ~40 %"),
-    (50.0, 0.4, "~50%", "intermediate ~50%", "intermédiaire ~50 %"), (68.0, 0.4, "~65%", "intermediate ~65%", "intermédiaire ~65 %"),
-    (88.0, 2.0, "~90%", "severe ~90%", "sévère ~90 %"), (92.0, 2.0, "~90%", "critical ~90%", "critique ~90 %"),
-    (99.0, 2.0, "~90%", "critical ~90%", "critique ~90 %")])
-def test_the_scale_of_deepcoro_jepa_2_2_10_does_not_reach_this_report(estimate, factor, number, words, french):
-    result = stored(mid_lad_stenosis=estimate, mid_lad_stenosis_binary=factor)
-    html, page = (CustomPredictionService.report_html(result, lang) for lang in ("en", "fr"))
-    assert f"mid LAD {words}." in reading(html) and f"IVA moyenne {french}." in reading(page)
-    assert f'<td class="num">{number}</td>' in table_row(html, "Mid LAD")
-    assert ">Flagged<" not in html and "flagged by the model" not in html and "display_severity" not in json.dumps(result)
-    assert "1–69%</span>" in html and "</i>Severe: flagged and ≥70%</span>" in html and "(fr3)" in html
-
-
-@pytest.mark.parametrize("factor, words, chip", [(0.4, "no stenosis flagged", "grey"), (2.0, "left main possible significant lesion", "yellow possible")])
-def test_the_left_main_of_this_report_does_not_follow_the_45_of_deepcoro_jepa(factor, words, chip):
-    """DeepCORO-JEPA 2.2.11 counts a left main from 45% as severe, in its own final reading (fr7). This report shows no % for the
-    left main; its call and the 50% of the shared drawing are those of before."""
-    from coronary_report import severe_from
-    assert severe_from("left_main") == 50
-    html = CustomPredictionService.report_html(stored(left_main_stenosis=47.0, left_main_stenosis_binary=factor), "en")
-    assert f"{words}." in reading(html) and f'cat-chip {chip}"' in table_row(html, "Left main")
-    assert "left main ≥45%" not in html and "left main 45%" not in html and "(fr3)" in html

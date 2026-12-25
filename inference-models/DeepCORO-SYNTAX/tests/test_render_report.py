@@ -187,42 +187,25 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     assert _html(rendered) == NO_VIDEO_HTML
 
 
-# -- the badge is the category of the score ------------------------------------------------------------------------
+# -- the badge is the screening call --------------------------------------------------------------------------------
 
-BANDS = ("Zero", "Low (1-22)", "Intermediate (23-32)", "High (>=33)")
-AT_THRESHOLD = "Screening for a score of 23 or more: positive (cut-off 16.98)"
-EXPLAINED = "Screening for a score of 23 or more: positive (cut-off 16.98, set below 23 on the validation set)"
-BELOW_THRESHOLD = "Screening for a score of 23 or more: negative (cut-off 16.98)"
-ROUNDED_UP = "Screening for a score of 23 or more: negative (sum before rounding 16.97, cut-off 16.98)"
+NEGATIVE = "Screening negative for SYNTAX ≥ 23"
+FROM_23, FROM_33 = "Flagged for SYNTAX ≥ 23, to verify", "Flagged for SYNTAX ≥ 33, to verify"
 
 
-@pytest.mark.parametrize("score, band, screening, color", [
-    (0.0, "Zero", BELOW_THRESHOLD, "#27ae60"),
-    (0.44, "Zero", BELOW_THRESHOLD, "#27ae60"),
-    (0.49, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),  # shown as 0.5, and the category is that of the number shown
-    (0.5, "Low (1-22)", BELOW_THRESHOLD, "#27ae60"),
-    (cases.THRESHOLD - 1e-6, "Low (1-22)", ROUNDED_UP, "#27ae60"),
-    (cases.THRESHOLD, "Low (1-22)", EXPLAINED, "#e67e22"),  # was badged "Intermediate-to-high (>=23)"
-    (20.0, "Low (1-22)", EXPLAINED, "#e67e22"),
-    (22.9, "Low (1-22)", EXPLAINED, "#e67e22"),
-    (23.0, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
-    (32.9, "Intermediate (23-32)", AT_THRESHOLD, "#c0392b"),
-    (33.0, "High (>=33)", AT_THRESHOLD, "#c0392b"),
-    (61.2, "High (>=33)", AT_THRESHOLD, "#c0392b"),
+@pytest.mark.parametrize("score, badge, color", [
+    (0.0, "Zero", "#27ae60"), (0.44, "Zero", "#27ae60"), (0.5, NEGATIVE, "#27ae60"), (16.18 - 1e-6, NEGATIVE, "#27ae60"),
+    (16.18, FROM_23, "#e67e22"), (23.0, FROM_23, "#e67e22"), (26.38 - 1e-6, FROM_23, "#e67e22"),
+    (26.38, FROM_33, "#c0392b"), (61.2, FROM_33, "#c0392b"),
 ])
-def test_badge_is_the_category_of_the_score(service, score, band, screening, color):
-    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])  # the category is that of left + right
-    stored = _live_json(service, preds)
-    assert stored["predictions"]["syntax"]["band"] == band
-    for html in (_live_html(service, preds), CustomPredictionService.report_html(stored)):
-        assert f'<span class="badge">{band}</span>' in html
-        assert f"font-size:13px;background:{color};" in html
-        assert f">{screening}</div>" in html
-        assert "Intermediate-to-high" not in html
-        assert [other for other in BANDS if other in html] == [band]
+def test_badge_is_the_screening_call(service, score, badge, color):
+    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])
+    live, stored = _live_html(service, preds), CustomPredictionService.report_html(_live_json(service, preds))
+    assert live == stored
+    assert f'<span class="badge">{badge}</span>' in live and f"font-size:13px;background:{color};" in live
 
 
-# The paragraph under the badge, for a score in each category and on both sides of the screening threshold.
+# The paragraph up to 6.0.7, for a score in each category and on both sides of the screening threshold.
 SUMMARIES = [
     (0.2, "In the zero category. The model's value", "Dans la catégorie zéro. L'utilité du modèle"),
     (10.0, "In the low category. The model's value", "Dans la catégorie faible. L'utilité du modèle"),
@@ -238,19 +221,15 @@ def _paragraph(html: str) -> str:
 
 
 @pytest.mark.parametrize("score, en, fr", SUMMARIES)
-def test_summary_says_only_the_category(service, score, en, fr):
-    preds = cases._preds(0.0, score, 0.0, cases.SEVERITY[0])  # the category is that of left + right
-    recommendations = service._recommendations(preds)
-    category_en, category_fr = en.split(". ")[0], fr.split(". ")[0]
-    assert recommendations["en"].split("</strong> ")[1].startswith(f"{category_en}. Screening for a score of 23 or more: ")
-    assert recommendations["fr"].split("</strong> ")[1].startswith(f"{category_fr}. Dépistage d'un score de 23 ou plus : ")
-    before = service._recommendations(cases._preds(score, 0.0, 0.0, cases.SEVERITY[0]), own_total=True)  # up to 6.0.6
+def test_the_summary_up_to_6_0_6_says_only_the_category(service, score, en, fr):
+    before = service._recommendations(cases._preds(score, 0.0, 0.0, cases.SEVERITY[0]), form="own")  # up to 6.0.6
     assert before["en"].split("</strong> ")[1].startswith(en) and before["fr"].split("</strong> ")[1].startswith(fr)
-    assert "threshold" not in recommendations["en"] and "seuil" not in before["fr"]
+    assert "threshold" not in before["en"] and "seuil" not in before["fr"]
     rule_out = score < cases.THRESHOLD
-    assert ("rule-out" in recommendations["en"], "Heart Team" in recommendations["en"]) == (rule_out, not rule_out)
-    assert ("exclusion" in recommendations["fr"], "équipe cardiaque" in recommendations["fr"]) == (rule_out, not rule_out)
-    assert _paragraph(_live_html(service, preds)) == recommendations["en"]
+    assert ("rule-out" in before["en"], "Heart Team" in before["en"]) == (rule_out, not rule_out)
+    assert ("exclusion" in before["fr"], "équipe cardiaque" in before["fr"]) == (rule_out, not rule_out)
+    preds = cases._preds(score, score, 0.0, cases.SEVERITY[0])
+    assert _paragraph(_live_html(service, preds)) == service._recommendations(preds)["en"]
 
 
 @pytest.mark.parametrize("stored, summary", list(zip(STORED_OLD_WORDING, SUMMARIES)))
@@ -265,7 +244,7 @@ def test_a_result_stored_with_the_wording_before_6_0_5_gets_the_current_paragrap
 
 def test_the_wording_before_6_0_5_is_accepted_only_as_it_was_written(service):
     low, above = STORED_OLD_WORDING[1], STORED_OLD_WORDING[2]
-    current = service._recommendations(cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]), own_total=True)
+    current = service._recommendations(cases._preds(20.0, 14.0, 6.0, [0.1, 0.4, 0.3, 0.2]), form="own")
     for recommendations in (
         {**above["modelRecommendations"], "en": above["modelRecommendations"]["en"] + SCRIPT},
         {**above["modelRecommendations"], "fr": above["modelRecommendations"]["fr"] + SCRIPT},
