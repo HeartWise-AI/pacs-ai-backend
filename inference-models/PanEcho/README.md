@@ -83,6 +83,8 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
   report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
   result, or all of them, could not be read); the HTML page shows the same.
+- The HTML page gives the class of an AI output in the words of the viewer, in English and in French ("Flagged · Signalé" for the class
+  `1.0`), and `abnormalNotRetained` as a note under the conclusion, not as a finding. The JSON keeps the class of the model.
   A skipped study has neither: `viewSelection.skipReason` says why.
 - An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
   false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be

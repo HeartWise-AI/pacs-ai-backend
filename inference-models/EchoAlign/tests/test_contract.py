@@ -125,7 +125,7 @@ def test_html_has_no_research_banner():
     av = page[page.index('id="section-av"'):page.index('id="conclusion"')]
     assert "AI aortic stenosis screening (not a diagnosis)" in av and "P(severe AS)" in av and "11 %" in av
     assert "LV ejection fraction" in page and "66.8 %" in page
-    assert "Mitral valve regurgitation" in page and "trace" in page
+    assert "Mitral valve regurgitation" in page and "Trace · <span lang=\"fr\">Minime</span>" in page
     assert "Aortic stenosis screening (AI)" not in page and "aortic_stenosis_grade" not in page
     assert "Conclusion / Résultats pertinents" in page
 

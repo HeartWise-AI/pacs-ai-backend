@@ -13,6 +13,7 @@ import pytest
 
 from invented_heads import classification, diagnosis_of, ordinal, stored_predictions
 from logic import CustomPredictionService
+from page_words import same_but_for_the_words
 from report_mutations import as_earlier, measured_values, sr_result
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,18 +41,18 @@ NOT_GRADED = "not run, a measured value without a cut-off"
 
 
 @pytest.mark.parametrize("case", STORED, ids=[c["name"] for c in STORED])
-def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte_as_before(case):
+def test_a_result_stored_by_an_earlier_version_is_drawn_as_before_but_for_the_words(case):
     page = _drawn(copy.deepcopy(case["payload"]))
     if case["name"] == NOT_GRADED:
         assert "No significant" in case["html"] and "No significant" not in page
         assert "no measured value was graded in this report" in page
     else:
-        assert page == case["html"]
+        assert same_but_for_the_words(page, case["html"])
 
 
 @pytest.mark.parametrize("case", STORED_0_1_11 + STORED_0_1_12, ids=lambda case: case["name"])
-def test_a_result_stored_by_0_1_11_or_0_1_12_is_drawn_byte_for_byte_as_before(case):
-    assert _drawn(copy.deepcopy(case["payload"])) == case["html"]
+def test_a_result_stored_by_0_1_11_or_0_1_12_is_drawn_as_before_but_for_the_words(case):
+    assert same_but_for_the_words(_drawn(copy.deepcopy(case["payload"])), case["html"])
 
 
 def _predict(monkeypatch, predictions, measured=None, sex=None):
@@ -155,7 +156,7 @@ def test_an_earlier_result_whose_report_had_failed_is_drawn_as_before():
     case = next(c for c in STORED if c["name"] == "normal, stored before the structured report")
     payload = copy.deepcopy(case["payload"])
     payload["result"]["structuredReport"] = None
-    assert _drawn(payload) == case["html"]
+    assert same_but_for_the_words(_drawn(payload), case["html"])
 
 
 NOT_ASSESSED = {"en": "Not assessed: this report could not interpret any result",

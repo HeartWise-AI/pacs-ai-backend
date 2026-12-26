@@ -48,30 +48,104 @@ def _measured_table(rows: List[Mapping[str, Any]]) -> str:
     )
 
 
+# The words of a class, as the viewer shows them (PACS-AI, echoReport/echoReportFr.ts and EchoStructuredReportView.tsx). By class as
+# ``echo_report.ai_rows`` displays it: (English, French). The viewer leaves some English ones as the model writes them ("none trace",
+# "mac mild", "grade i"); here they are words. Only the page has them: the report keeps the class of the model.
+_CLASSES = {
+    # PanEcho
+    "0.0": ("Not flagged", "Non signalé"), "1.0": ("Flagged", "Signalé"),
+    "Normal": ("Normal", "Normale"), "None": ("None", "Aucune"), "Present": ("Present", "Présentes"), "Mild": ("Mild", "Légère"),
+    "Moderate / Severe": ("Moderate / Severe", "Modérée / sévère"), "Mild / Moderate / Severe": ("Mild / Moderate / Severe", "Légère / modérée / sévère"),
+    "None / Trace": ("None / Trace", "Aucune / minime"), "none trace": ("None / trace", "Aucun / minime"),
+    "mild mod severe": ("Mild / moderate / severe", "Léger / modéré / sévère"),
+    "Mildly Increased": ("Mildly Increased", "Légèrement augmentée"),
+    "Moderately / Severely Increased": ("Moderately / Severely Increased", "Modérément / sévèrement augmentée"),
+    "Mildly Decreased": ("Mildly Decreased", "Légèrement réduite"),
+    "Moderately / Severely Decreased": ("Moderately / Severely Decreased", "Modérément / sévèrement réduite"),
+    "Normal / Hyperdynamic": ("Normal / Hyperdynamic", "Normale / hyperdynamique"), "Decreased": ("Decreased", "Réduite"),
+    "Mildly Dilated": ("Mildly Dilated", "Légèrement dilatée"), "Dilated": ("Dilated", "Dilatée"),
+    "Moderately / Severely Dilated": ("Moderately / Severely Dilated", "Modérément / sévèrement dilatée"), "Bicuspid": ("Bicuspid", "Bicuspide"),
+    # EchoAlign
+    "called": ("called", "signalé"), "not called": ("not called", "non signalé"),
+    "normal": ("Normal", "Normale"), "borderline": ("Borderline", "Limite"), "trace": ("Trace", "Minime"), "mild": ("Mild", "Légère"),
+    "moderate": ("Moderate", "Modérée"), "severe": ("Severe", "Sévère"), "mild enlargement": ("Mild enlargement", "Dilatation légère"),
+    "moderate enlargement": ("Moderate enlargement", "Dilatation modérée"), "severe enlargement": ("Severe enlargement", "Dilatation sévère"),
+    "mildly reduced": ("Mildly reduced", "Légèrement réduite"), "moderately reduced": ("Moderately reduced", "Modérément réduite"),
+    "severely reduced": ("Severely reduced", "Sévèrement réduite"), "grade i": ("Grade I", "Dysfonction de grade I"),
+    "grade ii": ("Grade II", "Dysfonction de grade II"), "grade iii": ("Grade III", "Dysfonction de grade III"),
+    "no mitral calcification": ("None", "Aucune"), "mac mild": ("Mild", "Légère"), "mac moderate": ("Moderate", "Modérée"), "mac severe": ("Severe", "Sévère"),
+}
+# "Normal" beside the name of a finding reads as a normal bicuspid valve or a normal regurgitation.
+_NO_FINDING = {"normal": ("None", "Aucune")}
+_CLASSES_OF = {
+    "Any level of LV hypertrophy (increased wall thickness)": {
+        "Increased": ("Increased", "Épaisseur augmentée"), "Normal": ("Normal wall thickness", "Épaisseur normale")},
+    "Moderate or greater LV hypertrophy (increased wall thickness)": {
+        "Moderately / severely increased": ("Moderately / severely increased", "Épaisseur modérément / sévèrement augmentée"),
+        "Normal or mildly increased": ("Normal or mildly increased", "Épaisseur normale ou légèrement augmentée")},
+    "LV diastolic function": {
+        "Mild / Indeterminate": ("Mild / Indeterminate", "Dysfonction légère ou fonction indéterminée"),
+        "Moderate / Severe": ("Moderate / Severe", "Dysfonction modérée / sévère")},
+    "Bicuspid aortic valve": {"Normal": ("Not detected", "Non détectée")},
+    "la_enlargement_grade": {"mild": ("Mild", "Dilatation légère"), "moderate": ("Moderate", "Dilatation modérée"), "severe": ("Severe", "Dilatation sévère")},
+    **dict.fromkeys(("lvh_grade", "pulmonary_hypertension_grade", "aortic_regurgitation_grade", "mitral_regurgitation_grade",
+                     "tricuspid_regurgitation_grade"), _NO_FINDING),
+}
+_CALIBRATED = {"Significant AS likely, severe possible": "SA significative probable, sévère possible",
+               "Significant AS likely": "SA significative probable", "No significant AS suspected": "Pas de SA significative suspectée"}
+
+
+def _words(row: Mapping[str, Any]) -> Dict[str, str]:
+    """What the row of an AI output says, in both languages."""
+    shown = row["display"]
+    if row.get("value") is not None:
+        return {"en": shown, "fr": shown.replace(".", ",")}
+    if row.get("flagged") and not row.get("detail") and shown == "Normal":  # above a cut-off that is under the one of its class (bicuspid valve)
+        shown = "1.0"
+    en, fr = _CLASSES_OF.get(row["key"], {}).get(shown) or _CLASSES.get(shown) or (shown, shown)
+    return {"en": en, "fr": row.get("displayFr") or fr}
+
+
+def _both(en: str, fr: str) -> str:
+    return _e(en) if en == fr else f'{_e(en)} · <span lang="fr">{_e(fr)}</span>'
+
+
+def _chances(probability: Optional[float], threshold: Optional[float]) -> Dict[str, str]:
+    if probability is None:
+        return {"en": "", "fr": ""}
+    return {lang: f" (P {_pct(probability)}" + (f", {word} {_pct(threshold)}" if threshold is not None else "") + ")"
+            for lang, word in (("en", "threshold"), ("fr", "seuil"))}
+
+
 def _ai_table(rows: List[Mapping[str, Any]]) -> str:
     if not rows:
         return ""
     out = []
     for row in rows:
-        detail = row["display"]
-        if row.get("value") is not None:
-            detail += _band(row)
-        if row.get("probability") is not None:
-            detail += f" (P {_pct(row['probability'])}"
-            if row.get("threshold") is not None:
-                detail += f", threshold {_pct(row['threshold'])}"
-            detail += ")"
-        text = _e(detail)
+        words, chances, cell = _words(row), _chances(row.get("probability"), row.get("threshold")), "num wrap"
+        band = _band(row) if row.get("value") is not None else ""
+        en, fr = words["en"] + band + chances["en"], words["fr"] + band.replace(".", ",") + chances["fr"]
         if row.get("detail"):
-            french = detail.replace(".", ",") if row.get("value") is not None else row.get("displayFr") or detail
-            text = f'{_e(detail + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(french + " ; " + row["detail"]["fr"])}</span>'
+            text = f'{_e(en + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(fr + " ; " + row["detail"]["fr"])}</span>'
+        elif row.get("value") is not None:  # a number is the same in both languages
+            text, cell = _e(en), "num"
+        else:
+            text = _both(en, fr)
         flag = ' class="flag"' if row.get("flagged") else ""
-        cell = "num wrap" if row.get("detail") else "num"
-        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"{cell}\">{text}</td></tr>")
+        out.append(f"<tr{flag}><td>{_both(row['label']['en'], row['label']['fr'])}</td><td class=\"{cell}\">{text}</td></tr>")
     return (
         '<div class="block ai"><div class="block-title">AI estimate · <span lang="fr">Estimation IA</span></div>'
         f'<table>{"".join(out)}</table></div>'
     )
+
+
+_SCREENING = {
+    "Aortic stenosis, MHI-calibrated screening label": "Sténose aortique, étiquette de dépistage calibrée sur l'ICM",
+    "AS grade (released grade cuts)": "Grade de sténose aortique (seuils publiés)", "P(severe AS)": "P(SA sévère)", "P(any AS)": "P(toute SA)",
+    "P(moderate or severe AS), released classifier": "P(SA modérée ou sévère), classificateur publié",
+    "AV peak velocity (AI estimate)": "Vitesse de pointe aortique (estimation IA)",
+    "AV peak velocity (uncorrected model output)": "Vitesse de pointe aortique (sortie du modèle non corrigée)",
+}
 
 
 def _as_block(section: Mapping[str, Any]) -> str:
@@ -88,16 +162,21 @@ def _as_block(section: Mapping[str, Any]) -> str:
     screening = section.get("asScreening")
     if screening:
         rows, detail = [], None
+        french = {}  # of the values that are words
         if screening.get("calibratedLabel"):
             rows.append(("Aortic stenosis, MHI-calibrated screening label", screening["calibratedLabel"]))
+            french[rows[-1]] = _CALIBRATED.get(screening["calibratedLabel"], screening["calibratedLabel"])
         if screening.get("grade"):
-            rows.append(("AS grade (released grade cuts)", str(screening["grade"]).replace("_", " ")))
+            words = _words({"key": "aortic_stenosis_grade", "display": str(screening["grade"]).replace("_", " ")})
+            rows.append(("AS grade (released grade cuts)", words["en"]))
+            french[rows[-1]] = words["fr"]
         rows.append(("P(severe AS)", _pct(screening.get("pSevere"))))
         rows.append(("P(any AS)", _pct(screening.get("pAny"))))
         if screening.get("pModerateOrSevere") is not None:
             called = "called" if screening.get("moderateOrSevereCalled") else "not called"
             rows.append(("P(moderate or severe AS), released classifier",
                          f"{_pct(screening['pModerateOrSevere'])} ({called}, threshold {_pct(screening.get('threshold'))})"))
+            french[rows[-1]] = f"{_pct(screening['pModerateOrSevere'])} ({_CLASSES[called][1]}, seuil {_pct(screening.get('threshold'))})"
         if screening.get("vmax") is not None:
             band = screening.get("vmaxBand")
             text = f"{screening['vmax']:.1f} m/s" + (f" ± {band:.2f}" if band is not None else "")
@@ -108,13 +187,13 @@ def _as_block(section: Mapping[str, Any]) -> str:
         # The line that the conclusion points to when it has no line of its own for the screening.
         marked = "AS grade (released grade cuts)" if screening.get("grade") else "P(any AS)"
         flags = [' class="flag"' if screening.get("flagged") and k == marked else "" for k, _v in rows]
-        cells = [("num", _e(v)) for _k, v in rows]
+        cells = [("num wrap" if (k, v) in french else "num", _both(v, french.get((k, v), v))) for k, v in rows]
         if detail:
             place = [k for k, _v in rows].index("AV peak velocity (AI estimate)")
             text = rows[place][1]
             cells[place] = ("num wrap", f'{_e(text + "; " + detail["en"])}<br><span lang="fr">'
                                         f'{_e(text.replace(".", ",") + " ; " + detail["fr"])}</span>')
-        body = "".join(f"<tr{flag}><td>{_e(k)}</td><td class=\"{cell}\">{text}</td></tr>" for flag, (k, _v), (cell, text) in zip(flags, rows, cells))
+        body = "".join(f"<tr{flag}><td>{_both(k, _SCREENING[k])}</td><td class=\"{cell}\">{text}</td></tr>" for flag, (k, _v), (cell, text) in zip(flags, rows, cells))
         note = screening.get("note") or {}
         note_html = ""
         if note.get("en"):
@@ -125,6 +204,14 @@ def _as_block(section: Mapping[str, Any]) -> str:
             f'<table>{body}</table>{note_html}</div>'
         )
     return "".join(parts)
+
+
+def _conclusion(items: List[Mapping[str, Any]], lang: str) -> str:
+    """The findings as a list; under it the note that a highlighted row has no line, which is no finding."""
+    attribute = ' lang="fr"' if lang == "fr" else ""
+    lines = "".join(f"<li>{_e(item['line'][lang])}</li>" for item in items if item.get("concept") != echo_report.NOT_LISTED)
+    notes = "".join(f"<p{attribute}><em>{_e(item['line'][lang])}</em></p>" for item in items if item.get("concept") == echo_report.NOT_LISTED)
+    return (f"<ul{attribute}>{lines}</ul>" if lines else "") + notes
 
 
 def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model_label: str = "",
@@ -152,11 +239,11 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
             f'<span lang="fr">{_e(section["title"]["fr"])}</span></{level}>{inner}</section>'
         )
     if report.get("conclusion"):
-        en = "".join(f"<li>{_e(item['line']['en'])}</li>" for item in report["conclusion"])
-        fr = "".join(f"<li>{_e(item['line']['fr'])}</li>" for item in report["conclusion"])
+        lines = report["conclusion"]
     else:
-        en = f"<li>{_e(report['noAbnormalityText']['en'])}</li>"
-        fr = f"<li>{_e(report['noAbnormalityText']['fr'])}</li>"
+        text = report["noAbnormalityText"]  # the note itself when the conclusion has nothing else
+        lines = [{"line": text, "concept": echo_report.NOT_LISTED if text == echo_report.load_config()["strings"][echo_report.NOT_LISTED] else None}]
+    en, fr = (_conclusion(lines, lang) for lang in ("en", "fr"))
     incomplete_html = ""
     if report.get("conclusion") and report.get("incompleteText"):  # without a finding the sentence says it
         incomplete_html = (f'<p class="note"><strong>{_e(report["incompleteText"]["en"])}</strong><br>'
@@ -214,8 +301,8 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
 {''.join(sections_html)}
 <section class="conclusion" id="conclusion">
 <h2>Conclusion / Relevant findings · <span lang="fr">Conclusion / Résultats pertinents</span></h2>
-<ul>{en}</ul>
-<ul lang="fr">{fr}</ul>
+{en}
+{fr}
 {incomplete_html}<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
 </section>
 </div>
