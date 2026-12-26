@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from invented_result import CFG, CLASSES, STENOSIS, numbers_of, stored_result  # noqa: E402
+from page_words import decimal_points, french_texts  # noqa: E402
+from report_mutations import ABNORMAL, measured_values  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 from utils.html_parser import HTMLParser  # noqa: E402
 
@@ -56,7 +58,7 @@ def test_every_class_is_said_in_words_and_in_both_languages(key, label):
         french_label, en, fr, flagged = shown[row["label"]["en"]]
         assert french_label == row["label"]["fr"] and flagged == bool(row["flagged"])
         if row["key"] in NUMBERS:
-            assert en.startswith(row["display"])
+            assert en.startswith(row["display"]) and fr == en.replace(".", ",").replace("; ", " ; ") or row.get("detail"), (en, fr)
             continue
         for text in (en, fr):
             assert re.match(r"[A-ZÉ]", text) and not re.search(r"[|_]|\d\.\d", text.split(";")[0]), (row["key"], en, fr)
@@ -75,6 +77,28 @@ def test_every_class_is_said_in_words_and_in_both_languages(key, label):
 ])
 def test_the_words_are_those_of_the_viewer(key, label, en, fr):
     assert value_of(drawn(stored_result(**numbers_of(**{key: label})))[1], key) == (en, fr)
+
+
+def test_the_margin_of_error_is_rounded_as_in_the_viewer():
+    shown = rows(drawn(stored_result())[1])
+    cells = {spec["key"]: shown[spec["en"]][1:3] for spec in LABELS.values()}
+    assert cells["LV stroke volume"][0].endswith(" ± 11.7 mL") and cells["LV stroke volume"][1].endswith(" ± 11,7 mL")
+    assert cells["LA volume"][0].endswith(" ± 16.7 mL") and cells["LA internal diameter at systole"][1].endswith(" ± 0,4 cm")
+    assert cells["Left ventricular (LV) ejection fraction"] == ("61.0 % ± 9.7 %", "61,0 % ± 9,7 %")
+    for spec in LABELS.values():
+        if spec.get("band") is not None:
+            assert float(cells[spec["key"]][0].split(" ± ")[1].split()[0]) == spec["band"]
+
+
+@pytest.mark.parametrize("normal", [True, False])
+@pytest.mark.parametrize("measured", [None, measured_values(), measured_values(**ABNORMAL)], ids=["no SR", "normal SR", "abnormal SR"])
+def test_no_french_text_has_a_decimal_point(normal, measured):
+    for changed in ({}, {RVSP: 55.6, "RV size": [0.306, 0.223, 0.471]}, {"LV stroke volume": 1.0}):
+        report = er.build_report("PanEcho", stored_result(normal, **changed), measured, None)
+        page = HTMLParser.generate_detection_results({"report": report})
+        assert len(french_texts(page)) > 40 and decimal_points(page) == []
+        for row in (row for section in report["sections"] for row in section["ai"] if row.get("value") is not None):
+            assert html.escape(row["display"].replace(".", ",")) in page
 
 
 def test_a_bicuspid_valve_above_the_cut_off_that_the_model_names_normal_is_flagged():

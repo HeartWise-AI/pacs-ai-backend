@@ -8,6 +8,8 @@ import pytest
 
 from invented_heads import CFG, GRADES, UNITS, classification, every_head, ordinal, predictions_of
 from logic import CustomPredictionService
+from page_words import decimal_points, french_texts
+from report_mutations import ABNORMAL, measured_values
 from utils import echo_report as er
 
 NOTE = CFG["strings"]["abnormalNotRetained"]
@@ -43,13 +45,13 @@ def test_every_grade_is_said_in_words_and_in_both_languages(key, index):
         french_label, en, fr = shown[row["label"]["en"]]
         assert french_label == row["label"]["fr"]
         if row["key"] in UNITS:
-            assert en.startswith(row["display"])
+            assert en.startswith(row["display"]) and fr.startswith(row["display"].replace(".", ",")), (en, fr)
         elif row["key"] in GRADES:
             for text in (en, fr):
                 assert re.match(r"[A-ZÉ]", text) and "_" not in text and not text.lower().startswith(("mac", "no mitral")), (row["key"], en, fr)
             assert en != fr and "trace" not in fr.lower() and "mild" not in fr.lower(), (en, fr)
         else:
-            assert re.fullmatch(r"(not )?called \(P .+, threshold .+\)", en) and re.fullmatch(r"(non )?signalé \(P .+, seuil .+\)", fr), (en, fr)
+            assert re.fullmatch(r"(Not f|F)lagged \(P .+, threshold .+\)", en) and re.fullmatch(r"(Non s|S)ignalé \(P .+, seuil .+\)", fr), (en, fr)
     grade = "AS grade (released grade cuts)" if key == STENOSIS else LABELS[key]["en"]
     assert shown[grade][1][0].isupper() and shown[grade][2][0].isupper()
 
@@ -68,7 +70,19 @@ def test_the_stenosis_grade_and_the_released_classifier_are_in_both_languages():
     assert shown["AS grade (released grade cuts)"] == ("Grade de sténose aortique (seuils publiés)", "Severe", "Sévère")
     label, en, fr = shown["P(moderate or severe AS), released classifier"]
     assert label == "P(SA modérée ou sévère), classificateur publié"
-    assert re.fullmatch(r".+ \(not called, threshold .+\)", en) and re.fullmatch(r".+ \(non signalé, seuil .+\)", fr)
+    assert re.fullmatch(r".+ \(Not flagged, threshold .+\)", en) and re.fullmatch(r".+ \(Non signalé, seuil .+\)", fr)
+
+
+@pytest.mark.parametrize("normal", [True, False])
+@pytest.mark.parametrize("measured", [None, measured_values(), measured_values(**ABNORMAL)], ids=["no SR", "normal SR", "abnormal SR"])
+def test_no_french_text_has_a_decimal_point_and_no_row_says_called(normal, measured):
+    predictions = predictions_of(every_head(normal))
+    report = CustomPredictionService.structured_report(predictions, measured)
+    page = CustomPredictionService.render_html(predictions, measured)
+    assert len(french_texts(page)) > 40 and decimal_points(page) == []
+    assert not any(re.search(r"\bcalled\b", en) for _, en, _fr in rows(page).values())
+    for row in (row for section in report["sections"] for row in section["ai"] if row.get("value") is not None):
+        assert html.escape(row["display"].replace(".", ",")) in page
 
 
 def test_the_note_is_under_the_list_in_each_language_and_is_no_finding():

@@ -32,8 +32,12 @@ def _band(row: Mapping[str, Any]) -> str:
     if band is None:
         return ""
     unit = row.get("unit") or ""
-    digits = 2 if band < 1 else 1 if band < 10 else 0
-    return f" ± {band:.{digits}f}{(' ' + unit) if unit else ''}"
+    return f" ± {_margin(band)}{(' ' + unit) if unit else ''}"
+
+
+def _margin(band: float) -> str:
+    """A margin of error as the viewer rounds it: 2 decimals, without the zeros at the end (11.7, 0.4, 23.1)."""
+    return f"{band:.2f}".rstrip("0").rstrip(".")
 
 
 def _measured_table(rows: List[Mapping[str, Any]]) -> str:
@@ -66,7 +70,7 @@ _CLASSES = {
     "Mildly Dilated": ("Mildly Dilated", "Légèrement dilatée"), "Dilated": ("Dilated", "Dilatée"),
     "Moderately / Severely Dilated": ("Moderately / Severely Dilated", "Modérément / sévèrement dilatée"), "Bicuspid": ("Bicuspid", "Bicuspide"),
     # EchoAlign
-    "called": ("called", "signalé"), "not called": ("not called", "non signalé"),
+    "called": ("Flagged", "Signalé"), "not called": ("Not flagged", "Non signalé"),
     "normal": ("Normal", "Normale"), "borderline": ("Borderline", "Limite"), "trace": ("Trace", "Minime"), "mild": ("Mild", "Légère"),
     "moderate": ("Moderate", "Modérée"), "severe": ("Severe", "Sévère"), "mild enlargement": ("Mild enlargement", "Dilatation légère"),
     "moderate enlargement": ("Moderate enlargement", "Dilatation modérée"), "severe enlargement": ("Severe enlargement", "Dilatation sévère"),
@@ -127,10 +131,8 @@ def _ai_table(rows: List[Mapping[str, Any]]) -> str:
         en, fr = words["en"] + band + chances["en"], words["fr"] + band.replace(".", ",") + chances["fr"]
         if row.get("detail"):
             text = f'{_e(en + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(fr + " ; " + row["detail"]["fr"])}</span>'
-        elif row.get("value") is not None:  # a number is the same in both languages
-            text, cell = _e(en), "num"
         else:
-            text = _both(en, fr)
+            text, cell = _both(en, fr), "num" if en == fr else cell
         flag = ' class="flag"' if row.get("flagged") else ""
         out.append(f"<tr{flag}><td>{_both(row['label']['en'], row['label']['fr'])}</td><td class=\"{cell}\">{text}</td></tr>")
     return (
@@ -162,7 +164,7 @@ def _as_block(section: Mapping[str, Any]) -> str:
     screening = section.get("asScreening")
     if screening:
         rows, detail = [], None
-        french = {}  # of the values that are words
+        french = {}  # of the values that are not the same in French
         if screening.get("calibratedLabel"):
             rows.append(("Aortic stenosis, MHI-calibrated screening label", screening["calibratedLabel"]))
             french[rows[-1]] = _CALIBRATED.get(screening["calibratedLabel"], screening["calibratedLabel"])
@@ -175,15 +177,17 @@ def _as_block(section: Mapping[str, Any]) -> str:
         if screening.get("pModerateOrSevere") is not None:
             called = "called" if screening.get("moderateOrSevereCalled") else "not called"
             rows.append(("P(moderate or severe AS), released classifier",
-                         f"{_pct(screening['pModerateOrSevere'])} ({called}, threshold {_pct(screening.get('threshold'))})"))
+                         f"{_pct(screening['pModerateOrSevere'])} ({_CLASSES[called][0]}, threshold {_pct(screening.get('threshold'))})"))
             french[rows[-1]] = f"{_pct(screening['pModerateOrSevere'])} ({_CLASSES[called][1]}, seuil {_pct(screening.get('threshold'))})"
         if screening.get("vmax") is not None:
             band = screening.get("vmaxBand")
-            text = f"{screening['vmax']:.1f} m/s" + (f" ± {band:.2f}" if band is not None else "")
+            text = f"{screening['vmax']:.1f} m/s" + (f" ± {_margin(band)}" if band is not None else "")
             rows.append(("AV peak velocity (AI estimate)", text))
+            french[rows[-1]] = text.replace(".", ",")
             detail = screening.get("vmaxDetail")
         if screening.get("vmaxUncorrected") is not None:
             rows.append(("AV peak velocity (uncorrected model output)", f"{screening['vmaxUncorrected']:.1f} m/s"))
+            french[rows[-1]] = rows[-1][1].replace(".", ",")
         # The line that the conclusion points to when it has no line of its own for the screening.
         marked = "AS grade (released grade cuts)" if screening.get("grade") else "P(any AS)"
         flags = [' class="flag"' if screening.get("flagged") and k == marked else "" for k, _v in rows]
