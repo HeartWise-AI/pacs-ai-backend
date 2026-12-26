@@ -96,10 +96,11 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   abnormality" beside an abnormal row, a note, or something that was not read is not returned.
 - An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
   with `noAbnormality` false. Beside findings (since thresholds 2026-12-25.13) the same sentence is the last item of
-  `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row or a note of a
-  section has no line of its own. A line of the AI stands for one output, the first positive one of its concept. So the item is there for a
-  second positive output of the same concept (LVEF beside the LV systolic function), for an AI result beside a measured line of its concept, and
-  for every row of `aiHighlights` (an RV systolic pressure of 36 mmHg or more), which is no finding and never has a line. It is also there when the measured value of the same finding is normal, and when a result of
+  `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row is not represented
+  by a line, or when a section has a note. A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse
+  (`conclusionGrades`): a severe AI LVEF is represented by a severe measured one and by "Moderately or severely reduced LV systolic function", not
+  by a mildly reduced one. An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
+  row is never represented when the measured value of its own quantity is normal. The item is also there when a result of
   1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
@@ -246,7 +247,7 @@ References:
 ## Changelog
 
 - 1.3.4: report only; predictions, thresholds and calls as in 1.3.3. Beside findings, the conclusion ends with "Abnormal AI
-  estimate(s) shown in the sections but not listed here..." when a highlighted row or a section note has no line of its own. AI estimates that no
+  estimate(s) shown in the sections but not listed here..." when a section has a note or no line represents a highlighted row. AI estimates that no
   patient can have are not read (`plausibleRanges.aiMax`). The sign and the zero of a measurement that is only shown are judged by what it
   is (`plausibleRanges.sign`), and one that nothing explains is shown and named (`uncertainValues`). `POST /inference/render-report` draws a
   stored result (1.3.3 and later), a skipped study and an error of the model, and refuses (422) a result that is damaged or of another model;

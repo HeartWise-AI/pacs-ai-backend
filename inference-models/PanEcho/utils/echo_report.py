@@ -1501,19 +1501,62 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
 NOT_LISTED = "abnormalNotRetained"  # the concept of the last item of a conclusion that does not name every highlighted row
 
 
-def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], findings: List[Mapping[str, Any]],
-               highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]]) -> bool:
-    """Whether a highlighted row or a note of a section has no line of its own in the conclusion. A line of the AI is of one
-    output, the first positive one of its concept (``build_conclusion``). No other output has a line: not a second one of the
-    same concept, not one beside a measured line, and not a row that ``aiHighlights`` or the stenosis screening highlights."""
-    of_ai = {item["concept"] for item in conclusion if item["source"] == "ai"}
-    first: Dict[str, str] = {}
+def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], measured: List[Mapping[str, Any]],
+               findings: List[Mapping[str, Any]], highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]],
+               family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    """Whether a highlighted row or a note of a section is not represented by a line of the conclusion (``conclusionGrades``).
+    A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse. A row is not represented
+    when the measured value of its own quantity is normal, whatever another line says."""
+    if notes:
+        return True
+    grades = cfg["conclusionGrades"]
+    rules = {rule["id"]: rule for rule in cfg["measuredRules"]}
+    by_key = {rule["key"]: rule for rule in cfg["aiRules"].get(family) or []}
+
+    def of_measured(rule_id: str, level: int) -> Tuple[int, int]:
+        grade = grades["measured"][rule_id][level - 1] if level else 0
+        return grade, grade
+
+    def of_finding(finding: Mapping[str, Any]) -> Tuple[int, int]:
+        if finding["kind"] == "regression":
+            rule = rules[by_key[finding["key"]]["rule"]]
+            return of_measured(rule["id"], next(i for i, label in enumerate(rule["labels"], 1) if label == finding["text"]))
+        classes = grades["ai"][family].get(finding["key"]) or {}
+        return (2, 3) if finding.get("also") else tuple(classes.get(finding.get("called") or "", (1, 1)))
+
+    lines: Dict[str, int] = {}  # the worst grade that the line of an abnormality names
+    for item in conclusion:
+        if item["source"] == "measured":
+            top = max((f for f in measured if f["positive"] and f["concept"] == item["concept"]), key=lambda f: f["level"])
+            name, grade = top["ruleId"], of_measured(top["ruleId"], top["level"])
+        else:
+            top = next(f for f in findings if f["positive"] and f["concept"] == item["concept"])
+            name, grade = top["key"], of_finding(top)
+        lines[grades["abnormality"].get(name, item["concept"])] = grade[1]
+    normal = {rules[f["ruleId"]]["metric"] for f in measured if not f["positive"]}
+    quantities = cfg["plausibleRanges"]["ai"].get(family) or {}
+
+    def listed(key: str, abnormality: str, grade: int) -> bool:
+        return quantities.get(key) not in normal and grade <= lines.get(grades["abnormality"].get(key, abnormality), 0)
+
+    predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
     for finding in findings:
-        if finding["positive"]:
-            first.setdefault(finding["concept"], finding["key"])
-    listed = {key for concept, key in first.items() if concept in of_ai}
-    marked = {f["key"] for f in findings if f["positive"]} | {key for key, item in highlights.items() if item["flagged"]}
-    return bool(notes or marked - listed or screening and screening.get("flagged"))
+        if finding["positive"] and not listed(finding["key"], finding["concept"], of_finding(finding)[0]):
+            return True
+    for key, item in highlights.items():
+        if not item["flagged"]:
+            continue
+        found = item["finding"] or {}
+        if key in cfg["numberTexts"]:
+            grade = grades["words"].get(_class_of(float(predictions[key]), cfg["numberTexts"][key])["word"], 1)
+        else:
+            grade = 2 if found.get("also") else 1
+        if not listed(key, found.get("concept", ""), grade):
+            return True
+    if screening and screening.get("flagged"):  # the grade of EchoAlign, or a high probability of PanEcho without a label
+        grade = grades["ai"][family].get("aortic_stenosis_grade", {}).get(screening.get("grade"), (2, 2))[0]
+        return not listed("", "as", grade)
+    return False
 
 
 def _not_listed_item(cfg: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1679,7 +1722,8 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     if uncertain:
         not_read.append(_named_values("uncertain", uncertain, cfg))
     shown = not overruled_is_normal and any(_abnormal(section, cfg) for section in sections)
-    if conclusion and points and not overruled_is_normal and not_listed(conclusion, notes, a_findings, highlights, screening):
+    if conclusion and points and not overruled_is_normal and not_listed(
+            conclusion, notes, m_findings, a_findings, highlights, screening, family, result, cfg):
         conclusion.append(_not_listed_item(cfg))
     report = {
         "schema": SCHEMA,

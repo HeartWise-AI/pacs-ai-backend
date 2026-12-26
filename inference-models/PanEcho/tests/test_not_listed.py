@@ -57,32 +57,74 @@ def test_a_highlighted_row_alone_keeps_the_sentence_where_it_was():
 
 
 EF, RVSP = "Left ventricular (LV) ejection fraction", "Right ventricular (RV) systolic pressure"
-# Two outputs of the same concept: one line, and the other row is highlighted too.
-SECOND = [{"LV systolic function": [0.55, 0.05, 0.4], EF: 25.0}, {"LV diastolic function": [0.05, 0.9, 0.05], "E/e' ratio": 18.0},
-          {"RV systolic function": 0.01, "Tricuspid annular plane systolic excursion": 1.1}]
+SYSTOLIC, SIZE, TAPSE = "LV systolic function", "LV size", "Tricuspid annular plane systolic excursion"
 
 
-@pytest.mark.parametrize("changed", SECOND, ids=["LVEF", "E/e'", "TAPSE"])
-def test_a_second_highlighted_output_of_a_concept_that_has_a_line_gives_the_sentence(changed):
-    report = report_of(**changed)
-    lines = [item for item in report["conclusion"] if item["concept"] != er.NOT_LISTED]
+def classes(key, name):
+    """The probabilities that give this class."""
+    return [0.9 if one == name else 0.05 for one in next(rule for rule in CFG["aiRules"]["PanEcho"] if rule["key"] == key)["classes"]]
+
+
+REDUCED = {SYSTOLIC: classes(SYSTOLIC, "Mildly Decreased")}
+VERY_REDUCED = {SYSTOLIC: classes(SYSTOLIC, "Moderately|Severely Decreased")}
+DILATED = {SIZE: classes(SIZE, "Moderately|Severely Increased")}
+DOUBTFUL = [{"Normal|Hyperdynamic": 0.45, "Mildly Decreased": 0.4}.get(one, 0.15) for one in next(
+    rule for rule in CFG["aiRules"]["PanEcho"] if rule["key"] == SYSTOLIC)["classes"]]
+# (the abnormal AI outputs, the measured values that are not normal, whether the sentence is said).
+CASES = {
+    "one output, its own line": ({EF: 25.0}, None, False),
+    "a second output, the same abnormality": ({**VERY_REDUCED, EF: 25.0}, None, False),
+    "a second output, a milder grade": ({**VERY_REDUCED, EF: 45.0}, None, False),
+    "a second output, a worse grade": ({**REDUCED, EF: 25.0}, None, True),
+    "a second output, another abnormality": ({"LV diastolic function": classes("LV diastolic function", "Moderate|Severe"), "E/e' ratio": 18.0}, None, True),
+    "TAPSE beside the RV systolic function": ({"RV systolic function": 0.01, TAPSE: 1.1}, None, False),
+    "a measured line, the same grade": ({EF: 25.0}, {"lvef": 26.0}, False),
+    "a measured line, a worse grade than the AI": ({EF: 45.0}, {"lvef": 26.0}, False),
+    "a measured line, a milder grade than the AI": ({EF: 25.0}, {"lvef": 45.0}, True),
+    "a measured line for a class": (VERY_REDUCED, {"lvef": 35.0}, False),
+    "a measured mild line for a class that is worse": (VERY_REDUCED, {"lvef": 45.0}, True),
+    "a measured line of another quantity": (DILATED, {"lvef": 26.0}, True),
+    "the AI is overruled": ({EF: 25.0}, {}, True),
+    "the AI is overruled beside another line": ({EF: 25.0, **MR}, {}, True),
+    "its quantity is normal and another one is not": ({TAPSE: 1.1}, {"sPrime": 7.0}, True),
+    "S' beside a measured line": ({"RV systolic excursion velocity (RV S')": 7.0}, {"sPrime": 7.0}, False),
+    "a measured high E/e'": ({"E/e' ratio": 18.0}, {"eOverEPrime": 18.0}, False),
+    "a pressure beside a gradient, both mild": ({RVSP: 40.0}, {"tr": 45.0}, False),
+    "a pressure beside a gradient, both moderate": ({RVSP: 55.0}, {"tr": 55.0}, False),
+    "a moderate pressure beside a mild gradient": ({RVSP: 55.0}, {"tr": 45.0}, True),
+    "a severe pressure beside a gradient": ({RVSP: 65.0}, {"tr": 55.0}, True),
+    "a pressure beside the gradient of the AI": ({RVSP: 40.0, "Tricuspid valve peak gradient": 45.0}, None, False),
+    "a severe pressure beside the gradient of the AI": ({RVSP: 65.0, "Tricuspid valve peak gradient": 45.0}, None, True),
+    "a mild pressure without a gradient": ({RVSP: 36.0, **MR}, None, True),
+    "a strain": ({"Global longitudinal strain": 14.0, **MR}, None, True),
+    "a doubtful normal class without a line": ({SIZE: [0.4, 0.15, 0.45], **MR}, None, True),
+    "a doubtful normal class beside its measured line": ({SYSTOLIC: DOUBTFUL}, {"lvef": 45.0}, False),
+    "a doubtful normal class beside a normal measured value": ({SYSTOLIC: DOUBTFUL}, {}, True),
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_sentence_is_said_only_for_a_row_that_no_line_represents(name):
+    changed, values, said = CASES[name]
+    report = report_of(None if values is None else measured_values(**values), **changed)
     marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
-    assert set(changed) <= set(marked) and len(lines) == 1 and last_line(report) == NOT_LISTED
+    assert marked and set(changed) <= set(marked)
+    concepts = [item["concept"] for item in report["conclusion"]]
+    assert (er.NOT_LISTED in concepts or report["noAbnormalityText"] == NOT_LISTED) is said
+    assert er.NOT_LISTED not in concepts[:-1] and (concepts or said)
 
 
-@pytest.mark.parametrize("pressure,said", [(30.0, False), (36.0, True), (40.0, True), (45.9, True), (46.0, True), (55.0, True)])
-@pytest.mark.parametrize("measured", [False, True])
-def test_a_highlighted_pressure_gives_the_sentence_beside_a_measured_gradient_too(pressure, said, measured):
-    """36 to 45 mmHg is highlighted by the class of the model (abnormalClass), and from 46 by the band: no line says either."""
-    report = report_of(measured_values(tr=45.0) if measured else None, **{RVSP: pressure}, **({} if measured else MR))
-    marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
-    assert (RVSP in marked) is said and (er.NOT_LISTED in [item["concept"] for item in report["conclusion"]]) is said
-    assert ("trGradient" in [item["concept"] for item in report["conclusion"]]) is measured
-
-
-def test_a_measured_line_does_not_stand_for_the_row_of_the_model():
-    report = report_of(measured_values(lvef=45.0), **{EF: 25.0})
-    assert [item["source"] for item in report["conclusion"]] == ["measured", "ai"] and last_line(report) == NOT_LISTED
+def test_every_output_and_rule_has_a_grade():
+    grades = CFG["conclusionGrades"]
+    assert {rule["id"]: len(rule.get("labels") or rule["gradeLabels"]) for rule in CFG["measuredRules"]} == {
+        name: len(levels) for name, levels in grades["measured"].items()}
+    words = ("moderate", "severe", "grade_ii", "Significant")
+    for family in ("PanEcho", "EchoAlign"):
+        for rule in CFG["aiRules"][family]:
+            named = rule.get("positive") or rule.get("positiveLabels") or [rule.get("positiveLabel") or ""]
+            for name in named:
+                worse = any(word.casefold() in name.casefold() for word in words) and "mild" not in name.casefold()  # else any grade
+                assert name == "" or (grades["ai"][family].get(rule["key"], {}).get(name, [1, 1])[0] > 1) is worse, (rule["key"], name)
 
 
 @pytest.mark.parametrize("changed", [{}, MR, {"Left ventricular (LV) ejection fraction": 30.0}])

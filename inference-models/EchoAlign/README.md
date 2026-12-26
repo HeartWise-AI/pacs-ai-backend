@@ -70,11 +70,11 @@ CardioAgent):
   abnormality" beside an abnormal row, a note, or something that was not read is not returned.
 - An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
   with `noAbnormality` false. Beside findings (since thresholds 2026-12-25.13) the same sentence is the last item of
-  `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row or a note of a
-  section has no line of its own. A line of the AI stands for one output, the first positive one of its concept. So the item is there for a
-  second positive output of the same concept (LVEF beside the LV systolic function), for an AI result beside a measured line of its concept, and
-  for every row of `aiHighlights`, which is no finding and never has a line. It is also there when the measured value of the same finding is normal, and when the released
-  grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
+  `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row is not represented
+  by a line, or when a section has a note. A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse
+  (`conclusionGrades`): a severe AI LVEF is represented by a severe measured one and by "Moderately or severely reduced LV systolic function", not
+  by a mildly reduced one. An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
+  row is never represented when the measured value of its own quantity is normal. The same holds for `asScreening.flagged`. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is

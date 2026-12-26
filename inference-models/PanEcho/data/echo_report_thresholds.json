@@ -3010,6 +3010,283 @@
       }
     }
   },
+  "conclusionGrades": {
+    "comment": "Which line of the conclusion represents a highlighted row of the AI (since 2026-12-25.13): one of the same abnormality, of the AI or measured, whose grade is not lower. Without one, or when the measured value of the same quantity is normal, the conclusion ends with strings.abnormalNotRetained. Grades: 1 abnormal or mild, 2 moderate, 3 severe; [2, 3] is \"moderate or severe\": as a row it is compared by the first, as a line by the last. abnormality: of an output or a measured rule, where it is not its concept (a high E/e' is not a diastolic dysfunction). measured: by rule, for each level. ai: by output, for its class; an output that is not there is 1, and one with a cut-off has the grade of its measured rule. words: the class that PanEcho writes beside a number; one that is not there is 1. A mild or normal class whose text names moderate or severe too is [2, 3].",
+    "abnormality": {
+      "E/e' ratio": "fillingPressure",
+      "fillingPressure": "fillingPressure",
+      "Global longitudinal strain": "gls",
+      "RV systolic excursion velocity (RV S')": "rvSystolic",
+      "Right ventricular (RV) systolic pressure": "trGradient"
+    },
+    "measured": {
+      "lvSize": [
+        1,
+        2,
+        3
+      ],
+      "lvSizeVolume": [
+        1
+      ],
+      "lvh": [
+        1,
+        2,
+        3
+      ],
+      "lvef": [
+        1,
+        2,
+        3
+      ],
+      "gls": [
+        1
+      ],
+      "wma": [
+        1
+      ],
+      "fillingPressure": [
+        1
+      ],
+      "lvotObstruction": [
+        1,
+        2
+      ],
+      "rvTapse": [
+        1
+      ],
+      "rvSPrime": [
+        1
+      ],
+      "rvSize": [
+        1
+      ],
+      "laSize": [
+        1,
+        2,
+        3
+      ],
+      "raSize": [
+        1
+      ],
+      "ivc": [
+        1
+      ],
+      "aorticStenosis": [
+        1,
+        2,
+        3
+      ],
+      "aorticRegurgitationPht": [
+        3
+      ],
+      "mitralGradient": [
+        1,
+        3
+      ],
+      "trGradient": [
+        1,
+        2
+      ],
+      "pulmonicGradient": [
+        2,
+        3
+      ],
+      "aorticRoot": [
+        1,
+        2,
+        3
+      ],
+      "ascendingAorta": [
+        1,
+        2,
+        3
+      ]
+    },
+    "ai": {
+      "PanEcho": {
+        "LV size": {
+          "Moderately|Severely Increased": [
+            2,
+            3
+          ]
+        },
+        "Moderate or greater LV hypertrophy (increased wall thickness)": {
+          "Moderately|severely increased": [
+            2,
+            3
+          ]
+        },
+        "LV systolic function": {
+          "Moderately|Severely Decreased": [
+            2,
+            3
+          ]
+        },
+        "LV diastolic function": {
+          "Moderate|Severe": [
+            2,
+            3
+          ]
+        },
+        "RV size": {
+          "Moderately|Severely Increased": [
+            2,
+            3
+          ]
+        },
+        "Left atrial (LA) size": {
+          "Moderately|Severely Dilated": [
+            2,
+            3
+          ]
+        },
+        "Aortic valve stenosis": {
+          "Significant AS likely, severe possible": [
+            2,
+            3
+          ],
+          "Significant AS likely": [
+            2,
+            3
+          ]
+        },
+        "Aortic valve regurgitation": {
+          "Moderate|Severe": [
+            2,
+            3
+          ]
+        },
+        "Mitral valve regurgitation": {
+          "Moderate|Severe": [
+            2,
+            3
+          ]
+        },
+        "Tricuspid valve regurgitation": {
+          "Moderate|Severe": [
+            2,
+            3
+          ]
+        }
+      },
+      "EchoAlign": {
+        "lv_enlargement_grade": {
+          "moderate_enlargement": [
+            2,
+            2
+          ],
+          "severe_enlargement": [
+            3,
+            3
+          ]
+        },
+        "lvh_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "lv_systolic_dysfunction_grade": {
+          "moderately_reduced": [
+            2,
+            2
+          ],
+          "severely_reduced": [
+            3,
+            3
+          ]
+        },
+        "lv_diastolic_dysfunction_grade": {
+          "grade_ii": [
+            2,
+            2
+          ],
+          "grade_iii": [
+            3,
+            3
+          ]
+        },
+        "la_enlargement_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "aortic_stenosis_classification": {
+          "": [
+            2,
+            3
+          ]
+        },
+        "aortic_stenosis_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "aortic_regurgitation_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "mitral_regurgitation_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "tricuspid_regurgitation_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        },
+        "pulmonary_hypertension_grade": {
+          "moderate": [
+            2,
+            2
+          ],
+          "severe": [
+            3,
+            3
+          ]
+        }
+      }
+    },
+    "words": {
+      "Moderately Abnormal": 2,
+      "Severely Abnormal": 3,
+      "Moderate Pulmonary Hypertension": 2,
+      "Severe Pulmonary Hypertension": 3,
+      "Moderately Reduced": 2,
+      "Severely Reduced": 3
+    }
+  },
   "earlierWording": {
     "comment": "Results stored up to this version of the file say noAbnormality (measured + AI) also when no measurement was read. They are drawn again with that wording and this version.",
     "version": "2026-12-22.1",

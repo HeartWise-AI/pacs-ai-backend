@@ -47,18 +47,25 @@ def test_the_sentence_is_not_said_when_every_highlighted_row_has_a_line():
     assert [item["concept"] for item in report_of(**MS)["conclusion"]] == ["ms"]
 
 
-@pytest.mark.parametrize("grade", [1, 3])
-def test_a_second_highlighted_output_of_a_concept_that_has_a_line_gives_the_sentence(grade):
+@pytest.mark.parametrize("grade,said", [(1, True), (2, True), (3, False)])
+def test_a_second_output_gives_the_sentence_only_when_it_is_worse_than_the_line(grade, said):
     report = report_of(lv_systolic_dysfunction_grade=ordinal("lv_systolic_dysfunction_grade", grade), ejection_fraction=regression("ejection_fraction", 25.0))
     marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
-    assert len(marked) == 2 and [item["concept"] for item in report["conclusion"]] == ["lvSystolic", er.NOT_LISTED]
+    assert len(marked) == 2 and [item["concept"] for item in report["conclusion"]] == ["lvSystolic"] + [er.NOT_LISTED] * said
 
 
-def test_a_grade_that_is_highlighted_beside_the_line_of_the_classifier_gives_the_sentence():
-    called = {"aortic_stenosis_classification": classification("aortic_stenosis_classification", True)}
-    assert [item["concept"] for item in report_of(**called)["conclusion"]] == ["as"]
-    severe = report_of(**called, aortic_stenosis_grade=ordinal("aortic_stenosis_grade", 3))
-    assert [item["concept"] for item in severe["conclusion"]] == ["as", er.NOT_LISTED]
+@pytest.mark.parametrize("lvef,grade,said", [(35.0, 1, False), (35.0, 2, False), (35.0, 3, True), (62.0, 1, True)])
+def test_a_measured_line_stands_for_a_grade_that_is_not_worse(lvef, grade, said):
+    report = report_of(measured_values(lvef=lvef), lv_systolic_dysfunction_grade=ordinal("lv_systolic_dysfunction_grade", grade))
+    found = [item["concept"] for item in report["conclusion"]]
+    assert (er.NOT_LISTED in found or report["noAbnormalityText"] == NOT_LISTED) is said
+
+
+@pytest.mark.parametrize("vmax,mg,grade,said", [(None, None, 3, False), (4.5, 50.0, 3, False), (3.5, 25.0, 3, True), (3.5, 25.0, 2, False)])
+def test_a_grade_of_stenosis_is_represented_by_the_classifier_or_by_a_measured_grade(vmax, mg, grade, said):
+    called = {"aortic_stenosis_classification": classification("aortic_stenosis_classification", True)} if vmax is None else {}
+    report = report_of(measured_values(vmax=vmax, mg=mg) if vmax else None, **called, aortic_stenosis_grade=ordinal("aortic_stenosis_grade", grade))
+    assert [item["concept"] for item in report["conclusion"]] == ["as"] + [er.NOT_LISTED] * said
 
 
 @pytest.mark.parametrize("key,value", [*LIMITS.items(), ("aortic_root_dimension", 20.0)])
