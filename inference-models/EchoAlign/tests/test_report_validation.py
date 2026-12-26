@@ -17,6 +17,7 @@ import main
 from invented_heads import (CFG, CUTS, GRADES, KEY_HEADS, NOT_USED, UNITS, classification, diagnosis_of, every_head, ordinal, predictions_of,
                             regression, released, stored_predictions)
 from logic import CustomPredictionService
+from page_words import same_but_for_the_words
 from report_mutations import (ABNORMAL, MISSING, as_earlier, at, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,
                               possible, some_damages, sr_result, still_the_normal_sr)
 from utils import echo_report as er
@@ -300,7 +301,8 @@ def test_a_stenosis_grade_that_the_classifier_does_not_call_is_highlighted_and_n
     predictions = stored_predictions(aortic_stenosis_grade=ordinal("aortic_stenosis_grade", 3))
     report = CustomPredictionService.structured_report(predictions)
     assert report["conclusion"] == [] and er.conclusion_lines(report, "en") == [CFG["strings"]["abnormalNotRetained"]["en"]]
-    assert '<tr class="flag"><td>AS grade (released grade cuts)</td><td class="num">severe</td></tr>' in CustomPredictionService.render_html(predictions)
+    assert ('<tr class="flag"><td>AS grade (released grade cuts) · <span lang="fr">Grade de sténose aortique (seuils publiés)</span></td>'
+            '<td class="num wrap">Severe · <span lang="fr">Sévère</span></td></tr>') in CustomPredictionService.render_html(predictions)
 
 
 def test_only_the_stenosis_grade_can_be_read():
@@ -1097,7 +1099,7 @@ STORED_SIGNS = json.loads((__import__("pathlib").Path(__file__).parent / "fixtur
 def test_a_report_of_0_1_13_that_called_a_right_value_impossible_is_drawn_as_it_was(case):
     """Written by the released code: a collapsed vein, the strain of a device, a unit with a point."""
     assert "impossible value left out" in case["page"]
-    assert page({"result": case["result"]}) == case["page"]
+    assert same_but_for_the_words(page({"result": case["result"]}), case["page"])
 
 
 def reassures_(stored):

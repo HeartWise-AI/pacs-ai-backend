@@ -10,6 +10,7 @@ import pytest
 import main
 from invented_heads import CFG, classification, every_head, ordinal, predictions_of, regression
 from logic import CustomPredictionService
+from page_words import same_but_for_the_words
 from report_mutations import AI_MAX, measured_values
 from utils import echo_report as er
 
@@ -89,7 +90,7 @@ def test_a_result_stored_by_0_1_13_is_drawn_as_it_was(case):
     if "20 cm" in case["name"]:
         assert "impossible value left out: Aortic root 20 cm" in page and "No significant" not in page
     else:
-        assert page == case["page"]
+        assert same_but_for_the_words(page, case["page"])
 
 
 @pytest.mark.parametrize("version", ["0.1.10", "0.1.11", "0.1.12"])

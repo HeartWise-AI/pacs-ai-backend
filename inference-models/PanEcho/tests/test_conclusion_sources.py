@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from page_words import same_but_for_the_words  # noqa: E402
 from report_mutations import sr_result  # noqa: E402
 from test_echo_report import m, measured_result, panecho_result  # noqa: E402
 from utils import echo_report as er  # noqa: E402
@@ -148,7 +149,7 @@ STORED = json.loads((ROOT / "tests" / "fixtures" / "stored_reports_1.3.0.json").
 @pytest.mark.parametrize("case", STORED, ids=[c["name"] for c in STORED])
 def test_a_report_stored_by_1_3_0_is_drawn_as_before(case):
     drawn = HTMLParser.generate_detection_results({"report": case["structuredReport"], "modelLabel": "PanEcho"})
-    assert drawn == case["html"]
+    assert same_but_for_the_words(drawn, case["html"])
 
 
 def test_an_earlier_panecho_report_is_never_built_again_with_the_numbers_of_today():

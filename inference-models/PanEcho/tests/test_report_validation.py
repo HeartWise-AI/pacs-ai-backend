@@ -461,10 +461,10 @@ def test_a_measured_value_overrules_a_doubtful_normal_class_or_agrees_with_it():
 
 def test_an_exam_with_a_high_pressure_and_a_doubtful_right_ventricle():
     drawn = page(stored_result(**{RVSP: 55.6, "RV size": [0.306, 0.223, 0.471]}))
-    assert ('<tr class="flag"><td>RV systolic pressure</td><td class="num wrap">55.6 mmHg ± 6.9 mmHg; at or above 46 mmHg'
+    assert ('<tr class="flag"><td>RV systolic pressure · <span lang="fr">Pression systolique VD</span></td><td class="num wrap">55.6 mmHg ± 6.9 mmHg; at or above 46 mmHg'
             '<br><span lang="fr">55,6 mmHg ± 6,9 mmHg ; 46 mmHg ou plus</span></td></tr>') in drawn
-    assert ('<tr class="flag"><td>RV size</td><td class="num wrap">Normal; mild, moderate or severe dilation: 53 %; moderate or severe dilation: 22 %'
-            '<br><span lang="fr">Normal ; dilatation légère, modérée ou sévère : 53 % ; dilatation modérée ou sévère : 22 %</span></td></tr>') in drawn
+    assert ('<tr class="flag"><td>RV size · <span lang="fr">Taille du VD</span></td><td class="num wrap">Normal; mild, moderate or severe dilation: 53 %; moderate or severe dilation: 22 %'
+            '<br><span lang="fr">Normale ; dilatation légère, modérée ou sévère : 53 % ; dilatation modérée ou sévère : 22 %</span></td></tr>') in drawn
     assert not reassuring(drawn) and NOT_LISTED["en"] in drawn and NOT_LISTED["fr"] in drawn
 
 

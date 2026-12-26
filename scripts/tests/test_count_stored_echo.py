@@ -32,6 +32,14 @@ class CountStoredEcho(unittest.TestCase):
         cases = json.loads((MODELS / f"EchoAlign/tests/fixtures/stored_reports_{version}.json").read_text(encoding="utf-8"))
         return [case["payload"]["result"] for case in cases]
 
+    def test_the_note_under_the_findings_is_a_text_of_the_conclusion(self):
+        spec = importlib.util.spec_from_file_location("count_stored_echo", ROOT / "scripts/count_stored_echo.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        page = ('<ul><li>no</li></ul><section id="conclusion"><ul><li>MR &gt; 1</li></ul><p><em>Note</em></p>'
+                '<ul lang="fr"><li>IM</li></ul><p lang="fr"><em>Remarque</em></p></section>')
+        self.assertEqual(module.page_lines(page)[0], ["MR > 1", "Note", "IM", "Remarque"])
+
     def test_counts_and_nothing_else(self):
         lines, total = [], 0
         for version in ("0.1.10", "0.1.11", "0.1.12"):
