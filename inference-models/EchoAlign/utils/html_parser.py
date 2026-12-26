@@ -210,7 +210,7 @@ def _conclusion(items: List[Mapping[str, Any]], lang: str) -> str:
     """The findings as a list; under it the note that a highlighted row has no line, which is no finding."""
     attribute = ' lang="fr"' if lang == "fr" else ""
     lines = "".join(f"<li>{_e(item['line'][lang])}</li>" for item in items if item.get("concept") != echo_report.NOT_LISTED)
-    notes = "".join(f"<p{attribute}><em>{_e(item['line'][lang])}</em></p>" for item in items if item.get("concept") == echo_report.NOT_LISTED)
+    notes = "".join(f"<p{attribute}><em>{_e((item.get('detail') or item['line'])[lang])}</em></p>" for item in items if item.get("concept") == echo_report.NOT_LISTED)
     return (f"<ul{attribute}>{lines}</ul>" if lines else "") + notes
 
 

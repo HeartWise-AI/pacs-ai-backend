@@ -79,6 +79,16 @@ CardioAgent):
   the gaps between the classes of the model. An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
   row is never represented when the measured value of its own quantity is normal. The same holds for `asScreening.flagged`. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
+- That item says which rows it points to and why (since thresholds 2026-12-26.1). `rows` is a list of `{structure, key, reason}`: `key` is the one
+  of the row in `sections[].ai` (`aortic_stenosis_grade` or "Aortic valve stenosis" for the stenosis screening). `reason` is `worseThanLine` (the line of
+  the same abnormality has a lower grade: an LVEF of 19.7 % beside "Moderately reduced LV systolic function"), `notListed` (no line represents the
+  row) or `sectionNote` (a note of a section speaks of it: the measured value is normal). `detail` (en, fr) says the same in words, for the first five rows
+  and "+N". `text` and `line` stay the sentence of 2026-12-25.13. Without a finding the sentence means every highlighted row and names none.
+- What a reader has to accept: the thresholds version 2026-12-26.1 and, on that item only, the two new fields. A reader that shows text prints `detail`
+  when it is there, else `line`. One that builds the report again and compares it (the viewer) builds both fields too. An unknown version must
+  read "not assessed", so the readers are released before the model.
+- IVC dilation, a pacemaker and mild pulmonary hypertension of EchoAlign are no finding: an exam with only these reads "No significant abnormality
+  detected (AI only)". Whether they should be is an open clinical decision (`openDecisions` in the thresholds file, which no code reads).
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time (the classes of the AI rows in the words of the viewer), and the rest of the page byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
@@ -114,8 +124,8 @@ stay in the JSON. No rule of the report uses them: the stenosis finding is from 
 grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`, pulmonary hypertension from
 `pulmonary_hypertension_grade`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.13** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
-0.1.14 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.13. What differs is the last
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-26.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+0.1.15 ships this version of the file: the names of the rows that a conclusion points to are new, every rule is the one of 0.1.14. In 0.1.14 (2026-12-25.13), predictions, cut-offs, calls and the lines of the findings are as in 0.1.13. What differs is the last
 item of a conclusion that leaves a highlighted row or a note out, the impossible estimates (`plausibleRanges.aiMax`, below), and the sign and
 the 0 of a measurement that is only shown (`plausibleRanges.sign`, below). A result of 0.1.13 is still drawn as it was, unless it holds an estimate
 or a measurement that is now impossible or not verified.

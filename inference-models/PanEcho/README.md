@@ -107,6 +107,16 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   row is never represented when the measured value of its own quantity is normal. The item is also there when a result of
   1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
+- That item says which rows it points to and why (since thresholds 2026-12-26.1). `rows` is a list of `{structure, key, reason}`: `key` is the one
+  of the row in `sections[].ai` (`aortic_stenosis_grade` or "Aortic valve stenosis" for the stenosis screening). `reason` is `worseThanLine` (the line of
+  the same abnormality has a lower grade: an LVEF of 19.7 % beside "Moderately reduced LV systolic function"), `notListed` (no line represents the
+  row) or `sectionNote` (a note of a section speaks of it: the measured value is normal). `detail` (en, fr) says the same in words, for the first five rows
+  and "+N". `text` and `line` stay the sentence of 2026-12-25.13. Without a finding the sentence means every highlighted row and names none.
+- What a reader has to accept: the thresholds version 2026-12-26.1 and, on that item only, the two new fields. A reader that shows text prints `detail`
+  when it is there, else `line`. One that builds the report again and compares it (the viewer) builds both fields too. An unknown version must
+  read "not assessed", so the readers are released before the model.
+- IVC dilation, a pacemaker and mild pulmonary hypertension of EchoAlign are no finding: an exam with only these reads "No significant abnormality
+  detected (AI only)". Whether they should be is an open clinical decision (`openDecisions` in the thresholds file, which no code reads).
 - An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
   calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
   says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note, except when the
@@ -126,7 +136,7 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.13** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-26.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -257,6 +267,8 @@ References:
 
 ## Changelog
 
+- 1.3.5: report only; predictions, thresholds, calls, highlighted rows and the lines of the findings as in 1.3.4. The item of the conclusion that
+  points to highlighted rows without a line names them and says why (`rows`, `detail`).
 - 1.3.4: report only; predictions, thresholds and calls as in 1.3.3. Beside findings, the conclusion ends with "Abnormal AI
   estimate(s) shown in the sections but not listed here..." when a section has a note or no line represents a highlighted row. AI estimates that no
   patient can have are not read (`plausibleRanges.aiMax`). The sign and the zero of a measurement that is only shown are judged by what it

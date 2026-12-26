@@ -299,7 +299,7 @@
                   },
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.13",
+                    "thresholdsVersion": "2026-12-26.1",
                     "model": "PanEcho",
                     "sex": null,
                     "sexUnknown": true,
@@ -897,6 +897,22 @@
                         "line": {
                           "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
                           "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"
+                        },
+                        "rows": [
+                          {
+                            "structure": "lv",
+                            "key": "Global longitudinal strain",
+                            "reason": "notListed"
+                          },
+                          {
+                            "structure": "rv",
+                            "key": "Right ventricular (RV) systolic pressure",
+                            "reason": "notListed"
+                          }
+                        ],
+                        "detail": {
+                          "en": "Abnormal AI estimate(s) shown in the sections but not listed here: Global longitudinal strain (absolute) 14.0 % (no line in the conclusion); RV systolic pressure 55.6 mmHg (no line in the conclusion)",
+                          "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : Strain longitudinal global (absolu) 14,0 % (sans ligne dans la conclusion) ; Pression systolique VD 55,6 mmHg (sans ligne dans la conclusion)"
                         }
                       }
                     ],

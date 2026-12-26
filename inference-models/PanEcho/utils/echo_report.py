@@ -32,7 +32,8 @@ Rules:
 - "No abnormality" also needs that no section shows an abnormal result: an AI result that the measured values overrule,
   or an EchoAlign stenosis grade that its classifier does not call, stays in its section and the conclusion points to it.
   Beside findings it does so too: when a highlighted row or a note of a section has no line, the last item of the conclusion
-  is that sentence (concept ``NOT_LISTED``, since thresholds 2026-12-25.13).
+  is that sentence (concept ``NOT_LISTED``, since thresholds 2026-12-25.13), with the rows it points to and why (``rows``, and
+  ``detail`` in words; since 2026-12-26.1).
 - A number outside ``plausibleRanges`` cannot be true (a negative velocity, a body surface area of 0). It is not read, and
   the report names it (``impossibleValues``). ``aiMax`` has a lower limit for some estimates of the models.
 - ``aiHighlights``: an RV systolic pressure of PanEcho in the band that the model calls moderate, and a normal class that is not
@@ -1503,7 +1504,8 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
                 said = {"en": "; ".join(_ai_text(f, cfg, "en") for f in found), "fr": " ; ".join(_ai_text(f, cfg, "fr") for f in found)}
                 note = {lang: strings["discordantMeasuredNormal"][lang].replace("{ai}", said[lang])
                         .replace("{measured}", measured_values[lang]) for lang in ("en", "fr")}
-                notes.append({"structure": structure, "section": structures[structure]["section"], "concept": concept, "text": note})
+                notes.append({"structure": structure, "section": structures[structure]["section"], "concept": concept, "text": note,
+                              "found": found})
         elif not m and ai_positive is not None:
             items.append({"structure": ai_positive["structure"], "concept": concept, "source": "ai",
                           "text": {lang: _ai_text(ai_positive, cfg, lang) for lang in ("en", "fr")},
@@ -1527,15 +1529,27 @@ def number_grade(key: str, value: float, cfg: Mapping[str, Any]) -> int:
     return 1 + (grade_value(rule, value, None, rule["digits"]) if rule else 0)
 
 
+_REASONS = ("worseThanLine", "notListed", "sectionNote")
+
+
 def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], measured: List[Mapping[str, Any]],
                findings: List[Mapping[str, Any]], highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]],
-               family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
-    """Whether a highlighted row or a note of a section is not represented by a line of the conclusion (``conclusionGrades``).
+               family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The highlighted rows that no line of the conclusion represents (``conclusionGrades``) and those that a note of a section speaks of:
+    {structure, key, reason, text}, by reason (``_REASONS``), then in echo order.
     A line, of the AI or measured, represents its own row and a row of the same abnormality whose grade is not worse. A row is not represented
     when the measured value of its own quantity is normal, whatever another line says."""
-    if notes:
-        return True
     grades = cfg["conclusionGrades"]
+    sections = {spec["key"]: spec["section"] for spec in cfg["aiDisplay"].get(family, [])}
+    found_rows: Dict[str, Dict[str, Any]] = {}
+
+    def add(key: str, reason: str, finding: Mapping[str, Any]) -> None:
+        structure = finding.get("structure") or next(s["id"] for s in cfg["structures"] if s["section"] == sections[key])
+        found_rows.setdefault(key, {"structure": structure, "key": key, "reason": reason, "text": finding.get("text")})
+
+    for note in notes:
+        for finding in note["found"]:
+            add(finding["key"], "sectionNote", finding)
     rules = {rule["id"]: rule for rule in cfg["measuredRules"]}
     by_key = {rule["key"]: rule for rule in cfg["aiRules"].get(family) or []}
 
@@ -1564,36 +1578,61 @@ def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any
     normal = {rules[f["ruleId"]]["metric"] for f in measured if not f["positive"]}
     quantities = cfg["plausibleRanges"]["ai"].get(family) or {}
 
-    def listed(key: str, abnormality: str, grade: int) -> bool:
-        return quantities.get(key) not in normal and (key in own or grade <= lines.get(grades["abnormality"].get(key, abnormality), 0))
+    def compare(key: str, abnormality: str, grade: int, finding: Mapping[str, Any]) -> None:
+        line = lines.get(grades["abnormality"].get(key, abnormality), 0)
+        if quantities.get(key) in normal or key not in own and grade > line:
+            add(key, "worseThanLine" if 0 < line < grade else "notListed", finding)
 
     predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
     for finding in findings:
-        if finding["positive"] and not listed(finding["key"], finding["concept"], of_finding(finding)[0]):
-            return True
+        if finding["positive"]:
+            compare(finding["key"], finding["concept"], of_finding(finding)[0], finding)
     for key, item in highlights.items():
         if not item["flagged"]:
             continue
         found = item["finding"] or {}
         if key in cfg["numberTexts"]:
             if predictions[key] > grades["anotherAbove"].get(key, math.inf):
-                return True
+                add(key, "notListed", found)
+                continue
             grade = number_grade(key, predictions[key], cfg)
         else:
             grade = 2 if found.get("also") else 1
-        if not listed(key, found.get("concept", ""), grade):
-            return True
+        compare(key, found.get("concept", ""), grade, found)
     if screening and screening.get("flagged"):  # the grade of EchoAlign, or a high probability of PanEcho without a label
         grade = grades["ai"][family].get("aortic_stenosis_grade", {}).get(screening.get("grade"), (2, 2))[0]
-        return not listed("", "as", grade)
-    return False
+        names = (cfg["strings"].get("notListedRows") or {}).get("screening") or {}
+        compare("aortic_stenosis_grade" if family == MODEL_ECHOALIGN else "Aortic valve stenosis", "as", grade,
+                {"structure": "av", "text": names.get(screening.get("grade")) or names.get("other")})
+    place = [structure["id"] for structure in cfg["structures"]]
+    return sorted(found_rows.values(), key=lambda row: (_REASONS.index(row["reason"]), place.index(row["structure"])))
 
 
-def _not_listed_item(cfg: Mapping[str, Any]) -> Dict[str, Any]:
-    text = cfg["strings"]["abnormalNotRetained"]
+def _not_listed_item(found: List[Mapping[str, Any]], rows: List[Mapping[str, Any]], cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """The last item of a conclusion that does not name every highlighted row. ``text`` and ``line`` are the sentence of 2026-12-25.13, by
+    which the readers know the item. ``rows`` says which rows and why, and ``detail`` the same in words."""
+    text, words = cfg["strings"]["abnormalNotRetained"], cfg["strings"].get("notListedRows")
     place = next(s for s in cfg["structures"] if s["id"] == "other")
     return {"structure": place["id"], "concept": NOT_LISTED, "source": "ai", "text": dict(text), "probability": None,
-            "structureLabel": {"en": place["en"], "fr": place["fr"]}, "line": dict(text)}
+            "structureLabel": {"en": place["en"], "fr": place["fr"]}, "line": dict(text),
+            **({"rows": [{key: row[key] for key in ("structure", "key", "reason")} for row in found],
+                "detail": _named_rows(found, {row["key"]: row for row in rows}, words)} if words else {})}
+
+
+def _named_rows(found: List[Mapping[str, Any]], rows: Mapping[str, Mapping[str, Any]], words: Mapping[str, Any]) -> Dict[str, str]:
+    """The sentence that names the rows: a number with its value, else what the model found."""
+    texts = {}
+    for lang in ("en", "fr"):
+        names = []
+        for item in found:
+            row = rows.get(item["key"]) or {}
+            name = item["text"][lang] if item["text"] else row["label"][lang]
+            if row.get("value") is not None:
+                name = f"{row['label'][lang]} {row['display'].replace('.', ',') if lang == 'fr' else row['display']}"
+            names.append(f"{name} ({words['reasons'][item['reason']][lang]})")
+        more = [f"+{len(names) - words['names']}"] if len(names) > words["names"] else []
+        texts[lang] = words[lang].replace("{rows}", (" ; " if lang == "fr" else "; ").join(names[:words["names"]] + more))
+    return texts
 
 
 # What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.11).
@@ -1650,6 +1689,11 @@ def computed_row(item: Mapping[str, Any], area: Optional[Mapping[str, Any]]) -> 
 def earlier_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     """The thresholds file with the texts of the reports of EchoAlign 0.1.12 and earlier."""
     return {**cfg, "strings": {**cfg["strings"], **{k: v for k, v in cfg["earlierWording"]["strings"].items() if k != "comment"}}}
+
+
+def pointer_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """The thresholds file as 2026-12-25.13 (PanEcho 1.3.4, EchoAlign 0.1.14): a conclusion did not name the rows that it points to."""
+    return {**cfg, "version": "2026-12-25.13", "strings": {key: text for key, text in cfg["strings"].items() if key != "notListedRows"}}
 
 
 def before_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1756,9 +1800,10 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     if uncertain:
         not_read.append(_named_values("uncertain", uncertain, cfg))
     shown = not overruled_is_normal and any(_abnormal(section, cfg) for section in sections)
-    if conclusion and points and not overruled_is_normal and not_listed(
-            conclusion, notes, m_findings, a_findings, highlights, screening, family, result, cfg):
-        conclusion.append(_not_listed_item(cfg))
+    left_out = not_listed(conclusion, notes, m_findings, a_findings, highlights, screening, family, result, cfg) if (
+        conclusion and points and not overruled_is_normal) else []
+    if left_out:
+        conclusion.append(_not_listed_item(left_out, a_rows, cfg))
     report = {
         "schema": SCHEMA,
         "thresholdsVersion": cfg["version"],
@@ -2131,7 +2176,7 @@ def not_assessed(model: str, result: Mapping[str, Any], sex: Any = None, earlier
 
 
 def conclusion_lines(report: Mapping[str, Any], lang: str = "en") -> List[str]:
-    lines = [item["line"][lang] for item in report.get("conclusion", [])]
+    lines = [(item.get("detail") or item["line"])[lang] for item in report.get("conclusion", [])]
     if lines and report.get("incompleteText"):
         lines.append(report["incompleteText"][lang])
     return lines or [report["noAbnormalityText"][lang]]
