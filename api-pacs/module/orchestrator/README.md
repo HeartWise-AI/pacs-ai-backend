@@ -9,6 +9,8 @@ The following endpoints are available:
 - `POST /v1/orchestrator/threads` - Create a new thread
 - `GET /v1/orchestrator/threads/{threadID}` - Get thread information
 - `POST /v1/orchestrator/threads/{threadID}/chat` - Send a message to a thread
+- `GET /v1/orchestrator/threads/{threadID}/turns/{turnID}`, `POST …/cancel` and the `…/stream` socket - Chat streaming,
+  off by default: see [docs/chat-streaming.md](../../docs/chat-streaming.md)
 - `POST /v1/orchestrator/threads/{threadID}/dicom` - Upload a DICOM payload to a thread
 
 All endpoints require authentication via a JWT token in the Authorization header.

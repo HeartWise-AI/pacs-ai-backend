@@ -72,17 +72,52 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
   MHI-calibrated label, P(severe AS), P(any AS), AV Vmax AI estimate with the uncorrected value).
 - The report ends with "Conclusion / Résultats pertinents": positive, actionable findings only, grouped by structure;
   measured abnormalities first, then AI findings above their released or calibrated threshold with the probability.
+  The percentage is the probability of the class the line names: "Moderate or severe LV dilation" gives P(moderate or
+  severe), without the mild class. Aortic stenosis gives P(any AS), named as such. A mild line also gives P(moderate or
+  severe) when it is 20 % or more (`alsoNamed` in the thresholds file): "Mildly reduced LV systolic function (AI estimate,
+  36 %; moderately or severely reduced: 35 %)". The item then has `moderateOrSevereProbability`.
   When the SR has a value for a finding, the measured grading wins; a disagreement with the AI is noted. Without any
   positive finding: "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
-  `structuredReport.conclusionSources` holds the same two facts. When neither contributed, or
-  the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this report could
-  not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete`; the HTML page shows the same.
-  `noAbnormalityText` is null beside a finding.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed although the
+  model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
+  report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
+  result, or all of them, could not be read); the HTML page shows the same.
+  A skipped study has neither: `viewSelection.skipReason` says why.
+- An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
+  false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be
+  read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...". The field is there whenever
+  something was not read; the page draws it only below findings. `noAbnormalityText` is null beside a finding.
+- Each fact is read once (`read_inputs`), from its numbers: the probabilities, values and measurements, with the cuts and
+  thresholds of the thresholds file. Every other field that says the same (class, grade, call, threshold, summary, text) must
+  be equal to what the numbers give. When one differs, or an output is missing, nothing of that result is shown and the
+  report names it as not read. Sections, conclusion and notes are all built from what was read.
+- The last step checks the finished report (`contradiction`) and the finished page (`checked_page`): one that says "no
+  abnormality" beside an abnormal row, a note, or something that was not read is not returned.
+- An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
+  with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when a result of
+  1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
+  measured values only; a model given with an empty result counts as not read.
+- An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
+  calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
+  says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note, except when the
+  measured IVC is dilated: the gradient is without the right atrial pressure (`aiHighlights.rvPressureBand`, `noNoteWith`).
+- Any other number that PanEcho itself calls abnormal (the class in its text, as "4.3 cm (Mildly Dilated)") and that is no finding has
+  the class in its row: "PanEcho class: Mildly Abnormal" (`aiHighlights.abnormalClass`). For LVEF, GLS, RV systolic pressure,
+  TR gradient, RV S', TAPSE and E/e' the row is highlighted and the conclusion says the sentence above. The cut-offs of the
+  volumes and dimensions are not indexed to body size, so they are no finding by themselves: their row is not highlighted,
+  says "(cut-off not indexed to body size)" and the conclusion does not change. "Borderline", "Indeterminate" and the gap
+  between two classes that are not abnormal (E/e' 8 to 9, GLS 17.9 to 18 %) are not abnormal. The LV diameters at diastole,
+  wall thicknesses, LA diameter and aortic root have limits by sex; the model is not given the sex for them and always writes
+  "Normal", so they have no such row. The aortic peak velocity has no class since 1.1.3.
+- A normal class (LV size, LV systolic function, RV size, LA size) whose abnormal classes together are printed as 50 % or more
+  is treated the same way: its row says "Normal; mild, moderate or severe dilation: 53 %". From 0.20, the probability of
+  moderate or severe alone is printed beside "Normal"; this alone does not highlight the row or change the conclusion. Both are
+  `aiHighlights.doubtfulNormal`. The text is in the new optional field `detail` (EN, FR) of the AI row.
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.12** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -110,6 +145,68 @@ Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same f
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
 
+Possible values (since 2026-12-25.11, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
+optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
+rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
+read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
+
+The sign of a measurement that has no range of its own (since 2026-12-25.12, `plausibleRanges.sign`). A negative one is not read
+either, so -50 cm for LVIDs is named as an impossible value and is no longer a row. The exceptions are names that have a direction,
+are a deformation or are a difference (`canBeNegative`: strain, velocity, VTI, slope, delay...). 0 is not read for the size of a
+structure or a heart rate (`neverZero`), except for what can be absent or closed (`canBeZero`: regurgitation, effusion, shunt, IVC...).
+
+| Quantity | Range |
+|---|---|
+| LVEF | 1–100 % |
+| GLS (either sign when measured; the output of PanEcho has none) | 0.1–50 % |
+| LVIDd | 1–15 cm |
+| LVIDs | 0.5–15 cm |
+| LVEDV | 10–1500 mL |
+| LVESV | 2–1500 mL |
+| LV stroke volume | 2–500 mL |
+| IVSd | 0.2–6 cm |
+| LVPWd | 0.2–6 cm |
+| WMSI | 1–5 |
+| LVOT peak gradient | 0.1–400 mmHg |
+| LVOT diameter | 0.5–5 cm |
+| LVOT VTI | 1–150 cm |
+| LVOT Vmax | 0.05–12 m/s |
+| E/e' | 0.5–150 |
+| septal e' | 0.3–60 cm/s |
+| lateral e' | 0.3–60 cm/s |
+| mitral E | 0.05–6 m/s |
+| mitral A | 0.05–6 m/s |
+| mitral E/A | 0.05–30 |
+| MV mean gradient | 0.1–100 mmHg |
+| TAPSE | 0.1–6 cm |
+| RV S' | 0.5–60 cm/s |
+| RV basal diameter | 0.5–15 cm |
+| RV systolic pressure | 1–250 mmHg |
+| pulmonary artery pressure | 1–250 mmHg |
+| LA dimension | 0.5–20 cm |
+| LA volume | 2–3000 mL |
+| LAVI | 1–1500 mL/m² |
+| RA area | 1–300 cm² |
+| RA length | 0.5–25 cm |
+| IVC | 0.1–6 cm |
+| AV Vmax | 0.1–12 m/s |
+| AV mean gradient | 0.1–250 mmHg |
+| AV peak gradient | 0.1–400 mmHg |
+| AV VTI | 1–300 cm |
+| AVA | 0.05–15 cm² |
+| AVA (VTI) | 0.05–15 cm² |
+| AVA (Vmax) | 0.05–15 cm² |
+| AVA (planimetry) | 0.05–15 cm² |
+| AR pressure half-time | 10–5000 ms |
+| TR peak gradient | 0.5–250 mmHg |
+| TR Vmax | 0.1–8 m/s |
+| PV peak gradient | 0.1–300 mmHg |
+| Aortic root | 0.5–20 cm |
+| Ascending aorta | 0.5–20 cm |
+| BSA | 0.3–5 m² |
+| Any other SR measurement (shown only) | magnitude up to a limit per unit (`plausibleRanges.units`); without a unit, only a ratio or a score, up to 1000 (`withoutUnit`) |
+
 References:
 
 - `ase2015`: Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.
@@ -127,6 +224,8 @@ References:
 
 ## Changelog
 
+- 1.3.3: report only; predictions, thresholds, calls and the lines that appear are as in 1.3.2. A mild line also gives P(moderate or severe) when it is 20 % or more (new optional field `moderateOrSevereProbability` of the conclusion item). `read_inputs` derives each fact once from its probabilities, values or measurements, and every other field that says the same must be equal to it; a number that no patient can have (`plausibleRanges`) is not read (`impossibleValues`). A report whose measured values or AI results could not be read never says "no abnormality": it says "Not assessed: ..." or, beside a finding, "Incomplete report: ..." (`incompleteText`). An abnormal AI estimate that is no finding also takes that sentence away: "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes" (`abnormalNotRetained`). That is so of a result that a normal measured value overrules, of an RV systolic pressure of 46 mmHg or more, of an LVEF, GLS, RV systolic pressure, TR gradient, RV S', TAPSE or E/e' that PanEcho itself calls abnormal, and of a normal class of LV size, LV systolic function, RV size or LA size when the abnormal classes together are printed as 50 % or more (`aiHighlights`; the row is highlighted and has a `detail`). No discordance note is written for the pressure when the measured IVC is dilated: the TR gradient is without the right atrial pressure. `contradiction` and `checked_page` check the finished report and page; a page that cannot be drawn says "Not assessed", never an HTTP error. `reportNotAssessed` lists regression findings (LVEF 25 %), the bicuspid cut-off, and the model's own labels when the thresholds file cannot be read; `complete` is false when no AI result could be read. The shared code reads `viewSelection.skipReason`. Thresholds file 2026-12-25.12. No `sameOutputsAs`: the stored text changes.
+- 1.3.2: report percentages only; predictions, thresholds, calls and the lines that appear are as in 1.3.1. A conclusion line for LV size, LV systolic function, RV size or LA size gives the probability of the class it names. Versions 1.1.4 to 1.3.1 gave P(mild) + P(moderate or severe) for both lines, e.g. 73 % where 38 % is right. The field `probability` of the conclusion item changes with it. Results stored by earlier versions are not changed, and PanEcho has no endpoint that draws a stored result again: the class probabilities are in their `predictions`. No `sameOutputsAs`: the stored text changes.
 - 1.3.1: report wording only; predictions, thresholds and calls as in 1.3.0. A conclusion without a finding names only the sources that contributed: "(AI only)" when no measured value was compared with a cut-off, where 1.3.0 said "(measured + AI)". New field `structuredReport.conclusionSources`; `hasMeasured` is true only when a measured value is shown or graded; `noAbnormalityText` is null beside a finding; a report that cannot be built is null, with "not assessed" and what the AI flagged in the new field `reportNotAssessed`; measurements that break the report no longer remove the AI findings. Results stored by earlier versions are not changed. No `sameOutputsAs`: the stored text changes.
 - 1.3.0: 1.1.5 plus the 1.2.0 view filter (released from the 1.1.x line, which carries the AS calibration, the structured report and the bicuspid cut-off that master's 1.2.x never had). The image ships the pinned EchoPrime 20-view classifier, so PanEcho predicts only from A2C/A4C/A5C/PLAX/PSAX clips, skips TEE and studies without a standard TTE view with an explicit reason (`viewSelection.skipReason`), and returns `viewSelection`. Predictions change for most studies; the AS screening, structured report and thresholds are unchanged.
 - 1.1.4: presentation only, outputs identical to 1.1.3. Structured echo report (see above): sections in echo order, measured SR values first, the aortic valve as one subsection, conclusion of positive findings by structure; new JSON fields `binaryProbabilities` and `structuredReport`.

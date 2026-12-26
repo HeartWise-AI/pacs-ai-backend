@@ -36,7 +36,7 @@ from utils.fast_request import decode_base64
 from utils.genericLogic import BasePredictionService
 from utils import echo_report
 from utils.echo_sr import build_result_from_datasets, is_sr_dataset
-from utils.html_parser import HTMLParser
+from utils.html_parser import HTMLParser, not_assessed_page
 from utils.http_utils import Config, PredictRequest
 
 MODEL_KEY = "echoalign"
@@ -65,17 +65,6 @@ GRADE_KEY = {
     "lvh_grade": "lvh", "mitral_calcification_grade": "mitral_calcification",
     "pulmonary_hypertension_grade": "pulmonary_hypertension",
 }
-AS_SCREENING_NOTE_EN = (
-    "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses "
-    "the AV peak velocity and gradients towards the middle of the range and did not call severe AS on MHI; use the "
-    "measured Doppler values (Vmax, mean gradient, valve area)."
-)
-AS_SCREENING_NOTE_FR = (
-    "Scores de d\u00e9pistage IA \u00e0 partir des clips 2D et couleur (sans spectres Doppler) : pas un diagnostic. "
-    "EchoAlign resserre la vitesse de pointe aortique et les gradients vers le milieu de l'\u00e9chelle et n'a pas "
-    "attribu\u00e9 de SA s\u00e9v\u00e8re \u00e0 l'ICM ; utiliser les valeurs Doppler mesur\u00e9es (Vmax, gradient "
-    "moyen, surface valvulaire)."
-)
 ZERO_SHOT = ["aortic_stenosis", "aortic_regurgitation", "mitral_regurgitation", "tricuspid_regurgitation",
              "lv_systolic_dysfunction"]
 
@@ -162,6 +151,23 @@ def skip_result(code: str, message: str, skipped: Optional[Dict[str, int]] = Non
     }
 
 
+# What this model writes in ``skipMessage`` (0.1.4 and later).
+SKIP_MESSAGES = {
+    "TEE_NOT_SUPPORTED": r"Not run: transesophageal echo \(TEE\) is not supported",
+    "NO_VIDEO_CLIPS": "Not run: no usable transthoracic echo clips in the study",
+    "STUDY_TOO_LARGE": r"Not run: (more than \d+ usable clips \(limit of this (research )?model\)"
+                       r"|request of [\d.]+ GiB exceeds the \d+ GiB limit of this (research )?model)",
+}
+
+
+def known_skip_message(result: Dict[str, Any]) -> str:
+    """The stored message when it is one of this model for the stored reason. The page draws no other text of a result."""
+    code, message = str(result.get("skipReason")), result.get("skipMessage")
+    if isinstance(message, str) and re.fullmatch(SKIP_MESSAGES.get(code, "(?!)"), message):
+        return message
+    return "Not run"
+
+
 class CustomPredictionService(BasePredictionService):
     models: Dict[str, Any] = {}
     is_initialized: bool = False
@@ -236,6 +242,7 @@ class CustomPredictionService(BasePredictionService):
         C: List[np.ndarray] = []
         clips: List[Dict[str, Any]] = []
         batch, labels = [], []
+        too_large = False
 
         def flush():
             if batch:
@@ -263,9 +270,8 @@ class CustomPredictionService(BasePredictionService):
                     skipped[reason] += 1
                     continue
                 if len(labels) + len(clips) >= MAX_CLIPS:
-                    raise StudyTooLarge(
-                        f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this model)"
-                    )
+                    too_large = True  # the other instances are still looked at: an SR can come after the clips
+                    continue
                 with open(path, "wb") as handle:
                     handle.write(data)
                 del data
@@ -280,6 +286,8 @@ class CustomPredictionService(BasePredictionService):
                                "instanceNumber": getattr(ds, "InstanceNumber", None) and int(ds.InstanceNumber)})
                 if len(batch) >= self.batch_size:
                     flush()
+            if too_large:
+                raise StudyTooLarge(f"Study skipped: more than {MAX_CLIPS} usable clips (limit of this model)")
             flush()
         if not G:
             only_tee = skipped["tee"] > 0 and not any(skipped[k] for k in ("non_image", "single_frame", "invalid"))
@@ -332,24 +340,22 @@ class CustomPredictionService(BasePredictionService):
 
     @staticmethod
     def structured_report(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None,
-                          sex: Optional[str] = None, earlier_wording: bool = False) -> Optional[Dict[str, Any]]:
+                          sex: Optional[str] = None, earlier_wording: bool = False, earlier_rows: bool = False,
+                          **said) -> Optional[Dict[str, Any]]:
         """Structured echo report (utils/echo_report.py, shared with PanEcho, the viewer and CardioAgent).
 
         Presentation only: an error never fails the prediction. Measurements that cannot be read do not hide the
-        findings of the model. None when no report could be built: ``echo_report.not_assessed`` takes its place."""
-        attempts = [({"predictions": result}, measured)]
-        if earlier_wording:
-            attempts.append(({"predictions": {}}, None))  # what 0.1.10 drew when its report failed
-        elif measured is not None and not result.get("skipReason"):
-            attempts.append(({"predictions": result}, None))
-        for values, sr in attempts:
+        findings of the model. None when no report could be built: ``echo_report.not_assessed`` takes its place.
+        ``said``: the ``diagnosis`` stored with the result, which must say the same."""
+        attempts = [(measured, earlier_wording)]
+        if measured is not None and measured is not echo_report.MEASURED_NOT_READ:
+            # Without them the report says so; the earlier wording has no sentence for it.
+            attempts.append((echo_report.MEASURED_NOT_READ, False))
+        for values, earlier in attempts:
             try:
-                report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, values, sr,
-                                                  sex if values["predictions"] else None, earlier_wording=earlier_wording)
-                for section in report["sections"]:
-                    if section.get("asScreening"):
-                        section["asScreening"]["note"] = {"en": AS_SCREENING_NOTE_EN, "fr": AS_SCREENING_NOTE_FR}
-                if earlier_wording or echo_report.assessed(report):
+                report = echo_report.build_report(echo_report.MODEL_ECHOALIGN, {"predictions": result, **said}, values, sex,
+                                                  earlier_wording=earlier, earlier_rows=earlier_rows)
+                if echo_report.assessed(report):
                     return report
             except Exception as e:
                 print(f"structured report failed: {type(e).__name__}: {e}")
@@ -358,18 +364,28 @@ class CustomPredictionService(BasePredictionService):
     @staticmethod
     def render_html(result: Dict[str, Any], measured: Optional[Dict[str, Any]] = None, sex: Optional[str] = None,
                     earlier_wording: bool = False, report: Optional[Dict[str, Any]] = None,
-                    not_assessed: Optional[Dict[str, Any]] = None) -> str:
+                    not_assessed: Optional[Dict[str, Any]] = None, earlier_rows: bool = False, **said) -> str:
         """The HTML page; ``report`` or ``not_assessed`` is what is stored with the result, drawn as it is."""
         extra = ATTRIBUTION
         if result.get("skipReason"):
-            extra = f"{result.get('skipMessage') or 'Not run'}. {ATTRIBUTION}"
+            extra = f"{known_skip_message(result)}. {ATTRIBUTION}"
         if report is None and not_assessed is None:
-            report = CustomPredictionService.structured_report(result, measured, sex, earlier_wording)
+            report = CustomPredictionService.structured_report(result, measured, sex, earlier_wording, earlier_rows, **said)
             if report is None:
-                not_assessed = echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result}, sex)
+                not_assessed = echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result, **said}, sex)
         return HTMLParser.generate_detection_results({
             "report": report, "notAssessed": not_assessed, "modelLabel": "EchoAlign", "extraNote": extra,
         })
+
+    @staticmethod
+    def prediction_html(result: Dict[str, Any], *args, **kwargs) -> str:
+        """``render_html`` for a prediction. When the page cannot be drawn, or its last check refuses it: the page that
+        says "not assessed", not an error in place of a page."""
+        try:
+            return CustomPredictionService.render_html(result, *args, **kwargs)
+        except Exception as e:
+            print(f"HTML report failed: {type(e).__name__}: {e}")
+            return not_assessed_page("EchoAlign", ATTRIBUTION)
 
     def _request_measured(self) -> Optional[Dict[str, Any]]:
         datasets = getattr(self, "_request_sr_datasets", None) or []
@@ -379,7 +395,7 @@ class CustomPredictionService(BasePredictionService):
             return build_result_from_datasets(datasets)
         except Exception as e:  # the report must never fail the prediction
             print(f"echo SR parsing failed: {type(e).__name__}: {e}")
-            return None
+            return echo_report.MEASURED_NOT_READ
 
     def _guarded_inference(self, request: PredictRequest) -> Dict[str, Any]:
         try:
@@ -403,5 +419,5 @@ class CustomPredictionService(BasePredictionService):
 
     async def _handle_html_output(self, request: PredictRequest):
         result = self._guarded_inference(request)
-        html_page = self.render_html(result, self._request_measured(), getattr(self, "_request_sex", None))
+        html_page = self.prediction_html(result, self._request_measured(), getattr(self, "_request_sex", None))
         return {"htmlBase64": base64.b64encode(html_page.encode("utf-8")).decode("ascii")}

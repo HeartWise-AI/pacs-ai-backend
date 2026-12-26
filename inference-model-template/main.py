@@ -5,6 +5,8 @@ import os
 import signal
 from datetime import datetime, timezone
 
+from utils.private_log import error_kind, install_private_errors  # before any library: it covers their import
+
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
@@ -45,6 +47,8 @@ app = FastAPI(
     docs_url=None,  # Disable default docs
     redoc_url=None,  # Disable default redoc
 )
+
+install_private_errors(app)
 
 PredictionService = CustomPredictionService()
 
@@ -90,62 +94,102 @@ async def predict(request: PredictRequest):
     async with model_lifecycle.inference():
         try:
             PredictionService.load_model(config)
-        except Exception as e:
+        except Exception as e:  # its text can repeat a path or a value
+            print(f"load_model failed: {error_kind(e)}")
             return HTTPResponse(
-                status=500, success=False, message=str(e), error_code="MODEL_ERROR"
+                status=500, success=False, message="The model could not be loaded", error_code="MODEL_ERROR"
             ).to_response()
 
-        succes, response = await PredictionService.predict(request)
-        if not succes:
-            return response
-
-        output_mode = request.outputMode
-        if output_mode == "JSON":
+        try:
+            success, response = await PredictionService.predict(request)
+            return _answer(request.outputMode, response) if success else response
+        except Exception as e:  # not left to uvicorn, which logs the text of an error
+            print(f"Error in predict: {error_kind(e)}")
             return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=JsonPredictionResponse(**response),
+                status=500, success=False, message=f"Error processing the request: {type(e).__name__}", error_code="PROCESSING_ERROR"
             ).to_response()
 
-        if output_mode == "OHIF_ANNOTATIONS":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=OHIFPredictionResponse(**response),
-            ).to_response()
 
-        if output_mode == "HTML":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=HTMLPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "WEB_APP":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=WebAppPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "PDF":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=PDFPredictionResponse(**response),
-            ).to_response()
-
+def _answer(output_mode: str, response: dict):
+    if output_mode == "JSON":
         return HTTPResponse(
-            status=400,
-            success=False,
-            message="Unsupported output mode",
-            error_code="UNSUPPORTED_OUTPUT_MODE",
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=JsonPredictionResponse(**response),
         ).to_response()
+
+    if output_mode == "OHIF_ANNOTATIONS":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=OHIFPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "HTML":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=HTMLPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "WEB_APP":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=WebAppPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "PDF":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=PDFPredictionResponse(**response),
+        ).to_response()
+
+    return HTTPResponse(
+        status=400,
+        success=False,
+        message="Unsupported output mode",
+        error_code="UNSUPPORTED_OUTPUT_MODE",
+    ).to_response()
+
+
+RENDER_REPORT_MAX_BYTES = 64 * 1024  # a stored result is about 8 KB
+RENDER_REPORT_DRAIN_BYTES = 64 * 1024 * 1024
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+async def _bounded_body(request: Request, limit: int) -> bytes | None:
+    """The request body, or None when it is larger than `limit` bytes. An oversized body is read and dropped (up to
+    RENDER_REPORT_DRAIN_BYTES) so that nginx, which streams the body unbuffered, passes the 413 on instead of a 502."""
+    body, seen = bytearray(), 0
+    async for chunk in request.stream():
+        seen += len(chunk)
+        if seen <= limit:
+            body += chunk
+        elif seen > RENDER_REPORT_DRAIN_BYTES:
+            break
+    return bytes(body) if seen <= limit else None
+
+
+def report_language(value: str | None) -> str | None:
+    """"en" or "fr" from the `language` query parameter ("fr-CA" is "fr"); None (the default report) for anything else."""
+    code = (value or "").strip().lower().replace("_", "-").split("-")[0]
+    return code if code in ("en", "fr") else None
+
+
+def _render_stored_result(payload, language: str | None = None) -> str:
+    if not isinstance(payload, dict) or set(payload) != {"result"}:
+        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
+    return CustomPredictionService.report_html(payload["result"], language)
 
 
 @app.get("/inference/model-info")

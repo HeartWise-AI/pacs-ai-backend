@@ -6,6 +6,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from invented_heads import classification, diagnosis_of, ordinal, regression, stored_predictions
+from report_mutations import sr_result
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -111,17 +114,9 @@ def test_heads_follow_the_model_card_recipe():
 
 def test_html_has_no_research_banner():
     from logic import CustomPredictionService
-    head = {"type": "regression", "value": 2.5, "unit": "m/s"}
-    result = {"keyHeads": {"transaortic_peak_velocity": head}, "clipsUsed": 3, "instanceSelection": "multiframe",
-              "summary": {"aorticStenosis": {"grade": "mild", "severeProbability": 0.01, "moderateOrSevereProbability": 0.2,
-                                             "avPeakVelocity": 2.5, "meanGradient": 15.0}, "ejectionFraction": 60.0}}
-    result["keyHeads"]["aortic_stenosis_grade"] = {
-        "type": "ordinal", "probabilities": {"normal": 0.12, "mild": 0.2, "moderate": 0.57, "severe": 0.11},
-        "expectedGrade": 1.7, "grade": "moderate", "gradeIndex": 2}
-    result["keyHeads"]["ejection_fraction"] = {"type": "regression", "value": 66.84, "unit": "%"}
-    result["keyHeads"]["mitral_regurgitation_grade"] = {
-        "type": "ordinal", "probabilities": {"normal": 0.32, "trace": 0.56, "mild": 0.12, "moderate": 0.0, "severe": 0.0},
-        "grade": "trace", "gradeIndex": 1}
+    result = stored_predictions(aortic_stenosis_grade=ordinal("aortic_stenosis_grade", chances=[0.12, 0.2, 0.57, 0.11]),
+                                ejection_fraction=regression("ejection_fraction", 66.84),
+                                mitral_regurgitation_grade=ordinal("mitral_regurgitation_grade", chances=[0.1, 0.56, 0.34, 0, 0]))
     page = CustomPredictionService.render_html(result)
     assert "Research use only" not in page and 'class="research-banner"' not in page
     assert "arXiv:2611.27517" in page
@@ -140,17 +135,13 @@ def test_render_report_contract_and_banner():
     info = _json.loads((ROOT / "data/model_info.json").read_text())
     assert info["capabilities"] == {"renderReport": True}
     import main
-    head = {"type": "regression", "value": 3.08, "unit": "m/s"}
-    stored = {"predictions": {"keyHeads": {"transaortic_peak_velocity": head}, "clipsUsed": 55, "instanceSelection": "multiframe",
-                              "summary": {"aorticStenosis": {"grade": "moderate", "severeProbability": 0.11,
-                                                             "moderateOrSevereProbability": 0.97, "avPeakVelocity": 3.08,
-                                                             "meanGradient": 31.0}, "ejectionFraction": 67.0}},
-              "diagnosis": "x", "modelRecommendations": {}}
+    predictions = stored_predictions()
+    stored = {"predictions": predictions, "diagnosis": diagnosis_of(predictions), "modelRecommendations": {}}
     page = main._render_stored_result({"result": stored})
     assert "<h1>Echocardiography report" in page and "Research use only" not in page
-    measured = {"schema": "echo-sr-measurements/1", "measurements": [],
-                "summary": {"avVmax": {"value": 4.8, "unit": "m/s"}, "avMeanGradient": {"value": 57, "unit": "mmHg"}},
-                "asGrading": {"grade": "severe", "label": "Severe AS (measured)", "labelFr": "Sténose aortique sévère (mesurée)"}}
+    continuous = {"site": "Aortic Valve", "mode": "Doppler Continuous Wave"}
+    measured = sr_result([{**continuous, "measurement": "Peak Velocity", "code": "11726-7", "value": 4.8, "unit": "m/s"},
+                          {**continuous, "measurement": "Mean Gradient", "code": "20256-4", "value": 57.0, "unit": "mmHg"}])
     page = main._render_stored_result({"result": stored, "measured": measured, "sex": "F"})
     av = page[page.index('id="section-av"'):]
     assert av.index("Severe AS (measured)") < av.index("AI aortic stenosis screening")
@@ -175,15 +166,13 @@ def test_guards_and_binary_wording():
     assert response.status_code == 200 and '"skipReason": "STUDY_TOO_LARGE"'.replace(" ", "") in body.replace(" ", "")
     assert "Not run: request of 17.0 GiB" in body and "htmlBase64" in body
 
-    heads = {"rv_systolic_dysfunction": {"type": "classification", "probability": 0.9, "threshold": 0.1, "called": True},
-             "rv_enlargement": {"type": "classification", "probability": 0.01, "threshold": 0.1, "called": False}}
-    report = CustomPredictionService.structured_report({"allHeads": heads})
+    report = CustomPredictionService.structured_report(stored_predictions(rv_systolic_dysfunction=classification("rv_systolic_dysfunction", True)))
     rv = next(s for s in report["sections"] if s["id"] == "rv")
     rows = {row["key"]: row for row in rv["ai"]}
     assert rows["rv_systolic_dysfunction"]["display"] == "called" and rows["rv_systolic_dysfunction"]["flagged"]
     assert rows["rv_enlargement"]["display"] == "not called" and not rows["rv_enlargement"]["flagged"]
     assert [i["line"]["en"] for i in report["conclusion"]] == [
-        "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold 10 %)"]
+        "Right ventricle — RV systolic dysfunction (AI estimate, 90 %, threshold <1 %)"]
 
 
 def test_skips_are_successful_results_with_a_reason(monkeypatch):

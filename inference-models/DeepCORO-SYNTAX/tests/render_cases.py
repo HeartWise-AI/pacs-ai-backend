@@ -21,7 +21,7 @@ def float32(value: float) -> float:
     return float(torch.tensor(value, dtype=torch.float32))
 
 
-VERSION = "6.1.0"
+VERSION = "6.2.0"
 MAIN = ("predictions", "syntax", "value")  # the stored number the hostile-input tests alter
 MAIN_BAD = {"too_low": -0.1, "too_high": 1000.1, "too_many_decimals": 25.74, "other": 44.4}
 THRESHOLD = CLASS_MAPPING["syntax_category"]["threshold_binary_ge23"]
@@ -45,6 +45,9 @@ def edge_preds() -> list[dict]:
     cases = [_preds(score, EDGE_SCORES[(index + 3) % len(EDGE_SCORES)], EDGE_SCORES[(index + 7) % len(EDGE_SCORES)],
                     SEVERITY[index % len(SEVERITY)]) for index, score in enumerate(EDGE_SCORES)]
     cases += [_preds(12.3, 4.5, 6.7, SEVERITY[1], argmax=index) for index in range(4)]
+    # around the limits of the score shown: 0, under 0.5, both sides of 16.18 and of 26.38
+    cases += [_preds(12.3, left, right, SEVERITY[0]) for left, right in
+              ((0.0, 0.0), (0.2, 0.1), (11.84, 4.33), (11.85, 4.33), (19.3, 7.07), (19.3, 7.08))]
     return cases
 
 

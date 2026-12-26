@@ -52,20 +52,62 @@ CardioAgent):
   severe) 60 %)": the grade comes from the expected grade, so its own probability can be below that of a worse one.
 - Without a finding (0.1.11): "No significant abnormality detected" with its sources: "(measured + AI)" when at least one
   measured value was compared with a cut-off, "(AI only)" when none was, "(measured)" when no AI rule was evaluated.
-  `structuredReport.conclusionSources` holds the same two facts. When neither contributed, or
-  the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this report could
-  not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete`; the HTML page shows the same.
-  `noAbnormalityText` is null beside a finding.
+  `structuredReport.conclusionSources` holds the same two facts. When neither contributed although the
+  model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
+  report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
+  result, or all of them, could not be read); the HTML page shows the same.
+  A skipped study has a `structuredReport` with `aiSkipped`, also when it was refused for its size (0.1.13);
+  with more than 200 clips, an SR that comes after them is read too.
+- An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
+  false, the sentence is "Not assessed: the measured values of the study were not read" (or "some AI results could not be
+  read"), and the optional field `incompleteText` (EN, FR) holds "Incomplete report: ...". The field is there whenever
+  something was not read; the page draws it only below findings. `noAbnormalityText` is null beside a finding.
+- Each fact is read once (`read_inputs`), from its numbers: the probabilities, values and measurements, with the cuts and
+  thresholds of the thresholds file. Every other field that says the same (class, grade, call, threshold, summary, text) must
+  be equal to what the numbers give. When one differs, or an output is missing, nothing of that result is shown and the
+  report names it as not read. Sections, conclusion and notes are all built from what was read.
+- The last step checks the finished report (`contradiction`) and the finished page (`checked_page`): one that says "no
+  abnormality" beside an abnormal row, a note, or something that was not read is not returned.
+- An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
+  with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when the released
+  grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
+  measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
-  that time, byte for byte. A newer result without `measured` in the body is drawn from its stored
-  `structuredReport`: the page of the prediction, with its measured values and the patient sex.
+  that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
+  built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
+  is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
+  So a report of 0.1.11 or 0.1.12 with a row that is now impossible (a negative size, below) is not drawn: that page could say "no abnormality".
+  `sex` in the body counts only with `measured`.
+- Up to 0.1.12 an ejection fraction or LAVI without a site in the SR was graded and had no row in the report. When that is the
+  only difference, the page is drawn from the rest: "measured values not verifiable in this stored report", with the name of
+  the value when the stored report named it and "abnormal value in the stored report" when it was abnormal, never its number.
+  The AI findings that the value had overruled are listed again, and the page never says "no abnormality". Any other difference is 422.
+- A result of 0.1.10 or earlier whose stored conclusion has a measured finding, sent without `measured`, is drawn with
+  "the measured values of the study were not read". Before 0.1.13 that finding was missing from the page without a word.
+  A study that was not run is no longer called normal when no measured value was graded.
 - An SR sent with a transesophageal study no longer turns `TEE_NOT_SUPPORTED` into `NO_VIDEO_CLIPS` (0.1.11).
 - `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
   (`measured` and `sex` optional).
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Known limits: `rvsp`, `pa_pressure`, `transaortic_peak_velocity` and `aortic_root_dimension` stay in a narrow range across exams,
+whatever the patient (observed on the stored results of one site; the released weights give the same picture without any exam). A
+pressure, velocity or diameter of these outputs is not a measurement, and no cut-off can be applied to it. `lavi` tends high; its
+row is only shown, and LA enlargement is from `la_enlargement_grade`. Since 0.1.13 their rows
+say "this output stays in a narrow range across exams; do not read it as a measurement" (`aiHighlights.notAnEstimate`; for
+the velocity `asScreening.vmaxDetail`), have no error band, are never highlighted and change nothing in the conclusion. The numbers
+stay in the JSON. No rule of the report uses them: the stenosis finding is from `aortic_stenosis_classification`, the highlighted
+grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`, pulmonary hypertension from
+`pulmonary_hypertension_grade`.
+
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.12** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
+result that is read in full and has no abnormal AI estimate outside the conclusion, the conclusion is the one of 0.1.12 too. What
+differs then: the text and the missing error band of the four rows above (`detail`, `band` null, `asScreening.vmaxDetail`,
+`vmaxBand` null), the source of each measured row (`code`, `method`, `summaryKeys`...) and `bodySurfaceArea` of a computed one, a row for an LVEF or LAVI
+without a site, the French space before a colon, `structuredReport.thresholdsVersion` and the foot of the page. No `sameOutputsAs`:
+its check compares the whole JSON result and that field is in it.
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -92,6 +134,73 @@ Thresholds file: `echo_report_thresholds.json`, version **2026-12-24.1** (same f
 | Dilated ascending aorta (≥ 4.0 cm) / Dilated ascending aorta (≥ 4.5 cm) / Ascending aortic aneurysm (≥ 5.0 cm) (aorta) | Ascending aorta (cm) | ≥ 4.0, ≥ 4.5, ≥ 5.0 | esc2024aorta |
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
+
+Possible values (since 2026-12-25.11, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
+optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
+rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
+read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
+
+The sign of a measurement that has no range of its own (since 2026-12-25.12, `plausibleRanges.sign`). A negative one is not read
+either, so -50 cm for LVIDs is named as an impossible value and is no longer a row. The exceptions are names that have a direction,
+are a deformation or are a difference (`canBeNegative`: strain, velocity, VTI, slope, delay...). 0 is not read for the size of a
+structure or a heart rate (`neverZero`), except for what can be absent or closed (`canBeZero`: regurgitation, effusion, shunt, IVC...).
+
+| Quantity | Range |
+|---|---|
+| LVEF | 1–100 % |
+| GLS (either sign when measured; the output of PanEcho has none) | 0.1–50 % |
+| LVIDd | 1–15 cm |
+| LVIDs | 0.5–15 cm |
+| LVEDV | 10–1500 mL |
+| LVESV | 2–1500 mL |
+| LV stroke volume | 2–500 mL |
+| IVSd | 0.2–6 cm |
+| LVPWd | 0.2–6 cm |
+| WMSI | 1–5 |
+| LVOT peak gradient | 0.1–400 mmHg |
+| LVOT diameter | 0.5–5 cm |
+| LVOT VTI | 1–150 cm |
+| LVOT Vmax | 0.05–12 m/s |
+| E/e' | 0.5–150 |
+| septal e' | 0.3–60 cm/s |
+| lateral e' | 0.3–60 cm/s |
+| mitral E | 0.05–6 m/s |
+| mitral A | 0.05–6 m/s |
+| mitral E/A | 0.05–30 |
+| MV mean gradient | 0.1–100 mmHg |
+| TAPSE | 0.1–6 cm |
+| RV S' | 0.5–60 cm/s |
+| RV basal diameter | 0.5–15 cm |
+| RV systolic pressure | 1–250 mmHg |
+| pulmonary artery pressure | 1–250 mmHg |
+| LA dimension | 0.5–20 cm |
+| LA volume | 2–3000 mL |
+| LAVI | 1–1500 mL/m² |
+| RA area | 1–300 cm² |
+| RA length | 0.5–25 cm |
+| IVC | 0.1–6 cm |
+| AV Vmax | 0.1–12 m/s |
+| AV mean gradient | 0.1–250 mmHg |
+| AV peak gradient | 0.1–400 mmHg |
+| AV VTI | 1–300 cm |
+| AVA | 0.05–15 cm² |
+| AVA (VTI) | 0.05–15 cm² |
+| AVA (Vmax) | 0.05–15 cm² |
+| AVA (planimetry) | 0.05–15 cm² |
+| AR pressure half-time | 10–5000 ms |
+| TR peak gradient | 0.5–250 mmHg |
+| TR Vmax | 0.1–8 m/s |
+| PV peak gradient | 0.1–300 mmHg |
+| Aortic root | 0.5–20 cm |
+| Ascending aorta | 0.5–20 cm |
+| BSA | 0.3–5 m² |
+| Any other SR measurement (shown only) | magnitude up to a limit per unit (`plausibleRanges.units`); without a unit, only a ratio or a score, up to 1000 (`withoutUnit`) |
+
+Since 0.1.13 a measured row stores the source of its measurement (`code`, `method`, `flowDirection`, `cardiacPhase`, `mode`, `view`,
+`summaryKeys`) and a computed row its `bodySurfaceArea`. A stored report is drawn only when its measured values are in its rows:
+no value is taken from its sentences. Up to 0.1.12 an ejection fraction or LAVI without a Finding Site in the SR had no row: such a
+report is drawn as "measured values not verifiable in this stored report" (above); since 0.1.13 the value has a row.
 
 References:
 

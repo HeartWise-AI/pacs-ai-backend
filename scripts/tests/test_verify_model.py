@@ -228,6 +228,17 @@ class VerifyModelTests(unittest.TestCase):
         )
         return model, mapping_path
 
+    def test_a_changed_copy_of_the_log_guard_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model, _ = self._write_local_only_tree(Path(directory))
+            VERIFY.validate_shared_helpers(model)  # a model without it
+            guard = model / "utils/private_log.py"
+            guard.write_bytes((VERIFY.TEMPLATE_ROOT / "utils/private_log.py").read_bytes())
+            VERIFY.validate_shared_helpers(model)
+            guard.write_bytes(guard.read_bytes() + b"\n")
+            with self.assertRaisesRegex(VERIFY.VerificationError, "private_log.py differs"):
+                VERIFY.validate_shared_helpers(model)
+
     def test_local_only_folder_passes_with_skips(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

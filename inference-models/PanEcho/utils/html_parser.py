@@ -61,8 +61,13 @@ def _ai_table(rows: List[Mapping[str, Any]]) -> str:
             if row.get("threshold") is not None:
                 detail += f", threshold {_pct(row['threshold'])}"
             detail += ")"
+        text = _e(detail)
+        if row.get("detail"):
+            french = detail.replace(".", ",") if row.get("value") is not None else row.get("displayFr") or detail
+            text = f'{_e(detail + "; " + row["detail"]["en"])}<br><span lang="fr">{_e(french + " ; " + row["detail"]["fr"])}</span>'
         flag = ' class="flag"' if row.get("flagged") else ""
-        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"num\">{_e(detail)}</td></tr>")
+        cell = "num wrap" if row.get("detail") else "num"
+        out.append(f"<tr{flag}><td>{_e(row['label']['en'])}</td><td class=\"{cell}\">{text}</td></tr>")
     return (
         '<div class="block ai"><div class="block-title">AI estimate · <span lang="fr">Estimation IA</span></div>'
         f'<table>{"".join(out)}</table></div>'
@@ -82,7 +87,7 @@ def _as_block(section: Mapping[str, Any]) -> str:
         )
     screening = section.get("asScreening")
     if screening:
-        rows = []
+        rows, detail = [], None
         if screening.get("calibratedLabel"):
             rows.append(("Aortic stenosis, MHI-calibrated screening label", screening["calibratedLabel"]))
         if screening.get("grade"):
@@ -97,9 +102,19 @@ def _as_block(section: Mapping[str, Any]) -> str:
             band = screening.get("vmaxBand")
             text = f"{screening['vmax']:.1f} m/s" + (f" ± {band:.2f}" if band is not None else "")
             rows.append(("AV peak velocity (AI estimate)", text))
+            detail = screening.get("vmaxDetail")
         if screening.get("vmaxUncorrected") is not None:
             rows.append(("AV peak velocity (uncorrected model output)", f"{screening['vmaxUncorrected']:.1f} m/s"))
-        body = "".join(f"<tr><td>{_e(k)}</td><td class=\"num\">{_e(v)}</td></tr>" for k, v in rows)
+        # The line that the conclusion points to when it has no line of its own for the screening.
+        marked = "AS grade (released grade cuts)" if screening.get("grade") else "P(any AS)"
+        flags = [' class="flag"' if screening.get("flagged") and k == marked else "" for k, _v in rows]
+        cells = [("num", _e(v)) for _k, v in rows]
+        if detail:
+            place = [k for k, _v in rows].index("AV peak velocity (AI estimate)")
+            text = rows[place][1]
+            cells[place] = ("num wrap", f'{_e(text + "; " + detail["en"])}<br><span lang="fr">'
+                                        f'{_e(text.replace(".", ",") + " ; " + detail["fr"])}</span>')
+        body = "".join(f"<tr{flag}><td>{_e(k)}</td><td class=\"{cell}\">{text}</td></tr>" for flag, (k, _v), (cell, text) in zip(flags, rows, cells))
         note = screening.get("note") or {}
         note_html = ""
         if note.get("en"):
@@ -142,6 +157,10 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
     else:
         en = f"<li>{_e(report['noAbnormalityText']['en'])}</li>"
         fr = f"<li>{_e(report['noAbnormalityText']['fr'])}</li>"
+    incomplete_html = ""
+    if report.get("conclusion") and report.get("incompleteText"):  # without a finding the sentence says it
+        incomplete_html = (f'<p class="note"><strong>{_e(report["incompleteText"]["en"])}</strong><br>'
+                           f'<strong lang="fr">{_e(report["incompleteText"]["fr"])}</strong></p>\n')
     sex_note = ""
     if report.get("sexUnknown"):
         sex_note = '<p class="small">Patient sex unknown: male cut-offs used for sex-specific thresholds.</p>'
@@ -154,7 +173,9 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
     )
     banner_html = f'<div class="research-banner" role="note">{_e(banner)}</div>' if banner else ""
     extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
-    return f"""<!DOCTYPE html>
+    # Only on a page that has such a row: the other pages stay as they were.
+    wrap = "  td.wrap { white-space: normal; }\n" if 'class="num wrap"' in "".join(sections_html) else ""
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -175,7 +196,7 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
   table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
   td {{ padding: 4px 6px; border-bottom: 1px solid #f0f2f4; vertical-align: top; }}
   td.num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
-  tr.flag td {{ background: #fff4e5; font-weight: 600; }}
+{wrap}  tr.flag td {{ background: #fff4e5; font-weight: 600; }}
   .grade {{ background: #eef6ff; border-left: 4px solid #2c6fbb; padding: 8px 10px; border-radius: 4px; margin: 6px 0; }}
   .grade.severe {{ background: #fdecea; border-left-color: #c0392b; }}
   .note {{ font-size: 13px; background: #fff8e1; border-left: 4px solid #f0b429; padding: 6px 10px; margin: 6px 0; border-radius: 4px; }}
@@ -195,12 +216,13 @@ def render_report(report: Mapping[str, Any], banner: Optional[str] = None, model
 <h2>Conclusion / Relevant findings · <span lang="fr">Conclusion / Résultats pertinents</span></h2>
 <ul>{en}</ul>
 <ul lang="fr">{fr}</ul>
-<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
+{incomplete_html}<p class="small">Thresholds {_e(report.get('thresholdsVersion'))}: ASE/EACVI chamber quantification 2015, ASE/EACVI valve guidelines (see the model README).</p>
 </section>
 </div>
 </body>
 </html>
 """
+    return echo_report.checked_page(page, report)
 
 
 def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_note: Optional[str] = None) -> str:
@@ -216,7 +238,7 @@ def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_
                   "Des résultats de l&#x27;IA n&#x27;ont pas pu être lus : la liste de ce que l&#x27;IA a signalé peut être "
                   "incomplète.</span></p>")
     extra = f'<p class="small">{_e(extra_note)}</p>' if extra_note else ""
-    return f"""<!DOCTYPE html>
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -242,6 +264,7 @@ def render_not_assessed(failed: Mapping[str, Any], model_label: str = "", extra_
 </body>
 </html>
 """
+    return echo_report.checked_page(page)
 
 
 class HTMLParser:
@@ -266,3 +289,19 @@ class HTMLParser:
             )
         return render_report(report, banner=results.get("banner"), model_label=results.get("modelLabel", ""),
                              extra_note=results.get("extraNote"))
+
+    @staticmethod
+    def page_or_not_assessed(results: Dict[str, Any]) -> str:
+        """The page of a prediction. When it cannot be drawn, or the last check refuses it: the page that says "not
+        assessed", never an error in place of a page."""
+        try:
+            return HTMLParser.generate_detection_results(results)
+        except Exception as e:
+            print(f"HTML report failed: {type(e).__name__}: {e}")
+            return not_assessed_page(results.get("modelLabel", ""), results.get("extraNote"))
+
+
+def not_assessed_page(model_label: str = "", extra_note: Optional[str] = None) -> str:
+    """The page that says only that nothing was assessed."""
+    extra = None if echo_report.reassures(extra_note) else extra_note
+    return render_not_assessed({"text": echo_report.NOT_ASSESSED, "aiFlagged": [], "complete": False}, model_label, extra)

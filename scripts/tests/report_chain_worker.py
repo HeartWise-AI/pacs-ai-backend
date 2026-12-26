@@ -260,7 +260,7 @@ def _clip_generic(example, candidate):
         torch.from_numpy = lambda values: _BlankVideo()
         torch.zeros = lambda shape, **options: np.zeros(shape)
         runs = [types.SimpleNamespace(SeriesInstanceUID="1.2.3")]
-        _answers(process_dicom_to_video=lambda self, dicom, name: np.zeros((1, 1, 1, 3)))
+        _answers(process_dicom_to_video=lambda self, dicom: np.zeros((1, 1, 1, 3)))
     _answers(_select_diagnostic_runs=lambda self, dicoms: runs)
     return {}
 

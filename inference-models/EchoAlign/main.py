@@ -11,7 +11,7 @@ import base64
 
 from fastapi.concurrency import run_in_threadpool
 
-from utils import echo_report
+from utils import echo_report, stored_report
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse, 
@@ -102,11 +102,16 @@ async def predict(http_request: Request):
         from logic import skip_result
         result = skip_result("STUDY_TOO_LARGE", f"request of {int(declared) / 2**30:.1f} GiB exceeds the "
                              f"{MAX_REQUEST_BYTES / 2**30:.0f} GiB limit of this model")
-        # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned.
+        # Skipped before the body is read, so the output mode is unknown: both JSON and HTML fields are returned. An
+        # SR in the body was not read either, and the report says so.
+        report = PredictionService.structured_report(result, echo_report.MEASURED_NOT_READ)
+        failed = None if report is not None else echo_report.not_assessed(echo_report.MODEL_ECHOALIGN, {"predictions": result})
         return HTTPResponse(status=200, success=True, message="Prediction skipped", data={
-            "predictions": result, "diagnosis": PredictionService.diagnosis(result),
+            "predictions": result, "structuredReport": report, "reportNotAssessed": failed,
+            "diagnosis": PredictionService.diagnosis(result),
             "modelRecommendations": {"en": result["attribution"], "fr": result["attribution"], "presentable": False},
-            "htmlBase64": base64.b64encode(PredictionService.render_html(result).encode("utf-8")).decode("ascii"),
+            "htmlBase64": base64.b64encode(PredictionService.prediction_html(
+                result, report=report, not_assessed=failed).encode("utf-8")).decode("ascii"),
         }).to_response()
     body = await read_body(http_request)
     received = time.perf_counter()
@@ -206,32 +211,25 @@ async def _bounded_body(request: Request, limit: int):
     return bytes(body) if seen <= limit else None
 
 
-def _is_text(value) -> bool:
-    return isinstance(value, dict) and all(isinstance(value.get(lang), str) for lang in ("en", "fr"))
-
-
 def _stored_report(result):
-    """What render_html draws as stored: the structured report or, when it could not be built, what took its place.
-    None for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with
-    the wording of that time."""
+    """What render_html draws as stored: the structured report or, when it could not be built, what took its place. Both
+    are built again from the numbers of the result and must be equal to what is stored (utils/stored_report.py). None
+    for 0.1.10 and earlier (no ``conclusionSources``, no ``reportNotAssessed``), whose page is built again with the
+    wording of that time."""
     report = result.get("structuredReport")
-    if not isinstance(report, dict) or "conclusionSources" not in report:
-        if "reportNotAssessed" not in result:
-            return None
-        failed = result["reportNotAssessed"]
-        if (report is not None or not isinstance(failed, dict) or not _is_text(failed.get("text"))
-                or not isinstance(failed.get("complete"), bool) or not isinstance(failed.get("aiFlagged"), list)
-                or not all(_is_text(item) for item in failed["aiFlagged"])):
-            raise ResultError("result has neither a structuredReport nor a reportNotAssessed that can be drawn")
-        return {"not_assessed": failed}
-    sources, conclusion = report["conclusionSources"], report.get("conclusion")
-    if (report.get("schema") != echo_report.SCHEMA or not isinstance(report.get("sections"), list)
-            or not isinstance(sources, dict) or not all(isinstance(sources.get(k), bool) for k in ("measured", "ai"))
-            or not isinstance(conclusion, list)
-            or not all(isinstance(item, dict) and _is_text(item.get("line")) for item in conclusion)
-            or not (conclusion or _is_text(report.get("noAbnormalityText")))):
-        raise ResultError("result.structuredReport is damaged")
-    return {"report": report}
+    if "reportNotAssessed" not in result and not (isinstance(report, dict) and "conclusionSources" in report):
+        if report is not None and not isinstance(report, dict):
+            raise ResultError("result.structuredReport is damaged")
+        return None
+    try:
+        if report is not None:
+            if result.get("reportNotAssessed") is not None:
+                raise ValueError("there is a reportNotAssessed too")
+            return {"report": stored_report.rebuilt(result, report)}
+        return {"not_assessed": stored_report.rebuilt_not_assessed(result, result["reportNotAssessed"])}
+    except Exception as e:  # damaged data can fail anywhere
+        name = "structuredReport" if report is not None else "reportNotAssessed"
+        raise ResultError(f"result.{name} is damaged: {e or type(e).__name__}") from e
 
 
 def _render_stored_result(payload) -> str:
@@ -247,12 +245,20 @@ def _render_stored_result(payload) -> str:
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
     stored = _stored_report(result)
+    said = {"diagnosis": result["diagnosis"]} if "diagnosis" in result else {}
     if stored is None:
-        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=True)
+        report = result.get("structuredReport") or {}
+        findings = report.get("conclusion") or []
+        if measured is None and (not isinstance(findings, list) or any(
+                not isinstance(item, dict) or item.get("source") != "ai" for item in findings)):
+            measured = echo_report.MEASURED_NOT_READ  # its findings are in the stored report, their values are not here
+        # A study refused for its size by 0.1.11 or 0.1.12 has no report field either: only its sentence is of that time.
+        earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result)
+        return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier, earlier_rows=True, **said)
     if measured is None:
         # The page of the prediction: its SR values and the patient sex are only in the stored report.
         return CustomPredictionService.render_html(predictions, **stored)
-    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or (stored.get("report") or {}).get("sex"))
+    return CustomPredictionService.render_html(predictions, measured, payload.get("sex") or (stored.get("report") or {}).get("sex"), **said)
 
 
 @app.post("/inference/render-report")

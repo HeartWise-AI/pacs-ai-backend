@@ -200,7 +200,8 @@ def surfaces(html: str, g: str, lang: str) -> dict:
     row = re.search(rf'<tr title="[^"]*"><td>{re.escape(name)}(.*?)</td><td class="num">([^<]*)</td>'
                     r'<td class="cat"><span class="cat-chip ([^"]*)">([^<]*)<', html)
     detail = re.search(rf'<span class="sname">{re.escape(name)}(?:<span.*?)?</span><span class="pct ([^"]*)" title="([^";]*?) ?;', html)
-    tip = re.search(r"(?:shown|affiché) (.*?)(?: \(([^)]*)\)|, ([^(;]*) \((?:flagged by the model, to verify|signalée par le modèle, à vérifier)\)) ?;", clean(label.group(2)))
+    text = clean(label.group(2)).replace("aucune sténose affichée", "sténose affichée normal")
+    tip = re.search(r"(?:shown|sténose affichée) (.*?)(?: \(([^)]*)\)|, ([^(;]*) \((?:flagged by the model, to verify|signalée par le modèle, à vérifier)\)) ?;", text)
     return {"label_colour": label.group(1), "label": clean(label.group(3)), "tip": clean(label.group(2)), "tip_pct": tip.group(1),
             "tip_word": tip.group(2) or tip.group(3), "chips": row.group(1), "number": clean(row.group(2)), "colour": row.group(3), "word": row.group(4),
             "detail_colour": detail.group(1), "detail_word": detail.group(2)}
@@ -229,7 +230,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
                     "critical" if pct >= 90 else "severe" if pct >= start else "mild_to_moderate" if pct < 50 else "moderate")
         assert severity == expected, where
         word = {"normal": ("Normal", "Normal"), "mild": ("Mild", "Légère"), "mild_to_moderate": ("Mild to moderate", "Légère à modérée"),
-                "moderate": ("Moderate", "Modérée"), "critical": ("Critical", "Critique"), "occluded": ("Occluded", "Occlus"),
+                "moderate": ("Moderate", "Modérée"), "critical": ("Critical", "Critique"), "occluded": ("Occluded", "Occluse"),
                 "severe": ("Severe", "Sévère")}[severity][code]
         assert got["word"] == word, (where, got)
         flag_text = " (signalée par le modèle, à vérifier)" if code else f" ({FLAG_EN})"
@@ -368,7 +369,7 @@ def test_the_left_main_of_an_earlier_result_keeps_its_words(rules):
 @pytest.mark.parametrize("lang, texts", [
     ("en", ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "to verify: shown below 70% (left main 45%)",
             "the left main reads severe at 45–89%", "reported stenosis ≥70% (left main ≥50%)")),
-    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occlus", "à vérifier : affichée sous 70 % (tronc commun 45 %)",
+    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse", "à vérifier : affichée sous 70 % (tronc commun 45 %)",
             "le tronc commun se lit sévère à 45–89 %", "sténose rapportée ≥70 % (tronc commun ≥50 %)"))])
 def test_the_legend_and_the_method_give_the_limit_of_the_left_main(lang, texts):
     body = " ".join(unescape(SERVICE.report_html(study({"left_main": (44, "possible")}), lang)).replace("\u00a0", " ").split())

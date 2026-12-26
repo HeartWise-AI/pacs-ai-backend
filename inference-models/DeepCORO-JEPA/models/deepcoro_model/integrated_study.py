@@ -224,7 +224,7 @@ def predictions(model, rows, args, save_features=False):
         if save_features:
             features.append(result["study_features"].float().cpu().numpy())
         if i % 25 == 0:
-            print(f"predict {i+1}/{len(rows)}: { {k:v for k,v in audit[-1].items() if k != 'video_provenance'} }", flush=True)
+            print(f"predict {i+1}/{len(rows)}: { {k:v for k,v in audit[-1].items() if k not in ('StudyInstanceUID', 'video_provenance')} }", flush=True)
     table = pd.DataFrame(out).set_index("StudyInstanceUID")
     return table, pd.DataFrame(audit), np.stack(features) if features else None
 

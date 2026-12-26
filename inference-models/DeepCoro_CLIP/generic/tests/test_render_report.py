@@ -210,7 +210,7 @@ def test_an_estimate_that_is_not_shown_is_in_the_hover_text_and_the_method(facto
     assert '<td class="num">–</td>' in table_row(html, "First diagonal")
     assert "no % shown (model estimate 85.0%)" in table_row(html, "First diagonal")
     assert re.search(r"First diagonal: no % shown \(model estimate 85\.0%\)", html[:html.index("</svg>")])
-    assert "est. 85%" in html[html.index('id="method"'):]
+    assert "est. 85.0%" in html[html.index('id="method"'):]
     assert "usually stays near 0%" in re.sub(r"\s+", " ", html)
 
 
@@ -264,7 +264,7 @@ def test_a_stored_result_renders_the_html_mode_report(client, monkeypatch):
     response = post(client, answers["JSON"])
     assert html_of(response) == base64.b64decode(answers["HTML"]["htmlBase64"]).decode("utf-8")
     import main
-    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.2"
+    assert response.json()["data"]["modelVersion"] == main.served_model_info["version"] == "1.2.3"
 
 
 def test_a_result_reordered_by_the_database_is_accepted(client):
@@ -330,7 +330,7 @@ def test_a_study_without_a_readable_video_from_predict_to_the_report(client, wit
 
 def test_a_video_without_a_frame_is_not_readable(client, without_model, monkeypatch):
     import numpy as np
-    monkeypatch.setattr(CustomPredictionService, "process_dicom_to_video", lambda self, dicom, name: np.asarray([]))
+    monkeypatch.setattr(CustomPredictionService, "process_dicom_to_video", lambda self, dicom: np.asarray([]))
     assert predicted(client).json()["data"] == NO_VIDEO_RESULT
 
 
@@ -338,10 +338,10 @@ def test_a_video_without_a_frame_is_not_readable(client, without_model, monkeypa
 def test_a_failed_forward_pass_is_an_error_and_not_a_result(client, without_model, monkeypatch, mode):
     import numpy as np
     monkeypatch.setattr(CustomPredictionService, "process_dicom_to_video",
-                        lambda self, dicom, name: np.zeros((20, 32, 32, 3), dtype=np.uint8))
+                        lambda self, dicom: np.zeros((20, 32, 32, 3), dtype=np.uint8))
     answer = predicted(client, mode)  # the wrapper is None: the pass raises
     assert answer.status_code == 500 and answer.json()["success"] is False
-    assert "Inference failed" in answer.json()["message"]
+    assert answer.json()["message"] == f"Error processing {mode} output: RuntimeError"  # never the text of the error
 
 
 @pytest.mark.parametrize("query, lang", [("", None), ("?language=en", "en"), ("?language=fr", "fr")])

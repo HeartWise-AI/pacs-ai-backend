@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"api-pacs/infrastructures/database/redis/types"
 )
 
 func TestConnection(t *testing.T) {
@@ -181,5 +183,46 @@ func TestGetAndDeleteTakesAValueOnce(t *testing.T) {
 	value, found, err = db.GetAndDelete("handoff-test-key")
 	if err != nil || found || value != "" {
 		t.Fatalf("second take = %q %v %v", value, found, err)
+	}
+}
+
+func TestCheckIfCurrentFollowsExtendIfCurrentAndWritesNothing(t *testing.T) {
+	db := new(RedisDBHandler)
+	if _, err := db.Connect("localhost:6379", "", 0); err != nil {
+		t.Error(err)
+		return
+	}
+	const key, counter, blocking = "check-test-key", "check-test-counter", "check-test-blocking"
+	clean := func() {
+		for _, name := range []string{key, counter, blocking} {
+			_ = db.Delete(name)
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	requireResult := func(expected int64, want types.KeyResult) {
+		t.Helper()
+		checked, err := db.CheckIfCurrent(key, counter, blocking, expected)
+		requireNoError(t, err)
+		if checked != want {
+			t.Fatalf("check = %v, want %v", checked, want)
+		}
+	}
+	requireResult(0, types.KeyMissing)
+	requireNoError(t, db.Set(key, "value", time.Minute))
+	requireResult(0, types.KeyWritten)
+	requireResult(1, types.KeyOutdated)
+	requireNoError(t, db.Set(counter, "1", time.Minute))
+	requireResult(0, types.KeyOutdated)
+	requireResult(1, types.KeyWritten)
+	if ttl := db.Client.PTTL(key).Val(); ttl <= 0 || ttl > time.Minute {
+		t.Fatalf("the check changed the expiry: %v", ttl)
+	}
+	requireNoError(t, db.Set(blocking, "1", time.Minute))
+	requireResult(1, types.KeyBlocked)
+	extended, err := db.ExtendIfCurrent(key, counter, blocking, 1, 0)
+	requireNoError(t, err)
+	if extended != types.KeyBlocked {
+		t.Fatalf("extend = %v", extended)
 	}
 }
