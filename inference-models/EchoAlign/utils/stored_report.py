@@ -36,7 +36,7 @@ def _sections_rows(report: Mapping[str, Any]) -> Tuple[List[Mapping[str, Any]], 
     return plain, [row for row in rows if row.get("derived")]
 
 
-# --------------------------------------------------------------------------- since thresholds 2026-12-25.6
+# --------------------------------------------------------------------------- since thresholds 2026-12-25.7
 
 
 def _measured(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:

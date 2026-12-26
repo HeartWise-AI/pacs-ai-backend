@@ -9,6 +9,12 @@ Two paths:
   rebuilt       the report made again from the stored result with the rules of today (echo_report.build_report), as a reader
                 that calculates it does. The SR is not in the result: the measured values are those of the stored rows.
 
+A result that gives no report is told apart by what is stored: "as stored" when the study was skipped, the model failed or the
+report said "not assessed" already; "NEWLY not assessed", with the reason, when the outputs are there and are refused today.
+
+For EchoAlign two more parts: what the row of pa_pressure at 46 mmHg or more changes (the report is made again with a pressure of
+30 mmHg), and histograms of four pressure, velocity and dimension outputs (counts of results in fixed bins).
+
 Privacy: nothing of the input is printed. Every printed word is written in this file, a class name of an exception, or a
 version of the form 0.1.12. What the libraries print goes to /dev/null. No file is written, no network is used.
 
@@ -25,6 +31,7 @@ import collections
 import copy
 import html
 import json
+import math
 import os
 import re
 import sys
@@ -51,6 +58,48 @@ def reason(error):
         named = [field for field in FIELDS if re.search(rf"\b{field}\b", text.replace("result.structuredReport", ""))]
         return "fields differ from its numbers: " + (", ".join(named) or "other")
     return next((said for words, said in REASONS if words in text), "other")
+
+
+# EchoAlign outputs: (first bin, width, decimals, unit); ten bins, and what is below or above them.
+HISTOGRAMS = {"pa_pressure": (0, 10, 0, "mmHg"), "rvsp": (42, 2, 0, "mmHg"), "transaortic_peak_velocity": (2.3, 0.1, 1, "m/s"),
+              "aortic_root_dimension": (3.6, 0.1, 1, "cm")}
+PRESSURE = "pa_pressure"
+
+
+def bins(key):
+    first, width, digits, unit = HISTOGRAMS[key]
+    edges = [f"{first + step * width:.{digits}f}" for step in range(11)]
+    return [f"below {edges[0]}", *(f"{low} to {high}" for low, high in zip(edges, edges[1:])), f"{edges[-1]} or more", "no number"], unit
+
+
+def bin_of(key, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return "no number"
+    first, width, _digits, _unit = HISTOGRAMS[key]
+    return bins(key)[0][min(max(math.floor((value - first) / width + 1e-9) + 1, 0), 11)]
+
+
+def part(value, key):
+    found = value.get(key) if isinstance(value, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def stored_state(result):
+    """Why the stored result itself has no exam to report, or None. A stored result that says it was skipped is one whose fields
+    can still be refused today: ``unread_reason`` says so."""
+    result = result if isinstance(result, dict) else {}
+    predictions, report = part(result, "predictions"), part(result, "structuredReport")
+    if any(holder.get("skipReason") is not None for holder in (predictions, result, part(result, "viewSelection"))):
+        return "study skipped"
+    if isinstance(result.get("diagnosis"), str) and result["diagnosis"].startswith("Error in"):
+        return "error of the model"
+    if not predictions:
+        return "no output of the model"
+    if result.get("reportNotAssessed"):
+        return "report not made"
+    if str(part(report, "noAbnormalityText").get("en")).startswith("Not assessed"):
+        return "report that said 'not assessed'"
+    return None
 
 
 def page_lines(page):
@@ -186,22 +235,67 @@ class Reader:
             raise ValueError(problem)
         return report
 
+    def not_assessed(self, model, result, report):
+        """The category of a result of which nothing can be read today. ``report``: None when there is only the page that says so."""
+        state = stored_state(result)
+        if state == "study skipped" and not (report and report.get("aiSkipped")):
+            return f"NEWLY not assessed: study skipped as stored, but its reason is refused: {self.unread_reason(model, result)}"
+        if state:
+            return f"not assessed, as stored: {state}"
+        return f"NEWLY not assessed: {self.unread_reason(model, result)}"
+
+    def unread_reason(self, model, result):
+        """What the code of today refuses in the outputs: names of the thresholds file only."""
+        er = self.er
+        if not er._read_skip(model, result, self.cfg)[1]:
+            return "the fields that say whether the model ran disagree"
+        unread = er._read_ai(model, result, self.cfg)[2]
+        known = {spec["key"] for spec in [*self.cfg["aiDisplay"][model], *self.cfg["aiRules"][model]]} | set(er._head_specs(self.cfg))
+        names = sorted(known & set(unread))
+        if not unread:
+            return "every output is read, the report is not made"
+        return f"{len(unread)} outputs missing or contradicted" if len(names) > 3 or not names else "refused: " + ", ".join(names)
+
+    def pressure(self, result):
+        """What the highlight of ``pa_pressure`` does to the report."""
+        made = self.rebuilt("EchoAlign", result)
+        rows = {row["key"]: row for section in made["sections"] for row in section["ai"]}
+        if PRESSURE not in rows:
+            return "no row"
+        if not rows[PRESSURE]["flagged"]:
+            return "below 46 mmHg"
+        lower = copy.deepcopy(result)
+        for heads in ("allHeads", "keyHeads"):
+            if PRESSURE in part(lower["predictions"], heads):
+                lower["predictions"][heads][PRESSURE]["value"] = 30.0
+        if self.rebuilt("EchoAlign", lower)["noAbnormality"]:
+            return "46 mmHg or more, the ONLY reason that 'no abnormality' is not said"
+        return "46 mmHg or more, beside " + ("a finding line" if made["conclusion"] else "another reason")
+
+    def histograms(self, result):
+        """(output, bin) of an EchoAlign result that has outputs."""
+        heads = part(part(result, "predictions"), "allHeads")
+        for key in HISTOGRAMS if heads else ():
+            yield key, bin_of(key, part(heads, key).get("value"))
+
     def categories(self, model, result):
         """(path, category) of one result."""
         stored = result.get("structuredReport") if isinstance(result, dict) else None
         draw = self.echoalign_page if model == "EchoAlign" else self.panecho_page
         has_report = isinstance(stored, dict)
         if model == "PanEcho" and not has_report:
-            yield "stored page", "no stored report"
+            yield "stored page", "no stored report: " + (stored_state(result) or "outputs without a report")
         else:
             yield "stored page", self.guarded(lambda: self.page_category(draw, result, stored if has_report else None))
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
+        if model == "EchoAlign" and part(part(result, "predictions"), "allHeads"):
+            yield PRESSURE, self.guarded(lambda: self.pressure(result))
 
     def page_category(self, draw, result, stored):
         page, report = draw(result)
         lines, part = page_lines(page)
         if report is None:
-            return "opens: page that says 'not assessed'"
+            return "opens: " + self.not_assessed("EchoAlign", result, None)
         if stored is None:
             return "opens: no stored report to compare with"
         return "opens: " + compared(stored, lines, report, self.cfg, self.er)
@@ -209,9 +303,9 @@ class Reader:
     def rebuilt_category(self, model, result, stored):
         report = self.rebuilt(model, result)
         if not self.er.assessed(report):
-            return "nothing could be read"
+            return self.not_assessed(model, result, report)
         if stored is None:
-            return "no stored report to compare with"
+            return "no stored report to compare with" + (", study skipped as stored" if report.get("aiSkipped") else "")
         return compared(stored, stored_lines(report), report, self.cfg, self.er)
 
     def guarded(self, category):
@@ -232,7 +326,7 @@ def main():
     os.dup2(quiet, 1)
     os.dup2(quiet, 2)
     sys.dont_write_bytecode = True
-    counts, totals, unread = collections.Counter(), collections.Counter(), 0
+    counts, totals, spread, unread = collections.Counter(), collections.Counter(), collections.Counter(), 0
     try:
         reader = Reader()
     except Exception as error:
@@ -256,14 +350,21 @@ def main():
         try:
             for path, category in reader.categories(model, result):
                 counts[model, version, path, category] += 1
+            for key, name in reader.histograms(result) if model == "EchoAlign" else ():
+                spread[version, key, name] += 1
         except Exception as error:
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "rebuilt", "script"):
+        for path in ("stored page", "rebuilt", PRESSURE, "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")
+    for key in HISTOGRAMS:
+        names, unit = bins(key)
+        for version in sorted({version for version, _key, _name in spread}):
+            out.write(f"histogram EchoAlign {version} {key} ({unit}): " + "; ".join(
+                f"{name}: {spread[version, key, name]}" for name in names) + "\n")
     out.write(f"lines that are not such an object: {unread}\n")
     out.flush()
     return 0

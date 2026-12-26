@@ -377,6 +377,24 @@ def test_a_study_that_was_skipped_and_has_a_result_is_not_read(change):
     assert er.conclusion_lines(report, "en") == [NOT_READ] and report["conclusionSources"] == {"measured": True, "ai": False}
 
 
+SKIPS = [("TEE_NOT_SUPPORTED", "transesophageal echo (TEE) is not supported", "transesophageal echo is not supported"),
+         ("NO_VIDEO_CLIPS", "no usable transthoracic echo clips in the study", "no usable video clips"),
+         ("STUDY_TOO_LARGE", "more than 200 usable clips (limit of this research model)", "study too large for this model")]
+
+
+@pytest.mark.parametrize("code,message,why", SKIPS, ids=[code for code, _m, _w in SKIPS])
+@pytest.mark.parametrize("prefix", ["[Research use only] ", ""], ids=["0.1.5-0.1.7", "0.1.8 and later"])
+def test_a_skipped_study_of_every_earlier_version_says_why_the_model_did_not_run(code, message, why, prefix):
+    """0.1.5 to 0.1.7 wrote a prefix before the message in ``diagnosis``."""
+    from logic import skip_result
+    predictions = {"researchUseOnly": True, "banner": "Research use only", **skip_result(code, message)}
+    result = {"predictions": predictions, "diagnosis": prefix + predictions["skipMessage"]}
+    assert f"Not assessed: the AI model did not run ({why}) and the study has no measured values" in page({"result": result})
+    for said in (prefix + "Not run", prefix + "x", "[Research use only] " + result["diagnosis"] + " "):
+        drawn = page({"result": {**result, "diagnosis": said}})
+        assert "did not run (" not in drawn and not reassuring(drawn)
+
+
 def test_the_page_draws_no_text_of_a_skipped_result():
     from logic import skip_result
     predictions = {**skip_result("TEE_NOT_SUPPORTED", "x"), "skipMessage": "No significant abnormality detected"}
@@ -433,26 +451,38 @@ def test_a_high_pressure_is_highlighted_and_is_not_a_finding(key, name, nom):
     assert "discordant, the measured values prevail" in page({"result": stored})
 
 
-NO_ESTIMATE = {"en": "this output varies little between exams; do not read it as a pressure estimate",
-               "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"}
+NO_ESTIMATE = {key: {"en": f"this output varies little between exams; do not read it as a {en} estimate",
+                     "fr": f"cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de {fr}"}
+               for key, en, fr in (("rvsp", "pressure", "pression"), ("transaortic_peak_velocity", "velocity", "vitesse"),
+                                   ("aortic_root_dimension", "dimension", "dimension"))}
 
 
-@pytest.mark.parametrize("value", [20.0, 45.9, 50.6, 80.0])
+def no_estimate_part(report, key):
+    """(where the output is drawn, its value, error band and note), taken out of the report."""
+    if key == "transaortic_peak_velocity":
+        screening = next(section["asScreening"] for section in report["sections"] if section["id"] == "av")
+        return screening.pop("vmax"), screening.pop("vmaxBand"), screening.pop("vmaxDetail")
+    section, row = next((section, row) for section in report["sections"] for row in section["ai"] if row["key"] == key)
+    section["ai"].remove(row)
+    assert row["flagged"] is False
+    return row["value"], row["band"], row["detail"]
+
+
+@pytest.mark.parametrize("key,value,low", [
+    ("rvsp", 20.0, 30.0), ("rvsp", 45.9, 30.0), ("rvsp", 50.6, 30.0), ("rvsp", 80.0, 30.0), ("transaortic_peak_velocity", 1.1, 1.2),
+    ("transaortic_peak_velocity", 2.76, 1.2), ("transaortic_peak_velocity", 5.1, 1.2), ("aortic_root_dimension", 4.09, 3.0), ("aortic_root_dimension", 5.6, 3.0)])
 @pytest.mark.parametrize("measured", [None, {}, {"tr": 60.0}])
-def test_the_rvsp_output_is_no_estimate(value, measured):
+def test_an_output_that_varies_little_is_no_estimate(key, value, low, measured):
     """Its row says so. It is never highlighted, has no error band, and nothing else of the report depends on it."""
     measured = None if measured is None else measured_values(**measured)
-    heads = every_head(rvsp=regression("rvsp", value))
-    report, other = report_of(heads, measured), report_of(every_head(rvsp=regression("rvsp", 30.0)), measured)
-    row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == "rvsp")
-    assert row["detail"] == NO_ESTIMATE and row["flagged"] is False and row["band"] is None
-    for each in (report, other):
-        for section in each["sections"]:
-            section["ai"] = [row for row in section["ai"] if row["key"] != "rvsp"]
+    heads = every_head(**{key: regression(key, value)})
+    report, other = report_of(heads, measured), report_of(every_head(**{key: regression(key, low)}), measured)
+    assert no_estimate_part(report, key) == (value, None, NO_ESTIMATE[key]) and no_estimate_part(other, key)[0] == low
     assert report == other
     stored = answer(measured, heads)
     drawn = page({"result": stored})
-    assert NO_ESTIMATE["en"] in drawn and __import__("html").escape(NO_ESTIMATE["fr"]) in drawn and "± 26.5" not in drawn
+    assert NO_ESTIMATE[key]["en"] in drawn and __import__("html").escape(NO_ESTIMATE[key]["fr"]) in drawn
+    assert not any(band in drawn for band in ("± 26.5", "± 1.14", "± 0.57"))
     assert reassuring(drawn) is (not measured or measured == measured_values())
 
 

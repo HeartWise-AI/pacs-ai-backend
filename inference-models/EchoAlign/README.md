@@ -94,16 +94,24 @@ CardioAgent):
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Known limits: the `rvsp` output is not a usable pressure estimate. Measured on the released weights alone, without any exam:
-the output is an intercept of 50.6 mmHg plus 832 standardized features times weights whose norm is 0.75 mmHg. With 20,000 simulated
-inputs, 98 % of the outputs are between 48.9 and 52.3 mmHg (normally distributed features) or 47.6 and 53.6 mmHg (heavy tails), so
-99.9 % or more are 46 mmHg or higher whatever the exam. For comparison `pa_pressure` gives 33 ± 4 mmHg. This needs confirmation
-on real exams. Since 0.1.13 the row of `rvsp` says "this output varies little between exams; do not read it as a pressure
-estimate" (`aiHighlights.notAnEstimate`), has no error band, is never highlighted and changes nothing in the conclusion. The
-number stays in the JSON. By the same calculation `transaortic_peak_velocity` (2.76 ± 0.04 m/s) and `aortic_root_dimension`
-(4.09 ± 0.11 cm) also vary very little; their rows are not changed.
+Known limits: `rvsp`, `transaortic_peak_velocity` and `aortic_root_dimension` are not usable as estimates of a pressure, a
+velocity and a dimension: they vary little between exams.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.6** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+| Output | Released weights alone, 20,000 simulated inputs, no exam | Spread on MHI exams (SD) | Spread of the measured value there (SD) |
+|---|---|---|---|
+| `rvsp` | 50.6 ± 0.8 mmHg | about 4 mmHg (718 studies) | about 11 mmHg (tricuspid gradient) |
+| `transaortic_peak_velocity` | 2.76 ± 0.04 m/s | about 0.14 m/s (1,001 studies) | about 0.8 m/s |
+| `aortic_root_dimension` | 4.09 ± 0.11 cm | about 0.15 cm (849 studies) | about 0.5 cm |
+
+The spreads on exams are calculated from the bias, correlation and slope of the CardioAgent fit of 2026-12-10, not read from the
+exams. They are larger than the simulation says, `rvsp` most of all, but still 17 to 37 % of the measured spread, so a high and a low
+value of the patient give nearly the same number. The outputs still follow the measurement in part (r 0.51, 0.74 and 0.47).
+Since 0.1.13 their rows say "this output varies little between exams; do not read it as a pressure / velocity / dimension
+estimate" (`aiHighlights.notAnEstimate`; for the velocity `asScreening.vmaxDetail`), have no error band, are never highlighted and
+change nothing in the conclusion. The numbers stay in the JSON. No rule of the report rests on them: the stenosis finding is from
+`aortic_stenosis_classification`, the highlighted grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`.
+
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.7** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, only `structuredReport.thresholdsVersion`
 and the foot of the page differ. No `sameOutputsAs`:
@@ -135,7 +143,7 @@ its check compares the whole JSON result and that field is in it.
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
 
-Possible values (since 2026-12-25.6, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+Possible values (since 2026-12-25.7, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
 left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
 optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
 rare patients.

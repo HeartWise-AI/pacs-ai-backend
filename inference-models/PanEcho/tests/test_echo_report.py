@@ -235,7 +235,7 @@ def test_echoalign_findings_use_released_thresholds():
         "Right ventricle — RV systolic dysfunction (AI estimate, 8 %, threshold <1 %)",
     ]
     av = next(s for s in report["sections"] if s["id"] == "av")
-    assert av["asScreening"]["pModerateOrSevere"] == 0.001 and av["asScreening"]["vmaxBand"] == 1.14
+    assert av["asScreening"]["pModerateOrSevere"] == 0.001 and av["asScreening"]["vmaxBand"] is None and "varies little" in av["asScreening"]["vmaxDetail"]["en"]
 
 
 def test_thresholds_file_is_versioned_with_references():

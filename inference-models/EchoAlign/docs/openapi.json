@@ -683,7 +683,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.6",
+                    "thresholdsVersion": "2026-12-25.7",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
@@ -1014,7 +1014,7 @@
                           "grade": "moderate",
                           "vmax": 2.914,
                           "vmaxUncorrected": null,
-                          "vmaxBand": 1.14,
+                          "vmaxBand": null,
                           "calibratedLabel": null,
                           "pModerateOrSevere": 0.7503,
                           "moderateOrSevereCalled": true,
@@ -1023,7 +1023,11 @@
                             "en": "AI screening scores from the 2D and colour clips (no Doppler spectra): not a diagnosis. EchoAlign compresses the AV peak velocity and gradients towards the middle of the range and did not call severe AS on MHI; use the measured Doppler values (Vmax, mean gradient, valve area).",
                             "fr": "Scores de dépistage IA à partir des clips 2D et couleur (sans spectres Doppler) : pas un diagnostic. EchoAlign resserre la vitesse de pointe aortique et les gradients vers le milieu de l'échelle et n'a pas attribué de SA sévère à l'ICM ; utiliser les valeurs Doppler mesurées (Vmax, gradient moyen, surface valvulaire)."
                           },
-                          "flagged": true
+                          "flagged": true,
+                          "vmaxDetail": {
+                            "en": "this output varies little between exams; do not read it as a velocity estimate",
+                            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de vitesse"
+                          }
                         }
                       },
                       {
@@ -1146,9 +1150,13 @@
                             },
                             "value": 3.4,
                             "unit": "cm",
-                            "band": 0.57,
+                            "band": null,
                             "display": "3.4 cm",
-                            "flagged": false
+                            "flagged": false,
+                            "detail": {
+                              "en": "this output varies little between exams; do not read it as a dimension estimate",
+                              "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de dimension"
+                            }
                           },
                           {
                             "key": "aortic_root_dilation",

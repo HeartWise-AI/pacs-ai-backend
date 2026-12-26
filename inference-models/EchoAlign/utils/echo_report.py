@@ -637,12 +637,15 @@ def _read_head(head: Any, spec: Mapping[str, Any], cfg: Mapping[str, Any], impos
             "probabilities": dict(zip(grades, chances))}
 
 
+_HEAD_VMAX = "transaortic_peak_velocity"
+
+
 def _head_specs(cfg: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
     """The EchoAlign outputs that the report uses. Every release stores them all."""
     specs = {}
     for spec in [*cfg["aiDisplay"][MODEL_ECHOALIGN], *cfg["aiRules"][MODEL_ECHOALIGN],
                  {"key": "aortic_stenosis_grade", "grades": cfg["asScreening"]["grades"], "cuts": cfg["asScreening"]["cuts"]},
-                 {"key": "transaortic_peak_velocity", "unit": "m/s"}]:
+                 {"key": _HEAD_VMAX, "unit": "m/s"}]:
         kind = "ordinal" if spec.get("grades") else "regression" if spec.get("unit") else "classification"
         specs[spec["key"]] = {**spec, "kind": kind}
     return specs
@@ -662,8 +665,9 @@ _SUMMARY_COPIES = (
     *((("regurgitation", valve), f"{valve}_grade", ("grade",))
       for valve in ("aortic_regurgitation", "mitral_regurgitation", "tricuspid_regurgitation")),
 )
+_RESEARCH_PREFIX = "[Research use only] "
 _ECHOALIGN_TEXT = re.compile(
-    r"(?:\[Research use only\] )?AS grade (?P<grade>\S+) \(P severe (?P<severe>\S+), P moderate or severe (?P<any>\S+)\); "
+    rf"(?:{re.escape(_RESEARCH_PREFIX)})?" r"AS grade (?P<grade>\S+) \(P severe (?P<severe>\S+), P moderate or severe (?P<any>\S+)\); "
     r"AV Vmax estimate (?P<vmax>\S+) m/s; MG estimate (?P<gradient>\S+) mmHg; LVEF (?P<lvef>\S+)%")
 _TEXT_COPIES = (("grade", "aortic_stenosis_grade", ("grade",), "{}"), ("severe", "aortic_stenosis_grade", ("probabilities", "severe"), "{:.2f}"),
                 ("any", "aortic_stenosis_classification", ("probability",), "{:.2f}"), ("vmax", "transaortic_peak_velocity", ("value",), "{:.2f}"),
@@ -730,7 +734,9 @@ def _read_skip(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -
     diagnosis = result.get("diagnosis")
     if family == MODEL_ECHOALIGN:
         outputs = [predictions.get(key) for key in ("allHeads", "keyHeads", "summary", "zeroShotScores", "perClip")]
-        outputs.append(diagnosis is not None and diagnosis != predictions.get("skipMessage"))
+        # 0.1.5 to 0.1.7 wrote the prefix of _ECHOALIGN_TEXT here too.
+        said = diagnosis.removeprefix(_RESEARCH_PREFIX) if isinstance(diagnosis, str) else diagnosis
+        outputs.append(diagnosis is not None and said != (predictions.get("skipMessage") or "Not run"))
     else:
         outputs = [set(predictions) - {"skipReason"}, result.get("binaryProbabilities"), result.get("asScreening"),
                    diagnosis not in (None, "{}", {})]
@@ -1391,7 +1397,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.6).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.7).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 
@@ -1504,6 +1510,8 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     screening = as_screening(family, result, cfg) if family else None
     if screening and overruled_is_normal:
         screening.pop("flagged", None)
+    if screening and _HEAD_VMAX in highlights:  # notAnEstimate: this output has its row in the screening
+        screening.update(vmaxBand=None, vmaxDetail=highlights[_HEAD_VMAX]["detail"])
     grading = measured.get("asGrading") if isinstance(measured, Mapping) else None
 
     sections = []

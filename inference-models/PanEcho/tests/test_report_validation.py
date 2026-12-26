@@ -356,7 +356,7 @@ def test_the_pressure_band_is_the_one_of_the_model():
     rule = CFG["aiHighlights"]["rvPressureBand"]
     assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
     assert rule["outputs"] == {"PanEcho": [RVSP], "EchoAlign": ["pa_pressure"]}
-    assert CFG["version"] == "2026-12-25.6"
+    assert CFG["version"] == "2026-12-25.7"
 
 
 @pytest.mark.parametrize("value,marked", [(33.0, False), (45.9, False), (45.94, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])

@@ -87,7 +87,7 @@ def _as_block(section: Mapping[str, Any]) -> str:
         )
     screening = section.get("asScreening")
     if screening:
-        rows = []
+        rows, detail = [], None
         if screening.get("calibratedLabel"):
             rows.append(("Aortic stenosis, MHI-calibrated screening label", screening["calibratedLabel"]))
         if screening.get("grade"):
@@ -102,12 +102,19 @@ def _as_block(section: Mapping[str, Any]) -> str:
             band = screening.get("vmaxBand")
             text = f"{screening['vmax']:.1f} m/s" + (f" ± {band:.2f}" if band is not None else "")
             rows.append(("AV peak velocity (AI estimate)", text))
+            detail = screening.get("vmaxDetail")
         if screening.get("vmaxUncorrected") is not None:
             rows.append(("AV peak velocity (uncorrected model output)", f"{screening['vmaxUncorrected']:.1f} m/s"))
         # The line that the conclusion points to when it has no line of its own for the screening.
         marked = "AS grade (released grade cuts)" if screening.get("grade") else "P(any AS)"
         flags = [' class="flag"' if screening.get("flagged") and k == marked else "" for k, _v in rows]
-        body = "".join(f"<tr{flag}><td>{_e(k)}</td><td class=\"num\">{_e(v)}</td></tr>" for flag, (k, v) in zip(flags, rows))
+        cells = [("num", _e(v)) for _k, v in rows]
+        if detail:
+            place = [k for k, _v in rows].index("AV peak velocity (AI estimate)")
+            text = rows[place][1]
+            cells[place] = ("num wrap", f'{_e(text + "; " + detail["en"])}<br><span lang="fr">'
+                                        f'{_e(text.replace(".", ",") + " ; " + detail["fr"])}</span>')
+        body = "".join(f"<tr{flag}><td>{_e(k)}</td><td class=\"{cell}\">{text}</td></tr>" for flag, (k, _v), (cell, text) in zip(flags, rows, cells))
         note = screening.get("note") or {}
         note_html = ""
         if note.get("en"):
