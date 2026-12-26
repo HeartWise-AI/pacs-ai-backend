@@ -122,6 +122,11 @@ def _clip_label(dicom) -> Dict[str, Any]:
     return {"seriesNumber": number("SeriesNumber"), "instanceNumber": number("InstanceNumber")}
 
 
+def _html_answer(page: str) -> Dict[str, str]:
+    """The answer of the HTML mode. An error is a page too: any other shape would be an HTTP 500."""
+    return {"htmlBase64": base64.b64encode(page.encode("utf-8")).decode("utf-8")}
+
+
 def _clip_key(dicom) -> str:
     """One echo series often holds every clip of the study, so views are kept per instance."""
     return str(getattr(dicom, "SOPInstanceUID", "") or dicom.SeriesInstanceUID)
@@ -1002,7 +1007,7 @@ class CustomPredictionService(BasePredictionService):
             f"<p>{html_lib.escape(en)}</p><p>{html_lib.escape(fr)}</p>"
             f"<p>Skip reason: {html_lib.escape(selection['skipReason'])}</p></body></html>"
         )
-        return {"htmlBase64": base64.b64encode(page.encode("utf-8")).decode("utf-8")}
+        return _html_answer(page)
 
     def _extract_dicoms(self, request: PredictRequest) -> list:
         """Extract and filter multi-frame DICOMs from the request payload."""
@@ -1082,15 +1087,7 @@ class CustomPredictionService(BasePredictionService):
         except Exception as e:
             error_msg = f"Error in _handle_html_output: {e}"
             print(error_msg)
-            return {
-                "diagnosis": "Error in _handle_html_output",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _handle_html_output",
-                    "fr": "Erreur dans _handle_html_output",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
                 
         if selection["skipReason"]:
             return self._skipped_html(selection)
@@ -1099,30 +1096,14 @@ class CustomPredictionService(BasePredictionService):
             probability = self._run_inference(dicoms=dicoms)
         except Exception as e:
             print(f"Error in _run_inference: {e}")
-            return {
-                "diagnosis": "Error in _run_inference",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _run_inference",
-                    "fr": "Erreur dans _run_inference",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # Obtain per-head diagnosis/interpretation
         try:
             diagnosis_dict, predictions_serializable = self.postprocess_predictions(probability)
         except Exception as e:
             print(f"Error in postprocess_predictions: {e}")
-            return {
-                "diagnosis": "Error in postprocess_predictions",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in postprocess_predictions",
-                    "fr": "Erreur dans postprocess_predictions",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # The API schema (`JsonPredictionResponse`) expects the *diagnosis* field
         # to be a **string**.  We therefore serialise the dictionary into a JSON
@@ -1136,15 +1117,7 @@ class CustomPredictionService(BasePredictionService):
             recommendations_fr = self._get_recommendations(diagnosis_dict, "fr")
         except Exception as e:
             print(f"Error in _get_recommendations: {e}")
-            return {
-                "diagnosis": "Error in _get_recommendations",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _get_recommendations",
-                    "fr": "Erreur dans _get_recommendations",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # Prepare comprehensive data for HTML parser
         try:
@@ -1166,9 +1139,7 @@ class CustomPredictionService(BasePredictionService):
         except Exception as e:  # never an error in place of a page
             print(f"Error in _handle_html_output: {type(e).__name__}: {e}")
             html_output = not_assessed_page('PanEcho')
-        return {
-            'htmlBase64': base64.b64encode(html_output.encode('utf-8')).decode('utf-8')
-        }
+        return _html_answer(html_output)
 
     async def _handle_json_output(self, request: PredictRequest):
         self._start_timer()

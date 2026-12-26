@@ -2,9 +2,14 @@
 EchoAlign results, of the measurements sent with them and of the stored report are damaged one, two and three at a time
 (report_mutations.py), and the page that is returned is compared with what the numbers of the result say. No patient data."""
 
+import asyncio
 import copy
 import itertools
 import json
+import signal
+import threading
+import time
+import tracemalloc
 
 import pytest
 
@@ -743,3 +748,89 @@ def test_property_damaged_measurements_with_the_names_of_a_device():
 
 def test_the_ranges_of_the_model_are_the_ones_of_the_tests():
     assert CFG["plausibleRanges"]["ai"]["EchoAlign"] == QUANTITIES
+
+
+# ---------------------------------------------------- the fourth review
+
+
+def refused_within(stored, seconds=20, mebibytes=100):
+    """Refused in a bounded time and memory (``mebibytes`` None: time alone, which is not measured well with the other). A step that is not bounded is stopped at the limit and fails the test."""
+    def late(*_args):
+        raise AssertionError("too slow")
+
+    class Limit(threading.Thread):
+        peak, stop = 0, False
+
+        def run(self):
+            while not self.stop and tracemalloc.is_tracing():
+                self.peak = max(self.peak, tracemalloc.get_traced_memory()[1])
+                if self.peak > mebibytes * 2**20:
+                    signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
+                    return
+                time.sleep(0.02)
+
+    before = signal.signal(signal.SIGALRM, late)
+    if mebibytes:
+        tracemalloc.start()
+    watch = Limit(daemon=True)
+    try:
+        signal.alarm(seconds)
+        watch.start()
+        with pytest.raises(ValueError):
+            main.stored_report.rebuilt(stored, stored["structuredReport"])
+        assert not mebibytes or tracemalloc.get_traced_memory()[1] < mebibytes * 2**20
+    finally:
+        signal.alarm(0)
+        watch.stop = True
+        watch.join()
+        tracemalloc.stop()
+        signal.signal(signal.SIGALRM, before)
+    assert page({"result": stored}) == "refused"
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+@pytest.mark.parametrize("count", [20, 20000])
+def test_a_report_with_too_many_values_in_its_notes_is_refused_in_a_bounded_time(version, count):
+    stored = as_version(answer(measured_values()), version)
+    note = " ".join(f"LVEF {1 + i / 10**5:.5f} % LAVI {1 + i / 10**5:.5f} mL/m²" for i in range(count))
+    stored["structuredReport"]["sections"][0]["notes"].append({"en": note, "fr": "x"})
+    refused_within(stored)
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
+@pytest.mark.parametrize("damage", ["rows", "most rows", "label"])
+def test_a_report_with_too_many_rows_is_refused_in_a_bounded_time(version, damage):
+    """Also with every code under another name, which gives the most ways to read the rows."""
+    stored = as_version(answer(sr_with(BY_CODE)), version)
+    rows = next(section for section in stored["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
+    if damage == "label":
+        rows[0]["label"] += " (" + ", ".join("a" * 2 for _ in range(200000)) + ")"
+    else:
+        rows += [dict(rows[0]) for _ in range(20000 if damage == "rows" else 900)]
+        stored["structuredReport"]["noAbnormality"] = False
+    refused_within(stored, seconds=30, mebibytes=None if damage == "most rows" else 100)
+
+
+def test_a_row_of_an_earlier_report_in_another_unit():
+    """A row that is only shown is drawn as it was; one that the report grades, in another unit, is refused."""
+    entry = {"site": "Left Ventricle", "measurement": "Other", "code": "00000-0", "value": 7.0, "unit": "cm", "samples": 1, "rule": "mean"}
+    for version in ("2026-12-24.1", "2026-12-25.1"):
+        for unit, value, drawn in (("stone", 7.0, True), ("", 7.0, True), ("ml/s", 7.0, True), ("g", -999999.0, False)):
+            stored = as_version(answer(sr_result([*measured_values()["measurements"], entry])), version)
+            row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == "Other")
+            row.update(unit=unit, value=value, display=er.format_value(value, unit, er._digits_for(unit)))
+            assert (page({"result": stored}) != "refused") is drawn, (unit, value)
+        stored = as_version(answer(measured_values()), version)
+        row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == "Peak Velocity")
+        row.update(unit="cm/s", value=460.0, display="460.0 cm/s")
+        assert page({"result": stored}) == "refused"
+
+
+def test_a_request_that_is_larger_than_a_stored_result_is_not_read():
+    class Request:
+        async def stream(self):
+            for _ in range(5):
+                yield b" " * 2**20
+
+    answer_ = asyncio.run(main.render_report(Request()))
+    assert main.RENDER_REPORT_MAX_BYTES == 4 * 2**20 and answer_.status_code == 413

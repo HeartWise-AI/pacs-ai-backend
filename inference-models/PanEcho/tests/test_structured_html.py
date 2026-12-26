@@ -250,8 +250,7 @@ def test_measurements_that_cannot_be_read_are_not_a_normal_exam(monkeypatch):
 
 @pytest.mark.parametrize("broken,complete", [("build_conclusion", True), ("ai_findings", False), ("load_config", False)])
 def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, complete):
-    real = er.checked_page  # it refuses the page of a report; the page that says "not assessed" has none
-    monkeypatch.setattr(er, broken, _raise if broken == "not_assessed" else lambda page, *report: _raise() if report else real(page))
+    monkeypatch.setattr(er, broken, _raise)
     data, page = _answers(monkeypatch, measured_result())
     assert data["structuredReport"] is None and data["reportNotAssessed"]["complete"] is complete
     assert "Not assessed: this report could not interpret any result" in page
@@ -263,3 +262,23 @@ def test_a_report_that_fails_lists_what_the_ai_flagged(monkeypatch, broken, comp
         assert en in page and fr in page
     assert ("may be incomplete" in page) is not complete
     assert "No significant" not in page and "Aucune anomalie" not in page
+
+
+@pytest.mark.parametrize("broken", ["_extract_dicoms", "_run_inference", "postprocess_predictions", "_get_recommendations"])
+def test_html_mode_answers_with_a_page_when_the_model_fails(monkeypatch, broken):
+    """An error of any step is the page that says "not assessed", which the answer of the HTML mode accepts."""
+    import asyncio
+    import base64
+    svc = logic.CustomPredictionService.__new__(logic.CustomPredictionService)
+    steps = {"_extract_dicoms": lambda request: [], "_run_inference": lambda dicoms: _every_head(**_heads()), "_request_measured": lambda: None,
+             "_prepare_dicoms_for_inference": lambda dicoms, meta: ([], {"status": "used", "skipReason": None}), broken: _raise}
+    for name, step in steps.items():
+        monkeypatch.setattr(svc, name, step, raising=False)
+
+    class Request:
+        additionalMetadata = None
+
+    from utils.http_utils import HTMLPredictionResponse
+    answer = HTMLPredictionResponse(**asyncio.run(svc._html_output(Request())))
+    page = base64.b64decode(answer.htmlBase64).decode("utf-8")
+    assert er.NOT_ASSESSED["en"] in page and "Non évalué" in page and "No significant" not in page

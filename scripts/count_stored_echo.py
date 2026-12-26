@@ -12,8 +12,8 @@ Two paths:
 A result that gives no report is told apart by what is stored: "as stored" when the study was skipped, the model failed or the
 report said "not assessed" already; "NEWLY not assessed", with the reason, when the outputs are there and are refused today.
 
-Two more parts. PanEcho: what the row of the RV systolic pressure at 46 mmHg or more changes (the report is made again without
-that rule). Histograms of every EchoAlign output that is a number and of that PanEcho pressure (counts of results in fixed bins).
+More parts. PanEcho: what the row of the RV systolic pressure at 46 mmHg or more changes, and the rows of the numbers that the
+model itself calls abnormal (the report is made again without the rule). Units of the stored measured rows that are not read today. Histograms of every EchoAlign output that is a number and of that PanEcho pressure (counts of results in fixed bins).
 
 Privacy: nothing of the input is printed. Every printed word is written in this file, a class name of an exception, or a
 version of the form 0.1.12. What the libraries print goes to /dev/null. No file is written, no network is used.
@@ -44,7 +44,7 @@ REASONS = (
     ("differ from its numbers", "fields differ from its numbers"), ("its version or the sex is unknown", "unknown thresholds version or sex"),
     ("its measured rows", "a measured row cannot be read"), ("a measured row", "a measured row is malformed"),
     ("the label of a measured row", "a measured row is malformed"), ("a measured value that cannot be true", "an impossible measured value"),
-    ("a value that it calls impossible", "an impossible value that is possible"), ("two rows for one value", "two rows for one value"),
+    ("than a report has", "more rows or text than a report has"), ("a value that it calls impossible", "an impossible value that is possible"), ("two rows for one value", "two rows for one value"),
     ("the body surface area", "body surface area of a computed value"), ("a computed value", "a computed value without its volume"),
     ("there is a reportNotAssessed too", "a report and a reportNotAssessed"), ("result.structuredReport is damaged", "damaged structuredReport"),
     ("result.reportNotAssessed is damaged", "damaged reportNotAssessed"), ("with summary and keyHeads is required", "no summary or keyHeads"),
@@ -60,6 +60,11 @@ def reason(error):
     return next((said for words, said in REASONS if words in text), "other")
 
 
+# Units that are printed by name; any other is "another one".
+UNITS = ("m/s", "cm/s", "mm/s", "m", "cm", "mm", "cm²", "mm2", "mL", "l", "mL/m²", "ml/s", "mL/s", "ml/min", "L/min", "L/min/m²", "mmHg", "mm[Hg]", "mm[Hg]/s", "mmHg/s",
+         "kPa", "%", "ms", "s", "1/s", "/s", "s-1", "1/min", "/min", "{H.B.}/min", "{beats}/min", "{beat}/min", "bpm", "BPM", "g", "kg", "g/m2", "g/m²", "g/m", "g/m2.7",
+         "g/(m2.7)", "g/m^2.7", "kg/m2", "cm/m2", "cm/m²", "cm/m", "mm/m2", "cm2/m2", "cm²/m²", "cm2/m", "ml/m", "mL/m", "ml/mm[Hg]", "m/s2", "cm/s2", "m/s²", "deg", "dB", "Hz", "kHz",
+         "MHz", "a", "J", "1", "{ratio}", "ratio", "no units", "{no units}", "mm[Hg].s", "dyn.s/cm5", "ml/m3", "cm/m3", "10*-6.m2/mm[Hg]", "mm[Hg].min/l")
 PRESSURE = "Right ventricular (RV) systolic pressure"
 # By model and output: (first bin, width, number of bins, decimals, unit), and what is below or above them.
 HISTOGRAMS = {
@@ -122,16 +127,29 @@ def places(report):
     return collections.Counter((item.get("structure"), item.get("concept")) for item in report.get("conclusion") or [])
 
 
+def highlighted(report, keys):
+    """The rows of these PanEcho outputs that are highlighted by a rule of aiHighlights: only those have a detail."""
+    return [row for section in report["sections"] for row in section["ai"]
+            if report["model"] == "PanEcho" and row["key"] in keys and row["flagged"] and row.get("detail")]
+
+
+def classed(report, cfg):
+    """(output, class of the model) of the rows that are highlighted for the class of the model beside the number."""
+    start = cfg["aiHighlights"]["abnormalClass"]["en"]
+    return [(row["key"], row["detail"]["en"][len(start):]) for row in highlighted(report, cfg["numberTexts"]) if row["detail"]["en"].startswith(start)]
+
+
 def causes(report, cfg, more):
     """Why this report does not call the exam normal, by the rules of today."""
     marks = cfg["aiHighlights"]
-    flagged = {row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]}
     said = json.dumps(report.get("incompleteText") or report.get("noAbnormalityText") or {}, ensure_ascii=False)
     strings, found = cfg["strings"], []
-    if flagged & set(marks["rvPressureBand"]["outputs"].get(report["model"], [])):
+    if any(row["detail"]["en"] == marks["rvPressureBand"]["en"] for row in highlighted(report, (PRESSURE,))):
         found.append("rvPressureBand")
-    if report["model"] == "PanEcho" and flagged & set(marks["doubtfulNormal"]["outputs"]):
+    if highlighted(report, marks["doubtfulNormal"]["outputs"]):  # a finding that a measured value overrules has no detail
         found.append("doubtfulNormal")
+    if classed(report, cfg):
+        found.append("abnormalClass")
     if report.get("impossibleValues"):
         found.append("impossible value")
     if strings["aiNotRead"]["en"] in said:
@@ -267,13 +285,51 @@ class Reader:
         rows = {row["key"]: row for section in made["sections"] for row in section["ai"]}
         if PRESSURE not in rows:
             return "no row"
-        if not rows[PRESSURE]["flagged"]:
+        marks, texts = self.cfg["aiHighlights"], self.cfg["numberTexts"]
+        if not any(row["detail"]["en"] == marks["rvPressureBand"]["en"] for row in highlighted(made, (PRESSURE,))):
             return "below 46 mmHg"
-        marks = self.cfg["aiHighlights"]
-        without = {**self.cfg, "aiHighlights": {**marks, "rvPressureBand": {**marks["rvPressureBand"], "outputs": {}}}}
+        # Without the class of the model for this output too, which takes the place of the rule.
+        words = {**texts[PRESSURE], "words": [{**word, "betweenClasses": True} for word in texts[PRESSURE]["words"]]}
+        without = {**self.cfg, "aiHighlights": {**marks, "rvPressureBand": {**marks["rvPressureBand"], "outputs": {}}}, "numberTexts": {**texts, PRESSURE: words}}
         if self.rebuilt("PanEcho", result, without)["noAbnormality"]:
             return "46 mmHg or more, the ONLY reason that 'no abnormality' is not said"
         return "46 mmHg or more, beside " + ("a finding line" if made["conclusion"] else "another reason")
+
+    def classes(self, result):
+        """What the highlight of the numbers that PanEcho itself calls abnormal does to the report, and which they are."""
+        made = self.rebuilt("PanEcho", result)
+        found = classed(made, self.cfg)
+        if not found:
+            yield "no row"
+            return
+        off = {"abnormalClass": {**self.cfg["aiHighlights"]["abnormalClass"], "notAbnormal": {word["word"] for text in self.cfg["numberTexts"].values() for word in text["words"]}}}
+        without = {**self.cfg, "aiHighlights": {**self.cfg["aiHighlights"], **off}}
+        if not self.rebuilt("PanEcho", result, without)["noAbnormality"]:
+            yield "a row, beside " + ("a finding line" if made["conclusion"] else "another reason")
+            return
+        yield "a row, the ONLY reason that 'no abnormality' is not said"
+        for key, word in found:
+            yield f"  of these, with: {key}, {word}" + (" (alone)" if len(found) == 1 else "")
+
+    def units(self, stored):
+        """The units of the stored measured rows that are not read today."""
+        er, found = self.er, set()
+        for section in stored.get("sections") or []:
+            for row in section.get("measured") or []:
+                if row.get("derived"):
+                    continue
+                quantities = [name for name in self.cfg["plausibleRanges"]["quantities"]
+                              if (name in self.cfg["summarySources"] or name in self.cfg["metrics"]) and er._entries_of(name, [row], self.cfg)]
+                unit = row.get("unit")
+                known = unit if unit in UNITS else "none" if not unit else "another one"
+                for name in quantities:
+                    expected = (self.cfg["metrics"].get(name) or {}).get("srUnit") or self.cfg["plausibleRanges"]["quantities"][name]["unit"]
+                    if er._unit_name(unit) != er._unit_name(expected):
+                        found.add(f"{name} in another unit: {known}")
+                if not quantities and er._unit_limit(row, self.cfg) is None:
+                    found.add(f"a row that is only shown, unit not known: {known}")
+        normal = " (said 'no abnormality')" if stored.get("noAbnormality") else ""
+        return [text + normal for text in sorted(found)] or ["every unit is read"]
 
     def histograms(self, model, result):
         """(output, bin) of a result that has outputs."""
@@ -295,6 +351,11 @@ class Reader:
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
         if model == "PanEcho" and part(result, "predictions"):
             yield "RV pressure", self.guarded(lambda: self.pressure(result))
+            for category in self.guarded(lambda: list(self.classes(result)), list):
+                yield "model class", category
+        if has_report and stored.get("hasMeasured"):
+            for category in self.guarded(lambda: self.units(stored), list):
+                yield "units", category
 
     def page_category(self, draw, result, stored):
         page, report = draw(result)
@@ -313,7 +374,12 @@ class Reader:
             return "no stored report to compare with" + (", study skipped as stored" if report.get("aiSkipped") else "")
         return compared(stored, stored_lines(report), report, self.cfg, self.er)
 
-    def guarded(self, category):
+    def guarded(self, category, kind=str):
+        """The category, or for ``kind`` list the categories, or what refused them."""
+        said = self.said(category)
+        return [said] if kind is list and not isinstance(said, list) else said
+
+    def said(self, category):
         try:
             return category()
         except self.main.ResultError as error:
@@ -361,7 +427,7 @@ def main():
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "rebuilt", "RV pressure", "script"):
+        for path in ("stored page", "rebuilt", "RV pressure", "model class", "units", "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")

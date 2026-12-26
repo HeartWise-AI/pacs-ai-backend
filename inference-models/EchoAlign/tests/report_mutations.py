@@ -174,7 +174,7 @@ BOUNDS = {
     "lvedv": ("Left Ventricle", "Left Ventricular End Diastolic Volume", "ml", {}, 10, 1500),
     "ivsd": ("Left Ventricle", "Interventricular Septum Diastolic Thickness", "cm", {}, 0.2, 6),
     "lvpwd": ("Left Ventricle", "Left Ventricle Posterior Wall Diastolic Thickness", "cm", {}, 0.2, 6),
-    "wmsi": ("Left Ventricle", "LV Wall Motion Score Index", "", {}, 0.5, 5),
+    "wmsi": ("Left Ventricle", "LV Wall Motion Score Index", "", {}, 1, 5),
     "lvotPeakGradient": (LVOT, "Peak Gradient", "mmHg", {}, 0.1, 400),
     "lvotDiameter": (LVOT, "Cardiovascular Orifice Diameter", "cm", {}, 0.5, 5),
     "lvotVti": (LVOT, "Velocity Time Integral", "cm", {}, 1, 150),

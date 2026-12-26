@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.8",
+  "version": "2026-12-25.9",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -223,7 +223,7 @@
       "unspecified"
     ],
     "withoutSite": {
-      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.8; before, they had no row).",
+      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.9; before, they had no row).",
       "lvef": "lv",
       "laviReported": "atria"
     }
@@ -587,7 +587,7 @@
     }
   },
   "plausibleRanges": {
-    "comment": "The lowest and highest value that each quantity can have in a patient, by a wide margin, in the unit of the report. A value outside is not read: it is left out, the report names it and never says 'no abnormality'. 'abs': the sign does not count. 'ai': which quantity an output of the model is. 'units': the largest magnitude of any other measurement of the SR, which is only shown.",
+    "comment": "The lowest and highest value that each quantity can have in a patient, by a wide margin, in the unit of the report. A value outside, or in another unit, is not read: it is left out, the report says so and never says 'no abnormality'. 'abs': the sign of a measured value does not count (the model has an absolute value). 'ai': which quantity an output of the model is. 'units': the largest magnitude of any other measurement of the SR, which is only shown; one in a unit that is not listed is not read. 'withoutUnit': the names of the measurements that have no unit by definition, and their largest magnitude.",
     "quantities": {
       "lvef": {
         "min": 1,
@@ -654,7 +654,7 @@
         "fr": "PPVGd"
       },
       "wmsi": {
-        "min": 0.5,
+        "min": 1,
         "max": 5,
         "unit": "",
         "en": "WMSI",
@@ -969,7 +969,42 @@
       "ms": 20000,
       "1/min": 1000,
       "L/min": 200,
-      "L/min/m²": 100
+      "L/min/m²": 100,
+      "mL/s": 5000,
+      "mL/min": 100000,
+      "mL/m": 5000,
+      "mL/mmHg": 100,
+      "g": 3000,
+      "g/m²": 2000,
+      "g/m": 3000,
+      "g/m2.7": 2000,
+      "mmHg/s": 20000,
+      "mmHg/ms": 20,
+      "cm/s²": 20000,
+      "cm/s2": 20000,
+      "m/s²": 500,
+      "m/s2": 500,
+      "cm/m²": 200,
+      "cm/m": 200,
+      "cm²/m²": 200,
+      "cm²/m": 500,
+      "1/s": 100,
+      "/s": 100,
+      "/min": 1000,
+      "bpm": 1000,
+      "{H.B.}/min": 1000,
+      "{beats}/min": 1000,
+      "{beat}/min": 1000,
+      "deg": 360,
+      "kg": 700,
+      "kg/m²": 300,
+      "a": 130,
+      "Hz": 10000,
+      "J": 100
+    },
+    "withoutUnit": {
+      "names": "ratio|velocity to |\\be ?/ ?[ae]|\\bla ?/ ?ao\\b|\\bs ?/ ?d\\b|\\bqp ?[/:] ?qs\\b|relative wall thickness|score|(performance|tei|velocity|sphericity|eccentricity|pulsatility|resistive|resistance|dimensionless) index",
+      "max": 1000
     }
   },
   "measuredRules": [
@@ -2552,7 +2587,7 @@
     ]
   },
   "aiHighlights": {
-    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. They highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. Both rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
+    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. They highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. All rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
     "rvPressureBand": {
       "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. PanEcho only: the EchoAlign pressures are in notAnEstimate. Compared as displayed. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
       "min": 46,
@@ -2566,6 +2601,33 @@
         "PanEcho": [
           "Right ventricular (RV) systolic pressure"
         ]
+      }
+    },
+    "abnormalClass": {
+      "comment": "PanEcho: the class that the model writes beside a number (numberTexts). The row of an output that it calls abnormal names the class, unless the output is a finding or has the pressure band. notAbnormal: its classes that are not abnormal. An output that has a rule of the conclusion (aiRules) gets the discordance note of a finding when the measured value is normal.",
+      "notAbnormal": [
+        "Normal",
+        "Borderline",
+        "Indeterminate"
+      ],
+      "en": "PanEcho class: ",
+      "fr": "classe de PanEcho : ",
+      "words": {
+        "Abnormal": "anormale",
+        "Mildly Abnormal": "légèrement anormale",
+        "Moderately Abnormal": "modérément anormale",
+        "Severely Abnormal": "sévèrement anormale",
+        "Elevated Filling Pressures": "pressions de remplissage élevées",
+        "Mildly Reduced": "légèrement réduite",
+        "Moderately Reduced": "modérément réduite",
+        "Severely Reduced": "sévèrement réduite",
+        "Mildly Dilated": "légèrement dilatée",
+        "Moderately Dilated": "modérément dilatée",
+        "Severely Dilated": "sévèrement dilatée",
+        "Dilated": "dilatée",
+        "Mild Pulmonary Hypertension": "hypertension pulmonaire légère",
+        "Moderate Pulmonary Hypertension": "hypertension pulmonaire modérée",
+        "Severe Pulmonary Hypertension": "hypertension pulmonaire sévère"
       }
     },
     "doubtfulNormal": {
@@ -3847,6 +3909,12 @@
           "min": 15
         },
         {
+          "word": "Abnormal",
+          "min": 8,
+          "max": 9,
+          "betweenClasses": true
+        },
+        {
           "word": "Abnormal"
         }
       ]
@@ -3982,6 +4050,12 @@
         {
           "word": "Severely Abnormal",
           "max": 9.9
+        },
+        {
+          "word": "Abnormal",
+          "min": 17.9,
+          "max": 18,
+          "betweenClasses": true
         },
         {
           "word": "Abnormal"

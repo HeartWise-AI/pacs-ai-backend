@@ -36,7 +36,7 @@ def _sections_rows(report: Mapping[str, Any]) -> Tuple[List[Mapping[str, Any]], 
     return plain, [row for row in rows if row.get("derived")]
 
 
-# --------------------------------------------------------------------------- since thresholds 2026-12-25.8
+# --------------------------------------------------------------------------- since thresholds 2026-12-25.9
 
 
 def _measured(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -67,13 +67,13 @@ def _measured(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> Tuple[Option
 
 def _impossible(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The measured values that were left out because they cannot be true, when that is so of the numbers stored for them."""
-    ranges, found = cfg["plausibleRanges"], []
+    found = []
     for item in report.get("impossibleValues") or []:
         if item["source"] != "measured":
             continue  # those of the model are read from its outputs again
         quantity, value, unit = item["quantity"], er._number(item["value"]), item["unit"]
         if quantity is None:
-            wrong = abs(value) > ranges["units"][unit]
+            wrong = abs(value) > er._unit_limit({"measurement": item["name"]["en"], "unit": unit}, cfg)
         else:
             wrong = not er._possible(quantity, value * float((cfg["metrics"].get(quantity) or {}).get("scale", 1.0)), cfg)
         if not wrong:
@@ -155,7 +155,8 @@ def _earlier_measured(report: Mapping[str, Any], sex: Optional[str], cfg: Mappin
     for entry in entries:
         entry.update({"code": code for code in _possible_codes(entry, cfg) if code in by_code})
     entries += [dict(entry) for entry in without_row]
-    if er._sort_out(entries, cfg, [])[1]:
+    impossible: List[Dict[str, Any]] = []
+    if er._sort_out(entries, cfg, impossible, [])[1] or impossible:  # a row in a unit that is not known is drawn as it was
         raise ValueError("a measured value that cannot be true")
     lines = " ".join([item["text"]["en"] for item in report["conclusion"] if item["source"] == "measured"]
                      + [note["en"] for section in report["sections"] for note in section["notes"]])
@@ -224,7 +225,20 @@ def _codes_with_another_name(report: Mapping[str, Any], cfg: Mapping[str, Any]) 
 _NO_ROW = (("lvef", "Left Ventricular Ejection Fraction", "%", 60.0), ("laviReported", "Left Atrial End Systolic Volume Index", "mL/m²", 20.0))
 
 
-_TRIES = 200  # a real report needs a few; a damaged one must not keep the service busy
+# A real report has far fewer; a damaged one must not keep the service busy or fill its memory. Over a limit it is not drawn.
+_TRIES = 200
+_VALUES = 8  # different numbers that the lines name for one value
+_WORK = 25000  # readings of the report times its rows, for each of the two searches of ``rebuilt``
+_ROWS, _ROW_TEXT, _LINES_TEXT = 1000, 1000, 50000  # measured rows, characters of one of them, characters of all lines and notes
+
+
+def _bounded(report: Mapping[str, Any]) -> None:
+    rows = _sections_rows(report)[0]
+    lines = [text for item in report["conclusion"] for text in item["text"].values()]
+    lines += [text for section in report["sections"] for note in section["notes"] for text in note.values()]
+    if (len(rows) > _ROWS or any(sum(len(row[key]) for key in ("label", "site", "measurement", "unit")) > _ROW_TEXT for row in rows)
+            or len(lines) > _ROWS or sum(map(len, lines)) > _LINES_TEXT):
+        raise ValueError("more rows or text than a report has")
 
 
 def _without_row(report: Mapping[str, Any], sex: Optional[str], cfg: Mapping[str, Any]) -> Iterable[Tuple[List[Dict[str, Any]], List[Dict[str, str]]]]:
@@ -238,6 +252,8 @@ def _without_row(report: Mapping[str, Any], sex: Optional[str], cfg: Mapping[str
         spec = cfg["metrics"][name]
         found = {match.groups() for text in texts for match in re.finditer(
             rf"(?<![\w-]){re.escape(spec['label']['en'])} (\d+(?:\.\d+)?) {re.escape(unit)}(?: \(([^()]*)\))?", text)}
+        if len(found) > _VALUES:
+            raise ValueError("more values in its lines than a report has")
         each: List[Any] = [None]
         for value, method in [(None, None), *sorted(found, key=str)]:
             number = normal if value is None else float(value)
@@ -270,6 +286,7 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any]) -> Dict[str, A
     version, sex = report.get("thresholdsVersion"), report.get("sex")
     if version not in (*EARLIER, cfg["version"]) or sex not in (None, "male", "female"):
         raise ValueError("its version or the sex is unknown")
+    _bounded(report)
     impossible: List[Dict[str, Any]] = []
     outputs = {key: result[key] for key in ("predictions", "diagnosis") if key in result}
     read, skip, ai_unread = er._read_ai(er.MODEL_ECHOALIGN, outputs, cfg, impossible)
@@ -284,10 +301,12 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any]) -> Dict[str, A
                             overruled_is_normal=earlier, **more)
         return {**json.loads(json.dumps(again)), "thresholdsVersion": version}
 
+    codes: List[Tuple[str, ...]] = []
     if earlier:
         cfg = er.earlier_config(cfg)
         codes = _codes_with_another_name(report, cfg)
-        found = (_earlier_measured(report, sex, cfg, names) for names in codes)
+        most = _WORK // (len(_sections_rows(report)[0]) + 1)
+        found = (_earlier_measured(report, sex, cfg, names) for names in codes[:most])
     else:
         measured, left_out = _measured(report, cfg)
         impossible = [*left_out, *impossible]
@@ -299,7 +318,7 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any]) -> Dict[str, A
             break
         parts = parts or sorted(key for key in {*again, *report} if again.get(key) != report.get(key))
     else:
-        tries = itertools.islice(((names, *more) for names in codes for more in _without_row(report, sex, cfg)), _TRIES if earlier else 0)
+        tries = itertools.islice(((names, *more) for names in codes for more in _without_row(report, sex, cfg)), min(_TRIES, most) if earlier else 0)
         again = next((made(*_earlier_measured(report, sex, cfg, names), not_verifiable=_not_verifiable(said, strings))
                       for names, supposed, said in tries if _is_with(report, made, sex, cfg, names, supposed)), None)
         if again is None:

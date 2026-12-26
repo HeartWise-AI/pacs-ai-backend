@@ -73,7 +73,7 @@ class CountStoredEcho(unittest.TestCase):
                      r"stored page +1  no stored report: outputs without a report", r"rebuilt +1  NEWLY not assessed: \d+ outputs"):
             self.assertRegex(said, line)
 
-    def test_the_pressure_row_and_the_histograms(self):
+    def invented(self):
         from importlib.util import module_from_spec, spec_from_file_location
         spec = spec_from_file_location("invented_result", MODELS / "PanEcho/tests/invented_result.py")
         invented = module_from_spec(spec)
@@ -82,9 +82,40 @@ class CountStoredEcho(unittest.TestCase):
             spec.loader.exec_module(invented)
         finally:
             del sys.path[:2]
+        return invented
+
+    def test_the_classes_of_the_model_and_the_units(self):
+        """Also: a finding that a measured value overrules is no doubtful normal class."""
+        invented = self.invented()
+
+        def row(name, value, unit, site="Left Ventricle"):
+            return {"label": name, "site": site, "measurement": name, "value": value, "unit": unit, "display": "x"}
+
+        lines = []
+        size = "Left Ventricle Internal End Diastolic Dimension"
+        for changed, rows in (({}, []), ({"LV end-systolic volume": 70.0}, []), ({"LV end-systolic volume": 70.0, "LA volume": 60.0}, []),
+                              ({"LV size": [0.7, 0.2, 0.1]}, [row(size, 4.8, "cm")]), ({"LV size": [0.35, 0.2, 0.45]}, [row(size, 4.8, "cm")]),
+                              ({}, [row(size, 4.8, "cm"), row("Other", 1.0, "g/m2"), row("Other", 1.0, SECRET), row("Other", 1.0, ""), row("E/A", 1.0, "")]),
+                              ({}, [row(size, 48.0, "mm")])):
+            result = invented.stored_result(**changed)
+            result["structuredReport"] = {**json.loads(json.dumps(REPORT)), "sections": [{"id": "lv", "measured": rows, "ai": [], "notes": []}],
+                                          "hasMeasured": bool(rows), "conclusionSources": {"measured": bool(rows), "ai": True}, "thresholdsVersion": "2026-12-25.1"}
+            lines.append(json.dumps({"model": "PanEcho", "version": "1.3.2", "result": result}))
+        said = self.count(lines)
+        self.assertNotIn("SECRET", said)
+        for line in (r"model class +2  a row, the ONLY reason", r"model class +1    of these, with: LV end-systolic volume, Abnormal \(alone\)\n",
+                     r"model class +1    of these, with: LA volume, Abnormal\n", r"rebuilt +2  lost 'no abnormality': abnormalClass\n",
+                     r"rebuilt +1  lost 'no abnormality': AI result overruled by a measured value\n",
+                     r"rebuilt +1  lost 'no abnormality': doubtfulNormal \+ AI result overruled by a measured value\n",
+                     r"units +1  a row that is only shown, unit not known: another one \(said 'no abnormality'\)", r"units +1  a row that is only shown, unit not known: none",
+                     r"units +1  lvidd in another unit: mm ", r"units +2  every unit is read"):
+            self.assertRegex(said, line)
+
+    def test_the_pressure_row_and_the_histograms(self):
+        invented = self.invented()
         key = "Right ventricular (RV) systolic pressure"
         normal = invented.stored_result()
-        cases = [invented.stored_result(**{key: value}) for value in (12.0, 45.9, 46.0, 71.0, 120.0)]
+        cases = [invented.stored_result(**{key: value}) for value in (12.0, 45.94, 46.0, 71.0, 120.0)]
         cases.append(invented.stored_result(**{key: 55.0, "Left ventricular (LV) ejection fraction": 25.0}))
         for case in cases:  # stored by a version that did not highlight the row
             case["structuredReport"] = {**json.loads(json.dumps(REPORT)), "sections": []}
@@ -93,6 +124,7 @@ class CountStoredEcho(unittest.TestCase):
         self.assertRegex(said, r"RV pressure +3  46 mmHg or more, the ONLY reason")
         self.assertRegex(said, r"RV pressure +1  46 mmHg or more, beside a finding line")
         self.assertRegex(said, r"rebuilt +3  lost 'no abnormality': rvPressureBand\n")
+        self.assertRegex(said, r"rebuilt +1  lost 'no abnormality': abnormalClass\n")
         line = next(line for line in said.splitlines() if line.startswith("histogram PanEcho 1.1.5 " + key))
         for some in ("10 to 15: 1;", "45 to 50: 2;", "55 to 60: 1;", "70 to 75: 1;", "90 or more: 1;"):
             self.assertIn(some, line)

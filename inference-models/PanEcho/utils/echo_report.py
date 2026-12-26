@@ -414,9 +414,9 @@ def impossible_value(source: str, quantity: Optional[str], value: float, unit: A
 
 
 def _estimate(family: str, key: str, value: Any, cfg: Mapping[str, Any], impossible: List[Dict[str, Any]]) -> Optional[float]:
-    """The number of an AI output, or None. One that cannot be true is added to ``impossible``."""
+    """The number of an AI output, or None. One that cannot be true is added to ``impossible``: no output has a sign."""
     number, quantity = _number(value), cfg["plausibleRanges"]["ai"][family][key]
-    if number is None or _possible(quantity, number, cfg):
+    if number is None or number >= 0 and _possible(quantity, number, cfg):
         return number
     impossible.append(impossible_value("ai", quantity, number, cfg["plausibleRanges"]["quantities"][quantity]["unit"], cfg))
     return None
@@ -525,14 +525,17 @@ def _read_peak_velocity(rule: Mapping[str, Any], predictions: Mapping[str, Any],
 _VMAX, _VMAX_RAW = "Aortic valve peak velocity", "Aortic valve peak velocity (uncorrected)"
 
 
+def _class_of(value: float, words: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The class that the model writes beside a number: the first of ``words`` whose range has it."""
+    return next(w for w in words["words"] if w.get("min", -math.inf) <= value <= w.get("max", math.inf))
+
+
 def _says(label: Any, value: float, words: Mapping[str, Any]) -> bool:
-    """Whether the text of a number ("61.0 % (Normal)") gives this number and the word that the model has for it: the
-    first of ``words`` whose range has the number."""
+    """Whether the text of a number ("61.0 % (Normal)") gives this number and the word that the model has for it."""
     text = re.fullmatch(r"(-?\d+\.\d)(?: ([^()]+?))?(?: \((.+)\))?", label) if isinstance(label, str) else None
     if not text or text.group(1) != f"{value:.1f}":
         return False
-    word = next(w["word"] for w in words["words"] if w.get("min", -math.inf) <= value <= w.get("max", math.inf))
-    return text.group(2) in (None, words["unit"]) and text.group(3) in (None, word)
+    return text.group(2) in (None, words["unit"]) and text.group(3) in (None, _class_of(value, words)["word"])
 
 
 def _read_panecho(result: Mapping[str, Any], cfg: Mapping[str, Any], unread: List[str], impossible: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -854,32 +857,50 @@ def _entries_of(quantity: str, entries: List[Dict[str, Any]], cfg: Mapping[str, 
     return [e for e in entries if _metric_from_measurements(cfg["metrics"][quantity], [e])]
 
 
-def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], set]:
-    """(the measurements without those that cannot be true, the values of the report that these were for). The other
-    measurements of such a value are left out too: they do not grade what the report could not read."""
+def _unit_limit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[float]:
+    """The largest magnitude of a measurement that is only shown, or None when its unit is not known. Without a unit, only
+    a ratio or a score is known."""
+    ranges, unit = cfg["plausibleRanges"], _unit_name(entry.get("unit"))
+    if not unit:
+        rule = ranges["withoutUnit"]
+        return rule["max"] if re.search(rule["names"], _folded(entry, "measurement")) else None
+    return next((limit for name, limit in ranges["units"].items() if _unit_name(name) == unit), None)
+
+
+def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible: List[Dict[str, Any]], unread: List[str]
+              ) -> Tuple[List[Dict[str, Any]], set]:
+    """(the measurements without those that cannot be true or are in another unit, the values of the report that these were
+    for). The other measurements of such a value are left out too: they do not grade what the report could not read.
+    A value in another unit is not compared with the range: it is named in ``unread``."""
     ranges = cfg["plausibleRanges"]
-    lost, dropped, named = set(), [], []
+    lost, dropped, named, graded = set(), set(), set(), set()  # the sets of measurements by id
     for quantity in ranges["quantities"]:
         if quantity not in cfg["summarySources"] and quantity not in cfg["metrics"]:
             continue
         spec = cfg["metrics"].get(quantity) or {}
-        unit, scale = spec.get("srUnit") or ranges["quantities"][quantity]["unit"], float(spec.get("scale", 1.0))
+        unit, scale = _unit_name(spec.get("srUnit") or ranges["quantities"][quantity]["unit"]), float(spec.get("scale", 1.0))
         found = _entries_of(quantity, entries, cfg)
-        # A value in another unit is not compared with the range: a graded one is not read for its unit.
-        wrong = [e for e in found if (not unit or _unit_name(e.get("unit")) == _unit_name(unit)) and not _possible(quantity, e["value"] * scale, cfg)]
+        graded.update(map(id, found))
+        foreign = [e for e in found if _unit_name(e.get("unit")) != unit]
+        wrong = [e for e in found if _unit_name(e.get("unit")) == unit and not _possible(quantity, e["value"] * scale, cfg)]
         for entry in wrong:
-            if not any(entry is other for other in named):
-                named.append(entry)
+            if id(entry) not in named:
+                named.add(id(entry))
                 impossible.append(impossible_value("measured", quantity, entry["value"], entry.get("unit"), cfg))
-        if wrong:
+        if foreign:
+            unread.append(f"measurements.{quantity}.unit")
+        if wrong or foreign:
             lost.add(quantity)
-            dropped += found
+            dropped.update(map(id, found))
     for entry in entries:
-        limit = ranges["units"].get(_unit_display(entry.get("unit")))
-        if limit is not None and abs(entry["value"]) > limit and not any(entry is other for other in named):
+        limit = _unit_limit(entry, cfg)
+        if limit is not None and abs(entry["value"]) > limit and id(entry) not in named:
             impossible.append(impossible_value("measured", None, entry["value"], entry.get("unit"), cfg, entry["measurement"]))
-            dropped.append(entry)
-    return [e for e in entries if not any(e is other for other in dropped)], lost
+            dropped.add(id(entry))
+        elif limit is None and id(entry) not in graded and route_sr_measurement(entry, cfg):
+            unread.append("measurements.unit")
+            dropped.add(id(entry))
+    return [e for e in entries if id(e) not in dropped], lost
 
 
 def _read_measured(measured: Any, cfg: Mapping[str, Any], unread: List[str], impossible: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -911,11 +932,9 @@ def _read_measured(measured: Any, cfg: Mapping[str, Any], unread: List[str], imp
     if not isinstance(texts, Mapping):
         unread.append("measured.diagnosis")
         texts = {}
-    entries, lost = _sort_out(entries, cfg, impossible)
-    if lost or impossible:
+    entries, lost = _sort_out(entries, cfg, impossible, unread)
+    if impossible:
         unread.append("impossible")
-    units = {spec["summary"]: spec["unit"] for spec in cfg["metrics"].values() if isinstance(spec, Mapping) and spec.get("summary")}
-    units.update(avVmax="m/s", avMeanGradient="mmHg", ava="cm2")
     summary: Dict[str, Any] = {}
     sources = {key: spec for key, spec in cfg["summarySources"].items() if key != "comment"}
     wrong = [key for key in sources if key in lost]
@@ -927,8 +946,6 @@ def _read_measured(measured: Any, cfg: Mapping[str, Any], unread: List[str], imp
         if item is None:
             if found or key in claims:
                 wrong.append(key)
-        elif units.get(key) and _unit_name(item.get("unit")) != _unit_name(units[key]):
-            wrong.append(key)
         else:
             item.setdefault("summaryKeys", []).append(key)
             summary[key] = {k: item[k] for k in ("value", "unit", "method") if item.get(k) is not None}
@@ -945,15 +962,8 @@ def _read_measured(measured: Any, cfg: Mapping[str, Any], unread: List[str], imp
     for key in dict.fromkeys(wrong):
         unread.append(f"summary.{key}" if key in sources else key)
         summary.pop(key, None)
-        gone = [e for source in sources.get(key, {}).get("from", []) for e in _from_source(source, entries)]
-        entries = [e for e in entries if not any(e is other for other in gone)]
-    for name, spec in cfg["metrics"].items():
-        if not isinstance(spec, Mapping) or spec.get("summary") or not spec.get("unit"):
-            continue
-        unit = _unit_name(spec.get("srUnit") or spec["unit"])
-        for entry in [e for e in entries if _unit_name(e.get("unit")) != unit and _metric_from_measurements(spec, [e])]:
-            unread.append(f"measurements.{name}.unit")
-            entries.remove(entry)
+        gone = {id(e) for source in sources.get(key, {}).get("from", []) for e in _from_source(source, entries)}
+        entries = [e for e in entries if id(e) not in gone]
     for entry in entries:
         if "summaryKeys" in entry:
             entry["summaryKeys"] = [key for key in entry["summaryKeys"] if key in summary]
@@ -1150,11 +1160,11 @@ def _doubtful_normal(rule: Mapping[str, Any], spec: Mapping[str, Any], chances: 
 
 
 def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
-    """``aiHighlights`` by output: what its row says more (``detail``), and for a result that a normal exam does not have
-    the ``finding`` that a discordance note names. It is never a line of the conclusion."""
+    """``aiHighlights`` by output: what its row says more (``detail``), whether the row is highlighted (``flagged``), and the
+    ``finding`` that a discordance note names. It is never a line of the conclusion."""
     cfg = cfg or load_config()
     family = model_family(model) or model
-    band, doubtful = cfg["aiHighlights"]["rvPressureBand"], cfg["aiHighlights"]["doubtfulNormal"]
+    band, doubtful, classes = (cfg["aiHighlights"][name] for name in ("rvPressureBand", "doubtfulNormal", "abnormalClass"))
     shown = {spec["key"]: spec for spec in cfg["aiDisplay"].get(family, [])}
     heads = _echoalign_heads(result) if family == MODEL_ECHOALIGN else {}
     predictions, diagnoses, _binary, _screening = _panecho_parts(result) if family == MODEL_PANECHO else ({}, {}, {}, None)
@@ -1164,13 +1174,28 @@ def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[s
         if value is None or round(value, band["digits"]) < band["min"]:
             continue
         spec = shown[key]
-        out[key] = {"detail": {lang: band[lang] for lang in ("en", "fr")}, "finding": {
+        out[key] = {"detail": {lang: band[lang] for lang in ("en", "fr")}, "flagged": True, "finding": {
             "key": key, "kind": "regression", "concept": band["concept"], "structure": band["structure"], "value": value,
             "unit": spec["unit"], "digits": band["digits"], "band": spec.get("band"), "noNoteWith": band["noNoteWith"],
             "text": {"en": f"{spec['en']} {band['en']}", "fr": f"{spec['fr']} : {band['fr']}"}}}
+    if family == MODEL_PANECHO:
+        rules = {rule["key"]: rule for rule in cfg["aiRules"][family] if rule["kind"] == "regression"}
+        positive = {finding["key"] for finding in ai_findings(family, result, None, cfg) if finding["positive"]}
+        for key, words in cfg["numberTexts"].items():
+            value = _finite(predictions.get(key))
+            if value is None or key in out or key in positive:
+                continue
+            called, rule, spec = _class_of(value, words), rules.get(key), shown[key]
+            if called["word"] in classes["notAbnormal"] or called.get("betweenClasses"):
+                continue
+            word = {"en": called["word"], "fr": classes["words"][called["word"]]}
+            out[key] = {"detail": {lang: classes[lang] + word[lang] for lang in ("en", "fr")}, "flagged": True, "finding": rule and {
+                "key": key, "kind": "regression", "concept": rule["concept"], "structure": rule["structure"], "value": value,
+                "unit": rule["unit"], "digits": 1, "band": spec.get("band"),
+                "text": {"en": f"{spec['en']}, {classes['en']}{word['en']}", "fr": f"{spec['fr']}, {classes['fr']}{word['fr']}"}}}
     for key, text in cfg["aiHighlights"]["notAnEstimate"]["outputs"].get(family, {}).items():
         if key in heads:
-            out[key] = {"detail": {lang: text[lang] for lang in ("en", "fr")}, "band": None, "finding": None}
+            out[key] = {"detail": {lang: text[lang] for lang in ("en", "fr")}, "band": None, "flagged": False, "finding": None}
     for rule in cfg["aiRules"].get(family) or []:
         key, chances = rule["key"], predictions.get(rule["key"])
         spec = doubtful["outputs"].get(key)
@@ -1181,7 +1206,7 @@ def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[s
         if not parts:
             continue
         out[key] = {"detail": {"en": "; ".join(f"{text['en']}: {format_percent(p)}" for text, p in parts),
-                               "fr": " ; ".join(f"{text['fr']} : {format_percent(p)}" for text, p in parts)}, "finding": None}
+                               "fr": " ; ".join(f"{text['fr']} : {format_percent(p)}" for text, p in parts)}, "flagged": marked, "finding": None}
         if spec.get("normalFr"):
             out[key]["displayFr"] = spec["normalFr"]
         if marked:
@@ -1397,7 +1422,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.8).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.9).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 
@@ -1503,10 +1528,9 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     result, measured, skip, ai_unread, measured_unread, impossible = reading
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     highlights = ai_highlights(family, result, cfg) if family and highlight and not overruled_is_normal else {}
-    marked = {key: item["finding"] for key, item in highlights.items() if item["finding"]}
-    conclusion, notes = build_conclusion(m_findings, a_findings, cfg, marked.values())
+    conclusion, notes = build_conclusion(m_findings, a_findings, cfg, [item["finding"] for item in highlights.values() if item["finding"]])
     a_rows = ai_rows(family, result, cfg) if family else []
-    positive_ai = {f["key"] for f in a_findings if f["positive"]} | set(marked)
+    positive_ai = {f["key"] for f in a_findings if f["positive"]} | {key for key, item in highlights.items() if item["flagged"]}
     screening = as_screening(family, result, cfg) if family else None
     if screening and overruled_is_normal:
         screening.pop("flagged", None)
@@ -1518,7 +1542,7 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     for section in cfg["sections"]:
         sid = section["id"]
         ai_section_rows = [dict(row, flagged=row["key"] in positive_ai,
-                                **({k: v for k, v in highlights[row["key"]].items() if k != "finding"} if row["key"] in highlights else {}))
+                                **({k: v for k, v in highlights[row["key"]].items() if k not in ("finding", "flagged")} if row["key"] in highlights else {}))
                            for row in a_rows if row["section"] == sid]
         entry: Dict[str, Any] = {
             "id": sid, "title": {"en": section["en"], "fr": section["fr"]}, "group": section.get("group"),

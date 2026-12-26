@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from invented_result import (CALIBRATION, CLASSES, NUMBERS, QUANTITIES, RAW, RULES, STENOSIS, UNITS, VMAX,  # noqa: E402
-                             outputs, stored_result)
+                             number_text, outputs, stored_result)
 from report_mutations import (ABNORMAL, AI_BOUNDS, BOUNDS, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,  # noqa: E402
                               possible, some_damages, sr_result, still_the_normal_sr, with_measurement)
 from utils import echo_report as er  # noqa: E402
@@ -26,6 +26,19 @@ RVSP = "Right ventricular (RV) systolic pressure"
 SIZES = ("LV size", "LV systolic function", "RV size", "Left atrial (LA) size")  # their third class is the normal one
 NOT_LISTED = {"en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
               "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"}
+
+
+def between_classes(key, value):
+    """Between two classes that are not abnormal the model has no class, and writes "Abnormal"."""
+    low, high = {"E/e' ratio": (8, 9), "Global longitudinal strain": (17.9, 18)}.get(key, (0, 0))
+    return low < value < high
+
+
+def word_of(key, value):
+    return number_text(key, value).split(" (")[1][:-1]
+
+
+ACCEPTED = ("Normal", "Borderline", "Indeterminate")
 
 
 def ai_is_normal(result):
@@ -64,7 +77,8 @@ def ai_is_normal(result):
                 and 50 <= round(raw["Left ventricular (LV) ejection fraction"]) <= 100 and round(raw["Tricuspid annular plane systolic excursion"], 1) >= 1.7
                 and round(raw["E/e' ratio"], 1) <= 14 and round(raw["Tricuspid valve peak gradient"]) <= 35
                 and round(raw["Transverse aortic root diameter"], 1) < 4.0 and round(raw[RVSP], 1) < 46
-                and all(possible(QUANTITIES[key], abs(raw[key]) if QUANTITIES[key] == "gls" else raw[key]) for key in UNITS)
+                and all(possible(QUANTITIES[key], raw[key]) for key in UNITS)
+                and all(word_of(key, raw[key]) in ACCEPTED or between_classes(key, raw[key]) for key in UNITS if key != VMAX)
                 and all(sum(raw[key][:2]) < 0.495 for key in SIZES))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
@@ -309,10 +323,13 @@ def test_no_sentence_that_is_not_the_normal_one_reads_as_reassurance():
             assert er.reassures(value) == (2 if key in normal else 0), key
 
 
-@pytest.mark.parametrize("strain,read", [(-18.0, True), (18.0, True), (-180.0, False)])
-def test_a_negative_strain_is_a_strain(strain, read):
-    """Shown as stored; no rule reads it."""
-    assert panecho(stored_result(**{"Global longitudinal strain": strain}))["noAbnormality"] is read
+@pytest.mark.parametrize("strain,read", [(18.5, True), (-18.5, False), (-0.5, False), (-180.0, False)])
+def test_the_strain_of_the_model_has_no_sign(strain, read):
+    """The output is an absolute value: a negative one is wrong, and the model calls it severely abnormal. The measured strain
+    of an SR has a sign."""
+    drawn = page(stored_result(**{"Global longitudinal strain": strain}))
+    assert reassuring(drawn) is read and (f"{strain:.1f} % ±" in drawn) is read
+    assert reassures(panecho(stored_result(), with_measurement("gls", -18.5)))
 
 
 def test_the_thresholds_file_has_the_calibration_of_the_model():
@@ -356,10 +373,10 @@ def test_the_pressure_band_is_the_one_of_the_model():
     rule = CFG["aiHighlights"]["rvPressureBand"]
     assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
     assert rule["outputs"] == {"PanEcho": [RVSP]}
-    assert CFG["version"] == "2026-12-25.8"
+    assert CFG["version"] == "2026-12-25.9"
 
 
-@pytest.mark.parametrize("value,marked", [(33.0, False), (45.9, False), (45.94, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
+@pytest.mark.parametrize("value,marked", [(33.0, False), (35.0, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
 def test_a_high_pressure_is_highlighted_and_is_not_a_finding(value, marked):
     """Compared as displayed, with one decimal."""
     report = panecho(stored_result(**{RVSP: value}))
@@ -368,6 +385,15 @@ def test_a_high_pressure_is_highlighted_and_is_not_a_finding(value, marked):
     assert row.get("detail") == ({"en": "at or above 46 mmHg", "fr": "46 mmHg ou plus"} if marked else None)
     assert (report["noAbnormalityText"] == NOT_LISTED) is marked and not any(section["notes"] for section in report["sections"])
     assert reassuring(page(stored_result(**{RVSP: value}))) is not marked
+
+
+@pytest.mark.parametrize("value", [36.0, 45.9, 45.94])
+def test_a_pressure_that_the_model_calls_mild_names_its_class(value):
+    report = panecho(stored_result(**{RVSP: value}))
+    row = row_of(report, RVSP)
+    word = "Mild Pulmonary Hypertension" if value <= 45 else "Abnormal"
+    assert report["conclusion"] == [] and row["flagged"] and report["noAbnormalityText"] == NOT_LISTED
+    assert row["detail"]["en"] == f"PanEcho class: {word}"
 
 
 def test_a_normal_measured_gradient_overrules_the_pressure_and_an_abnormal_one_agrees_with_it():
@@ -444,7 +470,7 @@ def test_property_the_numbers_around_the_pressure_band_and_the_normal_class():
     for key in SIZES:
         for mild in range(0, 21):
             for worse in range(0, 21 - mild):
-                for pressure in (33.0, 45.9, 46.0):
+                for pressure in (33.0, 35.0, 46.0):
                     chances = [mild / 20, worse / 20, (20 - mild - worse) / 20]
                     cases.append(([(key, chances, pressure)], stored_result(**{key: chances, RVSP: pressure})))
     cases += [([(RVSP, value / 20)], stored_result(**{RVSP: value / 20})) for value in range(800, 1040)]
@@ -484,7 +510,7 @@ def test_a_negative_ejection_fraction_is_not_read():
     assert "-20.0 %" not in html_parser.render_report(report)
 
 
-@pytest.mark.parametrize("key", [key for key in UNITS if key != "Global longitudinal strain"])
+@pytest.mark.parametrize("key", UNITS)
 def test_an_ai_number_that_cannot_be_true_is_not_read(key):
     for value in (-20.0, 0.0, 1e5):
         report = panecho(stored_result(**{key: value}))
@@ -577,3 +603,78 @@ def test_a_measurement_that_is_only_shown_has_a_limit_too(unit, limit):
         entry = {"site": "Pericardium", "measurement": "Other", "value": value, "unit": unit, "samples": 1, "rule": "mean"}
         report = panecho(stored_result(), sr_result([*measured_values()["measurements"], entry]))
         assert reassures(report) is fine and ("Other" in json.dumps(report.get("impossibleValues", []))) is not fine
+
+
+# ---------------------------------------------------- the fourth review
+
+
+def with_entry(site, measurement, value, unit, code="00000-0", **more):
+    entry = {"site": site, "measurement": measurement, "code": code, **more, "value": value, "unit": unit, "samples": 1, "rule": "mean"}
+    return sr_result([*measured_values()["measurements"], entry])
+
+
+@pytest.mark.parametrize("key", sorted(BOUNDS))
+def test_a_measured_value_in_another_unit_is_not_read(key):
+    """Every value of the report, alone of its kind and beside one in the right unit, whichever the summary chose."""
+    site, name, unit, more, low, high = BOUNDS[key]
+    for wrong in {"cm", "mmHg", "cm/s", "m/s", "cm/sec", "g", "", "%"} - {unit}:
+        for value in (low, (low + high) / 2, -1.0):
+            alone = with_measurement(key, low)
+            alone = sr_result([{**e, "value": value, "unit": wrong} if (e["site"], e["measurement"]) == (site, name) else e for e in alone["measurements"]])
+            both = sr_result([*with_measurement(key, low)["measurements"], {**alone["measurements"][-1], "value": value, "unit": wrong}])
+            for measured in (alone, both):
+                report = panecho(stored_result(), measured)
+                assert not reassures(report) and NOT_READ_MEASURED in json.dumps(report["noAbnormalityText"] or report["incompleteText"]), (wrong, value)
+                assert not any((row.get("site"), row.get("measurement"), row.get("unit")) == (site, name, wrong)
+                               for section in report["sections"] for row in section["measured"])
+
+
+NOT_READ_MEASURED = "could not be read"
+
+
+@pytest.mark.parametrize("entry,fine", [
+    (("Left Ventricle", "LV Mass", -999999.0, "g"), False), (("Left Ventricle", "LV Mass", 150.0, "g"), True),
+    (("Left Ventricle", "LV Mass Index", 80.0, "g/m2"), True), (("Left Ventricle", "LV Mass Index", 80.0, ""), False),
+    (("Left Ventricle", "LV Mass", 150.0, ""), False), (("Left Ventricle", "LV Mass", 1e9, ""), False), (("Left Ventricle", "LV Mass", 150.0, "stone"), False),
+    (("Mitral Valve", "Peak Instantaneous Flow Rate", 1e9, "ml/s"), False), (("Mitral Valve", "Peak Instantaneous Flow Rate", 120.0, "ml/s"), True),
+    (("Aortic Valve", "LVOT/AV Velocity Ratio", 0.6, ""), True), (("Aortic Valve", "LVOT/AV Velocity Ratio", 1e9, ""), False),
+    (("Left Ventricle", "Relative Wall Thickness", 0.4, ""), True), (("Patient", "Subject Age", 70.0, ""), True), (("Patient", "Other", 70.0, "stone"), True)])
+def test_a_measurement_that_is_only_shown_needs_a_known_unit(entry, fine):
+    """Without a unit it is a ratio or a score. One that no page shows needs none."""
+    measured = with_entry(*entry)
+    report = panecho(stored_result(), measured)
+    assert bool(reassures(report)) is fine
+    assert reassuring(page(stored_result(), measured)) is fine
+    assert "incompleteText" not in report if fine else NOT_READ_MEASURED in json.dumps(report["incompleteText"])
+    shown = any(row.get("measurement") == entry[1] for section in report["sections"] for row in section["measured"])
+    assert shown is (fine and entry[0] != "Patient")
+
+
+@pytest.mark.parametrize("key", [key for key in UNITS if key != VMAX])
+def test_a_number_that_the_model_calls_abnormal_is_not_a_normal_exam(key):
+    """Every output that has a number and a class, along its range: a finding, or a highlighted row and no 'no abnormality'."""
+    low, high = AI_BOUNDS.get(QUANTITIES[key]) or BOUNDS[QUANTITIES[key]][-2:]
+    values = {low + (high - low) * i / 60 for i in range(61)} | {
+        limit + step for band in (NUMBERS[key]["normal_range"], *NUMBERS[key].get("thresholds", {}).values())
+        for limit in band.values() if isinstance(limit, (int, float)) for step in (-0.05, 0, 0.05, 1)}
+    for value in sorted(v for v in values if low <= v <= high):
+        report = panecho(stored_result(**{key: value}))
+        word, row = word_of(key, value), row_of(report, key)
+        if word not in ACCEPTED and not between_classes(key, value):
+            assert row["flagged"] and not reassures(report), (value, word)
+            assert report["conclusion"] or f"PanEcho class: {word}" in row["detail"]["en"] or key == RVSP and value >= 45.95, (value, word)
+        elif not report["conclusion"]:
+            assert not row["flagged"] and "detail" not in row and reassures(report), (value, word)
+
+
+def test_the_class_of_the_model_adds_no_finding_and_is_in_french_too():
+    result = stored_result(**{"Global longitudinal strain": 8.0, "Left ventricular (LV) ejection fraction": 50.6})
+    report = panecho(result)
+    assert report["conclusion"] == [] and report["noAbnormalityText"] == NOT_LISTED
+    drawn = page(result)
+    assert "PanEcho class: Severely Abnormal" in drawn and "classe de PanEcho : sévèrement anormale" in drawn
+    # A normal measured value of the same thing gets the discordance note.
+    notes = [note["en"] for section in panecho(result, measured_values())["sections"] for note in section["notes"]]
+    assert len(notes) == 1 and "LVEF 62 %" in notes[0]
+    words = {w["word"] for spec in CFG["numberTexts"].values() for w in spec["words"]}
+    assert words == set(ACCEPTED) | set(CFG["aiHighlights"]["abnormalClass"]["words"])
