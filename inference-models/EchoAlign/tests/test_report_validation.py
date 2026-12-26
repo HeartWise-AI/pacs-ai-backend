@@ -79,7 +79,7 @@ def ai_is_normal(result, consistent_only=False, earlier=False):
                 and again["aortic_stenosis_grade"]["grade"] in ("normal", "mild")
                 and not any(again[key]["called"] for key in RULES if RULES[key]["kind"] == "classification")
                 and 50 <= round(again["ejection_fraction"]["value"]) <= 100
-                and (earlier or all(round(again[key]["value"], 1) < 46 for key in ("rvsp", "pa_pressure")))))
+                and (earlier or round(again["pa_pressure"]["value"], 1) < 46)))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
 
@@ -414,8 +414,7 @@ def test_the_thresholds_file_has_the_cuts_of_the_released_heads():
 # --------------------------------------------------------------- a pressure in the band that PanEcho calls moderate
 
 
-@pytest.mark.parametrize("key,name,nom", [("rvsp", "RV systolic pressure", "Pression systolique VD"),
-                                          ("pa_pressure", "Pulmonary artery pressure", "Pression artérielle pulmonaire")])
+@pytest.mark.parametrize("key,name,nom", [("pa_pressure", "Pulmonary artery pressure", "Pression artérielle pulmonaire")])
 def test_a_high_pressure_is_highlighted_and_is_not_a_finding(key, name, nom):
     for value, marked in ((45.9, False), (45.96, True), (46.0, True), (56.7, True)):
         heads = every_head(**{key: regression(key, value)})
@@ -434,8 +433,31 @@ def test_a_high_pressure_is_highlighted_and_is_not_a_finding(key, name, nom):
     assert "discordant, the measured values prevail" in page({"result": stored})
 
 
+NO_ESTIMATE = {"en": "this output varies little between exams; do not read it as a pressure estimate",
+               "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"}
+
+
+@pytest.mark.parametrize("value", [20.0, 45.9, 50.6, 80.0])
+@pytest.mark.parametrize("measured", [None, {}, {"tr": 60.0}])
+def test_the_rvsp_output_is_no_estimate(value, measured):
+    """Its row says so. It is never highlighted, has no error band, and nothing else of the report depends on it."""
+    measured = None if measured is None else measured_values(**measured)
+    heads = every_head(rvsp=regression("rvsp", value))
+    report, other = report_of(heads, measured), report_of(every_head(rvsp=regression("rvsp", 30.0)), measured)
+    row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == "rvsp")
+    assert row["detail"] == NO_ESTIMATE and row["flagged"] is False and row["band"] is None
+    for each in (report, other):
+        for section in each["sections"]:
+            section["ai"] = [row for row in section["ai"] if row["key"] != "rvsp"]
+    assert report == other
+    stored = answer(measured, heads)
+    drawn = page({"result": stored})
+    assert NO_ESTIMATE["en"] in drawn and __import__("html").escape(NO_ESTIMATE["fr"]) in drawn and "± 26.5" not in drawn
+    assert reassuring(drawn) is (not measured or measured == measured_values())
+
+
 def test_a_stored_report_without_its_highlight_is_refused():
-    stored = answer(heads=every_head(rvsp=regression("rvsp", 56.7)))
+    stored = answer(heads=every_head(pa_pressure=regression("pa_pressure", 56.7)))
     for section in stored["structuredReport"]["sections"]:
         for row in section["ai"]:
             row.pop("detail", None)
@@ -447,7 +469,7 @@ def test_a_stored_report_without_its_highlight_is_refused():
 def test_a_high_pressure_in_an_earlier_result_is_drawn_as_it_was(version):
     """0.1.10 (no report), 0.1.11 and 0.1.12: the row without a highlight, and the sentence of that time."""
     for measured in (None, measured_values()):
-        stored = answer(measured, every_head(rvsp=regression("rvsp", 56.7)))
+        stored = answer(measured, every_head(rvsp=regression("rvsp", 56.7), pa_pressure=regression("pa_pressure", 56.7)))
         normal = answer(measured, every_head())["structuredReport"]
         report = stored["structuredReport"]
         report.update(thresholdsVersion=version, noAbnormality=True, noAbnormalityText=normal["noAbnormalityText"])
@@ -499,7 +521,12 @@ def test_measured_values_in_the_prose_of_a_stored_report_are_no_measured_values(
     if version == CFG["version"]:
         stored["structuredReport"].update(noAbnormality=False, noAbnormalityText=CFG["strings"]["abnormalNotRetained"])
     assert not any(section["measured"] for section in stored["structuredReport"]["sections"])
-    assert page({"result": stored}) == "refused"
+    drawn = page({"result": stored})
+    if version == CFG["version"]:
+        assert drawn == "refused"
+    else:  # as if the LVEF had no site: the finding of the AI is back, and the number of the note is nowhere
+        assert NOT_VERIFIABLE["en"] in drawn and "LVEF 61" not in drawn and "FEVG 61" not in drawn
+        assert not reassuring(drawn) and "reduced LV systolic function" in drawn
 
 
 @pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
@@ -567,15 +594,72 @@ def test_an_ejection_fraction_without_a_site_has_its_row():
     assert page({"result": claims}) == "refused"
 
 
+NOT_VERIFIABLE = {"en": "measured values not verifiable in this stored report", "fr": "valeurs mesurées non vérifiables dans ce rapport enregistré"}
+LAVI = {"site": "Unspecified", "measurement": "Left Atrial End Systolic Volume Index", "code": "00000-0", "unit": "ml/m2", "samples": 1, "rule": "mean"}
+
+
+def without_rows(version, heads=None, lvef=None, lavi=None, method=None, others=True):
+    """A real report of 0.1.11 or 0.1.12 whose LVEF or LAVI has no site: it was graded and had no row."""
+    entries = copy.deepcopy(measured_values(**({"lvef": lvef} if lvef else {}))["measurements"])
+    if lvef:
+        entries[3].update(site="Unspecified", **({"method": method} if method else {}))
+    if lavi:
+        entries = [e for e in entries if e["measurement"] != "Left Atrium Systolic Volume"] + [{**LAVI, "value": lavi}]
+    if not others:
+        entries = [e for e in entries if e["site"] == "Unspecified"]
+    stored = as_version(answer(sr_result(entries), every_head(**(heads or {}))), version)
+    names = [name for name, value in (("Left Ventricular Ejection Fraction", lvef), (LAVI["measurement"], lavi)) if value]
+    for section in stored["structuredReport"]["sections"]:
+        section["measured"] = [row for row in section["measured"] if row.get("measurement") not in names]
+    return stored
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
+@pytest.mark.parametrize("heads", [{}, SEVERE, {"la_enlargement_grade": ordinal("la_enlargement_grade", 3)}], ids=["normal", "severe", "atrium"])
+@pytest.mark.parametrize("others", [True, False])
+@pytest.mark.parametrize("values", [{"lvef": 62.0}, {"lvef": 32.0}, {"lvef": 32.0, "method": "Biplane"}, {"lavi": 20.0}, {"lavi": 52.0}, {"lvef": 32.0, "lavi": 52.0}])
+def test_an_earlier_report_that_rests_on_a_value_without_a_row_is_drawn_without_it(version, heads, others, values):
+    stored = without_rows(version, heads, others=others, **values)
+    drawn = page({"result": stored})
+    assert drawn != "refused"
+    lost = [item["line"]["en"] for item in stored["structuredReport"]["conclusion"] if item["source"] == "measured"]
+    if NOT_VERIFIABLE["en"] not in drawn:
+        # The page as it was: nothing in it depends on the value.
+        assert values in ({"lvef": 62.0}, {"lavi": 20.0}) and others and not lost
+        return
+    assert NOT_VERIFIABLE["fr"] in drawn and not reassuring(drawn)
+    for name in [name for key, names in (("lvef", ("LVEF", "FEVG")), ("lavi", ("LAVI", "VOGi"))) if key in values for name in names]:
+        assert f"{name} {values['lvef' if name in ('LVEF', 'FEVG') else 'lavi']:.0f}" not in drawn
+    for name, value, limit in (("LVEF", values.get("lvef", 62.0), 50), ("LAVI", -values.get("lavi", 20.0), -34)):
+        assert (f"{name} (abnormal value in the stored report)" in drawn) is (value < limit)
+    if heads:
+        assert ("reduced LV systolic function" if heads is SEVERE else "enlargement") in drawn
+
+
+def test_an_earlier_report_with_another_difference_too_is_refused():
+    def changed(change):
+        stored = without_rows("2026-12-25.1", SEVERE, lvef=62.0)
+        assert NOT_VERIFIABLE["en"] in page({"result": stored})
+        change(stored["structuredReport"])
+        return page({"result": stored})
+
+    av = lambda report: next(section for section in report["sections"] if section["id"] == "av")
+    assert changed(lambda report: av(report)["measured"].pop(0)) == "refused"
+    assert changed(lambda report: av(report)["ai"].pop(0)) == "refused"
+    assert changed(lambda report: av(report)["notes"].append({"en": "LVEF 61 %", "fr": "FEVG 61 %"})) == "refused"
+    assert changed(lambda report: report.update(noAbnormality=not report["noAbnormality"])) == "refused"
+    assert changed(lambda report: report.update(thresholdsVersion=CFG["version"])) == "refused"
+
+
 def test_every_pressure_estimate_in_the_band_is_named_beside_its_row():
-    heads = every_head(rvsp=regression("rvsp", 55.6), pa_pressure=regression("pa_pressure", 58.0))
+    heads = every_head(pa_pressure=regression("pa_pressure", 58.0))
     for more in ({}, {"pulmonary_hypertension_grade": ordinal("pulmonary_hypertension_grade", 3)}):
         report = report_of({**heads, **more}, measured_values())
         rv = next(section for section in report["sections"] if section["id"] == "rv")
-        assert [row["key"] for row in rv["ai"] if row["flagged"]] == ["rvsp", "pa_pressure", *more]
-        assert len(rv["notes"]) == 1 and "55.6 mmHg" in rv["notes"][0]["en"] and "58.0 mmHg" in rv["notes"][0]["en"] and "58,0 mmHg" in rv["notes"][0]["fr"]
+        assert [row["key"] for row in rv["ai"] if row["flagged"]] == ["pa_pressure", *more]
+        assert len(rv["notes"]) == 1 and "58.0 mmHg" in rv["notes"][0]["en"] and "58,0 mmHg" in rv["notes"][0]["fr"]
         assert bool(next(section["notes"] for section in report["sections"] if section["id"] == "tv")) is bool(more)
-    for key in ("rvsp", "pa_pressure"):
+    for key in ("pa_pressure",):
         report = report_of(every_head(**{key: regression(key, 46.0)}))
         assert report["noAbnormality"] is False and [row["key"] for s in report["sections"] for row in s["ai"] if row["flagged"]] == [key]
 
@@ -612,7 +696,7 @@ def test_a_prediction_page_that_cannot_be_drawn_says_not_assessed(monkeypatch):
 # One abnormal output of the model, and the measurement that would overrule it.
 OVERRULED = {"lv_enlargement_grade": 3, "lvh_grade": 4, "lv_systolic_dysfunction_grade": 3, "ejection_fraction": 25.0, "lv_diastolic_dysfunction_grade": 3,
              "rv_systolic_dysfunction": True, "la_enlargement_grade": 3, "elevated_ra_pressure": True, "aortic_stenosis_classification": True,
-             "pulmonary_hypertension_grade": 4, "ascending_aorta_dilation": True, "rvsp": 58.0, "aortic_stenosis_grade": 3}
+             "pulmonary_hypertension_grade": 4, "ascending_aorta_dilation": True, "pa_pressure": 58.0, "aortic_stenosis_grade": 3}
 
 
 @pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
@@ -622,7 +706,7 @@ def test_property_a_stored_report_that_claims_measurements_it_does_not_show(vers
     with only a part of the rows neither."""
     problems, count = [], 0
     for key, level in OVERRULED.items():
-        if version != CFG["version"] and key in ("rvsp", "aortic_stenosis_grade"):
+        if version != CFG["version"] and key in ("pa_pressure", "aortic_stenosis_grade"):
             continue  # highlighted today only: ``as_version`` cannot make their earlier report
         heads = every_head(**{key: ordinal(key, level) if key in GRADES else regression(key, level) if key in UNITS else classification(key, True)})
         alone, both = (as_version(answer(sr, heads), version) for sr in (None, measured_values()))

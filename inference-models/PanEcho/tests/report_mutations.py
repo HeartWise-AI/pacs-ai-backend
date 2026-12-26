@@ -98,10 +98,11 @@ def mixed(value, twin, fields):
 
 def as_earlier(stored, version):
     """A stored EchoAlign answer without a highlight as 0.1.11 or 0.1.12 wrote it: a measured row did not have the source of
-    its measurement, and the French texts had no space before the colon of a value."""
+    its measurement, the ``rvsp`` row had an error band and no note, and the French texts had no space before the colon of a value."""
     known = {"label", "labelFr", "site", "measurement", "value", "unit", "display", "derived"}
     report = stored["structuredReport"]
-    sections = [{**section, "measured": [{key: part for key, part in row.items() if key in known} for row in section["measured"]]}
+    sections = [{**section, "measured": [{key: part for key, part in row.items() if key in known} for row in section["measured"]],
+                 "ai": [{**{key: part for key, part in row.items() if key != "detail"}, "band": 26.5} if row["key"] == "rvsp" else row for row in section["ai"]]}
                 for section in report["sections"]]
     stored = {**stored, "structuredReport": {**report, "thresholdsVersion": version, "sections": sections}}
     return json.loads(json.dumps(stored, ensure_ascii=False).replace("estimation IA : ", "estimation IA: ").replace("(mesuré : ", "(mesuré: "))

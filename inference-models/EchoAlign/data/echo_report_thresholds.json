@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.5",
+  "version": "2026-12-25.6",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -223,7 +223,7 @@
       "unspecified"
     ],
     "withoutSite": {
-      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.5; before, they had no row).",
+      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.6; before, they had no row).",
       "lvef": "lv",
       "laviReported": "atria"
     }
@@ -2567,7 +2567,6 @@
           "Right ventricular (RV) systolic pressure"
         ],
         "EchoAlign": [
-          "rvsp",
           "pa_pressure"
         ]
       }
@@ -2616,6 +2615,17 @@
             "class": "Moderately|Severely Dilated",
             "en": "moderate or severe dilation",
             "fr": "dilatation modérée ou sévère"
+          }
+        }
+      }
+    },
+    "notAnEstimate": {
+      "comment": "Outputs whose row says that they are no estimate. Never highlighted, no error band, in no rule. The EchoAlign rvsp head gives about 50.6 mmHg for any input: README, 'Known limits'.",
+      "outputs": {
+        "EchoAlign": {
+          "rvsp": {
+            "en": "this output varies little between exams; do not read it as a pressure estimate",
+            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"
           }
         }
       }
@@ -2752,6 +2762,14 @@
     "valueColon": {
       "en": ": ",
       "fr": " : "
+    },
+    "measuredNotVerifiable": {
+      "en": "measured values not verifiable in this stored report",
+      "fr": "valeurs mesurées non vérifiables dans ce rapport enregistré"
+    },
+    "storedAbnormal": {
+      "en": "abnormal value in the stored report",
+      "fr": "valeur anormale dans le rapport enregistré"
     }
   },
   "aiDisplay": {

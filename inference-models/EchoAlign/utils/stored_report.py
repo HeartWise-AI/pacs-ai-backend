@@ -5,8 +5,10 @@ the rows of its report. ``rebuilt`` reads the outputs of the model (``echo_repor
 builds the report again with the wording of its version, and draws it only when it is equal to the stored one. So no
 sentence, flag or percentage of a stored report is drawn because it is stored.
 
-A measured value comes from a measured row with its number, unit and source, never from a sentence. A report that rests on
-a value that it does not show is not drawn."""
+A measured value comes from a measured row with its number, unit and source, never from a sentence. Up to 0.1.12 an ejection
+fraction or LAVI without a site was graded and had no row. When that is all that a report of that time has more than its
+numbers give, it is drawn without that value and says so (``_without_row``); it is never drawn as normal. Every other report
+that rests on a value that it does not show is not drawn."""
 
 import itertools
 import json
@@ -34,7 +36,7 @@ def _sections_rows(report: Mapping[str, Any]) -> Tuple[List[Mapping[str, Any]], 
     return plain, [row for row in rows if row.get("derived")]
 
 
-# --------------------------------------------------------------------------- since thresholds 2026-12-25.5
+# --------------------------------------------------------------------------- since thresholds 2026-12-25.6
 
 
 def _measured(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -144,13 +146,15 @@ def _computed(rows: List[Mapping[str, Any]], metrics: Mapping[str, Any], cfg: Ma
     return computed
 
 
-def _earlier_measured(report: Mapping[str, Any], sex: Optional[str], cfg: Mapping[str, Any], by_code: Iterable[str]
-                      ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
-    """(measurements, summary and grade; findings; rows). ``by_code``: the codes whose measurements have another name here."""
+def _earlier_measured(report: Mapping[str, Any], sex: Optional[str], cfg: Mapping[str, Any], by_code: Iterable[str],
+                      without_row: Iterable[Mapping[str, Any]] = ()) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
+    """(measurements, summary and grade; findings; rows). ``by_code``: the codes whose measurements have another name here.
+    ``without_row``: the measurements to suppose beside the rows."""
     plain, derived = _sections_rows(report)
     entries = [_earlier_entry(row) for row in plain]
     for entry in entries:
         entry.update({"code": code for code in _possible_codes(entry, cfg) if code in by_code})
+    entries += [dict(entry) for entry in without_row]
     if er._sort_out(entries, cfg, [])[1]:
         raise ValueError("a measured value that cannot be true")
     lines = " ".join([item["text"]["en"] for item in report["conclusion"] if item["source"] == "measured"]
@@ -184,7 +188,7 @@ def _earlier_measured(report: Mapping[str, Any], sex: Optional[str], cfg: Mappin
     metrics = er.measured_metrics(measured, cfg)
     metrics.update(_computed(derived, metrics, cfg))
     rows: Dict[str, List[Dict[str, Any]]] = {}
-    for entry in entries:
+    for entry in entries[:len(plain)]:
         rows.setdefault(er.route_sr_measurement(entry, cfg), []).append({
             **{key: entry[key] for key in ("label", "site", "measurement", "value", "unit")},
             "display": er.format_value(entry["value"], entry["unit"], er._digits_for(entry["unit"]))})
@@ -216,11 +220,52 @@ def _codes_with_another_name(report: Mapping[str, Any], cfg: Mapping[str, Any]) 
     return list(dict.fromkeys([tuple(possible), (), *parts]))
 
 
+# The graded values that the reports of that time had no row for when the SR gave no site: (metric, name, unit, a normal value).
+_NO_ROW = (("lvef", "Left Ventricular Ejection Fraction", "%", 60.0), ("laviReported", "Left Atrial End Systolic Volume Index", "mL/m²", 20.0))
+
+
+_TRIES = 200  # a real report needs a few; a damaged one must not keep the service busy
+
+
+def _without_row(report: Mapping[str, Any], sex: Optional[str], cfg: Mapping[str, Any]) -> Iterable[Tuple[List[Dict[str, Any]], List[Dict[str, str]]]]:
+    """What the measurements without a row can have been, the fewest first: (them, how the page names them). The numbers are
+    those that the lines name, else a normal one, which no line names. They only serve to see whether the rest of the
+    report is right: no page shows them."""
+    texts = [item["text"]["en"] for item in report["conclusion"] if item["source"] == "measured"]
+    texts += [note["en"] for section in report["sections"] for note in section["notes"]]
+    options = []
+    for name, measurement, unit, normal in _NO_ROW:
+        spec = cfg["metrics"][name]
+        found = {match.groups() for text in texts for match in re.finditer(
+            rf"(?<![\w-]){re.escape(spec['label']['en'])} (\d+(?:\.\d+)?) {re.escape(unit)}(?: \(([^()]*)\))?", text)}
+        each: List[Any] = [None]
+        for value, method in [(None, None), *sorted(found, key=str)]:
+            number = normal if value is None else float(value)
+            entry = {"site": "Unspecified", "measurement": measurement, "value": number, "unit": unit, "label": measurement,
+                     "methods": [method, None] if method else [None], "method": method or "", "mode": "", "cardiacPhase": None, "flowDirection": None}
+            rule = next(rule for rule in cfg["measuredRules"] if rule["metric"] in (name, "lavi" if name == "laviReported" else name))
+            abnormal = er.grade_value(rule, number, sex, spec.get("digits")) > 0
+            named = None if value is None else {lang: spec["label"][lang] + (f" ({cfg['strings']['storedAbnormal'][lang]})" if abnormal else "")
+                                                for lang in ("en", "fr")}
+            each.append((entry, named))
+        options.append(each)
+    for chosen in sorted(itertools.product(*options), key=lambda pair: sum(part is not None for part in pair)):
+        supposed = [part for part in chosen if part is not None]
+        if supposed:
+            yield [entry for entry, _name in supposed], [name for _entry, name in supposed if name]
+
+
+def _not_verifiable(names: List[Mapping[str, str]], strings: Mapping[str, Any]) -> Dict[str, str]:
+    return {lang: strings["measuredNotVerifiable"][lang] + (strings["valueColon"][lang] + ", ".join(name[lang] for name in names) if names else "")
+            for lang in ("en", "fr")}
+
+
 # ---------------------------------------------------------------------------
 
 
 def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any]) -> Dict[str, Any]:
-    """The report of ``result``, equal to the stored one, or ValueError."""
+    """The report of ``result``, or ValueError: equal to the stored one, or for a report up to 0.1.12 that rests on a value
+    that had no row, the one without it."""
     cfg = er.load_config()
     version, sex = report.get("thresholdsVersion"), report.get("sex")
     if version not in (*EARLIER, cfg["version"]) or sex not in (None, "male", "female"):
@@ -231,27 +276,47 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any]) -> Dict[str, A
     # What could not be read then is not stored, only that it was so.
     missing = f"{(report.get('incompleteText') or {}).get('en')}"
     lost = [key for key in ("measuredNotRead", "measuredPartlyNotRead") if cfg["strings"][key]["en"] in missing]
-    if version in EARLIER:
+    earlier = version in EARLIER
+    strings = cfg["strings"]
+
+    def made(measured, findings, rows, **more) -> Dict[str, Any]:
+        again = er.assemble(er.MODEL_ECHOALIGN, er.Reading(read, measured, skip, ai_unread, lost, impossible), findings, rows, sex, cfg,
+                            overruled_is_normal=earlier, **more)
+        return {**json.loads(json.dumps(again)), "thresholdsVersion": version}
+
+    if earlier:
         cfg = er.earlier_config(cfg)
-        found = (_earlier_measured(report, sex, cfg, codes) for codes in _codes_with_another_name(report, cfg))
+        codes = _codes_with_another_name(report, cfg)
+        found = (_earlier_measured(report, sex, cfg, names) for names in codes)
     else:
         measured, left_out = _measured(report, cfg)
         impossible = [*left_out, *impossible]
         found = iter([(measured, er.measured_findings(measured, sex, cfg), er._measured_rows(measured, cfg))])
     parts: List[str] = []
-    for measured, findings, rows in found:
-        again = er.assemble(er.MODEL_ECHOALIGN, er.Reading(read, measured, skip, ai_unread, lost, impossible), findings, rows, sex, cfg,
-                            overruled_is_normal=version in EARLIER)
-        again = {**json.loads(json.dumps(again)), "thresholdsVersion": version}
+    for values in found:
+        again = made(*values)
         if again == report:
             break
         parts = parts or sorted(key for key in {*again, *report} if again.get(key) != report.get(key))
     else:
-        raise ValueError(f"{', '.join(parts)} differ from its numbers")
-    problem = er.contradiction(again, cfg, overruled_is_normal=version in EARLIER)
+        tries = itertools.islice(((names, *more) for names in codes for more in _without_row(report, sex, cfg)), _TRIES if earlier else 0)
+        again = next((made(*_earlier_measured(report, sex, cfg, names), not_verifiable=_not_verifiable(said, strings))
+                      for names, supposed, said in tries if _is_with(report, made, sex, cfg, names, supposed)), None)
+        if again is None:
+            raise ValueError(f"{', '.join(parts)} differ from its numbers")
+    problem = er.contradiction(again, cfg, overruled_is_normal=earlier)
     if problem:
         raise ValueError(problem)
     return again
+
+
+def _is_with(report: Mapping[str, Any], made: Any, sex: Optional[str], cfg: Mapping[str, Any], names: Iterable[str],
+             supposed: List[Dict[str, Any]]) -> bool:
+    """Whether the stored report is right with these measurements beside its rows."""
+    try:
+        return made(*_earlier_measured(report, sex, cfg, names, supposed)) == report
+    except ValueError:
+        return False
 
 
 def rebuilt_not_assessed(result: Mapping[str, Any], failed: Any) -> Dict[str, Any]:

@@ -683,7 +683,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.5",
+                    "thresholdsVersion": "2026-12-25.6",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
@@ -820,9 +820,13 @@
                             },
                             "value": 20.0,
                             "unit": "mmHg",
-                            "band": 26.5,
+                            "band": null,
                             "display": "20.0 mmHg",
-                            "flagged": false
+                            "flagged": false,
+                            "detail": {
+                              "en": "this output varies little between exams; do not read it as a pressure estimate",
+                              "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"
+                            }
                           },
                           {
                             "key": "pa_pressure",

@@ -1162,6 +1162,9 @@ def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[s
             "key": key, "kind": "regression", "concept": band["concept"], "structure": band["structure"], "value": value,
             "unit": spec["unit"], "digits": band["digits"], "band": spec.get("band"), "noNoteWith": band["noNoteWith"],
             "text": {"en": f"{spec['en']} {band['en']}", "fr": f"{spec['fr']} : {band['fr']}"}}}
+    for key, text in cfg["aiHighlights"]["notAnEstimate"]["outputs"].get(family, {}).items():
+        if key in heads:
+            out[key] = {"detail": {lang: text[lang] for lang in ("en", "fr")}, "band": None, "finding": None}
     for rule in cfg["aiRules"].get(family) or []:
         key, chances = rule["key"], predictions.get(rule["key"])
         spec = doubtful["outputs"].get(key)
@@ -1388,7 +1391,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.5).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.6).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 
@@ -1486,10 +1489,11 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
 
 def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_rows: Mapping[str, List[Dict[str, Any]]],
              sex_norm: Optional[str], cfg: Mapping[str, Any], overruled_is_normal: bool = False,
-             highlight: bool = True) -> Dict[str, Any]:
+             highlight: bool = True, not_verifiable: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """The report of what was read. ``highlight``: with ``aiHighlights``, which a report of an earlier version does not
     have. ``overruled_is_normal``: as before thresholds 2026-12-25.3, an abnormal AI result that
-    the measured values overrule, or a stenosis grade that the classifier does not call, does not change the sentence."""
+    the measured values overrule, or a stenosis grade that the classifier does not call, does not change the sentence. ``not_verifiable``: what a stored report
+    says of measured values that it does not show (EchoAlign ``stored_report``)."""
     result, measured, skip, ai_unread, measured_unread, impossible = reading
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     highlights = ai_highlights(family, result, cfg) if family and highlight and not overruled_is_normal else {}
@@ -1522,10 +1526,12 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
         if entry["measured"] or entry["ai"] or entry["notes"] or entry.get("measuredGrade") or entry.get("asScreening"):
             sections.append(entry)
     sources = {"measured": bool(m_findings), "ai": skip is None and bool(a_findings)}
-    has_measured = bool(m_findings or m_rows or any(s.get("measuredGrade") for s in sections))
+    has_measured = bool(m_findings or m_rows or not_verifiable or any(s.get("measuredGrade") for s in sections))
     not_read = [cfg["strings"][key] for key, value in (
         ("measuredNotRead", measured_unread and not has_measured), ("measuredPartlyNotRead", measured_unread and has_measured),
         ("aiNotRead", ai_unread or family and skip is None and not a_findings)) if value]
+    if not_verifiable:
+        not_read.append(not_verifiable)
     if impossible:
         not_read.append(_impossible_text(impossible, cfg))
     shown = not overruled_is_normal and any(_abnormal(section, cfg) for section in sections)

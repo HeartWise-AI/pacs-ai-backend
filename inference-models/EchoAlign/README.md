@@ -68,11 +68,11 @@ CardioAgent):
   report names it as not read. Sections, conclusion and notes are all built from what was read.
 - The last step checks the finished report (`contradiction`) and the finished page (`checked_page`): one that says "no
   abnormality" beside an abnormal row, a note, or something that was not read is not returned.
-- An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and the notes of the sections"
+- An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
   with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when the released
   grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
-- An RV systolic pressure of the AI at or above 46 mmHg (`rvsp`, `pa_pressure`), the lowest band that PanEcho `models/output_class_mapping.json`
+- A pulmonary artery pressure of the AI (`pa_pressure`) at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
   calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
   says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note (`aiHighlights.rvPressureBand`).
   The text is in the new optional field `detail` (EN, FR) of the AI row. Results of earlier versions are drawn without it.
@@ -81,6 +81,10 @@ CardioAgent):
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
   `sex` in the body counts only with `measured`.
+- Up to 0.1.12 an ejection fraction or LAVI without a site in the SR was graded and had no row in the report. When that is the
+  only difference, the page is drawn from the rest: "measured values not verifiable in this stored report", with the name of
+  the value when the stored report named it and "abnormal value in the stored report" when it was abnormal, never its number.
+  The AI findings that the value had overruled are listed again, and the page never says "no abnormality". Any other difference is 422.
 - A result of 0.1.10 or earlier whose stored conclusion has a measured finding, sent without `measured`, is drawn with
   "the measured values of the study were not read". Before 0.1.13 that finding was missing from the page without a word.
   A study that was not run is no longer called normal when no measured value was graded.
@@ -90,7 +94,16 @@ CardioAgent):
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.5** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Known limits: the `rvsp` output is not a usable pressure estimate. Measured on the released weights alone, without any exam:
+the output is an intercept of 50.6 mmHg plus 832 standardized features times weights whose norm is 0.75 mmHg. With 20,000 simulated
+inputs, 98 % of the outputs are between 48.9 and 52.3 mmHg (normally distributed features) or 47.6 and 53.6 mmHg (heavy tails), so
+99.9 % or more are 46 mmHg or higher whatever the exam. For comparison `pa_pressure` gives 33 ± 4 mmHg. This needs confirmation
+on real exams. Since 0.1.13 the row of `rvsp` says "this output varies little between exams; do not read it as a pressure
+estimate" (`aiHighlights.notAnEstimate`), has no error band, is never highlighted and changes nothing in the conclusion. The
+number stays in the JSON. By the same calculation `transaortic_peak_velocity` (2.76 ± 0.04 m/s) and `aortic_root_dimension`
+(4.09 ± 0.11 cm) also vary very little; their rows are not changed.
+
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.6** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, only `structuredReport.thresholdsVersion`
 and the foot of the page differ. No `sameOutputsAs`:
@@ -122,7 +135,7 @@ its check compares the whole JSON result and that field is in it.
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
 
-Possible values (since 2026-12-25.5, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+Possible values (since 2026-12-25.6, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
 left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
 optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
 rare patients.
@@ -180,8 +193,8 @@ rare patients.
 
 Since 0.1.13 a measured row stores the source of its measurement (`code`, `method`, `flowDirection`, `cardiacPhase`, `mode`, `view`,
 `summaryKeys`) and a computed row its `bodySurfaceArea`. A stored report is drawn only when its measured values are in its rows:
-nothing is read from its sentences. A report of 0.1.11 or 0.1.12 that rests on a value without a row (an ejection fraction or
-LAVI without a Finding Site in the SR) is answered with 422; since 0.1.13 such a value has a row.
+no value is taken from its sentences. Up to 0.1.12 an ejection fraction or LAVI without a Finding Site in the SR had no row: such a
+report is drawn as "measured values not verifiable in this stored report" (above); since 0.1.13 the value has a row.
 
 References:
 
