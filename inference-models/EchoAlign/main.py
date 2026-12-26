@@ -244,14 +244,17 @@ def _render_stored_result(payload) -> str:
     if not isinstance(predictions, dict) or not isinstance(predictions.get("keyHeads"), dict) \
             or not isinstance(predictions.get("summary"), dict):
         raise ResultError("result.predictions with summary and keyHeads is required")
+    if echo_report.foreign_outputs(echo_report.MODEL_ECHOALIGN, result, echo_report.load_config()):
+        raise ResultError("an output that is not of the model")
     stored = _stored_report(result)
     said = {"diagnosis": result["diagnosis"]} if "diagnosis" in result else {}
     if stored is None:
         report = result.get("structuredReport") or {}
         findings = report.get("conclusion") or []
         if measured is None and (not isinstance(findings, list) or any(
-                not isinstance(item, dict) or item.get("source") != "ai" for item in findings)):
-            measured = echo_report.MEASURED_NOT_READ  # its findings are in the stored report, their values are not here
+                not isinstance(item, dict) or item.get("source") != "ai" for item in findings)
+                or stored_report.shows_unexplained(report, echo_report.load_config())):
+            measured = echo_report.MEASURED_NOT_READ  # they are in the stored report, and this page does not show them
         # A study refused for its size by 0.1.11 or 0.1.12 has no report field either: only its sentence is of that time.
         earlier = not (predictions.get("skipReason") and measured is not None and "structuredReport" not in result)
         return CustomPredictionService.render_html(predictions, measured, payload.get("sex"), earlier_wording=earlier, earlier_rows=True, **said)

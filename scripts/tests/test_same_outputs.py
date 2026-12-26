@@ -244,7 +244,7 @@ class SameOutputsTests(unittest.TestCase):
 
     def test_a_model_without_a_replay_is_refused(self):
         with self.assertRaisesRegex(same_outputs.SameOutputsError, "no report-chain replay"):
-            same_outputs.compare_images(REPOSITORY_ROOT / "inference-models" / "PanEcho", OLD, NEW, BLOCK, "9.0.1",
+            same_outputs.compare_images(REPOSITORY_ROOT / "inference-models" / "CATH-EF", OLD, NEW, BLOCK, "9.0.1",
                                         WEIGHTS, self.docker.run)
 
     def test_identity_is_skipped_at_its_own_path_only(self):
