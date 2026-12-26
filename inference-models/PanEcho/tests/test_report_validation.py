@@ -923,3 +923,59 @@ def test_the_rules_of_the_sign_are_told_apart():
 
 def test_the_thresholds_version():
     assert CFG["version"] == "2026-12-25.13"
+
+
+# ------------------------------------------------------------------- the sign is judged in one way everywhere
+
+
+HIDDEN = [("Aortic Valve", "Volume Flow", "ml/s", {"code": "33878-0", "method": "Antegrade Doppler"}), ("Left Ventricle", "Other", "cm", {"mode": "Regurgitant PISA"}),
+          ("Left Ventricle", "Other", "cm", {"method": "Antegrade"}), ("Left Ventricle", "Other", "cm", {"view": "Antegrade view"}),
+          ("Left Ventricle", "Other", "cm", {"cardiacPhase": "Retrograde phase"})]
+
+
+@pytest.mark.parametrize("site,name,unit,more", HIDDEN)
+def test_a_zero_with_a_word_of_flow_in_its_method_is_not_normal(site, name, unit, more):
+    report = er.build_report("PanEcho", stored_result(), with_measurement_of(site, name, 0.0, unit, more))
+    assert report["noAbnormality"] is False and not er.reassures(report)
+    assert [item["name"]["en"] for item in report["uncertainValues"]] == [name] and "impossibleValues" not in report
+
+
+def test_property_a_measurement_and_its_row_are_judged_in_the_same_way():
+    """Every shown measurement is right, or is in one of the two lists; its row says the same as the measurement."""
+    import random
+    rng, flows = random.Random(11), ["Antegrade Flow", "Regurgitant Flow", "Antegrade", "Regurgitant PISA", "Retrograde", "Doppler", None, None]
+    names = [case[1] for case in [*WRONG_SIGN, *RIGHT_SIGN, *UNCERTAIN_SIGN]] + ["Other", "Volume Flow", "Mean Gradient", "Effective Orifice Area", "Antegrade Area"]
+    codes = [code for listed in CFG["plausibleRanges"]["sign"]["codes"].values() for code in listed] + ["00000-0"] * 100
+    units = [*CFG["plausibleRanges"]["units"], "cm2", "ml", "m2", "l/min", ""]
+    seen = {"impossible": 0, "uncertain": 0, None: 0}
+    for number in range(3000):
+        more = {key: rng.choice(flows) for key in ("method", "flowDirection", "cardiacPhase", "mode", "view")}
+        entry = {"site": rng.choice(["Aortic Valve", "Left Ventricle", "Mitral Valve", "Inferior Vena Cava", "Pulmonic Valve", "Pericardium"]),
+                 "measurement": rng.choice(names), "code": rng.choice(codes), "unit": rng.choice(units), "value": rng.choice([0.0, 0.0, 0.001, -0.5, 3.0]),
+                 **{key: text for key, text in more.items() if text}}
+        rows = [row for some in er._measured_rows({"measurements": [entry], "summary": {}}, CFG).values() for row in some if not row.get("derived")]
+        assert len(rows) == 1 and er.verdict(entry, CFG) == er.verdict(rows[0], CFG) and er._is_graded(entry, CFG) == er._is_graded(rows[0], CFG), entry
+        seen[er.verdict(entry, CFG)] += 1
+        if number % 10 or er._is_graded(entry, CFG) or er._unit_limit(entry, CFG) is None:
+            continue
+        for earlier in (False, True):
+            report = er.build_report("PanEcho", stored_result(), sr_result([dict(entry)]), None, earlier_rows=earlier)
+            listed = {key: [item["name"]["en"] for item in report.get(key, [])] for key in ("impossibleValues", "uncertainValues")}
+            said = er.verdict(entry, CFG)
+            assert listed == {"impossibleValues": [entry["measurement"]] * (said == "impossible"), "uncertainValues": [entry["measurement"]] * (said == "uncertain")}, entry
+            assert said is None or not er.reassures(report)
+    assert min(seen.values()) > 50
+
+
+@pytest.mark.parametrize("value", [-3.0, 0.0])
+@pytest.mark.parametrize("name,listed", [("Left Ventricle Internal Systolic Dimension", "impossibleValues"), ("Other", "uncertainValues")])
+def test_the_last_check_refuses_a_shown_value_that_no_list_names(monkeypatch, name, listed, value):
+    sr = with_measurement_of("Left Ventricle", name, value, "cm", {})
+    assert listed in er.build_report("PanEcho", stored_result(), sr)
+    good = er.build_report("PanEcho", stored_result(), sr_result([]))
+    good["sections"][0]["measured"] = er._measured_rows({"measurements": [sr["measurements"][-1]], "summary": {}}, CFG)["lv"]
+    assert "neither" in er.contradiction(good, CFG)
+    monkeypatch.setattr(er, "uncertain_values", lambda rows, cfg: [])
+    if listed == "uncertainValues":
+        with pytest.raises(ValueError, match="neither"):
+            er.build_report("PanEcho", stored_result(), sr)

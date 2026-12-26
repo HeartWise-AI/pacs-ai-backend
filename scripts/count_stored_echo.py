@@ -261,7 +261,7 @@ class Reader:
             return er.build_report(model, result, measured, sex, cfg)
         read, skip, unread = er._read_ai(model, result, cfg, impossible)
         # As /inference/render-report draws it: without a measured value that no patient can have, and with its name.
-        rows, wrong = self.stored.without_impossible(measured[2], cfg)
+        rows, wrong = self.stored.without_impossible(measured[2], cfg, stored.get("thresholdsVersion") in self.stored.EARLIER)
         impossible = [*self.left_out, *wrong, *impossible]
         report = er.assemble(model, er.Reading(read, measured[0], skip, unread, ["impossible"] if self.left_out or wrong else [], impossible),
                              measured[1], rows, sex, cfg)

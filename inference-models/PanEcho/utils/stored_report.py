@@ -87,7 +87,9 @@ def _impossible(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[
         quantity, value, unit = item["quantity"], er._number(item["value"]), item["unit"]
         if quantity is None:
             entry = {"measurement": item["name"]["en"], "unit": unit, "value": value, **{key: item[key] for key in er.VALUE_SOURCE if key in item}}
-            wrong = er.cannot_be_true(entry, cfg)
+            wrong = er.cannot_be_true(entry, cfg) and all(er._is_name(item[key]) for key in er.VALUE_SOURCE if key in item)
+            if "canBeNegative" not in cfg["plausibleRanges"]["sign"]:  # until 2026-12-25.12 the site was not stored
+                wrong = wrong and (er.route_sr_measurement(entry, cfg) is not None or er._is_graded(entry, cfg))
         else:
             wrong = not er._possible(quantity, value * float((cfg["metrics"].get(quantity) or {}).get("scale", 1.0)), cfg)
         if not wrong:
@@ -360,7 +362,7 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
     if before:
         beyond: List[Dict[str, Any]] = []
         now = er._read_ai(family, outputs, today, beyond)
-        rows, wrong = without_impossible(values[2], today)
+        rows, wrong = without_impossible(values[2], today, earlier)
         if wrong or er.uncertain_values(rows, today) or len(beyond) > sum(item["source"] == "ai" for item in impossible):
             # Right for its time, but it shows a value that no patient can have, or does not say that nothing explains one.
             read, skip, ai_unread = now
@@ -375,9 +377,13 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
     return again
 
 
-def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[str, Any]
+def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[str, Any], earlier: bool = False
                        ) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
-    """(the measured rows of an earlier report without the values that no patient can have, these values)."""
+    """(the measured rows of an earlier report without the values that no patient can have, these values). ``earlier``: rows
+    up to 0.1.12, which have the direction of the flow in their label only."""
+    if earlier:
+        rows = {section: [row if row.get("derived") else {**row, "flowDirection": _earlier_entry(row)["flowDirection"]} for row in some]
+                for section, some in rows.items()}
     wrong = [row for section in rows.values() for row in section if not row.get("derived") and er.shown_impossible(row, cfg)]
     kept = {section: [row for row in some if not any(row is other for other in wrong)] for section, some in rows.items()}
     return ({section: some for section, some in kept.items() if some},

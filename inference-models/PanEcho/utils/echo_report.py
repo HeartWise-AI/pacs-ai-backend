@@ -904,8 +904,8 @@ def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
         return "impossible" if kind else "uncertain"
     if kind == "absent":
         return None
-    # The rows up to 0.1.12 have the direction of the flow in their label only.
-    flow = f"{_folded(entry, 'flowDirection')} {_folded(entry, 'label')} {_folded(entry, 'measurement')}"
+    # Not the label: it has the method and the view too, and a measurement of the SR has none.
+    flow = f"{_folded(entry, 'flowDirection')} {_folded(entry, 'measurement')}"
     if not _has_unit(sign["alwaysPresent"], unit):
         if re.search("regurg|retrograd", flow) or not _has_unit(sign["onlyRegurgitant"], unit) and any(
                 re.search(sign["canBeZero"], _folded(entry, key)) for key in ("measurement", "site")):
@@ -1588,8 +1588,8 @@ ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view",
 
 def _measured_rows(measured: Optional[Mapping[str, Any]], cfg: Mapping[str, Any], earlier: bool = False) -> Dict[str, List[Dict[str, Any]]]:
     """The measured rows by section. Each has the number, unit and source of its measurement, so that a stored report can
-    be checked against its own rows. ``earlier``: as up to 0.1.12, without the source and without the graded values
-    that have no Finding Site."""
+    be checked against its own rows. ``earlier``: as up to 0.1.12, without the graded values that have no Finding
+    Site; ``build_report`` takes the source away after its last check."""
     rows: Dict[str, List[Dict[str, Any]]] = {}
     if not isinstance(measured, Mapping):
         return rows
@@ -1608,7 +1608,7 @@ def _measured_rows(measured: Optional[Mapping[str, Any]], cfg: Mapping[str, Any]
         rows.setdefault(section, []).append({
             "label": _measurement_label(entry), "site": entry.get("site"), "measurement": entry.get("measurement"),
             "value": value, "unit": unit, "display": format_value(value, unit, _digits_for(unit)),
-            **({} if earlier else {key: entry[key] for key in ROW_SOURCE if entry.get(key)}),
+            **{key: entry[key] for key in ROW_SOURCE if entry.get(key)},
         })
     metrics = measured_metrics(measured, cfg)
     area = _metric_from_measurements(cfg["metrics"]["bsa"], entries)
@@ -1682,6 +1682,10 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
     problem = contradiction(report, cfg, overruled_is_normal=earlier_wording)
     if problem:
         raise ValueError(problem)
+    if earlier_rows:
+        for row in (row for section in report["sections"] for row in section["measured"]):
+            for key in ROW_SOURCE:
+                row.pop(key, None)
     return report
 
 
@@ -1821,6 +1825,12 @@ def contradiction(report: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = 
     cfg = cfg or load_config()
     conclusion, skip, text = report["conclusion"], report.get("aiSkipped"), report.get("noAbnormalityText")
     sources, normal = report.get("conclusionSources"), report["noAbnormality"]
+    if report["thresholdsVersion"] == cfg["version"] and "codes" in cfg["plausibleRanges"]["sign"]:  # else its rules had no such lists
+        named = [*report.get("impossibleValues", []), *report.get("uncertainValues", [])]
+        for row in (row for section in report["sections"] for row in section["measured"]):
+            if (not row.get("derived") and verdict(row, cfg) and not _is_graded(row, cfg)
+                    and impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"], row) not in named):
+                return "a shown value that is neither possible nor named"
     if reassures({key: value for key, value in report.items() if key != "noAbnormalityText"}, cfg):
         return "words of a normal exam outside the conclusion"
     if sources is None:  # up to 0.1.10: the sentence is always there, and is drawn without a finding only
@@ -1976,10 +1986,14 @@ _NOT_USED = (
 
 def foreign_outputs(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
     """Whether a stored result has an output that this model does not have."""
+    predictions = result.get("predictions")
     if family == MODEL_ECHOALIGN:
-        return not set(_echoalign_heads(result)) <= {*_head_specs(cfg), *_NOT_USED}
-    known = {spec["key"] for spec in [*cfg["aiRules"][family], *cfg["aiDisplay"][family]]} | set(cfg["plausibleRanges"]["ai"][family])
-    return not {*(result.get("predictions") or {}), *_diagnosis_mapping(result.get("diagnosis"))} <= known
+        parts = [predictions.get(key) for key in ("allHeads", "keyHeads")] if isinstance(predictions, Mapping) else [predictions]
+        known = {*_head_specs(cfg), *_NOT_USED}
+    else:
+        parts = [predictions, result.get("binaryProbabilities"), _diagnosis_mapping(result.get("diagnosis"))]
+        known = {spec["key"] for spec in [*cfg["aiRules"][family], *cfg["aiDisplay"][family]]} | set(cfg["plausibleRanges"]["ai"][family])
+    return any(part is not None and not (isinstance(part, Mapping) and set(part) <= known) for part in parts)
 
 
 def check_names(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
@@ -1988,8 +2002,10 @@ def check_names(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) 
     if foreign_outputs(family, result, cfg):
         raise ValueError("an output that is not of the model")
     if family == MODEL_ECHOALIGN:
-        specs = _head_specs(cfg)
-        for key, head in _echoalign_heads(result).items():
+        specs, heads = _head_specs(cfg), _echoalign_heads(result)
+        if not heads and _read_skip(family, result, cfg)[0] is None:
+            raise ValueError("no output of the model")
+        for key, head in heads.items():
             grade = head.get("grade") if isinstance(head, Mapping) else None
             if grade is not None and grade not in (specs.get(key, {}).get("grades") or ()):
                 raise ValueError("an output that is not of the model")

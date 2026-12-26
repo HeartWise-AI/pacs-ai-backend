@@ -278,6 +278,14 @@ def test_a_stored_report_of_another_model_or_of_nothing_is_refused(measured):
         assert _post({"result": {**outputs, "structuredReport": report, "reportNotAssessed": None}})[0] == 422
 
 
+def test_a_stored_result_with_a_foreign_probability_is_refused():
+    good = as_stored()
+    assert _post({"result": good})[0] == 200 and er.foreign_outputs("PanEcho", good, CFG) is False
+    for change in ({"binaryProbabilities": {**good["binaryProbabilities"], "CAD": 0.99}}, {"binaryProbabilities": ["CAD"]}, {"predictions": 123}):
+        assert er.foreign_outputs("PanEcho", {**good, **change}, CFG) is True
+        assert _post({"result": {**good, **change}})[0] == 422
+
+
 SKIPS = {"NO_VIDEO_CLIPS": 0, "TEE_NOT_SUPPORTED": 12, "NO_STANDARD_TTE_VIEWS": 7}
 
 

@@ -1294,3 +1294,100 @@ def test_a_value_that_nothing_explains_cannot_be_moved_to_the_impossible_ones(si
         return page({"result": {**stored, "structuredReport": again}})
 
     assert changed(True, True, True) == changed(False, True, False) == changed(True, False, False) == changed(False, True, True) == "refused"
+
+
+# ------------------------------------------------------------------- the sign is judged in one way everywhere
+
+
+HIDDEN = [("Aortic Valve", "Volume Flow", "ml/s", {"code": "33878-0", "method": "Antegrade Doppler"}), ("Left Ventricle", "Other", "cm", {"mode": "Regurgitant PISA"}),
+          ("Left Ventricle", "Other", "cm", {"method": "Antegrade"}), ("Left Ventricle", "Other", "cm", {"view": "Antegrade view"}),
+          ("Left Ventricle", "Other", "cm", {"cardiacPhase": "Retrograde phase"})]
+
+
+@pytest.mark.parametrize("site,name,unit,more", HIDDEN)
+def test_a_zero_with_a_word_of_flow_in_its_method_is_not_normal(site, name, unit, more):
+    report = report_of(every_head(), with_measurement_of(site, name, 0.0, unit, more))
+    assert report["noAbnormality"] is False and not er.reassures(report)
+    assert [item["name"]["en"] for item in report["uncertainValues"]] == [name] and "impossibleValues" not in report
+
+
+def test_property_a_measurement_and_its_row_are_judged_in_the_same_way():
+    """Every shown measurement is right, or is in one of the two lists; its row says the same as the measurement."""
+    import random
+    rng, flows = random.Random(11), ["Antegrade Flow", "Regurgitant Flow", "Antegrade", "Regurgitant PISA", "Retrograde", "Doppler", None, None]
+    names = [case[1] for case in [*WRONG_SIGN, *RIGHT_SIGN, *UNCERTAIN_SIGN]] + ["Other", "Volume Flow", "Mean Gradient", "Effective Orifice Area", "Antegrade Area"]
+    codes = [code for listed in CFG["plausibleRanges"]["sign"]["codes"].values() for code in listed] + ["00000-0"] * 100
+    units = [*CFG["plausibleRanges"]["units"], "cm2", "ml", "m2", "l/min", ""]
+    seen = {"impossible": 0, "uncertain": 0, None: 0}
+    for number in range(3000):
+        more = {key: rng.choice(flows) for key in ("method", "flowDirection", "cardiacPhase", "mode", "view")}
+        entry = {"site": rng.choice(["Aortic Valve", "Left Ventricle", "Mitral Valve", "Inferior Vena Cava", "Pulmonic Valve", "Pericardium"]),
+                 "measurement": rng.choice(names), "code": rng.choice(codes), "unit": rng.choice(units), "value": rng.choice([0.0, 0.0, 0.001, -0.5, 3.0]),
+                 **{key: text for key, text in more.items() if text}}
+        rows = [row for some in er._measured_rows({"measurements": [entry], "summary": {}}, CFG).values() for row in some if not row.get("derived")]
+        assert len(rows) == 1 and er.verdict(entry, CFG) == er.verdict(rows[0], CFG) and er._is_graded(entry, CFG) == er._is_graded(rows[0], CFG), entry
+        seen[er.verdict(entry, CFG)] += 1
+        if number % 10 or er._is_graded(entry, CFG) or er._unit_limit(entry, CFG) is None:
+            continue
+        for earlier in (False, True):
+            report = er.build_report("EchoAlign", {"predictions": stored_predictions()}, sr_result([dict(entry)]), None, earlier_rows=earlier)
+            listed = {key: [item["name"]["en"] for item in report.get(key, [])] for key in ("impossibleValues", "uncertainValues")}
+            said = er.verdict(entry, CFG)
+            assert listed == {"impossibleValues": [entry["measurement"]] * (said == "impossible"), "uncertainValues": [entry["measurement"]] * (said == "uncertain")}, entry
+            assert said is None or not er.reassures(report)
+    assert min(seen.values()) > 50
+
+
+@pytest.mark.parametrize("value", [-3.0, 0.0])
+@pytest.mark.parametrize("name,listed", [("Left Ventricle Internal Systolic Dimension", "impossibleValues"), ("Other", "uncertainValues")])
+def test_the_last_check_refuses_a_shown_value_that_no_list_names(monkeypatch, name, listed, value):
+    sr = with_measurement_of("Left Ventricle", name, value, "cm", {})
+    assert listed in report_of(every_head(), sr)
+    good = er.build_report("EchoAlign", {"predictions": stored_predictions()}, sr_result([]))
+    good["sections"][0]["measured"] = er._measured_rows({"measurements": [sr["measurements"][-1]], "summary": {}}, CFG)["lv"]
+    assert "neither" in er.contradiction(good, CFG)
+    monkeypatch.setattr(er, "uncertain_values", lambda rows, cfg: [])
+    if listed == "uncertainValues":
+        with pytest.raises(ValueError, match="neither"):
+            er.build_report("EchoAlign", {"predictions": stored_predictions()}, sr)
+
+
+@pytest.mark.parametrize("version", BEFORE)
+@pytest.mark.parametrize("method", ["Antegrade Doppler", "Antegrade Flow"])
+def test_an_earlier_zero_flow_with_a_word_of_flow_is_not_drawn_as_normal(version, method):
+    stored = stored_by(version, "Aortic Valve", "Volume Flow", 0.0, "ml/s", f"Aortic Valve volume Flow ({method})")
+    if version == BEFORE[2]:  # 0.1.13 stored where the word is
+        row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == "Volume Flow")
+        row["flowDirection" if method == "Antegrade Flow" else "method"] = method
+    drawn = page({"result": stored})
+    assert drawn != "refused" and not reassuring(drawn) and "Volume Flow 0 mL/s" in drawn.replace("ml/s", "mL/s")
+
+
+def test_a_stored_result_with_a_foreign_copy_is_refused():
+    for change in ({"CAD": classification("lvh", True)}, None, ["x"]):
+        stored = answer()
+        assert reassuring(page({"result": stored}))
+        keys = stored["predictions"]["keyHeads"]
+        stored["predictions"]["keyHeads"] = {**keys, **change} if isinstance(change, dict) else change
+        assert page({"result": stored}) == "refused"
+        assert er.foreign_outputs("EchoAlign", stored, CFG) is (change is not None)
+
+
+def test_a_result_without_outputs_and_without_a_reason_is_refused():
+    failed = {"text": dict(er.NOT_ASSESSED), "aiFlagged": [], "complete": False}
+    for more in ({}, {"skipReason": "BOGUS"}):
+        assert page({"result": {"predictions": {"summary": {}, "keyHeads": {}, "allHeads": {}, **more}, "structuredReport": None, "reportNotAssessed": failed}}) == "refused"
+
+
+@pytest.mark.parametrize("change", [{"site": "Unspecified"}, {"site": "Patient"}, {"site": None}, {"site": 123}, {"site": ""}, {"code": 7}, {"code": ""}, {"flowDirection": ["x"]}, "site"])
+def test_an_impossible_value_that_no_report_names_is_refused(change):
+    stored = answer(with_measurement_of("Left Ventricle", "Heart Rate", 0.0, "1/min", {}))
+    assert page({"result": stored}) != "refused"
+    item = stored["structuredReport"]["impossibleValues"][0]
+    if change == "site":
+        del item["site"]
+    else:
+        item.update(change)
+    assert page({"result": stored}) == "refused"
+    with pytest.raises(ValueError, match="calls impossible"):
+        main.stored_report._impossible(stored["structuredReport"], CFG)
