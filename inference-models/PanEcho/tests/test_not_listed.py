@@ -68,6 +68,8 @@ def classes(key, name):
 REDUCED = {SYSTOLIC: classes(SYSTOLIC, "Mildly Decreased")}
 VERY_REDUCED = {SYSTOLIC: classes(SYSTOLIC, "Moderately|Severely Decreased")}
 DILATED = {SIZE: classes(SIZE, "Moderately|Severely Increased")}
+NAMES_WORSE = {SYSTOLIC: [{"Mildly Decreased": 0.55, "Moderately|Severely Decreased": 0.2}.get(one, 0.25) for one in next(
+    rule for rule in CFG["aiRules"]["PanEcho"] if rule["key"] == SYSTOLIC)["classes"]]}
 DOUBTFUL = [{"Normal|Hyperdynamic": 0.45, "Mildly Decreased": 0.4}.get(one, 0.15) for one in next(
     rule for rule in CFG["aiRules"]["PanEcho"] if rule["key"] == SYSTOLIC)["classes"]]
 # (the abnormal AI outputs, the measured values that are not normal, whether the sentence is said).
@@ -77,6 +79,14 @@ CASES = {
     "a second output, a milder grade": ({**VERY_REDUCED, EF: 45.0}, None, False),
     "a second output, a worse grade": ({**REDUCED, EF: 25.0}, None, True),
     "a second output, another abnormality": ({"LV diastolic function": classes("LV diastolic function", "Moderate|Severe"), "E/e' ratio": 18.0}, None, True),
+    "a mild class whose text names worse, and a severe number": ({**NAMES_WORSE, EF: 25.0}, None, True),
+    "a mild class whose text names worse, and a moderate number": ({**NAMES_WORSE, EF: 35.0}, None, True),
+    "a mild class whose text names worse, and a mild number": ({**NAMES_WORSE, EF: 45.0}, None, False),
+    "a mild class whose text names worse, alone": (NAMES_WORSE, None, False),
+    "a mild class whose text names worse, beside a mild measured line": (NAMES_WORSE, {"lvef": 45.0}, True),
+    "a mild class whose text names worse, beside a moderate measured line": (NAMES_WORSE, {"lvef": 35.0}, False),
+    "a number above the normal range beside a reduced function": ({**REDUCED, EF: 75.0}, None, True),
+    "a number above the normal range beside a reduced measured value": ({EF: 75.0}, {"lvef": 35.0}, True),
     "TAPSE beside the RV systolic function": ({"RV systolic function": 0.01, TAPSE: 1.1}, None, False),
     "a measured line, the same grade": ({EF: 25.0}, {"lvef": 26.0}, False),
     "a measured line, a worse grade than the AI": ({EF: 45.0}, {"lvef": 26.0}, False),
@@ -112,6 +122,42 @@ def test_the_sentence_is_said_only_for_a_row_that_no_line_represents(name):
     concepts = [item["concept"] for item in report["conclusion"]]
     assert (er.NOT_LISTED in concepts or report["noAbnormalityText"] == NOT_LISTED) is said
     assert er.NOT_LISTED not in concepts[:-1] and (concepts or said)
+
+
+GLS = "Global longitudinal strain"
+# Around every cut, as displayed: (output, value, the lowest grade of a line that represents its row).
+BOUNDARIES = [(RVSP, value, grade) for value, grade in (
+    (35.04, 1), (35.5, 1), (45.0, 1), (45.94, 1), (45.95, 2), (45.96, 2), (45.99, 2), (46.0, 2), (60.0, 2), (60.04, 2), (60.5, 2), (60.94, 2),
+    (60.96, 3), (61.0, 3), (90.0, 3))] + [(GLS, value, grade) for value, grade in (
+        (15.95, 1), (15.0, 1), (14.0, 1), (13.96, 1), (13.94, 2), (13.9, 2), (10.0, 2), (9.96, 2), (9.94, 3), (9.9, 3), (5.0, 3))]
+
+
+@pytest.mark.parametrize("key,value,grade", BOUNDARIES)
+def test_the_grade_of_a_number_has_no_gap(key, value, grade):
+    assert er.number_grade(key, value, CFG) == grade
+    if key == RVSP:
+        for gradient, line in ((40.0, 1), (55.0, 2)):
+            for measured, changed in ((measured_values(tr=gradient), {}), (None, {"Tricuspid valve peak gradient": gradient})):
+                report = report_of(measured, **{key: value}, **changed)
+                assert (er.NOT_LISTED in [item["concept"] for item in report["conclusion"]]) is (grade > line)
+
+
+def test_the_grade_of_a_number_never_falls_when_the_number_gets_worse():
+    """In steps of 0.01 over the whole range of every highlighted number; 1 where only the class of the model says it."""
+    for key, first, last in ((RVSP, 0, 200), (GLS, 40, 0), (EF, 72, 0), (TAPSE, 5, 0), ("RV systolic excursion velocity (RV S')", 40, 0),
+                             ("E/e' ratio", 0, 60), ("Tricuspid valve peak gradient", 0, 200)):
+        step = 1 if last > first else -1
+        found = [er.number_grade(key, value / 100, CFG) for value in range(first * 100, last * 100 + step, step)]
+        assert found == sorted(found) and min(found) == 1, key
+        shown = {}
+        for value, grade in zip(range(first * 100, last * 100 + step, step), found):
+            assert shown.setdefault(f"{value / 100:.1f}", grade) == grade, (key, value)  # one grade for one displayed number
+    # The classes that the model writes have the same grades.
+    grades = {"Mildly": 1, "Mild": 1, "Moderately": 2, "Moderate": 2, "Severely": 3, "Severe": 3}
+    for key in (RVSP, GLS):
+        for word in CFG["numberTexts"][key]["words"]:
+            if word["word"].split()[0] in grades:
+                assert {er.number_grade(key, word[edge], CFG) for edge in ("min", "max") if edge in word} == {grades[word["word"].split()[0]]}
 
 
 def test_every_output_and_rule_has_a_grade():
@@ -222,6 +268,14 @@ def test_a_result_without_a_report_says_that_nothing_was_assessed():
     result["reportNotAssessed"] = json.loads(json.dumps(er.not_assessed("PanEcho", result, None)))
     status, page = _post({"result": result})
     assert status == 200 and er.NOT_ASSESSED["en"] in page and "No significant" not in page
+
+
+@pytest.mark.parametrize("measured", [None, measured_values()], ids=["no SR", "SR"])
+def test_a_stored_report_of_another_model_or_of_nothing_is_refused(measured):
+    for predictions in ({"CAD": 0.9}, *([] if measured else [{}])):
+        outputs = {"predictions": predictions, "diagnosis": "{}"}
+        report = json.loads(json.dumps(er.build_report("PanEcho", outputs, measured)))
+        assert _post({"result": {**outputs, "structuredReport": report, "reportNotAssessed": None}})[0] == 422
 
 
 SKIPS = {"NO_VIDEO_CLIPS": 0, "TEE_NOT_SUPPORTED": 12, "NO_STANDARD_TTE_VIEWS": 7}

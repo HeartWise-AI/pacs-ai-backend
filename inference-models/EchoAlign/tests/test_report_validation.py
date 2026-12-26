@@ -14,7 +14,7 @@ import tracemalloc
 import pytest
 
 import main
-from invented_heads import (CFG, CUTS, GRADES, KEY_HEADS, UNITS, classification, diagnosis_of, every_head, ordinal, predictions_of,
+from invented_heads import (CFG, CUTS, GRADES, KEY_HEADS, NOT_USED, UNITS, classification, diagnosis_of, every_head, ordinal, predictions_of,
                             regression, released, stored_predictions)
 from logic import CustomPredictionService
 from report_mutations import (ABNORMAL, MISSING, as_earlier, at, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,
@@ -23,7 +23,7 @@ from utils import echo_report as er
 
 RULES = {rule["key"]: rule for rule in CFG["aiRules"]["EchoAlign"]}
 NOT_READ = "Not assessed: some AI results could not be read"
-USED = [key for key in every_head() if key != "heart_failure"]
+USED = [key for key in every_head() if key not in NOT_USED]
 # What each number is an estimate of, written here again (plausibleRanges.ai).
 QUANTITIES = {"ejection_fraction": "lvef", "rvsp": "rvsp", "pa_pressure": "paPressure", "lavi": "laviReported", "transaortic_mean_gradient": "avMeanGradient",
               "transaortic_peak_gradient": "avPeakGradient", "transaortic_peak_velocity": "avVmax", "aortic_root_dimension": "aorticRoot"}
@@ -71,8 +71,11 @@ def ai_is_normal(result, consistent_only=False):
                     return False
             if set(head) != set(again[key]):
                 return False
-        whole = predictions_of({**again, "heart_failure": classification("heart_failure")})
+        whole = predictions_of({**again, **{key: classification(key) for key in NOT_USED}})
         stored = {key: value for key, value in result["predictions"].items() if key in ("summary", "keyHeads")}
+        for copies in (stored, whole):  # an output that the report does not use says nothing about it
+            if isinstance(copies.get("keyHeads"), dict):
+                copies["keyHeads"] = {key: head for key, head in copies["keyHeads"].items() if key not in NOT_USED}
         clips = result["predictions"].get("clipsUsed", 1)
         return (all(leaves_agree(heads[key], again[key]) for key in USED) and leaves_agree(stored, whole)
                 and all(key in heads for key in stored.get("keyHeads", {}) if key in USED)
@@ -1006,7 +1009,10 @@ def test_a_stored_report_with_such_a_value_is_drawn_as_it_was_stored(site, name,
     assert f"impossible value left out: {name}" in drawn and "valeur impossible écartée" in drawn and not reassuring(drawn)
     for change in ({"value": 3.0}, {"name": {"en": "Peak Strain", "fr": "Peak Strain"}, "value": -3.0, "unit": "%"}):
         changed = copy.deepcopy(stored)
-        changed["structuredReport"]["impossibleValues"][0].update(change)
+        item = changed["structuredReport"]["impossibleValues"][0]
+        item.update(change)
+        if "name" in change:
+            item.pop("code", None)  # it says what the value is, whatever the name
         assert page({"result": changed}) == "refused"
         # Refused for the value itself, before its text is compared.
         with pytest.raises(ValueError, match="calls impossible"):
@@ -1095,7 +1101,7 @@ def test_a_value_whose_sign_nothing_explains_is_shown_and_the_exam_is_not_called
     report = report_of(every_head(), with_measurement_of(site, name, value, unit, more))
     assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
     assert report["noAbnormality"] is False and "impossibleValues" not in report and not er.reassures(report)
-    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name)]
+    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name, {"site": site, "code": "00000-0", **more})]
     shown = f"{name} {value:.4g} {er._unit_display(unit)}"
     assert report["noAbnormalityText"]["en"] == f"Not assessed: negative or zero value not verified: {shown}"
     assert report["noAbnormalityText"]["fr"] == f"Non évalué : valeur négative ou nulle non vérifiée : {shown}"
@@ -1180,3 +1186,111 @@ def test_a_list_of_findings_with_a_name_that_is_not_of_the_model_is_refused(head
     result["predictions"] = {**result["predictions"], "allHeads": heads}
     result["reportNotAssessed"] = {"text": er.NOT_ASSESSED, "aiFlagged": er._flagged_without_thresholds("EchoAlign", result), "complete": False}
     assert result["reportNotAssessed"]["aiFlagged"] and page({"result": result}) == "refused"
+
+
+# ------------------------------------------------------------------- a stored result whose report could not be made
+
+
+FIXTURES = __import__("pathlib").Path(__file__).parent / "fixtures"
+
+
+def without_a_report(result):
+    """The stored result when ``structured_report`` gave none (logic._handle_json_output)."""
+    result = {**copy.deepcopy(result), "structuredReport": None}
+    return {**result, "reportNotAssessed": json.loads(json.dumps(er.not_assessed("EchoAlign", {"predictions": result["predictions"]})))}
+
+
+def test_the_invented_result_has_the_outputs_of_the_release():
+    import logic
+    assert len(every_head()) == 53 and list(KEY_HEADS) == logic.KEY_HEADS
+
+
+@pytest.mark.parametrize("normal", [True, False])
+def test_a_result_with_every_output_of_the_release_and_no_report_is_drawn(normal):
+    stored = without_a_report(answer(normal=normal))
+    drawn = page({"result": stored})
+    assert er.NOT_ASSESSED["en"] in drawn and not reassuring(drawn) and ("Mitral stenosis" in drawn) is not normal
+    for key, head in (("CAD", classification("lvh")), ("lvh", {**classification("lvh"), "grade": "severe"})):
+        changed = copy.deepcopy(stored)
+        changed["predictions"]["allHeads"][key] = head
+        assert page({"result": changed}) == "refused"
+
+
+@pytest.mark.parametrize("version", ["0.1.10", "0.1.11", "0.1.12", "0.1.13"])
+def test_a_result_of_every_version_without_a_report_is_drawn(version):
+    """0.1.10 has the shape of 0.1.6 to 0.1.9: no reportNotAssessed; its page is made from the outputs."""
+    for case in json.loads((FIXTURES / f"stored_reports_{version}.json").read_text(encoding="utf-8")):
+        result = copy.deepcopy(case["result"] if "result" in case else case["payload"]["result"])
+        heads = result["predictions"].get("allHeads")
+        if heads:  # the fixtures were written without these outputs, which every release stores
+            heads.update({key: classification(key) for key in NOT_USED if key not in heads})
+            result["predictions"]["keyHeads"] = {key: copy.deepcopy(heads[key]) for key in KEY_HEADS}
+        if result.get("reportNotAssessed"):
+            assert er.NOT_ASSESSED["en"] in page({"result": result}), case["name"]
+        if version == "0.1.10":
+            result.pop("structuredReport", None)
+            assert page({"result": result}) != "refused", case["name"]
+        else:
+            drawn = page({"result": without_a_report(result)})
+            assert er.NOT_ASSESSED["en"] in drawn and not reassuring(drawn), case["name"]
+
+
+@pytest.mark.parametrize("measured", [None, measured_values()], ids=["no SR", "SR"])
+def test_a_stored_report_of_another_model_or_of_nothing_is_refused(measured):
+    foreign = {"keyHeads": {}, "summary": {}, "allHeads": {"CAD": {"type": "classification", "called": True}}}
+    report = json.loads(json.dumps(er.build_report("EchoAlign", {"predictions": foreign}, measured)))
+    assert page({"result": {"predictions": foreign, "structuredReport": report, "reportNotAssessed": None}}) == "refused"
+    empty = {"keyHeads": {}, "summary": {}, "allHeads": {}}
+    report = json.loads(json.dumps(er.build_report("EchoAlign", {"predictions": empty}, None)))
+    assert page({"result": {"predictions": empty, "structuredReport": report, "reportNotAssessed": None}}) == "refused"
+
+
+# ------------------------------------------------------------------- what decided that a shown value is impossible
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", [
+    ("Right Ventricle", "Variation de surface VD", 0.0, "%", {"code": "79936-1"}), ("Right Ventricle", "RV Area Change", 0.0, "%", {"code": "79936-1"}),
+    ("Aortic Valve", "Volume Flow", 0.0, "ml/s", {"flowDirection": "Antegrade Flow"}),
+    ("Right Ventricle", "Other", -5.0, "unknown", {"code": "79936-1"})])  # its unit has no limit, and it is impossible all the same
+def test_a_report_with_an_impossible_value_has_what_decided_it_and_is_drawn(site, name, value, unit, more):
+    stored = answer(with_measurement_of(site, name, value, unit, more))
+    item = stored["structuredReport"]["impossibleValues"][0]
+    if item["quantity"] is None:
+        assert item["site"] == site and {key: item[key] for key in more} == more
+    drawn = page({"result": stored})
+    assert "impossible value left out" in drawn and not reassuring(drawn)
+    if item["quantity"] is None and verdict_without(item, more) != "impossible":
+        for key in more:
+            changed = copy.deepcopy(stored)
+            del changed["structuredReport"]["impossibleValues"][0][key]
+            assert page({"result": changed}) == "refused"
+
+
+def verdict_without(item, more):
+    return er.verdict({"site": item["site"], "measurement": item["name"]["en"], "value": item["value"], "unit": item["unit"]}, CFG)
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", UNCERTAIN_SIGN)
+def test_a_value_that_nothing_explains_cannot_be_moved_to_the_impossible_ones(site, name, value, unit, more):
+    stored = answer(with_measurement_of(site, name, value, unit, more))
+    report = stored["structuredReport"]
+    item = report["uncertainValues"][0]
+    assert item["site"] == site and {key: item[key] for key in more} == more and "refused" != page({"result": stored})
+    as_impossible = json.loads(json.dumps(er.build_report("EchoAlign", without_report(stored), with_measurement_of(site, name, value, unit, more))))
+    home = next(section for section in report["sections"] if any(row.get("measurement") == name and row["value"] == value for row in section["measured"]))
+
+    def changed(row, uncertain, impossible):
+        again = json.loads(json.dumps(as_impossible))
+        rows = next(section for section in again["sections"] if section["id"] == home["id"])["measured"]
+        if row:
+            rows[:] = [one for one in rows if not (one.get("measurement") == name and one["value"] == value)]
+        if uncertain:
+            del again["uncertainValues"]
+        if impossible:
+            again["impossibleValues"] = [item]
+            text = again["noAbnormalityText"]
+            again["noAbnormalityText"] = {"en": text["en"].replace("negative or zero value not verified", "impossible value left out"),
+                                          "fr": text["fr"].replace("valeur négative ou nulle non vérifiée", "valeur impossible écartée")}
+        return page({"result": {**stored, "structuredReport": again}})
+
+    assert changed(True, True, True) == changed(False, True, False) == changed(True, False, False) == changed(False, True, True) == "refused"

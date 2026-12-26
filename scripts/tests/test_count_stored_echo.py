@@ -102,6 +102,29 @@ class CountStoredEcho(unittest.TestCase):
             del sys.path[:2]
         return invented
 
+    def test_the_outputs_of_every_result_are_drawn_without_a_report_too(self):
+        """As the endpoint draws a reportNotAssessed: with every output of the release, and refused with one of another model."""
+        lines, drawn = [], 0
+        for version in ("0.1.10", "0.1.11", "0.1.12"):
+            for result in self.stored(version):
+                heads = result["predictions"].get("allHeads")
+                if heads:
+                    drawn += 1
+                    heads.update({key: {"type": "classification", "probability": 0.1, "threshold": 0.5, "called": False}
+                                  for key in ("lv_systolic_dysfunction", "study_quality")})
+                lines.append(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": result}))
+        foreign = copy.deepcopy(self.stored("0.1.12")[0])
+        foreign["predictions"]["allHeads"][SECRET] = {"value": 1}
+        lines.append(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": foreign}))
+        cases = json.loads((MODELS / "PanEcho/tests/fixtures/stored_reports_1.3.3.json").read_text(encoding="utf-8"))
+        lines += [json.dumps({"model": "PanEcho", "version": "1.3.3", "result": case["result"]}) for case in cases]
+        said = self.count(lines)
+        self.assertNotIn("SECRET", said)
+        self.assertRegex(said, rf"render route +{drawn}  without a report: opens\n")
+        self.assertRegex(said, r"render route +1  without a report: refused \(422\): an output that is not of the model\n")
+        self.assertRegex(said, rf"render route +{len(cases)}  report: opens\n")
+        self.assertRegex(said, rf"render route +{len(cases)}  without a report: opens\n")
+
     def test_the_classes_of_the_model_and_the_units(self):
         """Also: a finding that a measured value overrules is no doubtful normal class."""
         invented = self.invented()

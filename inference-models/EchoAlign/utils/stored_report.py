@@ -86,15 +86,13 @@ def _impossible(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[
             continue  # those of the model are read from its outputs again
         quantity, value, unit = item["quantity"], er._number(item["value"]), item["unit"]
         if quantity is None:
-            entry = {"measurement": item["name"]["en"], "unit": unit, "value": value}
+            entry = {"measurement": item["name"]["en"], "unit": unit, "value": value, **{key: item[key] for key in er.VALUE_SOURCE if key in item}}
             wrong = er.cannot_be_true(entry, cfg)
-            if not wrong and "canBeNegative" not in cfg["plausibleRanges"]["sign"]:
-                wrong = er.verdict(entry, cfg) == "uncertain"  # its code, site or flow decided: they are not stored
         else:
             wrong = not er._possible(quantity, value * float((cfg["metrics"].get(quantity) or {}).get("scale", 1.0)), cfg)
         if not wrong:
             raise ValueError("a value that it calls impossible")
-        found.append(er.impossible_value("measured", quantity, value, unit, cfg, item["name"]["en"]))
+        found.append(er.impossible_value("measured", quantity, value, unit, cfg, item["name"]["en"], entry if quantity is None else {}))
     return found
 
 
@@ -318,6 +316,8 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
     impossible: List[Dict[str, Any]] = []
     outputs = {key: result[key] for key in OUTPUTS[family] if key in result}
     before, today = version != cfg["version"], cfg
+    if er.foreign_outputs(family, outputs, today):
+        raise ValueError("an output that is not of the model")
     cfg = config_of(version, cfg)
     read, skip, ai_unread = er._read_ai(family, outputs, cfg, impossible)
     # What could not be read then is not stored, only that it was so.
@@ -355,6 +355,8 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
             raise ValueError(f"{', '.join(parts)} differ from its numbers")
         values, more = _earlier_measured(report, sex, cfg, names), {"not_verifiable": _not_verifiable(said, strings)}
         again = made(*values, **more)
+    if not er.assessed(again):  # no release stores such a report: reportNotAssessed takes its place
+        raise ValueError("a report of nothing")
     if before:
         beyond: List[Dict[str, Any]] = []
         now = er._read_ai(family, outputs, today, beyond)
@@ -379,7 +381,7 @@ def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[st
     wrong = [row for section in rows.values() for row in section if not row.get("derived") and er.shown_impossible(row, cfg)]
     kept = {section: [row for row in some if not any(row is other for other in wrong)] for section, some in rows.items()}
     return ({section: some for section, some in kept.items() if some},
-            [er.impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"]) for row in wrong])
+            [er.impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"], row) for row in wrong])
 
 
 def _is_with(report: Mapping[str, Any], made: Any, sex: Optional[str], cfg: Mapping[str, Any], names: Iterable[str],

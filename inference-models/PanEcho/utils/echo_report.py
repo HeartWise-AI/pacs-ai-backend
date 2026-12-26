@@ -409,10 +409,16 @@ def _possible(quantity: str, value: float, cfg: Mapping[str, Any]) -> bool:
     return limits["min"] <= (abs(value) if limits.get("abs") else value) <= limits["max"]
 
 
-def impossible_value(source: str, quantity: Optional[str], value: float, unit: Any, cfg: Mapping[str, Any], name: Any = None) -> Dict[str, Any]:
-    """What the report says of a value that cannot be true. ``name``: of a measurement that has no range of its own."""
+def impossible_value(source: str, quantity: Optional[str], value: float, unit: Any, cfg: Mapping[str, Any], name: Any = None,
+                     entry: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """What the report says of a value that cannot be true. ``name``: of a measurement that has no range of its own; its
+    ``entry`` gives what else decided it (``VALUE_SOURCE``), so that a stored report can be checked."""
     known = cfg["plausibleRanges"]["quantities"].get(quantity) or {"en": name, "fr": name}
-    return {"source": source, "quantity": quantity, "name": {"en": known["en"], "fr": known["fr"]}, "value": value, "unit": _unit_display(unit)}
+    return {"source": source, "quantity": quantity, "name": {"en": known["en"], "fr": known["fr"]}, "value": value, "unit": _unit_display(unit),
+            **{key: entry[key] for key in VALUE_SOURCE if entry.get(key)}}
+
+
+VALUE_SOURCE = ("code", "site", "flowDirection")  # with the name, the value and the unit, all that ``verdict`` reads
 
 
 def _estimate(family: str, key: str, value: Any, cfg: Mapping[str, Any], impossible: List[Dict[str, Any]]) -> Optional[float]:
@@ -936,7 +942,7 @@ def shown_impossible(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
 
 def uncertain_values(rows: Mapping[str, List[Mapping[str, Any]]], cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The values of the rows that are shown although nothing says whether a patient can have them."""
-    return [impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"])
+    return [impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"], row)
             for section in cfg["sections"] for row in rows.get(section["id"], [])
             if not row.get("derived") and verdict(row, cfg) == "uncertain" and not _is_graded(row, cfg)]
 
@@ -969,7 +975,7 @@ def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible:
     for entry in entries:
         if (id(entry) not in named and (id(entry) in graded or route_sr_measurement(entry, cfg) or "canBeNegative" in ranges["sign"])
                 and cannot_be_true(entry, cfg, graded=id(entry) in graded)):  # one that no page shows says nothing
-            impossible.append(impossible_value("measured", None, entry["value"], entry.get("unit"), cfg, entry["measurement"]))
+            impossible.append(impossible_value("measured", None, entry["value"], entry.get("unit"), cfg, entry["measurement"], entry))
             dropped.add(id(entry))
         elif _unit_limit(entry, cfg) is None and id(entry) not in graded and route_sr_measurement(entry, cfg):
             unread.append("measurements.unit")
@@ -1501,11 +1507,17 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
 NOT_LISTED = "abnormalNotRetained"  # the concept of the last item of a conclusion that does not name every highlighted row
 
 
+def number_grade(key: str, value: float, cfg: Mapping[str, Any]) -> int:
+    """The grade (1 to 3) of a highlighted number of PanEcho that is no finding."""
+    rule = cfg["conclusionGrades"]["numbers"].get(key)
+    return 1 + (grade_value(rule, value, None, rule["digits"]) if rule else 0)
+
+
 def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], measured: List[Mapping[str, Any]],
                findings: List[Mapping[str, Any]], highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]],
                family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
     """Whether a highlighted row or a note of a section is not represented by a line of the conclusion (``conclusionGrades``).
-    A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse. A row is not represented
+    A line, of the AI or measured, represents its own row and a row of the same abnormality whose grade is not worse. A row is not represented
     when the measured value of its own quantity is normal, whatever another line says."""
     if notes:
         return True
@@ -1522,9 +1534,10 @@ def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any
             rule = rules[by_key[finding["key"]]["rule"]]
             return of_measured(rule["id"], next(i for i, label in enumerate(rule["labels"], 1) if label == finding["text"]))
         classes = grades["ai"][family].get(finding["key"]) or {}
-        return (2, 3) if finding.get("also") else tuple(classes.get(finding.get("called") or "", (1, 1)))
+        return (2, 1) if finding.get("also") else tuple(classes.get(finding.get("called") or "", (1, 1)))
 
     lines: Dict[str, int] = {}  # the worst grade that the line of an abnormality names
+    own = set()  # the outputs that have a line
     for item in conclusion:
         if item["source"] == "measured":
             top = max((f for f in measured if f["positive"] and f["concept"] == item["concept"]), key=lambda f: f["level"])
@@ -1532,12 +1545,13 @@ def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any
         else:
             top = next(f for f in findings if f["positive"] and f["concept"] == item["concept"])
             name, grade = top["key"], of_finding(top)
+            own.add(name)
         lines[grades["abnormality"].get(name, item["concept"])] = grade[1]
     normal = {rules[f["ruleId"]]["metric"] for f in measured if not f["positive"]}
     quantities = cfg["plausibleRanges"]["ai"].get(family) or {}
 
     def listed(key: str, abnormality: str, grade: int) -> bool:
-        return quantities.get(key) not in normal and grade <= lines.get(grades["abnormality"].get(key, abnormality), 0)
+        return quantities.get(key) not in normal and (key in own or grade <= lines.get(grades["abnormality"].get(key, abnormality), 0))
 
     predictions = result.get("predictions") if isinstance(result.get("predictions"), Mapping) else {}
     for finding in findings:
@@ -1548,7 +1562,9 @@ def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any
             continue
         found = item["finding"] or {}
         if key in cfg["numberTexts"]:
-            grade = grades["words"].get(_class_of(float(predictions[key]), cfg["numberTexts"][key])["word"], 1)
+            if predictions[key] > grades["anotherAbove"].get(key, math.inf):
+                return True
+            grade = number_grade(key, predictions[key], cfg)
         else:
             grade = 2 if found.get("also") else 1
         if not listed(key, found.get("concept", ""), grade):
@@ -1950,24 +1966,38 @@ def _raw_flag(rule: Mapping[str, Any], family: str, result: Mapping[str, Any], s
     return rule["positive"].get(called) if kind == "multiclass" else None
 
 
-_NOT_USED = ("heart_failure",)  # the output of EchoAlign that no part of the report uses
+# The other outputs of EchoAlign (echoalign_private_heads.json, the same in every release): all are calls without a grade, and no
+# part of the report uses them.
+_NOT_USED = (
+    "aortic_regurgitation", "av_leaflet_degeneration", "heart_failure", "la_enlargement", "lv_diastolic_dysfunction", "lv_enlargement",
+    "lv_systolic_dysfunction", "lvh", "mitraclip", "mitral_calcification", "mitral_regurgitation_classification", "mitral_valve_thickening",
+    "pericardial_fat_pad", "pulmonary_hypertension", "study_quality", "tricuspid_regurgitation_classification")
+
+
+def foreign_outputs(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    """Whether a stored result has an output that this model does not have."""
+    if family == MODEL_ECHOALIGN:
+        return not set(_echoalign_heads(result)) <= {*_head_specs(cfg), *_NOT_USED}
+    known = {spec["key"] for spec in [*cfg["aiRules"][family], *cfg["aiDisplay"][family]]} | set(cfg["plausibleRanges"]["ai"][family])
+    return not {*(result.get("predictions") or {}), *_diagnosis_mapping(result.get("diagnosis"))} <= known
 
 
 def check_names(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
     """ValueError when a stored result is not of this model, or has a text that this model does not write: a list of its calls
     (``_flagged_without_thresholds``) shows them as they are."""
+    if foreign_outputs(family, result, cfg):
+        raise ValueError("an output that is not of the model")
     if family == MODEL_ECHOALIGN:
         specs = _head_specs(cfg)
         for key, head in _echoalign_heads(result).items():
-            spec, grade = specs.get(key) or ({} if key in _NOT_USED else None), head.get("grade") if isinstance(head, Mapping) else None
-            if spec is None or grade is not None and grade not in (spec.get("grades") or ()):
+            grade = head.get("grade") if isinstance(head, Mapping) else None
+            if grade is not None and grade not in (specs.get(key, {}).get("grades") or ()):
                 raise ValueError("an output that is not of the model")
         return
     predictions, labels = result.get("predictions"), _diagnosis_mapping(result.get("diagnosis"))
     rules = {rule["key"]: rule for rule in cfg["aiRules"][family]}
-    known = {*rules, *(spec["key"] for spec in cfg["aiDisplay"][family]), *cfg["plausibleRanges"]["ai"][family]}
-    if not isinstance(predictions, Mapping) or not predictions or not labels or not {*predictions, *labels} <= known:
-        raise ValueError("outputs that are not of the model")
+    if not isinstance(predictions, Mapping) or not predictions or not labels:
+        raise ValueError("no output of the model")
     for key, label in labels.items():
         rule, words = rules.get(key) or {}, cfg["numberTexts"].get(key)
         named = _AS_TEXT.fullmatch(label) if isinstance(label, str) else None

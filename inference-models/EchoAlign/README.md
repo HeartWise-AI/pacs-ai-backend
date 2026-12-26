@@ -73,7 +73,8 @@ CardioAgent):
   `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row is not represented
   by a line, or when a section has a note. A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse
   (`conclusionGrades`): a severe AI LVEF is represented by a severe measured one and by "Moderately or severely reduced LV systolic function", not
-  by a mildly reduced one. An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
+  by a mildly reduced one, also when that line gives the chance of a worse class. The grade of a number goes by its value as displayed, without
+  the gaps between the classes of the model. An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
   row is never represented when the measured value of its own quantity is normal. The same holds for `asScreening.flagged`. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
@@ -166,6 +167,8 @@ A value that cannot be is impossible: left out and named, as above. When neither
 or a 0 can be ("Other" -3 cm, a volume flow of 0 without a direction), or when it is real but not of a normal exam (a wall that thins, a vein that
 widens in inspiration), the value is shown in its section and the exam is not called normal: "negative or zero value not verified: Other -3 cm"
 (in `noAbnormalityText` or `incompleteText`; new optional field `structuredReport.uncertainValues`, with the items of `impossibleValues`).
+An item for a measurement without a range of its own also has the `code`, `site` and `flowDirection` of the SR when they are there, as
+its row would: the sign was judged by them.
 A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
 `plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 

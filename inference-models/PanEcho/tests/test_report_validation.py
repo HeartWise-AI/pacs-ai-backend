@@ -887,7 +887,7 @@ def test_a_value_whose_sign_nothing_explains_is_shown_and_the_exam_is_not_called
     report = panecho(stored_result(), with_measurement_of(site, name, value, unit, more))
     assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
     assert report["noAbnormality"] is False and "impossibleValues" not in report and not er.reassures(report)
-    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name)]
+    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name, {"site": site, "code": "00000-0", **more})]
     shown = f"{name} {value:.4g} {er._unit_display(unit)}"
     assert report["noAbnormalityText"]["en"] == f"Not assessed: negative or zero value not verified: {shown}"
     assert report["noAbnormalityText"]["fr"] == f"Non évalué : valeur négative ou nulle non vérifiée : {shown}"

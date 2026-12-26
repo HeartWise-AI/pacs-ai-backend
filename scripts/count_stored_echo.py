@@ -3,10 +3,12 @@
 Standard input: one JSON object per line, {"model": "PanEcho"|"EchoAlign", "version": "...", "result": {...}}, where
 ``result`` is the data object of a JSON-mode prediction as it is stored.
 
-Two paths:
+Paths:
   stored page   EchoAlign: what POST /inference/render-report does (main._render_stored_result). PanEcho: its
-                stored report drawn by the shared HTML code, with its last check. Its own endpoint (since 1.3.4) also builds the
-                report again; only one main.py can be imported here.
+                stored report drawn by the shared HTML code, with its last check. Only one main.py can be imported here.
+  render route  what the endpoint does with the parts that "stored page" cannot reach. PanEcho from 1.3.3: utils/stored_report.py, which
+                its endpoint calls. Both: "without a report": the same outputs, stored as when the report could not be made
+                (reportNotAssessed), which few or no real results have; EchoAlign through its endpoint's own function.
   rebuilt       the report made again from the stored result with the rules of today (echo_report.build_report), as a reader
                 that calculates it does. The SR is not in the result: the measured values are those of the stored rows.
 
@@ -44,6 +46,9 @@ FIELDS = ("aiSkipped", "conclusion", "conclusionSources", "hasMeasured", "imposs
 REASONS = (
     ("differ from its numbers", "fields differ from its numbers"), ("its version or the sex is unknown", "unknown thresholds version or sex"),
     ("its measured rows", "a measured row cannot be read"), ("a measured row", "a measured row is malformed"),
+    ("an output that is not of the model", "an output that is not of the model"), ("a label that is not of the model", "a label that is not of the model"),
+    ("no output of the model", "no output of the model"), ("a report of nothing", "a report of nothing"),
+    ("what it lists differs", "its list differs from the AI results"),
     ("the label of a measured row", "a measured row is malformed"), ("a measured value that cannot be true", "an impossible measured value"),
     ("than a report has", "more rows or text than a report has"), ("a value that it calls impossible", "an impossible value that is possible"), ("two rows for one value", "two rows for one value"),
     ("the body surface area", "body surface area of a computed value"), ("a computed value", "a computed value without its volume"),
@@ -355,6 +360,8 @@ class Reader:
             yield "stored page", "no stored report: " + (stored_state(result) or "outputs without a report")
         else:
             yield "stored page", self.guarded(lambda: self.page_category(draw, result, stored if has_report else None))
+        for category in self.guarded(lambda: list(self.routes(model, result, stored if has_report else None)), list):
+            yield "render route", category
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
         if model == "PanEcho" and part(result, "predictions"):
             yield "RV pressure", self.guarded(lambda: self.pressure(result))
@@ -363,6 +370,25 @@ class Reader:
         if has_report and stored.get("hasMeasured"):
             for category in self.guarded(lambda: self.units(stored), list):
                 yield "units", category
+
+    def routes(self, model, result, stored):
+        """The categories of what /inference/render-report does with this result, and with its outputs without a report."""
+        readable = (self.stored.BEFORE_POINTER, self.cfg["version"])
+        if model == "PanEcho" and (stored or {}).get("thresholdsVersion") not in readable:
+            return
+        if model == "PanEcho":
+            yield "report: " + self.guarded(lambda: "opens" if self.stored.rebuilt(result, stored, model) else "")
+        if stored_state(result) not in ("study skipped", "error of the model", "no output of the model"):
+            yield "without a report: " + self.guarded(lambda: self.without_a_report(model, result))
+
+    def without_a_report(self, model, result):
+        outputs = {key: copy.deepcopy(result[key]) for key in self.stored.OUTPUTS[model] if key in result}
+        failed = json.loads(json.dumps(self.er.not_assessed(model, outputs)))
+        if model == "PanEcho":
+            self.stored.rebuilt_not_assessed(outputs, failed, model)
+        else:
+            self.main._render_stored_result({"result": {**outputs, "structuredReport": None, "reportNotAssessed": failed}})
+        return "opens"
 
     def page_category(self, draw, result, stored):
         page, report = draw(result)
@@ -434,7 +460,7 @@ def main():
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "rebuilt", "RV pressure", "model class", "units", "script"):
+        for path in ("stored page", "render route", "rebuilt", "RV pressure", "model class", "units", "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")
