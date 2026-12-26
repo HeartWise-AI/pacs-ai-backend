@@ -64,7 +64,7 @@ def number_text(key, value):
 
 
 def stored_result(normal=True, **changed):
-    """The result that PanEcho 1.3.3 stores for these numbers (logic.postprocess_predictions, binary_probabilities and
+    """The result that PanEcho 1.3.4 stores for these numbers (logic.postprocess_predictions, binary_probabilities and
     aortic_stenosis_screening)."""
     raw = {**outputs(normal), **changed}
     diagnosis, predictions, binary = {}, {}, {}

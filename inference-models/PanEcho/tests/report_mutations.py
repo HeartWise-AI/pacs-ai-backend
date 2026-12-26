@@ -109,7 +109,8 @@ def as_earlier(stored, version):
     for section in sections:
         if "vmaxDetail" in section.get("asScreening", {}):
             section["asScreening"] = {**{key: part for key, part in section["asScreening"].items() if key != "vmaxDetail"}, "vmaxBand": 1.14}
-    stored = {**stored, "structuredReport": {**report, "thresholdsVersion": version, "sections": sections}}
+    lines = [item for item in report["conclusion"] if item["concept"] != "abnormalNotRetained"]  # since 0.1.14
+    stored = {**stored, "structuredReport": {**report, "thresholdsVersion": version, "sections": sections, "conclusion": lines}}
     return json.loads(json.dumps(stored, ensure_ascii=False).replace("estimation IA : ", "estimation IA: ").replace("(mesuré : ", "(mesuré: "))
 
 
@@ -192,7 +193,7 @@ BOUNDS = {
     "laVolume": ("Left Atrium", "Left Atrium Systolic Volume", "ml", {}, 2, 3000),
     "laviReported": ("Left Atrium", "Left Atrial End Systolic Volume Index", "ml/m2", {}, 1, 1500),
     "raArea": ("Right Atrium", "Right Atrium Systolic Area", "cm2", {}, 1, 300),
-    "ivc": ("Vena Cava", "Inferior Vena Cava Diameter", "cm", {}, 0.1, 6),
+    "ivc": ("Vena Cava", "Inferior Vena Cava Diameter", "cm", {}, 0, 6),
     "avVmax": ("Aortic Valve", "Peak Velocity", "m/s", CW, 0.1, 12),
     "avMeanGradient": ("Aortic Valve", "Mean Gradient", "mmHg", CW, 0.1, 250),
     "avPeakGradient": ("Aortic Valve", "Peak Gradient", "mmHg", CW, 0.1, 400),
@@ -221,11 +222,15 @@ def with_measurement(key, value, base=None):
 
 # Quantities that only the models estimate.
 AI_BOUNDS = {"lvids": (0.5, 15), "lvesv": (2, 1500), "lvsv": (2, 500), "rvsp": (1, 250), "paPressure": (1, 250), "laDimension": (0.5, 20), "raLength": (0.5, 25)}
+# The highest estimate of a model, where it is lower than the highest measured value.
+AI_MAX = {"lvidd": 12, "lvids": 12, "rvBasal": 12, "laDimension": 12, "raLength": 12, "aorticRoot": 8, "avVmax": 8, "rvsp": 200,
+          "paPressure": 200, "trPeakGradient": 200, "avMeanGradient": 200, "avPeakGradient": 256}
 
 
 def possible(quantity, value):
+    """Whether a model can estimate this."""
     low, high = AI_BOUNDS.get(quantity) or BOUNDS[quantity][-2:]
-    return low <= value <= high
+    return low <= value <= min(high, AI_MAX.get(quantity, high))
 
 
 # What a number of ``measured_values`` can be changed to without a finding: its site, its unit, the lowest and the highest
@@ -235,7 +240,7 @@ UNCHANGED = {
     "interventricular septum diastolic thickness": ("left ventricle", "cm", 0.2, 1.04), "left ventricular ejection fraction": (None, "%", 49.5, 100),
     "e velocity to average annulus e velocity": ("mitral valve", "", 0.5, 14.04), "tricuspid annular plane systolic excursion (tapse)": ("tricuspid valve", "cm", 1.65, 6),
     "peak tissue velocity": ("right ventricle", "cm/s", 9.45, 60), "left atrium systolic volume": ("left atrium", "ml", 2, 3000),
-    "inferior vena cava diameter": ("vena cava", "cm", 0.1, 2.14), "peak gradient": ("tricuspid valve", "mmHg", 0.5, 35.49),
+    "inferior vena cava diameter": ("vena cava", "cm", 0, 2.14), "peak gradient": ("tricuspid valve", "mmHg", 0.5, 35.49),
     "peak velocity": ("aortic valve", "m/s", 0.1, 2.594), "mean gradient": ("aortic valve", "mmHg", 0.1, 19.99),
     "cardiovascular orifice area": ("aortic valve", "cm2", 1.0, 15), "cardiovascular orifice diameter": ("left ventricle outflow tract", "cm", 0.5, 5),
     "ascending aortic diameter": ("aorta", "cm", 0.5, 3.94),

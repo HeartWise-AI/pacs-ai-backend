@@ -3,9 +3,14 @@
 Standard input: one JSON object per line, {"model": "PanEcho"|"EchoAlign", "version": "...", "result": {...}}, where
 ``result`` is the data object of a JSON-mode prediction as it is stored.
 
-Two paths:
-  stored page   EchoAlign: what POST /inference/render-report does (main._render_stored_result). PanEcho has no such
-                endpoint: its stored report drawn by the shared HTML code, with its last check.
+Paths:
+  stored page   EchoAlign: what POST /inference/render-report does (main._render_stored_result). PanEcho: its
+                stored report drawn by the shared HTML code, with its last check. Only one main.py can be imported here.
+  render route  what the endpoint does with the parts that "stored page" cannot reach. PanEcho from 1.3.3: utils/stored_report.py, which
+                its endpoint calls. Both: "without a report": the same outputs, stored as when the report could not be made
+                (reportNotAssessed), which few or no real results have; EchoAlign through its endpoint's own function.
+  named values  how many reports have impossibleValues and uncertainValues, as the endpoint draws them ("drawn"; EchoAlign, and PanEcho
+                from 1.3.3) and as "rebuilt" makes them, and how many of these said "no abnormality" when they were stored.
   rebuilt       the report made again from the stored result with the rules of today (echo_report.build_report), as a reader
                 that calculates it does. The SR is not in the result: the measured values are those of the stored rows.
 
@@ -38,11 +43,14 @@ import sys
 
 MODELS = ("PanEcho", "EchoAlign")
 FIELDS = ("aiSkipped", "conclusion", "conclusionSources", "hasMeasured", "impossibleValues", "incompleteText", "model", "noAbnormality",
-          "noAbnormalityText", "schema", "sections", "sex", "sexUnknown", "thresholdsVersion")
+          "noAbnormalityText", "schema", "sections", "sex", "sexUnknown", "thresholdsVersion", "uncertainValues")
 # (words of the error, the reason that is printed); the first that fits.
 REASONS = (
     ("differ from its numbers", "fields differ from its numbers"), ("its version or the sex is unknown", "unknown thresholds version or sex"),
     ("its measured rows", "a measured row cannot be read"), ("a measured row", "a measured row is malformed"),
+    ("an output that is not of the model", "an output that is not of the model"), ("a label that is not of the model", "a label that is not of the model"),
+    ("no output of the model", "no output of the model"), ("a report of nothing", "a report of nothing"),
+    ("what it lists differs", "its list differs from the AI results"),
     ("the label of a measured row", "a measured row is malformed"), ("a measured value that cannot be true", "an impossible measured value"),
     ("than a report has", "more rows or text than a report has"), ("a value that it calls impossible", "an impossible value that is possible"), ("two rows for one value", "two rows for one value"),
     ("the body surface area", "body surface area of a computed value"), ("a computed value", "a computed value without its volume"),
@@ -152,6 +160,8 @@ def causes(report, cfg, more):
         found.append("abnormalClass")
     if report.get("impossibleValues"):
         found.append("impossible value")
+    if report.get("uncertainValues"):
+        found.append("sign not verified")
     if strings["aiNotRead"]["en"] in said:
         found.append("contradiction or missing AI result")
     if any(strings[key]["en"] in said for key in ("measuredNotVerifiable", "measuredNotRead", "measuredPartlyNotRead")):
@@ -222,8 +232,8 @@ class Reader:
         if not isinstance(stored, dict) or not stored.get("hasMeasured"):
             return None
         er, helper = self.er, self.stored
-        if stored.get("thresholdsVersion") == self.cfg["version"]:
-            measured = helper._measured(stored, self.cfg)[0]
+        if stored.get("thresholdsVersion") in (helper.BEFORE_POINTER, self.cfg["version"]):
+            measured, self.left_out = helper._measured(stored, helper.config_of(stored["thresholdsVersion"], self.cfg))
             return measured, er.measured_findings(measured, sex, self.cfg), er._measured_rows(measured, self.cfg)
         cfg = er.earlier_config(self.cfg)
         lines = [str(item["text"]["en"]) for item in stored["conclusion"] if item["source"] == "measured"]
@@ -243,7 +253,7 @@ class Reader:
     def rebuilt(self, model, result, cfg=None):
         """The report with the rules of today, from the outputs of the model and the measured rows."""
         cfg = cfg or self.cfg
-        er, stored, impossible = self.er, result.get("structuredReport"), []
+        er, stored, impossible, self.left_out = self.er, result.get("structuredReport"), [], []
         sex = stored.get("sex") if isinstance(stored, dict) else None
         try:
             measured = self.measured_of(stored, sex)
@@ -252,7 +262,11 @@ class Reader:
         if not isinstance(measured, tuple):
             return er.build_report(model, result, measured, sex, cfg)
         read, skip, unread = er._read_ai(model, result, cfg, impossible)
-        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, [], impossible), *measured[1:], sex, cfg)
+        # As /inference/render-report draws it: without a measured value that no patient can have, and with its name.
+        rows, wrong = self.stored.without_impossible(measured[2], cfg, stored.get("thresholdsVersion"))
+        impossible = [*self.left_out, *wrong, *impossible]
+        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, ["impossible"] if self.left_out or wrong else [], impossible),
+                             measured[1], rows, sex, cfg)
         problem = er.contradiction(report, cfg)
         if problem:
             raise ValueError(problem)
@@ -273,6 +287,8 @@ class Reader:
         if not er._read_skip(model, result, self.cfg)[1]:
             return "the fields that say whether the model ran disagree"
         unread = er._read_ai(model, result, self.cfg)[2]
+        if unread == ["foreign"]:
+            return "an output that is not of the model"
         known = {spec["key"] for spec in [*self.cfg["aiDisplay"][model], *self.cfg["aiRules"][model]]} | set(er._head_specs(self.cfg))
         names = sorted(known & set(unread))
         if not unread:
@@ -348,7 +364,11 @@ class Reader:
             yield "stored page", "no stored report: " + (stored_state(result) or "outputs without a report")
         else:
             yield "stored page", self.guarded(lambda: self.page_category(draw, result, stored if has_report else None))
+        for category in self.guarded(lambda: list(self.routes(model, result, stored if has_report else None)), list):
+            yield "render route", category
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
+        for category in self.guarded(lambda: list(self.named_values(model, result, stored if has_report else None)), list):
+            yield "named values", category
         if model == "PanEcho" and part(result, "predictions"):
             yield "RV pressure", self.guarded(lambda: self.pressure(result))
             for category in self.guarded(lambda: list(self.classes(result)), list):
@@ -356,6 +376,43 @@ class Reader:
         if has_report and stored.get("hasMeasured"):
             for category in self.guarded(lambda: self.units(stored), list):
                 yield "units", category
+
+    def routes(self, model, result, stored):
+        """The categories of what /inference/render-report does with this result, and with its outputs without a report."""
+        readable = (self.stored.BEFORE_POINTER, self.cfg["version"])
+        if model == "PanEcho" and (stored or {}).get("thresholdsVersion") not in readable:
+            return
+        if model == "PanEcho":
+            yield "report: " + self.guarded(lambda: "opens" if self.stored.rebuilt(result, stored, model) else "")
+        if stored_state(result) not in ("study skipped", "error of the model", "no output of the model"):
+            yield "without a report: " + self.guarded(lambda: self.without_a_report(model, result))
+
+    def named_values(self, model, result, stored):
+        readable = (stored or {}).get("thresholdsVersion") in (self.stored.BEFORE_POINTER, self.cfg["version"])
+        ways = {"rebuilt": lambda: self.rebuilt(model, result)}
+        if model == "EchoAlign":
+            ways["drawn"] = lambda: self.echoalign_page(result)[1]
+        elif readable:
+            ways["drawn"] = lambda: self.stored.rebuilt(result, stored, model)
+        for way, make in ways.items():
+            try:
+                report = make() or {}
+            except Exception:  # counted by the other paths
+                continue
+            for key in ("impossibleValues", "uncertainValues"):
+                if report.get(key):
+                    yield f"{way}: {key}"
+                    if (stored or {}).get("noAbnormality") is True:
+                        yield f"{way}: {key}, stored as 'no abnormality'"
+
+    def without_a_report(self, model, result):
+        outputs = {key: copy.deepcopy(result[key]) for key in self.stored.OUTPUTS[model] if key in result}
+        failed = json.loads(json.dumps(self.er.not_assessed(model, outputs)))
+        if model == "PanEcho":
+            self.stored.rebuilt_not_assessed(outputs, failed, model)
+        else:
+            self.main._render_stored_result({"result": {**outputs, "structuredReport": None, "reportNotAssessed": failed}})
+        return "opens"
 
     def page_category(self, draw, result, stored):
         page, report = draw(result)
@@ -427,7 +484,7 @@ def main():
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "rebuilt", "RV pressure", "model class", "units", "script"):
+        for path in ("stored page", "render route", "named values", "rebuilt", "RV pressure", "model class", "units", "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")

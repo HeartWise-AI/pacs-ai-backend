@@ -69,21 +69,30 @@ def regression(key, value):
 
 
 NUMBERS = {"ejection_fraction": (62.0, 30.0), "transaortic_peak_velocity": (1.3, 4.2), "transaortic_mean_gradient": (4.0, 45.0),
-           "rvsp": (20.0, 58.0), "pa_pressure": (20.0, 58.0)}
+           "rvsp": (20.0, 58.0), "pa_pressure": (20.0, 58.0),
+           "aortic_root_dimension": (3.4, 5.4)}
+
+
+# The outputs of the release (echoalign_private_heads.json, the same file in 0.1.0 to 0.1.14) that no part of the report uses.
+NOT_USED = (
+    "aortic_regurgitation", "av_leaflet_degeneration", "heart_failure", "la_enlargement", "lv_diastolic_dysfunction", "lv_enlargement",
+    "lv_systolic_dysfunction", "lvh", "mitraclip", "mitral_calcification", "mitral_regurgitation_classification", "mitral_valve_thickening",
+    "pericardial_fat_pad", "pulmonary_hypertension", "study_quality", "tricuspid_regurgitation_classification")
 
 
 def every_head(normal=True, **changed):
-    """Every output that the report uses, and one that it does not. An abnormal exam has the worst grade of each."""
+    """The 53 outputs of the release. An abnormal exam has the worst grade of each."""
     heads = {key: ordinal(key, 0 if normal else len(GRADES[key]) - 1) for key in GRADES}
     heads.update({key: classification(key, not normal) for key in CALLS})
     heads.update({key: regression(key, NUMBERS.get(key, (20.0, 20.0))[not normal]) for key in UNITS})
-    heads["heart_failure"] = classification("heart_failure", not normal)
+    heads.update({key: classification(key, not normal) for key in NOT_USED})
     return {**heads, **changed}
 
 
 KEY_HEADS = ("aortic_stenosis_classification", "aortic_stenosis_grade", "transaortic_peak_velocity", "transaortic_mean_gradient",
-             "transaortic_peak_gradient", "aortic_valve_replacement", "ejection_fraction", "lv_systolic_dysfunction_grade",
-             "aortic_regurgitation_grade", "mitral_regurgitation_grade", "tricuspid_regurgitation_grade")
+             "transaortic_peak_gradient", "aortic_valve_replacement", "ejection_fraction", "lv_systolic_dysfunction", "lv_systolic_dysfunction_grade",
+             "aortic_regurgitation", "aortic_regurgitation_grade", "mitral_regurgitation_classification", "mitral_regurgitation_grade",
+             "tricuspid_regurgitation_classification", "tricuspid_regurgitation_grade")
 
 
 def predictions_of(heads):

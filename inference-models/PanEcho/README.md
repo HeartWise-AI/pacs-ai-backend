@@ -95,7 +95,14 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - The last step checks the finished report (`contradiction`) and the finished page (`checked_page`): one that says "no
   abnormality" beside an abnormal row, a note, or something that was not read is not returned.
 - An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
-  with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when a result of
+  with `noAbnormality` false. Beside findings (since thresholds 2026-12-25.13) the same sentence is the last item of
+  `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row is not represented
+  by a line, or when a section has a note. A line, of the AI or measured, represents a row of the same abnormality whose grade is not worse
+  (`conclusionGrades`): a severe AI LVEF is represented by a severe measured one and by "Moderately or severely reduced LV systolic function", not
+  by a mildly reduced one, also when that line gives P(moderate or severe). The grade of a number goes by its value as displayed (RV systolic
+  pressure 46 and 61 mmHg, strain 14 and 10 %), without the gaps between the classes of the model. An LVEF above 72 % is never represented.
+  An RV systolic pressure is compared with the line of the TR gradient; a high E/e' is not a diastolic dysfunction. A
+  row is never represented when the measured value of its own quantity is normal. The item is also there when a result of
   1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
@@ -117,7 +124,7 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - The predictions, diagnosis, asScreening and modelRecommendations fields are identical to 1.1.3. New JSON fields:
   `binaryProbabilities` (sigmoid of each binary head, P(class index 1)) and `structuredReport`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.12** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.13** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 
 | Finding (structure) | Measured value | Cut-offs (levels) | Reference |
 |---|---|---|---|
@@ -151,20 +158,39 @@ optional field `structuredReport.impossibleValues`). The ranges are wide on purp
 rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
 read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
 
-The sign of a measurement that has no range of its own (since 2026-12-25.12, `plausibleRanges.sign`). A negative one is not read
-either, so -50 cm for LVIDs is named as an impossible value and is no longer a row. The exceptions are names that have a direction,
-are a deformation or are a difference (`canBeNegative`: strain, velocity, VTI, slope, delay...). 0 is not read for the size of a
-structure or a heart rate (`neverZero`), except for what can be absent or closed (`canBeZero`: regurgitation, effusion, shunt, IVC...).
+The sign of a measurement that has no range of its own (`plausibleRanges.sign`; since 2026-12-25.12, by its kind since 2026-12-25.13).
+The code of the measurement (`codes`: LOINC) says what it is, else its unit, else its name; only a difference, a score and a blood pressure go by name before
+the unit. The kinds:
+- signed, can be negative or 0: a velocity (m/s, cm/s), its integral, a displacement, a slope, an acceleration, dP/dt, a strain or strain
+  rate, an angle, a difference (change, variation, delay, "Ar-A Duration", "T(E-e')").
+- absent, never negative, can be 0: a pressure or gradient; a regurgitation, jet, PISA, vena contracta, effusion, defect or IVC (`canBeZero`, by
+  name or site) and any flow that the SR calls regurgitant or retrograde.
+- present, never negative and never 0: a dimension, area, volume, mass, heart rate, cardiac output or index, time interval, ratio, ejection
+  fraction, fractional shortening or area change, antegrade flow. A value that the page would print as 0 counts as 0.
+
+A value that cannot be is impossible: left out and named, as above. When neither the code, the unit nor the name says whether a negative value
+or a 0 can be ("Other" -3 cm, a volume flow of 0 without a direction), or when it is real but not of a normal exam (a wall that thins, a vein that
+widens in inspiration), the value is shown in its section and the exam is not called normal: "negative or zero value not verified: Other -3 cm"
+(in `noAbnormalityText` or `incompleteText`; new optional field `structuredReport.uncertainValues`, with the items of `impossibleValues`).
+An item for a measurement without a range of its own also has the `code`, `site` and `flowDirection` of the SR when they are there, as
+its row would: the sign was judged by them.
+A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
+The rows stored up to 0.1.12 have no code and no direction of the flow. Neither is guessed from the label: a 0 that a regurgitation could have
+is "not verified" there, unless the unit or the name of the measurement clears it. A negative value goes by unit and name. Those rows can be in
+a unit that is not read since: mm, mm/s, m and s have a limit for them (`plausibleRanges.earlierUnits`); a value in any other unit is drawn as it was. Without a unit the limit is 1000 whatever the name, and
+a negative value or a 0 that the name does not explain is not verified. In s and m a value counts as 0 below 0.0005.
+A result with an output that is not of the model is not read at all, also when it is new: "Not assessed", never "no abnormality".
+`plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 
 | Quantity | Range |
 |---|---|
 | LVEF | 1–100 % |
 | GLS (either sign when measured; the output of PanEcho has none) | 0.1–50 % |
 | LVIDd | 1–15 cm |
-| LVIDs | 0.5–15 cm |
+| LVIDs (AI estimate only) | 0.5–15 cm |
 | LVEDV | 10–1500 mL |
-| LVESV | 2–1500 mL |
-| LV stroke volume | 2–500 mL |
+| LVESV (AI estimate only) | 2–1500 mL |
+| LV stroke volume (AI estimate only) | 2–500 mL |
 | IVSd | 0.2–6 cm |
 | LVPWd | 0.2–6 cm |
 | WMSI | 1–5 |
@@ -182,14 +208,14 @@ structure or a heart rate (`neverZero`), except for what can be absent or closed
 | TAPSE | 0.1–6 cm |
 | RV S' | 0.5–60 cm/s |
 | RV basal diameter | 0.5–15 cm |
-| RV systolic pressure | 1–250 mmHg |
-| pulmonary artery pressure | 1–250 mmHg |
-| LA dimension | 0.5–20 cm |
+| RV systolic pressure (AI estimate only) | 1–250 mmHg |
+| pulmonary artery pressure (AI estimate only) | 1–250 mmHg |
+| LA dimension (AI estimate only) | 0.5–20 cm |
 | LA volume | 2–3000 mL |
 | LAVI | 1–1500 mL/m² |
 | RA area | 1–300 cm² |
-| RA length | 0.5–25 cm |
-| IVC | 0.1–6 cm |
+| RA length (AI estimate only) | 0.5–25 cm |
+| IVC | 0–6 cm |
 | AV Vmax | 0.1–12 m/s |
 | AV mean gradient | 0.1–250 mmHg |
 | AV peak gradient | 0.1–400 mmHg |
@@ -205,7 +231,12 @@ structure or a heart rate (`neverZero`), except for what can be absent or closed
 | Aortic root | 0.5–20 cm |
 | Ascending aorta | 0.5–20 cm |
 | BSA | 0.3–5 m² |
-| Any other SR measurement (shown only) | magnitude up to a limit per unit (`plausibleRanges.units`); without a unit, only a ratio or a score, up to 1000 (`withoutUnit`) |
+| Any other SR measurement (shown only) | magnitude up to a limit per unit (`plausibleRanges.units`); without a unit, only a ratio or a score, up to 1000 (`withoutUnit`); its sign and 0 by `plausibleRanges.sign` |
+
+The estimates of the models have a lower limit (since 2026-12-25.13, `plausibleRanges.aiMax`): 12 cm for a chamber (LVIDd, LVIDs, RV basal
+diameter, LA dimension, RA length), 8 cm for the aortic root, 8 m/s for AV Vmax, 200 mmHg for a pressure, the TR gradient and the AV mean
+gradient, 256 mmHg for the AV peak gradient (8 m/s). A measured value keeps the range of the table.
+The rows "AI estimate only" are not applied to the SR: the same measurement in an SR is only shown, and has the limit of its unit.
 
 References:
 
@@ -224,6 +255,12 @@ References:
 
 ## Changelog
 
+- 1.3.4: report only; predictions, thresholds and calls as in 1.3.3. Beside findings, the conclusion ends with "Abnormal AI
+  estimate(s) shown in the sections but not listed here..." when a section has a note or no line represents a highlighted row. AI estimates that no
+  patient can have are not read (`plausibleRanges.aiMax`). The sign and the zero of a measurement that is only shown are judged by what it
+  is (`plausibleRanges.sign`), and one that nothing explains is shown and named (`uncertainValues`). `POST /inference/render-report` draws a
+  stored result (1.3.3 and later), a skipped study and an error of the model, and refuses (422) a result that is damaged or of another model;
+  before, the model did not declare `capabilities.renderReport` and api-pacs answered 404.
 - 1.3.3: report only; predictions, thresholds, calls and the lines that appear are as in 1.3.2. A mild line also gives P(moderate or severe) when it is 20 % or more (new optional field `moderateOrSevereProbability` of the conclusion item). `read_inputs` derives each fact once from its probabilities, values or measurements, and every other field that says the same must be equal to it; a number that no patient can have (`plausibleRanges`) is not read (`impossibleValues`). A report whose measured values or AI results could not be read never says "no abnormality": it says "Not assessed: ..." or, beside a finding, "Incomplete report: ..." (`incompleteText`). An abnormal AI estimate that is no finding also takes that sentence away: "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes" (`abnormalNotRetained`). That is so of a result that a normal measured value overrules, of an RV systolic pressure of 46 mmHg or more, of an LVEF, GLS, RV systolic pressure, TR gradient, RV S', TAPSE or E/e' that PanEcho itself calls abnormal, and of a normal class of LV size, LV systolic function, RV size or LA size when the abnormal classes together are printed as 50 % or more (`aiHighlights`; the row is highlighted and has a `detail`). No discordance note is written for the pressure when the measured IVC is dilated: the TR gradient is without the right atrial pressure. `contradiction` and `checked_page` check the finished report and page; a page that cannot be drawn says "Not assessed", never an HTTP error. `reportNotAssessed` lists regression findings (LVEF 25 %), the bicuspid cut-off, and the model's own labels when the thresholds file cannot be read; `complete` is false when no AI result could be read. The shared code reads `viewSelection.skipReason`. Thresholds file 2026-12-25.12. No `sameOutputsAs`: the stored text changes.
 - 1.3.2: report percentages only; predictions, thresholds, calls and the lines that appear are as in 1.3.1. A conclusion line for LV size, LV systolic function, RV size or LA size gives the probability of the class it names. Versions 1.1.4 to 1.3.1 gave P(mild) + P(moderate or severe) for both lines, e.g. 73 % where 38 % is right. The field `probability` of the conclusion item changes with it. Results stored by earlier versions are not changed, and PanEcho has no endpoint that draws a stored result again: the class probabilities are in their `predictions`. No `sameOutputsAs`: the stored text changes.
 - 1.3.1: report wording only; predictions, thresholds and calls as in 1.3.0. A conclusion without a finding names only the sources that contributed: "(AI only)" when no measured value was compared with a cut-off, where 1.3.0 said "(measured + AI)". New field `structuredReport.conclusionSources`; `hasMeasured` is true only when a measured value is shown or graded; `noAbnormalityText` is null beside a finding; a report that cannot be built is null, with "not assessed" and what the AI flagged in the new field `reportNotAssessed`; measurements that break the report no longer remove the AI findings. Results stored by earlier versions are not changed. No `sameOutputsAs`: the stored text changes.

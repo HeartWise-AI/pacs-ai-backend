@@ -54,6 +54,45 @@ class CountStoredEcho(unittest.TestCase):
         self.assertIn("refused (422): a measured row is malformed", said)
         self.assertNotIn("NEW", said)
 
+    def test_a_value_that_no_patient_can_have_is_counted_as_the_page_draws_it(self):
+        """A report of 0.1.11 to 0.1.13 that said "no abnormality" beside it."""
+        lines = []
+        for version, name in (("0.1.13", "stored_reports_0.1.13"), ("0.1.12", "stored_reports_0.1.12")):
+            cases = json.loads((MODELS / f"EchoAlign/tests/fixtures/{name}.json").read_text(encoding="utf-8"))
+            results = [case["result"] if "result" in case else case["payload"]["result"] for case in cases]
+            normal = next(result for result in results if (result.get("structuredReport") or {}).get("noAbnormality") and result["structuredReport"]["hasMeasured"])
+            for value, unit, measured in ((-180.0, "ms", "E-Wave Deceleration Time"), (0.0, "%", "Other"), (180.0, "ms", "E-Wave Deceleration Time")):
+                result = copy.deepcopy(normal)
+                rows = next(section for section in result["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
+                rows.insert(0, {"label": measured, "site": "Left Ventricle", "measurement": measured, "value": value, "unit": unit,
+                                "display": f"{value:.0f} {unit}"})
+                lines.append(json.dumps({"model": "EchoAlign", "version": version, "result": result}))
+        said = self.count(lines)
+        for path in ("stored page", "rebuilt"):
+            for cause in ("impossible value", "sign not verified"):
+                self.assertEqual(len(re.findall(rf"{path} +1  (?:opens: )?lost 'no abnormality': {cause}", said)), 2, said)
+
+    def test_the_reports_with_a_named_value_are_counted_by_version(self):
+        """Before 0.1.11 too: a 0 that only its label calls regurgitant is not verified, a negative gradient is impossible."""
+        rows = [{"label": "Effective Orifice Area (Flow Convergence, Regurgitant Flow)", "site": "Mitral Valve", "measurement": "Effective Orifice Area",
+                 "value": 0.0, "unit": "cm²", "display": "0.00 cm²"},
+                {"label": "Tricuspid Valve peak Gradient (Regurgitant Flow, Doppler Pulsed Wave)", "site": "Tricuspid Valve", "measurement": "Peak Gradient",
+                 "value": -5.0, "unit": "mmHg", "display": "-5 mmHg"}]
+        lines = []
+        for version in ("0.1.10", "0.1.11", "0.1.12"):
+            normal = next(result for result in self.stored(version) if (result.get("structuredReport") or {}).get("noAbnormality") is True)
+            for row in rows:
+                result = copy.deepcopy(normal)
+                report = result["structuredReport"]
+                report["hasMeasured"] = True
+                report["sections"][0]["measured"].insert(0, row)
+                lines.append(json.dumps({"model": "EchoAlign", "version": version, "result": result}))
+        said = self.count(lines)
+        for part in re.split(r"(?=^EchoAlign )", said, flags=re.MULTILINE)[1:4]:
+            for key in ("impossibleValues", "uncertainValues"):
+                self.assertRegex(part, rf"named values +1  rebuilt: {key}\n")
+                self.assertRegex(part, rf"named values +1  rebuilt: {key}, stored as 'no abnormality'\n")
+
     def test_not_assessed_as_stored_and_newly_not_assessed(self):
         """A study that was skipped, an error of the model and outputs that are refused today are told apart."""
         skip = {"skipReason": "TEE_NOT_SUPPORTED", "skipMessage": "Not run: transesophageal echo (TEE) is not supported", "allHeads": {}, "keyHeads": {},
@@ -61,13 +100,16 @@ class CountStoredEcho(unittest.TestCase):
         old = {"predictions": skip, "diagnosis": "[Research use only] " + skip["skipMessage"]}  # 0.1.7
         ran = {key: value for key, value in self.stored("0.1.12")[0].items() if key not in ("structuredReport", "reportNotAssessed")}
         wrong = {**ran, "predictions": {**ran["predictions"], "allHeads": {SECRET: {"value": SECRET}}}}
+        heads = ran["predictions"]["allHeads"]
+        fewer = {**ran, "predictions": {**ran["predictions"], "allHeads": {key: heads[key] for key in list(heads)[:1]}}}
         failed = {"predictions": {}, "diagnosis": "Error in _run_inference"}
         said = self.count(json.dumps({"model": model, "version": "1.1.1", "result": result}) for model, result in (
             ("EchoAlign", old), ("EchoAlign", {**old, "diagnosis": SECRET}), ("EchoAlign", {**old, "predictions": {**skip, "skipReason": SECRET}}),
-            ("EchoAlign", wrong), ("PanEcho", failed), ("PanEcho", {"predictions": {SECRET: 1}, "diagnosis": "{}"})))
+            ("EchoAlign", wrong), ("EchoAlign", fewer), ("PanEcho", failed), ("PanEcho", {"predictions": {SECRET: 1}, "diagnosis": "{}"})))
         self.assertNotIn("SECRET", said)
         for line in (r"stored page +1  opens: no stored report to compare with", r"rebuilt +1  no stored report to compare with, study skipped as stored",
                      r"rebuilt +2  NEWLY not assessed: study skipped as stored, but its reason is refused",
+                     r"stored page +1  refused \(422\): an output that is not of the model",
                      r"stored page +1  opens: NEWLY not assessed: \d+ outputs missing or contradicted",
                      r"stored page +1  no stored report: error of the model", r"rebuilt +1  not assessed, as stored: error of the model",
                      r"stored page +1  no stored report: outputs without a report", r"rebuilt +1  NEWLY not assessed: \d+ outputs"):
@@ -83,6 +125,29 @@ class CountStoredEcho(unittest.TestCase):
         finally:
             del sys.path[:2]
         return invented
+
+    def test_the_outputs_of_every_result_are_drawn_without_a_report_too(self):
+        """As the endpoint draws a reportNotAssessed: with every output of the release, and refused with one of another model."""
+        lines, drawn = [], 0
+        for version in ("0.1.10", "0.1.11", "0.1.12"):
+            for result in self.stored(version):
+                heads = result["predictions"].get("allHeads")
+                if heads:
+                    drawn += 1
+                    heads.update({key: {"type": "classification", "probability": 0.1, "threshold": 0.5, "called": False}
+                                  for key in ("lv_systolic_dysfunction", "study_quality")})
+                lines.append(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": result}))
+        foreign = copy.deepcopy(self.stored("0.1.12")[0])
+        foreign["predictions"]["allHeads"][SECRET] = {"value": 1}
+        lines.append(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": foreign}))
+        cases = json.loads((MODELS / "PanEcho/tests/fixtures/stored_reports_1.3.3.json").read_text(encoding="utf-8"))
+        lines += [json.dumps({"model": "PanEcho", "version": "1.3.3", "result": case["result"]}) for case in cases]
+        said = self.count(lines)
+        self.assertNotIn("SECRET", said)
+        self.assertRegex(said, rf"render route +{drawn}  without a report: opens\n")
+        self.assertRegex(said, r"render route +1  without a report: refused \(422\): an output that is not of the model\n")
+        self.assertRegex(said, rf"render route +{len(cases)}  report: opens\n")
+        self.assertRegex(said, rf"render route +{len(cases)}  without a report: opens\n")
 
     def test_the_classes_of_the_model_and_the_units(self):
         """Also: a finding that a measured value overrules is no doubtful normal class."""

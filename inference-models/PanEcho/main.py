@@ -1,6 +1,8 @@
 # main.py
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
+import base64
 import json
 import os
 from datetime import datetime
@@ -8,6 +10,8 @@ import signal
 import asyncio
 import time
 
+from utils import echo_report, stored_report
+from utils.html_parser import HTMLParser, not_assessed_page
 from utils.http_utils import (
     Config,
     HTMLPredictionResponse, 
@@ -18,7 +22,7 @@ from utils.http_utils import (
     JsonPredictionResponse, 
     WebAppPredictionResponse
 )
-from logic import CustomPredictionService
+from logic import SKIP_MESSAGES, SKIP_NO_VIDEO_CLIPS, CustomPredictionService
 from utils.fast_request import parse_predict_request, read_body
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.model_lifecycle import (
@@ -204,6 +208,109 @@ async def get_model_facts():
             message="Failed to read model facts",
             error_code="MODEL_ERROR"
         ).to_response()
+
+RENDER_REPORT_MAX_BYTES = 4 * 1024 * 1024  # a stored result (all heads + per-clip rows) is well under 1 MB
+RENDER_REPORT_DRAIN_BYTES = 64 * 1024 * 1024
+
+
+class ResultError(ValueError):
+    """The stored result cannot be rendered."""
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+async def _bounded_body(request: Request, limit: int):
+    """The request body, or None when it is larger than `limit` bytes (drained so nginx passes the 413 on)."""
+    body, seen = bytearray(), 0
+    async for chunk in request.stream():
+        seen += len(chunk)
+        if seen <= limit:
+            body += chunk
+        elif seen > RENDER_REPORT_DRAIN_BYTES:
+            break
+    return bytes(body) if seen <= limit else None
+
+
+# What a JSON-mode result says when the model failed (logic._json_output).
+MODEL_ERRORS = ("Error in _handle_json_output", "Error in _run_inference", "Error in postprocess_predictions")
+
+
+def _page_without_a_report(result) -> str:
+    """The page of a study that was skipped or of a model that failed: fixed text only. ValueError when the result is not
+    of one piece, has an output, or has a text or a count that PanEcho does not write."""
+    skip, whole = echo_report._read_skip(echo_report.MODEL_PANECHO, result, echo_report.load_config())
+    if not whole or result.get("predictions") != {} or result.get("binaryProbabilities") or result.get("asScreening"):
+        raise ValueError("it has no report")
+    said, texts = result.get("modelRecommendations"), None
+    if skip:
+        selection = result.get("viewSelection") or {}
+        reason, total = selection.get("skipReason"), selection.get("totalClips")
+        if reason not in SKIP_MESSAGES or type(total) is not int or total < 0 or (total == 0) != (reason == SKIP_NO_VIDEO_CLIPS):
+            raise ValueError("the reason or the number of clips of a study that was skipped")
+        texts = CustomPredictionService._skip_message(selection)
+        page = base64.b64decode(PredictionService._skipped_html(selection)["htmlBase64"]).decode("utf-8")
+    elif result.get("diagnosis") in MODEL_ERRORS:
+        texts = result["diagnosis"], result["diagnosis"].replace("Error in", "Erreur dans")
+        page = not_assessed_page("PanEcho")
+    else:
+        raise ValueError("it has no report")
+    if said is not None and (not isinstance(said, dict) or (said.get("en"), said.get("fr")) != texts):
+        raise ValueError("a text that is not of PanEcho")
+    return echo_report.checked_page(page)
+
+
+def _render_stored_result(payload) -> str:
+    """The page of a stored result. Its report is built again from its numbers and must be equal to the stored one
+    (utils/stored_report.py). Reports before 1.3.3 are refused: their percentages cannot be calculated again. No text of
+    the result is drawn that this model does not write."""
+    if not isinstance(payload, dict) or set(payload) != {"result"} or not isinstance(payload["result"], dict):
+        raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
+    result = payload["result"]
+    report, failed = result.get("structuredReport"), result.get("reportNotAssessed")
+    try:
+        if report is not None and failed is not None:
+            raise ValueError("a report, and none")
+        if report is None and failed is None:
+            return _page_without_a_report(result)
+        if report is not None:
+            data = {"report": stored_report.rebuilt(result, report, echo_report.MODEL_PANECHO)}
+        else:
+            data = {"notAssessed": stored_report.rebuilt_not_assessed(result, failed, echo_report.MODEL_PANECHO)}
+        return HTMLParser.generate_detection_results({**data, "modelLabel": "PanEcho"})
+    except Exception as e:  # damaged data can fail anywhere
+        raise ResultError(f"it is damaged, of another model, or was stored before 1.3.3: {e or type(e).__name__}") from e
+
+
+@app.post("/inference/render-report")
+async def render_report(request: Request):
+    """HTML report of a stored JSON-mode result. CPU only: no model load, no
+    forward pass, and it does not count as model activity."""
+    body = await _bounded_body(request, RENDER_REPORT_MAX_BYTES)
+    if body is None:
+        return HTTPResponse(status=413, success=False, error_code="PAYLOAD_TOO_LARGE",
+                            message=f"Body larger than {RENDER_REPORT_MAX_BYTES} bytes").to_response()
+    try:
+        payload = json.loads(body, parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as e:
+        return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
+                            message=f"Body is not valid JSON: {type(e).__name__}").to_response()
+    try:
+        html = await run_in_threadpool(_render_stored_result, payload)
+    except ResultError as e:
+        return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
+                            message=f"Cannot render this result: {e}").to_response()
+    except Exception as e:  # a shape the checks let through but the renderer cannot draw
+        print(f"render-report failed: {e!r}")
+        return HTTPResponse(status=422, success=False, error_code="INVALID_RESULT",
+                            message=f"Cannot render this result: {type(e).__name__}").to_response()
+    return HTTPResponse(
+        status=200, success=True, message="Report rendered",
+        data={"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("ascii"),
+              "modelVersion": served_model_info["version"]},
+    ).to_response()
+
 
 if __name__ == "__main__":
     import uvicorn
