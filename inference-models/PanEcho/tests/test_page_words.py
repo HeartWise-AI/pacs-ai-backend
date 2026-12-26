@@ -108,12 +108,28 @@ def test_a_bicuspid_valve_above_the_cut_off_that_the_model_names_normal_is_flagg
     assert value_of(page, row["key"]) == ("Flagged", "Signalé")
 
 
+@pytest.mark.parametrize("key,probabilities,en,fr", [
+    ("LV systolic function", [0.306, 0.223, 0.471], "Normal / Hyperdynamic", "Normale / hyperdynamique"), ("LV size", [0.306, 0.223, 0.471], "Normal", "Normale"),
+    ("RV size", [0.306, 0.223, 0.471], "Normal", "Normale"), ("Left atrial (LA) size", [0.306, 0.223, 0.471], "Normal", "Normale"),
+])
+def test_a_doubtful_normal_class_has_the_same_french_words_as_any_other(key, probabilities, en, fr):
+    assert {spec for spec in CFG["aiHighlights"]["doubtfulNormal"]["outputs"]} == {"LV systolic function", "LV size", "RV size", "Left atrial (LA) size"}
+    report, page = drawn(stored_result(**{key: probabilities}))
+    row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == key)
+    assert row["flagged"] and row["detail"] and row["display"] == en
+    shown = value_of(page, key)
+    assert (shown[0].split("; ")[0], shown[1].split(" ; ")[0]) == (en, fr)
+    assert rows(page)[LABELS[key]["en"]][3] is True
+
+
 def test_a_class_that_the_page_does_not_know_is_shown_as_it_is():
     report, _ = drawn(stored_result())
     row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == "RV size")
     row["display"] = "New <class>"
     page = HTMLParser.generate_detection_results({"report": report})
     assert "New &lt;class&gt;" in page and "New <class>" not in page
+    row["displayFr"] = "Nouvelle"  # the report's own French words, when the page has none
+    assert value_of(HTMLParser.generate_detection_results({"report": report}), "RV size") == ("New <class>", "Nouvelle")
 
 
 def conclusion(page):

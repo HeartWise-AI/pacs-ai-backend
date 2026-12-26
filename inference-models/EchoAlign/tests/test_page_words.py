@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from invented_heads import CFG, GRADES, UNITS, classification, every_head, ordinal, predictions_of
+from invented_heads import CALLS, CFG, GRADES, UNITS, classification, every_head, ordinal, predictions_of
 from logic import CustomPredictionService
 from page_words import decimal_points, french_texts
 from report_mutations import ABNORMAL, measured_values
@@ -28,12 +28,12 @@ def texts(cell):
 
 
 def rows(page):
-    """{English label: (French label, English value, French value)} of every AI table."""
+    """{English label: (French label, English value, French value, highlighted)} of every AI table."""
     found = {}
     for table in re.findall(r'<div class="block ai">.*?<table>(.*?)</table>', page, re.DOTALL):
-        for label, value in re.findall(r'<tr(?: class="flag")?><td>(.*?)</td><td class="num(?: wrap)?">(.*?)</td></tr>', table, re.DOTALL):
+        for flag, label, value in re.findall(r'<tr( class="flag")?><td>(.*?)</td><td class="num(?: wrap)?">(.*?)</td></tr>', table, re.DOTALL):
             (en, fr), shown = texts(label), texts(value)
-            found[en] = (fr or en, *shown)
+            found[en] = (fr or en, *shown, bool(flag))
     return found
 
 
@@ -42,8 +42,8 @@ def test_every_grade_is_said_in_words_and_in_both_languages(key, index):
     report, page = drawn(**{key: ordinal(key, index)})
     shown = rows(page)
     for row in (row for section in report["sections"] for row in section["ai"]):
-        french_label, en, fr = shown[row["label"]["en"]]
-        assert french_label == row["label"]["fr"]
+        french_label, en, fr, flagged = shown[row["label"]["en"]]
+        assert french_label == row["label"]["fr"] and flagged == bool(row["flagged"])
         if row["key"] in UNITS:
             assert en.startswith(row["display"]) and fr.startswith(row["display"].replace(".", ",")), (en, fr)
         elif row["key"] in GRADES:
@@ -58,19 +58,44 @@ def test_every_grade_is_said_in_words_and_in_both_languages(key, index):
 
 @pytest.mark.parametrize("key,index,en,fr", [
     ("lv_enlargement_grade", 2, "Moderate enlargement", "Dilatation modérée"), ("lv_diastolic_dysfunction_grade", 1, "Grade I", "Dysfonction de grade I"),
-    ("la_enlargement_grade", 0, "Normal", "Normale"), ("mitral_regurgitation_grade", 0, "None", "Aucune"), ("lvh_grade", 1, "Borderline", "Limite"),
+    ("la_enlargement_grade", 0, "Normal", "Normale"), ("la_enlargement_grade", 1, "Mild enlargement", "Dilatation légère"),
+    ("la_enlargement_grade", 2, "Moderate enlargement", "Dilatation modérée"), ("la_enlargement_grade", 3, "Severe enlargement", "Dilatation sévère"), ("mitral_regurgitation_grade", 0, "None", "Aucune"), ("lvh_grade", 1, "Borderline", "Limite"),
     ("mitral_calcification_grade", 0, "None", "Aucune"), ("mitral_calcification_grade", 1, "Mild", "Légère"),
 ])
 def test_the_words_are_those_of_the_viewer(key, index, en, fr):
-    assert rows(drawn(**{key: ordinal(key, index)})[1])[LABELS[key]["en"]][1:] == (en, fr)
+    assert rows(drawn(**{key: ordinal(key, index)})[1])[LABELS[key]["en"]][1:3] == (en, fr)
 
 
-def test_the_stenosis_grade_and_the_released_classifier_are_in_both_languages():
-    shown = rows(drawn(**{STENOSIS: ordinal(STENOSIS, 3)})[1])
-    assert shown["AS grade (released grade cuts)"] == ("Grade de sténose aortique (seuils publiés)", "Severe", "Sévère")
-    label, en, fr = shown["P(moderate or severe AS), released classifier"]
+AS_GRADE, AS_CLASSIFIER = "AS grade (released grade cuts)", "P(moderate or severe AS), released classifier"
+
+
+@pytest.mark.parametrize("index,en,fr,flagged", [(0, "None", "Aucune", False), (1, "Mild", "Légère", False), (2, "Moderate", "Modérée", True), (3, "Severe", "Sévère", True)])
+def test_the_grade_of_the_stenosis_screening(index, en, fr, flagged):
+    """Without a stenosis: the words of the other findings, not a "normal stenosis"."""
+    shown = rows(drawn(**{STENOSIS: ordinal(STENOSIS, index)})[1])
+    assert shown[AS_GRADE] == ("Grade de sténose aortique (seuils publiés)", en, fr, flagged)
+    assert not any(flag for label, (_, _en, _fr, flag) in shown.items() if label != AS_GRADE)
+
+
+@pytest.mark.parametrize("called,en,fr", [(False, "Not flagged", "Non signalé"), (True, "Flagged", "Signalé")])
+def test_the_released_classifier_of_the_stenosis_screening(called, en, fr):
+    label, shown_en, shown_fr, _ = rows(drawn(aortic_stenosis_classification=classification("aortic_stenosis_classification", called))[1])[AS_CLASSIFIER]
     assert label == "P(SA modérée ou sévère), classificateur publié"
-    assert re.fullmatch(r".+ \(Not flagged, threshold .+\)", en) and re.fullmatch(r".+ \(Non signalé, seuil .+\)", fr)
+    assert re.fullmatch(rf"<?\d+ % \({en}, threshold 2 %\)", shown_en) and re.fullmatch(rf"<?\d+ % \({fr}, seuil 2 %\)", shown_fr), (shown_en, shown_fr)
+
+
+@pytest.mark.parametrize("called", [False, True])
+@pytest.mark.parametrize("key", [key for key in CALLS if key in LABELS])
+def test_a_yes_or_no_output_is_flagged_or_not_and_only_its_row_is_highlighted(key, called):
+    """An output without a rule (a pacemaker, a valve prosthesis) is only shown: called, its row is not highlighted."""
+    marked = called and key in {rule["key"] for rule in CFG["aiRules"]["EchoAlign"]}
+    head = classification(key, called)
+    label, en, fr, flagged = (shown := rows(drawn(**{key: head})[1]))[LABELS[key]["en"]]
+    p, threshold = er.format_percent(head["probability"]), er.format_percent(head["threshold"])
+    assert label == LABELS[key]["fr"] and flagged is marked
+    assert en == f"{'Flagged' if called else 'Not flagged'} (P {p}, threshold {threshold})"
+    assert fr == f"{'Signalé' if called else 'Non signalé'} (P {p}, seuil {threshold})"
+    assert [name for name, row in shown.items() if row[3]] == ([LABELS[key]["en"]] if marked else [])
 
 
 @pytest.mark.parametrize("normal", [True, False])
@@ -80,7 +105,7 @@ def test_no_french_text_has_a_decimal_point_and_no_row_says_called(normal, measu
     report = CustomPredictionService.structured_report(predictions, measured)
     page = CustomPredictionService.render_html(predictions, measured)
     assert len(french_texts(page)) > 40 and decimal_points(page) == []
-    assert not any(re.search(r"\bcalled\b", en) for _, en, _fr in rows(page).values())
+    assert not any(re.search(r"\bcalled\b", en) for _, en, _fr, _flag in rows(page).values())
     for row in (row for section in report["sections"] for row in section["ai"] if row.get("value") is not None):
         assert html.escape(row["display"].replace(".", ",")) in page
 

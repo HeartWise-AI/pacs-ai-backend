@@ -91,9 +91,10 @@ _CLASSES_OF = {
         "Mild / Indeterminate": ("Mild / Indeterminate", "Dysfonction légère ou fonction indéterminée"),
         "Moderate / Severe": ("Moderate / Severe", "Dysfonction modérée / sévère")},
     "Bicuspid aortic valve": {"Normal": ("Not detected", "Non détectée")},
-    "la_enlargement_grade": {"mild": ("Mild", "Dilatation légère"), "moderate": ("Moderate", "Dilatation modérée"), "severe": ("Severe", "Dilatation sévère")},
-    **dict.fromkeys(("lvh_grade", "pulmonary_hypertension_grade", "aortic_regurgitation_grade", "mitral_regurgitation_grade",
-                     "tricuspid_regurgitation_grade"), _NO_FINDING),
+    "la_enlargement_grade": {"mild": ("Mild enlargement", "Dilatation légère"), "moderate": ("Moderate enlargement", "Dilatation modérée"),
+                             "severe": ("Severe enlargement", "Dilatation sévère")},
+    **dict.fromkeys(("lvh_grade", "pulmonary_hypertension_grade", "aortic_stenosis_grade", "aortic_regurgitation_grade",
+                     "mitral_regurgitation_grade", "tricuspid_regurgitation_grade"), _NO_FINDING),
 }
 _CALIBRATED = {"Significant AS likely, severe possible": "SA significative probable, sévère possible",
                "Significant AS likely": "SA significative probable", "No significant AS suspected": "Pas de SA significative suspectée"}
@@ -106,8 +107,8 @@ def _words(row: Mapping[str, Any]) -> Dict[str, str]:
         return {"en": shown, "fr": shown.replace(".", ",")}
     if row.get("flagged") and not row.get("detail") and shown == "Normal":  # above a cut-off that is under the one of its class (bicuspid valve)
         shown = "1.0"
-    en, fr = _CLASSES_OF.get(row["key"], {}).get(shown) or _CLASSES.get(shown) or (shown, shown)
-    return {"en": en, "fr": row.get("displayFr") or fr}
+    en, fr = _CLASSES_OF.get(row["key"], {}).get(shown) or _CLASSES.get(shown) or (shown, row.get("displayFr") or shown)
+    return {"en": en, "fr": fr}
 
 
 def _both(en: str, fr: str) -> str:
