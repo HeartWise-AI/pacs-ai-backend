@@ -995,3 +995,45 @@ def test_every_unit_of_a_shown_value_has_a_limit():
     assert {unit: CFG["plausibleRanges"]["units"][unit] for unit in limits} == limits
     for unit, limit in CFG["plausibleRanges"]["units"].items():
         assert er.cannot_be_true({"site": "Left Ventricle", "measurement": "Other", "unit": unit, "value": limit * 1.01}, CFG)
+
+
+def test_every_unit_with_a_limit_has_a_class_of_sign_or_is_judged_by_name():
+    """The units of the second list are those of a size and of a displacement, a strain or an integral: only the name says which."""
+    ranges = CFG["plausibleRanges"]
+    known = {er._unit_name(unit) for units in ranges["sign"]["units"].values() for unit in units}
+    limits = {**ranges["units"], **ranges["earlierUnits"]}
+    del limits["comment"]
+    assert {unit for unit in limits if er._unit_name(unit) not in known} == {"%", "cm", "cm/m²", "cm/m", "J", "mm", "m"}
+    for unit in limits:
+        kind = next((kind for kind, units in ranges["sign"]["units"].items() if er._has_unit(units, unit)), None)
+        for value in (-0.5, 0.0):
+            row = {"site": "Left Ventricle", "measurement": "Other", "unit": unit, "value": value, "sourceNotStored": True}
+            assert er.verdict(row, CFG) or kind == "signed" or kind == "absent" and not value, (unit, value)
+
+
+def test_seconds_are_judged_as_milliseconds():
+    for name in ("Deceleration Time", "Acceleration Time", "Time to Peak Longitudinal Strain", "Aortic Regurgitation Pressure Half-Time", "Ar-A Duration", "Other"):
+        for value in (-0.18, 0.0, 0.0004, 0.04, 0.18):
+            row = {"site": "Mitral Valve", "measurement": name, "sourceNotStored": True}
+            assert er.verdict({**row, "value": value, "unit": "s"}, CFG) == er.verdict({**row, "value": value * 1000, "unit": "ms"}, CFG), (name, value)
+    assert er.verdict({"site": "Mitral Valve", "measurement": "Deceleration Time", "value": -0.18, "unit": "s"}, CFG) == "impossible"
+    assert er.verdict({"site": "Left Ventricle", "measurement": "Isovolumic Relaxation Time", "value": 0.04, "unit": "s"}, CFG) is None
+
+
+def test_a_value_without_a_unit_and_without_a_known_name_of_an_older_report():
+    row = {"site": "Left Ventricle", "measurement": "Other", "unit": "", "sourceNotStored": True}
+    said = {value: ("impossible" if er.cannot_be_true({**row, "value": value}, CFG) else er.verdict({**row, "value": value}, CFG)) for value in (-1001.0, -3.0, 0.0, 3.0, 1000.0, 1001.0)}
+    assert said == {-1001.0: "impossible", -3.0: "uncertain", 0.0: "uncertain", 3.0: None, 1000.0: None, 1001.0: "impossible"}
+    assert er.verdict({**row, "measurement": "LVOT/AV Velocity Ratio", "value": -0.6}, CFG) == "impossible"
+    assert er._unit_limit({**row, "sourceNotStored": False}, CFG) is None  # not read today
+
+
+@pytest.mark.parametrize("part,value", [("predictions", 0.99), ("diagnosis", "Severe"), ("binaryProbabilities", 0.99)])
+def test_a_new_report_beside_an_output_of_another_model_is_not_assessed(part, value):
+    result = {key: item for key, item in stored_result().items() if key not in ("structuredReport", "reportNotAssessed")}
+    for measured in (None, sr_result([])):
+        assert er.build_report("PanEcho", result, measured)["conclusionSources"]["ai"] is True
+        was = result.get(part) or {}
+        changed = {**result, part: json.dumps({**json.loads(was), "CAD": value}) if isinstance(was, str) else {**was, "CAD": value}}
+        report = er.build_report("PanEcho", changed, measured)
+        assert report["noAbnormality"] is False and not report["conclusionSources"]["ai"] and not er.reassures(report)

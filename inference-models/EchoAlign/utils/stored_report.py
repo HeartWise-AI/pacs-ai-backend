@@ -391,13 +391,28 @@ def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[st
             [er.impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"], row) for row in wrong])
 
 
+def _is_computed(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    """Whether a computed row is one that a report has, with a value that a patient can have."""
+    spec = next((cfg["derivedMetrics"][name] for name in er.COMPUTED if str(row.get("label")).startswith(cfg["derivedMetrics"][name]["label"]["en"] + " (")), None)
+    value = er._number(row.get("value"))
+    return spec is not None and value is not None and row.get("unit") == spec["unit"] and er._possible("laviReported", value, cfg)
+
+
 def shows_unexplained(report: Any, cfg: Mapping[str, Any]) -> bool:
     """Whether the rows of a report up to 0.1.10, whose page does not have them, hold a value that cannot be, that nothing
-    explains, or that cannot be read."""
+    explains, or that cannot be read. The version that the report gives and what else a row has are not looked at."""
     try:
-        rows = {cfg["sections"][0]["id"]: _sections_rows(report)[0]} if report else {}
-        kept, wrong = without_impossible(rows, cfg, report.get("thresholdsVersion") if report else None)
-        return bool(wrong or er.uncertain_values(kept, cfg))
+        plain, derived = _sections_rows(report) if report else ([], [])
+        rows = [{key: row[key] for key in ("site", "measurement", "value", "unit")} for row in plain]
+        kept, wrong = without_impossible({cfg["sections"][0]["id"]: rows}, cfg, None)
+        if wrong or er.uncertain_values(kept, cfg) or not all(_is_computed(row, cfg) for row in derived):
+            return True
+        # The graded values, by the name alone and by what the label says too: the label can only add one that is wrong.
+        for entries in (rows, [_earlier_entry(row) for row in plain]):
+            impossible: List[Dict[str, Any]] = []
+            if er._sort_out(entries, cfg, impossible, [])[1] or any(item["quantity"] for item in impossible):
+                return True
+        return False
     except Exception:  # damaged data can fail anywhere
         return True
 

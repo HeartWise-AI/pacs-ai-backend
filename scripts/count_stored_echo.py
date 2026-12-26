@@ -287,6 +287,8 @@ class Reader:
         if not er._read_skip(model, result, self.cfg)[1]:
             return "the fields that say whether the model ran disagree"
         unread = er._read_ai(model, result, self.cfg)[2]
+        if unread == ["foreign"]:
+            return "an output that is not of the model"
         known = {spec["key"] for spec in [*self.cfg["aiDisplay"][model], *self.cfg["aiRules"][model]]} | set(er._head_specs(self.cfg))
         names = sorted(known & set(unread))
         if not unread:

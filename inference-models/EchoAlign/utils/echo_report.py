@@ -769,6 +769,8 @@ def _read_ai(family: str, result: Any, cfg: Mapping[str, Any], impossible: Optio
         return {}, None, ["skipReason"]
     if skip:
         return {}, skip, []
+    if foreign_outputs(family, result, cfg):  # nobody knows what it says, or of which model the others are
+        return {}, None, ["foreign"]
     unread: List[str] = []
     return (_read_panecho if family == MODEL_PANECHO else _read_echoalign)(
         result, cfg, unread, [] if impossible is None else impossible), None, unread
@@ -868,13 +870,16 @@ def _entries_of(quantity: str, entries: List[Dict[str, Any]], cfg: Mapping[str, 
 
 def _unit_limit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[float]:
     """The largest magnitude of a measurement that is only shown, or None when its unit is not known. Without a unit, only
-    a ratio or a score is known."""
+    a ratio or a score is known; a row up to 0.1.12, which was shown whatever it is, has the same limit."""
     ranges, unit = cfg["plausibleRanges"], _unit_name(entry.get("unit"))
     if not unit:
-        rule = ranges["withoutUnit"]
-        return rule["max"] if re.search(rule["names"], _folded(entry, "measurement")) else None
+        return ranges["withoutUnit"]["max"] if entry.get("sourceNotStored") or _known_without_unit(entry, cfg) else None
     known = {**ranges["units"], **(ranges["earlierUnits"] if entry.get("sourceNotStored") else {})}
     return next((limit for name, limit in known.items() if _unit_name(name) == unit), None)
+
+
+def _known_without_unit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    return bool(re.search(cfg["plausibleRanges"]["withoutUnit"]["names"], _folded(entry, "measurement")))
 
 
 def _has_unit(units: Iterable[str], unit: str) -> bool:
@@ -892,11 +897,12 @@ def _kind(entry: Mapping[str, Any], unit: str, sign: Mapping[str, Any]) -> Optio
 
 def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
     """Of a measurement that is only shown: "impossible" when no patient can have it with this sign or as 0, "uncertain" when
-    nothing says whether one can, else None. A value that the page prints as 0 counts as 0. ``sourceNotStored``: a row of a
+    nothing says whether one can, else None. A value that the page prints as 0 counts as 0 (in s and m: below 0.0005, since 0.04 s
+    is a time that the page prints as 0.0). ``sourceNotStored``: a row of a
     report up to 0.1.12, which has no code and no direction of the flow. They are not guessed: a 0 that a regurgitation could
     have is "uncertain"."""
     value, unit, sign = entry["value"], _unit_display(entry.get("unit")), cfg["plausibleRanges"]["sign"]
-    if value > 0 and round(value, _digits_for(unit)) != 0:
+    if value > 0 and round(value, 3 if unit in ("s", "m") else _digits_for(unit)) != 0:
         return None
     kind = _kind(entry, unit, sign)
     if kind == "signed":
@@ -904,7 +910,8 @@ def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
     if kind == "change":
         return "uncertain"
     if value < 0:
-        return "impossible" if kind else "uncertain"
+        unknown = not unit and entry.get("sourceNotStored") and not _known_without_unit(entry, cfg)
+        return "impossible" if kind and not unknown else "uncertain"
     if kind == "absent":
         return None
     # Not the label: it has the method and the view too, and a measurement of the SR has none.
@@ -1991,11 +1998,17 @@ _NOT_USED = (
 
 
 def foreign_outputs(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
-    """Whether a stored result has an output that this model does not have."""
+    """Whether a result has an output that this model does not have."""
     predictions = result.get("predictions")
     if family == MODEL_ECHOALIGN:
         parts = [predictions.get(key) for key in ("allHeads", "keyHeads")] if isinstance(predictions, Mapping) else [predictions]
         known = {*_head_specs(cfg), *_NOT_USED}
+        summary = predictions.get("summary") if isinstance(predictions, Mapping) else None
+        copies = {path for path, _key, _field in _SUMMARY_COPIES}
+        if isinstance(summary, Mapping) and not {
+                path for key, part in summary.items() for path in ([(key, name) for name in part] if isinstance(part, Mapping) and part else [(key,)])
+                } <= copies | {path[:1] for path in copies}:
+            return True
     else:
         parts = [predictions, result.get("binaryProbabilities"), _diagnosis_mapping(result.get("diagnosis"))]
         known = {spec["key"] for spec in [*cfg["aiRules"][family], *cfg["aiDisplay"][family]]} | set(cfg["plausibleRanges"]["ai"][family])
