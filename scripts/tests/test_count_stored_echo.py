@@ -54,6 +54,24 @@ class CountStoredEcho(unittest.TestCase):
         self.assertIn("refused (422): a measured row is malformed", said)
         self.assertNotIn("NEW", said)
 
+    def test_a_value_that_no_patient_can_have_is_counted_as_the_page_draws_it(self):
+        """A report of 0.1.11 to 0.1.13 that said "no abnormality" beside it."""
+        lines = []
+        for version, name in (("0.1.13", "stored_reports_0.1.13"), ("0.1.12", "stored_reports_0.1.12")):
+            cases = json.loads((MODELS / f"EchoAlign/tests/fixtures/{name}.json").read_text(encoding="utf-8"))
+            results = [case["result"] if "result" in case else case["payload"]["result"] for case in cases]
+            normal = next(result for result in results if (result.get("structuredReport") or {}).get("noAbnormality") and result["structuredReport"]["hasMeasured"])
+            for value, unit, measured in ((-180.0, "ms", "E-Wave Deceleration Time"), (0.0, "%", "Other"), (180.0, "ms", "E-Wave Deceleration Time")):
+                result = copy.deepcopy(normal)
+                rows = next(section for section in result["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
+                rows.insert(0, {"label": measured, "site": "Left Ventricle", "measurement": measured, "value": value, "unit": unit,
+                                "display": f"{value:.0f} {unit}"})
+                lines.append(json.dumps({"model": "EchoAlign", "version": version, "result": result}))
+        said = self.count(lines)
+        for path in ("stored page", "rebuilt"):
+            for cause in ("impossible value", "sign not verified"):
+                self.assertEqual(len(re.findall(rf"{path} +1  (?:opens: )?lost 'no abnormality': {cause}", said)), 2, said)
+
     def test_not_assessed_as_stored_and_newly_not_assessed(self):
         """A study that was skipped, an error of the model and outputs that are refused today are told apart."""
         skip = {"skipReason": "TEE_NOT_SUPPORTED", "skipMessage": "Not run: transesophageal echo (TEE) is not supported", "allHeads": {}, "keyHeads": {},

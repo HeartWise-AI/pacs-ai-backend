@@ -1244,6 +1244,24 @@
                           "en": "Aortic valve — Moderate or severe aortic stenosis suspected (AI estimate, 75 %, threshold 2 %)",
                           "fr": "Valve aortique — Sténose aortique modérée ou sévère suspectée (estimation IA, 75 %, seuil 2 %)"
                         }
+                      },
+                      {
+                        "structure": "other",
+                        "concept": "abnormalNotRetained",
+                        "source": "ai",
+                        "text": {
+                          "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
+                          "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"
+                        },
+                        "probability": null,
+                        "structureLabel": {
+                          "en": "Other",
+                          "fr": "Autres"
+                        },
+                        "line": {
+                          "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
+                          "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"
+                        }
                       }
                     ],
                     "noAbnormality": false,

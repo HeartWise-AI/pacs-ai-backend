@@ -606,7 +606,7 @@ def test_the_ranges_are_the_ones_of_the_tests():
 
 @pytest.mark.parametrize("unit,limit", [("m/s", 15), ("mmHg", 500), ("cm", 500), ("ml", 5000)])
 def test_a_measurement_that_is_only_shown_has_a_limit_too(unit, limit):
-    for value, fine in ((limit * 0.9, True), (-1.0, False), (limit * 1.1, False), (-limit * 1.1, False)):
+    for value, fine in ((limit * 0.9, True), (limit * 1.1, False), (-limit * 1.1, False)):
         entry = {"site": "Pericardium", "measurement": "Other", "value": value, "unit": unit, "samples": 1, "rule": "mean"}
         report = panecho(stored_result(), sr_result([*measured_values()["measurements"], entry]))
         assert reassures(report) is fine and ("Other" in json.dumps(report.get("impossibleValues", []))) is not fine
@@ -756,6 +756,29 @@ WRONG_SIGN = [
     ("Left Ventricle", "Heart Rate", 0.4, "1/min", {}),
     ("Left Ventricle", "Left Ventricular End Systolic Volume", 0.4, "ml", {}),
     ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.004, "cm", {}),
+    # The names of a device, of TID 5200 and of a language: the code or the unit says what it is.
+    ("Left Ventricle", "E Velocity to Lateral Annulus E Velocity", -8.0, "", {}),
+    ("Mitral Valve", "Mitral E Velocity to A Velocity", -1.2, "", {}),
+    ("Mitral Valve", "E Velocity to A Velocity", 0.0, "", {}),
+    ("Right Ventricle", "Right Ventricular Ejection Fraction", 0.0, "%", {}),
+    ("Right Ventricle", "RVEF", 0.0, "%", {}),
+    ("Left Atrium", "Left Atrial Ejection Fraction", 0.0, "%", {}),
+    ("Left Ventricle", "Fractional Shortening", -30.0, "%", {}),
+    ("Right Ventricle", "Fractional Area Change", 0.0, "%", {}),
+    ("Aortic Valve", "Volume Flow", 0.0, "ml/s", {"flowDirection": "Antegrade Flow", "code": "33878-0"}),
+    ("Aortic Valve", "Volume Flow", -90.0, "ml/s", {"code": "33878-0"}),
+    ("Left Ventricle", "Isovolumic Relaxation Time", 0.0, "ms", {}),
+    ("Left Ventricle", "LVET", 0.0, "ms", {}),
+    ("Aortic Valve", "Aortic Regurgitation Pressure Half-Time", 0.0, "ms", {"flowDirection": "Regurgitant Flow"}),
+    ("Left Ventricle", "CO", 0.0, "l/min", {}),
+    ("Left Ventricle", "LVESVi", 0.0, "ml/m2", {}),
+    ("Right Ventricle", "RVIDd", 0.0, "cm", {}),
+    ("Left Ventricle", "LVOT Diameter for VTI", -2.0, "cm", {}),
+    ("Left Ventricle", "Diametre telesystolique", -4.0, "cm", {"code": "29438-9"}),
+    ("Right Ventricle", "Fraction raccourcie VD", 0.0, "%", {"code": "79936-1"}),
+    ("Left Ventricle", "Debit", 0.0, "l/min", {}),
+    ("Mitral Valve", "MR Volume", -20.0, "ml", {}),
+    ("Aorta", "Systolic Blood Pressure", 0.0, "mmHg", {}),
 ]
 # A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
 RIGHT_SIGN = [
@@ -784,9 +807,6 @@ RIGHT_SIGN = [
     ("Mitral Valve", "Septal a'", -8.0, "cm/s", {}),
     ("Right Ventricle", "RV e'", -8.0, "cm/s", {}),
     ("Left Ventricle", "IVMD", -25.0, "ms", {}),
-    # A wall that thins, a vein that widens in inspiration.
-    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
-    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
     # What is absent or closed: the site says so too.
     ("Inferior Vena Cava", "Diameter", 0.0, "cm", {}),
     ("Inferior Vena Cava", "Inferior Vena Cava Diameter", 0.0, "cm", {}),
@@ -796,6 +816,41 @@ RIGHT_SIGN = [
     ("Mitral Valve", "MR Jet Area", 0.0, "cm2", {}),
     ("Mitral Valve", "MR Volume", 0.0, "ml", {}),
     ("Mitral Valve", "PISA Area", 0.0, "cm2", {}),
+    # A difference of two durations, a jet away from the probe, the strain of a device.
+    ("Pulmonary Venous Structure", "Pulmonary Vein A-Wave Duration - Mitral Valve A-Wave Duration", -20.0, "ms", {}),
+    ("Pulmonary Venous Structure", "Ar-A Duration", -10.0, "ms", {}),
+    ("Pulmonary Venous Structure", "PV Ar-A", -10.0, "ms", {}),
+    ("Pulmonary Venous Structure", "Ar-A Time", -10.0, "ms", {}),
+    ("Mitral Valve", "T(E-e')", -10.0, "ms", {}),
+    ("Mitral Valve", "Ecart de duree", -10.0, "ms", {"code": "59114-9"}),
+    *(("Mitral Valve", name, -5.2, "m/s", {}) for name in ("MRVmax", "TRVmax", "ARVmax", "PRVmax", "MRVmean", "TRVmean")),
+    ("Pulmonic Valve", "Time Mean Velocity", -0.6, "m/s", {}),
+    ("Pulmonic Valve", "Time Peak Velocity", -0.6, "m/s", {}),
+    *(("Left Ventricle", name, -19.5, "%", {}) for name in ("LVGLS", "RVGLS", "EndoGLS", "EpiGLS", "MyoGLS", "RV FWLS", "RVFWLS", "LAS_cd", "LAS ct")),
+    ("Left Ventricle", "GLSR", -1.1, "1/s", {}),
+    ("Pulmonic Valve", "ITV", -14.0, "cm", {"code": "20354-7"}),
+    ("Pulmonic Valve", "RVOT VTI", -14.0, "cm", {}),
+    ("Left Ventricle", "Long Axis Displacement", -1.2, "cm", {}),
+    ("Mitral Valve", "dP/dt", -900.0, "mmHg/s", {}),
+    ("Mitral Valve", "Doppler Angle", -20.0, "deg", {}),
+    ("Right Ventricle", "Volume Change", -5.0, "ml", {}),
+    ("Mitral Valve", "Regurgitant Fraction", 0.0, "%", {}),
+    ("Mitral Valve", "Volume Flow", 0.0, "ml/s", {"flowDirection": "Regurgitant Flow", "code": "33878-0"}),
+    ("Mitral Valve", "EROA", 0.0, "cm2", {}),
+    ("Left Ventricle", "LV Ts-SD", 0.0, "ms", {"code": "80048-2"}),
+    ("Mitral Valve", "Mean Gradient", 0.3, "mmHg", {}),
+    ("Pericardium", "Other", 0.0, "mmHg", {}),
+]
+# Shown, but neither the code, the name nor the unit says whether it can be so: the exam is not called normal on its account.
+UNCERTAIN_SIGN = [
+    ("Left Ventricle", "Other", -3.0, "cm", {}),
+    ("Left Ventricle", "Other", 0.0, "cm", {}),
+    ("Left Ventricle", "Other", -3.0, "%", {}),
+    ("Left Ventricle", "Other", 0.0, "%", {}),
+    ("Aortic Valve", "Volume Flow", 0.0, "ml/s", {"code": "33878-0"}),
+    # Real, and not of a normal exam: a wall that thins, a vein that widens in inspiration.
+    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
 ]
 
 
@@ -825,6 +880,25 @@ def test_a_value_that_can_have_this_sign_is_shown(site, name, value, unit, more)
     report = panecho(stored_result(), with_measurement_of(site, name, value, unit, more))
     assert report["noAbnormality"] is True and "impossibleValues" not in report
     assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", UNCERTAIN_SIGN)
+def test_a_value_whose_sign_nothing_explains_is_shown_and_the_exam_is_not_called_normal(site, name, value, unit, more):
+    report = panecho(stored_result(), with_measurement_of(site, name, value, unit, more))
+    assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
+    assert report["noAbnormality"] is False and "impossibleValues" not in report and not er.reassures(report)
+    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name)]
+    shown = f"{name} {value:.4g} {er._unit_display(unit)}"
+    assert report["noAbnormalityText"]["en"] == f"Not assessed: negative or zero value not verified: {shown}"
+    assert report["noAbnormalityText"]["fr"] == f"Non évalué : valeur négative ou nulle non vérifiée : {shown}"
+    positive = panecho(stored_result(), with_measurement_of(site, name, 3.0, unit, more))
+    assert positive["noAbnormality"] is True and "uncertainValues" not in positive
+
+
+def test_the_codes_of_the_sign_are_told_apart():
+    codes = CFG["plausibleRanges"]["sign"]["codes"]
+    every = [code for kind, listed in codes.items() for code in listed]
+    assert len(every) == len(set(every)) and set(codes) == {"signed", "change", "absent", "present"}
 
 
 @pytest.mark.parametrize("site,name,value,unit", [("Patient", "Body Mass Index", 0.0, "kg/m2"), ("Unspecified", "Heart Rate", 0.0, "1/min")])

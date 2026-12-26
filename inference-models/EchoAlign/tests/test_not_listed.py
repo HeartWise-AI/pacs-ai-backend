@@ -45,7 +45,20 @@ def test_a_note_without_a_line_gives_the_sentence_too():
 
 def test_the_sentence_is_not_said_when_every_highlighted_row_has_a_line():
     assert [item["concept"] for item in report_of(**MS)["conclusion"]] == ["ms"]
-    assert er.NOT_LISTED not in [item["concept"] for item in CustomPredictionService.structured_report(predictions_of(every_head(False)), None)["conclusion"]]
+
+
+@pytest.mark.parametrize("grade", [1, 3])
+def test_a_second_highlighted_output_of_a_concept_that_has_a_line_gives_the_sentence(grade):
+    report = report_of(lv_systolic_dysfunction_grade=ordinal("lv_systolic_dysfunction_grade", grade), ejection_fraction=regression("ejection_fraction", 25.0))
+    marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
+    assert len(marked) == 2 and [item["concept"] for item in report["conclusion"]] == ["lvSystolic", er.NOT_LISTED]
+
+
+def test_a_grade_that_is_highlighted_beside_the_line_of_the_classifier_gives_the_sentence():
+    called = {"aortic_stenosis_classification": classification("aortic_stenosis_classification", True)}
+    assert [item["concept"] for item in report_of(**called)["conclusion"]] == ["as"]
+    severe = report_of(**called, aortic_stenosis_grade=ordinal("aortic_stenosis_grade", 3))
+    assert [item["concept"] for item in severe["conclusion"]] == ["as", er.NOT_LISTED]
 
 
 @pytest.mark.parametrize("key,value", [*LIMITS.items(), ("aortic_root_dimension", 20.0)])

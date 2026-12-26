@@ -39,7 +39,7 @@ import sys
 
 MODELS = ("PanEcho", "EchoAlign")
 FIELDS = ("aiSkipped", "conclusion", "conclusionSources", "hasMeasured", "impossibleValues", "incompleteText", "model", "noAbnormality",
-          "noAbnormalityText", "schema", "sections", "sex", "sexUnknown", "thresholdsVersion")
+          "noAbnormalityText", "schema", "sections", "sex", "sexUnknown", "thresholdsVersion", "uncertainValues")
 # (words of the error, the reason that is printed); the first that fits.
 REASONS = (
     ("differ from its numbers", "fields differ from its numbers"), ("its version or the sex is unknown", "unknown thresholds version or sex"),
@@ -153,6 +153,8 @@ def causes(report, cfg, more):
         found.append("abnormalClass")
     if report.get("impossibleValues"):
         found.append("impossible value")
+    if report.get("uncertainValues"):
+        found.append("sign not verified")
     if strings["aiNotRead"]["en"] in said:
         found.append("contradiction or missing AI result")
     if any(strings[key]["en"] in said for key in ("measuredNotVerifiable", "measuredNotRead", "measuredPartlyNotRead")):
@@ -224,7 +226,7 @@ class Reader:
             return None
         er, helper = self.er, self.stored
         if stored.get("thresholdsVersion") in (helper.BEFORE_POINTER, self.cfg["version"]):
-            measured = helper._measured(stored, helper.config_of(stored["thresholdsVersion"], self.cfg))[0]
+            measured, self.left_out = helper._measured(stored, helper.config_of(stored["thresholdsVersion"], self.cfg))
             return measured, er.measured_findings(measured, sex, self.cfg), er._measured_rows(measured, self.cfg)
         cfg = er.earlier_config(self.cfg)
         lines = [str(item["text"]["en"]) for item in stored["conclusion"] if item["source"] == "measured"]
@@ -244,7 +246,7 @@ class Reader:
     def rebuilt(self, model, result, cfg=None):
         """The report with the rules of today, from the outputs of the model and the measured rows."""
         cfg = cfg or self.cfg
-        er, stored, impossible = self.er, result.get("structuredReport"), []
+        er, stored, impossible, self.left_out = self.er, result.get("structuredReport"), [], []
         sex = stored.get("sex") if isinstance(stored, dict) else None
         try:
             measured = self.measured_of(stored, sex)
@@ -253,7 +255,11 @@ class Reader:
         if not isinstance(measured, tuple):
             return er.build_report(model, result, measured, sex, cfg)
         read, skip, unread = er._read_ai(model, result, cfg, impossible)
-        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, [], impossible), *measured[1:], sex, cfg)
+        # As /inference/render-report draws it: without a measured value that no patient can have, and with its name.
+        rows, wrong = self.stored.without_impossible(measured[2], cfg)
+        impossible = [*self.left_out, *wrong, *impossible]
+        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, ["impossible"] if self.left_out or wrong else [], impossible),
+                             measured[1], rows, sex, cfg)
         problem = er.contradiction(report, cfg)
         if problem:
             raise ValueError(problem)

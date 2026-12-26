@@ -71,7 +71,9 @@ CardioAgent):
 - An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
   with `noAbnormality` false. Beside findings (since thresholds 2026-12-25.13) the same sentence is the last item of
   `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row or a note of a
-  section has no line. The highlighted rows get no line of their own: they are not findings (`aiHighlights`). This happens when the measured value of the same finding is normal, and when the released
+  section has no line of its own. A line of the AI stands for one output, the first positive one of its concept. So the item is there for a
+  second positive output of the same concept (LVEF beside the LV systolic function), for an AI result beside a measured line of its concept, and
+  for every row of `aiHighlights`, which is no finding and never has a line. It is also there when the measured value of the same finding is normal, and when the released
   grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
@@ -79,8 +81,9 @@ CardioAgent):
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
   A stored report that shows a value now called impossible (an estimate above `aiMax`, or a measurement that is only shown: a negative
-  size, a deceleration time of -180 ms) is compared in the same way and then drawn without the value, which it names: it no longer says
-  "no abnormality" (0.1.14). A graded measurement of 0.1.11 or 0.1.12 that is impossible is still refused.
+  size, a deceleration time of -180 ms) is compared in the same way and then drawn with the rules of today, without the value, which it
+  names: it no longer says "no abnormality", and has the thresholds version of today (0.1.14). The same for a value whose sign or 0 nothing
+  explains (`uncertainValues`): it stays on the page and is named. A graded measurement of 0.1.11 or 0.1.12 that is impossible is still refused.
   `sex` in the body counts only with `measured`.
 - Up to 0.1.12 an ejection fraction or LAVI without a site in the SR was graded and had no row in the report. When that is the
   only difference, the page is drawn from the rest: "measured values not verifiable in this stored report", with the name of
@@ -107,8 +110,9 @@ grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`
 
 Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.13** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.14 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.13. What differs is the last
-item of a conclusion that leaves a highlighted row or a note out, and the impossible estimates (`plausibleRanges.aiMax`, below). A result of
-0.1.13 is still drawn as it was, unless it holds such an estimate.
+item of a conclusion that leaves a highlighted row or a note out, the impossible estimates (`plausibleRanges.aiMax`, below), and the sign and
+the 0 of a measurement that is only shown (`plausibleRanges.sign`, below). A result of 0.1.13 is still drawn as it was, unless it holds an estimate
+or a measurement that is now impossible or not verified.
 0.1.13 shipped 2026-12-25.12; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, the conclusion is the one of 0.1.12 too. What
 differs then: the text and the missing error band of the four rows above (`detail`, `band` null, `asScreening.vmaxDetail`,
@@ -148,14 +152,21 @@ optional field `structuredReport.impossibleValues`). The ranges are wide on purp
 rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
 read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
 
-The sign of a measurement that has no range of its own (`plausibleRanges.sign`; since 2026-12-25.12, by meaning since 2026-12-25.13).
-What its name says it is decides, the first that fits: a difference (change, variation, delay, thickening, collapsibility) can have
-any sign and be 0; a time or a ratio is never negative ("Deceleration Time", "LVOT/AV Velocity Ratio"); a strain can have any sign; a size
-is never negative ("Mitral Valve Area by VTI"); a velocity, its integral, a slope or a displacement has the sign of its direction; anything
-else is never negative. 0 is not read for what a living heart always has (heart rate, cardiac output and index, ejection and
-deceleration time), nor for a size, unless its name, its site or its flow says that it can be absent or closed (`canBeZero`: regurgitation,
-jet, PISA, vena contracta, effusion, defect, IVC...). A value that the page would print as 0 counts as 0. A measurement that no page shows
-(Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
+The sign of a measurement that has no range of its own (`plausibleRanges.sign`; since 2026-12-25.12, by its kind since 2026-12-25.13).
+The code of the measurement (`codes`: LOINC) says what it is, else its unit, else its name; only a difference, a score and a blood pressure go by name before
+the unit. The kinds:
+- signed, can be negative or 0: a velocity (m/s, cm/s), its integral, a displacement, a slope, an acceleration, dP/dt, a strain or strain
+  rate, an angle, a difference (change, variation, delay, "Ar-A Duration", "T(E-e')").
+- absent, never negative, can be 0: a pressure or gradient; a regurgitation, jet, PISA, vena contracta, effusion, defect or IVC (`canBeZero`, by
+  name or site) and any flow that the SR calls regurgitant or retrograde.
+- present, never negative and never 0: a dimension, area, volume, mass, heart rate, cardiac output or index, time interval, ratio, ejection
+  fraction, fractional shortening or area change, antegrade flow. A value that the page would print as 0 counts as 0.
+
+A value that cannot be is impossible: left out and named, as above. When neither the code, the unit nor the name says whether a negative value
+or a 0 can be ("Other" -3 cm, a volume flow of 0 without a direction), or when it is real but not of a normal exam (a wall that thins, a vein that
+widens in inspiration), the value is shown in its section and the exam is not called normal: "negative or zero value not verified: Other -3 cm"
+(in `noAbnormalityText` or `incompleteText`; new optional field `structuredReport.uncertainValues`, with the items of `impossibleValues`).
+A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
 `plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 
 | Quantity | Range |

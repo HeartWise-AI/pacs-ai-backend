@@ -22,7 +22,7 @@ from utils.http_utils import (
     JsonPredictionResponse, 
     WebAppPredictionResponse
 )
-from logic import SKIP_MESSAGES, CustomPredictionService
+from logic import SKIP_MESSAGES, SKIP_NO_VIDEO_CLIPS, CustomPredictionService
 from utils.fast_request import parse_predict_request, read_body
 from utils.resource_config import create_inference_semaphore, load_model_info, model_info_payload
 from utils.model_lifecycle import (
@@ -233,9 +233,38 @@ async def _bounded_body(request: Request, limit: int):
     return bytes(body) if seen <= limit else None
 
 
+# What a JSON-mode result says when the model failed (logic._json_output).
+MODEL_ERRORS = ("Error in _handle_json_output", "Error in _run_inference", "Error in postprocess_predictions")
+
+
+def _page_without_a_report(result) -> str:
+    """The page of a study that was skipped or of a model that failed: fixed text only. ValueError when the result is not
+    of one piece, has an output, or has a text or a count that PanEcho does not write."""
+    skip, whole = echo_report._read_skip(echo_report.MODEL_PANECHO, result, echo_report.load_config())
+    if not whole or result.get("predictions") != {} or result.get("binaryProbabilities") or result.get("asScreening"):
+        raise ValueError("it has no report")
+    said, texts = result.get("modelRecommendations"), None
+    if skip:
+        selection = result.get("viewSelection") or {}
+        reason, total = selection.get("skipReason"), selection.get("totalClips")
+        if reason not in SKIP_MESSAGES or type(total) is not int or total < 0 or (total == 0) != (reason == SKIP_NO_VIDEO_CLIPS):
+            raise ValueError("the reason or the number of clips of a study that was skipped")
+        texts = CustomPredictionService._skip_message(selection)
+        page = base64.b64decode(PredictionService._skipped_html(selection)["htmlBase64"]).decode("utf-8")
+    elif result.get("diagnosis") in MODEL_ERRORS:
+        texts = result["diagnosis"], result["diagnosis"].replace("Error in", "Erreur dans")
+        page = not_assessed_page("PanEcho")
+    else:
+        raise ValueError("it has no report")
+    if said is not None and (not isinstance(said, dict) or (said.get("en"), said.get("fr")) != texts):
+        raise ValueError("a text that is not of PanEcho")
+    return echo_report.checked_page(page)
+
+
 def _render_stored_result(payload) -> str:
     """The page of a stored result. Its report is built again from its numbers and must be equal to the stored one
-    (utils/stored_report.py). Reports before 1.3.3 are refused: their percentages cannot be calculated again."""
+    (utils/stored_report.py). Reports before 1.3.3 are refused: their percentages cannot be calculated again. No text of
+    the result is drawn that this model does not write."""
     if not isinstance(payload, dict) or set(payload) != {"result"} or not isinstance(payload["result"], dict):
         raise ResultError('body must be {"result": <the data object of a JSON-mode prediction>}')
     result = payload["result"]
@@ -243,21 +272,15 @@ def _render_stored_result(payload) -> str:
     try:
         if report is not None and failed is not None:
             raise ValueError("a report, and none")
+        if report is None and failed is None:
+            return _page_without_a_report(result)
         if report is not None:
-            return HTMLParser.generate_detection_results({
-                "report": stored_report.rebuilt(result, report, echo_report.MODEL_PANECHO), "modelLabel": "PanEcho"})
-        if failed is not None:
-            return HTMLParser.generate_detection_results({
-                "notAssessed": stored_report.rebuilt_not_assessed(result, failed, echo_report.MODEL_PANECHO), "modelLabel": "PanEcho"})
+            data = {"report": stored_report.rebuilt(result, report, echo_report.MODEL_PANECHO)}
+        else:
+            data = {"notAssessed": stored_report.rebuilt_not_assessed(result, failed, echo_report.MODEL_PANECHO)}
+        return HTMLParser.generate_detection_results({**data, "modelLabel": "PanEcho"})
     except Exception as e:  # damaged data can fail anywhere
-        raise ResultError(f"its report is damaged or was stored before 1.3.3: {e or type(e).__name__}") from e
-    # A study that was skipped, or a model that failed, stores no report: the page of its prediction says so.
-    if result.get("predictions") == {} and str(result.get("diagnosis")).startswith("Error in "):
-        return not_assessed_page("PanEcho")
-    selection = result.get("viewSelection")
-    if result.get("predictions") == {} and isinstance(selection, dict) and selection.get("skipReason") in SKIP_MESSAGES:
-        return base64.b64decode(PredictionService._skipped_html(selection)["htmlBase64"]).decode("utf-8")
-    raise ResultError("it has no report")
+        raise ResultError(f"it is damaged, of another model, or was stored before 1.3.3: {e or type(e).__name__}") from e
 
 
 @app.post("/inference/render-report")

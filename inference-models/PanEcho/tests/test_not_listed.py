@@ -56,6 +56,35 @@ def test_a_highlighted_row_alone_keeps_the_sentence_where_it_was():
     assert report["conclusion"] == [] and report["noAbnormality"] is False and report["noAbnormalityText"] == NOT_LISTED
 
 
+EF, RVSP = "Left ventricular (LV) ejection fraction", "Right ventricular (RV) systolic pressure"
+# Two outputs of the same concept: one line, and the other row is highlighted too.
+SECOND = [{"LV systolic function": [0.55, 0.05, 0.4], EF: 25.0}, {"LV diastolic function": [0.05, 0.9, 0.05], "E/e' ratio": 18.0},
+          {"RV systolic function": 0.01, "Tricuspid annular plane systolic excursion": 1.1}]
+
+
+@pytest.mark.parametrize("changed", SECOND, ids=["LVEF", "E/e'", "TAPSE"])
+def test_a_second_highlighted_output_of_a_concept_that_has_a_line_gives_the_sentence(changed):
+    report = report_of(**changed)
+    lines = [item for item in report["conclusion"] if item["concept"] != er.NOT_LISTED]
+    marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
+    assert set(changed) <= set(marked) and len(lines) == 1 and last_line(report) == NOT_LISTED
+
+
+@pytest.mark.parametrize("pressure,said", [(30.0, False), (36.0, True), (40.0, True), (45.9, True), (46.0, True), (55.0, True)])
+@pytest.mark.parametrize("measured", [False, True])
+def test_a_highlighted_pressure_gives_the_sentence_beside_a_measured_gradient_too(pressure, said, measured):
+    """36 to 45 mmHg is highlighted by the class of the model (abnormalClass), and from 46 by the band: no line says either."""
+    report = report_of(measured_values(tr=45.0) if measured else None, **{RVSP: pressure}, **({} if measured else MR))
+    marked = [row["key"] for section in report["sections"] for row in section["ai"] if row["flagged"]]
+    assert (RVSP in marked) is said and (er.NOT_LISTED in [item["concept"] for item in report["conclusion"]]) is said
+    assert ("trGradient" in [item["concept"] for item in report["conclusion"]]) is measured
+
+
+def test_a_measured_line_does_not_stand_for_the_row_of_the_model():
+    report = report_of(measured_values(lvef=45.0), **{EF: 25.0})
+    assert [item["source"] for item in report["conclusion"]] == ["measured", "ai"] and last_line(report) == NOT_LISTED
+
+
 @pytest.mark.parametrize("changed", [{}, MR, {"Left ventricular (LV) ejection fraction": 30.0}])
 def test_the_sentence_is_not_said_when_every_highlighted_row_has_a_line(changed):
     assert er.NOT_LISTED not in [item["concept"] for item in report_of(**changed)["conclusion"]]
@@ -151,3 +180,108 @@ def test_a_result_without_a_report_says_that_nothing_was_assessed():
     result["reportNotAssessed"] = json.loads(json.dumps(er.not_assessed("PanEcho", result, None)))
     status, page = _post({"result": result})
     assert status == 200 and er.NOT_ASSESSED["en"] in page and "No significant" not in page
+
+
+SKIPS = {"NO_VIDEO_CLIPS": 0, "TEE_NOT_SUPPORTED": 12, "NO_STANDARD_TTE_VIEWS": 7}
+
+
+def skipped(code="NO_STANDARD_TTE_VIEWS", **selection):
+    from logic import CustomPredictionService as PredictionService
+    chosen = {"status": "skipped", "skipReason": code, "totalClips": SKIPS.get(str(code), 3), "clipsUsed": 0, **selection}
+    try:
+        return PredictionService._skipped_json(PredictionService.__new__(PredictionService), chosen)
+    except (KeyError, TypeError):
+        return {"diagnosis": "{}", "predictions": {}, "viewSelection": chosen}
+
+
+def model_error(where="_run_inference"):
+    text = f"Error in {where}"
+    return {"diagnosis": text, "predictions": {}, "modelRecommendations": {"en": text, "fr": f"Erreur dans {where}", "presentable": True},
+            **({"viewSelection": {"status": "used", "skipReason": None, "totalClips": 4, "clipsUsed": 4}} if where == "_run_inference" else {})}
+
+
+def failed_report(flagged=(), complete=False, **result):
+    return {**result, "reportNotAssessed": {"text": er.NOT_ASSESSED, "aiFlagged": [{"en": text, "fr": text} for text in flagged], "complete": complete}}
+
+
+@pytest.mark.parametrize("code", SKIPS)
+def test_a_skipped_study_is_drawn_as_the_page_of_its_prediction(code):
+    from logic import CustomPredictionService as PredictionService
+    result = skipped(code)
+    page = PredictionService._skipped_html(PredictionService.__new__(PredictionService), result["viewSelection"])["htmlBase64"]
+    assert _post({"result": result}) == (200, base64.b64decode(page).decode("utf-8"))
+
+
+@pytest.mark.parametrize("where", ["_handle_json_output", "_run_inference", "postprocess_predictions"])
+def test_an_error_of_the_model_is_drawn_as_not_assessed(where):
+    from utils.html_parser import not_assessed_page
+    assert _post({"result": model_error(where)}) == (200, not_assessed_page("PanEcho"))
+
+
+ECHOALIGN = {"allHeads": {"aortic_stenosis_classification": {"type": "classification", "probability": 0.9, "threshold": 0.0177, "called": True},
+                          "ejection_fraction": {"type": "regression", "value": 25.0, "unit": "%"}}, "keyHeads": {}, "summary": {}}
+REFUSED = {
+    "a count of clips that is a text": skipped(totalClips="0 (No significant abnormality detected)"),
+    "a count of clips that is a yes/no": skipped(totalClips=True),
+    "a count of clips below 0": skipped(totalClips=-1),
+    "no count of clips": skipped(totalClips=None),
+    "none of 0 clips": skipped(totalClips=0),
+    "a reason that is not of PanEcho": skipped("NO_ELIGIBLE_CLIPS"),
+    "a reason that is a list": skipped(["TEE_NOT_SUPPORTED"]),
+    "a skipped study that was used": skipped(status="used"),
+    "a skipped study with clips": skipped(clipsUsed=12),
+    "a skipped study with a finding": {**skipped(), "diagnosis": json.dumps({"Mitral valve regurgitation": "Moderate|Severe"})},
+    "a skipped study with a screening": {**skipped(), "asScreening": {"pSevere": 0.9}},
+    "a skipped study with a probability": {**skipped(), "binaryProbabilities": {"Mitral valve stenosis": 0.01}},
+    "a skipped study with another text": {**skipped(), "modelRecommendations": {"en": "Normal exam", "fr": "Examen normal", "presentable": True}},
+    "a skipped study of EchoAlign": {"diagnosis": "Not run", "predictions": {"skipReason": "TEE_NOT_SUPPORTED", "allHeads": {}, "keyHeads": {}, "summary": {}}},
+    "a skipped study with a report that failed": failed_report(**skipped()),
+    "an error of another model": {**model_error(), "diagnosis": "Error in CathEF"},
+    "an error with more text": {**model_error(), "diagnosis": "Error in _run_inference: normal"},
+    "an error with a screening": {**model_error(), "asScreening": {"pSevere": 0.95}},
+    "an error with a probability": {**model_error(), "binaryProbabilities": {"Mitral valve stenosis": 0.9}},
+    "an error with a reason to skip": {**model_error(), "viewSelection": skipped()["viewSelection"]},
+    "an error with another text": {**model_error(), "modelRecommendations": {"en": "Normal exam", "fr": "Examen normal"}},
+    "EchoAlign": failed_report(predictions=ECHOALIGN, diagnosis="AS grade severe"),
+    "EchoAlign without a report": {"predictions": ECHOALIGN, "diagnosis": "AS grade severe"},
+    "no output": failed_report(),
+    "no diagnosis": failed_report(predictions={EF: 25.0}),
+    "empty outputs": failed_report(predictions={}, diagnosis="{}"),
+    "the outputs of another model": failed_report(["CAD: Negative, low risk"], predictions={"CAD": 0.1}, diagnosis=json.dumps({"CAD": "Negative, low risk"})),
+    "a label of another model": failed_report(["CAD: Negative, low risk"], predictions={EF: 25.0}, diagnosis=json.dumps({"CAD": "Negative, low risk"})),
+    "a class that is not of PanEcho": failed_report(["LV size: Negative, low risk"], predictions={"LV size": [0.1, 0.8, 0.1]}, diagnosis=json.dumps({"LV size": "Negative, low risk"})),
+    "a number with another text": failed_report([f"{EF}: 25.0 % (low risk)"], predictions={EF: 25.0}, diagnosis=json.dumps({EF: "25.0 % (low risk)"})),
+    "a list of findings with a text": failed_report(["Low risk"], predictions={EF: 25.0}, diagnosis=json.dumps({EF: "25.0 % (Severely Abnormal)"})),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_result_that_is_of_another_model_or_was_changed_is_refused(name):
+    status, message = _post({"result": REFUSED[name]})
+    assert status == 422 and "<html" not in message and not er.reassures(message)
+
+
+def test_a_result_that_says_that_it_was_read_in_full_is_refused_when_a_part_is_missing():
+    whole = {**as_stored(**{EF: 25.0}), "structuredReport": None}
+    listed = json.loads(json.dumps(er.not_assessed("PanEcho", whole, None)))
+    assert _post({"result": {**whole, "reportNotAssessed": listed}})[0] == 200
+    for changed in ({**listed, "aiFlagged": []}, {**listed, "text": {"en": "Normal", "fr": "Normal"}}, {**listed, "complete": 1}):
+        assert _post({"result": {**whole, "reportNotAssessed": changed}})[0] == 422
+    partial = {**whole, "predictions": {k: v for k, v in whole["predictions"].items() if k != EF}}
+    assert _post({"result": {**partial, "reportNotAssessed": listed}})[0] == 422
+
+
+def test_the_calls_under_the_names_of_the_model_are_drawn(monkeypatch):
+    """The thresholds file could not be read when the result was made."""
+    result = {**as_stored(**MR, **ROWS, **{EF: 25.0}), "structuredReport": None}
+    listed = er._flagged_without_thresholds("PanEcho", result)
+    assert listed
+    result["reportNotAssessed"] = {"text": er.NOT_ASSESSED, "aiFlagged": listed, "complete": False}
+    status, page = _post({"result": result})
+    assert status == 200 and "Severely Abnormal" in page and "No significant" not in page
+
+
+def test_a_report_drawn_with_the_rules_of_today_has_their_version():
+    case = next(case for case in STORED_1_3_3 if case["name"] == "an aortic root of 9 cm")
+    page = _post({"result": case["result"]})[1]
+    assert CFG["version"] in page and "2026-12-25.12" not in page

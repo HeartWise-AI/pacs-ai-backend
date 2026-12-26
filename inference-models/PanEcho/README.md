@@ -97,7 +97,9 @@ The HTML report (and `structuredReport` in the JSON output) is a complete struct
 - An abnormal AI estimate that is not kept stays in its section, and the conclusion says "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes"
   with `noAbnormality` false. Beside findings (since thresholds 2026-12-25.13) the same sentence is the last item of
   `structuredReport.conclusion` (`concept` "abnormalNotRetained", no structure in its `line`) when a highlighted row or a note of a
-  section has no line. The highlighted rows get no line of their own: they are not findings (`aiHighlights`). This happens when the measured value of the same finding is normal, and when a result of
+  section has no line of its own. A line of the AI stands for one output, the first positive one of its concept. So the item is there for a
+  second positive output of the same concept (LVEF beside the LV systolic function), for an AI result beside a measured line of its concept, and
+  for every row of `aiHighlights` (an RV systolic pressure of 36 mmHg or more), which is no finding and never has a line. It is also there when the measured value of the same finding is normal, and when a result of
   1.1.2, without a calibrated label, has P(any AS) at or above the threshold of the calibration. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - An RV systolic pressure of the AI at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
@@ -153,14 +155,21 @@ optional field `structuredReport.impossibleValues`). The ranges are wide on purp
 rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
 read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
 
-The sign of a measurement that has no range of its own (`plausibleRanges.sign`; since 2026-12-25.12, by meaning since 2026-12-25.13).
-What its name says it is decides, the first that fits: a difference (change, variation, delay, thickening, collapsibility) can have
-any sign and be 0; a time or a ratio is never negative ("Deceleration Time", "LVOT/AV Velocity Ratio"); a strain can have any sign; a size
-is never negative ("Mitral Valve Area by VTI"); a velocity, its integral, a slope or a displacement has the sign of its direction; anything
-else is never negative. 0 is not read for what a living heart always has (heart rate, cardiac output and index, ejection and
-deceleration time), nor for a size, unless its name, its site or its flow says that it can be absent or closed (`canBeZero`: regurgitation,
-jet, PISA, vena contracta, effusion, defect, IVC...). A value that the page would print as 0 counts as 0. A measurement that no page shows
-(Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
+The sign of a measurement that has no range of its own (`plausibleRanges.sign`; since 2026-12-25.12, by its kind since 2026-12-25.13).
+The code of the measurement (`codes`: LOINC) says what it is, else its unit, else its name; only a difference, a score and a blood pressure go by name before
+the unit. The kinds:
+- signed, can be negative or 0: a velocity (m/s, cm/s), its integral, a displacement, a slope, an acceleration, dP/dt, a strain or strain
+  rate, an angle, a difference (change, variation, delay, "Ar-A Duration", "T(E-e')").
+- absent, never negative, can be 0: a pressure or gradient; a regurgitation, jet, PISA, vena contracta, effusion, defect or IVC (`canBeZero`, by
+  name or site) and any flow that the SR calls regurgitant or retrograde.
+- present, never negative and never 0: a dimension, area, volume, mass, heart rate, cardiac output or index, time interval, ratio, ejection
+  fraction, fractional shortening or area change, antegrade flow. A value that the page would print as 0 counts as 0.
+
+A value that cannot be is impossible: left out and named, as above. When neither the code, the unit nor the name says whether a negative value
+or a 0 can be ("Other" -3 cm, a volume flow of 0 without a direction), or when it is real but not of a normal exam (a wall that thins, a vein that
+widens in inspiration), the value is shown in its section and the exam is not called normal: "negative or zero value not verified: Other -3 cm"
+(in `noAbnormalityText` or `incompleteText`; new optional field `structuredReport.uncertainValues`, with the items of `impossibleValues`).
+A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
 `plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 
 | Quantity | Range |
@@ -237,9 +246,10 @@ References:
 ## Changelog
 
 - 1.3.4: report only; predictions, thresholds and calls as in 1.3.3. Beside findings, the conclusion ends with "Abnormal AI
-  estimate(s) shown in the sections but not listed here..." when a highlighted row or a section note has no line. AI estimates that no
+  estimate(s) shown in the sections but not listed here..." when a highlighted row or a section note has no line of its own. AI estimates that no
   patient can have are not read (`plausibleRanges.aiMax`). The sign and the zero of a measurement that is only shown are judged by what it
-  is (`plausibleRanges.sign`). `POST /inference/render-report` draws a stored result (1.3.3 and later);
+  is (`plausibleRanges.sign`), and one that nothing explains is shown and named (`uncertainValues`). `POST /inference/render-report` draws a
+  stored result (1.3.3 and later), a skipped study and an error of the model, and refuses (422) a result that is damaged or of another model;
   before, the model did not declare `capabilities.renderReport` and api-pacs answered 404.
 - 1.3.3: report only; predictions, thresholds, calls and the lines that appear are as in 1.3.2. A mild line also gives P(moderate or severe) when it is 20 % or more (new optional field `moderateOrSevereProbability` of the conclusion item). `read_inputs` derives each fact once from its probabilities, values or measurements, and every other field that says the same must be equal to it; a number that no patient can have (`plausibleRanges`) is not read (`impossibleValues`). A report whose measured values or AI results could not be read never says "no abnormality": it says "Not assessed: ..." or, beside a finding, "Incomplete report: ..." (`incompleteText`). An abnormal AI estimate that is no finding also takes that sentence away: "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes" (`abnormalNotRetained`). That is so of a result that a normal measured value overrules, of an RV systolic pressure of 46 mmHg or more, of an LVEF, GLS, RV systolic pressure, TR gradient, RV S', TAPSE or E/e' that PanEcho itself calls abnormal, and of a normal class of LV size, LV systolic function, RV size or LA size when the abnormal classes together are printed as 50 % or more (`aiHighlights`; the row is highlighted and has a `detail`). No discordance note is written for the pressure when the measured IVC is dilated: the TR gradient is without the right atrial pressure. `contradiction` and `checked_page` check the finished report and page; a page that cannot be drawn says "Not assessed", never an HTTP error. `reportNotAssessed` lists regression findings (LVEF 25 %), the bicuspid cut-off, and the model's own labels when the thresholds file cannot be read; `complete` is false when no AI result could be read. The shared code reads `viewSelection.skipReason`. Thresholds file 2026-12-25.12. No `sameOutputsAs`: the stored text changes.
 - 1.3.2: report percentages only; predictions, thresholds, calls and the lines that appear are as in 1.3.1. A conclusion line for LV size, LV systolic function, RV size or LA size gives the probability of the class it names. Versions 1.1.4 to 1.3.1 gave P(mild) + P(moderate or severe) for both lines, e.g. 73 % where 38 % is right. The field `probability` of the conclusion item changes with it. Results stored by earlier versions are not changed, and PanEcho has no endpoint that draws a stored result again: the class probabilities are in their `predictions`. No `sameOutputsAs`: the stored text changes.

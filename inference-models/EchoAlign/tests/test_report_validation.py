@@ -873,6 +873,29 @@ WRONG_SIGN = [
     ("Left Ventricle", "Heart Rate", 0.4, "1/min", {}),
     ("Left Ventricle", "Left Ventricular End Systolic Volume", 0.4, "ml", {}),
     ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.004, "cm", {}),
+    # The names of a device, of TID 5200 and of a language: the code or the unit says what it is.
+    ("Left Ventricle", "E Velocity to Lateral Annulus E Velocity", -8.0, "", {}),
+    ("Mitral Valve", "Mitral E Velocity to A Velocity", -1.2, "", {}),
+    ("Mitral Valve", "E Velocity to A Velocity", 0.0, "", {}),
+    ("Right Ventricle", "Right Ventricular Ejection Fraction", 0.0, "%", {}),
+    ("Right Ventricle", "RVEF", 0.0, "%", {}),
+    ("Left Atrium", "Left Atrial Ejection Fraction", 0.0, "%", {}),
+    ("Left Ventricle", "Fractional Shortening", -30.0, "%", {}),
+    ("Right Ventricle", "Fractional Area Change", 0.0, "%", {}),
+    ("Aortic Valve", "Volume Flow", 0.0, "ml/s", {"flowDirection": "Antegrade Flow", "code": "33878-0"}),
+    ("Aortic Valve", "Volume Flow", -90.0, "ml/s", {"code": "33878-0"}),
+    ("Left Ventricle", "Isovolumic Relaxation Time", 0.0, "ms", {}),
+    ("Left Ventricle", "LVET", 0.0, "ms", {}),
+    ("Aortic Valve", "Aortic Regurgitation Pressure Half-Time", 0.0, "ms", {"flowDirection": "Regurgitant Flow"}),
+    ("Left Ventricle", "CO", 0.0, "l/min", {}),
+    ("Left Ventricle", "LVESVi", 0.0, "ml/m2", {}),
+    ("Right Ventricle", "RVIDd", 0.0, "cm", {}),
+    ("Left Ventricle", "LVOT Diameter for VTI", -2.0, "cm", {}),
+    ("Left Ventricle", "Diametre telesystolique", -4.0, "cm", {"code": "29438-9"}),
+    ("Right Ventricle", "Fraction raccourcie VD", 0.0, "%", {"code": "79936-1"}),
+    ("Left Ventricle", "Debit", 0.0, "l/min", {}),
+    ("Mitral Valve", "MR Volume", -20.0, "ml", {}),
+    ("Aorta", "Systolic Blood Pressure", 0.0, "mmHg", {}),
 ]
 # A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
 RIGHT_SIGN = [
@@ -901,9 +924,6 @@ RIGHT_SIGN = [
     ("Mitral Valve", "Septal a'", -8.0, "cm/s", {}),
     ("Right Ventricle", "RV e'", -8.0, "cm/s", {}),
     ("Left Ventricle", "IVMD", -25.0, "ms", {}),
-    # A wall that thins, a vein that widens in inspiration.
-    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
-    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
     # What is absent or closed: the site says so too.
     ("Inferior Vena Cava", "Diameter", 0.0, "cm", {}),
     ("Inferior Vena Cava", "Inferior Vena Cava Diameter", 0.0, "cm", {}),
@@ -913,6 +933,41 @@ RIGHT_SIGN = [
     ("Mitral Valve", "MR Jet Area", 0.0, "cm2", {}),
     ("Mitral Valve", "MR Volume", 0.0, "ml", {}),
     ("Mitral Valve", "PISA Area", 0.0, "cm2", {}),
+    # A difference of two durations, a jet away from the probe, the strain of a device.
+    ("Pulmonary Venous Structure", "Pulmonary Vein A-Wave Duration - Mitral Valve A-Wave Duration", -20.0, "ms", {}),
+    ("Pulmonary Venous Structure", "Ar-A Duration", -10.0, "ms", {}),
+    ("Pulmonary Venous Structure", "PV Ar-A", -10.0, "ms", {}),
+    ("Pulmonary Venous Structure", "Ar-A Time", -10.0, "ms", {}),
+    ("Mitral Valve", "T(E-e')", -10.0, "ms", {}),
+    ("Mitral Valve", "Ecart de duree", -10.0, "ms", {"code": "59114-9"}),
+    *(("Mitral Valve", name, -5.2, "m/s", {}) for name in ("MRVmax", "TRVmax", "ARVmax", "PRVmax", "MRVmean", "TRVmean")),
+    ("Pulmonic Valve", "Time Mean Velocity", -0.6, "m/s", {}),
+    ("Pulmonic Valve", "Time Peak Velocity", -0.6, "m/s", {}),
+    *(("Left Ventricle", name, -19.5, "%", {}) for name in ("LVGLS", "RVGLS", "EndoGLS", "EpiGLS", "MyoGLS", "RV FWLS", "RVFWLS", "LAS_cd", "LAS ct")),
+    ("Left Ventricle", "GLSR", -1.1, "1/s", {}),
+    ("Pulmonic Valve", "ITV", -14.0, "cm", {"code": "20354-7"}),
+    ("Pulmonic Valve", "RVOT VTI", -14.0, "cm", {}),
+    ("Left Ventricle", "Long Axis Displacement", -1.2, "cm", {}),
+    ("Mitral Valve", "dP/dt", -900.0, "mmHg/s", {}),
+    ("Mitral Valve", "Doppler Angle", -20.0, "deg", {}),
+    ("Right Ventricle", "Volume Change", -5.0, "ml", {}),
+    ("Mitral Valve", "Regurgitant Fraction", 0.0, "%", {}),
+    ("Mitral Valve", "Volume Flow", 0.0, "ml/s", {"flowDirection": "Regurgitant Flow", "code": "33878-0"}),
+    ("Mitral Valve", "EROA", 0.0, "cm2", {}),
+    ("Left Ventricle", "LV Ts-SD", 0.0, "ms", {"code": "80048-2"}),
+    ("Mitral Valve", "Mean Gradient", 0.3, "mmHg", {}),
+    ("Pericardium", "Other", 0.0, "mmHg", {}),
+]
+# Shown, but neither the code, the name nor the unit says whether it can be so: the exam is not called normal on its account.
+UNCERTAIN_SIGN = [
+    ("Left Ventricle", "Other", -3.0, "cm", {}),
+    ("Left Ventricle", "Other", 0.0, "cm", {}),
+    ("Left Ventricle", "Other", -3.0, "%", {}),
+    ("Left Ventricle", "Other", 0.0, "%", {}),
+    ("Aortic Valve", "Volume Flow", 0.0, "ml/s", {"code": "33878-0"}),
+    # Real, and not of a normal exam: a wall that thins, a vein that widens in inspiration.
+    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
 ]
 
 
@@ -1035,6 +1090,25 @@ def test_a_report_of_0_1_13_that_called_a_right_value_impossible_is_drawn_as_it_
 def reassures_(stored):
     return stored["structuredReport"]["noAbnormality"] is True
 
+@pytest.mark.parametrize("site,name,value,unit,more", UNCERTAIN_SIGN)
+def test_a_value_whose_sign_nothing_explains_is_shown_and_the_exam_is_not_called_normal(site, name, value, unit, more):
+    report = report_of(every_head(), with_measurement_of(site, name, value, unit, more))
+    assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
+    assert report["noAbnormality"] is False and "impossibleValues" not in report and not er.reassures(report)
+    assert report["uncertainValues"] == [er.impossible_value("measured", None, value, unit, CFG, name)]
+    shown = f"{name} {value:.4g} {er._unit_display(unit)}"
+    assert report["noAbnormalityText"]["en"] == f"Not assessed: negative or zero value not verified: {shown}"
+    assert report["noAbnormalityText"]["fr"] == f"Non évalué : valeur négative ou nulle non vérifiée : {shown}"
+    positive = report_of(every_head(), with_measurement_of(site, name, 3.0, unit, more))
+    assert positive["noAbnormality"] is True and "uncertainValues" not in positive
+
+
+def test_the_codes_of_the_sign_are_told_apart():
+    codes = CFG["plausibleRanges"]["sign"]["codes"]
+    every = [code for kind, listed in codes.items() for code in listed]
+    assert len(every) == len(set(every)) and set(codes) == {"signed", "change", "absent", "present"}
+
+
 @pytest.mark.parametrize("site,name,value,unit", [("Patient", "Body Mass Index", 0.0, "kg/m2"), ("Unspecified", "Heart Rate", 0.0, "1/min")])
 def test_a_measurement_that_no_page_shows_does_not_make_the_report_incomplete(site, name, value, unit):
     report = report_of(every_head(), with_measurement_of(site, name, value, unit, {}))
@@ -1057,3 +1131,52 @@ def test_the_rules_of_the_sign_are_told_apart():
 
 def test_the_thresholds_version():
     assert CFG["version"] == "2026-12-25.13"
+
+
+@pytest.mark.parametrize("version,name,value,unit", [
+    *((version, "Other", 0.0, "%") for version in BEFORE),
+    *((version, *case) for version in BEFORE[:2] for case in (("Other", -3.0, "cm"), ("Interventricular Septum Thickening", -12.0, "%")))])
+def test_an_earlier_report_with_an_unexplained_sign_keeps_the_value_and_is_not_drawn_as_normal(version, name, value, unit):
+    drawn = page({"result": stored_by(version, "Left Ventricle", name, value, unit)})
+    assert drawn != "refused" and not reassuring(drawn) and "impossible value" not in drawn
+    assert f"negative or zero value not verified: {name} {value:.4g} {unit}" in drawn and drawn.count(name) == 3  # its row too
+
+
+@pytest.mark.parametrize("version", BEFORE[:2])
+@pytest.mark.parametrize("name,value,unit", [("Deceleration Time", -180.0, "ms"), ("Cardiac Output", 0.0, "l/min")])
+@pytest.mark.parametrize("lvef", [62.0, 32.0])
+def test_a_report_that_rests_on_a_value_without_a_row_does_not_show_an_impossible_one(version, name, value, unit, lvef):
+    stored = without_rows(version, lvef=lvef)
+    entry = {"site": "Left Ventricle", "measurement": name, "value": value, "unit": er._unit_display(unit)}
+    rows = next(section for section in stored["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
+    rows.insert(0, {"label": er._measurement_label(entry), **entry, "display": er.format_value(value, entry["unit"], er._digits_for(entry["unit"]))})
+    drawn = page({"result": stored})
+    assert drawn != "refused" and not reassuring(drawn)
+    assert ("measured values not verifiable in this stored report" in drawn) is (lvef < 50)
+    assert f"impossible value left out: {name} {value:.4g}" in drawn and drawn.count(name) == 2
+
+
+@pytest.mark.parametrize("version", BEFORE)
+def test_a_stored_report_drawn_with_the_rules_of_today_has_their_version(version):
+    from utils import stored_report
+    wrong = stored_by(version, "Mitral Valve", "Deceleration Time", -180.0, "ms")
+    right = stored_by(version, "Mitral Valve", "Deceleration Time", 180.0, "ms")
+    assert stored_report.rebuilt(wrong, wrong["structuredReport"])["thresholdsVersion"] == CFG["version"]
+    assert stored_report.rebuilt(right, right["structuredReport"])["thresholdsVersion"] == version
+    assert f"Thresholds {CFG['version']}:" in page({"result": wrong}) and f"Thresholds {version}:" in page({"result": right})
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", [*UNCERTAIN_SIGN, *(case for case in WRONG_SIGN if case[4])])
+def test_a_report_with_such_a_value_is_drawn_again(site, name, value, unit, more):
+    result = json.loads(json.dumps(answer(with_measurement_of(site, name, value, unit, more))))
+    assert page({"result": result}) != "refused"
+
+
+@pytest.mark.parametrize("heads", [
+    {"no_disease_at_all": {"type": "classification", "called": True}},
+    {"aortic_regurgitation_grade": {"type": "ordinal", "grade": "nothing to see"}}])
+def test_a_list_of_findings_with_a_name_that_is_not_of_the_model_is_refused(heads):
+    result = {**answer(), "structuredReport": None}
+    result["predictions"] = {**result["predictions"], "allHeads": heads}
+    result["reportNotAssessed"] = {"text": er.NOT_ASSESSED, "aiFlagged": er._flagged_without_thresholds("EchoAlign", result), "complete": False}
+    assert result["reportNotAssessed"]["aiFlagged"] and page({"result": result}) == "refused"

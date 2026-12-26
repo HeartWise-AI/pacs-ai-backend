@@ -13,7 +13,8 @@ that rests on a value that it does not show is not drawn.
 A report of 0.1.13 or of PanEcho 1.3.3 (``BEFORE_POINTER``) is compared with what the rules of its time give, and drawn as it is.
 A report up to that version can show a value that no patient can have: a number of the model above ``plausibleRanges.aiMax``, or a
 measurement that is only shown (``plausibleRanges.sign``). It is compared with its numbers in the same way, and then drawn with the
-rules of today: without the value, which it names, and never as normal.
+rules of today and their version: without the value, which it names, and never as normal. The same for a value of which nothing says
+whether a patient can have it (``echo_report.uncertain_values``): it is shown, named, and the report is not drawn as normal.
 
 PanEcho: from 1.3.3. The percentages of its earlier reports cannot be calculated again, so they are not drawn."""
 
@@ -85,7 +86,10 @@ def _impossible(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[
             continue  # those of the model are read from its outputs again
         quantity, value, unit = item["quantity"], er._number(item["value"]), item["unit"]
         if quantity is None:
-            wrong = er.cannot_be_true({"measurement": item["name"]["en"], "unit": unit, "value": value}, cfg)
+            entry = {"measurement": item["name"]["en"], "unit": unit, "value": value}
+            wrong = er.cannot_be_true(entry, cfg)
+            if not wrong and "canBeNegative" not in cfg["plausibleRanges"]["sign"]:
+                wrong = er.verdict(entry, cfg) == "uncertain"  # its code, site or flow decided: they are not stored
         else:
             wrong = not er._possible(quantity, value * float((cfg["metrics"].get(quantity) or {}).get("scale", 1.0)), cfg)
         if not wrong:
@@ -327,6 +331,8 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
                             **{"overruled_is_normal": earlier, "points": not before, **more})
         return {**json.loads(json.dumps(again)), "thresholdsVersion": version}
 
+    more: Dict[str, Any] = {}
+
     codes: List[Tuple[str, ...]] = []
     if earlier:
         codes = _codes_with_another_name(report, cfg)
@@ -344,32 +350,36 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
         parts = parts or sorted(key for key in {*again, *report} if again.get(key) != report.get(key))
     else:
         tries = itertools.islice(((names, *more) for names in codes for more in _without_row(report, sex, cfg)), min(_TRIES, most) if earlier else 0)
-        again = next((made(*_earlier_measured(report, sex, cfg, names), not_verifiable=_not_verifiable(said, strings))
-                      for names, supposed, said in tries if _is_with(report, made, sex, cfg, names, supposed)), None)
-        if again is None:
+        names, said = next(((names, said) for names, supposed, said in tries if _is_with(report, made, sex, cfg, names, supposed)), (None, None))
+        if names is None:
             raise ValueError(f"{', '.join(parts)} differ from its numbers")
-        values = None
+        values, more = _earlier_measured(report, sex, cfg, names), {"not_verifiable": _not_verifiable(said, strings)}
+        again = made(*values, **more)
     if before:
         beyond: List[Dict[str, Any]] = []
         now = er._read_ai(family, outputs, today, beyond)
-        wrong = [] if values is None else [row for rows in values[2].values() for row in rows if not row.get("derived") and er.shown_impossible(
-            {**_earlier_entry(row), "label": row["label"]} if earlier else row, today)]
-        if values is None and len(beyond) > sum(item["source"] == "ai" for item in impossible):
-            raise ValueError("a number of the model that cannot be true")
-        if wrong or len(beyond) > sum(item["source"] == "ai" for item in impossible):
-            # Right for its time, but it shows a value that no patient can have.
+        rows, wrong = without_impossible(values[2], today)
+        if wrong or er.uncertain_values(rows, today) or len(beyond) > sum(item["source"] == "ai" for item in impossible):
+            # Right for its time, but it shows a value that no patient can have, or does not say that nothing explains one.
             read, skip, ai_unread = now
-            impossible = [item for item in impossible if item["source"] == "measured"] + [
-                er.impossible_value("measured", None, row["value"], row["unit"], today, row["measurement"]) for row in wrong] + beyond
+            impossible = [item for item in impossible if item["source"] == "measured"] + wrong + beyond
             if wrong and not lost:
                 lost = ["measuredPartlyNotRead"]
-            rows = {section: [row for row in rows if not any(row is other for other in wrong)] for section, rows in values[2].items()}
-            cfg = er.earlier_config(today) if earlier else today
-            again = made(values[0], values[1], {section: kept for section, kept in rows.items() if kept}, points=True)
+            cfg, version, earlier = today, today["version"], False
+            again = made(*values[:2], rows, points=True, **more)
     problem = er.contradiction(again, cfg, overruled_is_normal=earlier)
     if problem:
         raise ValueError(problem)
     return again
+
+
+def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[str, Any]
+                       ) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """(the measured rows of an earlier report without the values that no patient can have, these values)."""
+    wrong = [row for section in rows.values() for row in section if not row.get("derived") and er.shown_impossible(row, cfg)]
+    kept = {section: [row for row in some if not any(row is other for other in wrong)] for section, some in rows.items()}
+    return ({section: some for section, some in kept.items() if some},
+            [er.impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"]) for row in wrong])
 
 
 def _is_with(report: Mapping[str, Any], made: Any, sex: Optional[str], cfg: Mapping[str, Any], names: Iterable[str],
@@ -388,11 +398,14 @@ def rebuilt_not_assessed(result: Mapping[str, Any], failed: Any, family: str = e
     if not isinstance(failed, Mapping) or failed.get("text") != er.NOT_ASSESSED or not isinstance(failed.get("complete"), bool):
         raise ValueError("its sentence")
     value = {key: result[key] for key in OUTPUTS[family] if key in result}
-    lists = [er.not_assessed(family, value, sex, earlier) for earlier in (False, True) for sex in (None, "male", "female")]
+    er.check_names(family, value, er.load_config())
+    echoalign = family == er.MODEL_ECHOALIGN  # PanEcho has no earlier wording, and always listed the values of a regression
+    lists = [er.not_assessed(family, value, sex, earlier) for earlier in ((False, True) if echoalign else (False,)) for sex in (None, "male", "female")]
     if failed["complete"] and not lists[0]["complete"]:
         raise ValueError("it says that all AI results were read")
     options = [found["aiFlagged"] for found in lists]
-    options.append([item for item in options[0] if " ± " not in item["en"]])
+    if echoalign:
+        options.append([item for item in options[0] if " ± " not in item["en"]])
     if not failed["complete"]:
         options.append(er._flagged_without_thresholds(family, value))
         options.extend(er._flagged_by_ai(family, value, sex, names_only=True)[0] for sex in (None, "male", "female"))

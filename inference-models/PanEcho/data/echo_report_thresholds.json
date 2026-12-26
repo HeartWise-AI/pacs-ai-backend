@@ -972,15 +972,260 @@
       "avPeakGradient": 256
     },
     "sign": {
-      "comment": "Measurements without a range of their own, by what their name says they are (2026-12-25.13). The first of these that fits decides. difference: any sign, and 0. time (or the unit ms) and ratio: never negative. deformation: any sign. size: never negative. direction: a velocity, its integral, a slope or a displacement has the sign of its direction. Any other is never negative. 0: impossible for what a living heart always has (alive), and for a size unless the name, the site or the flow says that it can be absent or closed (canBeZero). A value that the page prints as 0 counts as 0. A letter, a digit or nothing ends a word: '_' does too.",
-      "difference": "change|difference|variation|variab|delay|dyssynchrony|thickening|shortening|collapsib|distensib|z[- _]?score|(?<![a-z0-9])ivmd(?![a-z0-9])",
-      "time": "(?<![a-z])times?(?![a-z])(?![ _-]?(velocity|vel)?[ _-]?(integral|averaged))|duration|interval",
-      "ratio": "(?<![a-z])ratio|(?<![a-z])index|(?<![a-z0-9])e ?/ ?[ae]|(?<![a-z0-9])la ?/ ?ao(?![a-z0-9])|(?<![a-z0-9])s ?/ ?d(?![a-z0-9])|(?<![a-z0-9])qp ?[/:] ?qs(?![a-z0-9])",
-      "deformation": "strain|(?<![a-z0-9])(gls|glps|gcs|grs|rvfws|rvfwls|rv4cls|lascd|lasct|lasr)",
-      "size": "dimension|diameter|thickness|length|area|volume|(?<![a-z])mass(?![a-z])|(?<![a-z0-9])(lvid|ivs|lvpw|lvedv|lvesv|lvsv)[sd]?(?![a-z0-9])",
-      "direction": "velocity|velocities|(?<![lr])(vmax|vmin|vmean|vpeak)(?![a-z])|(vti|tvi)(?![a-z])|(?<![a-z0-9])v[ _](max|min|mean|peak)(?![a-z])|(?<![a-z0-9])(pk[ _]?)?vel(?![a-z])|(?<![a-z0-9])[eas]['’′]|accelerat|decelerat|slope|(?<![a-z0-9])dp ?/ ?dt|displacement|excursion|(?<![a-z0-9])mapse(?![a-z0-9])|(?<![a-z0-9])angle|rotation|torsion|twist",
-      "alive": "heart rate|(?<![a-z0-9])hr(?![a-z0-9])|cardiac (output|index)|stroke (volume )?index|(ejection|deceleration|acceleration|half)[ _-]?time|(?<![a-z0-9])r[ _-]?r interval",
-      "canBeZero": "regurg|effusion|pericardial (fluid|space)|defect|shunt|leak|fistula|residual|plaque|thromb|vegetation|separation|vena cava|(?<![a-z0-9])ivc(?![a-z0-9])|vena contracta|(?<![a-z0-9])jet(?![a-z0-9])|(?<![a-z0-9])pisa(?![a-z0-9])|(?<![a-z0-9])(mr|ar|tr|pr)[ _](jet|volume|area)|inspir|(?<![a-z0-9])flow(?![a-z0-9])"
+      "comment": "What a measurement without a range of its own can be, when it is negative or the page prints it as 0 (2026-12-25.13). The first of these that fits says its kind: codes (LOINC, DICOM CID 12200 to 12304), first (names), units, names; the names in their order. signed: any sign, and 0 (a difference, a velocity and its integral, a displacement, a slope, dP/dt, a strain, an angle). absent: never negative, can be 0 (a pressure gradient). present: never negative and never 0 (a dimension, an area, a volume, a mass, a rate, an output, a time, a ratio, an ejection fraction). positive: never negative; nothing says whether it can be 0. change: a wall that thins or a vein that widens is real and not of a normal exam. None fits: nothing says what it can be. A value that cannot be is left out and named (impossibleValues). One of which nothing says whether it can be is shown and named (uncertainValues), and the exam is not called normal. canBeZero: the name or the site of what can be absent or closed; a regurgitant flow too. alwaysPresent: the units in which nothing is ever 0; onlyRegurgitant: those in which only a regurgitation is.",
+      "codes": {
+        "signed": [
+          "20354-7",
+          "79952-8",
+          "79965-0",
+          "80030-0",
+          "80053-2",
+          "79914-8",
+          "79910-6",
+          "80089-6",
+          "18175-0",
+          "59124-8",
+          "59125-5",
+          "77903-3",
+          "59091-9",
+          "59100-8",
+          "59114-9"
+        ],
+        "change": [
+          "18054-7",
+          "18053-9",
+          "59092-7",
+          "18050-5"
+        ],
+        "absent": [
+          "17996-0",
+          "59109-9",
+          "18036-4",
+          "59098-4",
+          "59122-2",
+          "79941-1",
+          "79942-9",
+          "79943-7",
+          "79944-5",
+          "79945-2",
+          "79948-6",
+          "79950-2",
+          "79951-0",
+          "79960-1",
+          "80055-7",
+          "80056-5",
+          "80057-3",
+          "80059-9",
+          "80061-5",
+          "80063-1",
+          "80064-9",
+          "80071-4",
+          "79932-0",
+          "79933-8",
+          "59123-0",
+          "59102-4",
+          "18006-7",
+          "79967-6",
+          "80048-2",
+          "20256-4",
+          "20247-3",
+          "59106-5",
+          "18057-0",
+          "79934-6",
+          "79935-3",
+          "79937-9",
+          "79938-7",
+          "79939-5",
+          "79962-7",
+          "79963-5",
+          "80058-1",
+          "80073-0",
+          "80074-8",
+          "17995-2",
+          "18070-3"
+        ],
+        "present": [
+          "29436-3",
+          "29438-9",
+          "18154-5",
+          "18158-6",
+          "18152-9",
+          "18156-0",
+          "18077-8",
+          "18076-0",
+          "18015-8",
+          "79953-6",
+          "18012-5",
+          "79966-8",
+          "79955-1",
+          "18011-7",
+          "18013-3",
+          "18014-1",
+          "79940-3",
+          "18020-8",
+          "80049-0",
+          "18019-0",
+          "79987-4",
+          "18021-6",
+          "80079-7",
+          "29469-4",
+          "20304-2",
+          "20305-9",
+          "18153-7",
+          "18157-8",
+          "59090-1",
+          "59089-3",
+          "59110-7",
+          "80028-4",
+          "80050-8",
+          "80051-6",
+          "80052-4",
+          "79909-8",
+          "80091-2",
+          "80076-3",
+          "80077-1",
+          "80080-5",
+          "80083-9",
+          "80084-7",
+          "80085-4",
+          "80087-0",
+          "80088-8",
+          "79975-9",
+          "79977-5",
+          "79979-1",
+          "79980-9",
+          "79994-0",
+          "79969-2",
+          "79968-4",
+          "79971-8",
+          "79970-0",
+          "80007-8",
+          "80008-6",
+          "80011-0",
+          "80012-8",
+          "80031-8",
+          "80032-6",
+          "80033-4",
+          "80034-2",
+          "18043-0",
+          "18049-7",
+          "77891-0",
+          "79990-8",
+          "79991-6",
+          "79992-4",
+          "79993-2",
+          "18051-3",
+          "29434-8",
+          "29435-5",
+          "59132-1",
+          "79936-1"
+        ]
+      },
+      "first": [
+        [
+          "signed",
+          "(?<!fractional area )change|difference|variation|variab|delay|dyssynchrony|z[- _]?score|(?<![a-z0-9])(ivmd|spwmd)(?![a-z0-9])|duration.* [-–−] .*duration|(?<![a-z0-9])ar[ _]*[-–−][ _]*a(?![a-z0-9])|(?<![a-z0-9])t?e[ _]*[-–−][ _]*e['’′]|pep.*[-–−].*pep"
+        ],
+        [
+          "positive",
+          "score"
+        ],
+        [
+          "present",
+          "blood pressure"
+        ]
+      ],
+      "units": {
+        "absent": [
+          "mmHg"
+        ],
+        "positive": [
+          "mL/s",
+          "mL/min"
+        ],
+        "signed": [
+          "m/s",
+          "cm/s",
+          "cm/s²",
+          "cm/s2",
+          "m/s²",
+          "m/s2",
+          "1/s",
+          "/s",
+          "mmHg/s",
+          "mmHg/ms",
+          "deg"
+        ],
+        "present": [
+          "",
+          "ms",
+          "1/min",
+          "/min",
+          "bpm",
+          "{H.B.}/min",
+          "{beats}/min",
+          "{beat}/min",
+          "L/min",
+          "L/min/m²",
+          "mL",
+          "mL/m²",
+          "mL/m",
+          "mL/mmHg",
+          "cm²",
+          "m²",
+          "cm²/m²",
+          "cm²/m",
+          "g",
+          "g/m²",
+          "g/m",
+          "g/m2.7",
+          "kg",
+          "kg/m²",
+          "a",
+          "Hz"
+        ]
+      },
+      "names": [
+        [
+          "signed",
+          "strain|gls|glps|gcs|grs|g[lcr]sr|fwl?s|rv4cls|(?<![a-z])las[ _-]?(cd|ct|r)(?![a-z])"
+        ],
+        [
+          "change",
+          "thickening|collaps|distensib"
+        ],
+        [
+          "present",
+          "dimension|diameter|thickness|length|width|radius|circumference|fraction|shortening|(?<![a-z])ratio|(?<![a-z])index|(?<![a-z0-9])(lv|rv|la|ra)?ef(?![a-z0-9])|(?<![a-z0-9])(fac|fs|heart rate|hr)(?![a-z0-9])"
+        ],
+        [
+          "signed",
+          "(vti|tvi)(?![a-z])|velocity|integral|displacement|excursion|accelerat|decelerat|slope|stroke distance|(?<![a-z0-9])[tm]apse(?![a-z0-9])"
+        ],
+        [
+          "present",
+          "(?<![a-z])(axis|area|volume|mass|time|duration|interval)|(?<![a-z0-9])(lvid|rvid|laid|raid|ivs|lvpw|rvaw|lvot|rvot|lvedv|lvesv|lvsv|ivc)[sd]?i?(?![a-z0-9])"
+        ]
+      ],
+      "canBeZero": "regurg|effusion|pericardial (fluid|space)|defect|shunt|leak|fistula|residual|plaque|thromb|vegetation|separation|vena cava|(?<![a-z0-9])ivc(?![a-z0-9])|vena contracta|(?<![a-z0-9])(jet|pisa|epss|eroa?|rvol)(?![a-z0-9])|(?<![a-z0-9])(mr|ar|tr|pr)[ _]?(jet|vol|area|ero|rf|fraction)",
+      "alwaysPresent": [
+        "ms",
+        "1/min",
+        "/min",
+        "bpm",
+        "{H.B.}/min",
+        "{beats}/min",
+        "{beat}/min",
+        "kg",
+        "kg/m²",
+        "a",
+        "Hz"
+      ],
+      "onlyRegurgitant": [
+        "",
+        "L/min",
+        "L/min/m²"
+      ]
     },
     "before": {
       "comment": "What was otherwise in version 2026-12-25.12 (PanEcho 1.3.3, EchoAlign 0.1.13): a report stored then is compared with what it gives. It looked at the name only, and at the number before it is rounded.",
@@ -2892,6 +3137,10 @@
     "impossible": {
       "en": "impossible value left out: {values}",
       "fr": "valeur impossible écartée : {values}"
+    },
+    "uncertain": {
+      "en": "negative or zero value not verified: {values}",
+      "fr": "valeur négative ou nulle non vérifiée : {values}"
     },
     "valueColon": {
       "en": ": ",

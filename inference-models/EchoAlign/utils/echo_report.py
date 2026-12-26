@@ -139,7 +139,7 @@ def format_percent(probability: Optional[float]) -> Optional[str]:
 def _digits_for(unit: str) -> int:
     if unit in {"m/s", "cm", "cm2", "cm²", "m²"}:
         return 2
-    if unit in {"%", "mmHg", "ml", "mL", "ms", "1/min", "l/min"}:
+    if unit in {"%", "mmHg", "ml", "mL", "ms", "1/min"}:
         return 0
     return 1
 
@@ -870,41 +870,75 @@ def _unit_limit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[fl
     return next((limit for name, limit in ranges["units"].items() if _unit_name(name) == unit), None)
 
 
+def _has_unit(units: Iterable[str], unit: str) -> bool:
+    return _unit_name(unit) in map(_unit_name, units)
+
+
+def _kind(entry: Mapping[str, Any], unit: str, sign: Mapping[str, Any]) -> Optional[str]:
+    """What a measurement is (``plausibleRanges.sign``): by its code, else by its unit, else by its name. None: nothing says it."""
+    name, code = _folded(entry, "measurement"), entry.get("code")
+    by_code = next((kind for kind, codes in sign["codes"].items() if code in codes), None)
+    by_unit = next((kind for kind, units in sign["units"].items() if _has_unit(units, unit)), None)
+    first, names = (next((kind for kind, words in sign[key] if re.search(words, name)), None) for key in ("first", "names"))
+    return by_code or first or by_unit or names
+
+
+def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
+    """Of a measurement that is only shown: "impossible" when no patient can have it with this sign or as 0, "uncertain" when
+    nothing says whether one can, else None. A value that the page prints as 0 counts as 0."""
+    value, unit, sign = entry["value"], _unit_display(entry.get("unit")), cfg["plausibleRanges"]["sign"]
+    if value > 0 and round(value, _digits_for(unit)) != 0:
+        return None
+    kind = _kind(entry, unit, sign)
+    if kind == "signed":
+        return None
+    if kind == "change":
+        return "uncertain"
+    if value < 0:
+        return "impossible" if kind else "uncertain"
+    if kind == "absent":
+        return None
+    # The rows up to 0.1.12 have the direction of the flow in their label only.
+    flow = f"{_folded(entry, 'flowDirection')} {_folded(entry, 'label')} {_folded(entry, 'measurement')}"
+    if not _has_unit(sign["alwaysPresent"], unit):
+        if re.search("regurg|retrograd", flow) or not _has_unit(sign["onlyRegurgitant"], unit) and any(
+                re.search(sign["canBeZero"], _folded(entry, key)) for key in ("measurement", "site")):
+            return None
+    return "impossible" if kind == "present" or "antegrad" in flow else "uncertain"
+
+
 def cannot_be_true(entry: Mapping[str, Any], cfg: Mapping[str, Any], graded: bool = False) -> bool:
     """Whether no patient can have a measurement, whatever the report does with it: beyond the limit of its unit, or with a
-    sign that it cannot have (``plausibleRanges.sign``). ``graded``: it has a range of its own, which says what its sign can be."""
-    value, name, limit, sign = entry["value"], _folded(entry, "measurement"), _unit_limit(entry, cfg), cfg["plausibleRanges"]["sign"]
+    sign that it cannot have. ``graded``: it has a range of its own, which says what its sign can be."""
+    value, limit, sign = entry["value"], _unit_limit(entry, cfg), cfg["plausibleRanges"]["sign"]
     if limit is not None and abs(value) > limit:
         return True
     if graded:
         return False
-    regurgitant = "regurg" in _folded(entry, "flowDirection")
     if "canBeNegative" in sign:  # the rules of 2026-12-25.12 (``before_config``)
+        name = _folded(entry, "measurement")
         if value < 0:
             return not re.search(sign["canBeNegative"], name)
-        return value == 0 and bool(re.search(sign["neverZero"], name)) and not re.search(sign["canBeZero"], name) and not regurgitant
+        return (value == 0 and bool(re.search(sign["neverZero"], name)) and not re.search(sign["canBeZero"], name)
+                and "regurg" not in _folded(entry, "flowDirection"))
+    return verdict(entry, cfg) == "impossible"
 
-    def is_a(*kinds: str) -> bool:
-        return any(re.search(sign[kind], name) for kind in kinds)
 
-    if is_a("difference"):
-        return False
-    unit = _unit_display(entry.get("unit"))
-    if value < 0:
-        return is_a("time", "ratio") or unit == "ms" or not is_a("deformation") and (is_a("size") or not is_a("direction"))
-    if round(value, _digits_for(unit)) != 0:
-        return False
-    if is_a("alive"):
-        return True
-    absent = regurgitant or any(re.search(sign["canBeZero"], text) for text in (name, _folded(entry, "site")))
-    return is_a("size") and not is_a("deformation") and not absent
+def _is_graded(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    return any(_entries_of(quantity, [dict(row)], cfg) for quantity in cfg["plausibleRanges"]["quantities"]
+               if quantity in cfg["summarySources"] or quantity in cfg["metrics"])
 
 
 def shown_impossible(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
     """Whether no patient can have the value of a row that the report only shows."""
-    ranges = cfg["plausibleRanges"]["quantities"]
-    graded = any(_entries_of(quantity, [dict(row)], cfg) for quantity in ranges if quantity in cfg["summarySources"] or quantity in cfg["metrics"])
-    return cannot_be_true(row, cfg, graded)
+    return cannot_be_true(row, cfg) and cannot_be_true(row, cfg, _is_graded(row, cfg))
+
+
+def uncertain_values(rows: Mapping[str, List[Mapping[str, Any]]], cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The values of the rows that are shown although nothing says whether a patient can have them."""
+    return [impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"])
+            for section in cfg["sections"] for row in rows.get(section["id"], [])
+            if not row.get("derived") and verdict(row, cfg) == "uncertain" and not _is_graded(row, cfg)]
 
 
 def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible: List[Dict[str, Any]], unread: List[str]
@@ -1468,21 +1502,18 @@ NOT_LISTED = "abnormalNotRetained"  # the concept of the last item of a conclusi
 
 
 def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], findings: List[Mapping[str, Any]],
-               highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]], family: str, cfg: Mapping[str, Any]) -> bool:
-    """Whether a highlighted row or a note of a section is not represented by a line of the conclusion. A finding of the AI is
-    represented by a line of its concept. A row of ``aiHighlights`` is no finding, so a line of the AI is of another output: only a
-    measured line of its concept represents it."""
-    listed = {item["concept"] for item in conclusion}
-    measured = {item["concept"] for item in conclusion if item["source"] == "measured"}
-    concepts = {rule["metric"]: rule["concept"] for rule in cfg["measuredRules"]}
-
-    def concept_of(key: str) -> Optional[str]:
-        finding = highlights[key]["finding"]
-        return finding["concept"] if finding else concepts.get(cfg["plausibleRanges"]["ai"][family].get(key))
-
-    return bool(notes or any(f["positive"] and f["concept"] not in listed for f in findings)
-                or any(item["flagged"] and concept_of(key) not in measured for key, item in highlights.items())
-                or screening and screening.get("flagged") and "as" not in listed)
+               highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a highlighted row or a note of a section has no line of its own in the conclusion. A line of the AI is of one
+    output, the first positive one of its concept (``build_conclusion``). No other output has a line: not a second one of the
+    same concept, not one beside a measured line, and not a row that ``aiHighlights`` or the stenosis screening highlights."""
+    of_ai = {item["concept"] for item in conclusion if item["source"] == "ai"}
+    first: Dict[str, str] = {}
+    for finding in findings:
+        if finding["positive"]:
+            first.setdefault(finding["concept"], finding["key"])
+    listed = {key for concept, key in first.items() if concept in of_ai}
+    marked = {f["key"] for f in findings if f["positive"]} | {key for key, item in highlights.items() if item["flagged"]}
+    return bool(notes or marked - listed or screening and screening.get("flagged"))
 
 
 def _not_listed_item(cfg: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1601,8 +1632,8 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     """The report of what was read. ``highlight``: with ``aiHighlights``, which a report of an earlier version does not
     have. ``overruled_is_normal``: as before thresholds 2026-12-25.3, an abnormal AI result that
     the measured values overrule, or a stenosis grade that the classifier does not call, does not change the sentence. ``not_verifiable``: what a stored report
-    says of measured values that it does not show (``stored_report``). ``points``: with the item ``NOT_LISTED``, which a report
-    before thresholds 2026-12-25.13 does not have."""
+    says of measured values that it does not show (``stored_report``). ``points``: with the item ``NOT_LISTED`` and
+    ``uncertainValues``, which a report before thresholds 2026-12-25.13 does not have."""
     result, measured, skip, ai_unread, measured_unread, impossible = reading
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     highlights = ai_highlights(family, result, cfg) if family and highlight and not overruled_is_normal else {}
@@ -1643,9 +1674,12 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     if not_verifiable:
         not_read.append(not_verifiable)
     if impossible:
-        not_read.append(_impossible_text(impossible, cfg))
+        not_read.append(_named_values("impossible", impossible, cfg))
+    uncertain = uncertain_values(m_rows, cfg) if points else []
+    if uncertain:
+        not_read.append(_named_values("uncertain", uncertain, cfg))
     shown = not overruled_is_normal and any(_abnormal(section, cfg) for section in sections)
-    if conclusion and points and not overruled_is_normal and not_listed(conclusion, notes, a_findings, highlights, screening, family, cfg):
+    if conclusion and points and not overruled_is_normal and not_listed(conclusion, notes, a_findings, highlights, screening):
         conclusion.append(_not_listed_item(cfg))
     report = {
         "schema": SCHEMA,
@@ -1668,19 +1702,21 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
         report["incompleteText"] = _with_reason(cfg["strings"]["incomplete"], _joined(not_read))
     if impossible:
         report["impossibleValues"] = impossible
+    if uncertain:
+        report["uncertainValues"] = uncertain
     return report
 
 
-def _impossible_text(values: List[Mapping[str, Any]], cfg: Mapping[str, Any]) -> Dict[str, str]:
+def _named_values(text: str, values: List[Mapping[str, Any]], cfg: Mapping[str, Any]) -> Dict[str, str]:
     """The first three by name, with their value as it is stored, and how many more."""
     texts = {}
     for lang in ("en", "fr"):
         numbers = [f"{item['value']:.4g}".replace(".", "," if lang == "fr" else ".") for item in values[:3]]
         named = [f"{item['name'][lang]} {number} {item['unit']}".strip() for item, number in zip(values, numbers)]
         if lang == "fr" and "canBeNegative" in cfg["plausibleRanges"]["sign"]:  # 2026-12-25.12 changed the names and units too
-            named = [text.replace(".", ",") for text in named]
+            named = [part.replace(".", ",") for part in named]
         more = [f"+{len(values) - 3}"] if len(values) > 3 else []
-        texts[lang] = cfg["strings"]["impossible"][lang].replace("{values}", ", ".join(named + more))
+        texts[lang] = cfg["strings"][text][lang].replace("{values}", ", ".join(named + more))
     return texts
 
 
@@ -1868,6 +1904,40 @@ def _raw_flag(rule: Mapping[str, Any], family: str, result: Mapping[str, Any], s
         screening = result.get("asScreening") if isinstance(result.get("asScreening"), Mapping) else None
         return rule["text"].get(_calibrated_as_label({rule["key"]: called}, screening, rule["positiveLabels"]))
     return rule["positive"].get(called) if kind == "multiclass" else None
+
+
+_NOT_USED = ("heart_failure",)  # the output of EchoAlign that no part of the report uses
+
+
+def check_names(family: str, result: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
+    """ValueError when a stored result is not of this model, or has a text that this model does not write: a list of its calls
+    (``_flagged_without_thresholds``) shows them as they are."""
+    if family == MODEL_ECHOALIGN:
+        specs = _head_specs(cfg)
+        for key, head in _echoalign_heads(result).items():
+            spec, grade = specs.get(key) or ({} if key in _NOT_USED else None), head.get("grade") if isinstance(head, Mapping) else None
+            if spec is None or grade is not None and grade not in (spec.get("grades") or ()):
+                raise ValueError("an output that is not of the model")
+        return
+    predictions, labels = result.get("predictions"), _diagnosis_mapping(result.get("diagnosis"))
+    rules = {rule["key"]: rule for rule in cfg["aiRules"][family]}
+    known = {*rules, *(spec["key"] for spec in cfg["aiDisplay"][family]), *cfg["plausibleRanges"]["ai"][family]}
+    if not isinstance(predictions, Mapping) or not predictions or not labels or not {*predictions, *labels} <= known:
+        raise ValueError("outputs that are not of the model")
+    for key, label in labels.items():
+        rule, words = rules.get(key) or {}, cfg["numberTexts"].get(key)
+        named = _AS_TEXT.fullmatch(label) if isinstance(label, str) else None
+        if key in (_VMAX, _VMAX_RAW):
+            right = re.fullmatch(r"-?\d+\.\d m/s \((AI estimate, (MHI-calibrated; uncorrected -?\d+\.\d m/s|under-estimates severe AS)|Normal)\)", str(label))
+        elif words:
+            text = re.fullmatch(r"-?\d+\.\d(?: ([^()]+?))?(?: \((.+)\))?", str(label))
+            right = text and text.group(1) in (None, words["unit"]) and text.group(2) in (None, *(word["word"] for word in words["words"]))
+        elif rule.get("kind") == "asCalibrated":
+            right = label in ("None", "Mild|Moderate", "Severe") or named and named["label"] in (None, NOT_SIGNIFICANT_AS, *rule["positiveLabels"])
+        else:
+            right = label in (rule.get("classes") or rule.get("labels") or ())
+        if not right:
+            raise ValueError("a label that is not of the model")
 
 
 def _flagged_without_thresholds(family: str, result: Mapping[str, Any]) -> List[Dict[str, str]]:
