@@ -37,7 +37,7 @@ from utils.as_calibration import (
     corrected_vmax,
     load_calibration,
 )
-from utils.html_parser import HTMLParser
+from utils.html_parser import HTMLParser, not_assessed_page
 from utils import echo_report
 from utils.echo_sr import build_result_from_datasets, is_sr_dataset
 from utils.http_utils import Config, PredictRequest
@@ -120,6 +120,11 @@ def _clip_label(dicom) -> Dict[str, Any]:
             return None
 
     return {"seriesNumber": number("SeriesNumber"), "instanceNumber": number("InstanceNumber")}
+
+
+def _html_answer(page: str) -> Dict[str, str]:
+    """The answer of the HTML mode. An error is a page too: any other shape would be an HTTP 500."""
+    return {"htmlBase64": base64.b64encode(page.encode("utf-8")).decode("utf-8")}
 
 
 def _clip_key(dicom) -> str:
@@ -577,14 +582,16 @@ class CustomPredictionService(BasePredictionService):
             return build_result_from_datasets(datasets)
         except Exception as e:  # the report must never fail the prediction
             print(f"echo SR parsing failed: {type(e).__name__}: {e}")
-            return None
+            return echo_report.MEASURED_NOT_READ
 
     def structured_report(self, diagnosis_dict: Dict[str, str], predictions_serializable: Dict[str, Any],
                           binary: Dict[str, float]) -> Optional[Dict[str, Any]]:
-        """The structured report. Measurements that cannot be read do not hide the findings of the model. None when no
+        """The structured report. Measurements that cannot be read do not hide the findings of the model, and the report
+        says that they are missing. None when no
         report could be built (presentation only, never fails the prediction): see ``report_not_assessed``."""
         measured = self._request_measured()
-        for sr in ([None] if measured is None else [measured, None]):
+        alone = measured is None or measured is echo_report.MEASURED_NOT_READ
+        for sr in ([measured] if alone else [measured, echo_report.MEASURED_NOT_READ]):
             try:
                 report = echo_report.build_report(
                     echo_report.MODEL_PANECHO,
@@ -608,9 +615,15 @@ class CustomPredictionService(BasePredictionService):
         """What takes the place of a report that could not be built: "not assessed" and what the AI flagged."""
         if report is not None:
             return None
+        try:
+            screening = aortic_stenosis_screening(predictions_serializable, self._as_calibration())
+        except Exception as e:  # the diagnosis has the label too
+            print(f"stenosis screening failed: {type(e).__name__}: {e}")
+            screening = None
         return echo_report.not_assessed(
             echo_report.MODEL_PANECHO,
-            {"diagnosis": diagnosis_dict, "predictions": predictions_serializable, "binaryProbabilities": binary},
+            {"diagnosis": diagnosis_dict, "predictions": predictions_serializable, "binaryProbabilities": binary,
+             "asScreening": screening},
             getattr(self, "_request_sex", None),
         )
 
@@ -994,7 +1007,7 @@ class CustomPredictionService(BasePredictionService):
             f"<p>{html_lib.escape(en)}</p><p>{html_lib.escape(fr)}</p>"
             f"<p>Skip reason: {html_lib.escape(selection['skipReason'])}</p></body></html>"
         )
-        return {"htmlBase64": base64.b64encode(page.encode("utf-8")).decode("utf-8")}
+        return _html_answer(page)
 
     def _extract_dicoms(self, request: PredictRequest) -> list:
         """Extract and filter multi-frame DICOMs from the request payload."""
@@ -1074,15 +1087,7 @@ class CustomPredictionService(BasePredictionService):
         except Exception as e:
             error_msg = f"Error in _handle_html_output: {e}"
             print(error_msg)
-            return {
-                "diagnosis": "Error in _handle_html_output",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _handle_html_output",
-                    "fr": "Erreur dans _handle_html_output",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
                 
         if selection["skipReason"]:
             return self._skipped_html(selection)
@@ -1091,30 +1096,14 @@ class CustomPredictionService(BasePredictionService):
             probability = self._run_inference(dicoms=dicoms)
         except Exception as e:
             print(f"Error in _run_inference: {e}")
-            return {
-                "diagnosis": "Error in _run_inference",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _run_inference",
-                    "fr": "Erreur dans _run_inference",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # Obtain per-head diagnosis/interpretation
         try:
             diagnosis_dict, predictions_serializable = self.postprocess_predictions(probability)
         except Exception as e:
             print(f"Error in postprocess_predictions: {e}")
-            return {
-                "diagnosis": "Error in postprocess_predictions",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in postprocess_predictions",
-                    "fr": "Erreur dans postprocess_predictions",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # The API schema (`JsonPredictionResponse`) expects the *diagnosis* field
         # to be a **string**.  We therefore serialise the dictionary into a JSON
@@ -1128,41 +1117,29 @@ class CustomPredictionService(BasePredictionService):
             recommendations_fr = self._get_recommendations(diagnosis_dict, "fr")
         except Exception as e:
             print(f"Error in _get_recommendations: {e}")
-            return {
-                "diagnosis": "Error in _get_recommendations",
-                "predictions": {},
-                "modelRecommendations": {
-                    "en": "Error in _get_recommendations",
-                    "fr": "Erreur dans _get_recommendations",
-                    "presentable": True,
-                }
-            }
+            return _html_answer(not_assessed_page('PanEcho'))
         
         # Prepare comprehensive data for HTML parser
-        binary = self.binary_probabilities(probability)
-        report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
-        html_data = {
-            'report': report,
-            'notAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
-            'modelLabel': 'PanEcho',
-            'diagnosis': diagnosis,
-            'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
-            'binaryProbabilities': binary,
-            'probability': predictions_serializable,
-            'recommendations': {
-                'en': recommendations_en,
-                'fr': recommendations_fr
-            }
-        }
-        
         try:
-            html_output = HTMLParser.generate_detection_results(html_data)
-            return {
-                'htmlBase64': base64.b64encode(html_output.encode('utf-8')).decode('utf-8')
-            }
-        except Exception as e:
-            print(f"Error in _handle_html_output: {str(e)}")
-            raise e
+            binary = self.binary_probabilities(probability)
+            report = self.structured_report(diagnosis_dict, predictions_serializable, binary)
+            html_output = HTMLParser.page_or_not_assessed({
+                'report': report,
+                'notAssessed': self.report_not_assessed(report, diagnosis_dict, predictions_serializable, binary),
+                'modelLabel': 'PanEcho',
+                'diagnosis': diagnosis,
+                'asScreening': aortic_stenosis_screening(predictions_serializable, self._as_calibration()),
+                'binaryProbabilities': binary,
+                'probability': predictions_serializable,
+                'recommendations': {
+                    'en': recommendations_en,
+                    'fr': recommendations_fr
+                }
+            })
+        except Exception as e:  # never an error in place of a page
+            print(f"Error in _handle_html_output: {type(e).__name__}: {e}")
+            html_output = not_assessed_page('PanEcho')
+        return _html_answer(html_output)
 
     async def _handle_json_output(self, request: PredictRequest):
         self._start_timer()

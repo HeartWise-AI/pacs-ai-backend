@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from report_mutations import sr_result  # noqa: E402
 from test_echo_report import m, measured_result, panecho_result  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 from utils.echo_sr import build_result_from_datasets  # noqa: E402
@@ -25,14 +26,12 @@ MEASURED_ONLY = {"en": "No significant abnormality detected (measured)",
                  "fr": "Aucune anomalie significative détectée (mesures)"}
 
 
-def _sr(*rows, summary=None):
-    tapse = next((row["value"] for row in rows if "TAPSE" in row["measurement"]), None)
-    summary = summary or ({"tapse": {"value": tapse, "unit": "cm"}} if tapse else None)
-    return {"schema": "echo-sr-measurements/1", "measurements": list(rows), "summary": summary or {}, "asGrading": None}
+def _sr(*rows):
+    return sr_result(list(rows))
 
 
-TAPSE = m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm")
-LVOT = m("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm")  # shown, no cut-off
+TAPSE = m("Tricuspid Valve", "Tricuspid Annular Plane Systolic Excursion (TAPSE)", 2.2, "cm", code="GEU-106-0030")
+LVOT = m("Left Ventricle Outflow Tract", "Cardiovascular Orifice Diameter", 2.1, "cm", code="G-038F")  # shown, no cut-off
 AGE = m("Unspecified", "Subject Age", 70.0, "a")  # patient data: not shown
 NO_VALUE = m("Left Ventricle", "Left Ventricular Ejection Fraction", None, "%")
 
@@ -52,13 +51,12 @@ def _surfaces(report):
 @pytest.mark.parametrize("measured,text,sources,has_measured", [
     (None, AI_ONLY, (False, True), False),
     (_sr(), AI_ONLY, (False, True), False),
-    (_sr(NO_VALUE, summary={"lvef": {"value": None, "unit": "%"}}), AI_ONLY, (False, True), False),
     (_sr(AGE), AI_ONLY, (False, True), False),
     (_sr(LVOT), AI_ONLY, (False, True), True),
     (_sr(TAPSE), BOTH, (True, True), True),
     (measured_result(), BOTH, (True, True), True),
-], ids=["no SR", "SR without a measurement", "measurements without a value", "patient data only",
-        "a value without a cut-off", "one graded value", "complete SR"])
+], ids=["no SR", "SR without a measurement", "patient data only", "a value without a cut-off",
+        "one graded value", "complete SR"])
 def test_a_normal_conclusion_names_only_the_sources_that_contributed(measured, text, sources, has_measured):
     report = er.build_report("PanEcho", panecho_result(), measured, "male")
     assert report["conclusion"] == [] and report["noAbnormality"] is True
@@ -72,7 +70,7 @@ def test_a_normal_conclusion_names_only_the_sources_that_contributed(measured, t
 
 
 def test_measured_values_alone_are_named_alone():
-    report = er.build_report("PanEcho", {}, _sr(TAPSE), "male")
+    report = er.build_report(None, None, _sr(TAPSE), "male")
     assert report["noAbnormalityText"] == MEASURED_ONLY
     _surfaces(report)
 
@@ -103,9 +101,9 @@ def test_an_sr_document_without_a_value_is_ai_only():
 def test_an_ai_finding_without_a_graded_measurement_never_mentions_one(measured):
     report = er.build_report("PanEcho", panecho_result(**{"LV wall motion abnormalities": "Present"}), measured, None)
     _, conclusion = _surfaces(report)
-    assert er.conclusion_lines(report, "en") == ["Left ventricle — Regional wall motion abnormality (AI estimate)"]
+    assert er.conclusion_lines(report, "en") == ["Left ventricle — Regional wall motion abnormality (AI estimate, 100 %)"]
     assert er.conclusion_lines(report, "fr") == [
-        "Ventricule gauche — Anomalie de la cinétique segmentaire (estimation IA)"]
+        "Ventricule gauche — Anomalie de la cinétique segmentaire (estimation IA, 100 %)"]
     assert "mesuré" not in conclusion and "measured" not in conclusion
     assert report["noAbnormalityText"] is None  # no "no abnormality" beside a finding
     assert all(section["notes"] == [] for section in report["sections"])
@@ -118,19 +116,20 @@ def test_each_line_names_its_own_source_when_they_differ_by_structure():
     _surfaces(report)
     assert [(i["structure"], i["source"]) for i in report["conclusion"]] == [("lv", "ai"), ("rv", "measured")]
     left, right = er.conclusion_lines(report, "fr")
-    assert "(estimation IA)" in left and "mesuré" not in left
-    assert "(mesuré: TAPSE 1,4 cm)" in right
+    assert "(estimation IA, 100 %)" in left and "mesuré" not in left
+    assert "(mesuré : TAPSE 1,4 cm)" in right
     assert report["conclusionSources"] == {"measured": True, "ai": True}
 
 
-SKIPPED = {"predictions": {"skipReason": "NO_VIDEO_CLIPS"}}
+SKIPPED = {"predictions": {"skipReason": "NO_VIDEO_CLIPS", "skipMessage": "Not run: x", "clipsUsed": 0, "summary": {}, "keyHeads": {}, "allHeads": {}}}
 
 
 @pytest.mark.parametrize("measured,en,fr", [
     (None, "Not assessed: the AI model did not run (no usable video clips) and the study has no measured values",
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et l'étude n'a pas de valeurs mesurées"),
-    (_sr(NO_VALUE), "Not assessed: the AI model did not run (no usable video clips) and the study has no measured values",
-     "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et l'étude n'a pas de valeurs mesurées"),
+    ({**_sr(), "measurements": [NO_VALUE]},  # the SR reader never writes an entry without a value
+     "Not assessed: the AI model did not run (no usable video clips) and the measured values of the study were not read",
+     "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et les valeurs mesurées de l'étude n'ont pas été lues"),
     (_sr(LVOT), "Not assessed: the AI model did not run (no usable video clips) and no measured value was graded in this report",
      "Non évalué : le modèle IA n'a pas été exécuté (aucun clip vidéo utilisable) et aucune valeur mesurée n'a été classée dans ce rapport"),
     (_sr(TAPSE), "No significant abnormality in the measured values; the AI model did not run (no usable video clips)",
@@ -150,18 +149,35 @@ STORED = json.loads((ROOT / "tests" / "fixtures" / "stored_reports_1.3.0.json").
 def test_a_report_stored_by_1_3_0_is_drawn_as_before(case):
     drawn = HTMLParser.generate_detection_results({"report": case["structuredReport"], "modelLabel": "PanEcho"})
     assert drawn == case["html"]
-    again = er.build_report("PanEcho", case["result"], case["measured"], case["sex"], earlier_wording=True)
-    assert json.loads(json.dumps(again)) == case["structuredReport"]
+
+
+def test_an_earlier_panecho_report_is_never_built_again_with_the_numbers_of_today():
+    """Up to 1.3.1 the percentage of a graded line was another one: old version, new number would be a hybrid."""
+    with pytest.raises(ValueError):
+        er.build_report("PanEcho", STORED[0]["result"], None, None, earlier_wording=True)
 
 
 def test_findings_and_values_are_those_of_1_3_0():
-    """Only the sentence, its sources, hasMeasured and the thresholds version may differ."""
-    wording = {"noAbnormalityText", "conclusionSources", "thresholdsVersion"}
+    """Only the sentence, its sources, hasMeasured, the thresholds version and, since 1.3.2, the percentage of a graded
+    line may differ."""
+    wording = {"noAbnormalityText", "conclusionSources", "thresholdsVersion", "hasMeasured", "conclusion"}
+    changed = set()
     for case in STORED:
+        old = case["structuredReport"]
         new = json.loads(json.dumps(er.build_report("PanEcho", case["result"], case["measured"], case["sex"])))
-        assert case["structuredReport"]["noAbnormality"] is new["noAbnormality"]
-        for key in set(new) | set(case["structuredReport"]):
-            assert key in wording or new[key] == case["structuredReport"][key], (case["name"], key)
+        for section in new["sections"]:  # since 1.3.3 a measured row also stores the source of its measurement
+            section["measured"] = [{k: v for k, v in row.items() if k not in (*er.ROW_SOURCE, "bodySurfaceArea")} for row in section["measured"]]
+        for key in set(new) | set(old):
+            assert key in wording or new[key] == old[key], (case["name"], key)
+        if new["hasMeasured"] is not old["hasMeasured"]:
+            changed.add((case["name"], "hasMeasured"))
+        assert len(new["conclusion"]) == len(old["conclusion"])
+        for a, b in zip(old["conclusion"], new["conclusion"]):
+            if a != b:
+                changed.add((case["name"], a["line"]["en"], b["line"]["en"]))
+    line = "Left ventricle — Moderate or severe LV dilation (AI estimate, {} %)"
+    assert changed == {("normal, patient data only", "hasMeasured"),
+                       ("graded AI finding, no measurement", line.format(73), line.format(38))}
 
 
 def test_the_version_is_the_same_in_the_manifest_and_the_facts():
