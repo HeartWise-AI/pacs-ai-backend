@@ -573,7 +573,7 @@ def test_the_note_of_a_doubtful_normal_class_says_of_what_it_is():
 
 def test_the_french_text_of_a_row_is_french_and_long_rows_wrap():
     drawn = page(stored_result(**{"LV systolic function": [0.306, 0.223, 0.471]}))
-    assert '<span lang="fr">Normal / Hyperdynamique ; légèrement' in drawn and 'class="num wrap"' in drawn
+    assert '<span lang="fr">Normale / hyperdynamique ; légèrement' in drawn and 'class="num wrap"' in drawn
     fr = panecho(stored_result(**{"Left ventricular (LV) ejection fraction": 35.0}))["conclusion"][0]["line"]["fr"]
     assert "(estimation IA : 35 %" in fr
 

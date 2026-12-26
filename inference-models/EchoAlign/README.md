@@ -56,8 +56,8 @@ CardioAgent):
   model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
   report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
   result, or all of them, could not be read); the HTML page shows the same.
-- The HTML page gives the class of an AI output in the words of the viewer, in English and in French ("Flagged · Signalé" for the class
-  `1.0`), and `abnormalNotRetained` as a note under the conclusion, not as a finding. The JSON keeps the class of the model.
+- The HTML page gives the class of an AI output in the words of the viewer, in English and in French ("Flagged · Signalé" for
+  `called`), and `abnormalNotRetained` as a note under the conclusion, not as a finding. The JSON keeps the class of the model.
   A skipped study has a `structuredReport` with `aiSkipped`, also when it was refused for its size (0.1.13);
   with more than 200 clips, an SR that comes after them is read too.
 - An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
@@ -80,7 +80,7 @@ CardioAgent):
   row is never represented when the measured value of its own quantity is normal. The same holds for `asScreening.flagged`. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
-  that time (the classes of the AI rows in the words of the viewer), and the rest of the page byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
+  that time. The labels, classes and margins of the AI rows are in the words of the viewer; the rest of the page is byte for byte the same (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
   A stored report that shows a value now called impossible (an estimate above `aiMax`, or a measurement that is only shown: a negative
@@ -117,7 +117,7 @@ grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`
 Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.13** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.14 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.13. What differs is the last
 item of a conclusion that leaves a highlighted row or a note out, the impossible estimates (`plausibleRanges.aiMax`, below), and the sign and
-the 0 of a measurement that is only shown (`plausibleRanges.sign`, below). A result of 0.1.13 is still drawn as it was, unless it holds an estimate
+the 0 of a measurement that is only shown (`plausibleRanges.sign`, below). A result of 0.1.13 is still drawn as it was, but for the words of the AI rows and the place of the note, unless it holds an estimate
 or a measurement that is now impossible or not verified.
 0.1.13 shipped 2026-12-25.12; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, the conclusion is the one of 0.1.12 too. What
