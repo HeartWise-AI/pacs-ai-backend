@@ -1424,7 +1424,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.10).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.11).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 

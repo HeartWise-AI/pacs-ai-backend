@@ -40,7 +40,8 @@ def word_of(key, value):
 
 ACCEPTED = ("Normal", "Borderline", "Indeterminate")
 # The outputs whose abnormal class takes "no abnormality" away, and those whose cut-off is not indexed to body size.
-HIGHLIGHTED = ("Left ventricular (LV) ejection fraction", "Global longitudinal strain", RVSP, "Tricuspid valve peak gradient")
+HIGHLIGHTED = ("Left ventricular (LV) ejection fraction", "Global longitudinal strain", RVSP, "Tricuspid valve peak gradient",
+               "RV systolic excursion velocity (RV S')", "Tricuspid annular plane systolic excursion", "E/e' ratio")
 NOT_INDEXED = {"LV stroke volume", "LA volume", "LV end-systolic volume", "LV end-diastolic volume", "LV outflow tract diameter",
                "LV internal diameter at systole", "RV internal diameter at diastole", "RA major dimension"}
 
@@ -377,7 +378,7 @@ def test_the_pressure_band_is_the_one_of_the_model():
     rule = CFG["aiHighlights"]["rvPressureBand"]
     assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
     assert rule["outputs"] == {"PanEcho": [RVSP]}
-    assert CFG["version"] == "2026-12-25.10"
+    assert CFG["version"] == "2026-12-25.11"
 
 
 @pytest.mark.parametrize("value,marked", [(33.0, False), (35.0, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
@@ -674,6 +675,30 @@ def test_a_number_that_the_model_calls_abnormal_names_its_class(key):
             assert row["detail"]["fr"].endswith("(seuil non indexé à la taille corporelle)") is (key in NOT_INDEXED)
         elif not report["conclusion"]:
             assert not row["flagged"] and "detail" not in row and reassures(report), (value, word)
+
+
+@pytest.mark.parametrize("key,value,en,fr,normal", [
+    ("RV systolic excursion velocity (RV S')", 9.3, "Abnormal", "anormale", 9.5),
+    # Past the cut-off of the model, and not yet past the one of the conclusion, which compares the number as displayed.
+    ("Tricuspid annular plane systolic excursion", 1.68, "Mildly Reduced", "légèrement réduite", 1.7),
+    ("E/e' ratio", 14.02, "Abnormal", "anormale", 14.0)])
+def test_an_abnormal_functional_measure_is_not_beside_no_abnormality(key, value, en, fr, normal):
+    """RV S', TAPSE and E/e': their cut-off is not a body size. The class alone, without another finding."""
+    result = stored_result(**{key: value})
+    report, drawn = panecho(result), page(result)
+    row = row_of(report, key)
+    assert report["conclusion"] == [] and row["flagged"] is True
+    assert row["detail"] == {"en": f"PanEcho class: {en}", "fr": f"classe de PanEcho : {fr}"}
+    assert report["noAbnormality"] is False and report["noAbnormalityText"] == NOT_LISTED
+    assert not reassuring(drawn) and 'class="flag"' in drawn
+    assert row["detail"]["en"] in drawn and row["detail"]["fr"] in drawn
+    for lang, words in (("en", "No significant abnormality detected"), ("fr", "Aucune anomalie significative détectée")):
+        assert words not in report["noAbnormalityText"][lang] and words not in drawn
+        # With a normal class nothing changes.
+        usual = panecho(stored_result(**{key: normal}))
+        assert usual["noAbnormality"] is True and words in usual["noAbnormalityText"][lang]
+        assert words in page(stored_result(**{key: normal}))
+    assert row_of(usual, key)["flagged"] is False and "detail" not in row_of(usual, key) and usual["conclusion"] == []
 
 
 def test_the_class_of_the_model_adds_no_finding_and_is_in_french_too():
