@@ -873,7 +873,8 @@ def _unit_limit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[fl
     if not unit:
         rule = ranges["withoutUnit"]
         return rule["max"] if re.search(rule["names"], _folded(entry, "measurement")) else None
-    return next((limit for name, limit in ranges["units"].items() if _unit_name(name) == unit), None)
+    known = {**ranges["units"], **(ranges["earlierUnits"] if entry.get("sourceNotStored") else {})}
+    return next((limit for name, limit in known.items() if _unit_name(name) == unit), None)
 
 
 def _has_unit(units: Iterable[str], unit: str) -> bool:
@@ -891,7 +892,9 @@ def _kind(entry: Mapping[str, Any], unit: str, sign: Mapping[str, Any]) -> Optio
 
 def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
     """Of a measurement that is only shown: "impossible" when no patient can have it with this sign or as 0, "uncertain" when
-    nothing says whether one can, else None. A value that the page prints as 0 counts as 0."""
+    nothing says whether one can, else None. A value that the page prints as 0 counts as 0. ``sourceNotStored``: a row of a
+    report up to 0.1.12, which has no code and no direction of the flow. They are not guessed: a 0 that a regurgitation could
+    have is "uncertain"."""
     value, unit, sign = entry["value"], _unit_display(entry.get("unit")), cfg["plausibleRanges"]["sign"]
     if value > 0 and round(value, _digits_for(unit)) != 0:
         return None
@@ -910,6 +913,8 @@ def verdict(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[str]:
         if re.search("regurg|retrograd", flow) or not _has_unit(sign["onlyRegurgitant"], unit) and any(
                 re.search(sign["canBeZero"], _folded(entry, key)) for key in ("measurement", "site")):
             return None
+        if entry.get("sourceNotStored"):
+            return "uncertain"
     return "impossible" if kind == "present" or "antegrad" in flow else "uncertain"
 
 
@@ -931,7 +936,9 @@ def cannot_be_true(entry: Mapping[str, Any], cfg: Mapping[str, Any], graded: boo
 
 
 def _is_graded(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
-    return any(_entries_of(quantity, [dict(row)], cfg) for quantity in cfg["plausibleRanges"]["quantities"]
+    """Whether a value of the report can come from this row. Not known of a row without its source: it is judged as one that is
+    only shown, which clears every graded value that is not positive (a strain, a collapsed vena cava)."""
+    return not row.get("sourceNotStored") and any(_entries_of(quantity, [dict(row)], cfg) for quantity in cfg["plausibleRanges"]["quantities"]
                if quantity in cfg["summarySources"] or quantity in cfg["metrics"])
 
 
@@ -1826,11 +1833,10 @@ def contradiction(report: Mapping[str, Any], cfg: Optional[Mapping[str, Any]] = 
     conclusion, skip, text = report["conclusion"], report.get("aiSkipped"), report.get("noAbnormalityText")
     sources, normal = report.get("conclusionSources"), report["noAbnormality"]
     if report["thresholdsVersion"] == cfg["version"] and "codes" in cfg["plausibleRanges"]["sign"]:  # else its rules had no such lists
-        named = [*report.get("impossibleValues", []), *report.get("uncertainValues", [])]
-        for row in (row for section in report["sections"] for row in section["measured"]):
-            if (not row.get("derived") and verdict(row, cfg) and not _is_graded(row, cfg)
-                    and impossible_value("measured", None, row["value"], row["unit"], cfg, row["measurement"], row) not in named):
-                return "a shown value that is neither possible nor named"
+        for row in (row for section in report["sections"] for row in section["measured"] if not row.get("derived")):
+            if shown_impossible(row, cfg) or verdict(row, cfg) and not _is_graded(row, cfg) and impossible_value(
+                    "measured", None, row["value"], row["unit"], cfg, row["measurement"], row) not in report.get("uncertainValues", []):
+                return "a shown value that is neither possible nor named as not verified"
     if reassures({key: value for key, value in report.items() if key != "noAbnormalityText"}, cfg):
         return "words of a normal exam outside the conclusion"
     if sources is None:  # up to 0.1.10: the sentence is always there, and is drawn without a finding only

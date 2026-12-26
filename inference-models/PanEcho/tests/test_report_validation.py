@@ -979,3 +979,19 @@ def test_the_last_check_refuses_a_shown_value_that_no_list_names(monkeypatch, na
     if listed == "uncertainValues":
         with pytest.raises(ValueError, match="neither"):
             er.build_report("PanEcho", stored_result(), sr)
+
+
+@pytest.mark.parametrize("name,value", [("Other", 9999.0), ("Left Ventricle Internal Systolic Dimension", -3.0), ("Left Ventricle Internal Systolic Dimension", 0.0)])
+def test_the_last_check_refuses_an_impossible_value_in_a_section_also_when_it_is_named(name, value):
+    row = er._measured_rows({"measurements": [{"site": "Left Ventricle", "measurement": name, "value": value, "unit": "cm"}], "summary": {}}, CFG)["lv"][0]
+    for more in ({}, {key: [er.impossible_value("measured", None, value, "cm", CFG, name, row)] for key in ("impossibleValues", "uncertainValues")}):
+        report = er.build_report("PanEcho", stored_result(), sr_result([]))
+        report["sections"][0]["measured"] = [row]
+        assert "neither" in er.contradiction({**report, **more}, CFG)
+
+
+def test_every_unit_of_a_shown_value_has_a_limit():
+    limits = {"cm": 500, "m/s": 15, "mmHg": 500, "%": 1000, "mL": 5000, "bpm": 1000, "1/min": 1000}
+    assert {unit: CFG["plausibleRanges"]["units"][unit] for unit in limits} == limits
+    for unit, limit in CFG["plausibleRanges"]["units"].items():
+        assert er.cannot_be_true({"site": "Left Ventricle", "measurement": "Other", "unit": unit, "value": limit * 1.01}, CFG)

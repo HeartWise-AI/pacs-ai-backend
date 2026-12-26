@@ -91,7 +91,9 @@ CardioAgent):
   the value when the stored report named it and "abnormal value in the stored report" when it was abnormal, never its number.
   The AI findings that the value had overruled are listed again, and the page never says "no abnormality". Any other difference is 422.
 - A result of 0.1.10 or earlier whose stored conclusion has a measured finding, sent without `measured`, is drawn with
-  "the measured values of the study were not read". Before 0.1.13 that finding was missing from the page without a word.
+  "the measured values of the study were not read". Before 0.1.13 that finding was missing from the page without a word. The same
+  when its measured rows hold a value that cannot be, that nothing explains or that cannot be read (0.1.14). An output that is not of the
+  model is refused (422) in a result of any version (0.1.14).
   A study that was not run is no longer called normal when no measured value was graded.
 - An SR sent with a transesophageal study no longer turns `TEE_NOT_SUPPORTED` into `NO_VIDEO_CLIPS` (0.1.11).
 - `/inference/render-report` accepts `{"result": ..., "measured": <echo-sr-measurements/1 result>, "sex": "F"|"M"}`
@@ -170,6 +172,9 @@ widens in inspiration), the value is shown in its section and the exam is not ca
 An item for a measurement without a range of its own also has the `code`, `site` and `flowDirection` of the SR when they are there, as
 its row would: the sign was judged by them.
 A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
+The rows stored up to 0.1.12 have no code and no direction of the flow. Neither is guessed from the label: a 0 that a regurgitation could have
+is "not verified" there, unless the unit or the name of the measurement clears it. A negative value goes by unit and name. Those rows can be in
+a unit that is not read since: mm, mm/s, m and s have a limit for them (`plausibleRanges.earlierUnits`); a value in any other unit is drawn as it was.
 `plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 
 | Quantity | Range |

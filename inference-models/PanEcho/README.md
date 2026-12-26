@@ -175,6 +175,9 @@ widens in inspiration), the value is shown in its section and the exam is not ca
 An item for a measurement without a range of its own also has the `code`, `site` and `flowDirection` of the SR when they are there, as
 its row would: the sign was judged by them.
 A measurement that no page shows (Patient, Unspecified) is not checked. An IVC of 0 cm (collapsed) is read.
+The rows stored up to 0.1.12 have no code and no direction of the flow. Neither is guessed from the label: a 0 that a regurgitation could have
+is "not verified" there, unless the unit or the name of the measurement clears it. A negative value goes by unit and name. Those rows can be in
+a unit that is not read since: mm, mm/s, m and s have a limit for them (`plausibleRanges.earlierUnits`); a value in any other unit is drawn as it was.
 `plausibleRanges.before` has the rules of 2026-12-25.12, with which a report stored by PanEcho 1.3.3 or EchoAlign 0.1.13 is compared.
 
 | Quantity | Range |

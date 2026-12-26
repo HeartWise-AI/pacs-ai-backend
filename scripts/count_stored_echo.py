@@ -9,6 +9,8 @@ Paths:
   render route  what the endpoint does with the parts that "stored page" cannot reach. PanEcho from 1.3.3: utils/stored_report.py, which
                 its endpoint calls. Both: "without a report": the same outputs, stored as when the report could not be made
                 (reportNotAssessed), which few or no real results have; EchoAlign through its endpoint's own function.
+  named values  how many reports have impossibleValues and uncertainValues, as the endpoint draws them ("drawn"; EchoAlign, and PanEcho
+                from 1.3.3) and as "rebuilt" makes them, and how many of these said "no abnormality" when they were stored.
   rebuilt       the report made again from the stored result with the rules of today (echo_report.build_report), as a reader
                 that calculates it does. The SR is not in the result: the measured values are those of the stored rows.
 
@@ -261,7 +263,7 @@ class Reader:
             return er.build_report(model, result, measured, sex, cfg)
         read, skip, unread = er._read_ai(model, result, cfg, impossible)
         # As /inference/render-report draws it: without a measured value that no patient can have, and with its name.
-        rows, wrong = self.stored.without_impossible(measured[2], cfg, stored.get("thresholdsVersion") in self.stored.EARLIER)
+        rows, wrong = self.stored.without_impossible(measured[2], cfg, stored.get("thresholdsVersion"))
         impossible = [*self.left_out, *wrong, *impossible]
         report = er.assemble(model, er.Reading(read, measured[0], skip, unread, ["impossible"] if self.left_out or wrong else [], impossible),
                              measured[1], rows, sex, cfg)
@@ -363,6 +365,8 @@ class Reader:
         for category in self.guarded(lambda: list(self.routes(model, result, stored if has_report else None)), list):
             yield "render route", category
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
+        for category in self.guarded(lambda: list(self.named_values(model, result, stored if has_report else None)), list):
+            yield "named values", category
         if model == "PanEcho" and part(result, "predictions"):
             yield "RV pressure", self.guarded(lambda: self.pressure(result))
             for category in self.guarded(lambda: list(self.classes(result)), list):
@@ -380,6 +384,24 @@ class Reader:
             yield "report: " + self.guarded(lambda: "opens" if self.stored.rebuilt(result, stored, model) else "")
         if stored_state(result) not in ("study skipped", "error of the model", "no output of the model"):
             yield "without a report: " + self.guarded(lambda: self.without_a_report(model, result))
+
+    def named_values(self, model, result, stored):
+        readable = (stored or {}).get("thresholdsVersion") in (self.stored.BEFORE_POINTER, self.cfg["version"])
+        ways = {"rebuilt": lambda: self.rebuilt(model, result)}
+        if model == "EchoAlign":
+            ways["drawn"] = lambda: self.echoalign_page(result)[1]
+        elif readable:
+            ways["drawn"] = lambda: self.stored.rebuilt(result, stored, model)
+        for way, make in ways.items():
+            try:
+                report = make() or {}
+            except Exception:  # counted by the other paths
+                continue
+            for key in ("impossibleValues", "uncertainValues"):
+                if report.get(key):
+                    yield f"{way}: {key}"
+                    if (stored or {}).get("noAbnormality") is True:
+                        yield f"{way}: {key}, stored as 'no abnormality'"
 
     def without_a_report(self, model, result):
         outputs = {key: copy.deepcopy(result[key]) for key in self.stored.OUTPUTS[model] if key in result}
@@ -460,7 +482,7 @@ def main():
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "render route", "rebuilt", "RV pressure", "model class", "units", "script"):
+        for path in ("stored page", "render route", "named values", "rebuilt", "RV pressure", "model class", "units", "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")

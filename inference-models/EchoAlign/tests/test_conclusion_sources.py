@@ -301,6 +301,11 @@ def test_the_normal_key_heads_alone_are_not_a_normal_exam(monkeypatch, stored_by
     else:
         predictions["allHeads"] = damage
     if stored_by == "0.1.10":
+        if damage not in ({}, None, "missing"):  # not a set of outputs at all: 422, as for the later versions
+            import main
+            with pytest.raises(main.ResultError, match="an output that is not of the model"):
+                _drawn({"result": {"predictions": predictions}})
+            return
         page = _drawn({"result": {"predictions": predictions}})
     else:
         data, page = _predict(monkeypatch, predictions)

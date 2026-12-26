@@ -414,6 +414,8 @@ def test_findings_of_an_earlier_report_that_the_redrawn_page_cannot_show_are_not
     drawn = page({"result": stored})
     assert not reassuring(drawn) and "the measured values of the study were not read" in drawn
     stored["structuredReport"]["conclusion"] = []
+    assert not reassuring(page({"result": stored}))  # every release stored its sections: without them nothing is known of its rows
+    stored["structuredReport"]["sections"] = []
     assert "No significant abnormality detected (measured + AI)" in page({"result": stored})
 
 
@@ -1046,16 +1048,20 @@ def test_an_earlier_report_that_shows_an_impossible_value_is_drawn_without_it(ve
     assert reassures_(stored)
     drawn = page({"result": stored})
     assert drawn != "refused" and not reassuring(drawn)
-    assert f"impossible value left out: {name} {value:.4g}" in drawn and drawn.count(name) == 2  # once in each language
+    if name == "Cardiac Output" and version in BEFORE[:2]:  # the row does not say whether the flow is regurgitant
+        assert f"negative or zero value not verified: {name} 0" in drawn and "impossible value" not in drawn
+    else:
+        assert f"impossible value left out: {name} {value:.4g}" in drawn and drawn.count(name) == 2  # once in each language
     normal = page({"result": stored_by(version, site, name, {"ms": 180.0, "": 0.6, "l/min": 5.0, "1/min": 70.0}[unit], unit)})
     assert reassuring(normal)
 
 
 @pytest.mark.parametrize("version", BEFORE[:2])
 @pytest.mark.parametrize("value", [-50.0, 0.0])
-def test_an_earlier_report_that_shows_a_size_that_cannot_be_is_drawn_without_it(version, value):
+def test_an_earlier_report_that_shows_a_size_that_cannot_be_says_so(version, value):
     drawn = page({"result": stored_by(version, "Left Ventricle", "Left Ventricle Internal Systolic Dimension", value, "cm")})
-    assert "impossible value left out: Left Ventricle Internal Systolic Dimension" in drawn and not reassuring(drawn)
+    said = "impossible value left out" if value else "negative or zero value not verified"
+    assert f"{said}: Left Ventricle Internal Systolic Dimension" in drawn and not reassuring(drawn)
 
 
 @pytest.mark.parametrize("version", BEFORE[:2])
@@ -1069,10 +1075,11 @@ def test_an_earlier_report_with_a_value_that_can_be_negative_or_zero_is_drawn_as
 
 
 @pytest.mark.parametrize("version", BEFORE[:2])
-def test_an_earlier_regurgitation_of_zero_with_a_flow_method_is_drawn(version):
+def test_an_earlier_regurgitation_of_zero_is_drawn_and_not_called_normal(version):
+    """Only its label says that the flow is regurgitant, and a label is not read for that."""
     stored = stored_by(version, "Mitral Valve", "Effective Orifice Area", 0.0, "cm2", "Effective Orifice Area (Flow Convergence, Regurgitant Flow)")
     drawn = page({"result": stored})
-    assert reassuring(drawn) and "Flow Convergence, Regurgitant Flow" in drawn
+    assert not reassuring(drawn) and "Flow Convergence, Regurgitant Flow" in drawn and "negative or zero value not verified: Effective Orifice Area 0" in drawn
 
 
 @pytest.mark.parametrize("version", BEFORE[:2])
@@ -1159,7 +1166,9 @@ def test_a_report_that_rests_on_a_value_without_a_row_does_not_show_an_impossibl
     drawn = page({"result": stored})
     assert drawn != "refused" and not reassuring(drawn)
     assert ("measured values not verifiable in this stored report" in drawn) is (lvef < 50)
-    assert f"impossible value left out: {name} {value:.4g}" in drawn and drawn.count(name) == 2
+    said = "impossible value left out" if value else "negative or zero value not verified"  # nothing says that the output is not regurgitant
+    assert f"{said}: {name} {value:.4g}" in drawn and drawn.count(name) == 2
+    assert (er._measurement_label(entry) in drawn) is (value == 0)  # the value that is not verified keeps its row
 
 
 @pytest.mark.parametrize("version", BEFORE)
@@ -1391,3 +1400,121 @@ def test_an_impossible_value_that_no_report_names_is_refused(change):
     assert page({"result": stored}) == "refused"
     with pytest.raises(ValueError, match="calls impossible"):
         main.stored_report._impossible(stored["structuredReport"], CFG)
+
+
+# ------------------------------------------------------------------- the older stored reports: nothing is guessed
+
+
+HOLES = [("Tricuspid Valve", "Peak Gradient", -5.0, "mmHg", "Tricuspid Valve peak Gradient (Regurgitant Flow, Doppler Pulsed Wave)"),
+         ("Tricuspid Valve", "Peak Gradient", -5.0, "mmHg", "Tricuspid Valve peak Gradient (Proximal Isovelocity Surface Area, Regurgitant Flow)"),
+         ("Left Ventricle", "Other", 0.0, "cm", "Other (Regurgitant PISA)"), ("Left Ventricle", "Other", 0.0, "cm", "Other (Regurgitant Flow)"),
+         ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.0, "cm", "Left Ventricle Internal Systolic Dimension (Retrograde phase)"),
+         ("Aortic Valve", "Volume Flow", 0.0, "ml/s", "Aortic Valve volume Flow (Antegrade Doppler)"),
+         ("Mitral Valve", "Effective Orifice Area", 0.0, "cm2", "Effective Orifice Area (Flow Convergence, Regurgitant Flow)"),
+         ("Left Ventricle", "Other", 9999.0, "cm", "Other"), ("Left Ventricle", "Other", 9999.0, "mm", "Other")]
+
+
+@pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
+@pytest.mark.parametrize("site,name,value,unit,label", HOLES)
+def test_a_value_of_an_older_report_is_not_cleared_by_its_label(version, site, name, value, unit, label):
+    drawn = page({"result": stored_by(version, site, name, value, unit, label)})
+    assert drawn != "refused" and not reassuring(drawn)
+    impossible = value < 0 or value > 500
+    assert ("impossible value left out" in drawn) is impossible and ("negative or zero value not verified" in drawn) is not impossible
+
+
+def test_a_length_in_mm_is_drawn_as_it_was_and_not_read_today():
+    for version in BEFORE[:2]:
+        assert reassuring(page({"result": stored_by(version, "Left Ventricle", "Other", 12.0, "mm")}))
+    assert not reassuring(page({"result": answer(with_measurement_of("Left Ventricle", "Other", 12.0, "mm", {}))}))
+
+
+# (name, unit, site, whether a negative value and a 0 can be, by the code, the unit and the name alone); written here by hand.
+SHOWN = [("Other", "cm", "Left Ventricle", False, False), ("Peak Gradient", "mmHg", "Tricuspid Valve", False, True), ("Other", "m/s", "Left Ventricle", True, True),
+         ("Basal Septal Longitudinal Strain", "%", "Left Ventricle", True, True), ("Effective Orifice Area", "cm2", "Mitral Valve", False, False),
+         ("Volume Flow", "ml/s", "Aortic Valve", False, False), ("Left Ventricle Internal Systolic Dimension", "cm", "Left Ventricle", False, False),
+         ("Regurgitant Jet Area", "cm2", "Mitral Valve", False, True), ("Heart Rate", "1/min", "Left Ventricle", False, False), ("Other", "%", "Left Ventricle", False, False),
+         ("Cardiac Output", "l/min", "Left Ventricle", False, False)]
+QUALIFIERS = {"method": ["Regurgitant PISA", "Antegrade Doppler", "Proximal Isovelocity Surface Area", "Flow Convergence", "Cube"], "flowDirection": ["Regurgitant Flow", "Antegrade Flow"],
+              "cardiacPhase": ["Retrograde phase", "Systole"], "mode": ["Doppler Pulsed Wave", "Doppler Continuous Wave"], "view": ["Regurgitant view", "Apical four chamber"]}
+
+
+def test_property_no_stored_version_is_normal_beside_a_value_that_nothing_clears():
+    import random
+    rng, drawn_, normal = random.Random(5), dict.fromkeys((*BEFORE, CFG["version"]), 0), dict.fromkeys((*BEFORE, CFG["version"]), 0)
+    for number in range(1600):
+        version = [*BEFORE, CFG["version"]][number % 4]
+        name, unit, site, negative, zero = rng.choice(SHOWN)
+        value = rng.choice([-3.0, 0.0, 0.0, 0.0001, 1e6, 3.0])
+        more = {key: rng.choice(texts) for key, texts in QUALIFIERS.items() if rng.random() < 0.4}
+        stored = stored_by(version, site, name, value, unit, er._measurement_label({"site": site, "measurement": name, **more}))
+        row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == name and row["value"] == value)
+        if version not in BEFORE[:2]:
+            row.update(more)
+            if er._is_graded(row, CFG):  # the range of its quantity says what it can be
+                continue
+            zero = zero or "regurg" in more.get("flowDirection", "").casefold() and unit != "1/min"
+        said = page({"result": stored})
+        drawn_[version] += said != "refused"
+        normal[version] += reassuring(said)
+        right = 0.001 < value < 100 or value < 0 and negative or abs(value) < 0.001 and zero
+        assert right or not reassuring(said), (version, row)
+        # Refused: a graded value below its range, as before.
+        assert not (right and version in BEFORE[:2]) or reassuring(said) or said == "refused" and abs(value) < 0.001, (version, row)
+    assert min(normal.values()) > 80 and min(drawn_[version] for version in BEFORE) > 200
+
+
+@pytest.mark.parametrize("site,name,value,unit,label", HOLES)
+def test_a_report_of_0_1_10_with_such_a_value_is_not_called_normal(site, name, value, unit, label):
+    """Its page does not have the measured rows: it says that they were not read, not that the exam is normal."""
+    normal = 0
+    for case in json.loads((FIXTURES / "stored_reports_0.1.10.json").read_text(encoding="utf-8")):
+        result = copy.deepcopy(case["result"] if "result" in case else case["payload"]["result"])
+        report = result.get("structuredReport") or {}
+        if report.get("noAbnormality") is not True or not reassuring(page({"result": result})):
+            continue
+        normal += 1
+        row = {"label": label, "site": site, "measurement": name, "value": value, "unit": er._unit_display(unit), "display": "x"}
+        report["hasMeasured"] = True
+        report["sections"][0]["measured"].insert(0, row)
+        drawn = page({"result": result})
+        assert drawn != "refused" and not reassuring(drawn), case["name"]
+    assert normal == 4
+
+
+@pytest.mark.parametrize("place", ["keyHeads", "allHeads"])
+def test_a_foreign_output_is_refused_in_a_result_of_every_version(place):
+    for version in ("0.1.10", "0.1.11", "0.1.12", "0.1.13"):
+        for case in json.loads((FIXTURES / f"stored_reports_{version}.json").read_text(encoding="utf-8")):
+            result = copy.deepcopy(case["result"] if "result" in case else case["payload"]["result"])
+            for body in ({}, {"measured": measured_values()}):
+                assert page({"result": result, **body}) != "refused", case["name"]
+                changed = copy.deepcopy(result)
+                changed["predictions"].setdefault(place, {})["CAD"] = classification("lvh", True)
+                assert page({"result": changed, **body}) == "refused", case["name"]
+
+
+@pytest.mark.parametrize("name,unit,change", [("", "1/min", {}), (123, "1/min", {}), ("Heart Rate", None, {}), ("Heart Rate", 7, {}), ("Left Ventricular Ejection Fraction", "%", {"site": None})])
+def test_an_impossible_value_needs_a_name_a_unit_and_a_site(name, unit, change):
+    item = {"source": "measured", "quantity": None, "name": {"en": name, "fr": name}, "value": 0.0, "unit": unit, "site": "Left Ventricle"}
+    if change:
+        del item["site"]
+    with pytest.raises(ValueError, match="calls impossible"):
+        main.stored_report._impossible({"impossibleValues": [item]}, CFG)
+
+
+
+@pytest.mark.parametrize("name,value", [("Other", 9999.0), ("Left Ventricle Internal Systolic Dimension", -3.0), ("Left Ventricle Internal Systolic Dimension", 0.0)])
+def test_the_last_check_refuses_an_impossible_value_in_a_section_also_when_it_is_named(name, value):
+    row = er._measured_rows({"measurements": [{"site": "Left Ventricle", "measurement": name, "value": value, "unit": "cm"}], "summary": {}}, CFG)["lv"][0]
+    for more in ({}, {key: [er.impossible_value("measured", None, value, "cm", CFG, name, row)] for key in ("impossibleValues", "uncertainValues")}):
+        report = er.build_report("EchoAlign", {"predictions": stored_predictions()}, sr_result([]))
+        report["sections"][0]["measured"] = [row]
+        assert "neither" in er.contradiction({**report, **more}, CFG)
+
+
+def test_every_unit_of_a_shown_value_has_a_limit():
+    limits = {"cm": 500, "m/s": 15, "mmHg": 500, "%": 1000, "mL": 5000, "bpm": 1000, "1/min": 1000}
+    assert {unit: CFG["plausibleRanges"]["units"][unit] for unit in limits} == limits
+    for unit, limit in CFG["plausibleRanges"]["units"].items():
+        assert er.cannot_be_true({"site": "Left Ventricle", "measurement": "Other", "unit": unit, "value": limit * 1.01}, CFG)

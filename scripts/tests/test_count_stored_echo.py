@@ -72,6 +72,27 @@ class CountStoredEcho(unittest.TestCase):
             for cause in ("impossible value", "sign not verified"):
                 self.assertEqual(len(re.findall(rf"{path} +1  (?:opens: )?lost 'no abnormality': {cause}", said)), 2, said)
 
+    def test_the_reports_with_a_named_value_are_counted_by_version(self):
+        """Before 0.1.11 too: a 0 that only its label calls regurgitant is not verified, a negative gradient is impossible."""
+        rows = [{"label": "Effective Orifice Area (Flow Convergence, Regurgitant Flow)", "site": "Mitral Valve", "measurement": "Effective Orifice Area",
+                 "value": 0.0, "unit": "cm²", "display": "0.00 cm²"},
+                {"label": "Tricuspid Valve peak Gradient (Regurgitant Flow, Doppler Pulsed Wave)", "site": "Tricuspid Valve", "measurement": "Peak Gradient",
+                 "value": -5.0, "unit": "mmHg", "display": "-5 mmHg"}]
+        lines = []
+        for version in ("0.1.10", "0.1.11", "0.1.12"):
+            normal = next(result for result in self.stored(version) if (result.get("structuredReport") or {}).get("noAbnormality") is True)
+            for row in rows:
+                result = copy.deepcopy(normal)
+                report = result["structuredReport"]
+                report["hasMeasured"] = True
+                report["sections"][0]["measured"].insert(0, row)
+                lines.append(json.dumps({"model": "EchoAlign", "version": version, "result": result}))
+        said = self.count(lines)
+        for part in re.split(r"(?=^EchoAlign )", said, flags=re.MULTILINE)[1:4]:
+            for key in ("impossibleValues", "uncertainValues"):
+                self.assertRegex(part, rf"named values +1  rebuilt: {key}\n")
+                self.assertRegex(part, rf"named values +1  rebuilt: {key}, stored as 'no abnormality'\n")
+
     def test_not_assessed_as_stored_and_newly_not_assessed(self):
         """A study that was skipped, an error of the model and outputs that are refused today are told apart."""
         skip = {"skipReason": "TEE_NOT_SUPPORTED", "skipMessage": "Not run: transesophageal echo (TEE) is not supported", "allHeads": {}, "keyHeads": {},
@@ -79,13 +100,16 @@ class CountStoredEcho(unittest.TestCase):
         old = {"predictions": skip, "diagnosis": "[Research use only] " + skip["skipMessage"]}  # 0.1.7
         ran = {key: value for key, value in self.stored("0.1.12")[0].items() if key not in ("structuredReport", "reportNotAssessed")}
         wrong = {**ran, "predictions": {**ran["predictions"], "allHeads": {SECRET: {"value": SECRET}}}}
+        heads = ran["predictions"]["allHeads"]
+        fewer = {**ran, "predictions": {**ran["predictions"], "allHeads": {key: heads[key] for key in list(heads)[:1]}}}
         failed = {"predictions": {}, "diagnosis": "Error in _run_inference"}
         said = self.count(json.dumps({"model": model, "version": "1.1.1", "result": result}) for model, result in (
             ("EchoAlign", old), ("EchoAlign", {**old, "diagnosis": SECRET}), ("EchoAlign", {**old, "predictions": {**skip, "skipReason": SECRET}}),
-            ("EchoAlign", wrong), ("PanEcho", failed), ("PanEcho", {"predictions": {SECRET: 1}, "diagnosis": "{}"})))
+            ("EchoAlign", wrong), ("EchoAlign", fewer), ("PanEcho", failed), ("PanEcho", {"predictions": {SECRET: 1}, "diagnosis": "{}"})))
         self.assertNotIn("SECRET", said)
         for line in (r"stored page +1  opens: no stored report to compare with", r"rebuilt +1  no stored report to compare with, study skipped as stored",
                      r"rebuilt +2  NEWLY not assessed: study skipped as stored, but its reason is refused",
+                     r"stored page +1  refused \(422\): an output that is not of the model",
                      r"stored page +1  opens: NEWLY not assessed: \d+ outputs missing or contradicted",
                      r"stored page +1  no stored report: error of the model", r"rebuilt +1  not assessed, as stored: error of the model",
                      r"stored page +1  no stored report: outputs without a report", r"rebuilt +1  NEWLY not assessed: \d+ outputs"):
