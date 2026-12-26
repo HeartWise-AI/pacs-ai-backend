@@ -76,6 +76,7 @@ CardioAgent):
   that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
+  So a report of 0.1.11 or 0.1.12 with a row that is now impossible (a negative size, below) is not drawn: that page could say "no abnormality".
   `sex` in the body counts only with `measured`.
 - Up to 0.1.12 an ejection fraction or LAVI without a site in the SR was graded and had no row in the report. When that is the
   only difference, the page is drawn from the rest: "measured values not verifiable in this stored report", with the name of
@@ -100,7 +101,7 @@ stay in the JSON. No rule of the report uses them: the stenosis finding is from 
 grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`, pulmonary hypertension from
 `pulmonary_hypertension_grade`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.11** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.12** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, the conclusion is the one of 0.1.12 too. What
 differs then: the text and the missing error band of the four rows above (`detail`, `band` null, `asScreening.vmaxDetail`,
@@ -139,6 +140,11 @@ left out, the report never says "no abnormality", and it names the value ("impos
 optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
 rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not
 read either, nor is any measurement in a unit that is not in `plausibleRanges.units`.
+
+The sign of a measurement that has no range of its own (since 2026-12-25.12, `plausibleRanges.sign`). A negative one is not read
+either, so -50 cm for LVIDs is named as an impossible value and is no longer a row. The exceptions are names that have a direction,
+are a deformation or are a difference (`canBeNegative`: strain, velocity, VTI, slope, delay...). 0 is not read for the size of a
+structure or a heart rate (`neverZero`), except for what can be absent or closed (`canBeZero`: regurgitation, effusion, shunt, IVC...).
 
 | Quantity | Range |
 |---|---|
