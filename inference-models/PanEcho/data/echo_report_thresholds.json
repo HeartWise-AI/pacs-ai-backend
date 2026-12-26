@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.12",
+  "version": "2026-12-25.13",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -808,7 +808,7 @@
         "fr": "longueur OD"
       },
       "ivc": {
-        "min": 0.1,
+        "min": 0,
         "max": 6,
         "unit": "cm",
         "en": "IVC",
@@ -956,11 +956,44 @@
         "aortic_root_dimension": "aorticRoot"
       }
     },
+    "aiMax": {
+      "comment": "The highest value of an AI estimate, where it is lower than the one of the quantity (since 2026-12-25.13): a chamber dimension of 12 cm, an aortic root of 8 cm, a jet of 8 m/s, a pressure or gradient of 200 mmHg (the AV peak gradient: 256, which is 8 m/s). For the models only: a measured value keeps the range of its quantity, because a very large aneurysm can be measured.",
+      "lvidd": 12,
+      "lvids": 12,
+      "rvBasal": 12,
+      "laDimension": 12,
+      "raLength": 12,
+      "aorticRoot": 8,
+      "avVmax": 8,
+      "rvsp": 200,
+      "paPressure": 200,
+      "trPeakGradient": 200,
+      "avMeanGradient": 200,
+      "avPeakGradient": 256
+    },
     "sign": {
-      "comment": "Measurements without a range of their own, by name (since 2026-12-25.12). A negative one is impossible, except one that has a direction, is a deformation or is a difference (canBeNegative). So is 0 for the size of a structure or a heart rate (neverZero), except for what can be absent or closed (canBeZero) and for a regurgitant flow.",
-      "canBeNegative": "strain|\\b(gls|gcs|grs)\\b|velocity|velocities|\\b(vmax|vmin|vmean|vti)\\b|accelerat|decelerat|slope|\\bdp ?/ ?dt|displacement|excursion|change|difference|variation|delay|dyssynchrony|\\bangle|rotation|torsion|twist|untwist|z[- ]?score",
-      "neverZero": "dimension|diameter|thickness|length|\\barea|volume|\\bmass\\b|heart rate",
-      "canBeZero": "regurg|effusion|defect|shunt|leak|residual|plaque|thromb|vegetation|separation|vena cava|\\bivc\\b|inspir|change|difference|variation|\\bflow\\b"
+      "comment": "Measurements without a range of their own, by what their name says they are (2026-12-25.13). The first of these that fits decides. difference: any sign, and 0. time (or the unit ms) and ratio: never negative. deformation: any sign. size: never negative. direction: a velocity, its integral, a slope or a displacement has the sign of its direction. Any other is never negative. 0: impossible for what a living heart always has (alive), and for a size unless the name, the site or the flow says that it can be absent or closed (canBeZero). A value that the page prints as 0 counts as 0. A letter, a digit or nothing ends a word: '_' does too.",
+      "difference": "change|difference|variation|variab|delay|dyssynchrony|thickening|shortening|collapsib|distensib|z[- _]?score|(?<![a-z0-9])ivmd(?![a-z0-9])",
+      "time": "(?<![a-z])times?(?![a-z])(?![ _-]?(velocity|vel)?[ _-]?(integral|averaged))|duration|interval",
+      "ratio": "(?<![a-z])ratio|(?<![a-z])index|(?<![a-z0-9])e ?/ ?[ae]|(?<![a-z0-9])la ?/ ?ao(?![a-z0-9])|(?<![a-z0-9])s ?/ ?d(?![a-z0-9])|(?<![a-z0-9])qp ?[/:] ?qs(?![a-z0-9])",
+      "deformation": "strain|(?<![a-z0-9])(gls|glps|gcs|grs|rvfws|rvfwls|rv4cls|lascd|lasct|lasr)",
+      "size": "dimension|diameter|thickness|length|area|volume|(?<![a-z])mass(?![a-z])|(?<![a-z0-9])(lvid|ivs|lvpw|lvedv|lvesv|lvsv)[sd]?(?![a-z0-9])",
+      "direction": "velocity|velocities|(?<![lr])(vmax|vmin|vmean|vpeak)(?![a-z])|(vti|tvi)(?![a-z])|(?<![a-z0-9])v[ _](max|min|mean|peak)(?![a-z])|(?<![a-z0-9])(pk[ _]?)?vel(?![a-z])|(?<![a-z0-9])[eas]['’′]|accelerat|decelerat|slope|(?<![a-z0-9])dp ?/ ?dt|displacement|excursion|(?<![a-z0-9])mapse(?![a-z0-9])|(?<![a-z0-9])angle|rotation|torsion|twist",
+      "alive": "heart rate|(?<![a-z0-9])hr(?![a-z0-9])|cardiac (output|index)|stroke (volume )?index|(ejection|deceleration|acceleration|half)[ _-]?time|(?<![a-z0-9])r[ _-]?r interval",
+      "canBeZero": "regurg|effusion|pericardial (fluid|space)|defect|shunt|leak|fistula|residual|plaque|thromb|vegetation|separation|vena cava|(?<![a-z0-9])ivc(?![a-z0-9])|vena contracta|(?<![a-z0-9])jet(?![a-z0-9])|(?<![a-z0-9])pisa(?![a-z0-9])|(?<![a-z0-9])(mr|ar|tr|pr)[ _](jet|volume|area)|inspir|(?<![a-z0-9])flow(?![a-z0-9])"
+    },
+    "before": {
+      "comment": "What was otherwise in version 2026-12-25.12 (PanEcho 1.3.3, EchoAlign 0.1.13): a report stored then is compared with what it gives. It looked at the name only, and at the number before it is rounded.",
+      "sign": {
+        "canBeNegative": "strain|\\b(gls|gcs|grs)\\b|velocity|velocities|\\b(vmax|vmin|vmean|vti)\\b|accelerat|decelerat|slope|\\bdp ?/ ?dt|displacement|excursion|change|difference|variation|delay|dyssynchrony|\\bangle|rotation|torsion|twist|untwist|z[- ]?score",
+        "neverZero": "dimension|diameter|thickness|length|\\barea|volume|\\bmass\\b|heart rate",
+        "canBeZero": "regurg|effusion|defect|shunt|leak|residual|plaque|thromb|vegetation|separation|vena cava|\\bivc\\b|inspir|change|difference|variation|\\bflow\\b"
+      },
+      "quantities": {
+        "ivc": {
+          "min": 0.1
+        }
+      }
     },
     "units": {
       "m/s": 15,
@@ -2593,7 +2626,7 @@
     ]
   },
   "aiHighlights": {
-    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. A highlighted row makes the conclusion say strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. All rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
+    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line of their own to the conclusion. A highlighted row makes the conclusion say strings.abnormalNotRetained in place of 'no abnormality', and since 2026-12-25.13 also after its findings when no line represents the row. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. All rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
     "rvPressureBand": {
       "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. PanEcho only: the EchoAlign pressures are in notAnEstimate. Compared as displayed. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
       "min": 46,

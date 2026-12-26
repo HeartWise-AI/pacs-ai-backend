@@ -206,7 +206,7 @@ def same_report(value, base):
         return False
 
 
-@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.14", "0.1.12"])
 @pytest.mark.parametrize("with_sr", [False, True], ids=["AI alone", "AI and SR"])
 def test_property_a_damaged_stored_report(version, with_sr):
     base = version(answer(measured_values() if with_sr else None))
@@ -319,7 +319,7 @@ def test_percentages_stay_between_0_and_100():
 @pytest.mark.parametrize("change", [
     lambda s: s["ai"][0].update(probability=1.5, threshold=-0.2), lambda s: s["ai"][0].update(display="x"), lambda s: s["ai"][0].update(flagged=True),
     lambda s: s["notes"].append({"en": "x", "fr": "x"}), lambda s: s["title"].update(en="x")], ids=["percent", "text", "flag", "note", "title"])
-@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.14", "0.1.12"])
 def test_a_section_that_differs_from_the_outputs_is_refused(change, version):
     stored = version(answer())
     change(stored["structuredReport"]["sections"][0])
@@ -327,7 +327,7 @@ def test_a_section_that_differs_from_the_outputs_is_refused(change, version):
 
 
 @pytest.mark.parametrize("change", [{"pSevere": 1.5}, {"pAny": -0.2}, {"grade": "severe"}, {"moderateOrSevereCalled": True}, {"moderateOrSevereCalled": None}])
-@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.13", "0.1.12"])
+@pytest.mark.parametrize("version", [lambda stored: stored, as_0_1_12], ids=["0.1.14", "0.1.12"])
 def test_a_screening_that_differs_from_the_outputs_is_refused(change, version):
     stored = version(answer())
     next(s for s in stored["structuredReport"]["sections"] if s["id"] == "av")["asScreening"].update(change)
@@ -812,14 +812,15 @@ def test_a_report_with_too_many_rows_is_refused_in_a_bounded_time(version, damag
 
 
 def test_a_row_of_an_earlier_report_in_another_unit():
-    """A row that is only shown is drawn as it was; one that the report grades, in another unit, is refused."""
+    """A row that is only shown is drawn as it was, unless no patient can have it; one that the report grades, in another unit, is refused."""
     entry = {"site": "Left Ventricle", "measurement": "Other", "code": "00000-0", "value": 7.0, "unit": "cm", "samples": 1, "rule": "mean"}
     for version in ("2026-12-24.1", "2026-12-25.1"):
-        for unit, value, drawn in (("stone", 7.0, True), ("", 7.0, True), ("ml/s", 7.0, True), ("g", -999999.0, False)):
+        for unit, value, drawn in (("stone", 7.0, True), ("", 7.0, True), ("ml/s", 7.0, True), ("g", -999999.0, True)):
             stored = as_version(answer(sr_result([*measured_values()["measurements"], entry])), version)
             row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == "Other")
             row.update(unit=unit, value=value, display=er.format_value(value, unit, er._digits_for(unit)))
             assert (page({"result": stored}) != "refused") is drawn, (unit, value)
+            assert reassuring(page({"result": stored})) is (value > 0), (unit, value)
         stored = as_version(answer(measured_values()), version)
         row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row.get("measurement") == "Peak Velocity")
         row.update(unit="cm/s", value=460.0, display="460.0 cm/s")
@@ -851,6 +852,27 @@ WRONG_SIGN = [
     ("Left Ventricle", "Left Ventricular Outflow Tract Diameter", 0.0, "cm", {}),
     ("Left Ventricle", "Isovolumic Relaxation Time", -80.0, "ms", {}),
     ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -5.0, "furlong", {}),
+    # A time, a ratio or a size is never negative, whatever else its name says.
+    ("Mitral Valve", "Deceleration Time", -180.0, "ms", {}),
+    ("Pulmonic Valve", "Acceleration Time", -120.0, "ms", {}),
+    ("Left Ventricle", "Time to Peak Longitudinal Strain", -80.0, "ms", {}),
+    ("Aortic Valve", "LVOT/AV Velocity Ratio", -0.6, "", {}),
+    ("Mitral Valve", "Mitral Valve Area by VTI", -2.0, "cm2", {}),
+    ("Left Ventricle", "Left Ventricular Stroke Volume (VTI)", -70.0, "ml", {}),
+    # Never 0 in a living patient.
+    ("Left Ventricle", "Cardiac Output", 0.0, "l/min", {}),
+    ("Left Ventricle", "Cardiac Output", -4.0, "l/min", {}),
+    ("Left Ventricle", "Cardiac Index", 0.0, "(l/min)/m2", {}),
+    ("Left Ventricle", "Stroke Index", 0.0, "ml/m2", {}),
+    ("Left Ventricle", "Ejection Time", 0.0, "ms", {}),
+    ("Mitral Valve", "Deceleration Time", 0.0, "ms", {}),
+    ("Left Ventricle", "LVIDs", 0.0, "cm", {}),
+    ("Left Ventricle", "LVESV", 0.0, "ml", {}),
+    ("Left Ventricle", "HR", 0.0, "1/min", {}),
+    # Shown as 0.
+    ("Left Ventricle", "Heart Rate", 0.4, "1/min", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", 0.4, "ml", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.004, "cm", {}),
 ]
 # A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
 RIGHT_SIGN = [
@@ -866,6 +888,31 @@ RIGHT_SIGN = [
     ("Mitral Valve", "Effective Orifice Area", 0.0, "cm2", {"flowDirection": "Regurgitant Flow"}),
     ("Pericardium", "Pericardial Effusion Diameter", 0.0, "cm", {}),
     ("Mitral Valve", "Peak Gradient", 0.0, "mmHg", {}),
+    # The names of a device.
+    ("Left Ventricle", "GLS_Avg", -18.5, "%", {}),
+    ("Left Ventricle", "GLPS_A4C", -19.2, "%", {}),
+    ("Right Ventricle", "RVFWS", -24.0, "%", {}),
+    ("Left Atrium", "LAScd", -15.0, "%", {}),
+    ("Left Ventricle", "Global Area Strain", -30.0, "%", {}),
+    ("Pulmonic Valve", "PV TVI", -14.0, "cm", {}),
+    ("Pulmonic Valve", "PV_Vmax", -0.9, "m/s", {}),
+    ("Pulmonic Valve", "PV Vpeak", -0.9, "m/s", {}),
+    ("Pulmonic Valve", "Time Averaged Peak Velocity", -0.5, "m/s", {}),
+    ("Mitral Valve", "Septal a'", -8.0, "cm/s", {}),
+    ("Right Ventricle", "RV e'", -8.0, "cm/s", {}),
+    ("Left Ventricle", "IVMD", -25.0, "ms", {}),
+    # A wall that thins, a vein that widens in inspiration.
+    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
+    # What is absent or closed: the site says so too.
+    ("Inferior Vena Cava", "Diameter", 0.0, "cm", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Diameter", 0.0, "cm", {}),
+    ("Vena Contracta", "Diameter", 0.0, "cm", {}),
+    ("Pericardial Effusion", "Thickness", 0.0, "cm", {}),
+    ("Atrial Septal Defect", "Diameter", 0.0, "cm", {}),
+    ("Mitral Valve", "MR Jet Area", 0.0, "cm2", {}),
+    ("Mitral Valve", "MR Volume", 0.0, "ml", {}),
+    ("Mitral Valve", "PISA Area", 0.0, "cm2", {}),
 ]
 
 
@@ -883,7 +930,7 @@ def test_a_negative_value_or_a_size_of_zero_is_left_out_and_named(site, name, va
     assert name not in [row["measurement"] for section in report["sections"] for row in section["measured"] if not row.get("derived")]
     said = report["noAbnormalityText"]
     assert said["en"].startswith("Not assessed: ") and f"impossible value left out: {name} {value:.4g}" in said["en"]
-    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} {value:.4g}".replace(".", ",") in said["fr"]
+    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} " + f"{value:.4g}".replace(".", ",") in said["fr"]
     # Beside a finding: the finding stays, and the report says that it is incomplete.
     found = report_of(every_head(), with_measurement_of(site, name, value, unit, more, lvef=32.0))
     assert "LVEF 32 %" in json.dumps(found["conclusion"]) and "impossible value left out" in found["incompleteText"]["en"]
@@ -906,20 +953,107 @@ def test_a_stored_report_with_such_a_value_is_drawn_as_it_was_stored(site, name,
         changed = copy.deepcopy(stored)
         changed["structuredReport"]["impossibleValues"][0].update(change)
         assert page({"result": changed}) == "refused"
+        # Refused for the value itself, before its text is compared.
+        with pytest.raises(ValueError, match="calls impossible"):
+            main.stored_report._impossible(changed["structuredReport"], CFG)
 
 
+def stored_by(version, site, name, value, unit, label=None):
+    """A normal result as a release before 0.1.14 stored it, with a measurement that it showed."""
+    normal = as_version(answer(measured_values()), version) if version in ("2026-12-24.1", "2026-12-25.1") else {**answer(measured_values())}
+    normal = json.loads(json.dumps(normal))
+    normal["structuredReport"]["thresholdsVersion"] = version
+    home = er.route_sr_measurement({"site": site, "measurement": name}, CFG)
+    rows = next(section for section in normal["structuredReport"]["sections"] if section["id"] == home)["measured"]
+    entry = {"site": site, "measurement": name, "value": value, "unit": unit}
+    shown = {"label": label or er._measurement_label(entry), **entry, "unit": er._unit_display(unit)}
+    at = next((i for i, row in enumerate(rows) if row.get("derived")), len(rows))
+    rows.insert(at, {**shown, "display": er.format_value(value, shown["unit"], er._digits_for(shown["unit"]))})
+    return normal
+
+
+BEFORE = ("2026-12-24.1", "2026-12-25.1", "2026-12-25.12")
+
+
+@pytest.mark.parametrize("version", BEFORE)
+@pytest.mark.parametrize("site,name,value,unit", [
+    ("Mitral Valve", "Deceleration Time", -180.0, "ms"), ("Aortic Valve", "LVOT/AV Velocity Ratio", -0.6, ""),
+    ("Left Ventricle", "Cardiac Output", 0.0, "l/min"), ("Left Ventricle", "Heart Rate", 0.4, "1/min")])
+def test_an_earlier_report_that_shows_an_impossible_value_is_drawn_without_it(version, site, name, value, unit):
+    """It said "no abnormality" beside the value. Not refused, and never drawn as normal."""
+    stored = stored_by(version, site, name, value, unit)
+    assert reassures_(stored)
+    drawn = page({"result": stored})
+    assert drawn != "refused" and not reassuring(drawn)
+    assert f"impossible value left out: {name} {value:.4g}" in drawn and drawn.count(name) == 2  # once in each language
+    normal = page({"result": stored_by(version, site, name, {"ms": 180.0, "": 0.6, "l/min": 5.0, "1/min": 70.0}[unit], unit)})
+    assert reassuring(normal)
+
+
+@pytest.mark.parametrize("version", BEFORE[:2])
 @pytest.mark.parametrize("value", [-50.0, 0.0])
-def test_an_earlier_report_that_shows_such_a_value_is_not_drawn(value):
-    """0.1.12 showed it, also beside "no abnormality"."""
-    stored = as_earlier(answer(measured_values()), "2026-12-25.1")
-    row = lambda size: {"label": "Left Ventricle Internal Systolic Dimension", "site": "Left Ventricle",
-                        "measurement": "Left Ventricle Internal Systolic Dimension", "value": size, "unit": "cm", "display": f"{size:.2f} cm"}
-    rows = next(section for section in stored["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
-    rows.append(row(3.0))
+def test_an_earlier_report_that_shows_a_size_that_cannot_be_is_drawn_without_it(version, value):
+    drawn = page({"result": stored_by(version, "Left Ventricle", "Left Ventricle Internal Systolic Dimension", value, "cm")})
+    assert "impossible value left out: Left Ventricle Internal Systolic Dimension" in drawn and not reassuring(drawn)
+
+
+@pytest.mark.parametrize("version", BEFORE[:2])
+@pytest.mark.parametrize("site,name,value,unit,more", [case for case in RIGHT_SIGN if not case[4]])
+def test_an_earlier_report_with_a_value_that_can_be_negative_or_zero_is_drawn_as_it_was(version, site, name, value, unit, more):
+    if name == "Inferior Vena Cava Diameter":
+        return  # the exam of stored_by has one already
+    drawn = page({"result": stored_by(version, site, name, value, unit)})
+    label = er._measurement_label({"site": site, "measurement": name, "unit": unit})
+    assert reassuring(drawn) and __import__("html").escape(label) in drawn and "impossible value" not in drawn
+
+
+@pytest.mark.parametrize("version", BEFORE[:2])
+def test_an_earlier_regurgitation_of_zero_with_a_flow_method_is_drawn(version):
+    stored = stored_by(version, "Mitral Valve", "Effective Orifice Area", 0.0, "cm2", "Effective Orifice Area (Flow Convergence, Regurgitant Flow)")
+    drawn = page({"result": stored})
+    assert reassuring(drawn) and "Flow Convergence, Regurgitant Flow" in drawn
+
+
+@pytest.mark.parametrize("version", BEFORE[:2])
+def test_an_earlier_collapsed_vena_cava_is_drawn(version):
+    stored = stored_by(version, "Left Ventricle", "Other", 7.0, "cm")
+    row = next(row for section in stored["structuredReport"]["sections"] for row in section["measured"] if row["measurement"] == "Inferior Vena Cava Diameter")
+    row.update(value=0.0, display="0.00 cm")
     assert reassuring(page({"result": stored}))
-    rows[-1] = row(value)
-    assert page({"result": stored}) == "refused"
+
+
+STORED_SIGNS = json.loads((__import__("pathlib").Path(__file__).parent / "fixtures/stored_signs_0.1.13.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", STORED_SIGNS, ids=lambda case: case["name"])
+def test_a_report_of_0_1_13_that_called_a_right_value_impossible_is_drawn_as_it_was(case):
+    """Written by the released code: a collapsed vein, the strain of a device, a unit with a point."""
+    assert "impossible value left out" in case["page"]
+    assert page({"result": case["result"]}) == case["page"]
+
+
+def reassures_(stored):
+    return stored["structuredReport"]["noAbnormality"] is True
+
+@pytest.mark.parametrize("site,name,value,unit", [("Patient", "Body Mass Index", 0.0, "kg/m2"), ("Unspecified", "Heart Rate", 0.0, "1/min")])
+def test_a_measurement_that_no_page_shows_does_not_make_the_report_incomplete(site, name, value, unit):
+    report = report_of(every_head(), with_measurement_of(site, name, value, unit, {}))
+    assert report["noAbnormality"] is True and "impossibleValues" not in report
+
+
+def test_the_french_text_changes_the_decimal_point_of_the_number_only():
+    report = report_of(every_head(), with_measurement_of("Left Ventricle", "L.V. Heart Rate", 0.04, "{H.B.}/min", {}))
+    assert "valeur impossible écartée : L.V. Heart Rate 0,04 {H.B.}/min" in report["noAbnormalityText"]["fr"]
+
+
+def test_the_rules_of_the_sign_are_told_apart():
+    """Each list says what the measurement is; a size is a size also at a site that can be absent."""
+    for name, site, value, unit, impossible in (
+            ("Diameter", "Inferior Vena Cava", -1.0, "cm", True), ("Heart Rate", "Inferior Vena Cava", 0.0, "1/min", True),
+            ("Deceleration Time", "Mitral Valve", 160.0, "ms", False), ("Volume Change", "Left Ventricle", 0.0, "ml", False),
+            ("LV Mean Gradient", "Left Ventricle", -5.0, "mmHg", True), ("Diameter", "Aorta", 0.0, "cm", True)):
+        assert er.cannot_be_true({"site": site, "measurement": name, "value": value, "unit": unit}, CFG) is impossible, name
 
 
 def test_the_thresholds_version():
-    assert CFG["version"] == "2026-12-25.12"
+    assert CFG["version"] == "2026-12-25.13"

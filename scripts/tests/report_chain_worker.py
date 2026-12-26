@@ -52,8 +52,8 @@ class Tensor:
     def reshape(self, *shape):
         return Tensor(self.values.reshape(*shape))
 
-    def squeeze(self):
-        return Tensor(self.values.squeeze())
+    def squeeze(self, dim=None):
+        return Tensor(self.values.squeeze(dim))
 
     def sigmoid(self):
         return Tensor(_expit(self.values))
@@ -218,6 +218,28 @@ def _clip(example, candidate):
         return outputs
 
     _answers(_decode_dicoms=lambda self, request: [], _run_inference=run)
+    return {}
+
+
+def _panecho(example, candidate):
+    """One tensor per head, as _run_inference gives them for a study. Without an example the study has no clip."""
+    import logic
+    if candidate:
+        return None
+    _answers(_start_timer=lambda self: None, _report_timer=lambda self: None)  # they ask torch for the memory of a GPU
+    if example is None:
+        _answers(_extract_dicoms=lambda self, request: [])
+        return {}
+    mapping = json.loads(Path("models/output_class_mapping.json").read_text(encoding="utf-8"))
+    predictions, binary, outputs = example["predictions"], example["binaryProbabilities"], {}
+    for head, spec in mapping.items():
+        name = spec["description"]
+        value = binary[name] if name in binary else predictions.get(f"{name} (uncorrected)", predictions[name])
+        outputs[head] = Tensor([value])
+    prepare = logic.CustomPredictionService._prepare_dicoms_for_inference
+    _answers(_extract_dicoms=lambda self, request: [None], _run_inference=lambda self, dicoms: outputs,
+             _prepare_dicoms_for_inference=lambda self, dicoms, metadata: (
+                 (dicoms, example["viewSelection"]) if dicoms else prepare(self, dicoms, metadata)))
     return {}
 
 
@@ -444,6 +466,7 @@ REPLAYS = {
     "DeepECG-CLIP-DINOv3": _dinov3,
     "DeepRV-CLIP": _clip,
     "EchoAlign": _echoalign,
+    "PanEcho": _panecho,
     "VentricAI/angiogram": _ventricai,
     "VentricAI/clinical": _ventricai,
 }

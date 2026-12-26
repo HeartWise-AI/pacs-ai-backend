@@ -4,8 +4,9 @@ Standard input: one JSON object per line, {"model": "PanEcho"|"EchoAlign", "vers
 ``result`` is the data object of a JSON-mode prediction as it is stored.
 
 Two paths:
-  stored page   EchoAlign: what POST /inference/render-report does (main._render_stored_result). PanEcho has no such
-                endpoint: its stored report drawn by the shared HTML code, with its last check.
+  stored page   EchoAlign: what POST /inference/render-report does (main._render_stored_result). PanEcho: its
+                stored report drawn by the shared HTML code, with its last check. Its own endpoint (since 1.3.4) also builds the
+                report again; only one main.py can be imported here.
   rebuilt       the report made again from the stored result with the rules of today (echo_report.build_report), as a reader
                 that calculates it does. The SR is not in the result: the measured values are those of the stored rows.
 
@@ -222,8 +223,8 @@ class Reader:
         if not isinstance(stored, dict) or not stored.get("hasMeasured"):
             return None
         er, helper = self.er, self.stored
-        if stored.get("thresholdsVersion") == self.cfg["version"]:
-            measured = helper._measured(stored, self.cfg)[0]
+        if stored.get("thresholdsVersion") in (helper.BEFORE_POINTER, self.cfg["version"]):
+            measured = helper._measured(stored, helper.config_of(stored["thresholdsVersion"], self.cfg))[0]
             return measured, er.measured_findings(measured, sex, self.cfg), er._measured_rows(measured, self.cfg)
         cfg = er.earlier_config(self.cfg)
         lines = [str(item["text"]["en"]) for item in stored["conclusion"] if item["source"] == "measured"]

@@ -111,10 +111,10 @@ def test_model_facts_and_manifest_are_the_same_release_with_the_1_1_x_changelogs
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
 
-    assert info["version"] == "1.3.3"
+    assert info["version"] == "1.3.4"
     for language in ("en", "fr"):
-        assert facts[language]["Summary"]["Version"] == "1.3.3"
-        assert "1.3.3" in facts[language]["Changelogs"]
+        assert facts[language]["Summary"]["Version"] == "1.3.4"
+        assert "1.3.4" in facts[language]["Changelogs"]
         assert "1.1.5" in facts[language]["Changelogs"]
         assert "1.1.2" in facts[language]["Changelogs"]
         assert "1.1.3" in facts[language]["Changelogs"]

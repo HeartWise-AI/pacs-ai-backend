@@ -31,8 +31,10 @@ Rules:
   nothing of it is shown. Everything after this step uses only what it returned.
 - "No abnormality" also needs that no section shows an abnormal result: an AI result that the measured values overrule,
   or an EchoAlign stenosis grade that its classifier does not call, stays in its section and the conclusion points to it.
+  Beside findings it does so too: when a highlighted row or a note of a section has no line, the last item of the conclusion
+  is that sentence (concept ``NOT_LISTED``, since thresholds 2026-12-25.13).
 - A number outside ``plausibleRanges`` cannot be true (a negative velocity, a body surface area of 0). It is not read, and
-  the report names it (``impossibleValues``).
+  the report names it (``impossibleValues``). ``aiMax`` has a lower limit for some estimates of the models.
 - ``aiHighlights``: an RV systolic pressure of PanEcho in the band that the model calls moderate, and a normal class that is not
   more likely than the abnormal ones together, are no finding. Their row is highlighted and the exam is not called normal.
 - ``contradiction`` and ``checked_page`` are the last steps, on the finished report and page.
@@ -416,7 +418,8 @@ def impossible_value(source: str, quantity: Optional[str], value: float, unit: A
 def _estimate(family: str, key: str, value: Any, cfg: Mapping[str, Any], impossible: List[Dict[str, Any]]) -> Optional[float]:
     """The number of an AI output, or None. One that cannot be true is added to ``impossible``: no output has a sign."""
     number, quantity = _number(value), cfg["plausibleRanges"]["ai"][family][key]
-    if number is None or number >= 0 and _possible(quantity, number, cfg):
+    most = cfg["plausibleRanges"].get("aiMax", {}).get(quantity, math.inf)
+    if number is None or 0 <= number <= most and _possible(quantity, number, cfg):
         return number
     impossible.append(impossible_value("ai", quantity, number, cfg["plausibleRanges"]["quantities"][quantity]["unit"], cfg))
     return None
@@ -873,11 +876,35 @@ def cannot_be_true(entry: Mapping[str, Any], cfg: Mapping[str, Any], graded: boo
     value, name, limit, sign = entry["value"], _folded(entry, "measurement"), _unit_limit(entry, cfg), cfg["plausibleRanges"]["sign"]
     if limit is not None and abs(value) > limit:
         return True
-    if graded or value > 0:
+    if graded:
         return False
+    regurgitant = "regurg" in _folded(entry, "flowDirection")
+    if "canBeNegative" in sign:  # the rules of 2026-12-25.12 (``before_config``)
+        if value < 0:
+            return not re.search(sign["canBeNegative"], name)
+        return value == 0 and bool(re.search(sign["neverZero"], name)) and not re.search(sign["canBeZero"], name) and not regurgitant
+
+    def is_a(*kinds: str) -> bool:
+        return any(re.search(sign[kind], name) for kind in kinds)
+
+    if is_a("difference"):
+        return False
+    unit = _unit_display(entry.get("unit"))
     if value < 0:
-        return not re.search(sign["canBeNegative"], name)
-    return bool(re.search(sign["neverZero"], name)) and not re.search(sign["canBeZero"], name) and "regurg" not in _folded(entry, "flowDirection")
+        return is_a("time", "ratio") or unit == "ms" or not is_a("deformation") and (is_a("size") or not is_a("direction"))
+    if round(value, _digits_for(unit)) != 0:
+        return False
+    if is_a("alive"):
+        return True
+    absent = regurgitant or any(re.search(sign["canBeZero"], text) for text in (name, _folded(entry, "site")))
+    return is_a("size") and not is_a("deformation") and not absent
+
+
+def shown_impossible(row: Mapping[str, Any], cfg: Mapping[str, Any]) -> bool:
+    """Whether no patient can have the value of a row that the report only shows."""
+    ranges = cfg["plausibleRanges"]["quantities"]
+    graded = any(_entries_of(quantity, [dict(row)], cfg) for quantity in ranges if quantity in cfg["summarySources"] or quantity in cfg["metrics"])
+    return cannot_be_true(row, cfg, graded)
 
 
 def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible: List[Dict[str, Any]], unread: List[str]
@@ -906,7 +933,8 @@ def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible:
             lost.add(quantity)
             dropped.update(map(id, found))
     for entry in entries:
-        if id(entry) not in named and cannot_be_true(entry, cfg, graded=id(entry) in graded):
+        if (id(entry) not in named and (id(entry) in graded or route_sr_measurement(entry, cfg) or "canBeNegative" in ranges["sign"])
+                and cannot_be_true(entry, cfg, graded=id(entry) in graded)):  # one that no page shows says nothing
             impossible.append(impossible_value("measured", None, entry["value"], entry.get("unit"), cfg, entry["measurement"]))
             dropped.add(id(entry))
         elif _unit_limit(entry, cfg) is None and id(entry) not in graded and route_sr_measurement(entry, cfg):
@@ -1436,6 +1464,34 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
+NOT_LISTED = "abnormalNotRetained"  # the concept of the last item of a conclusion that does not name every highlighted row
+
+
+def not_listed(conclusion: List[Mapping[str, Any]], notes: List[Mapping[str, Any]], findings: List[Mapping[str, Any]],
+               highlights: Mapping[str, Mapping[str, Any]], screening: Optional[Mapping[str, Any]], family: str, cfg: Mapping[str, Any]) -> bool:
+    """Whether a highlighted row or a note of a section is not represented by a line of the conclusion. A finding of the AI is
+    represented by a line of its concept. A row of ``aiHighlights`` is no finding, so a line of the AI is of another output: only a
+    measured line of its concept represents it."""
+    listed = {item["concept"] for item in conclusion}
+    measured = {item["concept"] for item in conclusion if item["source"] == "measured"}
+    concepts = {rule["metric"]: rule["concept"] for rule in cfg["measuredRules"]}
+
+    def concept_of(key: str) -> Optional[str]:
+        finding = highlights[key]["finding"]
+        return finding["concept"] if finding else concepts.get(cfg["plausibleRanges"]["ai"][family].get(key))
+
+    return bool(notes or any(f["positive"] and f["concept"] not in listed for f in findings)
+                or any(item["flagged"] and concept_of(key) not in measured for key, item in highlights.items())
+                or screening and screening.get("flagged") and "as" not in listed)
+
+
+def _not_listed_item(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    text = cfg["strings"]["abnormalNotRetained"]
+    place = next(s for s in cfg["structures"] if s["id"] == "other")
+    return {"structure": place["id"], "concept": NOT_LISTED, "source": "ai", "text": dict(text), "probability": None,
+            "structureLabel": {"en": place["en"], "fr": place["fr"]}, "line": dict(text)}
+
+
 # What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.11).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
@@ -1492,6 +1548,13 @@ def earlier_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     return {**cfg, "strings": {**cfg["strings"], **{k: v for k, v in cfg["earlierWording"]["strings"].items() if k != "comment"}}}
 
 
+def before_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """The thresholds file with the ranges of 2026-12-25.12 (PanEcho 1.3.3, EchoAlign 0.1.13)."""
+    ranges = {key: part for key, part in cfg["plausibleRanges"].items() if key != "aiMax"}
+    quantities = {**ranges["quantities"], **{key: {**ranges["quantities"][key], **limits} for key, limits in ranges["before"]["quantities"].items()}}
+    return {**cfg, "plausibleRanges": {**ranges, "sign": ranges["before"]["sign"], "quantities": quantities}}
+
+
 def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], measured: Optional[Mapping[str, Any]] = None,
                  sex: Any = None, cfg: Optional[Mapping[str, Any]] = None, earlier_wording: bool = False,
                  earlier_rows: bool = False) -> Dict[str, Any]:
@@ -1534,11 +1597,12 @@ def build_report(model: Optional[str], result: Optional[Mapping[str, Any]], meas
 
 def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_rows: Mapping[str, List[Dict[str, Any]]],
              sex_norm: Optional[str], cfg: Mapping[str, Any], overruled_is_normal: bool = False,
-             highlight: bool = True, not_verifiable: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+             highlight: bool = True, not_verifiable: Optional[Mapping[str, str]] = None, points: bool = True) -> Dict[str, Any]:
     """The report of what was read. ``highlight``: with ``aiHighlights``, which a report of an earlier version does not
     have. ``overruled_is_normal``: as before thresholds 2026-12-25.3, an abnormal AI result that
     the measured values overrule, or a stenosis grade that the classifier does not call, does not change the sentence. ``not_verifiable``: what a stored report
-    says of measured values that it does not show (EchoAlign ``stored_report``)."""
+    says of measured values that it does not show (``stored_report``). ``points``: with the item ``NOT_LISTED``, which a report
+    before thresholds 2026-12-25.13 does not have."""
     result, measured, skip, ai_unread, measured_unread, impossible = reading
     a_findings = ai_findings(family, result, sex_norm, cfg) if family else []
     highlights = ai_highlights(family, result, cfg) if family and highlight and not overruled_is_normal else {}
@@ -1581,6 +1645,8 @@ def assemble(family: str, reading: Reading, m_findings: List[Dict[str, Any]], m_
     if impossible:
         not_read.append(_impossible_text(impossible, cfg))
     shown = not overruled_is_normal and any(_abnormal(section, cfg) for section in sections)
+    if conclusion and points and not overruled_is_normal and not_listed(conclusion, notes, a_findings, highlights, screening, family, cfg):
+        conclusion.append(_not_listed_item(cfg))
     report = {
         "schema": SCHEMA,
         "thresholdsVersion": cfg["version"],
@@ -1609,8 +1675,9 @@ def _impossible_text(values: List[Mapping[str, Any]], cfg: Mapping[str, Any]) ->
     """The first three by name, with their value as it is stored, and how many more."""
     texts = {}
     for lang in ("en", "fr"):
-        named = [f"{item['name'][lang]} {item['value']:.4g} {item['unit']}".strip() for item in values[:3]]
-        if lang == "fr":
+        numbers = [f"{item['value']:.4g}".replace(".", "," if lang == "fr" else ".") for item in values[:3]]
+        named = [f"{item['name'][lang]} {number} {item['unit']}".strip() for item, number in zip(values, numbers)]
+        if lang == "fr" and "canBeNegative" in cfg["plausibleRanges"]["sign"]:  # 2026-12-25.12 changed the names and units too
             named = [text.replace(".", ",") for text in named]
         more = [f"+{len(values) - 3}"] if len(values) > 3 else []
         texts[lang] = cfg["strings"]["impossible"][lang].replace("{values}", ", ".join(named + more))

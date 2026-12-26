@@ -291,7 +291,7 @@ def test_an_earlier_result_with_damaged_heads_is_not_drawn_as_normal(damage):
 
 
 @pytest.mark.parametrize("damage", ["text", ["text"], {}, None, 0, "missing"], ids=repr)
-@pytest.mark.parametrize("stored_by", ["0.1.10", "0.1.13"])
+@pytest.mark.parametrize("stored_by", ["0.1.10", "0.1.14"])
 def test_the_normal_key_heads_alone_are_not_a_normal_exam(monkeypatch, stored_by, damage):
     """Every release since 0.1.0 stores allHeads next to keyHeads, so a result without it, or with something else in
     it, is damaged whatever its version: the few key heads say nothing of the others."""
@@ -356,7 +356,7 @@ def test_a_study_refused_for_its_size_stores_its_report():
 
 
 @pytest.mark.parametrize("measured", [AVA_ONLY, AGE_ONLY, None], ids=["AVA alone", "age alone", "no SR"])
-@pytest.mark.parametrize("stored_by", ["0.1.12", "0.1.13"])
+@pytest.mark.parametrize("stored_by", ["0.1.12", "0.1.14"])
 def test_a_study_refused_for_its_size_is_never_redrawn_as_normal(stored_by, measured):
     data = _too_large()
     if stored_by == "0.1.12":  # had neither field
@@ -444,7 +444,7 @@ def test_the_shared_report_files_are_those_of_panecho():
     other = ROOT.parent / "PanEcho"
     if not other.is_dir():
         pytest.skip("the PanEcho sources are not in this image")
-    for name in ("utils/echo_report.py", "utils/html_parser.py", "data/echo_report_thresholds.json"):
+    for name in ("utils/echo_report.py", "utils/html_parser.py", "utils/stored_report.py", "data/echo_report_thresholds.json"):
         digests = {hashlib.sha256((root / name).read_bytes()).hexdigest() for root in (ROOT, other)}
         assert len(digests) == 1, name
 
