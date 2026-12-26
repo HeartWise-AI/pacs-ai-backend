@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.9",
+  "version": "2026-12-25.10",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -223,7 +223,7 @@
       "unspecified"
     ],
     "withoutSite": {
-      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.9; before, they had no row).",
+      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.10; before, they had no row).",
       "lvef": "lv",
       "laviReported": "atria"
     }
@@ -2587,7 +2587,7 @@
     ]
   },
   "aiHighlights": {
-    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. They highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. All rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
+    "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. A highlighted row makes the conclusion say strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. All rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
     "rvPressureBand": {
       "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. PanEcho only: the EchoAlign pressures are in notAnEstimate. Compared as displayed. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
       "min": 46,
@@ -2604,7 +2604,28 @@
       }
     },
     "abnormalClass": {
-      "comment": "PanEcho: the class that the model writes beside a number (numberTexts). The row of an output that it calls abnormal names the class, unless the output is a finding or has the pressure band. notAbnormal: its classes that are not abnormal. An output that has a rule of the conclusion (aiRules) gets the discordance note of a finding when the measured value is normal.",
+      "comment": "PanEcho: the class that the model writes beside a number (numberTexts). The row of an output that it calls abnormal names the class, unless the output is a finding or has the pressure band. notAbnormal: its classes that are not abnormal. highlighted: the outputs whose row is highlighted too, so that the conclusion does not say 'no abnormality'; one that has a rule of the conclusion (aiRules) gets the discordance note of a finding when the measured value is normal. The class of any other output is plain text and changes nothing else.",
+      "highlightedReason": "Only outputs whose cut-off does not depend on body size and that have clinical weight on their own. The cut-offs of the outputs in notIndexed are for an absolute volume or dimension and are not indexed to body size: a value beyond them is common in a normal large heart or body, so it is not a finding by itself. Their row says so.",
+      "highlighted": [
+        "Left ventricular (LV) ejection fraction",
+        "Global longitudinal strain",
+        "Right ventricular (RV) systolic pressure",
+        "Tricuspid valve peak gradient"
+      ],
+      "notIndexed": {
+        "en": "cut-off not indexed to body size",
+        "fr": "seuil non indexé à la taille corporelle",
+        "outputs": [
+          "LV stroke volume",
+          "LA volume",
+          "LV end-systolic volume",
+          "LV end-diastolic volume",
+          "LV outflow tract diameter",
+          "LV internal diameter at systole",
+          "RV internal diameter at diastole",
+          "RA major dimension"
+        ]
+      },
       "notAbnormal": [
         "Normal",
         "Borderline",

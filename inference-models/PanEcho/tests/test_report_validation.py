@@ -39,6 +39,10 @@ def word_of(key, value):
 
 
 ACCEPTED = ("Normal", "Borderline", "Indeterminate")
+# The outputs whose abnormal class takes "no abnormality" away, and those whose cut-off is not indexed to body size.
+HIGHLIGHTED = ("Left ventricular (LV) ejection fraction", "Global longitudinal strain", RVSP, "Tricuspid valve peak gradient")
+NOT_INDEXED = {"LV stroke volume", "LA volume", "LV end-systolic volume", "LV end-diastolic volume", "LV outflow tract diameter",
+               "LV internal diameter at systole", "RV internal diameter at diastole", "RA major dimension"}
 
 
 def ai_is_normal(result):
@@ -78,7 +82,7 @@ def ai_is_normal(result):
                 and round(raw["E/e' ratio"], 1) <= 14 and round(raw["Tricuspid valve peak gradient"]) <= 35
                 and round(raw["Transverse aortic root diameter"], 1) < 4.0 and round(raw[RVSP], 1) < 46
                 and all(possible(QUANTITIES[key], raw[key]) for key in UNITS)
-                and all(word_of(key, raw[key]) in ACCEPTED or between_classes(key, raw[key]) for key in UNITS if key != VMAX)
+                and all(word_of(key, raw[key]) in ACCEPTED or between_classes(key, raw[key]) for key in HIGHLIGHTED)
                 and all(sum(raw[key][:2]) < 0.495 for key in SIZES))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
@@ -373,7 +377,7 @@ def test_the_pressure_band_is_the_one_of_the_model():
     rule = CFG["aiHighlights"]["rvPressureBand"]
     assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
     assert rule["outputs"] == {"PanEcho": [RVSP]}
-    assert CFG["version"] == "2026-12-25.9"
+    assert CFG["version"] == "2026-12-25.10"
 
 
 @pytest.mark.parametrize("value,marked", [(33.0, False), (35.0, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
@@ -651,8 +655,9 @@ def test_a_measurement_that_is_only_shown_needs_a_known_unit(entry, fine):
 
 
 @pytest.mark.parametrize("key", [key for key in UNITS if key != VMAX])
-def test_a_number_that_the_model_calls_abnormal_is_not_a_normal_exam(key):
-    """Every output that has a number and a class, along its range: a finding, or a highlighted row and no 'no abnormality'."""
+def test_a_number_that_the_model_calls_abnormal_names_its_class(key):
+    """Every output that has a number and a class, along its range: a finding, or a row that names the class. The row is
+    highlighted and there is no 'no abnormality' for ``HIGHLIGHTED``; the row of an absolute size says why it is not."""
     low, high = AI_BOUNDS.get(QUANTITIES[key]) or BOUNDS[QUANTITIES[key]][-2:]
     values = {low + (high - low) * i / 60 for i in range(61)} | {
         limit + step for band in (NUMBERS[key]["normal_range"], *NUMBERS[key].get("thresholds", {}).values())
@@ -661,8 +666,12 @@ def test_a_number_that_the_model_calls_abnormal_is_not_a_normal_exam(key):
         report = panecho(stored_result(**{key: value}))
         word, row = word_of(key, value), row_of(report, key)
         if word not in ACCEPTED and not between_classes(key, value):
-            assert row["flagged"] and not reassures(report), (value, word)
-            assert report["conclusion"] or f"PanEcho class: {word}" in row["detail"]["en"] or key == RVSP and value >= 45.95, (value, word)
+            if report["conclusion"] or key == RVSP and value >= 45.95:
+                assert row["flagged"] and not reassures(report), (value, word)
+                continue
+            assert row["flagged"] is (key in HIGHLIGHTED) and bool(reassures(report)) is (key not in HIGHLIGHTED), (value, word)
+            assert row["detail"]["en"] == f"PanEcho class: {word}" + (" (cut-off not indexed to body size)" if key in NOT_INDEXED else "")
+            assert row["detail"]["fr"].endswith("(seuil non indexé à la taille corporelle)") is (key in NOT_INDEXED)
         elif not report["conclusion"]:
             assert not row["flagged"] and "detail" not in row and reassures(report), (value, word)
 
@@ -676,5 +685,9 @@ def test_the_class_of_the_model_adds_no_finding_and_is_in_french_too():
     # A normal measured value of the same thing gets the discordance note.
     notes = [note["en"] for section in panecho(result, measured_values())["sections"] for note in section["notes"]]
     assert len(notes) == 1 and "LVEF 62 %" in notes[0]
+    rule = CFG["aiHighlights"]["abnormalClass"]
+    assert set(rule["highlighted"]) == set(HIGHLIGHTED) and set(rule["notIndexed"]["outputs"]) == NOT_INDEXED
+    drawn = page(stored_result(**{"LA volume": 60.0}))
+    assert reassuring(drawn) and "PanEcho class: Abnormal (cut-off not indexed to body size)" in drawn and 'class="flag"' not in drawn
     words = {w["word"] for spec in CFG["numberTexts"].values() for w in spec["words"]}
     assert words == set(ACCEPTED) | set(CFG["aiHighlights"]["abnormalClass"]["words"])

@@ -93,7 +93,7 @@ class CountStoredEcho(unittest.TestCase):
 
         lines = []
         size = "Left Ventricle Internal End Diastolic Dimension"
-        for changed, rows in (({}, []), ({"LV end-systolic volume": 70.0}, []), ({"LV end-systolic volume": 70.0, "LA volume": 60.0}, []),
+        for changed, rows in (({}, []), ({"Global longitudinal strain": 15.0}, []), ({"Global longitudinal strain": 15.0, "Tricuspid valve peak gradient": 33.0, "LA volume": 60.0}, []),
                               ({"LV size": [0.7, 0.2, 0.1]}, [row(size, 4.8, "cm")]), ({"LV size": [0.35, 0.2, 0.45]}, [row(size, 4.8, "cm")]),
                               ({}, [row(size, 4.8, "cm"), row("Other", 1.0, "g/m2"), row("Other", 1.0, SECRET), row("Other", 1.0, ""), row("E/A", 1.0, "")]),
                               ({}, [row(size, 48.0, "mm")])):
@@ -103,13 +103,14 @@ class CountStoredEcho(unittest.TestCase):
             lines.append(json.dumps({"model": "PanEcho", "version": "1.3.2", "result": result}))
         said = self.count(lines)
         self.assertNotIn("SECRET", said)
-        for line in (r"model class +2  a row, the ONLY reason", r"model class +1    of these, with: LV end-systolic volume, Abnormal \(alone\)\n",
-                     r"model class +1    of these, with: LA volume, Abnormal\n", r"rebuilt +2  lost 'no abnormality': abnormalClass\n",
+        for line in (r"model class +2  a row, the ONLY reason", r"model class +1    of these, with: Global longitudinal strain, Mildly Abnormal \(alone\)\n",
+                     r"model class +1    of these, with: Tricuspid valve peak gradient, Abnormal\n", r"rebuilt +2  lost 'no abnormality': abnormalClass\n",
                      r"rebuilt +1  lost 'no abnormality': AI result overruled by a measured value\n",
                      r"rebuilt +1  lost 'no abnormality': doubtfulNormal \+ AI result overruled by a measured value\n",
                      r"units +1  a row that is only shown, unit not known: another one \(said 'no abnormality'\)", r"units +1  a row that is only shown, unit not known: none",
                      r"units +1  lvidd in another unit: mm ", r"units +2  every unit is read"):
             self.assertRegex(said, line)
+        self.assertNotIn("LA volume", said)  # its cut-off is not indexed: the row is not highlighted
 
     def test_the_pressure_row_and_the_histograms(self):
         invented = self.invented()

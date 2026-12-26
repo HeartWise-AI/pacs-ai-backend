@@ -100,7 +100,7 @@ stay in the JSON. No rule of the report uses them: the stenosis finding is from 
 grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`, pulmonary hypertension from
 `pulmonary_hypertension_grade`.
 
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.9** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.10** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, the conclusion is the one of 0.1.12 too. What
 differs then: the text and the missing error band of the four rows above (`detail`, `band` null, `asScreening.vmaxDetail`,
@@ -134,7 +134,7 @@ its check compares the whole JSON result and that field is in it.
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
 
-Possible values (since 2026-12-25.9, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+Possible values (since 2026-12-25.10, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
 left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
 optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
 rare patients. A measured value in another unit than the one of its quantity, after the conversions of `utils/echo_sr.py`, is not

@@ -1189,7 +1189,9 @@ def ai_highlights(model: str, result: Mapping[str, Any], cfg: Optional[Mapping[s
             if called["word"] in classes["notAbnormal"] or called.get("betweenClasses"):
                 continue
             word = {"en": called["word"], "fr": classes["words"][called["word"]]}
-            out[key] = {"detail": {lang: classes[lang] + word[lang] for lang in ("en", "fr")}, "flagged": True, "finding": rule and {
+            marked, plain = key in classes["highlighted"], classes["notIndexed"]
+            note = {lang: f" ({plain[lang]})" if key in plain["outputs"] else "" for lang in ("en", "fr")}
+            out[key] = {"detail": {lang: classes[lang] + word[lang] + note[lang] for lang in ("en", "fr")}, "flagged": marked, "finding": rule and marked and {
                 "key": key, "kind": "regression", "concept": rule["concept"], "structure": rule["structure"], "value": value,
                 "unit": rule["unit"], "digits": 1, "band": spec.get("band"),
                 "text": {"en": f"{spec['en']}, {classes['en']}{word['en']}", "fr": f"{spec['fr']}, {classes['fr']}{word['fr']}"}}}
@@ -1422,7 +1424,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.9).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.10).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 
