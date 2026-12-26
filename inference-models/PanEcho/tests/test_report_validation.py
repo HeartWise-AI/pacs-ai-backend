@@ -378,7 +378,6 @@ def test_the_pressure_band_is_the_one_of_the_model():
     rule = CFG["aiHighlights"]["rvPressureBand"]
     assert rule["min"] == min(band["min"] for name, band in bands.items() if name.startswith(("moderate", "severe"))) == 46
     assert rule["outputs"] == {"PanEcho": [RVSP]}
-    assert CFG["version"] == "2026-12-25.11"
 
 
 @pytest.mark.parametrize("value,marked", [(33.0, False), (35.0, False), (45.96, True), (46.0, True), (55.6, True), (80.0, True)])
@@ -604,7 +603,7 @@ def test_the_ranges_are_the_ones_of_the_tests():
 
 @pytest.mark.parametrize("unit,limit", [("m/s", 15), ("mmHg", 500), ("cm", 500), ("ml", 5000)])
 def test_a_measurement_that_is_only_shown_has_a_limit_too(unit, limit):
-    for value, fine in ((limit * 0.9, True), (-1.0, True), (limit * 1.1, False), (-limit * 1.1, False)):
+    for value, fine in ((limit * 0.9, True), (-1.0, False), (limit * 1.1, False), (-limit * 1.1, False)):
         entry = {"site": "Pericardium", "measurement": "Other", "value": value, "unit": unit, "samples": 1, "rule": "mean"}
         report = panecho(stored_result(), sr_result([*measured_values()["measurements"], entry]))
         assert reassures(report) is fine and ("Other" in json.dumps(report.get("impossibleValues", []))) is not fine
@@ -716,3 +715,67 @@ def test_the_class_of_the_model_adds_no_finding_and_is_in_french_too():
     assert reassuring(drawn) and "PanEcho class: Abnormal (cut-off not indexed to body size)" in drawn and 'class="flag"' not in drawn
     words = {w["word"] for spec in CFG["numberTexts"].values() for w in spec["words"]}
     assert words == set(ACCEPTED) | set(CFG["aiHighlights"]["abnormalClass"]["words"])
+
+# ---------------------------------------------------- the sign of a measurement that is only shown
+
+WRONG_SIGN = [
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -50.0, "cm", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.0, "cm", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", -30.0, "ml", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", 0, "ml", {}),
+    ("Left Ventricle", "Left Ventricle Mass", -120.0, "g", {}),
+    ("Right Atrium", "Right Atrium Systolic Volume", -0.01, "ml", {}),
+    ("Pulmonary Artery", "Main Pulmonary Artery Diameter", 0.0, "cm", {}),
+    ("Pericardium", "Other", -1.0, "mmHg", {}),
+    ("Left Ventricle", "Heart Rate", 0.0, "1/min", {}),
+    ("Left Ventricle", "Left Ventricular Outflow Tract Diameter", 0.0, "cm", {}),
+    ("Left Ventricle", "Isovolumic Relaxation Time", -80.0, "ms", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -5.0, "furlong", {}),
+]
+# A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
+RIGHT_SIGN = [
+    ("Left Ventricle", "Basal Septal Longitudinal Strain", -18.0, "%", {}),
+    ("Left Ventricle", "Peak Strain Rate", -1.1, "1/s", {}),
+    ("Left Ventricle", "GLS", -18.0, "%", {}),
+    ("Pulmonic Valve", "PV Vmax", -0.9, "m/s", {}),
+    ("Mitral Valve", "Peak Tissue Velocity", -8.0, "cm/s", {}),
+    ("Pulmonic Valve", "Velocity Time Integral", -14.0, "cm", {}),
+    ("Mitral Valve", "Deceleration Slope", -3.0, "m/s2", {}),
+    ("Left Ventricle", "Septal to Posterior Wall Motion Delay", -20.0, "ms", {}),
+    ("Aortic Valve", "Regurgitant Volume", 0.0, "ml", {}),
+    ("Mitral Valve", "Effective Orifice Area", 0.0, "cm2", {"flowDirection": "Regurgitant Flow"}),
+    ("Pericardium", "Pericardial Effusion Diameter", 0.0, "cm", {}),
+    ("Mitral Valve", "Peak Gradient", 0.0, "mmHg", {}),
+]
+
+
+def with_measurement_of(site, name, value, unit, more, **changed):
+    entry = {"site": site, "measurement": name, "code": "00000-0", **more, "value": value, "unit": unit, "samples": 1, "rule": "mean"}
+    return sr_result([*measured_values(**changed)["measurements"], entry])
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", WRONG_SIGN)
+def test_a_negative_value_or_a_size_of_zero_is_left_out_and_named(site, name, value, unit, more):
+    report = panecho(stored_result(), with_measurement_of(site, name, value, unit, more))
+    assert report["noAbnormality"] is False and not reassures(report)
+    assert [(item["source"], item["quantity"], item["name"], item["value"]) for item in report["impossibleValues"]] == [
+        ("measured", None, {"en": name, "fr": name}, value)]
+    assert name not in [row["measurement"] for section in report["sections"] for row in section["measured"] if not row.get("derived")]
+    said = report["noAbnormalityText"]
+    assert said["en"].startswith("Not assessed: ") and f"impossible value left out: {name} {value:.4g}" in said["en"]
+    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} {value:.4g}".replace(".", ",") in said["fr"]
+    # Beside a finding: the finding stays, and the report says that it is incomplete.
+    found = panecho(stored_result(), with_measurement_of(site, name, value, unit, more, lvef=32.0))
+    assert "LVEF 32 %" in json.dumps(found["conclusion"]) and "impossible value left out" in found["incompleteText"]["en"]
+    assert "valeur impossible écartée" in found["incompleteText"]["fr"]
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", RIGHT_SIGN)
+def test_a_value_that_can_have_this_sign_is_shown(site, name, value, unit, more):
+    report = panecho(stored_result(), with_measurement_of(site, name, value, unit, more))
+    assert report["noAbnormality"] is True and "impossibleValues" not in report
+    assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
+
+
+def test_the_thresholds_version():
+    assert CFG["version"] == "2026-12-25.12"

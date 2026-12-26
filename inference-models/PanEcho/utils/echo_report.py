@@ -867,6 +867,19 @@ def _unit_limit(entry: Mapping[str, Any], cfg: Mapping[str, Any]) -> Optional[fl
     return next((limit for name, limit in ranges["units"].items() if _unit_name(name) == unit), None)
 
 
+def cannot_be_true(entry: Mapping[str, Any], cfg: Mapping[str, Any], graded: bool = False) -> bool:
+    """Whether no patient can have a measurement, whatever the report does with it: beyond the limit of its unit, or with a
+    sign that it cannot have (``plausibleRanges.sign``). ``graded``: it has a range of its own, which says what its sign can be."""
+    value, name, limit, sign = entry["value"], _folded(entry, "measurement"), _unit_limit(entry, cfg), cfg["plausibleRanges"]["sign"]
+    if limit is not None and abs(value) > limit:
+        return True
+    if graded or value > 0:
+        return False
+    if value < 0:
+        return not re.search(sign["canBeNegative"], name)
+    return bool(re.search(sign["neverZero"], name)) and not re.search(sign["canBeZero"], name) and "regurg" not in _folded(entry, "flowDirection")
+
+
 def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible: List[Dict[str, Any]], unread: List[str]
               ) -> Tuple[List[Dict[str, Any]], set]:
     """(the measurements without those that cannot be true or are in another unit, the values of the report that these were
@@ -893,11 +906,10 @@ def _sort_out(entries: List[Dict[str, Any]], cfg: Mapping[str, Any], impossible:
             lost.add(quantity)
             dropped.update(map(id, found))
     for entry in entries:
-        limit = _unit_limit(entry, cfg)
-        if limit is not None and abs(entry["value"]) > limit and id(entry) not in named:
+        if id(entry) not in named and cannot_be_true(entry, cfg, graded=id(entry) in graded):
             impossible.append(impossible_value("measured", None, entry["value"], entry.get("unit"), cfg, entry["measurement"]))
             dropped.add(id(entry))
-        elif limit is None and id(entry) not in graded and route_sr_measurement(entry, cfg):
+        elif _unit_limit(entry, cfg) is None and id(entry) not in graded and route_sr_measurement(entry, cfg):
             unread.append("measurements.unit")
             dropped.add(id(entry))
     return [e for e in entries if id(e) not in dropped], lost

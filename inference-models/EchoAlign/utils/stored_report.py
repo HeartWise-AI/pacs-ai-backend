@@ -73,7 +73,7 @@ def _impossible(report: Mapping[str, Any], cfg: Mapping[str, Any]) -> List[Dict[
             continue  # those of the model are read from its outputs again
         quantity, value, unit = item["quantity"], er._number(item["value"]), item["unit"]
         if quantity is None:
-            wrong = abs(value) > er._unit_limit({"measurement": item["name"]["en"], "unit": unit}, cfg)
+            wrong = er.cannot_be_true({"measurement": item["name"]["en"], "unit": unit, "value": value}, cfg)
         else:
             wrong = not er._possible(quantity, value * float((cfg["metrics"].get(quantity) or {}).get("scale", 1.0)), cfg)
         if not wrong:

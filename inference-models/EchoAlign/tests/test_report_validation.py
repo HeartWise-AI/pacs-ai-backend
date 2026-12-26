@@ -834,3 +834,92 @@ def test_a_request_that_is_larger_than_a_stored_result_is_not_read():
 
     answer_ = asyncio.run(main.render_report(Request()))
     assert main.RENDER_REPORT_MAX_BYTES == 4 * 2**20 and answer_.status_code == 413
+
+
+# ---------------------------------------------------- the sign of a measurement that is only shown
+
+WRONG_SIGN = [
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -50.0, "cm", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.0, "cm", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", -30.0, "ml", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", 0, "ml", {}),
+    ("Left Ventricle", "Left Ventricle Mass", -120.0, "g", {}),
+    ("Right Atrium", "Right Atrium Systolic Volume", -0.01, "ml", {}),
+    ("Pulmonary Artery", "Main Pulmonary Artery Diameter", 0.0, "cm", {}),
+    ("Pericardium", "Other", -1.0, "mmHg", {}),
+    ("Left Ventricle", "Heart Rate", 0.0, "1/min", {}),
+    ("Left Ventricle", "Left Ventricular Outflow Tract Diameter", 0.0, "cm", {}),
+    ("Left Ventricle", "Isovolumic Relaxation Time", -80.0, "ms", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -5.0, "furlong", {}),
+]
+# A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
+RIGHT_SIGN = [
+    ("Left Ventricle", "Basal Septal Longitudinal Strain", -18.0, "%", {}),
+    ("Left Ventricle", "Peak Strain Rate", -1.1, "1/s", {}),
+    ("Left Ventricle", "GLS", -18.0, "%", {}),
+    ("Pulmonic Valve", "PV Vmax", -0.9, "m/s", {}),
+    ("Mitral Valve", "Peak Tissue Velocity", -8.0, "cm/s", {}),
+    ("Pulmonic Valve", "Velocity Time Integral", -14.0, "cm", {}),
+    ("Mitral Valve", "Deceleration Slope", -3.0, "m/s2", {}),
+    ("Left Ventricle", "Septal to Posterior Wall Motion Delay", -20.0, "ms", {}),
+    ("Aortic Valve", "Regurgitant Volume", 0.0, "ml", {}),
+    ("Mitral Valve", "Effective Orifice Area", 0.0, "cm2", {"flowDirection": "Regurgitant Flow"}),
+    ("Pericardium", "Pericardial Effusion Diameter", 0.0, "cm", {}),
+    ("Mitral Valve", "Peak Gradient", 0.0, "mmHg", {}),
+]
+
+
+def with_measurement_of(site, name, value, unit, more, **changed):
+    entry = {"site": site, "measurement": name, "code": "00000-0", **more, "value": value, "unit": unit, "samples": 1, "rule": "mean"}
+    return sr_result([*measured_values(**changed)["measurements"], entry])
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", WRONG_SIGN)
+def test_a_negative_value_or_a_size_of_zero_is_left_out_and_named(site, name, value, unit, more):
+    report = report_of(every_head(), with_measurement_of(site, name, value, unit, more))
+    assert report["noAbnormality"] is False and not reassuring(json.dumps(report, ensure_ascii=False))
+    assert [(item["source"], item["quantity"], item["name"], item["value"]) for item in report["impossibleValues"]] == [
+        ("measured", None, {"en": name, "fr": name}, value)]
+    assert name not in [row["measurement"] for section in report["sections"] for row in section["measured"] if not row.get("derived")]
+    said = report["noAbnormalityText"]
+    assert said["en"].startswith("Not assessed: ") and f"impossible value left out: {name} {value:.4g}" in said["en"]
+    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} {value:.4g}".replace(".", ",") in said["fr"]
+    # Beside a finding: the finding stays, and the report says that it is incomplete.
+    found = report_of(every_head(), with_measurement_of(site, name, value, unit, more, lvef=32.0))
+    assert "LVEF 32 %" in json.dumps(found["conclusion"]) and "impossible value left out" in found["incompleteText"]["en"]
+    assert "valeur impossible écartée" in found["incompleteText"]["fr"]
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", RIGHT_SIGN)
+def test_a_value_that_can_have_this_sign_is_shown(site, name, value, unit, more):
+    report = report_of(every_head(), with_measurement_of(site, name, value, unit, more))
+    assert report["noAbnormality"] is True and "impossibleValues" not in report
+    assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
+
+
+@pytest.mark.parametrize("site,name,value,unit,more", WRONG_SIGN)
+def test_a_stored_report_with_such_a_value_is_drawn_as_it_was_stored(site, name, value, unit, more):
+    stored = answer(with_measurement_of(site, name, value, unit, more, lvef=32.0))
+    drawn = page({"result": stored})
+    assert f"impossible value left out: {name}" in drawn and "valeur impossible écartée" in drawn and not reassuring(drawn)
+    for change in ({"value": 3.0}, {"name": {"en": "Peak Strain", "fr": "Peak Strain"}, "value": -3.0, "unit": "%"}):
+        changed = copy.deepcopy(stored)
+        changed["structuredReport"]["impossibleValues"][0].update(change)
+        assert page({"result": changed}) == "refused"
+
+
+@pytest.mark.parametrize("value", [-50.0, 0.0])
+def test_an_earlier_report_that_shows_such_a_value_is_not_drawn(value):
+    """0.1.12 showed it, also beside "no abnormality"."""
+    stored = as_earlier(answer(measured_values()), "2026-12-25.1")
+    row = lambda size: {"label": "Left Ventricle Internal Systolic Dimension", "site": "Left Ventricle",
+                        "measurement": "Left Ventricle Internal Systolic Dimension", "value": size, "unit": "cm", "display": f"{size:.2f} cm"}
+    rows = next(section for section in stored["structuredReport"]["sections"] if section["id"] == "lv")["measured"]
+    rows.append(row(3.0))
+    assert reassuring(page({"result": stored}))
+    rows[-1] = row(value)
+    assert page({"result": stored}) == "refused"
+
+
+def test_the_thresholds_version():
+    assert CFG["version"] == "2026-12-25.12"
