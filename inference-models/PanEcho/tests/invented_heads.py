@@ -69,7 +69,8 @@ def regression(key, value):
 
 
 NUMBERS = {"ejection_fraction": (62.0, 30.0), "transaortic_peak_velocity": (1.3, 4.2), "transaortic_mean_gradient": (4.0, 45.0),
-           "rvsp": (20.0, 58.0), "pa_pressure": (20.0, 58.0)}
+           "rvsp": (20.0, 58.0), "pa_pressure": (20.0, 58.0),
+           "aortic_root_dimension": (3.4, 5.4)}
 
 
 def every_head(normal=True, **changed):

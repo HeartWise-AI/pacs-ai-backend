@@ -4,7 +4,7 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Echocardiogram",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",
     "sourceRevision": null,
@@ -27,6 +27,7 @@
   "supportedDicomTags": ["*"],
   "supportedAdditionalMetadata": [],
   "supportedOutputModes": ["HTML", "JSON"],
+  "capabilities": { "renderReport": true },
   "approveFeedbackQuestionnaires": [
     {
       "id": "confidence",

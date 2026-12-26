@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from invented_result import (CALIBRATION, CLASSES, NUMBERS, QUANTITIES, RAW, RULES, STENOSIS, UNITS, VMAX,  # noqa: E402
                              number_text, outputs, stored_result)
-from report_mutations import (ABNORMAL, AI_BOUNDS, BOUNDS, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,  # noqa: E402
+from report_mutations import (ABNORMAL, AI_BOUNDS, AI_MAX, BOUNDS, damaged, every_damage, leaves_agree, measured_values, mixed, reassuring,  # noqa: E402
                               possible, some_damages, sr_result, still_the_normal_sr, with_measurement)
 from utils import echo_report as er  # noqa: E402
 from utils import html_parser  # noqa: E402
@@ -487,9 +487,12 @@ def test_property_the_numbers_around_the_pressure_band_and_the_normal_class():
 
 @pytest.mark.parametrize("key", sorted(BOUNDS))
 def test_a_measured_value_that_cannot_be_true_is_not_a_normal_value(key):
-    """Negative, zero, and beyond the range, for every measured value that the report uses. No exemption."""
+    """Negative, zero, and beyond the range, for every measured value that the report uses. Only a vena cava can measure
+    0: it is collapsed."""
     *_entry, low, high = BOUNDS[key]
     wrong = [0, low * 0.99, high * 1.01, high * 1e6, *([] if key == "gls" else [-low, -(low + high) / 2, -high])]
+    if key == "ivc":
+        wrong = [value for value in wrong if value] + [-0.01]
     for value in wrong:
         report = panecho(stored_result(), with_measurement(key, value))
         assert not reassures(report) and "impossible value" in " ".join(said(report)), value
@@ -537,7 +540,7 @@ def test_a_pressure_estimate_is_not_discordant_with_the_gradient_when_the_vena_c
     result = stored_result(**{RVSP: 48.0})
     report = panecho(result, measured_values(tr=32.0, ivc=2.6))
     assert row_of(report, RVSP)["flagged"] is True and not any(section["notes"] for section in report["sections"])
-    assert [item["concept"] for item in report["conclusion"]] == ["raPressure"]
+    assert [item["concept"] for item in report["conclusion"]] == ["raPressure", er.NOT_LISTED]
     assert any(section["notes"] for section in panecho(result, measured_values(tr=32.0))["sections"])
 
 
@@ -595,7 +598,7 @@ def test_the_ranges_are_the_ones_of_the_tests():
     ranges = CFG["plausibleRanges"]
     known = {**{key: entry[-2:] for key, entry in BOUNDS.items()}, **AI_BOUNDS, "bsa": (0.3, 5)}
     assert {key: (spec["min"], spec["max"]) for key, spec in ranges["quantities"].items()} == known
-    assert all(low > 0 and low < high for low, high in known.values())
+    assert all(low < high and (low > 0 or key == "ivc" and low == 0) for key, (low, high) in known.items())  # a vein can be collapsed
     assert ranges["ai"]["PanEcho"] == {**QUANTITIES, RAW: "avVmax"}
     # Every value that a rule grades and every summary value has one.
     assert {key for key in [*CFG["metrics"], *CFG["summarySources"]] if key != "comment"} <= set(ranges["quantities"])
@@ -659,6 +662,7 @@ def test_a_number_that_the_model_calls_abnormal_names_its_class(key):
     """Every output that has a number and a class, along its range: a finding, or a row that names the class. The row is
     highlighted and there is no 'no abnormality' for ``HIGHLIGHTED``; the row of an absolute size says why it is not."""
     low, high = AI_BOUNDS.get(QUANTITIES[key]) or BOUNDS[QUANTITIES[key]][-2:]
+    high = min(high, AI_MAX.get(QUANTITIES[key], high))
     values = {low + (high - low) * i / 60 for i in range(61)} | {
         limit + step for band in (NUMBERS[key]["normal_range"], *NUMBERS[key].get("thresholds", {}).values())
         for limit in band.values() if isinstance(limit, (int, float)) for step in (-0.05, 0, 0.05, 1)}
@@ -731,6 +735,27 @@ WRONG_SIGN = [
     ("Left Ventricle", "Left Ventricular Outflow Tract Diameter", 0.0, "cm", {}),
     ("Left Ventricle", "Isovolumic Relaxation Time", -80.0, "ms", {}),
     ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", -5.0, "furlong", {}),
+    # A time, a ratio or a size is never negative, whatever else its name says.
+    ("Mitral Valve", "Deceleration Time", -180.0, "ms", {}),
+    ("Pulmonic Valve", "Acceleration Time", -120.0, "ms", {}),
+    ("Left Ventricle", "Time to Peak Longitudinal Strain", -80.0, "ms", {}),
+    ("Aortic Valve", "LVOT/AV Velocity Ratio", -0.6, "", {}),
+    ("Mitral Valve", "Mitral Valve Area by VTI", -2.0, "cm2", {}),
+    ("Left Ventricle", "Left Ventricular Stroke Volume (VTI)", -70.0, "ml", {}),
+    # Never 0 in a living patient.
+    ("Left Ventricle", "Cardiac Output", 0.0, "l/min", {}),
+    ("Left Ventricle", "Cardiac Output", -4.0, "l/min", {}),
+    ("Left Ventricle", "Cardiac Index", 0.0, "(l/min)/m2", {}),
+    ("Left Ventricle", "Stroke Index", 0.0, "ml/m2", {}),
+    ("Left Ventricle", "Ejection Time", 0.0, "ms", {}),
+    ("Mitral Valve", "Deceleration Time", 0.0, "ms", {}),
+    ("Left Ventricle", "LVIDs", 0.0, "cm", {}),
+    ("Left Ventricle", "LVESV", 0.0, "ml", {}),
+    ("Left Ventricle", "HR", 0.0, "1/min", {}),
+    # Shown as 0.
+    ("Left Ventricle", "Heart Rate", 0.4, "1/min", {}),
+    ("Left Ventricle", "Left Ventricular End Systolic Volume", 0.4, "ml", {}),
+    ("Left Ventricle", "Left Ventricle Internal Systolic Dimension", 0.004, "cm", {}),
 ]
 # A direction, a deformation or a difference has a sign, and an absent regurgitation, effusion or shunt measures 0.
 RIGHT_SIGN = [
@@ -746,6 +771,31 @@ RIGHT_SIGN = [
     ("Mitral Valve", "Effective Orifice Area", 0.0, "cm2", {"flowDirection": "Regurgitant Flow"}),
     ("Pericardium", "Pericardial Effusion Diameter", 0.0, "cm", {}),
     ("Mitral Valve", "Peak Gradient", 0.0, "mmHg", {}),
+    # The names of a device.
+    ("Left Ventricle", "GLS_Avg", -18.5, "%", {}),
+    ("Left Ventricle", "GLPS_A4C", -19.2, "%", {}),
+    ("Right Ventricle", "RVFWS", -24.0, "%", {}),
+    ("Left Atrium", "LAScd", -15.0, "%", {}),
+    ("Left Ventricle", "Global Area Strain", -30.0, "%", {}),
+    ("Pulmonic Valve", "PV TVI", -14.0, "cm", {}),
+    ("Pulmonic Valve", "PV_Vmax", -0.9, "m/s", {}),
+    ("Pulmonic Valve", "PV Vpeak", -0.9, "m/s", {}),
+    ("Pulmonic Valve", "Time Averaged Peak Velocity", -0.5, "m/s", {}),
+    ("Mitral Valve", "Septal a'", -8.0, "cm/s", {}),
+    ("Right Ventricle", "RV e'", -8.0, "cm/s", {}),
+    ("Left Ventricle", "IVMD", -25.0, "ms", {}),
+    # A wall that thins, a vein that widens in inspiration.
+    ("Left Ventricle", "Interventricular Septum Thickening", -12.0, "%", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Collapsibility Index", -10.0, "%", {}),
+    # What is absent or closed: the site says so too.
+    ("Inferior Vena Cava", "Diameter", 0.0, "cm", {}),
+    ("Inferior Vena Cava", "Inferior Vena Cava Diameter", 0.0, "cm", {}),
+    ("Vena Contracta", "Diameter", 0.0, "cm", {}),
+    ("Pericardial Effusion", "Thickness", 0.0, "cm", {}),
+    ("Atrial Septal Defect", "Diameter", 0.0, "cm", {}),
+    ("Mitral Valve", "MR Jet Area", 0.0, "cm2", {}),
+    ("Mitral Valve", "MR Volume", 0.0, "ml", {}),
+    ("Mitral Valve", "PISA Area", 0.0, "cm2", {}),
 ]
 
 
@@ -763,7 +813,7 @@ def test_a_negative_value_or_a_size_of_zero_is_left_out_and_named(site, name, va
     assert name not in [row["measurement"] for section in report["sections"] for row in section["measured"] if not row.get("derived")]
     said = report["noAbnormalityText"]
     assert said["en"].startswith("Not assessed: ") and f"impossible value left out: {name} {value:.4g}" in said["en"]
-    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} {value:.4g}".replace(".", ",") in said["fr"]
+    assert said["fr"].startswith("Non évalué : ") and f"valeur impossible écartée : {name} " + f"{value:.4g}".replace(".", ",") in said["fr"]
     # Beside a finding: the finding stays, and the report says that it is incomplete.
     found = panecho(stored_result(), with_measurement_of(site, name, value, unit, more, lvef=32.0))
     assert "LVEF 32 %" in json.dumps(found["conclusion"]) and "impossible value left out" in found["incompleteText"]["en"]
@@ -777,5 +827,25 @@ def test_a_value_that_can_have_this_sign_is_shown(site, name, value, unit, more)
     assert (name, value) in [(row.get("measurement"), row["value"]) for section in report["sections"] for row in section["measured"]]
 
 
+@pytest.mark.parametrize("site,name,value,unit", [("Patient", "Body Mass Index", 0.0, "kg/m2"), ("Unspecified", "Heart Rate", 0.0, "1/min")])
+def test_a_measurement_that_no_page_shows_does_not_make_the_report_incomplete(site, name, value, unit):
+    report = panecho(stored_result(), with_measurement_of(site, name, value, unit, {}))
+    assert report["noAbnormality"] is True and "impossibleValues" not in report
+
+
+def test_the_french_text_changes_the_decimal_point_of_the_number_only():
+    report = panecho(stored_result(), with_measurement_of("Left Ventricle", "L.V. Heart Rate", 0.04, "{H.B.}/min", {}))
+    assert "valeur impossible écartée : L.V. Heart Rate 0,04 {H.B.}/min" in report["noAbnormalityText"]["fr"]
+
+
+def test_the_rules_of_the_sign_are_told_apart():
+    """Each list says what the measurement is; a size is a size also at a site that can be absent."""
+    for name, site, value, unit, impossible in (
+            ("Diameter", "Inferior Vena Cava", -1.0, "cm", True), ("Heart Rate", "Inferior Vena Cava", 0.0, "1/min", True),
+            ("Deceleration Time", "Mitral Valve", 160.0, "ms", False), ("Volume Change", "Left Ventricle", 0.0, "ml", False),
+            ("LV Mean Gradient", "Left Ventricle", -5.0, "mmHg", True), ("Diameter", "Aorta", 0.0, "cm", True)):
+        assert er.cannot_be_true({"site": site, "measurement": name, "value": value, "unit": unit}, CFG) is impossible, name
+
+
 def test_the_thresholds_version():
-    assert CFG["version"] == "2026-12-25.12"
+    assert CFG["version"] == "2026-12-25.13"
