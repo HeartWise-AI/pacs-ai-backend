@@ -56,6 +56,8 @@ CardioAgent):
   model ran, or the report code fails, `structuredReport` is null and `reportNotAssessed` holds `text` ("Not assessed: this
   report could not interpret any result"), `aiFlagged` (what the AI flagged, EN and FR) and `complete` (false when some AI
   result, or all of them, could not be read); the HTML page shows the same.
+- The HTML page gives the class of an AI output in the words of the viewer, in English and in French ("Flagged · Signalé" for the class
+  `1.0`), and `abnormalNotRetained` as a note under the conclusion, not as a finding. The JSON keeps the class of the model.
   A skipped study has a `structuredReport` with `aiSkipped`, also when it was refused for its size (0.1.13);
   with more than 200 clips, an SR that comes after them is read too.
 - An incomplete report says so. When the measured values or some AI results could not be read, `noAbnormality` is
@@ -78,7 +80,7 @@ CardioAgent):
   row is never represented when the measured value of its own quantity is normal. The same holds for `asScreening.flagged`. A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
-  that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
+  that time (the classes of the AI rows in the words of the viewer), and the rest of the page byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
   is drawn when it is equal to the stored one, which gives the page of the prediction; otherwise the answer is 422 (0.1.13).
   A stored report that shows a value now called impossible (an estimate above `aiMax`, or a measurement that is only shown: a negative

@@ -120,9 +120,9 @@ def stored_state(result):
 
 
 def page_lines(page):
-    """The texts of the conclusion of a page."""
+    """The texts of the conclusion of a page: its findings, and the note under them."""
     part = page[page.index('id="conclusion"'):]
-    return [html.unescape(text) for text in re.findall(r"<li>(.*?)</li>", part, re.DOTALL)], html.unescape(part)
+    return [html.unescape(text) for text in re.findall(r"<(?:li|em)>(.*?)</(?:li|em)>", part, re.DOTALL)], html.unescape(part)
 
 
 def stored_lines(report):

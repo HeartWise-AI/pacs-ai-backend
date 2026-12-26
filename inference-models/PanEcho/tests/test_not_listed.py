@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import copy
+import html
 import json
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from invented_result import CFG, stored_result  # noqa: E402
+from page_words import same_but_for_the_words  # noqa: E402
 from report_mutations import AI_MAX, measured_values  # noqa: E402
 from utils import echo_report as er  # noqa: E402
 from utils.html_parser import HTMLParser  # noqa: E402
@@ -247,7 +249,10 @@ def test_a_result_stored_by_1_3_3_is_drawn_as_it_was(case):
     if case["name"] == "an aortic root of 9 cm":
         assert "aneurysm" in case["page"] and "aneurysm" not in page and "impossible value left out: Aortic root 9 cm" in page
     else:
-        assert page == case["page"]
+        before = case["page"]
+        for lang, text in (("", NOT_LISTED["en"]), (' lang="fr"', NOT_LISTED["fr"])):  # drawn as a finding until 1.3.4
+            before = before.replace(f"<ul{lang}><li>{html.escape(text)}</li></ul>", f"<p{lang}><em>{html.escape(text)}</em></p>")
+        assert same_but_for_the_words(page, before)
 
 
 def test_a_result_that_is_damaged_or_older_is_refused():
