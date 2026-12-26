@@ -72,10 +72,6 @@ CardioAgent):
   with `noAbnormality` false. This happens when the measured value of the same finding is normal, and when the released
   grade cuts give a moderate or severe stenosis that the released classifier does not call (`asScreening.flagged`). A report without a model (`build_report(None, None, measured, sex)`) uses the
   measured values only; a model given with an empty result counts as not read.
-- A pulmonary artery pressure of the AI (`pa_pressure`) at or above 46 mmHg, the lowest band that PanEcho `models/output_class_mapping.json`
-  calls at least moderate, has no line in the conclusion. Its row is highlighted with "at or above 46 mmHg" and the conclusion
-  says the sentence above, `noAbnormality` false. A normal measured TR gradient adds the discordance note (`aiHighlights.rvPressureBand`).
-  The text is in the new optional field `detail` (EN, FR) of the AI row. Results of earlier versions are drawn without it.
 - `/inference/render-report` draws a result stored by 0.1.10 or earlier (no `conclusionSources`) with the wording of
   that time, byte for byte (also a study that 0.1.11 or 0.1.12 refused for its size: its measured rows). For a newer result without `measured` in the body, the report is
   built again from the outputs of the model and the measured rows of its stored `structuredReport`, with its patient sex. It
@@ -94,24 +90,16 @@ CardioAgent):
 - Predictions are identical to 0.1.5. 0.1.5 (built and published, not deployed) is included: TEE, no-clip and
   too-large studies are successful results with `skipReason`.
 
-Known limits: `rvsp`, `transaortic_peak_velocity` and `aortic_root_dimension` are not usable as estimates of a pressure, a
-velocity and a dimension: they vary little between exams.
+Known limits: `rvsp`, `pa_pressure`, `transaortic_peak_velocity` and `aortic_root_dimension` stay in a narrow range across exams,
+whatever the patient (observed on the stored results of one site; the released weights give the same picture without any exam). A
+pressure, velocity or diameter of these outputs is not a measurement, and no cut-off can be applied to it. Since 0.1.13 their rows
+say "this output stays in a narrow range across exams; do not read it as a measurement" (`aiHighlights.notAnEstimate`; for
+the velocity `asScreening.vmaxDetail`), have no error band, are never highlighted and change nothing in the conclusion. The numbers
+stay in the JSON. No rule of the report uses them: the stenosis finding is from `aortic_stenosis_classification`, the highlighted
+grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`, pulmonary hypertension from
+`pulmonary_hypertension_grade`.
 
-| Output | Released weights alone, 20,000 simulated inputs, no exam | Spread on MHI exams (SD) | Spread of the measured value there (SD) |
-|---|---|---|---|
-| `rvsp` | 50.6 ± 0.8 mmHg | about 4 mmHg (718 studies) | about 11 mmHg (tricuspid gradient) |
-| `transaortic_peak_velocity` | 2.76 ± 0.04 m/s | about 0.14 m/s (1,001 studies) | about 0.8 m/s |
-| `aortic_root_dimension` | 4.09 ± 0.11 cm | about 0.15 cm (849 studies) | about 0.5 cm |
-
-The spreads on exams are calculated from the bias, correlation and slope of the CardioAgent fit of 2026-12-10, not read from the
-exams. They are larger than the simulation says, `rvsp` most of all, but still 17 to 37 % of the measured spread, so a high and a low
-value of the patient give nearly the same number. The outputs still follow the measurement in part (r 0.51, 0.74 and 0.47).
-Since 0.1.13 their rows say "this output varies little between exams; do not read it as a pressure / velocity / dimension
-estimate" (`aiHighlights.notAnEstimate`; for the velocity `asScreening.vmaxDetail`), have no error band, are never highlighted and
-change nothing in the conclusion. The numbers stay in the JSON. No rule of the report rests on them: the stenosis finding is from
-`aortic_stenosis_classification`, the highlighted grade from `aortic_stenosis_grade`, the dilated root from `aortic_root_dilation`.
-
-Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.7** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
+Thresholds file: `echo_report_thresholds.json`, version **2026-12-25.8** (same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent).
 0.1.13 ships this version of the file; predictions, cut-offs, calls and the lines of the findings are as in 0.1.12. For a
 result that is read in full and has no abnormal AI estimate outside the conclusion, only `structuredReport.thresholdsVersion`
 and the foot of the page differ. No `sameOutputsAs`:
@@ -143,7 +131,7 @@ its check compares the whole JSON result and that field is in it.
 
 Sex-specific cut-offs use the male values when the patient sex is unknown. Values are graded as displayed (rounded). AI findings count as positive at the model's released threshold (PanEcho: 0.5 for binary heads, the called class for multi-class heads, the MHI-calibrated AS label from 1.1.3; EchoAlign: the authors' released thresholds and grade cuts); AI regressions use the same cut-offs as the measured values. No treatment or drug content.
 
-Possible values (since 2026-12-25.7, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
+Possible values (since 2026-12-25.8, `plausibleRanges`). A measured value or an AI estimate outside its range is not read: it is
 left out, the report never says "no abnormality", and it names the value ("impossible value left out: AV Vmax -4.6 m/s"; new
 optional field `structuredReport.impossibleValues`). The ranges are wide on purpose: they are for corrupt numbers, not for
 rare patients.

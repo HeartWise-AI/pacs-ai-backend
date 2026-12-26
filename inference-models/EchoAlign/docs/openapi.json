@@ -683,7 +683,7 @@
                   "diagnosis": "AS grade moderate (P severe 0.08, P moderate or severe 0.75); AV Vmax estimate 2.91 m/s; MG estimate 20 mmHg; LVEF 58%",
                   "structuredReport": {
                     "schema": "echo-structured-report/1",
-                    "thresholdsVersion": "2026-12-25.7",
+                    "thresholdsVersion": "2026-12-25.8",
                     "model": "EchoAlign",
                     "sex": null,
                     "sexUnknown": true,
@@ -824,8 +824,8 @@
                             "display": "20.0 mmHg",
                             "flagged": false,
                             "detail": {
-                              "en": "this output varies little between exams; do not read it as a pressure estimate",
-                              "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"
+                              "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+                              "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
                             }
                           },
                           {
@@ -839,7 +839,11 @@
                             "unit": "mmHg",
                             "band": null,
                             "display": "20.0 mmHg",
-                            "flagged": false
+                            "flagged": false,
+                            "detail": {
+                              "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+                              "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
+                            }
                           },
                           {
                             "key": "pulmonary_hypertension_grade",
@@ -1025,8 +1029,8 @@
                           },
                           "flagged": true,
                           "vmaxDetail": {
-                            "en": "this output varies little between exams; do not read it as a velocity estimate",
-                            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de vitesse"
+                            "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+                            "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
                           }
                         }
                       },
@@ -1154,8 +1158,8 @@
                             "display": "3.4 cm",
                             "flagged": false,
                             "detail": {
-                              "en": "this output varies little between exams; do not read it as a dimension estimate",
-                              "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de dimension"
+                              "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+                              "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
                             }
                           },
                           {

@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.7",
+  "version": "2026-12-25.8",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -223,7 +223,7 @@
       "unspecified"
     ],
     "withoutSite": {
-      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.7; before, they had no row).",
+      "comment": "Graded values that can come without a Finding Site: their row is in this section (since 2026-12-25.8; before, they had no row).",
       "lvef": "lv",
       "laviReported": "atria"
     }
@@ -2554,7 +2554,7 @@
   "aiHighlights": {
     "comment": "AI results that are no finding and that a normal exam does not have. They never add a line to the conclusion. They highlight the row, and the conclusion then says strings.abnormalNotRetained in place of 'no abnormality'. A normal measured value of the same concept adds the discordance note, as for a finding, in the section of the row. Both rules add their text to the row (detail). Not used for reports of thresholds before 2026-12-25.4.",
     "rvPressureBand": {
-      "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. EchoAlign has no band of its own and uses the same. Compared as displayed. Any one of the outputs in the band is enough; each row has its own value. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
+      "comment": "min: the lowest band that PanEcho models/output_class_mapping.json (RVSP) calls at least moderate. PanEcho only: the EchoAlign pressures are in notAnEstimate. Compared as displayed. noNoteWith: the measured rule that, when positive, takes away the discordance note: the gradient of the tricuspid jet is without the right atrial pressure.",
       "min": 46,
       "digits": 1,
       "concept": "trGradient",
@@ -2565,9 +2565,6 @@
       "outputs": {
         "PanEcho": [
           "Right ventricular (RV) systolic pressure"
-        ],
-        "EchoAlign": [
-          "pa_pressure"
         ]
       }
     },
@@ -2620,20 +2617,24 @@
       }
     },
     "notAnEstimate": {
-      "comment": "EchoAlign outputs whose row says that they are no estimate. Never highlighted, no error band, in no rule. README, 'Known limits'. transaortic_peak_velocity has its row in the stenosis screening (vmaxDetail). The stenosis finding and grade come from two other outputs, the finding of a dilated root from a classifier.",
+      "comment": "EchoAlign outputs whose row says that they are no measurement. Never highlighted, no error band, in no rule. README, 'Known limits'. transaortic_peak_velocity has its row in the stenosis screening (vmaxDetail).",
       "outputs": {
         "EchoAlign": {
           "rvsp": {
-            "en": "this output varies little between exams; do not read it as a pressure estimate",
-            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de pression"
+            "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+            "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
+          },
+          "pa_pressure": {
+            "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+            "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
           },
           "transaortic_peak_velocity": {
-            "en": "this output varies little between exams; do not read it as a velocity estimate",
-            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de vitesse"
+            "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+            "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
           },
           "aortic_root_dimension": {
-            "en": "this output varies little between exams; do not read it as a dimension estimate",
-            "fr": "cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de dimension"
+            "en": "this output stays in a narrow range across exams; do not read it as a measurement",
+            "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"
           }
         }
       }

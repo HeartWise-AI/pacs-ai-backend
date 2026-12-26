@@ -33,7 +33,7 @@ Rules:
   or an EchoAlign stenosis grade that its classifier does not call, stays in its section and the conclusion points to it.
 - A number outside ``plausibleRanges`` cannot be true (a negative velocity, a body surface area of 0). It is not read, and
   the report names it (``impossibleValues``).
-- ``aiHighlights``: an RV or pulmonary pressure in the band that the model calls moderate, and a normal class that is not
+- ``aiHighlights``: an RV systolic pressure of PanEcho in the band that the model calls moderate, and a normal class that is not
   more likely than the abnormal ones together, are no finding. Their row is highlighted and the exam is not called normal.
 - ``contradiction`` and ``checked_page`` are the last steps, on the finished report and page.
 """
@@ -1397,7 +1397,7 @@ def build_conclusion(measured: List[Dict[str, Any]], ai: List[Dict[str, Any]], c
     return items, notes
 
 
-# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.7).
+# What a measured row stores of its measurement beside its site, name, value and unit (since thresholds 2026-12-25.8).
 ROW_SOURCE = ("code", "method", "flowDirection", "cardiacPhase", "mode", "view", "summaryKeys")
 
 

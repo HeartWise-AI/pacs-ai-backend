@@ -12,8 +12,8 @@ Two paths:
 A result that gives no report is told apart by what is stored: "as stored" when the study was skipped, the model failed or the
 report said "not assessed" already; "NEWLY not assessed", with the reason, when the outputs are there and are refused today.
 
-For EchoAlign two more parts: what the row of pa_pressure at 46 mmHg or more changes (the report is made again with a pressure of
-30 mmHg), and histograms of four pressure, velocity and dimension outputs (counts of results in fixed bins).
+Two more parts. PanEcho: what the row of the RV systolic pressure at 46 mmHg or more changes (the report is made again without
+that rule). Histograms of every EchoAlign output that is a number and of that PanEcho pressure (counts of results in fixed bins).
 
 Privacy: nothing of the input is printed. Every printed word is written in this file, a class name of an exception, or a
 version of the form 0.1.12. What the libraries print goes to /dev/null. No file is written, no network is used.
@@ -60,23 +60,27 @@ def reason(error):
     return next((said for words, said in REASONS if words in text), "other")
 
 
-# EchoAlign outputs: (first bin, width, decimals, unit); ten bins, and what is below or above them.
-HISTOGRAMS = {"pa_pressure": (0, 10, 0, "mmHg"), "rvsp": (42, 2, 0, "mmHg"), "transaortic_peak_velocity": (2.3, 0.1, 1, "m/s"),
-              "aortic_root_dimension": (3.6, 0.1, 1, "cm")}
-PRESSURE = "pa_pressure"
+PRESSURE = "Right ventricular (RV) systolic pressure"
+# By model and output: (first bin, width, number of bins, decimals, unit), and what is below or above them.
+HISTOGRAMS = {
+    ("EchoAlign", "ejection_fraction"): (20, 5, 12, 0, "%"), ("EchoAlign", "lavi"): (10, 2, 30, 0, "mL/m2"),
+    ("EchoAlign", "transaortic_mean_gradient"): (0, 2, 25, 0, "mmHg"), ("EchoAlign", "transaortic_peak_gradient"): (0, 5, 20, 0, "mmHg"),
+    ("EchoAlign", "transaortic_peak_velocity"): (2.0, 0.1, 25, 1, "m/s"), ("EchoAlign", "aortic_root_dimension"): (3.0, 0.1, 20, 1, "cm"),
+    ("EchoAlign", "pa_pressure"): (0, 10, 10, 0, "mmHg"), ("EchoAlign", "rvsp"): (40, 2, 20, 0, "mmHg"),
+    ("PanEcho", PRESSURE): (10, 5, 16, 0, "mmHg")}
 
 
 def bins(key):
-    first, width, digits, unit = HISTOGRAMS[key]
-    edges = [f"{first + step * width:.{digits}f}" for step in range(11)]
+    first, width, count, digits, unit = HISTOGRAMS[key]
+    edges = [f"{first + step * width:.{digits}f}" for step in range(count + 1)]
     return [f"below {edges[0]}", *(f"{low} to {high}" for low, high in zip(edges, edges[1:])), f"{edges[-1]} or more", "no number"], unit
 
 
 def bin_of(key, value):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "no number"
-    first, width, _digits, _unit = HISTOGRAMS[key]
-    return bins(key)[0][min(max(math.floor((value - first) / width + 1e-9) + 1, 0), 11)]
+    first, width, count, _digits, _unit = HISTOGRAMS[key]
+    return bins(key)[0][min(max(math.floor((value - first) / width + 1e-9) + 1, 0), count + 1)]
 
 
 def part(value, key):
@@ -218,8 +222,9 @@ class Reader:
                 return measured, findings, rows
         return er.MEASURED_NOT_READ
 
-    def rebuilt(self, model, result):
+    def rebuilt(self, model, result, cfg=None):
         """The report with the rules of today, from the outputs of the model and the measured rows."""
+        cfg = cfg or self.cfg
         er, stored, impossible = self.er, result.get("structuredReport"), []
         sex = stored.get("sex") if isinstance(stored, dict) else None
         try:
@@ -227,10 +232,10 @@ class Reader:
         except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
             measured = er.MEASURED_NOT_READ
         if not isinstance(measured, tuple):
-            return er.build_report(model, result, measured, sex)
-        read, skip, unread = er._read_ai(model, result, self.cfg, impossible)
-        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, [], impossible), *measured[1:], sex, self.cfg)
-        problem = er.contradiction(report, self.cfg)
+            return er.build_report(model, result, measured, sex, cfg)
+        read, skip, unread = er._read_ai(model, result, cfg, impossible)
+        report = er.assemble(model, er.Reading(read, measured[0], skip, unread, [], impossible), *measured[1:], sex, cfg)
+        problem = er.contradiction(report, cfg)
         if problem:
             raise ValueError(problem)
         return report
@@ -257,26 +262,26 @@ class Reader:
         return f"{len(unread)} outputs missing or contradicted" if len(names) > 3 or not names else "refused: " + ", ".join(names)
 
     def pressure(self, result):
-        """What the highlight of ``pa_pressure`` does to the report."""
-        made = self.rebuilt("EchoAlign", result)
+        """What the highlight of the PanEcho pressure does to the report."""
+        made = self.rebuilt("PanEcho", result)
         rows = {row["key"]: row for section in made["sections"] for row in section["ai"]}
         if PRESSURE not in rows:
             return "no row"
         if not rows[PRESSURE]["flagged"]:
             return "below 46 mmHg"
-        lower = copy.deepcopy(result)
-        for heads in ("allHeads", "keyHeads"):
-            if PRESSURE in part(lower["predictions"], heads):
-                lower["predictions"][heads][PRESSURE]["value"] = 30.0
-        if self.rebuilt("EchoAlign", lower)["noAbnormality"]:
+        marks = self.cfg["aiHighlights"]
+        without = {**self.cfg, "aiHighlights": {**marks, "rvPressureBand": {**marks["rvPressureBand"], "outputs": {}}}}
+        if self.rebuilt("PanEcho", result, without)["noAbnormality"]:
             return "46 mmHg or more, the ONLY reason that 'no abnormality' is not said"
         return "46 mmHg or more, beside " + ("a finding line" if made["conclusion"] else "another reason")
 
-    def histograms(self, result):
-        """(output, bin) of an EchoAlign result that has outputs."""
-        heads = part(part(result, "predictions"), "allHeads")
-        for key in HISTOGRAMS if heads else ():
-            yield key, bin_of(key, part(heads, key).get("value"))
+    def histograms(self, model, result):
+        """(output, bin) of a result that has outputs."""
+        predictions = part(result, "predictions")
+        values = part(predictions, "allHeads") if model == "EchoAlign" else predictions
+        for name, key in HISTOGRAMS if values else ():
+            if name == model:
+                yield key, bin_of((name, key), part(values, key).get("value") if model == "EchoAlign" else values.get(key))
 
     def categories(self, model, result):
         """(path, category) of one result."""
@@ -288,8 +293,8 @@ class Reader:
         else:
             yield "stored page", self.guarded(lambda: self.page_category(draw, result, stored if has_report else None))
         yield "rebuilt", self.guarded(lambda: self.rebuilt_category(model, result, stored if has_report else None))
-        if model == "EchoAlign" and part(part(result, "predictions"), "allHeads"):
-            yield PRESSURE, self.guarded(lambda: self.pressure(result))
+        if model == "PanEcho" and part(result, "predictions"):
+            yield "RV pressure", self.guarded(lambda: self.pressure(result))
 
     def page_category(self, draw, result, stored):
         page, report = draw(result)
@@ -350,21 +355,21 @@ def main():
         try:
             for path, category in reader.categories(model, result):
                 counts[model, version, path, category] += 1
-            for key, name in reader.histograms(result) if model == "EchoAlign" else ():
-                spread[version, key, name] += 1
+            for key, name in reader.histograms(model, result):
+                spread[model, version, key, name] += 1
         except Exception as error:
             counts[model, version, "script", f"exception: {type(error).__name__}"] += 1
     for (model, version), total in sorted(totals.items()):
         out.write(f"{model} {version}: total {total}\n")
-        for path in ("stored page", "rebuilt", PRESSURE, "script"):
+        for path in ("stored page", "rebuilt", "RV pressure", "script"):
             for (_m, _v, _p, category), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
                 if (_m, _v, _p) == (model, version, path):
                     out.write(f"  {path:12} {count:7}  {category}\n")
-    for key in HISTOGRAMS:
-        names, unit = bins(key)
-        for version in sorted({version for version, _key, _name in spread}):
-            out.write(f"histogram EchoAlign {version} {key} ({unit}): " + "; ".join(
-                f"{name}: {spread[version, key, name]}" for name in names) + "\n")
+    for model, key in HISTOGRAMS:
+        names, unit = bins((model, key))
+        for version in sorted({version for name, version, _key, _bin in spread if name == model}):
+            out.write(f"histogram {model} {version} {key} ({unit}): " + "; ".join(
+                f"{name}: {spread[model, version, key, name]}" for name in names) + "\n")
     out.write(f"lines that are not such an object: {unread}\n")
     out.flush()
     return 0

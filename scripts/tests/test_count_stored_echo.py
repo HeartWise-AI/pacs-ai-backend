@@ -14,6 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MODELS = ROOT / "inference-models"
 SECRET = "SECRET^NAME 1.2.840.99999.1"
+# What a stored report without a finding has, as far as the script reads it.
+REPORT = {"conclusion": [], "noAbnormality": True, "noAbnormalityText": {"en": "No significant abnormality detected (AI only)",
+                                                                         "fr": "Aucune anomalie significative détectée (IA seule)"}}
 
 
 @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ("fastapi", "torch", "pydicom")), "needs the EchoAlign image")
@@ -71,22 +74,35 @@ class CountStoredEcho(unittest.TestCase):
             self.assertRegex(said, line)
 
     def test_the_pressure_row_and_the_histograms(self):
-        lines = []
-        for value in (12.0, 45.9, 46.0, 71.0, 120.0):
-            result = {key: value for key, value in copy.deepcopy(self.stored("0.1.12")[0]).items() if key not in ("structuredReport", "reportNotAssessed")}
-            for heads in ("allHeads", "keyHeads"):
-                if "pa_pressure" in result["predictions"][heads]:
-                    result["predictions"][heads]["pa_pressure"]["value"] = value
-            lines.append(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": result}))
-        said = self.count(lines)
-        self.assertRegex(said, r"pa_pressure +2  below 46 mmHg")
-        self.assertRegex(said, r"pa_pressure +3  46 mmHg or more, the ONLY reason")
-        self.assertIn("pa_pressure (mmHg): below 0: 0; 0 to 10: 0; 10 to 20: 1; 20 to 30: 0; 30 to 40: 0; 40 to 50: 2; 50 to 60: 0; 60 to 70: 0; "
-                      "70 to 80: 1; 80 to 90: 0; 90 to 100: 0; 100 or more: 1; no number: 0", said)
-        histograms = [line for line in said.splitlines() if line.startswith("histogram")]
-        self.assertEqual(len(histograms), 4)
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("invented_result", MODELS / "PanEcho/tests/invented_result.py")
+        invented = module_from_spec(spec)
+        sys.path[:0] = [str(MODELS / "PanEcho/tests"), str(MODELS / "PanEcho")]
+        try:
+            spec.loader.exec_module(invented)
+        finally:
+            del sys.path[:2]
+        key = "Right ventricular (RV) systolic pressure"
+        normal = invented.stored_result()
+        cases = [invented.stored_result(**{key: value}) for value in (12.0, 45.9, 46.0, 71.0, 120.0)]
+        cases.append(invented.stored_result(**{key: 55.0, "Left ventricular (LV) ejection fraction": 25.0}))
+        for case in cases:  # stored by a version that did not highlight the row
+            case["structuredReport"] = {**json.loads(json.dumps(REPORT)), "sections": []}
+        said = self.count([json.dumps({"model": "PanEcho", "version": "1.1.5", "result": case}) for case in [normal, *cases]])
+        self.assertRegex(said, r"RV pressure +3  below 46 mmHg")
+        self.assertRegex(said, r"RV pressure +3  46 mmHg or more, the ONLY reason")
+        self.assertRegex(said, r"RV pressure +1  46 mmHg or more, beside a finding line")
+        self.assertRegex(said, r"rebuilt +3  lost 'no abnormality': rvPressureBand\n")
+        line = next(line for line in said.splitlines() if line.startswith("histogram PanEcho 1.1.5 " + key))
+        for some in ("10 to 15: 1;", "45 to 50: 2;", "55 to 60: 1;", "70 to 75: 1;", "90 or more: 1;"):
+            self.assertIn(some, line)
+        said = self.count(json.dumps({"model": "EchoAlign", "version": "0.1.12", "result": result}) for result in self.stored("0.1.12")[:1])
+        histograms = [line for line in said.splitlines() if line.startswith("histogram EchoAlign 0.1.12")]
+        meta = json.loads((MODELS / "PanEcho/data/echo_report_thresholds.json").read_text(encoding="utf-8"))
+        numbers = {row["key"] for row in meta["aiDisplay"]["EchoAlign"] if row.get("unit")} | {"transaortic_peak_velocity"}
+        self.assertEqual({line.split()[3] for line in histograms}, numbers)
         for line in histograms:
-            self.assertEqual(sum(int(n) for n in re.findall(r": (\d+)(?:;|$)", line)), 5)
+            self.assertEqual(sum(int(n) for n in re.findall(r": (\d+)(?:;|$)", line)), 1)
 
 
 if __name__ == "__main__":

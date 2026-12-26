@@ -100,7 +100,7 @@ def as_earlier(stored, version):
     """A stored EchoAlign answer without a highlight as 0.1.11 or 0.1.12 wrote it: a measured row did not have the source of
     its measurement, the outputs of ``notAnEstimate`` had an error band and no note, and the French texts had no space before the colon of a value."""
     known = {"label", "labelFr", "site", "measurement", "value", "unit", "display", "derived"}
-    bands = {"rvsp": 26.5, "aortic_root_dimension": 0.57}
+    bands = {"rvsp": 26.5, "pa_pressure": None, "aortic_root_dimension": 0.57}
     report = stored["structuredReport"]
     sections = [{**section, "measured": [{key: part for key, part in row.items() if key in known} for row in section["measured"]],
                  "ai": [{**{key: part for key, part in row.items() if key != "detail"}, "band": bands[row["key"]]} if row["key"] in bands else row

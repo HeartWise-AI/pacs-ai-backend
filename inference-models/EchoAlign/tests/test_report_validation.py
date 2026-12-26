@@ -44,9 +44,8 @@ def page(payload):
         return "refused"
 
 
-def ai_is_normal(result, consistent_only=False, earlier=False):
-    """Whether the outputs are complete, equal to their copies and normal, calculated without the code of the report.
-    ``earlier``: as a result of 0.1.10 is drawn, in which a high pressure is only a number."""
+def ai_is_normal(result, consistent_only=False):
+    """Whether the outputs are complete, equal to their copies and normal, calculated without the code of the report."""
     try:
         heads = result["predictions"]["allHeads"]
         again = {}
@@ -78,8 +77,7 @@ def ai_is_normal(result, consistent_only=False, earlier=False):
                 all(again[key]["grade"] not in RULES[key]["positive"] for key in GRADES if key in RULES)
                 and again["aortic_stenosis_grade"]["grade"] in ("normal", "mild")
                 and not any(again[key]["called"] for key in RULES if RULES[key]["kind"] == "classification")
-                and 50 <= round(again["ejection_fraction"]["value"]) <= 100
-                and (earlier or round(again["pa_pressure"]["value"], 1) < 46)))
+                and 50 <= round(again["ejection_fraction"]["value"]) <= 100))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, IndexError):
         return False
 
@@ -123,14 +121,14 @@ def draw_prediction(value):
 def test_property_one_damaged_field(draw):
     base, twin = without_report(answer()), without_report(answer(normal=False))
     # Up to 0.1.12 an output that the measured values overrule was a note in its section beside this sentence.
-    run("one field", every_damage(base, twin), draw, lambda value: ai_is_normal(value, earlier=draw is not draw_prediction) or ai_is_normal(value, consistent_only=True)
+    run("one field", every_damage(base, twin), draw, lambda value: ai_is_normal(value) or ai_is_normal(value, consistent_only=True)
         and "discordant, the measured values prevail" in draw(value))
 
 
 def test_property_two_or_three_damaged_fields():
     base, twin = without_report(answer()), without_report(answer(normal=False))
     run("two or three fields", some_damages(base, twin, 12000, 9261), draw_prediction, ai_is_normal)
-    run("two or three fields, 0.1.10", some_damages(base, twin, 4000, 9262), lambda value: page({"result": value}), lambda value: ai_is_normal(value, earlier=True))
+    run("two or three fields, 0.1.10", some_damages(base, twin, 4000, 9262), lambda value: page({"result": value}), lambda value: ai_is_normal(value))
 
 
 def copies_of(key):
@@ -429,32 +427,11 @@ def test_the_thresholds_file_has_the_cuts_of_the_released_heads():
         assert spec.get("cuts") == heads[key].get("cuts") and spec.get("threshold") == heads[key].get("threshold") and "boundary_thresholds" not in heads[key]
 
 
-# --------------------------------------------------------------- a pressure in the band that PanEcho calls moderate
+# --------------------------------------------------------------- outputs that are no measurement
 
 
-@pytest.mark.parametrize("key,name,nom", [("pa_pressure", "Pulmonary artery pressure", "Pression artérielle pulmonaire")])
-def test_a_high_pressure_is_highlighted_and_is_not_a_finding(key, name, nom):
-    for value, marked in ((45.9, False), (45.96, True), (46.0, True), (56.7, True)):
-        heads = every_head(**{key: regression(key, value)})
-        report = report_of(heads)
-        row = next(row for section in report["sections"] for row in section["ai"] if row["key"] == key)
-        assert report["conclusion"] == [] and row["flagged"] is marked and report["noAbnormality"] is not marked
-        assert row.get("detail") == ({"en": "at or above 46 mmHg", "fr": "46 mmHg ou plus"} if marked else None)
-        assert (report["noAbnormalityText"] == CFG["strings"]["abnormalNotRetained"]) is marked
-        stored = answer(heads=heads)
-        assert reassuring(page({"result": stored})) is not marked and page({"result": stored}) != "refused"
-    overruled = report_of(heads, measured_values())
-    notes = next(section["notes"] for section in overruled["sections"] if section["id"] == "rv")
-    assert f"({name} at or above 46 mmHg (AI estimate: 56.7 mmHg" in notes[0]["en"] and f"({nom} : 46 mmHg ou plus (" in notes[0]["fr"]
-    assert overruled["noAbnormalityText"] == CFG["strings"]["abnormalNotRetained"] and overruled["conclusion"] == []
-    stored = answer(measured_values(), heads)
-    assert "discordant, the measured values prevail" in page({"result": stored})
-
-
-NO_ESTIMATE = {key: {"en": f"this output varies little between exams; do not read it as a {en} estimate",
-                     "fr": f"cette sortie varie peu d'un examen à l'autre ; ne pas la lire comme une estimation de {fr}"}
-               for key, en, fr in (("rvsp", "pressure", "pression"), ("transaortic_peak_velocity", "velocity", "vitesse"),
-                                   ("aortic_root_dimension", "dimension", "dimension"))}
+NO_ESTIMATE = {"en": "this output stays in a narrow range across exams; do not read it as a measurement",
+               "fr": "cette sortie reste dans un intervalle étroit d'un examen à l'autre ; ne pas la lire comme une mesure"}
 
 
 def no_estimate_part(report, key):
@@ -469,45 +446,36 @@ def no_estimate_part(report, key):
 
 
 @pytest.mark.parametrize("key,value,low", [
-    ("rvsp", 20.0, 30.0), ("rvsp", 45.9, 30.0), ("rvsp", 50.6, 30.0), ("rvsp", 80.0, 30.0), ("transaortic_peak_velocity", 1.1, 1.2),
-    ("transaortic_peak_velocity", 2.76, 1.2), ("transaortic_peak_velocity", 5.1, 1.2), ("aortic_root_dimension", 4.09, 3.0), ("aortic_root_dimension", 5.6, 3.0)])
+    ("rvsp", 20.0, 30.0), ("rvsp", 45.9, 30.0), ("rvsp", 50.6, 30.0), ("rvsp", 80.0, 30.0), ("pa_pressure", 45.9, 30.0), ("pa_pressure", 46.0, 30.0), ("pa_pressure", 80.0, 30.0),
+    ("transaortic_peak_velocity", 1.1, 1.2), ("transaortic_peak_velocity", 2.76, 1.2), ("transaortic_peak_velocity", 5.1, 1.2), ("aortic_root_dimension", 4.09, 3.0), ("aortic_root_dimension", 5.6, 3.0)])
 @pytest.mark.parametrize("measured", [None, {}, {"tr": 60.0}])
-def test_an_output_that_varies_little_is_no_estimate(key, value, low, measured):
+def test_an_output_in_a_narrow_range_is_no_measurement(key, value, low, measured):
     """Its row says so. It is never highlighted, has no error band, and nothing else of the report depends on it."""
     measured = None if measured is None else measured_values(**measured)
     heads = every_head(**{key: regression(key, value)})
     report, other = report_of(heads, measured), report_of(every_head(**{key: regression(key, low)}), measured)
-    assert no_estimate_part(report, key) == (value, None, NO_ESTIMATE[key]) and no_estimate_part(other, key)[0] == low
+    assert no_estimate_part(report, key) == (value, None, NO_ESTIMATE) and no_estimate_part(other, key)[0] == low
     assert report == other
     stored = answer(measured, heads)
     drawn = page({"result": stored})
-    assert NO_ESTIMATE[key]["en"] in drawn and __import__("html").escape(NO_ESTIMATE[key]["fr"]) in drawn
+    assert NO_ESTIMATE["en"] in drawn and __import__("html").escape(NO_ESTIMATE["fr"]) in drawn
     assert not any(band in drawn for band in ("± 26.5", "± 1.14", "± 0.57"))
     assert reassuring(drawn) is (not measured or measured == measured_values())
 
 
-def test_a_stored_report_without_its_highlight_is_refused():
+def test_a_stored_report_without_its_note_is_refused():
     stored = answer(heads=every_head(pa_pressure=regression("pa_pressure", 56.7)))
     for section in stored["structuredReport"]["sections"]:
         for row in section["ai"]:
             row.pop("detail", None)
-            row["flagged"] = False
     assert page({"result": stored}) == "refused"
 
 
 @pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1"])
 def test_a_high_pressure_in_an_earlier_result_is_drawn_as_it_was(version):
-    """0.1.10 (no report), 0.1.11 and 0.1.12: the row without a highlight, and the sentence of that time."""
+    """0.1.10 (no report), 0.1.11 and 0.1.12: the row without a note."""
     for measured in (None, measured_values()):
         stored = answer(measured, every_head(rvsp=regression("rvsp", 56.7), pa_pressure=regression("pa_pressure", 56.7)))
-        normal = answer(measured, every_head())["structuredReport"]
-        report = stored["structuredReport"]
-        report.update(thresholdsVersion=version, noAbnormality=True, noAbnormalityText=normal["noAbnormalityText"])
-        for section in report["sections"]:
-            section["notes"] = []
-            for row in section["ai"]:
-                row.pop("detail", None)
-                row["flagged"] = False
         stored = as_earlier(stored, version)
         drawn = page({"result": stored})
         assert reassuring(drawn) and "46 mmHg" not in drawn and '<tr class="flag">' not in drawn
@@ -681,19 +649,6 @@ def test_an_earlier_report_with_another_difference_too_is_refused():
     assert changed(lambda report: report.update(thresholdsVersion=CFG["version"])) == "refused"
 
 
-def test_every_pressure_estimate_in_the_band_is_named_beside_its_row():
-    heads = every_head(pa_pressure=regression("pa_pressure", 58.0))
-    for more in ({}, {"pulmonary_hypertension_grade": ordinal("pulmonary_hypertension_grade", 3)}):
-        report = report_of({**heads, **more}, measured_values())
-        rv = next(section for section in report["sections"] if section["id"] == "rv")
-        assert [row["key"] for row in rv["ai"] if row["flagged"]] == ["pa_pressure", *more]
-        assert len(rv["notes"]) == 1 and "58.0 mmHg" in rv["notes"][0]["en"] and "58,0 mmHg" in rv["notes"][0]["fr"]
-        assert bool(next(section["notes"] for section in report["sections"] if section["id"] == "tv")) is bool(more)
-    for key in ("pa_pressure",):
-        report = report_of(every_head(**{key: regression(key, 46.0)}))
-        assert report["noAbnormality"] is False and [row["key"] for s in report["sections"] for row in s["ai"] if row["flagged"]] == [key]
-
-
 @pytest.mark.parametrize("key", sorted(UNITS))
 def test_an_ai_number_that_cannot_be_true_is_not_read(key):
     for value in (-20.0, 0.0, 1e5):
@@ -726,7 +681,7 @@ def test_a_prediction_page_that_cannot_be_drawn_says_not_assessed(monkeypatch):
 # One abnormal output of the model, and the measurement that would overrule it.
 OVERRULED = {"lv_enlargement_grade": 3, "lvh_grade": 4, "lv_systolic_dysfunction_grade": 3, "ejection_fraction": 25.0, "lv_diastolic_dysfunction_grade": 3,
              "rv_systolic_dysfunction": True, "la_enlargement_grade": 3, "elevated_ra_pressure": True, "aortic_stenosis_classification": True,
-             "pulmonary_hypertension_grade": 4, "ascending_aorta_dilation": True, "pa_pressure": 58.0, "aortic_stenosis_grade": 3}
+             "pulmonary_hypertension_grade": 4, "ascending_aorta_dilation": True, "aortic_stenosis_grade": 3}
 
 
 @pytest.mark.parametrize("version", ["2026-12-24.1", "2026-12-25.1", CFG["version"]])
@@ -736,7 +691,7 @@ def test_property_a_stored_report_that_claims_measurements_it_does_not_show(vers
     with only a part of the rows neither."""
     problems, count = [], 0
     for key, level in OVERRULED.items():
-        if version != CFG["version"] and key in ("pa_pressure", "aortic_stenosis_grade"):
+        if version != CFG["version"] and key == "aortic_stenosis_grade":
             continue  # highlighted today only: ``as_version`` cannot make their earlier report
         heads = every_head(**{key: ordinal(key, level) if key in GRADES else regression(key, level) if key in UNITS else classification(key, True)})
         alone, both = (as_version(answer(sr, heads), version) for sr in (None, measured_values()))
