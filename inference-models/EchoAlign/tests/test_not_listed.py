@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import main
+from corrupted_pages import KINDS, corrupted
 from invented_heads import CFG, classification, every_head, ordinal, predictions_of, regression
 from logic import CustomPredictionService
 from page_words import same_but_for_the_words
@@ -91,6 +92,19 @@ def test_a_result_stored_by_0_1_13_is_drawn_as_it_was(case):
         assert "impossible value left out: Aortic root 20 cm" in page and "No significant" not in page
     else:
         assert same_but_for_the_words(page, case["page"])
+
+
+def test_one_fault_in_one_row_is_seen_in_the_page_of_a_stored_result():
+    """A wrong number, sign, unit or margin, a value or a highlight beside another label, a reassuring class: each on its own."""
+    seen, missed = set(), []
+    for case in (case for case in STORED_0_1_13 if "20 cm" not in case["name"]):
+        page, before = main._render_stored_result({"result": copy.deepcopy(case["result"])}), case["page"]
+        assert same_but_for_the_words(page, before)
+        for kind, label, fault in corrupted(page):
+            seen.add(kind)
+            if same_but_for_the_words(fault, before):
+                missed.append((kind, label))
+    assert missed == [] and seen >= KINDS
 
 
 @pytest.mark.parametrize("version", ["0.1.10", "0.1.11", "0.1.12"])
