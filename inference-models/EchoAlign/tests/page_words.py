@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _CFG = json.loads((ROOT / "data" / "echo_report_thresholds.json").read_text(encoding="utf-8"))
-_OUTPUTS = {spec["en"]: spec for spec in _CFG["aiDisplay"][ROOT.name]}
+# The folder is named /app in the image: the name of the model comes from its own description.
+MODEL = json.loads((ROOT / "data" / "model_info.json").read_text(encoding="utf-8"))["modelId"]
+_OUTPUTS = {spec["en"]: spec for spec in _CFG["aiDisplay"][MODEL]}
 _VMAX = "AV peak velocity (AI estimate)"
 _SCREENING = {
     "Aortic stenosis, MHI-calibrated screening label": "Sténose aortique, étiquette de dépistage calibrée sur l'ICM",
@@ -62,14 +64,14 @@ _NUMBER = re.compile(r"(-?\d+(?:\.\d+)?)((?: (?:%|cm|cm/s|m/s|mL|mL/m²|mmHg))?)
 
 def _margin(label, shown):
     """The margin of the thresholds file, which the earlier page rounded more."""
-    band = _CFG["asScreening"]["vmaxBand"][ROOT.name] if label == _VMAX else _OUTPUTS[label]["band"]
+    band = _CFG["asScreening"]["vmaxBand"][MODEL] if label == _VMAX else _OUTPUTS[label]["band"]
     assert shown == f"{band:.{2 if band < 1 or label == _VMAX else 1 if band < 10 else 0}f}", (label, shown, band)
     return f"{band:.2f}".rstrip("0").rstrip(".")
 
 
 def _value(label, shown):
     """(English, French) of what an earlier page gave for this output, without its detail."""
-    words = _WORDS_OF.get((ROOT.name, label), {}).get(shown) or _WORDS.get(shown)
+    words = _WORDS_OF.get((MODEL, label), {}).get(shown) or _WORDS.get(shown)
     if words:
         return words
     call = _CALL.fullmatch(shown)
