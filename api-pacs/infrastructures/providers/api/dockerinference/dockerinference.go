@@ -37,7 +37,8 @@ var predictionClient = &http.Client{
 func (d *DockerInferenceAPI) GetModelInfo(ctx context.Context, containerName string) (types.GetModelInfoResponse, error) {
 	body, err := d.ReadModelMetadata(ctx, containerName, "model-info")
 	if err != nil {
-		log.Printf("Error: %v", err)
+		// The container is named: a burst of these lines could not be traced to a model without it.
+		log.Printf("Error: model info of container %q: %v", containerName, err)
 		return types.GetModelInfoResponse{}, errors.New(apiError.DockerInferenceError)
 	}
 
